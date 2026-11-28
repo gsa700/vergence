@@ -105,7 +105,12 @@ impl Navigate {
                 web.load(u);
                 self.address = u.to_string();
             }
-            None => self.address.clear(),
+            None => {
+                // A page even when blank: under the glass the window keeps no
+                // ground of its own, so a view with nothing loaded is see-through.
+                web.load("about:blank");
+                self.address.clear();
+            }
         }
         self.typing = uri.is_none();
         self.tabs.push(Tab { id, web, inset: Cell::new(0.0) });
