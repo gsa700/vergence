@@ -390,11 +390,22 @@ pub fn picture_elements(
 /// one pixel for one into its rectangle; `top` is the host picture's top
 /// left corner, from the screen's. A picture larger than its region (drawn
 /// before a resize reached it) is cropped, never squeezed.
+/// A host window's corners for its regions: the rounding program, the
+/// window's picture in the screen's pixels, and whether its top corners are
+/// its own (drawn under its bar) as well as its bottom ones.
+pub(crate) struct Corners<'a> {
+    pub program: smithay::backend::renderer::gles::GlesTexProgram,
+    pub body: Rectangle<i32, Physical>,
+    pub top: bool,
+    pub decor: &'a mut std::collections::HashMap<Win, Decor>,
+}
+
 pub(crate) fn embed_elements(
     renderer: &mut GlesRenderer,
     host: &crate::native::NativeWindow,
     top: Point<i32, Logical>,
     scale: f64,
+    mut corners: Option<Corners<'_>>,
 ) -> Vec<SceneElement> {
     let mut out = Vec::new();
     for r in host.regions().iter().rev() {
@@ -423,7 +434,34 @@ pub(crate) fn embed_elements(
                 }
             }
             crate::native::Content::Gpu(_) => {
-                if let Some((t, _, _, _)) = native_texture(renderer, w) {
+                // A region reaching the window's corners (a page filling it) is cut
+                // there as the window's own picture is, or its square corners show
+                // past the window's round ones.
+                if let (Some(c), Some((_, gles, _, _))) = (corners.as_mut(), native_texture(renderer, w)) {
+                    use smithay::backend::renderer::gles::{Uniform, UniformValue};
+                    let from = (cover.loc.x - c.body.loc.x, cover.loc.y - c.body.loc.y);
+                    let uniforms = vec![
+                        Uniform::new("size", UniformValue::_2f(p.px.w as f32, p.px.h as f32)),
+                        Uniform::new("radius", UniformValue::_1f(vergence_look::RADIUS * scale as f32)),
+                        Uniform::new("top", UniformValue::_1f(if c.top { 1.0 } else { 0.0 })),
+                        Uniform::new("whole", UniformValue::_2f(c.body.size.w as f32, c.body.size.h as f32)),
+                        Uniform::new("from", UniformValue::_2f(from.0 as f32, from.1 as f32)),
+                    ];
+                    let src_buf = Rectangle::<f64, smithay::utils::Buffer>::new(
+                        (src.loc.x, src.loc.y).into(),
+                        (src.size.w, src.size.h).into(),
+                    );
+                    let slot = &mut c.decor.entry(w.clone()).or_insert_with(Decor::new).round;
+                    out.push(SceneElement::Shaded(crate::backdrop::Shaded::new(
+                        slot,
+                        cover,
+                        src_buf,
+                        gles,
+                        native_serial(w),
+                        c.program.clone(),
+                        uniforms,
+                    )));
+                } else if let Some((t, _, _, _)) = native_texture(renderer, w) {
                     out.push(SceneElement::Texture(
                         smithay::backend::renderer::element::texture::TextureRenderElement::from_texture_buffer(
                             at_f,
@@ -765,6 +803,8 @@ impl Server {
                     UniformName::new("size", UniformType::_2f),
                     UniformName::new("radius", UniformType::_1f),
                     UniformName::new("top", UniformType::_1f),
+                    UniformName::new("whole", UniformType::_2f),
+                    UniformName::new("from", UniformType::_2f),
                 ];
                 let p = match renderer.compile_custom_texture_shader(vergence_render::round::ROUND_SHADER, &uniforms) {
                     Ok(p) => Some(p),
@@ -1557,7 +1597,9 @@ impl Server {
                             ink: crate::backdrop::unit(ink),
                             need: need_of(light, active),
                             radius: frost_r * scale as f32,
-                            corner: 0.0,
+                            // Its top corners the window's (a glass window's page
+                            // shows through them otherwise, square past the border).
+                            corner: if rounded { vergence_look::RADIUS * scale as f32 } else { 0.0 },
                             bottom: false,
                             // As a native bar's: a light bar no lighter than its shade.
                             cap: light,
@@ -1717,7 +1759,19 @@ impl Server {
                 // With glass (bus v50) they go behind its picture, under the band's
                 // frost, the program having left them clear.
                 let top = Point::<i32, Logical>::from((loc.x, loc.y - n.inset()));
-                let embeds = embed_elements(renderer, n, top - out.loc, scale);
+                // Its corners, as its picture's below: cut unless maximized.
+                let corners = match (round.clone(), n.picture()) {
+                    (Some(program), Some(p)) if !self.restore.contains_key(&w) && self.frame_of(&w).is_some() => {
+                        Some(Corners {
+                            program,
+                            body: edges_px(top - out.loc, p.logical, scale),
+                            top: n.inset() > 0,
+                            decor: &mut self.decor,
+                        })
+                    }
+                    _ => None,
+                };
+                let embeds = embed_elements(renderer, n, top - out.loc, scale, corners);
                 let glass_h = n.glass();
                 let mut behind_picture = Vec::new();
                 if glass_h > 0 {
@@ -1803,6 +1857,11 @@ impl Server {
                                                 "top",
                                                 UniformValue::_1f(if n.inset() > 0 && cut == 0.0 { 1.0 } else { 0.0 }),
                                             ),
+                                            Uniform::new(
+                                                "whole",
+                                                UniformValue::_2f(whole.size.w as f32, whole.size.h as f32),
+                                            ),
+                                            Uniform::new("from", UniformValue::_2f(0.0, 0.0)),
                                         ];
                                         let dst = if cut > 0.0 {
                                             Rectangle::from_extremities(

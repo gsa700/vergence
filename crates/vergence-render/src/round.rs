@@ -11,8 +11,13 @@
 //! own GPU renderer with Smithay's replacement.
 
 /// The shader (GLSL ES 1.00). Its own uniforms: `size` (vec2, the picture in
-/// pixels), `radius` (float, the corner's radius in pixels) and `top` (1.0:
-/// the top corners are cut too, for a window drawn under its bar).
+/// pixels), `radius` (float, the corner's radius in pixels), `top` (1.0:
+/// the top corners are cut too, for a window drawn under its bar), and the
+/// window the corners are its: `whole` (vec2, its size in pixels) and `from`
+/// (vec2, where this picture's top left is in it). A window's own picture
+/// passes `from` 0 and `whole` its size; an embedded region (a web page in
+/// its window) passes its place, so only the part of it at the window's
+/// corners is cut.
 pub const ROUND_SHADER: &str = r#"#version 100
 
 //_DEFINES_
@@ -33,19 +38,21 @@ varying vec2 v_coords;
 uniform vec2 size;
 uniform float radius;
 uniform float top;
+uniform vec2 whole;
+uniform vec2 from;
 
 void main() {
     vec4 color = texture2D(tex, v_coords);
 #if defined(NO_ALPHA)
     color = vec4(color.rgb, 1.0);
 #endif
-    vec2 p = v_coords * size;
+    vec2 p = from + v_coords * size;
     float cover = 1.0;
-    if (p.y > size.y - radius) {
-        vec2 c = vec2(clamp(p.x, radius, size.x - radius), size.y - radius);
+    if (p.y > whole.y - radius) {
+        vec2 c = vec2(clamp(p.x, radius, whole.x - radius), whole.y - radius);
         cover = clamp(radius - distance(p, c) + 0.5, 0.0, 1.0);
     } else if (top > 0.5 && p.y < radius) {
-        vec2 c = vec2(clamp(p.x, radius, size.x - radius), radius);
+        vec2 c = vec2(clamp(p.x, radius, whole.x - radius), radius);
         cover = clamp(radius - distance(p, c) + 0.5, 0.0, 1.0);
     }
     gl_FragColor = color * alpha * cover;
@@ -81,7 +88,14 @@ mod tests {
         assert_eq!(cover(0.5, 0.5, w, h, r, true), 0.0, "under its bar, the top left is cut too");
         assert_eq!(cover(99.5, 0.5, w, h, r, true), 0.0, "and the top right");
         assert_eq!(cover(50.0, 0.5, w, h, r, true), 1.0, "the top edge between them stays");
-        let on_curve = cover(10.0 - 10.0 * 0.7071, 50.0 + 10.0 * 0.7071, w, h, r, false);
+        let on_curve = cover(
+            10.0 - 10.0 * std::f32::consts::FRAC_1_SQRT_2,
+            50.0 + 10.0 * std::f32::consts::FRAC_1_SQRT_2,
+            w,
+            h,
+            r,
+            false,
+        );
         assert!(on_curve > 0.3 && on_curve < 0.7, "the curve itself is softened: {on_curve}");
     }
 
