@@ -669,3 +669,32 @@ to check what was built, and the agent interface to try it.
   (compact mode; its own volume is not coming back). The server keeps drawing
   every bar: an app declares its items (a name in its own type, buttons with
   glyphs) and the server draws and hit-tests them.
+
+## The Wayland bridge (Dave, 2026-11-28)
+
+**Wayland out of the server, into a bridge of its own**, as X11 already
+lives in Xwayland: a separate program, `vergence-wayland`, speaks Wayland to
+the applications that are not ours and Vergence's native protocol to the
+server. Each Wayland window becomes a native window; GPU buffers pass
+straight through (dmabuf, no copies), shared-memory ones as the native
+protocol's; input, the clipboard and drag and drop are translated; popups,
+menus, dialogs and positioners map onto the server's window kinds and
+placement. The server then speaks only the native protocol: Smithay's
+Wayland front end leaves it (one less borrowed part at the core), and
+Wayland runs only while a Wayland program does, started on demand or
+opt-in, like Xwayland today. Xwayland itself would then sit behind the
+bridge. Our own apps are unaffected: they never use Wayland on Vergence
+(their Wayland road is for other desktops).
+
+- *Why*: the whitepaper's "compatibility at the edges"; one protocol and one
+  authority in the server; Wayland's semantics (pixels times a guessed
+  scale, no placement) kept outside the core.
+- *Hard parts*: popups and xdg positioners, subsurfaces, fractional scale
+  and the scale each window is told, input methods, the clipboard's and
+  drag and drop's timing, presentation feedback; what the native protocol
+  must gain to carry them (a bus step each).
+- *Further, not instead*: Wayland gone even at the edge only when programs
+  speak the native protocol themselves: a Qt platform plugin is very doable
+  (Qt is built for it); GTK's backends are internal, much harder (Firefox
+  rides on GTK).
+- *When*: after the browser. A milestone doc with questions and leans first.
