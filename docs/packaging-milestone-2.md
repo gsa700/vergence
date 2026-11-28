@@ -46,13 +46,24 @@ stop working at the first bus change they missed.
    floor: that release ships with every app rebuilt. The round-trip and
    fuzz tests gain an older client against a newer server.
 2. **Packages:**
-   - `vergence`: the server, vdm, the session, Settings, the shell's tools
-     (vctl, vbus, vtile, vagent), fonts, icons, the words list, the syntax
-     files, the login screen: what moves together.
+   - `vergence`, the core. **Dave's rule, 2026-11-28 10:43: everything
+     that is not an application a user would likely use on its own goes in
+     the core.** So: the server, vdm and the login screen, the session,
+     Settings, **Files** (it draws the desktop and its icons, Trash
+     included: "an essential part of Vergence drawing the desktop and
+     whatnot"), **Quit** (the log-out dialog), Screenshot, the shell's
+     tools (vctl, vbus, vtile, vagent, vergence-agent-mcp, vshell), and the
+     helpers apps call (vergence-open, vergence-choose, vergence-unpack,
+     vergence-pdf, vergence-decode, vergence-hymie and vergence-hymie-aac,
+     vergence-tls, vsound and sound-default, vergence-remote and its probe,
+     media-eject), plus fonts, icons, the words list and the syntax files.
+     Anything new of that kind joins the core too.
    - One template per app, each with its own version: `vergence-calc`,
-     `vergence-edit`, `vergence-files`, `vergence-reader`, `vergence-closeup`,
-     `vergence-term`, `vergence-hw`, `vergence-disks`, `vergence-quit`,
-     `vergence-albumwall`, `vergence-remote-viewer` (question 3).
+     `vergence-edit`, `vergence-reader`, `vergence-closeup`,
+     `vergence-term`, `vergence-hw`, `vergence-disks`,
+     `vergence-albumwall`, `vergence-remote-viewer` (question 3), and
+     Navigate (`vergence-browser`) when it exists. (The launcher's Process
+     Viewer is htop, a Void package, not ours.)
    - `vergence-web`: the web component (the service, later the browser),
      depending on `wpewebkit`; its own app-facing protocol versioned with a
      window from its first release (question 4).
