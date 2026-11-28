@@ -121,6 +121,16 @@ Bar turns on a real bar (as Safari's switch). Not chosen: Safari's compact
 bar (the browser drawing its own tabs, outside the server's) and the
 address in a server-drawn bar.
 
+**Settings (Dave, 2026-11-28 11:21):** the browser's own settings in a
+settings window from the app menu, never a page in a tab (a page the
+browser must trust is a page a site could reach or imitate); each site's
+settings (Protection, its cookies, its permissions) in the shield's panel.
+The window is laid out as AlbumWall's (prefswin.rs): a sidebar of pages on
+the left, the page on the right ("we will end up with a lot of settings
+whether we want them or not"). Lifted into vergence-widgets as a shared
+multi-page settings window in the toolkit's own look (AlbumWall's light
+colors stay AlbumWall's), beside the one-page `prefs`.
+
 **Frost under the toolbar (Dave asked; milestone 2):** the page scrolls up
 under the tab bar and toolbar, frosted, as the terminal's lines do under
 its bar. The server composites the page's pixels, so it can blur them; the
