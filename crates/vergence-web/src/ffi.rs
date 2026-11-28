@@ -91,11 +91,14 @@ macro_rules! calls {
         #[allow(non_snake_case)]
         pub struct Lib {
             $(pub $name: $ty,)*
+            /// Calls a WebKit may lack (our patch's, or newer ones).
+            pub optional: Optional,
         }
 
         impl Lib {
             fn resolve(handle: *mut c_void) -> Result<Lib, String> {
                 Ok(Lib {
+                    optional: Optional::resolve(handle),
                     $($name: {
                         let n = CString::new(stringify!($name)).expect("name");
                         // SAFETY: dlsym with a live handle and a C string.
@@ -111,6 +114,47 @@ macro_rules! calls {
             }
         }
     };
+}
+
+macro_rules! optional_calls {
+    ($($name:ident : $ty:ty;)*) => {
+        /// Calls read if the library has them.
+        #[allow(non_snake_case)]
+        pub struct Optional {
+            $(pub $name: Option<$ty>,)*
+        }
+
+        impl Optional {
+            fn resolve(handle: *mut c_void) -> Optional {
+                Optional {
+                    $($name: {
+                        let n = CString::new(stringify!($name)).expect("name");
+                        // SAFETY: dlsym with a live handle and a C string.
+                        let p = unsafe { dlsym(handle, n.as_ptr()) };
+                        // SAFETY: as in `calls!`: the C function of that name and signature.
+                        (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, $ty>(p) })
+                    },)*
+                }
+            }
+        }
+    };
+}
+
+optional_calls! {
+    // Our patch (packaging/void/srcpkgs/wpewebkit/patches): the page laid out
+    // below a program's glass and scrolling up under it.
+    webkit_web_view_set_obscured_content_insets: unsafe extern "C" fn(GPointer, f64, f64, f64, f64);
+    webkit_user_media_permission_is_for_display_device: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_clipboard_permission_request_get_type: unsafe extern "C" fn() -> GType;
+}
+
+/// WebKitRectangle (WPE): a rectangle in the view's points.
+#[repr(C)]
+pub struct WebKitRectangle {
+    pub x: c_int,
+    pub y: c_int,
+    pub width: c_int,
+    pub height: c_int,
 }
 
 calls! {
@@ -195,6 +239,55 @@ calls! {
     webkit_web_view_set_zoom_level: unsafe extern "C" fn(GPointer, f64);
     webkit_hit_test_result_context_is_link: unsafe extern "C" fn(GPointer) -> Gboolean;
     webkit_hit_test_result_get_link_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_hit_test_result_context_is_image: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_hit_test_result_context_is_media: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_hit_test_result_context_is_editable: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_hit_test_result_context_is_selection: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_hit_test_result_get_image_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_hit_test_result_get_media_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_navigation_action_get_request: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_navigation_action_is_user_gesture: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_uri_request_get_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_web_view_execute_editing_command: unsafe extern "C" fn(GPointer, *const c_char);
+    webkit_web_view_get_tls_info: unsafe extern "C" fn(GPointer, *mut GPointer, *mut c_uint) -> Gboolean;
+    webkit_web_view_get_find_controller: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_find_controller_search: unsafe extern "C" fn(GPointer, *const c_char, u32, c_uint);
+    webkit_find_controller_search_next: unsafe extern "C" fn(GPointer);
+    webkit_find_controller_search_previous: unsafe extern "C" fn(GPointer);
+    webkit_find_controller_search_finish: unsafe extern "C" fn(GPointer);
+    webkit_option_menu_get_n_items: unsafe extern "C" fn(GPointer) -> c_uint;
+    webkit_option_menu_get_item: unsafe extern "C" fn(GPointer, c_uint) -> GPointer;
+    webkit_option_menu_activate_item: unsafe extern "C" fn(GPointer, c_uint);
+    webkit_option_menu_close: unsafe extern "C" fn(GPointer);
+    webkit_option_menu_item_get_label: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_option_menu_item_is_group_label: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_option_menu_item_is_group_child: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_option_menu_item_is_enabled: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_option_menu_item_is_selected: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_permission_request_allow: unsafe extern "C" fn(GPointer);
+    webkit_permission_request_deny: unsafe extern "C" fn(GPointer);
+    webkit_geolocation_permission_request_get_type: unsafe extern "C" fn() -> GType;
+    webkit_notification_permission_request_get_type: unsafe extern "C" fn() -> GType;
+    webkit_user_media_permission_request_get_type: unsafe extern "C" fn() -> GType;
+    webkit_user_media_permission_is_for_audio_device: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_user_media_permission_is_for_video_device: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_script_dialog_get_dialog_type: unsafe extern "C" fn(GPointer) -> c_uint;
+    webkit_script_dialog_get_message: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_script_dialog_prompt_get_default_text: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_script_dialog_prompt_set_text: unsafe extern "C" fn(GPointer, *const c_char);
+    webkit_script_dialog_confirm_set_confirmed: unsafe extern "C" fn(GPointer, Gboolean);
+    webkit_script_dialog_close: unsafe extern "C" fn(GPointer);
+    webkit_script_dialog_ref: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_script_dialog_unref: unsafe extern "C" fn(GPointer);
+    webkit_network_session_get_default: unsafe extern "C" fn() -> GPointer;
+    webkit_download_get_request: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_download_get_web_view: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_download_set_destination: unsafe extern "C" fn(GPointer, *const c_char);
+    webkit_download_get_destination: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_download_cancel: unsafe extern "C" fn(GPointer);
+    webkit_download_get_estimated_progress: unsafe extern "C" fn(GPointer) -> f64;
+    webkit_network_error_quark: unsafe extern "C" fn() -> u32;
+    webkit_policy_error_quark: unsafe extern "C" fn() -> u32;
 }
 
 /// The library's name; `VERGENCE_WEBKIT_LIB` names another (a lab build).

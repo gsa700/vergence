@@ -10,19 +10,29 @@
 // loads the address. Each line read is a request:
 //
 //   load <url> | html <markup> | back | forward | reload | stop
-//   zoom <level> | close
+//   zoom <level> | inset <points> | close
+//   cut | copy | paste | selectall | undo | redo
+//   find <text> | findback <text> | findcase <text> | findend
+//   choose <index> | answer <ask> yes|no [text] | save <download> <path>
 //
 // What the service says is printed, one line each: "opened", "refused
 // <why>", "title <t>", "address <uri>", "progress <0-1> loading|done",
-// "history back|- forward|-", "hover <uri>", "crashed", "closed". vweb ends
-// when the view closes (its region gone, or "close"), or at the end of its
-// input.
+// "history back|- forward|-", "security local|secure|mixed|insecure|broken",
+// "hover <uri>", "failed <uri> <why>", "newview <uri> user|script",
+// "closerequested", "menu <x> <y> link=<uri> image=<uri> media=<uri>
+// editable|- selection|-", "select <x> <y> <w> <h> <n>" then a line per item
+// ("  <i> <label> [selected] [disabled] [group]"), "permission <ask> <kind>
+// <origin>", "dialog <ask> alert|confirm|prompt|beforeunload <message>",
+// "found <n>", "download <n> <uri> <name>", "downloading <n> <0-1>",
+// "downloaded <n> <path>|failed <why>|canceled", "crashed", "closed". vweb
+// ends when the view closes (its region gone, or "close"), or at the end of
+// its input.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 
 use vergence_protocol::{
     sock::poll_readable,
-    web::{Connection, Policy, WebEvent, WebRequest},
+    web::{Connection, DialogKind, EditCommand, Policy, Security, WebEvent, WebRequest},
 };
 
 const VIEW: u32 = 1;
@@ -62,8 +72,8 @@ fn main() {
         send(&mut c, WebRequest::Load { view: VIEW, uri });
     }
 
-    let stdin = std::io::stdin();
-    let mut lines = stdin.lock().lines();
+    // Input read so far that does not yet end a line.
+    let mut pending: Vec<u8> = Vec::new();
     loop {
         let fds = [Some(c.raw_fd()), Some(0)];
         let Ok(ready) = poll_readable(&fds, None) else { continue };
@@ -89,6 +99,65 @@ fn main() {
                         format!("history {} {}", if back { "back" } else { "-" }, if forward { "forward" } else { "-" })
                     }
                     WebEvent::HoveredLink { uri, .. } => format!("hover {uri}"),
+                    WebEvent::Security { level, .. } => format!(
+                        "security {}",
+                        match level {
+                            Security::Local => "local",
+                            Security::Secure => "secure",
+                            Security::Mixed => "mixed",
+                            Security::Insecure => "insecure",
+                            Security::Broken => "broken",
+                        }
+                    ),
+                    WebEvent::LoadFailed { uri, message, .. } => format!("failed {uri} {message}"),
+                    WebEvent::NewViewRequested { uri, user, .. } => {
+                        format!("newview {uri} {}", if user { "user" } else { "script" })
+                    }
+                    WebEvent::CloseRequested { .. } => "closerequested".into(),
+                    WebEvent::ContextMenu { x, y, link, image, media, editable, selection, .. } => format!(
+                        "menu {x:.0} {y:.0} link={link} image={image} media={media} {} {}",
+                        if editable { "editable" } else { "-" },
+                        if selection { "selection" } else { "-" }
+                    ),
+                    WebEvent::SelectList { x, y, width, height, items, .. } => {
+                        let mut l = format!("select {x:.0} {y:.0} {width:.0} {height:.0} {}", items.len());
+                        for (i, it) in items.iter().enumerate() {
+                            l.push_str(&format!(
+                                "\n  {i} {}{}{}{}",
+                                it.label,
+                                if it.selected { " [selected]" } else { "" },
+                                if it.enabled { "" } else { " [disabled]" },
+                                if it.group_label { " [group]" } else { "" }
+                            ));
+                        }
+                        l
+                    }
+                    WebEvent::PermissionRequested { ask, kind, origin, .. } => {
+                        format!("permission {ask} {kind} {origin}")
+                    }
+                    WebEvent::ScriptDialog { ask, kind, message, .. } => format!(
+                        "dialog {ask} {} {message}",
+                        match kind {
+                            DialogKind::Alert => "alert",
+                            DialogKind::Confirm => "confirm",
+                            DialogKind::Prompt => "prompt",
+                            DialogKind::BeforeUnload => "beforeunload",
+                        }
+                    ),
+                    WebEvent::Found { matches, .. } => format!("found {matches}"),
+                    WebEvent::Download { download, uri, name, .. } => format!("download {download} {uri} {name}"),
+                    WebEvent::DownloadProgress { download, fraction } => {
+                        format!("downloading {download} {fraction:.2}")
+                    }
+                    WebEvent::DownloadDone { download, path, error } => {
+                        if !path.is_empty() {
+                            format!("downloaded {download} {path}")
+                        } else if !error.is_empty() {
+                            format!("downloaded {download} failed {error}")
+                        } else {
+                            format!("downloaded {download} canceled")
+                        }
+                    }
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
                         say("closed");
@@ -99,33 +168,77 @@ fn main() {
             }
         }
         if ready[1] {
-            let Some(Ok(line)) = lines.next() else {
-                // The end of the input: the view goes with the connection.
-                return;
-            };
-            let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
-            let r = match word {
-                "load" => WebRequest::Load { view: VIEW, uri: rest.into() },
-                "html" => WebRequest::LoadHtml { view: VIEW, html: rest.into(), base: "about:blank".into() },
-                "back" => WebRequest::Back { view: VIEW },
-                "forward" => WebRequest::Forward { view: VIEW },
-                "reload" => WebRequest::Reload { view: VIEW },
-                "stop" => WebRequest::Stop { view: VIEW },
-                "zoom" => match rest.parse() {
-                    Ok(level) => WebRequest::Zoom { view: VIEW, level },
-                    Err(_) => {
-                        say("zoom needs a number");
-                        continue;
-                    }
-                },
-                "close" => WebRequest::Close { view: VIEW },
-                "" => continue,
-                other => {
-                    say(&format!("unknown request {other}"));
-                    continue;
+            // Raw reads, not a line reader: a reader's buffer can hold lines
+            // that poll will never say are waiting. (Stdin's own buffer is
+            // passed by: a read larger than it goes straight to the descriptor.)
+            let mut buf = vec![0u8; 65536];
+            match std::io::Read::read(&mut std::io::stdin().lock(), &mut buf) {
+                Ok(0) | Err(_) => return, // The end of the input: the view goes with the connection.
+                Ok(n) => pending.extend_from_slice(&buf[..n]),
+            }
+            while let Some(i) = pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=i).collect();
+                if let Some(r) = request(&String::from_utf8_lossy(&line)) {
+                    send(&mut c, r);
                 }
-            };
-            send(&mut c, r);
+            }
         }
     }
+}
+
+/// One line of input as a request (None: nothing to send; said why if wrong).
+fn request(line: &str) -> Option<WebRequest> {
+    let (word, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+    Some(match word {
+        "load" => WebRequest::Load { view: VIEW, uri: rest.into() },
+        "html" => WebRequest::LoadHtml { view: VIEW, html: rest.into(), base: "about:blank".into() },
+        "back" => WebRequest::Back { view: VIEW },
+        "forward" => WebRequest::Forward { view: VIEW },
+        "reload" => WebRequest::Reload { view: VIEW },
+        "stop" => WebRequest::Stop { view: VIEW },
+        "zoom" => match rest.parse() {
+            Ok(level) => WebRequest::Zoom { view: VIEW, level },
+            Err(_) => {
+                say("zoom needs a number");
+                return None;
+            }
+        },
+        "close" => WebRequest::Close { view: VIEW },
+        "inset" => match rest.parse() {
+            Ok(points) => WebRequest::TopInset { view: VIEW, points },
+            Err(_) => {
+                say("inset needs a number");
+                return None;
+            }
+        },
+        "cut" => WebRequest::Edit { view: VIEW, command: EditCommand::Cut },
+        "copy" => WebRequest::Edit { view: VIEW, command: EditCommand::Copy },
+        "paste" => WebRequest::Edit { view: VIEW, command: EditCommand::Paste },
+        "selectall" => WebRequest::Edit { view: VIEW, command: EditCommand::SelectAll },
+        "undo" => WebRequest::Edit { view: VIEW, command: EditCommand::Undo },
+        "redo" => WebRequest::Edit { view: VIEW, command: EditCommand::Redo },
+        "find" | "findback" | "findcase" => WebRequest::Find {
+            view: VIEW,
+            text: rest.into(),
+            case_sensitive: word == "findcase",
+            backwards: word == "findback",
+        },
+        "findend" => WebRequest::Find { view: VIEW, text: String::new(), case_sensitive: false, backwards: false },
+        "choose" => WebRequest::Choose { view: VIEW, index: rest.trim().parse().unwrap_or(-1) },
+        "answer" => {
+            let mut f = rest.splitn(3, ' ');
+            let ask = f.next().and_then(|a| a.parse().ok()).unwrap_or(0);
+            let yes = f.next() == Some("yes");
+            WebRequest::Answer { view: VIEW, ask, yes, text: f.next().unwrap_or("").into() }
+        }
+        "save" => {
+            let (n, path) = rest.split_once(' ').unwrap_or((rest, ""));
+            WebRequest::SaveDownload { download: n.parse().unwrap_or(0), path: path.into() }
+        }
+        "" => return None,
+        other => {
+            say(&format!("unknown request {other}"));
+            return None;
+        }
+    })
 }

@@ -16,6 +16,7 @@
 
 mod ffi;
 pub mod host;
+pub mod page;
 mod platform;
 
 use std::cell::RefCell;
@@ -24,7 +25,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 pub use ffi::LIB_NAME;
 use ffi::{GPointer, wpe_enum};
 use platform::lib;
-pub use platform::{Frame, GpuFrame, Host, Platform, on_gpu};
+pub use platform::{Frame, GpuFrame, Host, Platform, debug, on_gpu};
 
 /// One web view and its WPE view.
 pub struct WebView {
@@ -33,6 +34,10 @@ pub struct WebView {
     /// The keyboard's modifiers, as WPE counts them.
     modifiers: u32,
     pointer: (f64, f64),
+    /// What Find looks for now (empty: not finding).
+    find_text: String,
+    /// The size (points) and scale last configured.
+    size: (f64, f64, f64),
 }
 
 /// A pointer button in Vergence's terms (evdev's BTN_LEFT, BTN_RIGHT,
@@ -81,17 +86,43 @@ pub fn pixels(w: f64, h: f64, scale: f64) -> (u32, u32) {
     ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32)
 }
 
-/// Something about a view changed (gathered from WebKit's signals and handed
-/// over together from GLib's idle time, never from inside a call into
-/// WebKit, so whoever handles them may call WebKit again).
-#[derive(Debug, Clone, PartialEq)]
+/// Something about a view changed, or its page asks something (gathered
+/// from WebKit's signals and handed over together from GLib's idle time,
+/// never from inside a call into WebKit, so whoever handles them may call
+/// WebKit again). Views are named by [`WebView::id`].
 pub enum Change {
-    /// Its title, address, progress or history may have changed: ask it.
+    /// Its title, address, progress, history or security may have changed: ask it.
     State(usize),
     /// The link under the pointer (empty: none).
     Hover(usize, String),
     /// Its web process ended unasked.
     Crashed(usize),
+    /// A new page began loading (what was mixed about the last is forgotten).
+    LoadStarted(usize),
+    /// Some of the page came over plain HTTP.
+    Mixed(usize),
+    /// A page could not load: its address, why.
+    LoadFailed(usize, String, String),
+    /// The page asks for a new window: the address, whether a click asked.
+    NewView(usize, String, bool),
+    /// The page asks to be closed.
+    CloseRequested(usize),
+    /// A right click, and what it is on.
+    ContextMenu(usize, page::Hit),
+    /// A select list at a rectangle of the view, with its lines.
+    SelectList(usize, page::OptionMenu, (f64, f64, f64, f64), Vec<vergence_protocol::web::SelectItem>),
+    /// A permission asked for, and of what kind.
+    Permission(usize, page::Permission, String),
+    /// The page's own dialog.
+    Dialog(usize, page::Dialog),
+    /// Find's matches (0: none).
+    Found(usize, u32),
+    /// A download waiting for a destination.
+    Download(page::Download),
+    /// A download's progress, by [`page::Download::id`].
+    DownloadProgress(usize, f64),
+    /// A download ended: where it was saved (empty: not), why not.
+    DownloadDone(usize, String, String),
 }
 
 type OnChanges = Box<dyn FnMut(Vec<Change>)>;
@@ -110,8 +141,17 @@ pub fn on_changes(f: OnChanges) {
 fn push_change(c: Change) {
     CHANGES.with(|q| {
         let mut q = q.borrow_mut();
-        if !q.contains(&c) {
-            q.push(c);
+        // Only the latest of what is asked again or replaces itself.
+        let same = q.iter().position(|o| match (o, &c) {
+            (Change::State(a), Change::State(b)) => a == b,
+            (Change::Hover(a, _), Change::Hover(b, _)) => a == b,
+            (Change::DownloadProgress(a, _), Change::DownloadProgress(b, _)) => a == b,
+            _ => false,
+        });
+        match same {
+            Some(_) if matches!(c, Change::State(_)) => {}
+            Some(i) => q[i] = c,
+            None => q.push(c),
         }
     });
     if !FLUSH_QUEUED.with(|f| f.replace(true)) {
@@ -219,7 +259,9 @@ impl WebView {
         }
         // SAFETY: as above.
         let view = unsafe { (lib().webkit_web_view_get_wpe_view)(web) };
-        WebView { web, view, modifiers: 0, pointer: (0.0, 0.0) }
+        // SAFETY: as above.
+        unsafe { page::connect_page(web) };
+        WebView { web, view, modifiers: 0, pointer: (0.0, 0.0), find_text: String::new(), size: (0.0, 0.0, 1.0) }
     }
 
     pub(crate) fn wpe_view(&self) -> GPointer {
@@ -314,7 +356,12 @@ impl WebView {
     }
 
     /// The window's size in points and its scale, from the server.
-    pub fn configure(&self, width: f64, height: f64, scale: f64) {
+    pub fn configure(&mut self, width: f64, height: f64, scale: f64) {
+        self.size = (width, height, scale);
+        self.resize(width, height, scale);
+    }
+
+    fn resize(&self, width: f64, height: f64, scale: f64) {
         let lib = lib();
         let (w, h) = (width.round().max(1.0) as c_int, height.round().max(1.0) as c_int);
         // SAFETY: our view and its toplevel, when it has one.

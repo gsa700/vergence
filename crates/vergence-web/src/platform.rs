@@ -340,6 +340,15 @@ fn with_slot<R>(view: GPointer, f: impl FnOnce(&mut Slot) -> R) -> Option<R> {
     VIEWS.with(|v| v.borrow_mut().get_mut(&(view as usize)).map(f))
 }
 
+/// VERGENCE_WEB_DEBUG=1: each frame's way through, on stderr, with times.
+pub fn debug(what: &str) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if *ON.get_or_init(|| std::env::var("VERGENCE_WEB_DEBUG").is_ok_and(|v| v == "1")) {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        eprintln!("vergence-web {:.3}: {what}", t.as_secs_f64());
+    }
+}
+
 unsafe extern "C" fn view_render_buffer(
     view: GPointer,
     buffer: GPointer,
@@ -347,6 +356,7 @@ unsafe extern "C" fn view_render_buffer(
     n_rects: c_uint,
     _error: *mut *mut GError,
 ) -> Gboolean {
+    debug(&format!("render_buffer view {view:?} buffer {buffer:?}"));
     let lib = lib();
     // SAFETY: the buffer WebKit hands us, alive for this call; the type check
     // comes before any SHM call.
@@ -456,6 +466,7 @@ impl Platform {
         if unsafe { (lib.wpe_display_connect)(display, &mut err) } == 0 {
             return Err(lib.take_error(err));
         }
+        crate::page::watch_downloads();
         Ok(Platform { display })
     }
 
@@ -496,6 +507,7 @@ pub(crate) fn forget(view: GPointer) {
 /// The server showed the last frame: the one before it is released, this one
 /// rendered, and WebKit may draw the next.
 pub(crate) fn frame_done(view: GPointer) {
+    debug(&format!("frame_done view {view:?}"));
     let lib = lib();
     // Taken out of the slot first: WebKit may draw again from inside these calls.
     let Some((released, rendered)) = with_slot(view, |slot| {

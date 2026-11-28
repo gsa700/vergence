@@ -203,7 +203,41 @@ three things are new:
   at the region (cut at its edge), a click and typing reaching the page,
   LoadHtml, Load, history and Back told, Close, a second program's view
   closed when its window's program ends, the service gone after its last
-  view. Not yet: the rest of step 3's messages (Security, Icon,
-  NewViewRequested, ContextMenu, SelectList, Download, PermissionRequested,
-  Find, TopInset with the inset patch), the network and Protection parts of
-  the policy, a crashed view's restart.
+  view. Display suite 43/43 on techbench and Hubble.
+- Step 3 (2026-11-28): the rest of the web protocol's version 1.
+  Requests: `TopInset` (our patch's `webkit_web_view_set_obscured_content_insets`,
+  read as an optional call so a WebKit without it still runs; a change
+  redraws the whole view, a size change undone at once, or the band would
+  keep what the last frames showed there), `Edit` (cut, copy, paste, select
+  all, undo, redo), `Find` (the same text again for the next match, empty
+  to end), `Choose` (a select list's line), `Answer` (a permission or a
+  page's dialog, by its number), `SaveDownload` (a full path, or empty to
+  cancel). Told: `Security` (local, secure, mixed, insecure, broken: the
+  scheme, the certificate's errors, insecure content), `LoadFailed` (not a
+  load stopped for another or turned into a download), `NewViewRequested`
+  (WebKit's `create` answered with no view: the program opens its own),
+  `CloseRequested`, `ContextMenu` (what is under a right click, WebKit's
+  own menu never shown), `SelectList` (its lines, groups, disabled and
+  selected marked), `PermissionRequested` (geolocation, notifications,
+  camera, microphone, screen, clipboard, other; for the page's origin),
+  `ScriptDialog` (alert, confirm, prompt, leaving a page), `Found`,
+  `Download`, `DownloadProgress`, `DownloadDone`. What waits for an answer
+  is held in crates/vergence-web page.rs with a safe default if the
+  program never gives one: a select list closed, a permission denied, a
+  dialog dismissed, a download canceled when its program leaves.
+  `VERGENCE_WEB_DEBUG=1` traces requests and frames. vweb reads its input
+  raw (a line reader's buffer held lines poll never reported, every
+  request a step late). Display suite scenario 44
+  (tools/display-suite/web/asks.html): find with and without case, a
+  select list chosen, a link to a new window, alert, confirm and prompt
+  answered, notifications granted, a right click on a link, a download
+  saved, Select All and Cut, the top inset moving the page down with
+  nothing stale left in the band, a failed load, a file told as local.
+  Tests 1289/1289/1274. Not yet: the site's icon (`Icon`), the policy's
+  network and Protection parts and profiles (with Protection, milestone
+  4), the clipboard between pages and other programs (our WPE platform has
+  no clipboard yet: copy and paste stay inside WebKit). **Open for
+  Navigate's glass (step 5):** at the top of a page the band above the
+  document is black, since WebKit paints nothing there whatever the view's
+  background color; a WebKit patch clearing it with the page's background,
+  or the server filling under the region, decides it.

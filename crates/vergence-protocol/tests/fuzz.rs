@@ -377,12 +377,33 @@ fn window_messages_with_descriptors() {
 /// and random frames never panic either decoder.
 mod web {
     use super::{Rng, iters, mutate};
-    use vergence_protocol::web::{Policy, WebEvent, WebRequest};
+    use vergence_protocol::web::{DialogKind, EditCommand, Policy, Security, SelectItem, WebEvent, WebRequest};
     use vergence_protocol::wire::FrameReader;
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(11) {
+        match rng.below(17) {
+            11 => WebRequest::TopInset { view, points: rng.f64() },
+            12 => WebRequest::Edit {
+                view,
+                command: [
+                    EditCommand::Cut,
+                    EditCommand::Copy,
+                    EditCommand::Paste,
+                    EditCommand::SelectAll,
+                    EditCommand::Undo,
+                    EditCommand::Redo,
+                ][rng.below(6)],
+            },
+            13 => WebRequest::Find {
+                view,
+                text: rng.string(60),
+                case_sensitive: rng.below(2) == 0,
+                backwards: rng.below(2) == 0,
+            },
+            14 => WebRequest::Choose { view, index: rng.next() as i32 },
+            15 => WebRequest::Answer { view, ask: rng.next() as u32, yes: rng.below(2) == 0, text: rng.string(80) },
+            16 => WebRequest::SaveDownload { download: view, path: rng.string(200) },
             0 => WebRequest::Hello { min: rng.next() as u32, max: rng.next() as u32, app_id: rng.string(40) },
             1 => WebRequest::Open { view, token: rng.string(40), policy: Policy { scripts: rng.below(2) == 0 } },
             2 => WebRequest::Load { view, uri: rng.string(300) },
@@ -399,7 +420,56 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(10) {
+        match rng.below(22) {
+            10 => WebEvent::Security {
+                view,
+                level: [Security::Local, Security::Secure, Security::Mixed, Security::Insecure, Security::Broken]
+                    [rng.below(5)],
+            },
+            11 => WebEvent::LoadFailed { view, uri: rng.string(200), message: rng.string(100) },
+            12 => WebEvent::NewViewRequested { view, uri: rng.string(200), user: rng.below(2) == 0 },
+            13 => WebEvent::CloseRequested { view },
+            14 => WebEvent::ContextMenu {
+                view,
+                x: rng.f64(),
+                y: rng.f64(),
+                link: rng.string(100),
+                image: rng.string(100),
+                media: rng.string(100),
+                editable: rng.below(2) == 0,
+                selection: rng.below(2) == 0,
+            },
+            15 => {
+                let n = rng.below(30);
+                let items = (0..n)
+                    .map(|_| SelectItem {
+                        label: rng.string(30),
+                        enabled: rng.below(2) == 0,
+                        selected: rng.below(2) == 0,
+                        group_label: rng.below(2) == 0,
+                        group_child: rng.below(2) == 0,
+                    })
+                    .collect();
+                WebEvent::SelectList { view, x: rng.f64(), y: rng.f64(), width: rng.f64(), height: rng.f64(), items }
+            }
+            16 => WebEvent::PermissionRequested {
+                view,
+                ask: rng.next() as u32,
+                kind: rng.string(20),
+                origin: rng.string(80),
+            },
+            17 => WebEvent::ScriptDialog {
+                view,
+                ask: rng.next() as u32,
+                kind: [DialogKind::Alert, DialogKind::Confirm, DialogKind::Prompt, DialogKind::BeforeUnload]
+                    [rng.below(4)],
+                message: rng.string(200),
+                text: rng.string(50),
+            },
+            18 => WebEvent::Found { view, matches: rng.next() as u32 },
+            19 => WebEvent::Download { view, download: rng.next() as u32, uri: rng.string(200), name: rng.string(60) },
+            20 => WebEvent::DownloadProgress { download: view, fraction: rng.f64() },
+            21 => WebEvent::DownloadDone { download: view, path: rng.string(200), error: rng.string(60) },
             0 => WebEvent::Welcome { version: rng.next() as u32 },
             1 => WebEvent::Opened { view },
             2 => WebEvent::Refused { view, reason: rng.string(80) },
@@ -442,7 +512,7 @@ mod web {
                 // A plausible header on random bytes.
                 let n = rng.below(60);
                 bytes = ((n + 2) as u32).to_le_bytes().to_vec();
-                bytes.extend((rng.next() as u16 % 112).to_le_bytes());
+                bytes.extend((rng.next() as u16 % 124).to_le_bytes());
                 bytes.extend(rng.bytes(n));
             }
             for _ in 0..1 + rng.below(4) {

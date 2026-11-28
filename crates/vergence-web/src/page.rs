@@ -1,0 +1,717 @@
+//! What a page asks of the program and what it says (web milestone 2, step
+//! 3): new windows, close, the right click, select lists, permissions, a
+//! page's own dialogs, load failures, mixed content, find's matches and
+//! downloads, from WebKit's signals; and what the program asks of a view
+//! beyond loading: editing commands, find, the top inset under its glass,
+//! how the page came.
+//!
+//! Each signal is turned into a [`Change`] at once (what it needs read while
+//! WebKit's objects are alive) and handed over from GLib's idle time
+//! (lib.rs). What waits for the program's answer (a select list, a
+//! permission request, a dialog, a download's destination) is held by a
+//! wrapper here that keeps WebKit's object alive and gives it a safe default
+//! if dropped unanswered: the list closed, the permission denied, the dialog
+//! dismissed.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::{CString, c_char, c_uint};
+
+use vergence_protocol::web::{DialogKind, EditCommand, SelectItem};
+
+use crate::ffi::{self, GError, GPointer, Gboolean, WebKitRectangle};
+use crate::platform::lib;
+use crate::{Change, WebView, c_string, connect, push_change};
+
+/// What a right click is on.
+#[derive(Debug, Clone, Default)]
+pub struct Hit {
+    pub link: String,
+    pub image: String,
+    pub media: String,
+    pub editable: bool,
+    pub selection: bool,
+}
+
+/// A select list the page opened, held until the program chooses.
+pub struct OptionMenu {
+    menu: GPointer,
+    closed: bool,
+}
+
+impl OptionMenu {
+    /// The line chosen (the page's own index), or none (-1): the list closes.
+    pub fn choose(mut self, index: i32) {
+        let lib = lib();
+        // SAFETY: the menu we hold a reference to, not yet closed.
+        unsafe {
+            if index >= 0 && (index as c_uint) < (lib.webkit_option_menu_get_n_items)(self.menu) {
+                (lib.webkit_option_menu_activate_item)(self.menu, index as c_uint);
+            }
+            (lib.webkit_option_menu_close)(self.menu);
+        }
+        self.closed = true;
+    }
+}
+
+impl Drop for OptionMenu {
+    fn drop(&mut self) {
+        let lib = lib();
+        // SAFETY: our reference, taken in on_option_menu.
+        unsafe {
+            if !self.closed {
+                (lib.webkit_option_menu_close)(self.menu);
+            }
+            (lib.g_object_unref)(self.menu);
+        }
+    }
+}
+
+/// A permission the page asked for, held until the program answers; denied
+/// if it never does.
+pub struct Permission {
+    request: GPointer,
+    answered: bool,
+}
+
+impl Permission {
+    pub fn answer(mut self, allow: bool) {
+        let lib = lib();
+        // SAFETY: the request we hold a reference to, not yet answered.
+        unsafe {
+            if allow {
+                (lib.webkit_permission_request_allow)(self.request)
+            } else {
+                (lib.webkit_permission_request_deny)(self.request)
+            }
+        }
+        self.answered = true;
+    }
+}
+
+impl Drop for Permission {
+    fn drop(&mut self) {
+        let lib = lib();
+        // SAFETY: our reference, taken in on_permission.
+        unsafe {
+            if !self.answered {
+                (lib.webkit_permission_request_deny)(self.request);
+            }
+            (lib.g_object_unref)(self.request);
+        }
+    }
+}
+
+/// A page's own dialog, held until the program answers; dismissed (Cancel)
+/// if it never does.
+pub struct Dialog {
+    dialog: GPointer,
+    pub kind: DialogKind,
+    pub message: String,
+    /// A prompt's text to start from.
+    pub text: String,
+    answered: bool,
+}
+
+impl Dialog {
+    pub fn answer(mut self, yes: bool, text: &str) {
+        let lib = lib();
+        // SAFETY: the dialog we hold a reference to, not yet closed.
+        unsafe {
+            match self.kind {
+                DialogKind::Confirm | DialogKind::BeforeUnload => {
+                    (lib.webkit_script_dialog_confirm_set_confirmed)(self.dialog, yes as Gboolean)
+                }
+                DialogKind::Prompt if yes => {
+                    if let Ok(t) = CString::new(text) {
+                        (lib.webkit_script_dialog_prompt_set_text)(self.dialog, t.as_ptr());
+                    }
+                }
+                _ => {}
+            }
+            (lib.webkit_script_dialog_close)(self.dialog);
+        }
+        self.answered = true;
+    }
+}
+
+impl Drop for Dialog {
+    fn drop(&mut self) {
+        let lib = lib();
+        // SAFETY: our reference, taken in on_script_dialog.
+        unsafe {
+            if !self.answered {
+                (lib.webkit_script_dialog_close)(self.dialog);
+            }
+            (lib.webkit_script_dialog_unref)(self.dialog);
+        }
+    }
+}
+
+/// A download waiting for a destination, or running.
+pub struct Download {
+    download: GPointer,
+    /// The name the site suggests.
+    pub name: String,
+}
+
+impl Download {
+    /// The number later changes name it by.
+    pub fn id(&self) -> usize {
+        self.download as usize
+    }
+
+    /// The view it came from ([`WebView::id`]), if any.
+    pub fn view(&self) -> Option<usize> {
+        // SAFETY: the download we hold.
+        let v = unsafe { (lib().webkit_download_get_web_view)(self.download) };
+        (!v.is_null()).then_some(v as usize)
+    }
+
+    pub fn uri(&self) -> String {
+        let lib = lib();
+        // SAFETY: the download's own request and string, read at once.
+        unsafe {
+            let r = (lib.webkit_download_get_request)(self.download);
+            if r.is_null() { String::new() } else { c_string((lib.webkit_uri_request_get_uri)(r)) }
+        }
+    }
+
+    /// Saved at `path` (a full path): the download goes on.
+    pub fn save(&self, path: &str) {
+        let Ok(p) = CString::new(path) else { return self.cancel() };
+        // SAFETY: the download we hold.
+        unsafe { (lib().webkit_download_set_destination)(self.download, p.as_ptr()) }
+    }
+
+    pub fn cancel(&self) {
+        // SAFETY: the download we hold.
+        unsafe { (lib().webkit_download_cancel)(self.download) }
+    }
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        // SAFETY: our reference, taken in on_decide_destination.
+        unsafe { (lib().g_object_unref)(self.download) };
+    }
+}
+
+thread_local! {
+    /// Why a download failed, kept for its `finished`.
+    static DOWNLOAD_ERRORS: RefCell<HashMap<usize, String>> = RefCell::new(HashMap::new());
+}
+
+/// The GError's message, if it is not one of the failures that are not
+/// failures: a load stopped for another, or turned into a download.
+///
+/// # Safety
+/// `e` is null or a GError alive for this call.
+unsafe fn real_error(e: *const GError) -> Option<String> {
+    if e.is_null() {
+        return Some(String::new());
+    }
+    let lib = lib();
+    // SAFETY: per the contract; quark functions take nothing.
+    unsafe {
+        let (domain, code) = ((*e).domain, (*e).code);
+        if (domain == (lib.webkit_network_error_quark)() && code == 302)
+            || (domain == (lib.webkit_policy_error_quark)() && code == 102)
+        {
+            return None;
+        }
+        Some(c_string((*e).message))
+    }
+}
+
+unsafe extern "C" fn on_create(web: GPointer, action: GPointer, _: GPointer) -> GPointer {
+    let lib = lib();
+    // SAFETY: the navigation action WebKit passes, alive for this call.
+    let (uri, user) = unsafe {
+        let r = (lib.webkit_navigation_action_get_request)(action);
+        let uri = if r.is_null() { String::new() } else { c_string((lib.webkit_uri_request_get_uri)(r)) };
+        (uri, (lib.webkit_navigation_action_is_user_gesture)(action) != 0)
+    };
+    push_change(Change::NewView(web as usize, uri, user));
+    // No view made here: the program opens one of its own and loads the address.
+    std::ptr::null_mut()
+}
+
+unsafe extern "C" fn on_close(web: GPointer, _: GPointer) {
+    push_change(Change::CloseRequested(web as usize));
+}
+
+unsafe extern "C" fn on_context_menu(web: GPointer, _menu: GPointer, hit: GPointer, _: GPointer) -> Gboolean {
+    let lib = lib();
+    // SAFETY: the hit test result WebKit passes, alive for this call.
+    let h = unsafe {
+        if hit.is_null() {
+            Hit::default()
+        } else {
+            let link = if (lib.webkit_hit_test_result_context_is_link)(hit) != 0 {
+                c_string((lib.webkit_hit_test_result_get_link_uri)(hit))
+            } else {
+                String::new()
+            };
+            let image = if (lib.webkit_hit_test_result_context_is_image)(hit) != 0 {
+                c_string((lib.webkit_hit_test_result_get_image_uri)(hit))
+            } else {
+                String::new()
+            };
+            let media = if (lib.webkit_hit_test_result_context_is_media)(hit) != 0 {
+                c_string((lib.webkit_hit_test_result_get_media_uri)(hit))
+            } else {
+                String::new()
+            };
+            Hit {
+                link,
+                image,
+                media,
+                editable: (lib.webkit_hit_test_result_context_is_editable)(hit) != 0,
+                selection: (lib.webkit_hit_test_result_context_is_selection)(hit) != 0,
+            }
+        }
+    };
+    push_change(Change::ContextMenu(web as usize, h));
+    // WebKit's own menu never shows: the program draws its own.
+    1
+}
+
+unsafe extern "C" fn on_option_menu(
+    web: GPointer,
+    menu: GPointer,
+    rect: *const WebKitRectangle,
+    _: GPointer,
+) -> Gboolean {
+    let lib = lib();
+    // SAFETY: the menu and rectangle WebKit passes; the menu kept by our reference.
+    let (items, r) = unsafe {
+        (lib.g_object_ref)(menu);
+        let n = ((lib.webkit_option_menu_get_n_items)(menu) as usize).min(vergence_protocol::web::MAX_SELECT_ITEMS);
+        let items: Vec<SelectItem> = (0..n)
+            .map(|i| {
+                let it = (lib.webkit_option_menu_get_item)(menu, i as c_uint);
+                SelectItem {
+                    label: c_string((lib.webkit_option_menu_item_get_label)(it)),
+                    enabled: (lib.webkit_option_menu_item_is_enabled)(it) != 0,
+                    selected: (lib.webkit_option_menu_item_is_selected)(it) != 0,
+                    group_label: (lib.webkit_option_menu_item_is_group_label)(it) != 0,
+                    group_child: (lib.webkit_option_menu_item_is_group_child)(it) != 0,
+                }
+            })
+            .collect();
+        let r = if rect.is_null() {
+            (0.0, 0.0, 0.0, 0.0)
+        } else {
+            ((*rect).x as f64, (*rect).y as f64, (*rect).width as f64, (*rect).height as f64)
+        };
+        (items, r)
+    };
+    push_change(Change::SelectList(web as usize, OptionMenu { menu, closed: false }, r, items));
+    1
+}
+
+/// What a permission request asks for, by its type.
+///
+/// # Safety
+/// `request` is a live WebKitPermissionRequest.
+unsafe fn permission_kind(request: GPointer) -> &'static str {
+    let lib = lib();
+    // SAFETY: per the contract; get_type functions take nothing.
+    unsafe {
+        let is = |t: ffi::GType| (lib.g_type_check_instance_is_a)(request, t) != 0;
+        if is((lib.webkit_geolocation_permission_request_get_type)()) {
+            return "geolocation";
+        }
+        if is((lib.webkit_notification_permission_request_get_type)()) {
+            return "notifications";
+        }
+        if is((lib.webkit_user_media_permission_request_get_type)()) {
+            if lib.optional.webkit_user_media_permission_is_for_display_device.is_some_and(|f| f(request) != 0) {
+                return "screen";
+            }
+            if (lib.webkit_user_media_permission_is_for_video_device)(request) != 0 {
+                return "camera";
+            }
+            if (lib.webkit_user_media_permission_is_for_audio_device)(request) != 0 {
+                return "microphone";
+            }
+        }
+        if lib.optional.webkit_clipboard_permission_request_get_type.is_some_and(|t| is(t())) {
+            return "clipboard";
+        }
+    }
+    "other"
+}
+
+unsafe extern "C" fn on_permission(web: GPointer, request: GPointer, _: GPointer) -> Gboolean {
+    // SAFETY: the request WebKit passes; kept by our reference.
+    let kind = unsafe {
+        (lib().g_object_ref)(request);
+        permission_kind(request)
+    };
+    push_change(Change::Permission(web as usize, Permission { request, answered: false }, kind.to_string()));
+    1
+}
+
+unsafe extern "C" fn on_script_dialog(web: GPointer, dialog: GPointer, _: GPointer) -> Gboolean {
+    let lib = lib();
+    // SAFETY: the dialog WebKit passes; kept by our reference.
+    let d = unsafe {
+        (lib.webkit_script_dialog_ref)(dialog);
+        let kind = match (lib.webkit_script_dialog_get_dialog_type)(dialog) {
+            1 => DialogKind::Confirm,
+            2 => DialogKind::Prompt,
+            3 => DialogKind::BeforeUnload,
+            _ => DialogKind::Alert,
+        };
+        let text = if kind == DialogKind::Prompt {
+            c_string((lib.webkit_script_dialog_prompt_get_default_text)(dialog))
+        } else {
+            String::new()
+        };
+        Dialog {
+            dialog,
+            kind,
+            message: c_string((lib.webkit_script_dialog_get_message)(dialog)),
+            text,
+            answered: false,
+        }
+    };
+    push_change(Change::Dialog(web as usize, d));
+    1
+}
+
+unsafe extern "C" fn on_load_failed(
+    web: GPointer,
+    _event: c_uint,
+    uri: *const c_char,
+    error: *const GError,
+    _: GPointer,
+) -> Gboolean {
+    // SAFETY: WebKit's strings and error, alive for this call.
+    if let Some(message) = unsafe { real_error(error) } {
+        push_change(Change::LoadFailed(web as usize, unsafe { c_string(uri) }, message));
+    }
+    // WebKit's own error page shows until the program shows its own.
+    0
+}
+
+unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) {
+    if event == 0 {
+        push_change(Change::LoadStarted(web as usize));
+    }
+    push_change(Change::State(web as usize));
+}
+
+unsafe extern "C" fn on_insecure_content(web: GPointer, _event: c_uint, _: GPointer) {
+    push_change(Change::Mixed(web as usize));
+}
+
+unsafe extern "C" fn on_found(_finder: GPointer, count: c_uint, web: GPointer) {
+    push_change(Change::Found(web as usize, count));
+}
+
+unsafe extern "C" fn on_not_found(_finder: GPointer, web: GPointer) {
+    push_change(Change::Found(web as usize, 0));
+}
+
+/// The page's signals for `web` (called once, when the view is made).
+///
+/// # Safety
+/// `web` is a WebKitWebView just made; each handler has its signal's
+/// signature (WebKitWebView.h, WebKitFindController.h, 2.54).
+pub(crate) unsafe fn connect_page(web: GPointer) {
+    type C = ffi::Callback;
+    let null = std::ptr::null_mut();
+    // SAFETY: per the contract.
+    unsafe {
+        connect(
+            web,
+            "create",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer) -> GPointer, C>(on_create),
+            null,
+        );
+        connect(web, "close", std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer), C>(on_close), null);
+        connect(
+            web,
+            "context-menu",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer, GPointer) -> Gboolean, C>(
+                on_context_menu,
+            ),
+            null,
+        );
+        connect(
+            web,
+            "show-option-menu",
+            std::mem::transmute::<
+                unsafe extern "C" fn(GPointer, GPointer, *const WebKitRectangle, GPointer) -> Gboolean,
+                C,
+            >(on_option_menu),
+            null,
+        );
+        connect(
+            web,
+            "permission-request",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer) -> Gboolean, C>(on_permission),
+            null,
+        );
+        connect(
+            web,
+            "script-dialog",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer) -> Gboolean, C>(on_script_dialog),
+            null,
+        );
+        connect(
+            web,
+            "load-failed",
+            std::mem::transmute::<
+                unsafe extern "C" fn(GPointer, c_uint, *const c_char, *const GError, GPointer) -> Gboolean,
+                C,
+            >(on_load_failed),
+            null,
+        );
+        connect(
+            web,
+            "load-changed",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, c_uint, GPointer), C>(on_load_changed),
+            null,
+        );
+        connect(
+            web,
+            "insecure-content-detected",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, c_uint, GPointer), C>(on_insecure_content),
+            null,
+        );
+        let finder = (lib().webkit_web_view_get_find_controller)(web);
+        connect(
+            finder,
+            "found-text",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, c_uint, GPointer), C>(on_found),
+            web,
+        );
+        connect(
+            finder,
+            "failed-to-find-text",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer), C>(on_not_found),
+            web,
+        );
+    }
+}
+
+unsafe extern "C" fn on_decide_destination(download: GPointer, suggested: *const c_char, _: GPointer) -> Gboolean {
+    // SAFETY: the download WebKit passes, kept by our reference; its string.
+    let name = unsafe {
+        (lib().g_object_ref)(download);
+        c_string(suggested)
+    };
+    push_change(Change::Download(Download { download, name }));
+    // The destination comes later, from the program's answer.
+    1
+}
+
+unsafe extern "C" fn on_download_progress(download: GPointer, _: GPointer, _: GPointer) {
+    // SAFETY: the download the signal came from.
+    let f = unsafe { (lib().webkit_download_get_estimated_progress)(download) };
+    push_change(Change::DownloadProgress(download as usize, f));
+}
+
+unsafe extern "C" fn on_download_failed(download: GPointer, error: *const GError, _: GPointer) {
+    // SAFETY: WebKit's error, alive for this call.
+    let why = unsafe { if error.is_null() { String::new() } else { c_string((*error).message) } };
+    // A cancel is a failure to WebKit; to the program it is no error.
+    // SAFETY: as above.
+    let canceled = unsafe { !error.is_null() && (*error).code == 400 };
+    DOWNLOAD_ERRORS.with(|e| e.borrow_mut().insert(download as usize, if canceled { String::new() } else { why }));
+}
+
+unsafe extern "C" fn on_download_finished(download: GPointer, _: GPointer) {
+    let error = DOWNLOAD_ERRORS.with(|e| e.borrow_mut().remove(&(download as usize)));
+    // SAFETY: the download the signal came from; its string read at once.
+    let path = match &error {
+        Some(_) => String::new(),
+        None => unsafe { c_string((lib().webkit_download_get_destination)(download)) },
+    };
+    push_change(Change::DownloadDone(download as usize, path, error.unwrap_or_default()));
+}
+
+unsafe extern "C" fn on_download_started(_session: GPointer, download: GPointer, _: GPointer) {
+    type C = ffi::Callback;
+    let null = std::ptr::null_mut();
+    // SAFETY: the download WebKit passes; each handler has its signal's
+    // signature (WebKitDownload.h).
+    unsafe {
+        connect(
+            download,
+            "decide-destination",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, *const c_char, GPointer) -> Gboolean, C>(
+                on_decide_destination,
+            ),
+            null,
+        );
+        connect(
+            download,
+            "notify::estimated-progress",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer), C>(on_download_progress),
+            null,
+        );
+        connect(
+            download,
+            "failed",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, *const GError, GPointer), C>(on_download_failed),
+            null,
+        );
+        connect(
+            download,
+            "finished",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer), C>(on_download_finished),
+            null,
+        );
+    }
+}
+
+/// Downloads from every view (the default network session's), once.
+pub(crate) fn watch_downloads() {
+    // SAFETY: the default session lives as long as the process; the handler
+    // has download-started's signature.
+    unsafe {
+        let session = (lib().webkit_network_session_get_default)();
+        if !session.is_null() {
+            connect(
+                session,
+                "download-started",
+                std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer), ffi::Callback>(
+                    on_download_started,
+                ),
+                std::ptr::null_mut(),
+            );
+        }
+    }
+}
+
+impl WebView {
+    /// Cut, copy, paste and the like.
+    pub fn edit(&self, command: EditCommand) {
+        let name = match command {
+            EditCommand::Cut => "Cut",
+            EditCommand::Copy => "Copy",
+            EditCommand::Paste => "Paste",
+            EditCommand::SelectAll => "SelectAll",
+            EditCommand::Undo => "Undo",
+            EditCommand::Redo => "Redo",
+        };
+        let c = CString::new(name).expect("no NUL");
+        // SAFETY: our view and a C string.
+        unsafe { (lib().webkit_web_view_execute_editing_command)(self.web, c.as_ptr()) }
+    }
+
+    /// Finds `text`: again with the same text, the next match (or the one
+    /// before); empty text ends finding. Matches are told as `Found`.
+    pub fn find(&mut self, text: &str, case_sensitive: bool, backwards: bool) {
+        let lib = lib();
+        // SAFETY: our view's own find controller.
+        let finder = unsafe { (lib.webkit_web_view_get_find_controller)(self.web) };
+        if text.is_empty() {
+            // SAFETY: as above.
+            unsafe { (lib.webkit_find_controller_search_finish)(finder) };
+            self.find_text.clear();
+            return;
+        }
+        if text == self.find_text {
+            // SAFETY: as above.
+            unsafe {
+                if backwards {
+                    (lib.webkit_find_controller_search_previous)(finder)
+                } else {
+                    (lib.webkit_find_controller_search_next)(finder)
+                }
+            }
+            return;
+        }
+        const CASE_INSENSITIVE: u32 = 1 << 0;
+        const BACKWARDS: u32 = 1 << 3;
+        const WRAP_AROUND: u32 = 1 << 4;
+        let mut options = WRAP_AROUND;
+        if !case_sensitive {
+            options |= CASE_INSENSITIVE;
+        }
+        if backwards {
+            options |= BACKWARDS;
+        }
+        let Ok(t) = CString::new(text) else { return };
+        // SAFETY: as above, with a C string.
+        unsafe { (lib.webkit_find_controller_search)(finder, t.as_ptr(), options, 1000) };
+        self.find_text = text.to_string();
+    }
+
+    /// The top `points` are under the program's glass: the page is laid out
+    /// below them and scrolls under them. False: this WebKit lacks our patch.
+    pub fn set_top_inset(&self, points: f64) -> bool {
+        let Some(f) = lib().optional.webkit_web_view_set_obscured_content_insets else { return false };
+        // SAFETY: our view; the patch's function.
+        unsafe { f(self.web, points.max(0.0), 0.0, 0.0, 0.0) };
+        // WebKit draws again only what the page's new layout touches, and
+        // never the band above the document: what the last frames showed
+        // there would stay. A size change, undone at once, draws it all.
+        let (w, h, scale) = self.size;
+        if w > 1.0 && h > 1.0 {
+            self.resize(w, h - 1.0, scale);
+            self.resize(w, h, scale);
+        }
+        true
+    }
+
+    /// How the page came, `mixed` if some of it came over plain HTTP; None
+    /// while an HTTPS page has no certificate yet to judge.
+    pub fn security(&self, mixed: bool) -> Option<vergence_protocol::web::Security> {
+        use vergence_protocol::web::Security;
+        let uri = self.uri();
+        let scheme = uri.split(':').next().unwrap_or("").to_ascii_lowercase();
+        match scheme.as_str() {
+            "https" | "wss" => {
+                let (mut cert, mut errors): (GPointer, c_uint) = (std::ptr::null_mut(), 0);
+                // SAFETY: our view and out-pointers (the certificate is the view's own).
+                let has = unsafe { (lib().webkit_web_view_get_tls_info)(self.web, &mut cert, &mut errors) } != 0;
+                if !has || cert.is_null() {
+                    None
+                } else if errors != 0 {
+                    Some(Security::Broken)
+                } else if mixed {
+                    Some(Security::Mixed)
+                } else {
+                    Some(Security::Secure)
+                }
+            }
+            "http" | "ws" => Some(Security::Insecure),
+            _ => Some(Security::Local),
+        }
+    }
+
+    /// Where the pointer last was over the view, in its points.
+    pub fn pointer(&self) -> (f64, f64) {
+        self.pointer
+    }
+}
+
+/// The origin (scheme, host, port) of an address, as a permission question
+/// names the site: "https://maps.example", "http://localhost:8080".
+pub fn origin(uri: &str) -> String {
+    let Some((scheme, rest)) = uri.split_once("://") else { return uri.split(':').next().unwrap_or("").to_string() };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Credentials are never part of a site's name.
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    format!("{}://{}", scheme.to_ascii_lowercase(), host.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin;
+
+    #[test]
+    fn origins() {
+        assert_eq!(origin("https://Maps.Example/a/b?c#d"), "https://maps.example");
+        assert_eq!(origin("http://user:pw@localhost:8080/x"), "http://localhost:8080");
+        assert_eq!(origin("file:///home/u/a.html"), "file://");
+        assert_eq!(origin("about:blank"), "about");
+    }
+}

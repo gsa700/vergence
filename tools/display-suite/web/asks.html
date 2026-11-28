@@ -1,0 +1,30 @@
+<!doctype html><meta charset=utf-8><title>asks</title>
+<!-- The display suite's page for what a page asks of its program
+     (44-web-asks.sh): a select list, a link to a new window, the page's own
+     dialogs, a permission, a download, text to find, a field to edit. Each
+     answer is written into the title. Every control sits at a fixed place,
+     below a red bar the top inset moves. -->
+<style>
+body { margin: 0; font: 20px sans-serif; background: #ffffff }
+#bar { position: absolute; left: 0; top: 0; width: 100%; height: 40px; background: #e02020 }
+.b { position: absolute; left: 20px; width: 160px; height: 40px; font-size: 16px }
+#pick { position: absolute; left: 220px; top: 60px; width: 160px; height: 40px; font-size: 16px }
+#newwin { position: absolute; left: 220px; top: 120px; width: 160px; height: 40px; display: block; background: #20a040; color: #fff }
+#field { position: absolute; left: 220px; top: 180px; width: 200px; height: 36px; font-size: 18px }
+#text { position: absolute; left: 20px; top: 360px }
+</style>
+<div id=bar></div>
+<div id=mark style="position: absolute; left: 440px; top: 50px; width: 80px; height: 40px; background: #ff9900"></div>
+<button class=b style="top: 60px" onclick="alert('hello'); document.title = 'alerted'">alert</button>
+<button class=b style="top: 120px" onclick="document.title = 'confirm:' + confirm('sure?')">confirm</button>
+<button class=b style="top: 180px" onclick="document.title = 'prompt:' + prompt('name?', 'x')">prompt</button>
+<button class=b style="top: 240px" onclick="Notification.requestPermission().then(p => { document.title = 'notify:' + p })">notify</button>
+<a class=b style="top: 300px; display: block; background: #2060ff; color: #fff" href="data:text/plain,hello%20download" download="hello.txt">download</a>
+<select id=pick onchange="document.title = 'chose:' + this.value">
+  <option value=a>Apple</option>
+  <optgroup label=Citrus><option value=l>Lemon</option><option value=o>Orange</option></optgroup>
+  <option value=p disabled>Pear</option>
+</select>
+<a id=newwin href="https://example.org/new" target=_blank>new window</a>
+<input id=field oninput="document.title = 'typed:' + this.value">
+<p id=text>A needle, another needle, and a NEEDLE.</p>

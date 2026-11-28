@@ -20,8 +20,13 @@
 //! with the newest both speak ([`WebEvent::Welcome`]) or refuses. Inside the
 //! window changes are additive: new messages, new fields at the end of a
 //! message (the wire format ignores trailing bytes), nothing changed in
-//! meaning. Version 1 (2026-11-28): open, load, navigate, zoom, close; told the
-//! title, address, progress, history, the link under the pointer, a crash.
+//! meaning. Version 1 (2026-11-28): open, load, navigate, zoom, close, the top
+//! inset under a program's glass, editing commands, find, the answers to
+//! select lists, permissions, a page's dialogs and downloads; told the title,
+//! address, progress, history, security, the link under the pointer, load
+//! failures, new windows and close asked for, what a right click is on,
+//! select lists, permission requests, a page's dialogs, find's matches,
+//! downloads, a crash.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -61,6 +66,108 @@ impl Default for Policy {
         Policy { scripts: true }
     }
 }
+
+/// An editing command, on the page's focused field or its selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditCommand {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Undo,
+    Redo,
+}
+
+impl EditCommand {
+    fn to_wire(self) -> u8 {
+        self as u8
+    }
+
+    fn from_wire(v: u8) -> Result<EditCommand, WireError> {
+        Ok(match v {
+            0 => EditCommand::Cut,
+            1 => EditCommand::Copy,
+            2 => EditCommand::Paste,
+            3 => EditCommand::SelectAll,
+            4 => EditCommand::Undo,
+            5 => EditCommand::Redo,
+            _ => return Err(WireError::BadValue("edit command")),
+        })
+    }
+}
+
+/// How a page came: what the shield and the address field show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Security {
+    /// From this machine or made here (file, about, data): nothing to trust.
+    Local,
+    /// HTTPS with a certificate that checks out.
+    Secure,
+    /// HTTPS, but some of the page came over plain HTTP.
+    Mixed,
+    /// Plain HTTP.
+    Insecure,
+    /// HTTPS whose certificate does not check out.
+    Broken,
+}
+
+impl Security {
+    fn to_wire(self) -> u8 {
+        self as u8
+    }
+
+    fn from_wire(v: u8) -> Result<Security, WireError> {
+        Ok(match v {
+            0 => Security::Local,
+            1 => Security::Secure,
+            2 => Security::Mixed,
+            3 => Security::Insecure,
+            4 => Security::Broken,
+            _ => return Err(WireError::BadValue("security")),
+        })
+    }
+}
+
+/// A page's own dialog (JavaScript's alert, confirm, prompt; leaving a page
+/// that asks first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    Prompt,
+    BeforeUnload,
+}
+
+impl DialogKind {
+    fn to_wire(self) -> u8 {
+        self as u8
+    }
+
+    fn from_wire(v: u8) -> Result<DialogKind, WireError> {
+        Ok(match v {
+            0 => DialogKind::Alert,
+            1 => DialogKind::Confirm,
+            2 => DialogKind::Prompt,
+            3 => DialogKind::BeforeUnload,
+            _ => return Err(WireError::BadValue("dialog kind")),
+        })
+    }
+}
+
+/// One line of a page's select list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectItem {
+    pub label: String,
+    pub enabled: bool,
+    pub selected: bool,
+    /// A group's heading (an optgroup), not a choice.
+    pub group_label: bool,
+    /// A choice inside a group.
+    pub group_child: bool,
+}
+
+/// The most lines of a select list told (a page can make thousands).
+pub const MAX_SELECT_ITEMS: usize = 2000;
 
 /// From the program to vergence-web. `view` is the program's own number for
 /// a view, unique on its connection.
@@ -111,6 +218,46 @@ pub enum WebRequest {
     Close {
         view: u32,
     },
+    /// The top `points` of the view are under the program's glass (its tabs
+    /// and toolbar, frosted by the server): the page is laid out below them
+    /// and scrolls up under them.
+    TopInset {
+        view: u32,
+        points: f64,
+    },
+    /// Cut, copy, paste and the like, as the program's menus and keys ask.
+    Edit {
+        view: u32,
+        command: EditCommand,
+    },
+    /// Find `text` on the page: again with the same text for the next match
+    /// (or the one before, `backwards`); empty text ends finding. Answered
+    /// `Found`.
+    Find {
+        view: u32,
+        text: String,
+        case_sensitive: bool,
+        backwards: bool,
+    },
+    /// The answer to `SelectList`: the line chosen, or -1 for none.
+    Choose {
+        view: u32,
+        index: i32,
+    },
+    /// The answer to `PermissionRequested` or `ScriptDialog` number `ask`:
+    /// allowed (OK), or not; a prompt's text.
+    Answer {
+        view: u32,
+        ask: u32,
+        yes: bool,
+        text: String,
+    },
+    /// The answer to `Download`: where to save it (a full path), or empty to
+    /// cancel it. Sent again with an empty path, it cancels it while it runs.
+    SaveDownload {
+        download: u32,
+        path: String,
+    },
 }
 
 /// From vergence-web to the program.
@@ -136,6 +283,48 @@ pub enum WebEvent {
     Crashed { view: u32 },
     /// The view is gone: closed by the program, or its region went away.
     Closed { view: u32 },
+    /// How the page came, as it changes.
+    Security { view: u32, level: Security },
+    /// A page could not load (shown nothing new; the program says why).
+    LoadFailed { view: u32, uri: String, message: String },
+    /// The page asks for a new window or tab (a link with a target, or
+    /// window.open): the program opens one, or not. `user`: a click asked.
+    NewViewRequested { view: u32, uri: String, user: bool },
+    /// The page asks to be closed (window.close()).
+    CloseRequested { view: u32 },
+    /// A right click on the page at `x`, `y` (in the view's points): what is
+    /// under it, for the program's own menu (it acts with Edit, Load and its
+    /// own new views).
+    ContextMenu {
+        view: u32,
+        x: f64,
+        y: f64,
+        link: String,
+        image: String,
+        media: String,
+        editable: bool,
+        selection: bool,
+    },
+    /// A select list opened at that rectangle of the view: the program shows
+    /// its lines as its own menu and answers `Choose`.
+    SelectList { view: u32, x: f64, y: f64, width: f64, height: f64, items: Vec<SelectItem> },
+    /// The page asks for a permission (`kind`: geolocation, notifications,
+    /// camera, microphone, screen, clipboard, other) for `origin`. Answered
+    /// `Answer` with this `ask`; no answer by the view's close is no.
+    PermissionRequested { view: u32, ask: u32, kind: String, origin: String },
+    /// The page's own dialog: answered `Answer` with this `ask` (an alert's
+    /// answer is only that it was seen).
+    ScriptDialog { view: u32, ask: u32, kind: DialogKind, message: String, text: String },
+    /// How many matches `Find` found (0: none).
+    Found { view: u32, matches: u32 },
+    /// A download begins, waiting for `SaveDownload`: its number, its
+    /// address, the name the site suggests.
+    Download { view: u32, download: u32, uri: String, name: String },
+    /// How far a download is, 0 to 1.
+    DownloadProgress { download: u32, fraction: f64 },
+    /// A download ended: saved at `path`, or not (`error` says why; empty
+    /// error, empty path: canceled).
+    DownloadDone { download: u32, path: String, error: String },
 }
 
 mod op {
@@ -149,6 +338,12 @@ mod op {
     pub const STOP: u16 = 8;
     pub const ZOOM: u16 = 9;
     pub const CLOSE: u16 = 10;
+    pub const TOP_INSET: u16 = 11;
+    pub const EDIT: u16 = 12;
+    pub const FIND: u16 = 13;
+    pub const CHOOSE: u16 = 14;
+    pub const ANSWER: u16 = 15;
+    pub const SAVE_DOWNLOAD: u16 = 16;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -160,6 +355,18 @@ mod op {
     pub const HOVERED_LINK: u16 = 107;
     pub const CRASHED: u16 = 108;
     pub const CLOSED: u16 = 109;
+    pub const SECURITY: u16 = 110;
+    pub const LOAD_FAILED: u16 = 111;
+    pub const NEW_VIEW_REQUESTED: u16 = 112;
+    pub const CLOSE_REQUESTED: u16 = 113;
+    pub const CONTEXT_MENU: u16 = 114;
+    pub const SELECT_LIST: u16 = 115;
+    pub const PERMISSION_REQUESTED: u16 = 116;
+    pub const SCRIPT_DIALOG: u16 = 117;
+    pub const FOUND: u16 = 118;
+    pub const DOWNLOAD: u16 = 119;
+    pub const DOWNLOAD_PROGRESS: u16 = 120;
+    pub const DOWNLOAD_DONE: u16 = 121;
 }
 
 impl WebRequest {
@@ -195,6 +402,36 @@ impl WebRequest {
                 e
             }
             WebRequest::Close { view } => view_only(op::CLOSE, *view),
+            WebRequest::TopInset { view, points } => {
+                let mut e = Encoder::frame(op::TOP_INSET);
+                e.u32(*view).f64(*points);
+                e
+            }
+            WebRequest::Edit { view, command } => {
+                let mut e = Encoder::frame(op::EDIT);
+                e.u32(*view).u8(command.to_wire());
+                e
+            }
+            WebRequest::Find { view, text, case_sensitive, backwards } => {
+                let mut e = Encoder::frame(op::FIND);
+                e.u32(*view).str(text).bool(*case_sensitive).bool(*backwards);
+                e
+            }
+            WebRequest::Choose { view, index } => {
+                let mut e = Encoder::frame(op::CHOOSE);
+                e.u32(*view).i32(*index);
+                e
+            }
+            WebRequest::Answer { view, ask, yes, text } => {
+                let mut e = Encoder::frame(op::ANSWER);
+                e.u32(*view).u32(*ask).bool(*yes).str(text);
+                e
+            }
+            WebRequest::SaveDownload { download, path } => {
+                let mut e = Encoder::frame(op::SAVE_DOWNLOAD);
+                e.u32(*download).str(path);
+                e
+            }
         };
         e.finish()
     }
@@ -212,6 +449,14 @@ impl WebRequest {
             op::STOP => WebRequest::Stop { view: d.u32()? },
             op::ZOOM => WebRequest::Zoom { view: d.u32()?, level: finite(d.f64()?, "zoom")? },
             op::CLOSE => WebRequest::Close { view: d.u32()? },
+            op::TOP_INSET => WebRequest::TopInset { view: d.u32()?, points: finite(d.f64()?, "inset")? },
+            op::EDIT => WebRequest::Edit { view: d.u32()?, command: EditCommand::from_wire(d.u8()?)? },
+            op::FIND => {
+                WebRequest::Find { view: d.u32()?, text: d.str()?, case_sensitive: d.bool()?, backwards: d.bool()? }
+            }
+            op::CHOOSE => WebRequest::Choose { view: d.u32()?, index: d.i32()? },
+            op::ANSWER => WebRequest::Answer { view: d.u32()?, ask: d.u32()?, yes: d.bool()?, text: d.str()? },
+            op::SAVE_DOWNLOAD => WebRequest::SaveDownload { download: d.u32()?, path: d.str()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -242,6 +487,65 @@ impl WebEvent {
             WebEvent::HoveredLink { view, uri } => view_str(op::HOVERED_LINK, *view, uri),
             WebEvent::Crashed { view } => view_only(op::CRASHED, *view),
             WebEvent::Closed { view } => view_only(op::CLOSED, *view),
+            WebEvent::Security { view, level } => {
+                let mut e = Encoder::frame(op::SECURITY);
+                e.u32(*view).u8(level.to_wire());
+                e
+            }
+            WebEvent::LoadFailed { view, uri, message } => {
+                let mut e = Encoder::frame(op::LOAD_FAILED);
+                e.u32(*view).str(uri).str(message);
+                e
+            }
+            WebEvent::NewViewRequested { view, uri, user } => {
+                let mut e = Encoder::frame(op::NEW_VIEW_REQUESTED);
+                e.u32(*view).str(uri).bool(*user);
+                e
+            }
+            WebEvent::CloseRequested { view } => view_only(op::CLOSE_REQUESTED, *view),
+            WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection } => {
+                let mut e = Encoder::frame(op::CONTEXT_MENU);
+                e.u32(*view).f64(*x).f64(*y).str(link).str(image).str(media).bool(*editable).bool(*selection);
+                e
+            }
+            WebEvent::SelectList { view, x, y, width, height, items } => {
+                let mut e = Encoder::frame(op::SELECT_LIST);
+                e.u32(*view).f64(*x).f64(*y).f64(*width).f64(*height).count(items.len());
+                for i in items {
+                    e.str(&i.label).bool(i.enabled).bool(i.selected).bool(i.group_label).bool(i.group_child);
+                }
+                e
+            }
+            WebEvent::PermissionRequested { view, ask, kind, origin } => {
+                let mut e = Encoder::frame(op::PERMISSION_REQUESTED);
+                e.u32(*view).u32(*ask).str(kind).str(origin);
+                e
+            }
+            WebEvent::ScriptDialog { view, ask, kind, message, text } => {
+                let mut e = Encoder::frame(op::SCRIPT_DIALOG);
+                e.u32(*view).u32(*ask).u8(kind.to_wire()).str(message).str(text);
+                e
+            }
+            WebEvent::Found { view, matches } => {
+                let mut e = Encoder::frame(op::FOUND);
+                e.u32(*view).u32(*matches);
+                e
+            }
+            WebEvent::Download { view, download, uri, name } => {
+                let mut e = Encoder::frame(op::DOWNLOAD);
+                e.u32(*view).u32(*download).str(uri).str(name);
+                e
+            }
+            WebEvent::DownloadProgress { download, fraction } => {
+                let mut e = Encoder::frame(op::DOWNLOAD_PROGRESS);
+                e.u32(*download).f64(*fraction);
+                e
+            }
+            WebEvent::DownloadDone { download, path, error } => {
+                let mut e = Encoder::frame(op::DOWNLOAD_DONE);
+                e.u32(*download).str(path).str(error);
+                e
+            }
         };
         e.finish()
     }
@@ -261,14 +565,64 @@ impl WebEvent {
             op::HOVERED_LINK => WebEvent::HoveredLink { view: d.u32()?, uri: d.str()? },
             op::CRASHED => WebEvent::Crashed { view: d.u32()? },
             op::CLOSED => WebEvent::Closed { view: d.u32()? },
+            op::SECURITY => WebEvent::Security { view: d.u32()?, level: Security::from_wire(d.u8()?)? },
+            op::LOAD_FAILED => WebEvent::LoadFailed { view: d.u32()?, uri: d.str()?, message: d.str()? },
+            op::NEW_VIEW_REQUESTED => WebEvent::NewViewRequested { view: d.u32()?, uri: d.str()?, user: d.bool()? },
+            op::CLOSE_REQUESTED => WebEvent::CloseRequested { view: d.u32()? },
+            op::CONTEXT_MENU => WebEvent::ContextMenu {
+                view: d.u32()?,
+                x: finite(d.f64()?, "x")?,
+                y: finite(d.f64()?, "y")?,
+                link: d.str()?,
+                image: d.str()?,
+                media: d.str()?,
+                editable: d.bool()?,
+                selection: d.bool()?,
+            },
+            op::SELECT_LIST => {
+                let (view, x, y) = (d.u32()?, finite(d.f64()?, "x")?, finite(d.f64()?, "y")?);
+                let (width, height) = (finite(d.f64()?, "width")?, finite(d.f64()?, "height")?);
+                // Each line is at least its label's length and four flags.
+                let n = d.count(8)?;
+                if n > MAX_SELECT_ITEMS {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    items.push(SelectItem {
+                        label: d.str()?,
+                        enabled: d.bool()?,
+                        selected: d.bool()?,
+                        group_label: d.bool()?,
+                        group_child: d.bool()?,
+                    });
+                }
+                WebEvent::SelectList { view, x, y, width, height, items }
+            }
+            op::PERMISSION_REQUESTED => {
+                WebEvent::PermissionRequested { view: d.u32()?, ask: d.u32()?, kind: d.str()?, origin: d.str()? }
+            }
+            op::SCRIPT_DIALOG => WebEvent::ScriptDialog {
+                view: d.u32()?,
+                ask: d.u32()?,
+                kind: DialogKind::from_wire(d.u8()?)?,
+                message: d.str()?,
+                text: d.str()?,
+            },
+            op::FOUND => WebEvent::Found { view: d.u32()?, matches: d.u32()? },
+            op::DOWNLOAD => WebEvent::Download { view: d.u32()?, download: d.u32()?, uri: d.str()?, name: d.str()? },
+            op::DOWNLOAD_PROGRESS => {
+                WebEvent::DownloadProgress { download: d.u32()?, fraction: finite(d.f64()?, "progress")? }
+            }
+            op::DOWNLOAD_DONE => WebEvent::DownloadDone { download: d.u32()?, path: d.str()?, error: d.str()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
 
-    /// The view an event is about (None: Welcome).
+    /// The view an event is about (None: Welcome, and a download's later news).
     pub fn view(&self) -> Option<u32> {
         match self {
-            WebEvent::Welcome { .. } => None,
+            WebEvent::Welcome { .. } | WebEvent::DownloadProgress { .. } | WebEvent::DownloadDone { .. } => None,
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -277,7 +631,17 @@ impl WebEvent {
             | WebEvent::History { view, .. }
             | WebEvent::HoveredLink { view, .. }
             | WebEvent::Crashed { view }
-            | WebEvent::Closed { view } => Some(*view),
+            | WebEvent::Closed { view }
+            | WebEvent::Security { view, .. }
+            | WebEvent::LoadFailed { view, .. }
+            | WebEvent::NewViewRequested { view, .. }
+            | WebEvent::CloseRequested { view }
+            | WebEvent::ContextMenu { view, .. }
+            | WebEvent::SelectList { view, .. }
+            | WebEvent::PermissionRequested { view, .. }
+            | WebEvent::ScriptDialog { view, .. }
+            | WebEvent::Found { view, .. }
+            | WebEvent::Download { view, .. } => Some(*view),
         }
     }
 }
@@ -478,6 +842,13 @@ mod tests {
             WebRequest::Stop { view: 1 },
             WebRequest::Zoom { view: 1, level: 1.25 },
             WebRequest::Close { view: 2 },
+            WebRequest::TopInset { view: 1, points: 84.0 },
+            WebRequest::Edit { view: 1, command: EditCommand::SelectAll },
+            WebRequest::Find { view: 1, text: "suite".into(), case_sensitive: false, backwards: true },
+            WebRequest::Find { view: 1, text: String::new(), case_sensitive: true, backwards: false },
+            WebRequest::Choose { view: 1, index: -1 },
+            WebRequest::Answer { view: 1, ask: 7, yes: true, text: "a name".into() },
+            WebRequest::SaveDownload { download: 3, path: "/home/u/Downloads/a b.zip".into() },
         ]
     }
 
@@ -501,6 +872,60 @@ mod tests {
             WebEvent::HoveredLink { view: 1, uri: String::new() },
             WebEvent::Crashed { view: 1 },
             WebEvent::Closed { view: 1 },
+            WebEvent::Security { view: 1, level: Security::Broken },
+            WebEvent::LoadFailed { view: 1, uri: "https://nowhere.invalid/".into(), message: "not found".into() },
+            WebEvent::NewViewRequested { view: 1, uri: "https://example.org/b".into(), user: true },
+            WebEvent::CloseRequested { view: 1 },
+            WebEvent::ContextMenu {
+                view: 1,
+                x: 10.5,
+                y: 20.0,
+                link: "https://example.org/".into(),
+                image: String::new(),
+                media: String::new(),
+                editable: false,
+                selection: true,
+            },
+            WebEvent::SelectList {
+                view: 1,
+                x: 1.0,
+                y: 2.0,
+                width: 120.0,
+                height: 24.0,
+                items: vec![
+                    SelectItem {
+                        label: "Fruit".into(),
+                        enabled: false,
+                        selected: false,
+                        group_label: true,
+                        group_child: false,
+                    },
+                    SelectItem {
+                        label: "Pear".into(),
+                        enabled: true,
+                        selected: true,
+                        group_label: false,
+                        group_child: true,
+                    },
+                ],
+            },
+            WebEvent::PermissionRequested {
+                view: 1,
+                ask: 2,
+                kind: "geolocation".into(),
+                origin: "https://maps.example".into(),
+            },
+            WebEvent::ScriptDialog {
+                view: 1,
+                ask: 3,
+                kind: DialogKind::Prompt,
+                message: "Your name?".into(),
+                text: "Dave".into(),
+            },
+            WebEvent::Found { view: 1, matches: 4 },
+            WebEvent::Download { view: 1, download: 5, uri: "https://example.org/a.zip".into(), name: "a.zip".into() },
+            WebEvent::DownloadProgress { download: 5, fraction: 0.5 },
+            WebEvent::DownloadDone { download: 5, path: "/tmp/a.zip".into(), error: String::new() },
         ] {
             assert_eq!(WebEvent::decode(&frame(&m.encode().unwrap())).unwrap(), m);
         }
