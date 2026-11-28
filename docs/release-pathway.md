@@ -131,7 +131,17 @@ the packages (1), not before:
    AppImage for proprietary apps.
 5. **The installer's engine takes the OS as a back end** from the start:
    Void first, FreeBSD later (pkgbase into ZFS on GELI). A choice for
-   users, and the way out if Void ever has to be replaced.
+   users, and the way out if Void ever has to be replaced. **Raspberry Pi
+   OS** joins as a back end (Dave, 2026-11-28: "a live image that would
+   build an OS with FreeBSD, Void, Raspberry Pi!, and maybe others, then
+   put Vergence as the OS surface. That allows for unique base system
+   configurations and disk layouts (encryption, partitions etc.)"): each
+   back end its own base configuration and disk layout, Vergence the same
+   surface on all. On the Pi the start differs (its firmware boots its own
+   image, not an ISO): Raspberry Pi OS Lite (64-bit, headless) written
+   first, then Vergence's install script there, until our image does both.
+   Its software source is Debian's and Raspberry Pi's (apt, systemd and
+   logind), so the script and the packages gain a Debian side.
 6. **Rewind comes back** here, on the layout the installer made (Btrfs on
    Void, ZFS on FreeBSD).
 

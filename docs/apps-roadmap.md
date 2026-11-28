@@ -703,7 +703,17 @@ bridge. Our own apps are unaffected: they never use Wayland on Vergence
 
 Dave's Pi 5: **8 GB, PoE HAT, NVMe**. A spike once the browser settles:
 Vergence on 64-bit ARM, Linux only for now (FreeBSD's Pi 5 support has no
-GPU driver yet, as far as we know).
+GPU driver yet, as far as we know). **The base: Raspberry Pi OS Lite
+(64-bit, headless)** (Dave, 2026-11-28), then Vergence installed by a script
+there: the first of the installer's back ends beyond Void and FrereBSD
+(docs/release-pathway.md §4.5). Raspberry Pi's own kernel, firmware, NVMe
+boot, PoE HAT fan and the Mesa v3d it maintains, so the first look tests our
+GPU path against the driver the hardware is tuned for. Our side: built and
+installed on the box (as Hubble and kepler), install.sh gaining a Debian
+side (apt's names, systemd); our patched WebKit built for aarch64 there or
+cross-built (Debian's WPE is another version, without our inset patch, and
+vergence-web refuses a layout it was not written for), so Navigate comes
+after the desktop, Terminal, Edit and AlbumWall.
 
 - *What should just work*: the GPU renderer asks for OpenGL ES 3.0 through
   EGL and GBM (vergence-render gl.rs); the Pi 5's VideoCore VII under Mesa's
@@ -714,8 +724,7 @@ GPU driver yet, as far as we know).
   engine can scan out; the frost shader's cost at 4K on a modest GPU (a
   cheaper setting if needed); building our `wpewebkit` package for aarch64
   (hours natively; cross-building to look at).
-- *First look*: Void's Pi 5 support (kernel, firmware, booting from NVMe) and
-  Mesa's v3d version there; then the server on the console, the display
-  suite headless, AlbumWall as a music kiosk.
+- *First look*: Raspberry Pi OS Lite on the NVMe, the server on the console,
+  the display suite headless, AlbumWall as a music kiosk.
 - *Why*: a test of how portable Vergence is, a small quiet machine for
   AlbumWall, and an ARM box in the lab beside techbench, Hubble and kepler.
