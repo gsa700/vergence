@@ -698,3 +698,24 @@ bridge. Our own apps are unaffected: they never use Wayland on Vergence
   (Qt is built for it); GTK's backends are internal, much harder (Firefox
   rides on GTK).
 - *When*: after the browser. A milestone doc with questions and leans first.
+
+## Vergence on a Raspberry Pi 5 (Dave, 2026-11-28)
+
+Dave's Pi 5: **8 GB, PoE HAT, NVMe**. A spike once the browser settles:
+Vergence on 64-bit ARM, Linux only for now (FreeBSD's Pi 5 support has no
+GPU driver yet, as far as we know).
+
+- *What should just work*: the GPU renderer asks for OpenGL ES 3.0 through
+  EGL and GBM (vergence-render gl.rs); the Pi 5's VideoCore VII under Mesa's
+  v3d does ES 3.1. The Pi shows with one device (vc4) and draws with another
+  (v3d), which the GPUs milestone's shown-by / drawn-by split already
+  handles. Our code is Rust and our own parts: an aarch64 target.
+- *What to expect to fight*: the buffer layouts (modifiers) the Pi's display
+  engine can scan out; the frost shader's cost at 4K on a modest GPU (a
+  cheaper setting if needed); building our `wpewebkit` package for aarch64
+  (hours natively; cross-building to look at).
+- *First look*: Void's Pi 5 support (kernel, firmware, booting from NVMe) and
+  Mesa's v3d version there; then the server on the console, the display
+  suite headless, AlbumWall as a music kiosk.
+- *Why*: a test of how portable Vergence is, a small quiet machine for
+  AlbumWall, and an ARM box in the lab beside techbench, Hubble and kepler.
