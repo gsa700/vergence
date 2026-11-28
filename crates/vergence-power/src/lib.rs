@@ -385,7 +385,7 @@ pub fn duration_text(minutes: u32) -> String {
 mod pci_tests {
     use super::*;
 
-    /// kepler's UHD 630 as FreeBSD's sysctls give it.
+    /// An Intel UHD 630 as FreeBSD's sysctls give it.
     #[test]
     fn freebsd_gpu_readings() {
         let pnp = "vendor=0x8086 device=0x3e92 subvendor=0x17aa subdevice=0x3136 class=0x030000";
@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn a_battery_that_speaks_in_charge() {
-        // Hubble's ASUS A32-K55, discharging at 1.2 A.
+        // An ASUS A32-K55, discharging at 1.2 A.
         let root = fake_sys(&[
             ("ACAD/type", "Mains"),
             ("ACAD/online", "0"),

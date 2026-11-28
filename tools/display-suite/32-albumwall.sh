@@ -1,4 +1,4 @@
-# AlbumWall milestone 1, step 9 (docs/albumwall-milestone-1.md): AlbumWall
+# AlbumWall milestone 1, step 9: AlbumWall
 # for Vergence on a small library made here (five albums of Hymie's
 # tone16.flac with tags written in, colored covers beside four of them, one
 # under 300 pixels, one album with none; the fixture's own embedded picture

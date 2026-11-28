@@ -303,15 +303,15 @@ mod tests {
 
     #[test]
     fn vdms_login_state_is_read() {
-        let st = parse_login_state("login-screen=on\tautologin=-\tallowed=derickson").unwrap();
+        let st = parse_login_state("login-screen=on\tautologin=-\tallowed=alice").unwrap();
         assert!(st.login_screen);
         assert_eq!(st.autologin, None);
-        assert_eq!(st.allowed, Ok("derickson".into()));
+        assert_eq!(st.allowed, Ok("alice".into()));
         let st = parse_login_state(
-            "login-screen=off\tautologin=derickson\tallowed=no: storage here is encrypted (dm-0 (LUKS2)): x",
+            "login-screen=off\tautologin=alice\tallowed=no: storage here is encrypted (dm-0 (LUKS2)): x",
         )
         .unwrap();
-        assert_eq!(st.autologin.as_deref(), Some("derickson"));
+        assert_eq!(st.autologin.as_deref(), Some("alice"));
         assert!(st.allowed.unwrap_err().starts_with("storage here is encrypted"));
         assert!(parse_login_state("no: nonsense").is_none());
     }

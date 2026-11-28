@@ -1,5 +1,5 @@
 //! The app menu (app settings milestone 1): what opens from a window's app
-//! button, for every app. One rule for every app (see docs/app-settings-milestone-1.md): the
+//! button, for every app. One rule for every app (app settings milestone 1): the
 //! app button is the app, a right click is the thing under the pointer (a
 //! pane, a tab, a selection), the title bar is the window. So the menu holds
 //! only what an app puts in it (its `featured` commands: New window, New
@@ -438,8 +438,8 @@ pub fn height(lines: &[Line]) -> i32 {
 pub struct State {
     pub typed: String,
     /// The search field's caret and the other end of its selection, as
-    /// byte offsets in `typed`, so it edits as a real text field does (see
-    /// docs/apps-roadmap.md): the same where nothing is selected.
+    /// byte offsets in `typed`, so it edits as a real text field does (the
+    /// apps roadmap): the same where nothing is selected.
     pub caret: usize,
     pub anchor: usize,
     /// The chosen line of the top level (or of the results while searching).

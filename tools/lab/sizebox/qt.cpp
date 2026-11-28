@@ -1,6 +1,6 @@
 // Qt 6 size box: 200 x 200 device-independent pixels, magenta on white.
 // resize, not setFixedSize: a fixed-size window kept its old size when moved
-// to a monitor with another scale (found 2026-11-06), cutting the box off.
+// to a monitor with another scale, cutting the box off.
 #include <QApplication>
 #include <QPainter>
 #include <QWidget>

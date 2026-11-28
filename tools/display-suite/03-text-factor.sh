@@ -1,5 +1,5 @@
 # Text on a scaled screen: a 27" 4K (calculated 1.69) at 133% and at its
-# default 200% tells its windows text 1.0x. Until 2026-11-19 a text factor
+# default 200% tells its windows text 1.0x. Once a text factor
 # made it 1.06x and 0.96x ("Text on scaled screens", removed: each screen's
 # scale and Accessibility's Size are the controls).
 scenario() {

@@ -1,10 +1,10 @@
-// Text for the server's own drawing (title bars, 2026-11-07).
+// Text for the server's own drawing (title bars).
 //
 // One line of text, rasterized with ab_glyph (pure Rust) straight into an
 // output's physical pixels, so it is sharp at every monitor's scale: each
 // monitor gets its own raster, drawn 1:1. The font is the desktop's: the family
 // and size of Gtk/FontName in ~/.config/vergence/settings.toml (vergd's file,
-// "Sans 10" on Hubble), found with fc-match; sizes are in points (1/72 in at the
+// "Sans 10" for example), found with fc-match; sizes are in points (1/72 in at the
 // reference 96 units per inch, like GTK). Kerning, no shaping: enough for window
 // titles in Latin scripts; full shaping comes with the real text stack (Vello).
 

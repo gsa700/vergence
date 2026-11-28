@@ -1,4 +1,4 @@
-// Scale and position of each screen (2026-11-08; the settings app's Screens
+// Scale and position of each screen (the settings app's Screens
 // overview and each screen's Display section write them).
 //
 // ~/.config/vergence/desktop.toml:
@@ -19,14 +19,14 @@
 //
 // SCALE: the default is the screen's native pixels where possible, for the
 // most sharpness, since most people have one screen (see
-// docs/settings-milestone-2.md). A screen's
+// settings milestone 2). A screen's
 // default is calculated as the whitepaper says (§3, Contract 1: its pixels and
 // millimeters from the EDID, and how far away it is, a built-in laptop panel
 // assumed at laptop distance, everything else at desk distance), then snapped
 // to the nearest whole number when that is within 25%: whole numbers are sharp
 // in every toolkit and need no resampling, and most single monitors get 1x,
 // their native pixels. A scale chosen on the screen's page replaces the
-// default. The size preference (Accessibility; until 2026-11-17 also on the
+// default. The size preference (Accessibility; once also on the
 // Screens overview, where it read as a scale) multiplies every screen.
 // Positions are in points. A setup without an arrangement is laid out left to
 // right, tops aligned, in the order they were connected; screens the
@@ -192,8 +192,8 @@ pub struct Scales {
     pub shown: f64,
     pub default: f64,
     pub base: f64,
-    /// Text drawn this much larger than its size says: always 1 since
-    /// 2026-11-19 (bus v21's Configure::text kept, so no new bus version).
+    /// Text drawn this much larger than its size says: always 1 now
+    /// (bus v21's Configure::text kept, so no new bus version).
     pub text: f64,
     /// The calculated scale over the base (1 when the EDID has no size).
     pub text_ratio: f64,
@@ -224,8 +224,8 @@ const WHOLE_SLACK: f64 = 0.08;
 /// For "the same size on every screen": the scale on the pixel grid nearest
 /// `exact` (p/q with q of 8 or less, in 120ths) if within SAME_SIZE_SLACK,
 /// else `exact` (in 120ths); but a whole number within WHOLE_SLACK first.
-/// kepler: its 14" 4K at 3.2833 (no grid) becomes 3.25 (3 is 9% off); its
-/// ASUS at 1.0703 becomes 1 (it was 1.0667 before WHOLE_SLACK).
+/// A 14" 4K panel at 3.2833 (no grid) becomes 3.25 (3 is 9% off); an
+/// ASUS monitor at 1.0703 becomes 1 (it was 1.0667 before WHOLE_SLACK).
 pub fn on_grid_near(exact: f64) -> f64 {
     let whole = exact.round().max(1.0);
     if (whole - exact).abs() <= WHOLE_SLACK * exact {
@@ -302,9 +302,9 @@ mod tests {
 
     #[test]
     fn same_size_lands_on_the_grid_when_near() {
-        // kepler's 14" 4K: 3.2833 has no grid; 3.25 (13/4) is 1% off.
+        // A 14" 4K panel: 3.2833 has no grid; 3.25 (13/4) is 1% off.
         assert_eq!(on_grid_near(3.2833), 3.25);
-        // Its ASUS: 1.0703; a whole number within 8% wins (it looks sharper).
+        // An ASUS monitor: 1.0703; a whole number within 8% wins (it looks sharper).
         assert_eq!(on_grid_near(1.0703), 1.0);
         assert_eq!(on_grid_near(2.15), 2.0);
         // Beyond 8% the grid or the exact scale, as before.
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn text_is_drawn_at_its_size_on_every_screen() {
-        // techbench's LG (calculated 1.69) chosen at 133%: text as given; the
+        // An LG monitor (calculated 1.69) chosen at 133%: text as given; the
         // ratio is still told. An old desktop.toml's text-strength is ignored.
         let c = cfg("[displays]\ntext-strength = 0.5\n[[displays.screen]]\nid = \"lg\"\nscale = 1.3333333333\n");
         let s = c.scale_for("lg", "DP-1", (3840, 2160), Some((600, 340)));

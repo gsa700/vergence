@@ -5,7 +5,7 @@
 use super::*;
 
 /// A page's icon in the sidebar: colored rounded squares with a white mark, as macOS's, so a
-/// page is found by color and shape at a glance (see docs/settings-milestone-1.md).
+/// page is found by color and shape at a glance (settings milestone 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
     WiFi,

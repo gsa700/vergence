@@ -10,12 +10,11 @@
 //! again), so nothing the viewer sends reaches the server unchecked.
 //!
 //! With no session of this user's running, and Vergence Remote on in their
-//! settings, it starts one with no monitors (remote milestone 1, step 6;
-//! Dave: "log in remotely and have no active session on the server side.
-//! Like ssh can do, but with the vergence desktop"): `vergence-session
-//! --monitorless`, at the viewer's size and scale, in a session of its own
-//! so it stays when the viewer goes (his ham club's remote station: "the
-//! apps need to stay running"). SSH has already said who the person is.
+//! settings, it starts one with no monitors (remote milestone 1, step 6:
+//! logged in remotely with no active session on the server side, as ssh can,
+//! but with the desktop): `vergence-session --monitorless`, at the viewer's
+//! size and scale, in a session of its own so it stays when the viewer goes
+//! (a remote station's apps need to stay running). SSH has already said who the person is.
 
 use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::net::UnixStream;
@@ -48,9 +47,8 @@ fn enabled() -> bool {
 fn start_session(px: (u32, u32), scale: f32) -> Result<std::path::PathBuf, String> {
     // vergence-session beside this program (installed together), never one
     // found elsewhere, and only one that knows --monitorless: an older one
-    // ignores the option and starts on the real monitors (2026-11-23, on
-    // Hubble beside a running session: six failed tries and its log rotated
-    // away). VERGENCE_SESSION for the tests.
+    // ignores the option and starts on the real monitors (beside a running
+    // session: six failed tries and its log rotated away). VERGENCE_SESSION for the tests.
     let session = match std::env::var_os("VERGENCE_SESSION") {
         Some(s) => std::path::PathBuf::from(s),
         None => std::env::current_exe()

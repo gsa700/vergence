@@ -167,7 +167,7 @@ fn main() {
         // "nothing yet" instead of waiting on the server for more, so the
         // relay goes back to waiting on both sides. With it, the helper sat
         // in SSL_read while the program's request waited unread, and the
-        // server waited for the request (now and then, on techbench).
+        // server waited for the request (now and then).
         SSL_CTX_ctrl(ctx, SSL_CTRL_CLEAR_MODE, SSL_MODE_AUTO_RETRY, std::ptr::null_mut());
     }
     vergence_decode::confine_allowing(24 * 3600, &[7, 39, 271]);

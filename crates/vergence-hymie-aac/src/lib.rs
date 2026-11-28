@@ -17,7 +17,7 @@
 //! www.nero.com.
 //!
 //! Rule: this crate is used ONLY by its own helper program, never linked into vergence-hymie or
-//! any app (see docs/preview-milestone-1.md).
+//! any app (see preview milestone 1).
 
 mod aac;
 mod tables;

@@ -104,7 +104,7 @@ pub fn disks_of(table: &[Mount]) -> Vec<PathBuf> {
         // and not while it is a drive ejected and still plugged in (the
         // same device node as when it was ejected: FreeBSD does not power
         // a stick off, so an ejected stick would stay listed; see
-        // docs/files-milestone-3.md).
+        // files milestone 3).
         let mounted: Vec<&Path> = table.iter().map(|m| m.at.as_path()).collect();
         let ejected = ejected_now();
         let on_images = labels_on_images(&label_providers());
@@ -281,7 +281,7 @@ pub fn network_mounts() -> Vec<PathBuf> {
 /// Every drive now, as the server lists it (drives milestone 1): the disks
 /// where drives are mounted (and, on FreeBSD, the drives the automounter
 /// lists before they are mounted), then the network's mounts. A disk of the
-/// machine's own (shown, as Explorer does; docs/drives-milestone-1.md) cannot be
+/// machine's own (shown, as Explorer does; drives milestone 1) cannot be
 /// ejected; everything else can.
 pub fn scan() -> Vec<DriveInfo> {
     let table = mounts();

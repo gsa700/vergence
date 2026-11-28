@@ -1,7 +1,7 @@
 //! Close-Up, the picture viewer: a file's contents in full, in a standalone app.
 //!
-//! The step after File Viewer's Preview (files milestone 1, step 5; docs/files-milestone-1.md
-//! §4), connected to the file manager by file type association (see docs/apps-roadmap.md).
+//! The step after File Viewer's Preview (files milestone 1, step 5
+//! §4), connected to the file manager by file type association (see the apps roadmap).
 //!
 //! - **Pictures** (decoded apart by vergence-decode's helper, never in this process): fitted to
 //!   the window, or at any zoom (scroll or the keys, about the pointer), panned by dragging, a
@@ -13,7 +13,7 @@
 //! - **Text**: shown read-only in the toolkit's text area, with "Open in Text Editor".
 //! - **Anything else**: says what it is and offers the app chosen for it.
 //! - **Windows**: one process (hand.rs), one file a window, no tabs (see
-//!   docs/files-milestone-2.md). A file dropped on a window takes its place; files handed over
+//!   files milestone 2). A file dropped on a window takes its place; files handed over
 //!   or chosen in Open… open in the window if it shows nothing, else each in a window of its own.
 //! - **Preview** (`--preview FILE`): one file in a small window, for File Viewer's space bar;
 //!   Space or Escape closes it, Enter opens it in full.

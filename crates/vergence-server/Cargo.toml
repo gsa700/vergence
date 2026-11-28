@@ -6,8 +6,8 @@ license.workspace = true
 publish.workspace = true
 description = "Vergence's Wayland server (phase 2): one authority over the screens and the input"
 
-# Started from Smithay's smallvil example (MIT, LICENSE-smithay.txt), 2026-11-07.
-# Smithay is pinned to the commit that built and ran on Hubble (FreeBSD 15.1) in step 0.
+# Started from Smithay's smallvil example (MIT, LICENSE-smithay.txt).
+# Smithay is pinned to the commit that built and ran on FreeBSD 15.1 in step 0.
 
 [dependencies]
 vergence-config.workspace = true
@@ -16,7 +16,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 bitflags = "2.2.1"
 xcursor = "0.3"
-# xkbcommon used directly (seat milestone 1, step 3; Dave 2026-11-12): the same
+# xkbcommon used directly (seat milestone 1, step 3): the same
 # library and version Smithay builds on, for our own xkb state (keys.rs).
 xkbcommon = { version = "0.9", default-features = false }
 vergence-profile.workspace = true

@@ -1331,7 +1331,7 @@ type NameQueues = HashMap<String, VecDeque<(u32, u32)>>;
 /// takes a name as its own at NameAcquired, and a watcher of the same name on
 /// the same connection that sees NameOwnerChanged after that takes it for
 /// someone else's. WirePlumber's device reservation did just that on our
-/// bus, and left no sound output but Dummy Output (2026-11-22).
+/// bus, and left no sound output but Dummy Output.
 fn request_name(names: &mut NameQueues, id: u32, name: &str, flags: u32) -> (u32, Vec<NameEvent>) {
     let q = names.entry(name.to_string()).or_default();
     let Some(&(owner, owner_flags)) = q.front() else {

@@ -747,7 +747,7 @@ impl Layout<'_> {
                 };
                 // Taller than its place: the scroll bar shows, and a child as
                 // wide as the place leaves it a gutter on the right, so nothing
-                // sits under the bar (see docs/settings-milestone-2.md).
+                // sits under the bar (settings milestone 2).
                 let mut w = w;
                 if natural > rect.h && matches!(child.width, Length::Fill(_)) {
                     w = (w - SCROLL_GUTTER).max(0.0);

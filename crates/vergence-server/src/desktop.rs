@@ -1,4 +1,4 @@
-// The desktop (files milestone 1, step 9; docs/files-milestone-1.md §6:
+// The desktop (files milestone 1, step 9, §6:
 // included as Windows does it). The icons of ~/Desktop
 // are drawn by File Viewer in a window of the Desktop kind (bus v17,
 // `vergence-files --desktop`, app id vergence-desktop), which the server
@@ -13,7 +13,7 @@
 // desktop.toml `[desktop] icons = false` (Settings > Desktop), and starts it
 // again whenever it exits (so tools/install.sh can stop the old program and
 // the new one comes up, and a crash comes back too; see
-// docs/drives-milestone-1.md), up to five times a minute, never while the
+// drives milestone 1), up to five times a minute, never while the
 // session exits.
 //
 // Super+D (the seat's ShowDesktop): every window minimized out of the way;

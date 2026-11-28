@@ -1,4 +1,4 @@
-//! The elevation prompt (docs/elevation-milestone-1.md): vdm asks, over the
+//! The elevation prompt (elevation milestone 1): vdm asks, over the
 //! session's standing connection, for the person to approve one named
 //! action a program asked for. The server draws it as it draws the log out
 //! dialog (every screen dimmed, a panel in front of everything, every key

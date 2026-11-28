@@ -86,7 +86,7 @@ pub fn peer_pid(stream: &UnixStream) -> Option<u32> {
 
 /// Whether process `pid` has a virtual terminal (a console of this machine)
 /// as its controlling terminal: so it was started by someone at the machine,
-/// not over ssh or from cron (security review 2026-11-16, finding 4). Linux:
+/// not over ssh or from cron (security review, finding 4). Linux:
 /// `/proc/<pid>/stat`'s tty_nr, major 4 and minor 1 to 63; FreeBSD: ps's tt
 /// column ("v0" for ttyv0).
 pub fn on_console(pid: u32) -> bool {

@@ -1,4 +1,4 @@
-//! Snapping (docs/windows-milestone-1.md, step 2): which part of a screen a
+//! Snapping (windows milestone 1, step 2): which part of a screen a
 //! window dragged to its edge goes to, as plain arithmetic the server applies.
 //!
 //! The pointer, not the window, decides: within [`EDGE`] points of a screen's
@@ -20,7 +20,7 @@ pub const CORNER: i32 = 24;
 /// The room between snapped windows, and between them and the screen's
 /// edges, where the settings keep it: a little buffer, as between the
 /// terminal's split panes; 6 points is too much, about half that is right
-/// (see docs/windows-milestone-1.md).
+/// (windows milestone 1).
 pub const GAP: i32 = 3;
 
 /// A part of a screen.
@@ -198,7 +198,7 @@ pub fn beside(screens: &[Rect], at: usize, right: bool) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-/// Super with an arrow (docs/windows-milestone-1.md, "Keys for windows"):
+/// Super with an arrow (windows milestone 1, "Keys for windows"):
 ///
 /// - Left and Right snap to that half; from one half the other way to the
 ///   other half, and on from there to the far half of the screen beside, so
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn screens_overlapping_or_apart_by_a_point_still_share_their_edge() {
-        // Hubble's nested pair at scale 1.125: 854 wide, the next starting at 853.
+        // A nested pair at scale 1.125: 854 wide, the next starting at 853.
         let l = Rect::new(0, 0, 854, 928);
         let r = Rect::new(853, 0, 854, 928);
         assert_eq!(zone_at(853.0, 400.0, l, &[l, r]), Some((Zone::Right, true)));

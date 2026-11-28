@@ -247,7 +247,7 @@ fn a_drop_on_a_sidebar_place_goes_into_it_and_between_rows_is_a_shortcut() {
         let h = if matches!(lines[i], Line::Head(_)) { HEAD_H } else { ROW_H };
         top + h * share
     };
-    // The middle of "Downloads": into it (Dave: it made a shortcut).
+    // The middle of "Downloads": into it (it used to make a shortcut).
     assert_eq!(drop_at(&lines, row(2, 0.5)), Drop::Into(2));
     // Its top and bottom quarters: a shortcut before it, or after it.
     assert_eq!(drop_at(&lines, row(2, 0.1)), Drop::Between(1));

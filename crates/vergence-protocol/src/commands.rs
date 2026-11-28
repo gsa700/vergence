@@ -113,7 +113,7 @@ impl Role {
 /// now; `checked`: a switch, on or off (None: not a switch); `featured`: one
 /// of the app's everyday few, shown on the menu's first panel (the rest are
 /// under All commands, as in GNOME Terminal's menu; see
-/// docs/app-settings-milestone-1.md).
+/// app settings milestone 1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Command {
     pub id: u32,

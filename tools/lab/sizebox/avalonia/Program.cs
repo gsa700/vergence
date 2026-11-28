@@ -1,5 +1,5 @@
 // Avalonia size box: 200 x 200 device-independent pixels, magenta on white.
-// FreeBSD needs what BsdProbe found (2026-11-04): Avalonia's platform
+// FreeBSD needs what BsdProbe found: Avalonia's platform
 // detection configures nothing, so X11, Skia and HarfBuzz are set
 // explicitly; and Avalonia.X11 calls epoll in "libc", so "libc" is mapped
 // to libc-epoll.so (an empty library linked to epoll-shim), copied next to

@@ -6,10 +6,10 @@ license.workspace = true
 publish.workspace = true
 description = "AlbumWall for Vergence: a wall of every album you own, played gaplessly, on vergence-ui and Hymie"
 
-# AlbumWall rebuilt in Rust (docs/albumwall-milestone-1.md): it looks and works
+# AlbumWall rebuilt in Rust (albumwall milestone 1): it looks and works
 # as the Avalonia AlbumWall does. Its library rules, colors and icon are ported
-# from that app's own code, which Dave wrote and brings under Vergence's
-# license as its author (as Hymie's decoders were, preview milestone 1).
+# from that app's own code, which its author brings under Vergence's
+# license (as Hymie's decoders were, preview milestone 1).
 [dependencies]
 vergence-config.workspace = true
 vergence-hymie.workspace = true

@@ -151,7 +151,7 @@ impl Highlight for Markdown {
         }
         // A list item's status, carried through its indented lines (a done
         // wish's notes): Edit draws the item on a ground of its own (lib.rs
-        // `ground`; Dave's wish list, 2026-11-27).
+        // `ground`).
         let held = if state.0.first() == Some(&NORMAL) { state.0.get(1).copied().unwrap_or(0) } else { 0 };
         *state = State(vec![NORMAL, item_ground(line, held)]);
         if at_start && line.trim_end() == "---" {
@@ -509,7 +509,7 @@ mod tests {
         v.iter().any(|(t, k)| t == text && *k == kind)
     }
 
-    /// Items by their status mark, their indented notes with them (Dave's wish list).
+    /// Items by their status mark, their indented notes with them (a wish list).
     #[test]
     fn grounds_by_status() {
         use crate::Ground;

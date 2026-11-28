@@ -83,7 +83,7 @@ impl Terminal {
             // typed (Claude Code's own terminal setup sends this for
             // Shift+Enter) and a shell as Return. Not CSI 13;2u: a program
             // that never asked for those sequences (bash) would print them.
-            // Dave, 2026-11-26: Shift+Return was a plain Return here.
+            // Shift+Return was once a plain Return here.
             sym::RETURN | KP_ENTER if (m.shift || m.alt) && !m.ctrl => return Some(b"\x1b\r".to_vec()),
             sym::RETURN | KP_ENTER => return Some(b"\r".to_vec()),
             sym::BACKSPACE => return Some(if m.ctrl { vec![0x08] } else { vec![0x7f] }),
@@ -434,7 +434,7 @@ impl Terminal {
                     return self
                         .show_tab(if forward { (self.shown + 1) % n } else { (self.shown + n - 1) % n }, window);
                 }
-                // Ctrl+V pastes, with Shift or without (see docs/toolkit-milestone-1.md). The control
+                // Ctrl+V pastes, with Shift or without (toolkit milestone 1). The control
                 // character it used to send (the shell's "take the next key as it is") is
                 // given up for it.
                 if m.ctrl && !m.alt && letter('v') {

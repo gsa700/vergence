@@ -1,4 +1,4 @@
-//! AlbumWall for Vergence (docs/albumwall-milestone-1.md): a wall of every
+//! AlbumWall for Vergence (albumwall milestone 1): a wall of every
 //! album you own, rebuilt in Rust on the toolkit and Hymie, looking and
 //! working as the Avalonia AlbumWall does.
 //!
@@ -31,7 +31,7 @@ use reading::{Outcome, Reader};
 use vergence_albumwall::colors::{self, Ground};
 
 /// The name as it is drawn where it is lettering, not text (the Avalonia app's
-/// App.Wordmark): a Greek alpha for the A, Dave's "aWall", "for first or best".
+/// App.Wordmark): a Greek alpha for the A, "aWall", for first or best.
 /// Only where the name is looked at; whatever a screen reader, a search or
 /// another program reads says "AlbumWall". Written as an escape: in many
 /// editor fonts an alpha and an "a" look alike.
@@ -275,8 +275,7 @@ struct AlbumWall {
     /// A word for the status line for a moment (the play mode just chosen).
     said: Option<(String, std::time::Instant)>,
     /// The meters' needles and when they last moved. They move while music
-    /// plays, in front or not (Dave, 2026-11-26: "they should work all the
-    /// time"), and rest, asking for nothing, when it stops or pauses.
+    /// plays, in front or not, and rest, asking for nothing, when it stops or pauses.
     needles: [vumeter::Needle; 2],
     /// The playing song's words, the next one's read ahead.
     words: Words,
@@ -290,7 +289,7 @@ struct AlbumWall {
     /// Where the pointer was last pressed (the library menu opens there).
     pressed_at: (f32, f32),
     /// When music was last asked for: the play bar is coming up, so an album
-    /// opened now is centered above it (Dave, 2026-11-27: the wall came
+    /// opened now is centered above it (otherwise the wall comes
     /// back off by about the play bar).
     bar_coming: std::cell::Cell<Option<std::time::Instant>>,
     /// The wall follows the music (the Avalonia app's MainWindow.PlayMode):
@@ -483,7 +482,7 @@ impl AlbumWall {
         // The servers signed in to, before anything of a server's is played:
         // picking up where it was left loads a song as soon as the library
         // is read (it found no server, and played nothing, when they were
-        // told only after: 2026-11-27).
+        // told only after).
         vergence_albumwall::subsonic::register(self.libraries.list.iter().filter_map(|l| l.server.clone()).collect());
         // A music server: its login, and HTTPS through the helper.
         let server = self
@@ -784,15 +783,15 @@ impl AlbumWall {
         // The play bar floats over the wall's foot, just above the bottom bar.
         // The tree keeps one shape whether or not it is there: the toolkit
         // knows an element by its place, and the wall moved into or out of a
-        // stack was a new scroll, rebuilt from somewhere else (Dave,
-        // 2026-11-26: an album started, the wall went to the top; one ended,
-        // it "scrolled itself to the F section").
+        // stack was a new scroll, rebuilt from somewhere else (an album
+        // started and the wall went to the top; one ended and it scrolled
+        // itself somewhere else).
         // It slides up from behind the bottom bar and back down (620 ms, as
         // the Avalonia bar's TransportSlide): a clipping panel as tall as
         // the part of it out so far, the bar's top in it.
         // A press on the bar's bare parts stays on the bar: under it, a blank
         // drawing that takes the pointer and does nothing with it, so the click
-        // does not fall through to the tile under the bar (Dave, 2026-11-27: it
+        // does not fall through to the tile under the bar (it
         // selected whatever was under it). Its buttons are above it.
         let bar = bar.map(|b| {
             stack(vec![
@@ -1625,8 +1624,8 @@ impl AlbumWall {
     /// Album `i` pressed: it unfolds under its row (the wall gliding to
     /// center it); pressed again, it folds; an album in the row just above
     /// the open panel or just under it takes the panel over where it stands,
-    /// its contents changing, pointing up or down at it (Dave's idea,
-    /// 2026-10-08, in the Avalonia app: no rolling up, scrolling and
+    /// its contents changing, pointing up or down at it (as in the
+    /// Avalonia app: no rolling up, scrolling and
     /// unfolding another); anywhere else, the ordinary fold and unfold.
     fn press(&mut self, i: usize) {
         let reduced = self.reduced();
@@ -1706,8 +1705,8 @@ impl AlbumWall {
     /// bar's height left out), its top at the top when it is taller than
     /// that; a panel pointing down at the row under it is centered together
     /// with that row, and when both cannot fit the row wins, at the bottom.
-    /// Dave, 2026-11-27: the album and its panel were centered as one block,
-    /// leaving the panel low ("I still had to scroll up a bit").
+    /// Centering the album and its panel as one block left the panel low,
+    /// still to be scrolled up a bit.
     fn panel_target(&self, row_top: f32, tile_h: f32, full: f32, down: bool) -> f32 {
         let view = self.view_height();
         let target = if down {
@@ -2047,9 +2046,8 @@ impl AlbumWall {
     }
 
     /// Escape: out of whatever was last gone into: the tracks back to their
-    /// cover first (the wall's own key), then full screen ("in full screen it
-    /// should return to the normal window on first press", Dave
-    /// 2026-10-14), the search, the box, the album.
+    /// cover first (the wall's own key), then full screen (back to the normal
+    /// window on the first press), the search, the box, the album.
     fn escape(&mut self, window: &mut Window) -> bool {
         let typing = self.focus.as_deref() == Some("search");
         if let (Some(_), Some(k), false) = (self.track, self.keyed, typing) {
@@ -2256,8 +2254,8 @@ impl Program for AlbumWall {
     /// TopBar, 44 points, as ApplyGround colors it): the library's bar color,
     /// its edge as the rule, "αlbumWall" with the α in the library's hue
     /// (App.Wordmark; the title stays "AlbumWall", what is read out); the
-    /// window's buttons and app menu stay the desktop's (Dave, 2026-11-27: "a
-    /// merger"; "we just need our logo in place of the standard title").
+    /// window's buttons and app menu stay the desktop's (a merger: the
+    /// app's logo in place of the standard title).
     fn bar(&self) -> Option<vergence_ui::Bar> {
         let g = self.ground();
         let hex = |c: colors::Rgb| (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32;
@@ -2337,8 +2335,7 @@ impl Program for AlbumWall {
             }
             Msg::GoToPlaying => {
                 // The play bar's cover: back to the playing album, opened, or
-                // brought back into sight if it is open already (Dave,
-                // 2026-11-27: "click cover takes you back to it").
+                // brought back into sight if it is open already.
                 if let Some((_, a)) = self.playing {
                     self.strayed = false;
                     self.follow_pending = false;
@@ -2396,7 +2393,7 @@ impl Program for AlbumWall {
 
     /// The window coming to the front: a library no watcher covers (a
     /// share; any library on FreeBSD for now) is looked at again, at most
-    /// once a minute (Dave, 2026-11-25: "the lean is fine").
+    /// once a minute (simple on purpose: enough for a library that changes now and then).
     fn saw(&mut self, input: &vergence_widgets::Input) {
         if let vergence_widgets::Input::Button { pressed: true, x, y, .. } = input {
             self.pressed_at = (*x, *y);

@@ -3,10 +3,10 @@ use std::net::TcpListener;
 
 #[test]
 fn addresses_are_read() {
-    let u = Url::parse("http://10.0.1.5:4533/rest/ping?u=dave&f=json").unwrap();
+    let u = Url::parse("http://10.20.30.40:4533/rest/ping?u=alice&f=json").unwrap();
     assert_eq!(
         (u.https, u.host.as_str(), u.port, u.path.as_str()),
-        (false, "10.0.1.5", 4533, "/rest/ping?u=dave&f=json")
+        (false, "10.20.30.40", 4533, "/rest/ping?u=alice&f=json")
     );
     let u = Url::parse("https://Music.Example.com").unwrap();
     assert_eq!((u.https, u.host.as_str(), u.port, u.path.as_str()), (true, "music.example.com", 443, "/"));
@@ -33,7 +33,7 @@ fn addresses_are_read() {
 #[test]
 fn the_local_network() {
     let local = [
-        "10.0.1.5",
+        "10.20.30.40",
         "172.16.0.1",
         "172.31.255.255",
         "192.168.1.10",

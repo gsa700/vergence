@@ -260,7 +260,7 @@ pub fn size_of(items: &[PathBuf]) -> u64 {
 pub fn compress(items: &[PathBuf], to: &Path, progress: &Progress) -> io::Result<()> {
     let dir = to.parent().ok_or_else(|| io::Error::other("no folder"))?;
     // The hidden file made here, new (never one already there, never through
-    // a link: the review, 2026-11-23), and written through its descriptor.
+    // a link), and written through its descriptor.
     let (part, file) = hidden_file(dir, &to_name(to))?;
     let r = (|| {
         let mut w = Writer::new(To::File(file), Format::Zip)?;

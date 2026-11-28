@@ -1,6 +1,6 @@
 //! The calculator's arithmetic: exact decimal numbers and the reading of what is typed.
 //!
-//! The library half of the `vergence-calc` app (tools milestone 1, docs/tools-milestone-1.md),
+//! The library half of the `vergence-calc` app (tools milestone 1),
 //! kept apart from the window so it is tested on its own. The window is main.rs, on
 //! vergence-widgets, vergence-ui and vergence-look; this half uses no other crate.
 //!

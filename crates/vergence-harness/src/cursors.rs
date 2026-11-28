@@ -1,6 +1,5 @@
 // `vergence-harness cursors <dir>`: Vergence's pointers as an Xcursor theme
-// (direction D of the design canvas https://claude.ai/artifact/KE2ECDjA9NM5YR2yCEYyQ3;
-// our own set instead of Adwaita's, see docs/apps-roadmap.md). The classic
+// (our own set instead of Adwaita's). The classic
 // black arrow with a white rim, with color only where it means something:
 // accent heads on the resize arrows, a six-color disc of our own that turns
 // for busy, badges for copy, not allowed and help.

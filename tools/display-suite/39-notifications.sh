@@ -18,7 +18,7 @@ scenario() {
     # rect <n>: the card's x, y, width, height (vctl notes, newest first).
     rect() { vctl notes | sed -n "${1}p" | sed -nE 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/p'; }
     send Firefox "Download finished" "report-2026.pdf is in your Downloads folder, ready to open." 1 '["open", "Open"]'
-    send Backup "The disk is nearly full" "Only 2 GB is left on NASBOX: the next backup may not fit." 2
+    send Backup "The disk is nearly full" "Only 2 GB is left on the backup disk: the next backup may not fit." 2
     sleep 0.8
     vctl notes > "$OUT/notes-top-right.txt"
     set -- $(rect 1) 0 0 0 0

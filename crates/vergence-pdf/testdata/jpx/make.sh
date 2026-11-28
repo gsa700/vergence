@@ -1,8 +1,8 @@
 #!/bin/bash
 set -e
 # Makes the JPEG 2000 test files (jpx.rs tests) from synthetic pictures with
-# OpenJPEG's tools (opj_compress, opj_decompress; on Hubble only, never
-# shipped). The pictures are made here, nothing of anyone's.
+# OpenJPEG's tools (opj_compress, opj_decompress; on a dev machine only,
+# never shipped). The pictures are made here, nothing of anyone's.
 mkdir -p ~/jpxfix && cd ~/jpxfix && rm -f -- *
 python3 - <<'EOF'
 import math

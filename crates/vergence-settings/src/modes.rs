@@ -3,7 +3,7 @@
 // `[[displays.screen]] mode = "3840x2160@60"`, which the server sets only if
 // the monitor offers it. A new mode asks "Keep this resolution?" and goes back
 // by itself after 15 s unless kept, closing the dialog included, so a mode
-// the monitor cannot show never strands anyone (see docs/settings-milestone-2.md).
+// the monitor cannot show never strands anyone (settings milestone 2).
 
 use std::time::{Duration, Instant};
 
@@ -37,7 +37,7 @@ pub fn rates(modes: &[ModeInfo], size: (u32, u32)) -> Vec<ModeInfo> {
 
 /// "60 Hz", "59.94 Hz (video)": a rate a thousandth below a whole one
 /// (59.94, 29.97, 23.976, 119.88) is television's, kept for video that is
-/// made at it, and labeled so (see docs/settings-milestone-2.md).
+/// made at it, and labeled so (settings milestone 2).
 pub fn rate_words(mhz: u32) -> String {
     if mhz % 1000 == 0 {
         return format!("{} Hz", mhz / 1000);

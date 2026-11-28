@@ -1,5 +1,5 @@
 // The server's own keyboard state (seat milestone 1, step 3: xkbcommon used
-// directly; see docs/seat-milestone-1.md).
+// directly).
 //
 // Smithay's keyboard keeps an xkb state for Wayland and X11 windows; this is a
 // second one from the same keymap and the same keys, for everything else: the
@@ -146,7 +146,7 @@ mod tests {
     /// Every letter the seat decides on reaches it as that letter, in either
     /// case (Super+L once came through as Other). The lights follow the locks
     /// (a mini keyboard's Num Lock light, left on from boot and never set by
-    /// us, kept its letters typing keypad digits; see docs/vdm-milestone-1.md).
+    /// us, kept its letters typing keypad digits; vdm milestone 1).
     #[test]
     fn the_lights_follow_the_locks() {
         use super::Keys;

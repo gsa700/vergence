@@ -1,6 +1,6 @@
 [package]
 name = "vergence-bar"
-description = "The window bar every Vergence window has: buttons where the desktop's layout puts them, a title or tabs with a +; laid out, hit-tested and drawn in one place for the server and the toolkit alike (docs/bar-milestone-1.md)"
+description = "The window bar every Vergence window has: buttons where the desktop's layout puts them, a title or tabs with a +; laid out, hit-tested and drawn in one place for the server and the toolkit alike"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

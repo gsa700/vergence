@@ -1,4 +1,4 @@
-//! Scaling (milestone 4, docs/milestone-4.md): the scale of each monitor,
+//! Scaling (milestone 4): the scale of each monitor,
 //! derived from its physical size, and the numbers for Mode A.
 //!
 //! The unit is the CSS reference pixel: one pixel at 96 dpi seen from
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn worked_examples() {
-        // ASUS VS229 (Hubble): 102 ppi -> 1.06 -> 1.0.
+        // ASUS VS229: 102 ppi -> 1.06 -> 1.0.
         let a = derive((1920, 1080), Some((475, 267)), D, 1.0);
         assert!((a.ppi.unwrap() - 102.0).abs() < 1.0, "{a:?}");
         assert_eq!(a.scale, 1.0);

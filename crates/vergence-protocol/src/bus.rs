@@ -10,29 +10,29 @@
 //! Version 1 has the bus itself and two topics: the monitors
 //! ([`Topic::Outputs`]) and the desktop settings ([`Topic::Settings`]); and
 //! notifications ([`ClientMsg::Notify`]), whose events go only to the client
-//! that made them. Version 2 (2026-11-12, bar milestone 1): the server
+//! that made them. Version 2 (bar milestone 1): the server
 //! draws every native window's bar; `Create` lost `own_frame`, and the
-//! window's own Move and Resize requests are gone. Version 3 (2026-11-13,
-//! look milestone 1): a window may draw under its bar (`UnderBar`), and
+//! window's own Move and Resize requests are gone. Version 3 (look
+//! milestone 1): a window may draw under its bar (`UnderBar`), and
 //! `Configure` carries the `inset` it draws there; a tab may be marked
-//! `alert` (its program runs as the superuser). Version 4 (2026-11-14,
-//! window styles milestone 1): a window says its kind, whether it is modal,
-//! and its smallest and largest size (`Style`). Version 5 (2026-11-14): a
+//! `alert` (its program runs as the superuser). Version 4 (window
+//! styles milestone 1): a window says its kind, whether it is modal,
+//! and its smallest and largest size (`Style`). Version 5: a
 //! bar may carry the program's own buttons and say where its title starts
-//! (`Bar::Tools`), their presses heard as `BarButton`. Version 6
-//! (2026-11-14): the server tells a window the wallpaper's color behind it
+//! (`Bar::Tools`), their presses heard as `BarButton`. Version 6:
+//! the server tells a window the wallpaper's color behind it
 //! (`Tint`), for a window that mixes a little of it into its grounds.
-//! Version 7 (2026-11-14, settings milestone 1): the input devices
+//! Version 7 (settings milestone 1): the input devices
 //! ([`Topic::Inputs`]): those present and the kinds the machine has had, so
 //! the settings app shows a Touchpad or Touchscreen page once there is one.
-//! Version 8 (2026-11-14, GPUs milestone 1): each screen says which GPU shows
+//! Version 8 (GPUs milestone 1): each screen says which GPU shows
 //! it and which draws it (`OutputInfo::shown_by`, `drawn_by`). Version 9
-//! (2026-11-14, settings milestone 2): each screen lists its modes and which
+//! (settings milestone 2): each screen lists its modes and which
 //! is running (`OutputInfo::modes`, `mode`); window memory's apps can be
 //! listed and forgotten (`ListPlaces`, `ForgetPlaces`, `Places`). Version 10
-//! (2026-11-14, app settings milestone 1): a window's commands for its app
+//! (app settings milestone 1): a window's commands for its app
 //! menu (`WinRequest::Commands`, `WinEvent::Command`, crate::commands) and
-//! its bar style (`WinRequest::BarStyle`). Version 11 (the same evening):
+//! its bar style (`WinRequest::BarStyle`). Version 11:
 //! a command can be `featured`, one of the app's everyday few on the
 //! menu's first panel. Version 12 (tools milestone 1): a window may ask for
 //! a size (`WinRequest::Size`); the server decides. Version 13: Force
@@ -91,14 +91,14 @@
 //! drawn blurred; the renderers draw it as a picture (vergence-render's layers.rs).
 //! Version 44 (AlbumWall milestone 2, step 6: Now Playing): a tile's card may carry a
 //! `tile::Picture` (the cover art; a camera snapshot, a radar image), drawn by the server.
-//! Version 45 (Now Playing, Dave: AlbumWall's buttons): `tile::ControlKind::Icon`, a round
+//! Version 45 (Now Playing, AlbumWall's buttons): `tile::ControlKind::Icon`, a round
 //! button with a transport glyph; a run of them stands in one row. A tile may show an
 //! icon from the theme (`Tile::icon`) with a glyph over its corner (`Tile::badge`).
-//! Version 46 (AlbumWall's bar as its Avalonia app's, Dave): `window::Bar::Brand`, the title
+//! Version 46 (AlbumWall's bar as its Avalonia app's): `window::Bar::Brand`, the title
 //! as the program's name, bold and larger, beside the window's buttons.
-//! Version 47 (AlbumWall's bar, its old look with our controls, Dave): `Bar::Brand` may
+//! Version 47 (AlbumWall's bar, its old look with our controls): `Bar::Brand` may
 //! carry a `window::BrandLook`, the program's own ground, rule, ink and bar height.
-//! Version 48 (AlbumWall's wordmark, Dave: "our logo in place of the standard title"):
+//! Version 48 (AlbumWall's wordmark, its logo in place of the standard title):
 //! `BrandLook::mark`, the name as lettering in place of the title, and `lead`, its first
 //! letter's color.
 //! Version 49 (web milestone 2: web views inside other programs' windows):
@@ -416,8 +416,8 @@ pub struct OutputInfo {
     pub modes: Vec<ModeInfo>,
     pub mode: u32,
     /// The screen's calculated scale over its base scale (version 22): how
-    /// much smaller than calculated its text is. Information only since
-    /// 2026-11-19: the text factor it once drove is gone (always 1).
+    /// much smaller than calculated its text is. Information only now:
+    /// the text factor it once drove is gone (always 1).
     pub text_ratio: f64,
 }
 

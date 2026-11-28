@@ -1,5 +1,5 @@
 //! The wall's arithmetic (the Avalonia app's ComputeLayout and AlbumVm;
-//! docs/albumwall-milestone-1.md, step 4): how many covers a row holds and
+//! albumwall milestone 1, step 4): how many covers a row holds and
 //! how large they are, and the color a tile shows until its cover comes.
 //!
 //! **A row fills the window exactly.** There is no size control (it replaced
@@ -69,8 +69,7 @@ pub fn placeholder(album_artist: &str, title: &str) -> Rgb {
 /// The place a row up (`rows` < 0) or down from place `at` on a wall of
 /// `count` albums in `cols` columns (the Avalonia app's MoveRow). Off the
 /// top row it stays (clamping took Up from anywhere in the top row to the
-/// first album: "I hit the up arrow from alice in chains and it move to
-/// acdc", Dave, 2026-10-22); down onto a short last row with nothing
+/// first album, from Alice in Chains to AC/DC); down onto a short last row with nothing
 /// straight below goes to its last album; down from the last row stays.
 pub fn row_move(at: usize, rows: isize, cols: usize, count: usize) -> usize {
     let cols = cols.max(1) as isize;

@@ -1,6 +1,6 @@
 //! One analog VU meter, drawn and moved like the real thing (the Avalonia
-//! AlbumWall's VuMeter.cs, Dave's pick from the front-panel mockups,
-//! 2026-09-28: the pair of analog meters with "a vintage yellow(ed) look",
+//! AlbumWall's VuMeter.cs, the pick from the front-panel mockups:
+//! the pair of analog meters with "a vintage yellow(ed) look",
 //! no L and R).
 //!
 //! - **The face** is the mockup's: a cream-to-amber glow, dark brown ink, a
@@ -12,7 +12,7 @@
 //! - **Its needle has weight.** A VU meter reaches 99% of a step in 300 ms
 //!   with a little over 1% overshoot: a spring and a damper chasing the
 //!   level (13.5 rad/s, damping 0.77), stepped in small steps.
-//! - **0 VU at -10 dBFS of RMS**: measured on Dave's library, average levels
+//! - **0 VU at -10 dBFS of RMS**: measured on a real library, average levels
 //!   run -17 to -10 dBFS with bursts to -5, so the loud records swing around
 //!   0 and the quiet ones sit lower, as a meter should show them.
 //! - **The battery** (CONTRIBUTING.md): a needle at rest asks for nothing;

@@ -1,6 +1,6 @@
 //! Vergence's text editor: a native plain-text editor with tabs, autocomplete and line numbers.
 //!
-//! Editor milestone 1, docs/editor-milestone-1.md: an editor like TextEdit on the Mac or GNOME's
+//! Editor milestone 1: an editor like TextEdit on the Mac or GNOME's
 //! Text Editor. Plain text for now (other formats, such as Markdown and RTF, later), on the
 //! toolkit's text area.
 //!

@@ -27,7 +27,7 @@ pub fn agents_settings(d: &toml::Table) -> (bool, i64) {
 }
 
 /// desktop.toml's `[remote] enabled`: whether Vergence Remote may reach this
-/// computer (remote milestone 1; off by default, Dave 2026-11-23).
+/// computer (remote milestone 1; off by default).
 pub fn remote_enabled(d: &toml::Table) -> bool {
     d.get("remote").and_then(|a| a.as_table()).and_then(|t| t.get("enabled")).and_then(|v| v.as_bool()).unwrap_or(false)
 }

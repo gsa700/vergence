@@ -10,7 +10,7 @@
 # 17-days story, Terminal, Settings > Appearance); no third-party programs.
 # PNGs land in OUTDIR (default ~/.cache/vergence-lab/hero); look at them before use.
 # The README's picture (docs/screenshots/desktop.jpg) is dusk-default, the
-# desktop as shipped (Dave, 2026-11-22), made 2560 wide at JPEG quality 85.
+# desktop as shipped, made 2560 wide at JPEG quality 85.
 # Variations are <wallpaper>-<style>; style default is App default.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
@@ -40,7 +40,7 @@ vctl() { "$ROOT/tools/vctl" "$@"; }
 fresh() {
     tools/vergence-headless stop >/dev/null 2>&1
     rm -rf "$H/.local/state" "$H/.cache/vergence-lab/shots" "$H/.config/vergence/desktop.toml"
-    # A 27-inch 4K screen, as on techbench.
+    # A 27-inch 4K screen.
     tools/vergence-headless start --screen "3840x2160 597x336@60" >/dev/null 2>&1 || { echo "hero: no session" >&2; exit 1; }
     eval "$(tools/vergence-headless env)"
     printf '\n%s\n' "$1" >> "$H/.config/vergence/desktop.toml"

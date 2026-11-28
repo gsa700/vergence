@@ -85,8 +85,8 @@ impl Terminal {
         let selected = self.front().is_some_and(|s| lock(&s.screen).selection.is_some());
         let several = self.tabs.len() > 1;
         // The app menu holds the terminal's own few (the app button is the app;
-        // a pane's and a tab's commands are on their right click; see
-        // docs/app-settings-milestone-1.md); the rest are listed under Keyboard shortcuts.
+        // a pane's and a tab's commands are on their right click; app
+        // settings milestone 1); the rest are listed under Keyboard shortcuts.
         let percent = format!("{}%", (self.zoom * 100.0).round());
         let list = vec![
             C::role(cmd::SETTINGS, Role::Settings),

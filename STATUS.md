@@ -1,12 +1,12 @@
 # Where Vergence stands
 
-The one status page (updated 2026-11-26). Each milestone's plan and progress
+The one status page. Each milestone's plan and progress
 is in docs/<area>-milestone-N.md; the order of work and its reasons are in
 the whitepaper's §9 (docs/Vergence-Whitepaper.md); wishes and what comes
-after are in docs/apps-roadmap.md.
+after are in the roadmap.
 
 Vergence runs as the daily desktop on Void Linux and FreeBSD machines (Void
-first since 2026-11-22), Intel graphics first; NVIDIA works as a second GPU
+first), Intel graphics first; NVIDIA works as a second GPU
 through Mesa; AMD is not tested yet; NVIDIA's own driver waits for explicit
 sync.
 
@@ -17,67 +17,65 @@ sync.
   was marked as the superuser's (the server now reads each client's user
   and process from the socket itself); Terminal's Shift+Return sends Escape
   then Return (a new line in Claude Code).
-- **AlbumWall milestone 2** (docs/albumwall-milestone-2.md): steps 1 to 4
-  built 2026-11-26/27: HTTP and TLS (vergence-http, vergence-tls through
+- **AlbumWall milestone 2** (albumwall milestone 2): steps 1 to 4
+  built: HTTP and TLS (vergence-http, vergence-tls through
   the system's OpenSSL), a Navidrome server as a library, playing from it,
-  lyrics; matched to the Avalonia app's layout on Dave's word. Bus v43:
+  lyrics; matched to the Avalonia app's layout. Bus v43:
   blurred groups in scenes and opacity for any toolkit element. Next: step
   5, MPRIS.
-- **Vergence Remote** (docs/remote-milestone-1.md, for 0.5.0): steps 1 to 5
-  and the first part of step 6 built (2026-11-23); paused for AlbumWall.
+- **Vergence Remote** (remote milestone 1, for 0.5.0): steps 1 to 5
+  and the first part of step 6 built; paused for AlbumWall.
   Left: the desk login taking the monitorless session onto the monitors,
-  and full screen for every app (proposed, waiting for Dave's word).
-- **The Hardware app** (docs/hardware-readings-milestone-1.md, on branch
+  and full screen for every app (proposed).
+- **The Hardware app** (hardware readings milestone 1, on branch
   `hw-core-grid`, not merged): the per-core grid in the chip's real shape,
-  Details, the About summary, built on techbench 2026-11-26; the readings
+  Details, the About summary, built; the readings
   only root may read behind Advanced (a read lease through vdm) planned and
-  answered. Continued here when Dave picks it up.
+  answered.
 
 Closed since v0.3.0, all in 0.4.0:
 
-- **AlbumWall milestone 1** (docs/albumwall-milestone-1.md, 2026-11-26):
+- **AlbumWall milestone 1** (albumwall milestone 1):
   AlbumWall for Vergence, rebuilt in Rust on the toolkit and Hymie, looking
   and working as the Avalonia AlbumWall: a folder library, the wall, albums
   unfolding in place, gapless playback at each file's own rate with
   ReplayGain, the play bar and VU meters, colors from the covers, search,
   the keyboard, its Settings, the app menu.
-- **Edit syntax milestone 1** (docs/edit-syntax-milestone-1.md, 2026-11-26):
+- **Edit syntax milestone 1** (edit syntax milestone 1):
   syntax colors by file type and each language's words in completion,
   languages added by definition files.
-- **Frost milestone 1** (docs/frost-milestone-1.md, 2026-11-25): frosted
+- **Frost milestone 1** (frost milestone 1): frosted
   glass behind a see-through terminal, its bar the window's glass, its text
   running up under the bar blurred.
 - Bus v42: a window told when it cannot be seen, so it can stop drawing
   (Mind the battery, CONTRIBUTING.md).
 
 **v0.3.0 released 2026-11-23**, closing two milestones the same day after
-Dave's hands-on passes on techbench:
+hands-on passes:
 
-- **Archive milestone 1** (docs/archive-milestone-1.md): FileView extracts
+- **Archive milestone 1** (archive milestone 1): FileView extracts
   archives (a double click, Extract Here, Extract To…) and Compress makes a
   .zip, through libarchive in a confined helper (vergence-unpack); reviewed
   independently twice (two link escapes found and closed). Later: an
   archive browsed as a folder, Space previewing its list, passwords.
-- **Terminal on the agent interface** (docs/terminal-agent-milestone-1.md),
+- **Terminal on the agent interface** (terminal agent milestone 1),
   with the fixes from its pass (the Dockworker's text kept in its slot, the
   agent tile gone after a stop, a closed tab's grant ended). **The agent
-  layer is frozen** (Dave, 2026-11-22): no new agent features unless
+  layer is frozen**: no new agent features unless
   day-to-day use asks; maintained and reviewed; the meaning tree keeps
   growing for accessibility and testing; revisit after about a month of real
-  use. Typing stays (Dave, 2026-11-23): its use is a person who cannot type,
+  use. Typing stays: its use is a person who cannot type,
   helped by voice; the safeguards that assume hands are the known work for a
   voice milestone (the milestone doc, "Why typing stays").
 
-Earlier: sound for other programs on Void (docs/sound-milestone-1.md, in
+Earlier: sound for other programs on Void (sound milestone 1, in
 v0.2.1: the session starts PipeWire; our D-Bus edge's name signals in
-dbus-daemon's order); packaging and defaults milestones 1 (2026-11-22).
-Every tag gets a GitHub Release (Dave, 2026-11-23: the 0.2.0 and 0.2.1
-releases were added late).
+dbus-daemon's order); packaging and defaults milestones 1.
+Every tag gets a GitHub Release.
 
 ## Next
 
-1. **Vergence Remote** (for 0.5.0), the rest of it (docs/remote-milestone-1.md, redrafted 2026-11-23
-   with Dave): an app to use a Vergence machine from another as if at it
+1. **Vergence Remote** (for 0.5.0), the rest of it (remote milestone 1, redrafted): an app to use a Vergence machine from another as if at it
    (a KVM for use, not hardware), over SSH (WireGuard as the path), our own
    protocol only: display lists and compressed pixels, input, clipboard,
    files by SFTP, the login screen, the Dockworker's "viewing" tile, no
@@ -86,8 +84,8 @@ releases were added late).
    milestone's encoder. Answered (all leans); building.
 2. **AlbumWall milestone 2**: Navidrome (the TLS borrowing question),
    lyrics, MPRIS and the media keys, compact mode, the other meters, the
-   equalizer (docs/albumwall-milestone-1.md, "Later").
-3. **The web component** (docs/web-milestone-1.md, -2.md): WebKit (WPE)
+   equalizer (albumwall milestone 1, "Later").
+3. **The web component** (web milestone 1, -2.md): WebKit (WPE)
    behind a platform of our own, as the session's web service; programs
    place web views in regions of their windows, which the server
    composites. Milestone 1 done; milestone 2 building (regions, the glass
@@ -128,40 +126,39 @@ each milestone doc lists what is left.
 
 ## Known issues
 
-- **kepler's live session hangs the GPU when the workspace tests run there**
-  (2026-11-23: drm-kmod "GPU HANG ... context reset" in vergence-server and
+- **On FreeBSD (UHD 630), a live session hangs the GPU when the workspace tests
+  run on the same machine** (drm-kmod "GPU HANG ... context reset" in vergence-server and
   vergence-files right after two test runs, and when a new FileView met an
   old server after an install without a restart): stretched textures, blank
-  windows. Run kepler's tests under tools/test-guard.sh; install a server
+  windows. Run the tests there under tools/test-guard.sh; install a server
   change only with a restart. To do: skip the GPU tests while a session
   runs on the box; tools/lab/fetch-gpu-reports.sh looks in ~/gpu-reports
   while tools/gpu-report.sh writes /root/gpu-reports (it found nothing).
 
 - **The dock's tiles are marked changed every frame** though their pixels
-  stay the same (found 2026-11-23 by the remote view's damage: a 240x48
+  stay the same (found by the remote view's damage: a 240x48
   strip of tiles damaged ~60 times a second on a still desktop). Monitors
   redraw that strip for nothing (power); remote views send nothing for it
   (a pull sends only pixels that differ).
 
-- **Avalonia apps on Wayland show the old X11 pointer** (AlbumWall on
-  techbench, 2026-11-22): Avalonia's Wayland backend loads the pointer theme
+- **Avalonia apps on Wayland show the old X11 pointer**: Avalonia's Wayland backend loads the pointer theme
   with no name at size 24 (WaylandCursorManager.cs), ignoring XCURSOR_THEME,
   so libwayland-cursor falls back to its built-in cursors. Later: a "default"
   theme inheriting Vergence's at login, and an upstream Avalonia change
-  (theme, size, scale, wp-cursor-shape-v1). Shared memory 01M837J58YTX473JVW9R2N90A7.
-- **The HDMI/DisplayPort sound of a monitor is not offered** as an output on
-  techbench yet (PipeWire picked the analog profile); choosing outputs later.
+  (theme, size, scale, wp-cursor-shape-v1).
+- **The HDMI/DisplayPort sound of a monitor is not offered** as an output yet
+  where PipeWire picked the analog profile; choosing outputs later.
 
-- **A GPU reset leaves the screen white** (kepler, 2026-11-22): when the
+- **A GPU reset leaves the screen white** (FreeBSD, UHD 630): when the
   monitor was plugged into a session that had run a day without one, drm-kmod
   reported repeated GPU hangs on the UHD 630 and reset the contexts of the
   server and the desktop's icons; the server kept running but drew only
-  white until restarted. Two parts: the hang (drm-kmod; report kept,
-  ~/vergence-gpu-reports, kepler-20261122-194358) and ours: the server does
+  white until restarted. Two parts: the hang (drm-kmod; a report is kept)
+  and ours: the server does
   not notice a lost GL context and rebuild its renderer.
-- **The UPS tile floods the log on kepler**: "vtile: more than 16 rows, 240
-  chart values or 8 controls", about 8,500 lines in a day from the
-  ups-tile lab script (a lab tile, not in packages).
+- **A lab tile can flood the log**: "vtile: more than 16 rows, 240
+  chart values or 8 controls", thousands of lines a day from a tile script
+  that sends too much (lab tiles are not in packages).
 
 - **A stale `/run/vdm/power-key`** (vdm killed and not restarted) makes
   acpid ignore the power key until a reboot (packaging review, L3).

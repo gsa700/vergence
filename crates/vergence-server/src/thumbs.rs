@@ -1,4 +1,4 @@
-// Window pictures (overview milestone 1, step 1; docs/overview-milestone-1.md):
+// Window pictures (overview milestone 1, step 1):
 // a small live picture of any window, for the dock's picker, Alt+Tab's tiles
 // and Super+Tab's overview.
 //

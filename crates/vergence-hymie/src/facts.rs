@@ -1,4 +1,4 @@
-//! A file's facts for a music library (AlbumWall's scan, docs/albumwall-milestone-1.md
+//! A file's facts for a music library (AlbumWall's scan, AlbumWall milestone 1,
 //! step 2): its rate, channels, bits, length, ReplayGain, tags and the
 //! size of its cover, from only the parts of the file that hold them.
 //!

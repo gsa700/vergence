@@ -1,6 +1,6 @@
 //! Our own PDF reader: a file's objects, pages, text and pictures, drawn by vergence-raster.
 //!
-//! PDF milestone 1, docs/pdf-milestone-1.md. Used by Reader (vergence-reader), File Viewer's
+//! PDF milestone 1. Used by Reader (vergence-reader), File Viewer's
 //! preview and vergence-thumbs (a first page), always through the confined helper
 //! ([`helper`], libexec/vergence/vergence-pdf). Uses vergence-raster (drawing),
 //! vergence-text (fonts), vergence-decode (images and the helper's confinement) and

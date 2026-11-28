@@ -2,7 +2,7 @@
 //! greeter mode, as the lock is (the password never leaves a `Secret`; the
 //! server starts no program: main.rs, review C3). It shows the machine's
 //! people (a list with Other… to type a name; initials, no pictures; see
-//! docs/vdm-milestone-1.md), the chosen person's PAM conversation with vdm over the
+//! vdm milestone 1), the chosen person's PAM conversation with vdm over the
 //! greeter socket (whatever the system's login stack asks), and the session
 //! to start (vergence-dm's sessions list, by index). Every key
 //! and press is the login screen's: the seat is in its lock state for the
@@ -436,8 +436,8 @@ impl Server {
     }
 
     /// Once the screens are laid out: the pointer, and with it the dialog,
-    /// starts on the main screen of the last session (vdm's VDM_MAIN_SCREEN,
-    /// 2026-11-17), if that screen is here; else where it is (the first).
+    /// starts on the main screen of the last session (vdm's VDM_MAIN_SCREEN),
+    /// if that screen is here; else where it is (the first).
     pub fn greeter_start_screen(&mut self) {
         if self.greeter.placed {
             return;

@@ -1,4 +1,4 @@
-// Force Quit (tools milestone 1; see docs/tools-milestone-1.md: named as on
+// Force Quit (tools milestone 1: named as on
 // the Mac, and kept simple, the terminal being for the hard cases): the server lists
 // the user's running applications as the dock knows them, with their icons,
 // and ends one on request: SIGTERM to every process behind its windows (a

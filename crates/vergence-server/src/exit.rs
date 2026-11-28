@@ -1,4 +1,4 @@
-// Exit Vergence (see docs/files-milestone-1.md): logging out is confirmed, so
+// Exit Vergence (files milestone 1): logging out is confirmed, so
 // the desktop menu asks first (menu.rs); then every window is
 // asked to close as its close button would (close_window: a program with
 // work not saved asks about it), and the session ends once they are gone.

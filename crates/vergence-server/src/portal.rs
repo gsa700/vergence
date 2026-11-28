@@ -1,5 +1,5 @@
 // The desktop portal's file chooser and link opener on the D-Bus edge
-// (files milestone 1, step 3; docs/files-milestone-1.md §2).
+// (files milestone 1, step 3, §2).
 //
 // org.freedesktop.portal.FileChooser: OpenFile, SaveFile and SaveFiles each
 // answer at once with a Request object's path, start our dialog
@@ -17,7 +17,7 @@
 // org.freedesktop.portal.OpenURI: OpenURI opens a link or a file:// link
 // with the app chosen for its type (shelf.rs `open_items`, as the bus's
 // Open). OpenFile and OpenDirectory pass the file as a descriptor (the edge
-// takes descriptors since 2026-11-17): its path is read from the kernel
+// takes descriptors): its path is read from the kernel
 // (/proc/self/fd on Linux, F_KINFO on FreeBSD); OpenFile opens it by type,
 // OpenDirectory opens the folder it is in (a folder itself, if one was
 // passed). Before, the edge refused descriptors, GLib sent one anyway and
@@ -32,7 +32,7 @@
 // GDK_DEBUG=portals and QT_QPA_PLATFORMTHEME=xdgdesktopportal for every app
 // it starts (where not set already), so GTK and Qt apps ask the portal
 // (behind a switch, on by default once Firefox, a GTK and a Qt app pass; see
-// docs/files-milestone-1.md).
+// files milestone 1).
 
 use std::collections::HashMap;
 use std::path::PathBuf;

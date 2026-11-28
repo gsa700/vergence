@@ -80,8 +80,8 @@ pub enum ToVdm {
     /// The person said no to prompt `id`.
     Decline(u128),
     /// On the session socket: the session's main screen, by its monitor id
-    /// (16 lowercase hex digits), for the login screen to start on
-    /// (2026-11-17). Sent at the start and when it changes.
+    /// (16 lowercase hex digits), for the login screen to start on.
+    /// Sent at the start and when it changes.
     MainScreen(String),
 }
 
@@ -403,7 +403,7 @@ mod tests {
             FromVdm::LockNow,
             FromVdm::Ask {
                 id: 0x0123_4567_89ab_cdef_0011_2233_4455_6677,
-                what: "Turn on automatic login for derickson".into(),
+                what: "Turn on automatic login for alice".into(),
                 who: "System Settings".into(),
             },
             FromVdm::Withdrawn(u128::MAX - 7),
@@ -425,9 +425,9 @@ mod tests {
         send_to_vdm(&mut b, &ToVdm::Cancel).unwrap();
         send_to_vdm(&mut b, &ToVdm::Presented).unwrap();
         send_to_vdm(&mut b, &ToVdm::CannotLock("no shell\nhere".into())).unwrap();
-        send_to_vdm(&mut b, &ToVdm::Login { user: "derickson".into(), session: 2 }).unwrap();
+        send_to_vdm(&mut b, &ToVdm::Login { user: "alice".into(), session: 2 }).unwrap();
         send_to_vdm(&mut b, &ToVdm::Hello { version: VERSION, service: Service::Elevate }).unwrap();
-        send_to_vdm(&mut b, &ToVdm::Act(vec!["autologin.on".into(), "derickson".into()])).unwrap();
+        send_to_vdm(&mut b, &ToVdm::Act(vec!["autologin.on".into(), "alice".into()])).unwrap();
         send_to_vdm(&mut b, &ToVdm::Answering(9)).unwrap();
         send_to_vdm(&mut b, &ToVdm::Decline(9)).unwrap();
         send_to_vdm(&mut b, &ToVdm::MainScreen("7955bc13189b466b".into())).unwrap();
@@ -440,9 +440,9 @@ mod tests {
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Cancel));
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Presented));
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::CannotLock(t) if t == "no shell here"));
-        assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Login { user, session: 2 } if user == "derickson"));
+        assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Login { user, session: 2 } if user == "alice"));
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Hello { version: VERSION, service: Service::Elevate }));
-        assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Act(w) if w == ["autologin.on", "derickson"]));
+        assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Act(w) if w == ["autologin.on", "alice"]));
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Answering(9)));
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::Decline(9)));
         assert!(matches!(read_to_vdm(&mut r).unwrap(), ToVdm::MainScreen(id) if id == "7955bc13189b466b"));

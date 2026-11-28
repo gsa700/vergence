@@ -1,9 +1,9 @@
 //! Hymie, AlbumWall's audio engine, ported to Rust: decoders for WAV, FLAC, MP3 and ALAC, tags,
 //! cover art and waveforms.
 //!
-//! Preview milestone 1, docs/preview-milestone-1.md: its decoders already exist and are proven,
+//! Preview milestone 1: its decoders already exist and are proven,
 //! so Vergence reuses them rather than writing new ones. The source is Spindle's
-//! `src/Spindle.Codecs` (C#, at 005f289), which played bit-identical to mpv (2026-10-26). Each
+//! `src/Spindle.Codecs` (C#, at 005f289), which played bit-identical to mpv. Each
 //! decoder keeps Hymie's structure, so a fix in one can be carried to the other. Used by File
 //! Viewer (a sound file's preview, through the helper) and by vergence-hymie-aac; uses
 //! vergence-decode for the helper's confinement.
@@ -85,7 +85,7 @@ pub(crate) fn damaged(m: impl Into<String>) -> Error {
 }
 
 /// The most a track may claim, and the fewest: what an output is made for
-/// (Hymie's security review 2026-10-26, finding 4: a WAV claiming
+/// (Hymie's security review, finding 4: a WAV claiming
 /// 3,221,225,472 Hz took the app down).
 pub const MAX_RATE: u32 = 768_000;
 pub const MAX_CHANNELS: u16 = 8;

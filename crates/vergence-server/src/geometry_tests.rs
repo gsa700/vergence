@@ -1,9 +1,9 @@
-// Display geometry, checked without a GPU (testing method, layer 1,
-// 2026-11-18). A native window on the screen is a picture the toolkit drew
+// Display geometry, checked without a GPU (testing method, layer 1).
+// A native window on the screen is a picture the toolkit drew
 // (vergence_render::pixel_size), its bar a picture the server drew the same
 // way, both placed by edges_px and cropped by shown_px (decor.rs), sized and
 // put by the grid (grid.rs) and read back by points_of (native.rs). These
-// are the rules the seams of 2026-11-17/18 broke; each test walks every
+// are the rules that seams broke before; each test walks every
 // clean scale and a range of places and sizes.
 
 use smithay::utils::{Logical, Point, Size};

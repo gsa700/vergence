@@ -36,8 +36,8 @@
 //! What changed in the carrying: the whole file is in memory (no TrackBytes
 //! waiting for it to arrive); every read of a box is bounds-checked (a field
 //! past the file reads as zero); the box walk has a nesting limit and a box
-//! count limit, and going past either is an error (Marginal's security review
-//! 2026-10-31, A1: a crafted file nested 3,000 deep overflowed the stack; the
+//! count limit, and going past either is an error (Marginal's security review,
+//! A1: a crafted file nested 3,000 deep overflowed the stack; the
 //! C#'s MaxDepth guarded Walk but not the 'wave' boxes inside a sample
 //! description); sample sizes are unsigned (a size of 2^31 or more was
 //! negative in the C#); a sample-to-chunk run of no samples is passed over (in
@@ -327,7 +327,7 @@ impl Walker<'_> {
                 b"stsz" if trak => {
                     // Every count in the sample tables is held to the bytes
                     // there are before anything is made from it (Hymie's
-                    // security review 2026-10-26, finding 3: a 148-byte file
+                    // security review, finding 3: a 148-byte file
                     // claiming 2^31 samples asked for 8 GB).
                     let fixed_size = be32(d, body + 4) as u64;
                     let sample_count = be32(d, body + 8) as u64;

@@ -2,8 +2,8 @@
 // PulseAudio side (pipewire-pulse). Most Linux programs play through the
 // PulseAudio protocol (AlbumWall, games, browsers that prefer it), and a
 // system without systemd has no user service to start one (Void: a fresh
-// install with Vergence had no sound server at all, so AlbumWall was silent,
-// 2026-11-22). Vergence's own sound needs none (vergence-sound: ALSA, or the
+// install with Vergence had no sound server at all, so AlbumWall was silent).
+// Vergence's own sound needs none (vergence-sound: ALSA, or the
 // PulseAudio protocol when a server runs), so this is for other programs.
 //
 // Started here, by the server, right after the D-Bus edge is up and before
@@ -16,8 +16,8 @@
 // server already runs for the user or PipeWire is not installed. FreeBSD
 // keeps OSS (PipeWire there is the user's choice).
 //
-// Each record at its own rate (Dave, 2026-11-26: "go with the
-// session-scoped config"): a PipeWire started here is told, at run time
+// Each record at its own rate (a session-scoped
+// config): a PipeWire started here is told, at run time
 // through its own tool (pw-metadata, settings clock.allowed-rates), that the
 // card may follow the music's rate (44.1 to 192 kHz, as the card allows), so
 // a CD rip plays at 44.1 kHz instead of resampled to 48. Nothing is written
@@ -246,7 +246,7 @@ mod tests {
         assert!(!native_rates("[sound]\nnative-rates = false\n"));
         let listing = "Found \"settings\" metadata 31\nupdate: id:0 key:'log.level' value:'2' type:''\nupdate: id:0 key:'clock.allowed-rates' value:'[ 48000 ]' type:''\n";
         assert_eq!(listed_rates(listing), Some(vec![48000]));
-        // As techbench's PipeWire lists a person's own rates (2026-11-26).
+        // As PipeWire lists a person's own rates.
         let mine = "update: id:0 key:'clock.allowed-rates' value:'[ 44100, 48000, 88200, 96000 ]' type:''";
         assert_eq!(listed_rates(mine), Some(vec![44100, 48000, 88200, 96000]));
         assert_eq!(listed_rates("nothing here"), None);

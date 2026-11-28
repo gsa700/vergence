@@ -1,9 +1,9 @@
-// Snapping by dragging (docs/windows-milestone-1.md, step 2).
+// Snapping by dragging (windows milestone 1, step 2).
 //
 // While a window is moved by the pointer, the pointer at a screen's edge aims
 // it at a part of that screen (vergence-shell snap.rs decides which); letting
 // go there puts it there. On by default (windows milestone 1 started with it
-// off; see docs/app-settings-milestone-1.md, which turned it on);
+// off; app settings milestone 1, which turned it on);
 // desktop.toml `[windows] snap = "always" | "ctrl" | "off"` (true and false
 // read as always and off), and the other choices sit beside it there (the
 // settings app's Windows page, step 6). With "ctrl" the preview still shows
@@ -530,7 +530,7 @@ impl Server {
     }
 
     /// Super with an arrow, for the window with the keyboard (vergence-shell
-    /// `key_act` decides; docs/windows-milestone-1.md, "Keys for windows").
+    /// `key_act` decides; windows milestone 1, "Keys for windows").
     pub fn window_key(&mut self, k: WindowKey) {
         let Some(w) = self.keyboard_window() else { return };
         if self.is_minimized(&w) {

@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn actions_and_their_checks() {
-        assert_eq!(Action::parse(&w(&["autologin.on", "derickson"])), Ok(Action::AutologinOn("derickson".into())));
+        assert_eq!(Action::parse(&w(&["autologin.on", "alice"])), Ok(Action::AutologinOn("alice".into())));
         assert_eq!(Action::parse(&w(&["login-screen.off"])), Ok(Action::LoginScreenOff));
         assert!(Action::parse(&w(&["autologin.on"])).is_err(), "whose");
         assert!(Action::parse(&w(&["autologin.on", "-x"])).is_err());

@@ -205,7 +205,7 @@ pub type Slot = Option<(Id, GlesTexture, CommitCounter, Look, Ctx)>;
 /// server draws with a new context (drm.rs renew_renderer); everything made on
 /// the old one is dead there (textures warn "from different renderer context",
 /// programs fail glUseProgram), so each cache keeps the context its things were
-/// made on and makes them again when it differs (kepler, 2026-11-27: windows
+/// made on and makes them again when it differs (without it: windows
 /// flashing and the desktop's icons gone after a hang).
 pub type Ctx = smithay::backend::renderer::ContextId<GlesTexture>;
 

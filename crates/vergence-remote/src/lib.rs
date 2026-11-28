@@ -1,4 +1,4 @@
-//! Vergence Remote (remote milestone 1, docs/remote-milestone-1.md): using a
+//! Vergence Remote (remote milestone 1): using a
 //! Vergence machine from another as if sitting at it, over SSH.
 //!
 //! This crate is the protocol both sides speak (proto.rs) and the

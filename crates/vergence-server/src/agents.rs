@@ -14,7 +14,7 @@
 // The dialog looks as the log out dialog does (session_dialog.rs): every
 // screen dimmed, a panel on the pointer's screen, one row of buttons. Enter
 // and Escape mean Don't allow (no keystroke meant for something else may
-// grant; see docs/meaning-milestone-1.md); nothing counts for a moment after
+// grant; meaning milestone 1); nothing counts for a moment after
 // a question appears; Space
 // answers nothing. The question names the app by its entry's name and id
 // and the agent by its name (cleaned, quoted) and program, in rows its
@@ -26,7 +26,7 @@
 // and a grant covers that scope at a level, Read (its tree, focus, changes,
 // pages) or Act (typing; it includes Read). The dialog names the tab and the
 // level and offers only Don't allow, Just now and the timed length: no
-// "Until I log out", no "Always" (Dave: "never"), and an Always kept for the
+// "Until I log out", no "Always", and an Always kept for the
 // whole app from before is not honored there. These grants live in memory
 // only (a tab's id is its process's).
 
@@ -179,8 +179,8 @@ pub enum Level {
 ///
 /// A tab's grant is kept by the window's bus connection and the tab's node,
 /// never by the app: every terminal process counts its tabs from 1, so "tab
-/// 1 of Terminal" is in every terminal there is (the security review of
-/// 2026-11-22: a grant for an agent's own terminal let it type into the
+/// 1 of Terminal" is in every terminal there is (a security review
+/// found that a grant for an agent's own terminal let it type into the
 /// person's). Bus connection ids are never reused in a session.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Scope {
@@ -317,7 +317,7 @@ fn timed_label(minutes: u64) -> String {
 }
 /// The keyboard's default: Don't allow, so no keystroke meant for something
 /// else can grant. The timed answer is still drawn as the suggested one
-/// (see docs/meaning-milestone-1.md).
+/// (meaning milestone 1).
 const DEFAULT: usize = 0;
 const W: i32 = 660;
 const H: i32 = 214;
@@ -827,8 +827,8 @@ impl Server {
             for a in &gone {
                 self.agent_log_named(&a.name, &app, &format!("stopped by the person in tab #{scope}"));
             }
-            // The tile said "using" that tab: stopped, it says nothing (found
-            // in Dave's hands-on pass, 2026-11-23: it stayed for two minutes).
+            // The tile said "using" that tab: stopped, it says nothing (it
+            // had stayed for two minutes).
             self.agent_tile_drop_if_tab_gone();
         }
         self.agent_tabs_sync();
@@ -838,8 +838,8 @@ impl Server {
     /// Grants for the tabs that left window (`client`, `window`)'s tree (in
     /// `old`, not in `new`: closed) end. A closed tab's number is never used
     /// again, so its grant could reach nothing, but it stayed in Privacy >
-    /// Agents and on the dock's tile until its hour ran out (Dave's hands-on
-    /// pass, 2026-11-23). Only tabs seen to go: a grant made before its tab's
+    /// Agents and on the dock's tile until its hour ran out.
+    /// Only tabs seen to go: a grant made before its tab's
     /// first tree arrives is kept.
     pub fn agent_tabs_closed(
         &mut self,

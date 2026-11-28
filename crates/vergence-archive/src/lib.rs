@@ -1,6 +1,6 @@
-//! Archives in Vergence (archive milestone 1, docs/archive-milestone-1.md):
+//! Archives in Vergence (archive milestone 1):
 //! extracted through a confined helper, made as .zip, both by libarchive
-//! (borrowed with Dave's agreement, 2026-11-23: the library bsdtar is
+//! (borrowed: the library bsdtar is
 //! built on, already on every machine Vergence runs on).
 //!
 //! An archive is untrusted input, as a picture or a PDF is (whitepaper

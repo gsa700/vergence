@@ -120,8 +120,7 @@ fn screen_text(o: &OutputInfo) -> String {
     t
 }
 
-/// The Vergence mark (the logo Dave chose 2026-11-27; masters on techbench in
-/// ~/Documents/Projects/Vergence/Logo): a V of one stroke with round ends and
+/// The Vergence mark (the project's logo): a V of one stroke with round ends and
 /// a round point, and a focal dot below it, on a 64 grid, `size` across. Its
 /// colors follow light or dark as the masters' two versions do.
 fn logo_mark<M: 'static>(size: f32) -> Element<M> {
@@ -166,7 +165,7 @@ impl App {
         let mut v = vec![
             // The Settings app's own version, as before: which number names
             // Vergence itself (workspace 0.4.0-pre.3 vs the package's pre16)
-            // is control's to settle with the release (Dave, 2026-11-26).
+            // is for the release to settle.
             ("Settings app", format!("version {}", env!("CARGO_PKG_VERSION"))),
             ("Session", session),
         ];
@@ -194,7 +193,7 @@ impl App {
     }
 
     /// The summary as plain text, a line each ("Processor: ..."), for a bug
-    /// report or a post (Dave: built so it could be shared).
+    /// report or a post (built so it can be shared).
     pub(crate) fn summary_text(&self) -> String {
         self.summary().into_iter().map(|(n, v)| format!("{n}: {v}\n")).collect()
     }

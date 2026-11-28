@@ -60,7 +60,7 @@ impl Viewer {
     }
 
     /// A sidebar row's menu (Open in New Tab, Remove from Sidebar, Show in its
-    /// folder; see docs/files-milestone-3.md); the Recent heading's: Hide Recent.
+    /// folder; files milestone 3); the Recent heading's: Hide Recent.
     pub(crate) fn side_menu(&self, line: &sidebar::Line) -> Vec<MenuLine> {
         use sidebar::{Line, Section};
         match line {

@@ -1,4 +1,4 @@
-// One monitor, one identity, whichever input it is plugged into (2026-11-17).
+// One monitor, one identity, whichever input it is plugged into.
 //
 // A monitor gives each of its inputs its own EDID: an LG Ultra HD
 // on HDMI and on DisplayPort hashed to two ids, so it was two monitors, each

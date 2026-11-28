@@ -1,8 +1,8 @@
 //! Spelling: our own checker and completions, reading the word list Vergence ships.
 //!
 //! Editor milestone 1, step 7. The list is data/words/en_US.txt, made from SCOWL by
-//! tools/make-words.py, shipped with Vergence rather than taken from the system (see
-//! docs/editor-milestone-1.md). Used by vergence-widgets (the text area's spelling and
+//! tools/make-words.py, shipped with Vergence rather than taken from the system (editor
+//! milestone 1). Used by vergence-widgets (the text area's spelling and
 //! autocomplete, so the editor and every text field); no dependencies.
 //!
 //! - **Checking** a word: as listed, or capitalized at a sentence's start ("The" for "the"), or

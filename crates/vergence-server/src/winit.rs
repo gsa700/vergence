@@ -37,8 +37,8 @@ struct Panel {
     mm: (u32, u32),
 }
 
-/// `VERGENCE_OUTPUTS="name:WxH:WMMxHMM,..."`, left to right. The default is Hubble's
-/// desk: the 14" 4K running 1920x1080 (310 x 174 mm) on the left, the ASUS VS229
+/// `VERGENCE_OUTPUTS="name:WxH:WMMxHMM,..."`, left to right. The default is two
+/// screens: a 14" 4K running 1920x1080 (310 x 174 mm) on the left, the ASUS VS229
 /// (475 x 267 mm) on the right.
 fn panels() -> Vec<Panel> {
     let spec = std::env::var("VERGENCE_OUTPUTS")

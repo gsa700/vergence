@@ -72,7 +72,7 @@ impl RowSize {
     fn mark(self) -> f32 {
         match self {
             RowSize::Small => 1.0,
-            // A little larger since files milestone 3 (see docs/files-milestone-3.md).
+            // A little larger since files milestone 3.
             RowSize::Medium => 1.5,
             RowSize::Large => 1.8,
         }
@@ -97,8 +97,7 @@ pub const COLUMN_MIN: f32 = 50.0;
 pub const COLUMN_MAX: f32 = 420.0;
 
 /// What the list's entries are grouped by, under headings (files milestone
-/// 3, step 4: by kind by default, as Finder separates by kind; see
-/// docs/files-milestone-3.md).
+/// 3, step 4: by kind by default, as Finder separates by kind).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GroupBy {
     None,
@@ -697,7 +696,7 @@ pub fn list<M: Clone + 'static>(
         rows.push(b);
     }
     // The stripes stop at the last row, under the files only (files milestone 2
-    // carried them on below; see docs/files-milestone-3.md).
+    // carried them on below; files milestone 3).
     (head, rows)
 }
 

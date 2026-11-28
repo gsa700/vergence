@@ -1,6 +1,6 @@
 //! Thumbnails by the freedesktop thumbnail spec, so they are shared with other desktops.
 //!
-//! Files milestone 1, step 10; docs/files-milestone-1.md §5. Used by File Viewer (the icon view
+//! Files milestone 1, step 10 (§5). Used by File Viewer (the icon view
 //! and the preview pane). Uses vergence-decode (all pixels, decoded apart), vergence-pdf (a
 //! document's first page, through its helper), vergence-types and vergence-scene.
 //!

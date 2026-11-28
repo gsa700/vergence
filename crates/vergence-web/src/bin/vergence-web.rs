@@ -12,7 +12,7 @@
 //! destination) is told to the program, which answers; what waits for an
 //! answer gets a safe default if the program never gives one. The program never holds
 //! the page's pixels, and WebKit never runs in the program. Pages run in
-//! WebKit's own web processes, one per site, as WebKit does (Dave's answer 4).
+//! WebKit's own web processes, one per site, as WebKit does (web milestone 2, question 4).
 //!
 //! Installed in libexec/vergence. `VERGENCE_WEB_LINGER=S` keeps it S seconds
 //! after the last view and program are gone (30 by default);

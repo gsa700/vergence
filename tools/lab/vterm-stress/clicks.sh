@@ -9,19 +9,19 @@
 # It presses each tab in turn through tools/vctl (so it MOVES THE POINTER of
 # the session it runs in), then reads from the terminal's log how many frames
 # after the press each tab was drawn: "within two frames" is within two of
-# the monitor's frame times (REFRESH=hertz, 30 if not given: Hubble's 4K), from
+# the monitor's frame times (REFRESH=hertz, 30 if not given: a 4K monitor at 30 Hz), from
 # the press reaching the terminal to its frame being built. It assumes the window buttons the
-# terminal draws are on the left, two of them (close, minimize), as on Hubble;
+# terminal draws are on the left, two of them (close, minimize);
 # LEFT_BUTTONS=n says otherwise, and RIGHT_BUTTONS=n how many are on the right
 # (a fresh setup has three there and none on the left: LEFT_BUTTONS=0
-# RIGHT_BUTTONS=3; kepler, 2026-11-12, where the old guess missed every sixth tab).
+# RIGHT_BUTTONS=3, where the old guess missed every sixth tab).
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 clicks=${1:-50}
 dir=$(ls -dt "${TMPDIR:-/tmp}"/vterm-stress.*/ | head -1)
 log=${dir}vterm.log
 # The terminal's window: the stress test's own, by the pid run.sh recorded
-# (vctl windows names each window's process since 2026-11-11; "the last one
+# (vctl windows names each window's process; "the last one
 # listed" picked another terminal when two were open and clicked the wrong
 # places, 33 of 50 on both roads).
 pid=$(cat "${dir}pid")

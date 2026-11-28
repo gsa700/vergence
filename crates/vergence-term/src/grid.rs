@@ -1043,8 +1043,8 @@ mod tests {
     #[test]
     fn folder_and_prompt_marks() {
         let mut g = Grid::new(20, 3);
-        feed(&mut g, "\x1b]7;file://kepler/home/d/My%20Stuff\x1b\\");
-        assert_eq!(g.folder, Some(("kepler".into(), "/home/d/My Stuff".into())));
+        feed(&mut g, "\x1b]7;file://laptop/home/d/My%20Stuff\x1b\\");
+        assert_eq!(g.folder, Some(("laptop".into(), "/home/d/My Stuff".into())));
         feed(&mut g, "\x1b]7;file:///tmp\x07");
         assert_eq!(g.folder, Some((String::new(), "/tmp".into())));
         feed(&mut g, "\x1b]7;file://h/a%0ab\x07");

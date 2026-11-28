@@ -358,9 +358,9 @@ pub enum ClipOwner {
     X11,
     Native(u32),
     /// The server's own text (what was copied from the app menu's search
-    /// field, 2026-11-18), written to whoever pastes.
+    /// field), written to whoever pastes.
     Server(Arc<String>),
-    /// A picture the server put there (a screenshot with Ctrl, 2026-11-20),
+    /// A picture the server put there (a screenshot with Ctrl),
     /// as PNG: written to whoever pastes it as image/png.
     Picture(Arc<Vec<u8>>),
 }
@@ -2378,7 +2378,7 @@ impl Server {
 
     /// A native client pastes: it gets the read end of a pipe whose write end
     /// goes to whoever has the clipboard. Only the client with the keyboard
-    /// may (security pass 2026-11-15, finding 1).
+    /// may (security pass, finding 1).
     fn native_paste(&mut self, client: u32, serial: u32, kind: String) {
         use smithay::wayland::selection::{
             SelectionTarget,
@@ -2480,7 +2480,7 @@ mod tests {
     /// the slider stops at and others.
     #[test]
     fn pixels_rounded_up_come_back_as_the_points_given() {
-        assert_eq!(points_of(774, 4.0 / 3.0), 580, "techbench's Terminal Settings, 2026-11-18");
+        assert_eq!(points_of(774, 4.0 / 3.0), 580, "Terminal Settings at 4/3");
         for scale in [0.75, 1.0, 1.25, 4.0 / 3.0, 1.4417, 1.5, 5.0 / 3.0, 2.0, 2.5, 3.0] {
             for points in [1, 160, 320, 579, 580, 581, 760, 1172, 2880] {
                 let px = (points as f32 * scale as f32).ceil() as i32;

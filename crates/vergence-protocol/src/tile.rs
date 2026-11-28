@@ -1,7 +1,7 @@
 //! Live tiles (dock milestone 1): what a tile on the dock is, whoever
 //! publishes it. The server draws every tile and its card from these
 //! values; nobody draws into the dock. Carried on the session bus from
-//! step 3 of the milestone (docs/dock-milestone-1.md).
+//! step 3 of the milestone.
 
 /// How a tile is doing. A tile in trouble is drawn in the warning or
 /// problem color, and (step 5) comes out of the drawer by itself.

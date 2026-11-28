@@ -1,14 +1,14 @@
 [package]
 name = "vergence-settings"
-# Its own version (2026-11-11): 0.3 for its third interface (Slint, then iced,
-# then vergence-ui since 2026-11-10). The other crates follow the workspace's.
+# Its own version: 0.3 for its third interface (Slint, then iced, then
+# vergence-ui). The other crates follow the workspace's.
 version = "0.3.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Vergence's settings app: appearance, theme and fonts, windows, screens and wallpaper"
 
-# On the project's own toolkit since 2026-11-10 (toolkit milestone 2); iced
+# On the project's own toolkit since toolkit milestone 2; iced
 # before that, Slint before iced.
 [dependencies]
 vergence-config.workspace = true

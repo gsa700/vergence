@@ -210,7 +210,7 @@ impl Viewer {
         if self.trash_window {
             items.clear();
         }
-        // The path (see docs/files-milestone-3.md): the folder's real path in a
+        // The path (files milestone 3): the folder's real path in a
         // box drawn as the field is, since the folder's name is right above it
         // in the tab; a click on it, or Ctrl+L,
         // makes it the field to type a path in (Enter goes there, Escape lets
@@ -437,7 +437,7 @@ impl Viewer {
             vec![self.folder_view(t)]
         } else {
             // The sidebar and the folder on one page, a line between them that
-            // is pulled to change the sidebar's width (see docs/files-milestone-3.md).
+            // is pulled to change the sidebar's width (files milestone 3).
             let rect = self.divider_rect.clone();
             let divider = drawing(move |scene, _, r: Rect, t: &Theme| {
                 rect.set(r);

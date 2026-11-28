@@ -10,7 +10,7 @@
 //! random bytes in the tests, and a bad answer is an error, never a panic.
 //!
 //! HTTPS goes through a [`Connector`]: a plain TCP connection is ours; TLS is
-//! the system's OpenSSL in a confined helper (Dave, 2026-11-26), which the
+//! the system's OpenSSL in a confined helper, which the
 //! program gives a connected socket and gets a clear stream back.
 //!
 //! No dependencies (whitepaper §8, "Our own parts").
@@ -152,8 +152,8 @@ pub fn encode(s: &str) -> String {
     out
 }
 
-/// Whether an address is on the local network (Dave, 2026-11-26: no warning
-/// for HTTP to one): IPv4 private, link-local and loopback; IPv6 unique
+/// Whether an address is on the local network (no warning for HTTP to
+/// one): IPv4 private, link-local and loopback; IPv6 unique
 /// local, link-local and loopback. Not 100.64/10 (carrier-grade NAT, shared
 /// with an ISP's other customers).
 pub fn is_local(ip: IpAddr) -> bool {

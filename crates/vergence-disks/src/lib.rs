@@ -1,6 +1,6 @@
 //! The disks, their partitions, file systems and pools, as any user may read them.
 //!
-//! Disks milestone 1, step 1 (docs/disks-milestone-1.md). Linux: sysfs (`/sys/block`), udev's
+//! Disks milestone 1, step 1. Linux: sysfs (`/sys/block`), udev's
 //! database (`/run/udev/data`), `/proc/mounts`, `/proc/swaps`. FreeBSD: GEOM's picture, the
 //! sysctl `kern.geom.confxml`, and `mount -p`. Both: `df` for how full (vergence-sysinfo) and
 //! `zpool` for ZFS pools, run as the person.
@@ -152,7 +152,7 @@ fn member_is(member: &str, part: &str) -> bool {
 }
 
 /// The system's own tool by a fixed path, never PATH: a session's PATH may leave out the
-/// sbin directories (kepler's did, 2026-11-27, and Disks found no disks), and a program
+/// sbin directories (one on FreeBSD did, and Disks found no disks), and a program
 /// earlier in PATH is not the system's.
 fn system_tool(name: &str) -> std::path::PathBuf {
     let dirs = ["/sbin", "/usr/sbin", "/bin", "/usr/bin", "/usr/local/sbin", "/usr/local/bin"];

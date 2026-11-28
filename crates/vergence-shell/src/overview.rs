@@ -1,5 +1,5 @@
-//! The overview's arrangement (overview milestone 1, step 5;
-//! docs/overview-milestone-1.md): every window of a screen shown at once,
+//! The overview's arrangement (overview milestone 1, step 5):
+//! every window of a screen shown at once,
 //! scaled down so none overlap, Mission Control's idea.
 //!
 //! Pure: windows in (their places on the screen), places out. Every window

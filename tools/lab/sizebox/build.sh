@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the compiled size boxes into ./bin (on Hubble).
+# Build the compiled size boxes into ./bin.
 set -e
 cd "$(dirname "$0")"
 mkdir -p bin

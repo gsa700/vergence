@@ -5,7 +5,7 @@
 // formats its planes scan out, and, through EGL on its own GBM device, the
 // formats it can render to and import, and whether a linear buffer is among
 // them (the format two GPUs most often share: steps 3 and 4). Then it is
-// closed again, so a GPU with nothing to do goes back to sleep (Hubble's
+// closed again, so a GPU with nothing to do goes back to sleep (a laptop's
 // NVIDIA card wakes for the probe and suspends again). Nothing here changes
 // what the server draws on: drm.rs still opens the seat's primary GPU.
 

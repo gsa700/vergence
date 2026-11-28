@@ -1,4 +1,4 @@
-# Vergence's zsh setup with Terminal (data/shell/zshrc; Dave, 2026-11-27): the
+# Vergence's zsh setup with Terminal (data/shell/zshrc): the
 # shell says its folder (OSC 7) and marks where each prompt starts (OSC 133).
 # A new tab opens in the folder the front one is in (a folder with a space in
 # its name, sent percent-encoded); Ctrl+Shift+Up scrolls back to the prompt

@@ -402,7 +402,7 @@ impl Session {
     /// password prompt by the modes and the text. `own` is what the burst has
     /// typed on this line so far: the text test looks at the line before that
     /// echo, so a command naming "password:" is not a prompt of its own (it
-    /// was cut halfway on kepler, 2026-11-22), while a prompt that came up
+    /// was cut halfway), while a prompt that came up
     /// mid-burst, its echo after it, still is.
     pub(crate) fn state_between_steps(&self, own: &str) -> PaneState {
         let mut st = self.state();

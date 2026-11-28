@@ -1,5 +1,4 @@
-// Notifications, drawn by the server (whitepaper §6.8; bus milestone 1 step 3,
-// 2026-11-08).
+// Notifications, drawn by the server (whitepaper §6.8; bus milestone 1 step 3).
 //
 // One service in the core, two front ends: the session bus's Notify message
 // (bus.rs) and org.freedesktop.Notifications on the D-Bus edge (dbus.rs). A
@@ -13,8 +12,7 @@
 // monitor. Each is drawn as a scene (as a Dockworker's card): the app's name
 // small, the title semibold, the body, its buttons; an accent stripe down its
 // left edge (the alarm red for a critical one) on the cards' frost, so they
-// are seen (Dave, 2026-11-27: "I have had notifications go unseen for a while
-// because it just gets lost in the desktop"). Light or dark follows the
+// are seen (they went unseen, lost in the desktop). Light or dark follows the
 // color-scheme setting. A click on a card runs its "default" action (if it has
 // one) and closes it; other actions are buttons under the text. Cards expire
 // after their timeout (when the app leaves it to the server: 5 s, 10 s for a
@@ -22,7 +20,7 @@
 // is over any card, every countdown pauses, and resumes when it leaves.
 //
 // desktop.toml [notifications] (the settings app's Notifications page; see
-// docs/settings-milestone-2.md):
+// settings milestone 2):
 //
 //   do-not-disturb = false   true: apps' cards are not shown (critical ones and
 //                            the server's own, the volume level, still are)

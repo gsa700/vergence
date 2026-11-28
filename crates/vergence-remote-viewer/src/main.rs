@@ -1,5 +1,5 @@
-//! Vergence Remote's viewer on Vergence (remote milestone 1, step 4;
-//! docs/remote-milestone-1.md): another Vergence machine's desktop in a
+//! Vergence Remote's viewer on Vergence (remote milestone 1, step 4):
+//! another Vergence machine's desktop in a
 //! window, used as if sitting at it, over SSH.
 //!
 //!     vergence-remote-viewer            the machine list

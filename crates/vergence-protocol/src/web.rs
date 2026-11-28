@@ -12,7 +12,7 @@
 //! The road: vergence-web's own socket, owner-only, in the runtime directory
 //! ([`socket_path`]); the first program that wants a view starts the service
 //! ([`Connection::open`]), which goes away a while after the last view closes
-//! (Dave's answers 2 and 3, 2026-11-28).
+//! (web milestone 2, questions 2 and 3).
 //!
 //! Versions (packaging milestone 2, question 4): unlike the bus, this protocol
 //! has a window of versions from its first release. The program says the
@@ -20,7 +20,7 @@
 //! with the newest both speak ([`WebEvent::Welcome`]) or refuses. Inside the
 //! window changes are additive: new messages, new fields at the end of a
 //! message (the wire format ignores trailing bytes), nothing changed in
-//! meaning. Version 1 (2026-11-28): open, load, navigate, zoom, close, the top
+//! meaning. Version 1: open, load, navigate, zoom, close, the top
 //! inset under a program's glass, editing commands, find, the answers to
 //! select lists, permissions, a page's dialogs and downloads; told the title,
 //! address, progress, history, security, the link under the pointer, load

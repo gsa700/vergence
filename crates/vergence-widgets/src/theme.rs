@@ -152,11 +152,11 @@ impl Theme {
     /// in its grounds: the page, the sidebar and the cards, by the desktop's
     /// strength (25% unless it says otherwise). Text keeps its colors.
     ///
-    /// The wallpaper's color only, not its brightness (defaults milestone 1,
-    /// Dave 2026-11-22: "color only"): each ground moves toward the tint's hue
-    /// and saturation at the ground's own lightness. Mixing the raw color did
-    /// nothing under a dark wallpaper (Dusk's average moved the dark page by
-    /// one level) and only lightened dark windows under a light one.
+    /// The wallpaper's color only, not its brightness (defaults milestone 1):
+    /// each ground moves toward the tint's hue and saturation at the ground's
+    /// own lightness. Mixing the raw color did nothing under a dark wallpaper
+    /// (Dusk's average moved the dark page by one level) and only lightened
+    /// dark windows under a light one.
     pub fn tinted(&self, tint: Color) -> Theme {
         let k = self.tint_mix.clamp(0.0, 0.6);
         let (th, _, ts) = hls(tint);
@@ -171,7 +171,7 @@ impl Theme {
 }
 
 /// How much of the wallpaper's color a tinted window's grounds take unless
-/// the desktop says: 25% (Dave chose it from a swatch sheet, 2026-11-22).
+/// the desktop says: 25% (chosen from a swatch sheet).
 pub const TINT_MIX: f32 = 0.25;
 
 /// The tint's strength (desktop.toml `[appearance] tint-strength`): a

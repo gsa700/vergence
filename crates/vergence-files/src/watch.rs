@@ -139,7 +139,7 @@ impl Viewer {
             self.mounting = None;
             match r {
                 // Mounted, and shown under Locations: no tab of its own, since a new tab
-                // never appears unless the user asks for it (see docs/files-milestone-3.md).
+                // never appears unless the user asks for it (files milestone 3).
                 Ok(_) => self.notice = None,
                 Err(why) => self.notice = Some(format!("“{name}” could not be mounted: {why}")),
             }
@@ -200,7 +200,7 @@ impl Viewer {
         // yet is not looked into again here: a look has FreeBSD's automounter
         // mount it (an ejected stick came back that way). Not sent home: a
         // stick just clicked is mounting, and the server sees it at its next
-        // look (otherwise clicking a stick sends the user home; see docs/drives-milestone-1.md).
+        // look (otherwise clicking a stick sends the user home; drives milestone 1).
         let mounted: Vec<PathBuf> =
             files::drive_list().into_iter().filter(|d| d.mounted).map(|d| PathBuf::from(d.path)).collect();
         let off = |d: &Path| d.starts_with("/media/") && !mounted.iter().any(|m| d.starts_with(m));

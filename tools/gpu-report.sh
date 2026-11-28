@@ -79,7 +79,7 @@ if [ "$os" = FreeBSD ]; then
         mkdir -p "$dbg"
         root mount -t lindebugfs lindebugfs "$dbg"
     fi
-    # `cat` fails on this file (2026-11-10); `head -c` reads it.
+    # `cat` fails on this file; `head -c` reads it.
     root head -c 8000000 "$dbg/dri/0/i915_error_state" >"$err"
 else
     for c in /sys/class/drm/card[0-9]; do

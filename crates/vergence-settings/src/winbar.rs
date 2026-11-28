@@ -1,6 +1,6 @@
 // The title bar's layout: which side the window controls are on and which
 // buttons there are: controls on either side, buttons chosen in the settings
-// app (see docs/bar-milestone-1.md). Kept as GTK's Gtk/DecorationLayout in settings.toml, so
+// app (bar milestone 1). Kept as GTK's Gtk/DecorationLayout in settings.toml, so
 // GTK apps' own bars follow it too, and the server's bars and the terminal's
 // read it: "close,minimize,maximize:" (left), ":minimize,maximize,close" (right).
 
@@ -14,7 +14,7 @@ pub struct Layout {
 }
 
 impl Default for Layout {
-    /// On the left, with every button (vergence-bar's DEFAULT_LAYOUT; see docs/bar-milestone-1.md).
+    /// On the left, with every button (vergence-bar's DEFAULT_LAYOUT; bar milestone 1).
     fn default() -> Self {
         Layout { left: true, minimize: true, maximize: true }
     }
@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn layouts() {
-        // Hubble's Xfce-era value: buttons on the right.
+        // Xfce's value: buttons on the right.
         assert_eq!(parse("icon,menu:minimize,maximize,close"), Layout { left: false, minimize: true, maximize: true });
         assert_eq!(parse("close,minimize,maximize:"), Layout { left: true, minimize: true, maximize: true });
         assert_eq!(parse(":close"), Layout { left: false, minimize: false, maximize: false });

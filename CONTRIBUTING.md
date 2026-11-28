@@ -7,8 +7,7 @@ is how to build it, run it, test it, and the rules the code keeps.
 
 ## Platforms
 
-Void Linux (glibc) first, FreeBSD second (docs/release-pathway.md, settled
-2026-11-22). Void defines what a feature is; on FreeBSD it builds, is
+Void Linux (glibc) first, FreeBSD second. Void defines what a feature is; on FreeBSD it builds, is
 tested, and uses the equivalents where they exist. Vergence installs on top
 of a stock system set up by its own installer: disk layout, encryption and
 backups are the system's business, not ours. Other systems may be ported by
@@ -39,9 +38,8 @@ own machines have them:
   vergence-setup routes ALSA programs through it. udisks2 mounts drives and
   needs the system bus (install.sh enables `dbus`); a base Void runs no
   syslog, so enable socklog for vdm's log (`ln -s /etc/sv/socklog-unix
-  /etc/sv/nanoklogd /var/service/`). Checked on a fresh Void install
-  (techbench, 2026-11-22): a cold `cargo build --release` takes about a
-  minute on an i9-13900K.
+  /etc/sv/nanoklogd /var/service/`). On a fresh Void install a cold
+  `cargo build --release` takes about a minute on a fast desktop CPU.
 - **Void, the clock:** a fresh install's chrony uses the public pool and
   never hears of the network's own time servers: Void's dhcpcd does not
   ask for them (option 42) and ships no hook that tells chrony. Best: take
@@ -68,7 +66,7 @@ own machines have them:
      the router's servers, one of them chosen (`^*`), the pool beside them.
 
   Where the router hands out no time servers, the stock config (the pool)
-  is what runs, unchanged. Checked on techbench, 2026-11-22.
+  is what runs, unchanged.
 
     cargo build --release
     cargo test --workspace
@@ -80,7 +78,7 @@ replaces the binaries a running session uses.
 ## Install (Void: the package)
 
 On Void, Vergence installs as one xbps package, `vergence`, under `/usr`
-(packaging/void/srcpkgs/vergence; docs/packaging-milestone-1.md). The
+(packaging/void/srcpkgs/vergence; docs/packaging.md). The
 package enables nothing, Void's way; afterwards run `sudo vergence-setup`
 once: it enables seatd, vdm, the system bus and polkitd, Wi-Fi and a system
 log, adds you to the seat's group, and asks before each change. Then log out
@@ -199,12 +197,11 @@ A change is done when it builds and passes its tests on FreeBSD and on Void.
 - **X11 programs are off by default** (desktop.toml `[x11] enabled = true`
   starts Xwayland).
 - **Comments explain why**, in plain present-tense American English: the
-  rule and its reason, standing on their own, with a pointer to the doc
-  where a decision is recorded ("(see docs/drives-milestone-1.md)"). The
-  decisions themselves, in the maintainer's words, live in the docs
-  (milestone docs, docs/decisions.md), not in the code.
+  rule and its reason, standing on their own. They say why, not who decided
+  or when (git keeps that); a piece of work may be named by its milestone
+  ("drives milestone 1"). The same goes for the docs.
 - **American spelling** in code, comments, docs and the interface.
-- **Mind the battery** (Dave, 2026-11-26; docs/decisions.md): Vergence runs
+- **Mind the battery**: Vergence runs
   on laptops, so every choice that keeps the machine awake is weighed.
   Idle means idle: a window that is not in front, is hidden or minimized,
   or has nothing changing draws nothing and asks for no timer (a caret

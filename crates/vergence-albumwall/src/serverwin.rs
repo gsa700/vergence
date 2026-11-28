@@ -5,7 +5,7 @@
 //! wall of its own. The password makes the token and is forgotten.
 //!
 //! Plain HTTP to an address outside the local network is warned about
-//! before it is added (Dave, 2026-11-26: no warning on the local network;
+//! before it is added (no warning on the local network;
 //! HTTP allowed with a clear warning, HTTPS supported, never required).
 
 use std::sync::{Arc, Mutex};
@@ -118,8 +118,8 @@ impl ServerWindow {
         let Some((login, folders, _)) = &self.signed else { return };
         // Named as the Avalonia app names them (Settings.cs, NavidromeName):
         // "Navidrome" for a server's only library, "Navidrome · its name" when
-        // it has several to tell apart; told from a folder at a glance (Dave,
-        // 2026-11-27). Renamed in Settings › Library as any library is.
+        // it has several to tell apart; told from a folder at a glance.
+        // Renamed in Settings › Library as any library is.
         let chosen: Vec<(String, Login)> = if folders.len() < 2 {
             // Its one library, or a server that does not say: taken whole.
             let folder = folders.first().map(|(id, ..)| id.clone());

@@ -1,5 +1,5 @@
 // Energy: what happens when nobody has touched the machine for a while
-// (desktop.toml [energy], the settings app's Energy page, 2026-11-09):
+// (desktop.toml [energy], the settings app's Energy page):
 //
 //   [energy]
 //   screens-off = 15          minutes without input before every monitor is turned off (0: never)
@@ -11,7 +11,7 @@
 //                             sudoers line `user ALL=(root) NOPASSWD: /usr/bin/zzz`)
 //
 //   [energy.battery]          the same two times while the machine runs on its battery
-//   screens-off = 5           (settings milestone 2, 2026-11-14); a key left out, or the
+//   screens-off = 5           (settings milestone 2); a key left out, or the
 //   sleep = 20                whole table, means the same as on power
 //
 // On battery or on power comes from vergence-power, read on a thread every 30 s
@@ -59,7 +59,7 @@ pub struct Config {
     /// this long with no input (zero: not on its own), before sleep (default on).
     pub lock_on_screens_off: bool,
     /// After the screens went off by their timeout, how long before the
-    /// lock comes on (10 s, 30 s, 1 minute; see docs/apps-roadmap.md): a
+    /// lock comes on (10 s, 30 s, 1 minute; the apps roadmap): a
     /// touch within it brings them back with no password. A lock asked for,
     /// and the lock before sleep, are immediate whatever this says.
     pub lock_grace: Duration,

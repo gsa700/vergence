@@ -2,7 +2,7 @@
 //! vergence-server, Vergence's display server: the Wayland compositor, window manager, session
 //! bus and desktop shell in one process.
 //!
-//! Built on Smithay (whitepaper §6; docs/server-milestone-1.md and the milestones after it). It
+//! Built on Smithay (whitepaper §6; server milestone 1 and the milestones after it). It
 //! shows Wayland, X11 (rootless Xwayland) and native windows (the project's own protocol), draws
 //! their title bars and tabs (vergence-bar), and runs the desktop around them: the dock and
 //! launcher, menus, notifications, the overview, the lock screen and the login screen
@@ -121,7 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     init_logging();
     // Every socket of the session goes in the runtime directory: refuse one
-    // that another user could swap files in (security pass 2026-11-15,
+    // that another user could swap files in (security pass,
     // finding 6).
     if let Err(why) = check_runtime_dir() {
         tracing::error!("{why}");
@@ -379,7 +379,7 @@ fn check_runtime_dir() -> Result<(), String> {
 }
 
 /// The session's settings and state are the user's alone (CLAUDE.md's
-/// owner-only rule; security pass 2026-11-15, finding 12): desktop.toml
+/// owner-only rule; security pass, finding 12): desktop.toml
 /// holds commands the server runs. At every start the two folders are made
 /// 0700 and the files directly in them owner-only; links and what is not
 /// ours are left alone. Other files the user's programs save are not

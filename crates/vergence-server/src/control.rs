@@ -1,4 +1,4 @@
-// The development control socket (server milestone 1, 2026-11-07): lets the
+// The development control socket (server milestone 1): lets the
 // developer (and Claude over SSH) see and drive a running session on the real
 // monitors without a hand at the console.
 //
@@ -7,7 +7,7 @@
 // ours (getpeereid / SO_PEERCRED): owner-only, so it is not an unauthenticated control interface
 // (whitepaper §7.3). No network socket.
 //
-// Off unless VERGENCE_CONTROL=1 (security pass 2026-11-08): owner-only still
+// Off unless VERGENCE_CONTROL=1 (security pass): owner-only still
 // means any program running as the user, and these commands bypass every
 // mitigation in whitepaper §7.3 (input injection, focus, screen capture, running
 // commands). tools/vergence-session turns it on when it runs from a checkout (a
@@ -38,7 +38,7 @@
 //   restart              exit with status 75 (the launcher starts the new build)
 //   quit                 exit
 //
-// tools: `vctl <command>` on Hubble (printf | nc -U -N).
+// tools: `vctl <command>` (printf | nc -U -N).
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -67,7 +67,7 @@ const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// agent-answer, the agent tile's controls) are on: only where the server
 /// was started with VERGENCE_CONTROL=1 and the person has not turned the
 /// socket on for a daily session with the control-socket file, so nothing in a
-/// daily session can answer for the person (see docs/meaning-milestone-1.md).
+/// daily session can answer for the person (meaning milestone 1).
 /// Headless tests have no such file.
 fn agent_commands() -> bool {
     let file = std::env::var_os("XDG_CONFIG_HOME")
@@ -163,8 +163,7 @@ pub struct Peer {
 /// Linux; getpeereid and LOCAL_PEERCRED's xucred on FreeBSD). The
 /// Wayland library's own get_credentials answers uid 0 and pid 0 for
 /// everyone off Linux ("for now this only works on linux"), which made
-/// every Wayland window on FreeBSD look like the superuser's (techbench,
-/// 2026-11-26): the server reads it here, at accept, instead.
+/// every Wayland window on FreeBSD look like the superuser's: the server reads it here, at accept, instead.
 pub fn peer_creds(stream: &std::os::unix::net::UnixStream) -> Option<Peer> {
     Some(Peer { uid: peer_uid(stream)?, pid: peer_pid(stream) })
 }
@@ -904,9 +903,9 @@ impl Server {
     }
 }
 
-/// Where `vctl shot` writes: the lab's cache, `$XDG_CACHE_HOME/vergence-lab/shots`
-/// (`~/.cache/...`), not the home folder itself (Dave, 2026-11-24: the lab's
-/// output was piling up in ~). A person's own screenshots go to Pictures.
+/// Where `vctl shot` writes: a cache for tests, `$XDG_CACHE_HOME/vergence-lab/shots`
+/// (`~/.cache/...`), not the home folder itself (test
+/// output piled up in ~). A person's own screenshots go to Pictures.
 pub fn shot_dir() -> PathBuf {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)

@@ -1,5 +1,5 @@
 // One terminal program for all its windows (bar milestone 1, step 6;
-// docs/bar-milestone-1.md, "Windows that stay where they were").
+// "Windows that stay where they were").
 //
 // - **One process.** In a Vergence session the first `vergence-term` listens
 //   on a socket of its own (owner-only, in the runtime directory); starting
@@ -369,11 +369,11 @@ mod tests {
     /// OSC 7's folder is used only when the shell is on this machine.
     #[test]
     fn local_folders_only() {
-        assert_eq!(local_folder("", "/tmp", "kepler").as_deref(), Some("/tmp"));
-        assert_eq!(local_folder("localhost", "/tmp", "kepler").as_deref(), Some("/tmp"));
-        assert_eq!(local_folder("Kepler.home.arpa", "/a b", "kepler").as_deref(), Some("/a b"));
-        assert_eq!(local_folder("hubble", "/tmp", "kepler"), None);
-        assert_eq!(local_folder("", "relative", "kepler"), None);
+        assert_eq!(local_folder("", "/tmp", "laptop").as_deref(), Some("/tmp"));
+        assert_eq!(local_folder("localhost", "/tmp", "laptop").as_deref(), Some("/tmp"));
+        assert_eq!(local_folder("Laptop.home.arpa", "/a b", "laptop").as_deref(), Some("/a b"));
+        assert_eq!(local_folder("desk", "/tmp", "laptop"), None);
+        assert_eq!(local_folder("", "relative", "laptop"), None);
         assert!(!hostname().is_empty());
     }
 

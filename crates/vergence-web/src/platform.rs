@@ -3,8 +3,8 @@
 //! hand them to Vergence's server, and takes input from us, with no Wayland
 //! in between.
 //!
-//! Registered in code, not as a module in WebKit's folders (the research of
-//! 2026-11-27): our display is given to each web view through WebKitWebView's
+//! Registered in code, not as a module in WebKit's folders (web milestone 1's
+//! research): our display is given to each web view through WebKitWebView's
 //! construct-only `display` property.
 //!
 //! The contract is WPE's headless platform's (WPEViewHeadless.cpp): WebKit
@@ -470,7 +470,7 @@ impl Platform {
         Ok(Platform { display })
     }
 
-    /// A web view on our display, smooth scrolling off (Dave, 2026-11-26),
+    /// A web view on our display, smooth scrolling off,
     /// shown by `host`.
     pub fn web_view(&self, host: Box<dyn Host>) -> crate::WebView {
         let lib = lib();
@@ -484,7 +484,7 @@ impl Platform {
         // Every frame composited whole: with only the damaged parts redrawn,
         // what WebKit never paints (the band above the document under a
         // program's glass) keeps whatever a reused buffer last held (stale
-        // rows; Hubble, 2026-11-28). The rectangles that changed are still
+        // rows). The rectangles that changed are still
         // told to the server.
         set_feature(web, "UseDamagingInformationForCompositing", false);
         let view = crate::WebView::new(web);

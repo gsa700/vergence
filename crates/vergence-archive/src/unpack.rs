@@ -2,7 +2,7 @@
 //! confined; this side makes the files, and trusts nothing it is told but
 //! the stream's framing.
 //!
-//! The rules (docs/archive-milestone-1.md, "How it stays safe"):
+//! The rules (archive milestone 1, "How it stays safe"):
 //! - Everything is made in a new hidden folder beside where it goes, and
 //!   moved into place at the end; a stop or an error removes it.
 //! - A name with `..`, an absolute name or a drive letter is skipped;
@@ -31,8 +31,7 @@ use std::time::Duration;
 
 use crate::stream::{self, Header, Kind, Message};
 
-/// Past these, the person is asked first (Dave, 2026-11-23: the plan's
-/// lean): the total unpacked, the number of entries, and the ratio of the
+/// Past these, the person is asked first: the total unpacked, the number of entries, and the ratio of the
 /// unpacked size to the archive's once past [`RATIO_FROM`].
 pub const ASK_BYTES: u64 = 20 << 30;
 pub const ASK_ENTRIES: u64 = 100_000;
@@ -148,7 +147,7 @@ pub fn helper() -> Option<PathBuf> {
 /// nothing said (its pipe then ends, so a read in progress returns). The
 /// child is shared with the watchdog under a lock, and reaped under it, so
 /// a kill never reaches a process that has already been reaped (whose pid
-/// may be someone else's by then: the review, 2026-11-23).
+/// may be someone else's by then).
 struct Running {
     child: Arc<std::sync::Mutex<Option<std::process::Child>>>,
     out: io::BufReader<std::process::ChildStdout>,
@@ -453,7 +452,7 @@ fn place(hidden: &Path, into: &Path, archive: &Path, top: Option<&[u8]>) -> Resu
 /// climbs above the placed folder or passes through any link on the way
 /// (whatever the name's case: on a file system that ignores case or
 /// normalizes names, `A/UP` is the link `a/up`, which a byte-for-byte check
-/// misses: the review's second pass, 2026-11-23), whether the target
+/// misses), whether the target
 /// exists or not. How many were removed.
 fn recheck_links(made: &Path, links: &[Parts]) -> u64 {
     let mut removed = 0;

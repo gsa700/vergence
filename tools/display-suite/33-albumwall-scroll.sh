@@ -1,6 +1,6 @@
 # AlbumWall milestone 1: the wall keeps its place when music starts and when
-# it ends (Dave, 2026-11-26: an album started, the wall went to the top; one
-# ended, "the wall scrolled itself to the F section"). The play bar coming and
+# it ends (it used to jump: an album started, the wall went to the top; one
+# ended, the wall scrolled itself to the F section). The play bar coming and
 # going had changed the window's tree, so the wall was a new scroll each time.
 # A library of 300 albums made here (Hymie's tone16.flac with tags written
 # in, its own picture taken out, two tracks each); the keys page halfway
@@ -61,8 +61,8 @@ PY
     vctl focus "$w" >/dev/null; sleep 0.3
     n=0; while [ $n -lt 8 ]; do vctl key Page_Down >/dev/null; sleep 0.25; n=$((n + 1)); done
     vctl key Return >/dev/null; sleep 1.5
-    # The open panel centered in the wall (the Avalonia app's TargetOffset;
-    # Dave, 2026-11-27): its sleeve's middle near the wall's, not half a row
+    # The open panel centered in the wall (the Avalonia app's TargetOffset):
+    # its sleeve's middle near the wall's, not half a row
     # lower as when the album's row and its panel were centered together.
     t=$(vctl tree "$w")
     set -- $(echo "$t" | grep -E 'button "Play Album [0-9]+"' | head -1 | sed -nE 's/.* at -?[0-9]+,(-?[0-9]+) [0-9]+x([0-9]+).*/\1 \2/p') 0 0

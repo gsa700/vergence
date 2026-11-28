@@ -205,7 +205,7 @@ fn names_are_cleaned() {
     assert_eq!(unpack::stem(Path::new("a.b.zip")), "a.b");
 }
 
-/// The review (2026-11-23), finding 1: links were checked against the
+/// A review's finding: links were checked against the
 /// hidden folder, but only its one folder is placed, so `..` reached beside it.
 #[test]
 fn a_link_cannot_climb_out_of_the_one_folder() {

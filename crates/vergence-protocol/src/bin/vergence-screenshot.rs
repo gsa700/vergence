@@ -1,4 +1,4 @@
-// Screenshot (screenshots milestone 1, docs/screenshots-milestone-1.md: a
+// Screenshot (screenshots milestone 1: a
 // little utility so users can find the screenshot bar at all): the app in
 // Apps (and on the dock, if pinned) that
 // opens Super+Shift+5's bar on the screen under the pointer, as the Mac's

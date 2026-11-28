@@ -1,8 +1,8 @@
 //! Vergence's Hardware app: a page for each part of the machine, what it is and what it is doing
 //! now.
 //!
-//! Tools milestone 1, docs/tools-milestone-1.md; details on the CPU, GPU, network, memory and
-//! the rest, as listed in docs/apps-roadmap.md. Each page charts the last minute. Read-only; the
+//! Tools milestone 1; details on the CPU, GPU, network, memory and
+//! the rest, as listed in the apps roadmap. Each page charts the last minute. Read-only; the
 //! readings are vergence-sysinfo's (processors, memory, file systems, disks, temperatures),
 //! vergence-net's (interfaces and their traffic) and vergence-power's (batteries, mains, the GPUs
 //! and whether they are awake), once a second. The window is on vergence-widgets and
@@ -246,7 +246,7 @@ impl Hardware {
         if t.trim().is_empty() { "—".into() } else { t.trim().to_string() }
     }
 
-    /// "American Megatrends Inc. 4301, 2025-04-29" (the firmware's date
+    /// "American Megatrends Inc. 1201, 2024-03-15" (the firmware's date
     /// comes as MM/DD/YYYY).
     fn firmware_text(&self) -> String {
         let m = &self.machine;
@@ -1039,7 +1039,7 @@ mod tests {
     fn caches_in_words() {
         use vergence_sysinfo::Cache;
         let c = |level, kind: &str, kb: u64, shared_by| Cache { level, kind: kind.into(), bytes: kb * 1024, shared_by };
-        // techbench's Performance and Efficiency cores.
+        // A processor's Performance and Efficiency cores.
         let p = [c(1, "Data", 48, 2), c(1, "Instruction", 32, 2), c(2, "Unified", 2048, 2), c(3, "Unified", 36864, 32)];
         assert_eq!(
             cache_text(&p, 2, 32),

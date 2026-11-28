@@ -1,4 +1,4 @@
-// vdm: the Vergence display manager's root daemon (docs/vdm-milestone-1.md).
+// vdm: the Vergence display manager's root daemon (vdm milestone 1).
 // It checks a password for the lock screen of the account that asks, locks
 // every session before sleep, and runs the login screen (step 4c) and checks
 // its logins.
@@ -41,9 +41,9 @@ use vergence_dm::secret::Secret;
 use vergence_dm::{paths, sys};
 
 /// A session's PATH where PAM gave none, and the PATH of the power commands: the system's
-/// sbin directories too, as a FreeBSD login gets them from login.conf (Dave, 2026-11-27: a
+/// sbin directories too, as a FreeBSD login gets them from login.conf (a
 /// session from the login screen had no /sbin, so `zpool`, `ifconfig` and `sysctl` were
-/// missing in Terminal and Disks found no disks on kepler).
+/// missing in Terminal and Disks found no disks).
 const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// How long one check may take, PAM's waits included.
@@ -226,7 +226,7 @@ fn people() -> Vec<String> {
     out
 }
 
-/// Whether automatic login may be on (answer 4 a in docs/vdm-milestone-1.md,
+/// Whether automatic login may be on (answer 4 a in vdm milestone 1,
 /// review M6): only where
 /// exactly one person can log in, and nothing on the machine is encrypted.
 /// That person's name, or why not.
@@ -263,7 +263,7 @@ fn allowed_cached(cache: &mut Option<(std::time::Instant, Result<String, String>
 /// FREE_TRIES (a typo, a lock key left on), then 5, 15, 30 seconds, then
 /// MAX_PAUSE. Gentler than it was (1, 2, 4 ... 300 s from the first): a
 /// keyboard light gone wrong could cost six tries and a 256 s wait. A guesser
-/// at the console still gets about one try a minute (see docs/vdm-milestone-1.md).
+/// at the console still gets about one try a minute (vdm milestone 1).
 fn pause_after(failures: u32) -> u64 {
     match failures.saturating_sub(FREE_TRIES) {
         0 => 0,
@@ -521,7 +521,7 @@ fn run_session(h: &pam::Handle, plan: &LoginPlan) -> c_int {
             // The system's locale where PAM gave none: /etc/locale.conf (Void and
             // systemd systems keep it there, and only a login shell's profile
             // reads it, so a session from the login screen had C.UTF-8 whatever
-            // the machine said; 2026-11-22), else C.UTF-8.
+            // the machine said), else C.UTF-8.
             if !has(&env, "LANG") {
                 let text = std::fs::read_to_string("/etc/locale.conf").unwrap_or_default();
                 for (k, v) in locale_conf(&text) {
@@ -787,8 +787,8 @@ fn start_greeter(uid: u32, gid: u32, close: &[c_int]) -> std::io::Result<c_int> 
         .ok_or_else(|| std::io::Error::other("no run directory"))?;
     let home = base.join("greeter-home");
     let run = home.join("run");
-    // Nothing of a previous login screen runs on (security review
-    // 2026-11-16, finding 2): every process of the greeter account is ended
+    // Nothing of a previous login screen runs on (security review,
+    // finding 2): every process of the greeter account is ended
     // before a new one starts, by a child that becomes that account and
     // signals all of its processes.
     end_account_processes(uid, gid);
@@ -1134,7 +1134,7 @@ fn spawn_greeter_server(
     cmd.spawn()
 }
 
-/// An elevation request waiting for its prompt (docs/elevation-milestone-1.md).
+/// An elevation request waiting for its prompt (elevation milestone 1).
 struct Elevation {
     id: u128,
     uid: u32,
@@ -1153,7 +1153,7 @@ struct Elevation {
 const ELEVATION_LIMIT: Duration = Duration::from_secs(120);
 
 /// Whether an account is an administrator (decision 1 a in
-/// docs/elevation-milestone-1.md): in the system's
+/// elevation milestone 1): in the system's
 /// administrators' group (wheel). struct group: gr_name, gr_passwd, gr_gid
 /// at byte 16, on both.
 fn is_admin(name: &str, gid: u32) -> bool {
@@ -1225,7 +1225,7 @@ const LOGIN_WALLPAPER_MAX: usize = 40 * 1024 * 1024;
 /// not hang vdm); at most LOGIN_WALLPAPER_MAX.
 ///
 /// vdm is single-threaded and the child is the person's to signal, so nothing
-/// here may wait on it without end (review 2026-11-22, finding 1: a FUSE file
+/// here may wait on it without end (review, finding 1: a FUSE file
 /// that never answers, a child stopped and continued to trickle bytes, or
 /// stopped before it exits): five seconds for the whole transfer, the child
 /// killed on any ending but a clean one, and never a blocking waitpid; a
@@ -1593,7 +1593,7 @@ fn main() {
     let control = bind(paths::CONTROL_SOCKET, 0o600);
     // Sleep, Restart, Shut Down (step 6): anyone may ask; vdm decides by who.
     let power = bind(paths::POWER_SOCKET, 0o666);
-    // Elevation (docs/elevation-milestone-1.md): anyone may ask; vdm decides.
+    // Elevation (elevation milestone 1): anyone may ask; vdm decides.
     let elevate = bind(paths::ELEVATE_SOCKET, 0o666);
     // The login screen's socket: its account's only (threat model T9).
     let greeter_account = account(paths::GREETER_USER);
@@ -2295,7 +2295,7 @@ fn main() {
                 let _ = proto::send_from_vdm(st, &FromVdm::Withdrawn(e.id));
             }
         }
-        // Elevation (docs/elevation-milestone-1.md): a program asking for a
+        // Elevation (elevation milestone 1): a program asking for a
         // named action, or the person's server answering or declining.
         if let Ok((mut c, _)) = elevate.accept() {
             let _ = c.set_nonblocking(false);

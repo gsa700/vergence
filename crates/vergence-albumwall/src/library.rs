@@ -1,5 +1,5 @@
 //! AlbumWall's library rules (ported from the Avalonia app's Model.cs and
-//! LibraryScanner.cs; docs/albumwall-milestone-1.md, step 2): what an album
+//! LibraryScanner.cs; albumwall milestone 1, step 2): what an album
 //! is, its year, the order of its tracks and of the wall, its cover.
 //!
 //! - **An album is (album artist, album)**, from the tags: a set of discs in
@@ -16,7 +16,7 @@
 //!   file's name; the track's artist to the album artist; the disc to 1.
 //! - **The cover**: a picture embedded in ANY of the album's tracks beats a
 //!   sidecar (a 1,305-byte black Folder.jpg scattered by some tool hid good
-//!   embedded covers on Hambench); a sidecar (cover.jpg, cover.jpeg,
+//!   embedded covers); a sidecar (cover.jpg, cover.jpeg,
 //!   cover.png, folder.jpg, folder.jpeg, front.jpg, any case) only when no
 //!   track has one. The back of the sleeve: back.jpg, back.jpeg, back.png.
 //!

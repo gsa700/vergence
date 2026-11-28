@@ -1,5 +1,5 @@
-// The desktop moving aside (overview milestone 1, step 6;
-// docs/overview-milestone-1.md). A click on the desktop moves the windows
+// The desktop moving aside (overview milestone 1, step 6).
+// A click on the desktop moves the windows
 // aside, as on macOS; on unless switched off (desktop.toml `[windows]
 // desktop-aside = false`).
 //

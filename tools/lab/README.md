@@ -3,7 +3,7 @@
 Scripts for the machines this project is developed on, not for building or
 running Vergence elsewhere. They assume the lab's way of working: the git
 copy on one machine (a Mac with no Rust), the builds and tests on dev boxes
-reached over ssh by name (hubble, techbench, kepler). CLAUDE.md describes
+reached over ssh by name. CLAUDE.md describes
 those machines.
 
 - `sync.sh [host]`: copy the working tree to a dev box (~/src/vergence).

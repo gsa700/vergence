@@ -1,4 +1,4 @@
-// Screenshots (docs/screenshots-milestone-1.md, step 1): the server takes
+// Screenshots (screenshots milestone 1, step 1): the server takes
 // them, since it has every pixel. A request names what to take (a screen,
 // an area of the desktop in points, a window alone) and is answered on the
 // next frame drawn (drm.rs `run_captures`, which has the renderer): a screen
@@ -15,7 +15,7 @@
 // password prompt (elevate.rs) is left out of what is taken.
 //
 // Files: ~/Pictures/Screenshots/<date>/Screenshot <date> at <h.m.s>.png
-// (see docs/screenshots-milestone-1.md), a second in the same
+// (screenshots milestone 1), a second in the same
 // second numbered " (2)", every screen at once named by screen; the folder
 // 0700 and the file 0600, written beside it and moved into place, off the
 // main thread. Super+Shift+3 takes the screen under the pointer; every
@@ -739,7 +739,7 @@ fn drag_rect(
 }
 
 // Step 4: the floating thumbnail (as the Mac's, on the main screen; see
-// docs/screenshots-milestone-1.md). After each capture a small picture of it floats in the
+// screenshots milestone 1). After each capture a small picture of it floats in the
 // bottom-right corner of the main screen's work area (the dock's screen),
 // whatever was captured, in front of everything: about 5 s, kept while the
 // pointer is over it; a click opens the file in Close-Up; a drag takes the
@@ -1031,7 +1031,7 @@ pub struct Choices {
     pub pointer: bool,
     /// Where the bar was dragged to, from its screen's corner (points);
     /// None: centered above the dock. The bar moves by dragging, like a
-    /// window (see docs/screenshots-milestone-1.md).
+    /// window (screenshots milestone 1).
     pub place: Option<(i32, i32)>,
 }
 
@@ -1125,7 +1125,7 @@ pub struct Bar {
 
 const BAR_H: i32 = 44;
 /// The grip at its left end, to drag it by (see
-/// docs/screenshots-milestone-1.md).
+/// screenshots milestone 1).
 const GRIP_W: i32 = 18;
 /// The line of keys under the bar.
 const HINT_H: i32 = 26;

@@ -1,7 +1,7 @@
 //! Languages described in files (docs/syntax-files.md), not code: one TOML file a language,
 //! read by one rule-driven highlighter. Shipped in `$prefix/share/vergence/syntax/` (the
 //! checkout's `data/syntax/`); a person's own in `~/.config/vergence/syntax/`, which replace a
-//! language of the same name. Dave, 2026-11-24: "build so they can be added".
+//! language of the same name, so languages can be added.
 //!
 //! A file is untrusted: read with limits (its size, the lists' lengths), and a file that is
 //! not right is skipped with a line on standard error saying why.

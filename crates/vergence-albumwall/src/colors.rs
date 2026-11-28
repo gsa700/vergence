@@ -1,11 +1,11 @@
 //! AlbumWall's colors, taken from the covers (ported from the Avalonia app's
-//! Contrast.cs, Palette.cs and Ground.cs; docs/albumwall-milestone-1.md,
+//! Contrast.cs, Palette.cs and Ground.cs; albumwall milestone 1,
 //! step 3).
 //!
 //! - **The contrast floor**: text never under 4.5:1 (WCAG 2) against what
 //!   is behind it. Every color stays as designed where it already reads;
 //!   one that falls short is moved in lightness, away from its ground,
-//!   keeping its hue, just far enough (measured 2026-10-21: only the
+//!   keeping its hue, just far enough (measured: only the
 //!   weakest cases change, the look stays).
 //! - **The wall's ground** takes its HUE from the whole library's covers (a
 //!   circular mean weighted by saturation: hue wraps, and a near-black
@@ -325,7 +325,7 @@ impl Palette {
 pub const FALLBACK_HUE: f64 = 30.0;
 pub const MIN_LIGHT: u32 = 10;
 pub const MAX_LIGHT: u32 = 40;
-/// Where Dave settled, on two very different screens.
+/// What reads well on two very different screens.
 pub const DEFAULT_LIGHT: u32 = 21;
 pub const DEFAULT_TINT: u32 = 2;
 /// Tint's top, in percent saturation (the Avalonia slider's Maximum).
@@ -349,7 +349,7 @@ pub const CHROMES: [Chrome; 4] = [
     Chrome { name: "recede", bar_delta: -5.0, bar_sat: 0.05, edge_delta: 11.0 },
     // A neutral panel laid over the wall.
     Chrome { name: "lift", bar_delta: 9.0, bar_sat: 0.05, edge_delta: 20.0 },
-    // Near black, fully neutral: the wall floats (Dave's: "Light 21, Tint 2, INK").
+    // Near black, fully neutral: the wall floats (the default: Light 21, Tint 2, ink).
     Chrome { name: "ink", bar_delta: -14.0, bar_sat: 0.03, edge_delta: 9.0 },
     // The library's warmth kept in the bars, further apart in lightness.
     Chrome { name: "warm", bar_delta: 11.0, bar_sat: 0.16, edge_delta: 22.0 },
@@ -510,7 +510,7 @@ mod tests {
                 assert!(ratio(BODY_TEXT, g.bar) >= TEXT - 0.01, "{} at {light}", chrome.name);
             }
         }
-        // Dave's: Light 21, Tint 2, ink.
+        // The default: Light 21, Tint 2, ink.
         let g = Ground::new(30.0, DEFAULT_LIGHT, DEFAULT_TINT, &CHROMES[DEFAULT_CHROME]);
         assert!(luminance(g.bar) < luminance(g.ground));
     }

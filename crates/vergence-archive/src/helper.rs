@@ -39,7 +39,7 @@ fn utf8_locale() {
 
 /// On FreeBSD, the archive's descriptor may only be read, sought and
 /// looked at, and the two outputs only written: a compromised helper cannot
-/// change the archive's mode, times or locks (the review, 2026-11-23).
+/// change the archive's mode, times or locks.
 /// Linux's seccomp list already allows no such call.
 #[cfg(target_os = "freebsd")]
 fn limit_pipes() {
@@ -220,7 +220,7 @@ fn header(e: *mut ffi::Entry) -> Option<Header> {
     let kind_bits = u32::from(unsafe { ffi::archive_entry_filetype(e) }) & ffi::IFMT;
     // A hard link that carries contents (cpio's newc, as in an .rpm, puts
     // them with the last link) is passed on as a file with its link target,
-    // or they would be lost (the review, 2026-11-23).
+    // or they would be lost.
     let carries = unsafe { ffi::archive_entry_size_is_set(e) } != 0 && unsafe { ffi::archive_entry_size(e) } > 0;
     let (kind, link) = match (hard, kind_bits) {
         // Its target goes with it: the app writes the contents there.

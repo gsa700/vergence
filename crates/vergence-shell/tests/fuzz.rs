@@ -1,6 +1,6 @@
 //! Random and damaged text into the desktop entry reader and the Exec
 //! splitter: they may refuse anything, they may not panic or run away, and
-//! what they give back keeps its promises (docs/shelf-milestone-1.md,
+//! what they give back keeps its promises (shelf milestone 1,
 //! Security: entries are files the user or a package installed, and are
 //! still read as untrusted input). Deterministic (a fixed seed); FUZZ_ITERS
 //! raises the count for a long run:

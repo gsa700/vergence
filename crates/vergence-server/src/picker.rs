@@ -1,5 +1,5 @@
-// The dock's window picker (overview milestone 1, step 3;
-// docs/overview-milestone-1.md): the live tiles as the dock's window picker,
+// The dock's window picker (overview milestone 1, step 3):
+// the live tiles as the dock's window picker,
 // shown when the pointer rests on an icon, as Windows does.
 //
 // The pointer resting on a running application's icon opens a frosted strip

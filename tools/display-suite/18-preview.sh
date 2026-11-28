@@ -1,5 +1,5 @@
 # Preview milestone 1, step 7: Space's preview is a window of its own over
-# FileView's, shaped for what it shows (docs/preview-milestone-1.md). A text
+# FileView's, shaped for what it shows. A text
 # file opens it tall, in the fixed-width font; the arrow keys, pressed in the
 # preview, move FileView's selection and the preview follows; a picture
 # (the suite's own shot of the screen, 16:9) opens it at its proportions; a

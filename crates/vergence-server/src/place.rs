@@ -1,4 +1,4 @@
-// Where new windows go (server milestone 1, 2026-11-07).
+// Where new windows go (server milestone 1).
 //
 // A new window opens on the monitor under the pointer and fits inside it: no
 // larger than the monitor, its title bar (when the server draws one) on screen.

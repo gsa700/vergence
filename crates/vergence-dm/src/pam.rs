@@ -1,5 +1,5 @@
 //! PAM, the operating system's interface for logging in, through our own
-//! declarations (an OS interface, not borrowing; docs/vdm-milestone-1.md): Linux-PAM
+//! declarations (an OS interface, not borrowing; vdm milestone 1): Linux-PAM
 //! on Linux, OpenPAM on FreeBSD. They agree on the calls and the structures
 //! and **differ in the numbers** of several results, kept apart below (the
 //! design review; OpenPAM's from FreeBSD's <security/pam_constants.h>,
@@ -225,7 +225,7 @@ fn free_responses(out: *mut Response, n: usize) {
 /// over by the application through the PAM_FAIL_DELAY item (10): vdm keeps a
 /// pause of its own per account (1, 2, 4 ... s, across restarts), so PAM's
 /// wait only made the "no" slow (FreeBSD's OpenPAM has no such delay and felt
-/// smoother; see docs/vdm-milestone-1.md). Called by PAM; waits for nothing.
+/// smoother; vdm milestone 1). Called by PAM; waits for nothing.
 #[cfg(target_os = "linux")]
 extern "C" fn no_fail_delay(_retval: c_int, _usec: std::ffi::c_uint, _appdata: *mut c_void) {}
 
@@ -312,7 +312,7 @@ pub fn authenticate(service: &str, user: &str, conv: &mut dyn Conversation) -> O
 #[derive(Default)]
 pub struct Options {
     /// PAM_TTY before the check, so rules by terminal apply to it (a login:
-    /// security review 2026-11-16, finding 10).
+    /// security review, finding 10).
     pub tty: Option<String>,
     /// An expired password must be changed, through the conversation, before
     /// the yes (a login: finding 6). Without it an expired password is let
@@ -385,7 +385,7 @@ pub fn authenticate_then(
 /// own, VDM step 7: logind gives the seat only to a process in a session,
 /// review I4): pam_start, `then` (which opens and closes the session), pam_end.
 /// Prompts are refused. With `check_account` (automatic login: security
-/// review 2026-11-16, finding 8), pam_acct_mgmt first: an account that is
+/// review, finding 8), pam_acct_mgmt first: an account that is
 /// locked, expired, or shut out by nologin is refused. Ok when `then` ran.
 pub fn session_only(
     service: &str,

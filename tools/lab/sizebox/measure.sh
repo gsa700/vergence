@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every size box on every lit monitor (run on Hubble, in the X session).
+# Every size box on every lit monitor (run in an X session).
 # Usage: sh measure.sh [toolkit...]   (default: gtk3 gtk4 qt xlib java electron avalonia)
 set -u
 export DISPLAY=${DISPLAY:-:0} XAUTHORITY=${XAUTHORITY:-$HOME/.Xauthority}

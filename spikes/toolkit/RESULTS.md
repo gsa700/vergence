@@ -1,4 +1,4 @@
-# Slint vs iced on Hubble: results (2026-11-08)
+# Slint vs iced: results
 
 Same window in both (README.md), FreeBSD 15.1, Intel UHD 630, in the live
 Vergence session on the 14" 4K at scale 3. Slint 1.18.1 (femtovg/OpenGL
@@ -34,7 +34,7 @@ renderer, `unstable-winit-030` for the title-bar drag), iced 0.14.0.
 ## The choice
 
 - **iced**: MIT (no license question), splits built in, the foundation of
-  the terminal Dave liked; costs a hand-made context menu, the Vulkan issue
+  the terminal the maintainer liked; costs a hand-made context menu, the Vulkan issue
   (OpenGL until the server is fixed), and porting the settings app later so
   the tools share one toolkit.
 - **Slint**: already in the tree, native context menus, a little leaner in

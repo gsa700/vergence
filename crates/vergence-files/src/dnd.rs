@@ -86,8 +86,8 @@ impl Viewer {
         Landing::to(self.checked(dest, sources))
     }
 
-    /// Nothing, where a drop would do nothing (Dave, 2026-11-26: a drop on
-    /// a folder row did nothing, with no word why): so the pointer says no
+    /// Nothing, where a drop would do nothing (a drop on a folder row did
+    /// nothing, with no word why): so the pointer says no
     /// before the button is let go.
     fn checked(&self, dest: Dest, sources: &[PathBuf]) -> Dest {
         match &dest {

@@ -1,5 +1,5 @@
 //! vergence-web: WPE WebKit behind a platform of our own on Vergence's
-//! protocol (docs/web-milestone-1.md).
+//! protocol (web milestone 1).
 //!
 //! Milestone 1 shows one page in a plain window (`vergence-web-view`);
 //! milestone 2 makes it the session's web service (`vergence-web`,

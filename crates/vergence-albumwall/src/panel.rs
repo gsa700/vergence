@@ -1,5 +1,5 @@
 //! The open album's panel, its words and its measurements (the Avalonia
-//! app's PanelRow in WallRows.cs and its template; docs/albumwall-milestone-1.md,
+//! app's PanelRow in WallRows.cs and its template; albumwall milestone 1,
 //! step 5): the header line, the track list in two columns, its height.
 //!
 //! - **The header line**: year · tracks · discs · length · file type ·
@@ -155,8 +155,8 @@ fn sleeve_side(text: f32, button: bool) -> f32 {
 }
 
 /// The lyrics view's height: the whole of the album's side of the panel,
-/// title and tracks together ("give them the full vertical height of the
-/// album", Dave, 2026-11-01), as tall as the panel's contents.
+/// title and tracks together (the full height of the album), as tall as the
+/// panel's contents.
 pub fn words_height(album: &Album, text: f32) -> f32 {
     (header_height(text) + LIST_GAP + list_height(album, text)).max(sleeve_side(text, true))
 }

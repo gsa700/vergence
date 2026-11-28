@@ -1,4 +1,4 @@
-// The session bus, core side (whitepaper §6.8; bus milestone 1, 2026-11-08).
+// The session bus, core side (whitepaper §6.8; bus milestone 1).
 //
 // $XDG_RUNTIME_DIR/vergence-bus-<wayland socket>, a Unix socket in the user's
 // private runtime directory, mode 0600, every connection's peer uid checked
@@ -420,7 +420,7 @@ impl Server {
             ClientMsg::Agent(vergence_protocol::agent::AgentRequest::Hello { serial, name }) => {
                 let name = crate::agents::clean_agent_name(&name);
                 if !crate::meaning::agents_allowed() {
-                    // Off by default (defaults milestone 1, Dave 2026-11-22):
+                    // Off by default (defaults milestone 1):
                     // the person is told once that an agent asked, and where
                     // to turn agents on, rather than the agent failing unseen.
                     if self.bus.agents_off_told.insert(name.clone()) {

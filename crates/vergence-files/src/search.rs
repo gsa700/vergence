@@ -1,5 +1,5 @@
-// Search in subfolders (files milestone 1, step 10; docs/files-milestone-1.md
-// §5): the names below a folder that have the words in them, found by a
+// Search in subfolders (files milestone 1, step 10; §5): the names below a folder
+// that have the words in them, found by a
 // worker thread walking down from it, the results coming as they are found.
 // It stays on the folder's own disk (no wandering into other mounts, /proc
 // or a network share mounted below), does not follow links to folders,

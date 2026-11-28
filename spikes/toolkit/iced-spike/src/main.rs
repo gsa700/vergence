@@ -87,10 +87,10 @@ fn pane<'a>() -> Element<'a, Message> {
         Color::from_rgb8(0xcb, 0xa6, 0xf7),
     );
     let s = |t: String, c: Color| -> iced::advanced::text::Span<'a, ()> { span(t).color(c).font(Font::MONOSPACE).size(13) };
-    let prompt = |cmd: &str| rich_text![s("derickson".into(), g), s("@".into(), w), s("hubble".into(), g), s(" ~/src/vergence $ ".into(), b), s(cmd.into(), w)];
+    let prompt = |cmd: &str| rich_text![s("alice".into(), g), s("@".into(), w), s("desk".into(), g), s(" ~/src/vergence $ ".into(), b), s(cmd.into(), w)];
     let mut lines: Vec<Element<'a, Message>> = vec![prompt("ls -l crates").into()];
     for n in ["vergd", "vergence-dbus", "vergence-edid", "vergence-protocol", "vergence-server", "vergence-settings"] {
-        lines.push(rich_text![s("drwxr-xr-x  4 derickson derickson  6 Nov  8 13:40 ".into(), w), s(n.into(), b)].into());
+        lines.push(rich_text![s("drwxr-xr-x  4 alice alice  6 Nov  8 13:40 ".into(), w), s(n.into(), b)].into());
     }
     lines.push(prompt("cargo build --release").into());
     for i in 0..14 {

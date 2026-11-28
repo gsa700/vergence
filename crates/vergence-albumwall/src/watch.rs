@@ -1,5 +1,5 @@
 //! Watching a folder library for changes (the Avalonia app's
-//! LibraryWatcher; docs/albumwall-milestone-1.md, step 2): a change to a
+//! LibraryWatcher; albumwall milestone 1, step 2): a change to a
 //! music file, a cover or the folders, and after 3 seconds of quiet the
 //! library is read again (with the index trusted, so only what changed is
 //! opened).
@@ -9,7 +9,7 @@
 //! this machine's), so a share is looked at again every 15 minutes instead,
 //! as the Avalonia app does; so is any library on a system with no watcher
 //! here (FreeBSD for now: kqueue needs a descriptor per folder), and also
-//! when the window comes to the front (Dave, 2026-11-25: "the lean is fine").
+//! when the window comes to the front (simple on purpose: enough for a library that changes now and then).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

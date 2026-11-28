@@ -6,7 +6,7 @@
 // own lines (About, Settings…, Quit for an app that sent none) and the
 // Window menu are the desktop's. A right click on one of the app's commands
 // adds it to the first panel or takes it off (see
-// docs/app-settings-milestone-1.md): kept per
+// app settings milestone 1): kept per
 // app in ~/.local/state/vergence/app-menu.toml (owner only), by the
 // command's key (its role, or its menu and label), not its id.
 
@@ -285,7 +285,7 @@ impl Server {
     }
 
     /// The launcher (menus milestone 1: a text menu pinned to the dock's
-    /// button, as a start menu; see docs/menus-milestone-1.md): these lines with a search
+    /// button, as a start menu): these lines with a search
     /// field, at `at` (its top left, kept on `screen`), every line carried
     /// out here (`own`).
     pub(crate) fn app_menu_launcher(
@@ -366,7 +366,7 @@ impl Server {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| self.window_title(w));
         let (commands, terminal) = w.native().map(|n| n.commands()).unwrap_or_default();
-        // No Window menu (see docs/app-settings-milestone-1.md): the window's layouts are on its
+        // No Window menu (app settings milestone 1): the window's layouts are on its
         // title bar (right click, long press) and its maximize button, and
         // Super with the arrows; the app menu is the app's.
         let window: Vec<(WindowAct, String)> = Vec::new();

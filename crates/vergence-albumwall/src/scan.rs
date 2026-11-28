@@ -1,5 +1,5 @@
 //! Scanning a folder library (the Avalonia app's LibraryScanner.Scan;
-//! docs/albumwall-milestone-1.md, step 2).
+//! albumwall milestone 1, step 2).
 //!
 //! **The files on disk are the truth.** Listed first, read second: walking
 //! the tree takes a fraction of a second for 18,000 files where reading

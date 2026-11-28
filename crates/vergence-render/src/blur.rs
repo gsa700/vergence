@@ -1,5 +1,4 @@
-//! The frost: what lies under a bar, blurred and tinted (look milestone 1,
-//! docs/look-milestone-1.md, step 3).
+//! The frost: what lies under a bar, blurred and tinted (look milestone 1, step 3).
 //!
 //! One pass over the picture under the bar: a blur of [`TAPS`] samples laid
 //! on a spiral (the golden angle), weighted by a bell, then the style's tint
@@ -36,7 +35,7 @@ const GOLDEN_ANGLE: f32 = 2.399_963_2;
 /// style than its window: light text under a light bar is shown dark) and
 /// `split` (float, a line across the picture in texture coordinates the blur
 /// does not reach over, so a sidebar's edge stays crisp in the bar above it,
-/// see docs/apps-roadmap.md; 0 for none) and `cap` (float: 1 keeps the frost
+/// as the apps roadmap asks; 0 for none) and `cap` (float: 1 keeps the frost
 /// from coming out lighter than the tint, channel by channel, so a white page
 /// under a light bar cannot wash out its tabs; what is darker still shows through)
 /// and `clear` (float: 1 keeps the picture's own alpha and fills nothing in: the

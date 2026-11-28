@@ -1,4 +1,4 @@
-//! The screens' brightness (brightness milestone 1, docs/brightness-milestone-1.md):
+//! The screens' brightness (brightness milestone 1):
 //! the brightness keys, the Display tile with a slider per screen that has a
 //! control, and the level shown as the volume keys show theirs.
 //!

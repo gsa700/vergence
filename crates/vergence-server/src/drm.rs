@@ -3,14 +3,14 @@
 //
 // Every GPU with connectors, every connected monitor, libinput, a libseat session
 // (seatd on FreeBSD). The seat's primary GPU draws every screen; a screen on another
-// GPU (Hubble's HDMI, on the NVIDIA card) is drawn by the primary into a linear
+// GPU (an HDMI port on a second, NVIDIA card) is drawn by the primary into a linear
 // buffer allocated on the GPU that shows it (GPUs milestone 1, step 3: "drawn here,
 // shown there"; both GPUs render and import linear XRGB, gpus.rs).
 // Each monitor's scale comes from its own EDID (read from DRM, parsed by
 // vergence-edid, derived by vergence-profile), so every app draws natively at each
-// panel's calculated scale (Mode B, decision 2026-11-07). Left to right as
-// VERGENCE_LEFT_TO_RIGHT says (connector names), else Hubble's desk: the 14" 4K
-// (HDMI-A-2) left of the ASUS (HDMI-A-1). Ctrl+Alt+Backspace quits; Ctrl+Alt+Fn
+// panel's calculated scale (Mode B). Left to right as
+// VERGENCE_LEFT_TO_RIGHT says (connector names), else in the order the screens
+// were connected. Ctrl+Alt+Backspace quits; Ctrl+Alt+Fn
 // switches consoles (input.rs).
 
 use std::{collections::HashMap, path::Path, time::Duration};
@@ -1101,7 +1101,7 @@ fn render(state: &mut Server, crtc: Key) {
         renew_renderer(&mut backend);
         state.scenes_renew();
         // And the displays set up again from scratch: after three hangs in a
-        // row on kepler (UHD 630, FreeBSD, 2026-11-27 14:08) the new context
+        // row (Intel UHD 630, FreeBSD) the new context
         // drew and its page flips were taken, the server saw nothing wrong for
         // six minutes, and the monitor kept showing the frame before the hang,
         // pointer and all, until the session was ended. Only a modeset (as a
@@ -1516,7 +1516,7 @@ fn read_back(
 /// (R, G, B, A bytes, top row first).
 /// `--headless` (headless milestone 1, step 3): no seat, no DRM master, no
 /// input devices; the GPU through EGL's device platform (its render node,
-/// any user's), or Mesa's software device on a machine with none (canary);
+/// any user's), or Mesa's software device on a machine with none;
 /// every screen in memory (`--screen WxH MMxMM[@HZ]`, again and again, or
 /// `vctl screen add`). Input comes only from vctl. Run it with its own HOME
 /// and runtime directory (tools/vergence-session --headless): it is a whole
@@ -1528,9 +1528,9 @@ pub fn run_headless(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use smithay::backend::egl::EGLDevice;
     // The GPU: VERGENCE_HEADLESS_GPU (a render node's path) if given, else the
-    // lowest-numbered render node (renderD128, the main GPU as a rule: Hubble's
+    // lowest-numbered render node (renderD128, the main GPU as a rule: a laptop's
     // Intel before its NVIDIA, which zink drew on at first), else Mesa's
-    // software device (canary, no GPU).
+    // software device (no GPU).
     let mut all: Vec<(Option<smithay::backend::drm::DrmNode>, EGLDevice)> =
         EGLDevice::enumerate()?.map(|d| (d.try_get_render_node().ok().flatten(), d)).collect();
     all.sort_by_key(|(n, d)| (d.is_software(), n.map_or(u64::MAX, |n| n.minor() as u64)));
@@ -1919,7 +1919,7 @@ fn screen_pixels(
     let size = output.current_mode().map(|m| m.size).ok_or("a screen without a mode")?;
     // Behind Vergence Remote's curtain a screenshot is the remote person's
     // (theirs are the only hands on the session): the session, as their view
-    // draws it, not the desk's lock (Dave, 2026-11-23).
+    // draws it, not the desk's lock.
     state.remote.drawing = state.lock.curtain;
     let elements: Vec<OutputElements> =
         screen_elements(state, renderer, output, geo, scale, pointer_at).into_iter().map(to_output).collect();
@@ -2234,7 +2234,7 @@ impl Server {
 fn _unused(_: &Path) {}
 
 // ---------------------------------------------------------------------------
-// Remote views (remote milestone 1, step 1; docs/remote-milestone-1.md, "Frames,
+// Remote views (remote milestone 1, step 1, "Frames,
 // not display lists"). A remote view is a screen drawn again at a viewer's size
 // and scale, each time the screen itself is drawn: its elements built afresh at
 // the viewer's scale (so text is rendered at the viewer's resolution, and native
@@ -2249,7 +2249,7 @@ const REMOTE_RECTS: usize = 64;
 
 struct RemoteView {
     id: u32,
-    /// Who is viewing, as the Dockworker's tile names them ("Control"), and since when.
+    /// Who is viewing, as the Dockworker's tile names them ("laptop"), and since when.
     who: String,
     since: std::time::Instant,
     /// The screen it shows (its connector name).
@@ -2269,7 +2269,7 @@ struct RemoteView {
     frames: u64,
     /// What the viewer has (RGBA, the view's size): a pull sends only what
     /// differs from it, so damage that changed no pixel (the dock's tiles
-    /// redrawn every frame, 2026-11-23) costs nothing on the network.
+    /// redrawn every frame) costs nothing on the network.
     sent: Vec<u8>,
 }
 

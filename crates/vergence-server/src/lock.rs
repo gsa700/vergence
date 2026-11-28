@@ -1,4 +1,4 @@
-//! The lock screen (VDM milestone 1, step 1; docs/vdm-milestone-1.md). The
+//! The lock screen (VDM milestone 1, step 1). The
 //! server is the lock: no locker program whose crash could leave the
 //! desktop open. While locked:
 //!
@@ -12,7 +12,7 @@
 //! - the password is checked by vdm, the one part that runs as root, over
 //!   its unlock socket (vergence-dm's protocol), in a thread so the screen
 //!   never waits; PAM's prompts and messages are shown as they come; the
-//!   field takes typed keys only (no paste; see docs/vdm-milestone-1.md).
+//!   field takes typed keys only (no paste; vdm milestone 1).
 //!
 //! It never shows a lock that is not one (threat model T18, review C2): it
 //! locks only when vdm's socket is there and the session cannot fall back to
@@ -111,7 +111,7 @@ pub struct Lock {
     pub curtain: bool,
     /// The sound output the curtain muted (it was not muted before), to
     /// unmute when the desk unlocks: what the remote person plays must not
-    /// be heard at the desk (Dave, 2026-11-23).
+    /// be heard at the desk.
     pub curtain_muted: Option<String>,
     field: Option<Secret>,
     /// PAM's prompt (shown above the field) and whether what is typed shows.
@@ -135,8 +135,8 @@ pub struct Lock {
     /// vdm waits to hear the lock is on every screen.
     awaiting: bool,
     /// The session's connection to vdm, for telling it the main screen, and
-    /// the main screen last told (once each change: a vdm from before
-    /// 2026-11-17 drops a registration that says it, and is not told again).
+    /// the main screen last told (once each change: an older vdm
+    /// drops a registration that says it, and is not told again).
     vdm_out: VdmOut,
     main_told: Option<String>,
     /// Since it locked: the screens a frame was queued for, and those it was
@@ -157,7 +157,7 @@ fn marker() -> Option<std::path::PathBuf> {
 /// (review C2): login(1) after `exec vergence`, vdm, and display managers
 /// that start sessions themselves (names cut at 15, as the system keeps them).
 /// dbus-run-session is passed through to its own parent, which must be one
-/// of these (security review 2026-11-16, finding 5: typed in a logged-in
+/// of these (security review, finding 5: typed in a logged-in
 /// shell, it returned to that shell when the server crashed).
 const SAFE_PARENTS: [&str; 6] = ["login", "vdm", "gdm-wayland-ses", "gdm-x-session", "greetd", "sddm-helper"];
 const PASS_THROUGH: [&str; 1] = ["dbus-run-sessio"];
@@ -676,7 +676,7 @@ impl Server {
             tracing::warn!("lock: {id} could not be unmuted: {e}");
         }
         // The desk unlocked through Vergence Remote's curtain: the remote
-        // connection ends (Dave, 2026-11-23), its viewer told.
+        // connection ends, its viewer told.
         if std::mem::take(&mut self.lock.curtain) {
             tracing::info!("lock: the curtain is gone; the remote viewers end");
             crate::drm::remote_end_all(self);
@@ -702,7 +702,7 @@ impl Server {
     /// A key while locked: typed into the field, Backspace, Escape (clears),
     /// Enter (answers). Keys pressed at the machine reach here, and a Vergence
     /// Remote viewer's (remote milestone 1: the lock and login screens are
-    /// reached remotely, Dave 2026-11-23; the viewer is the session's own user
+    /// reached remotely; the viewer is the session's own user
     /// over SSH, and vdm still checks the password); never vctl's or an
     /// agent's (refused while locked).
     pub fn lock_key(&mut self, sym: u32, typed: Option<char>, pressed: bool) {

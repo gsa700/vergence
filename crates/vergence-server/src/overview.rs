@@ -1,5 +1,5 @@
-// The overview, Super+Tab (overview milestone 1, step 5;
-// docs/overview-milestone-1.md): Super+Tab in the style of macOS's Mission
+// The overview, Super+Tab (overview milestone 1, step 5):
+// Super+Tab in the style of macOS's Mission
 // Control; minimized windows in a faint row along the bottom.
 //
 // Every window on each screen at once: the screen dimmed, each window itself

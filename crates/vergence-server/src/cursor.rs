@@ -61,7 +61,7 @@ pub struct Pointer {
 impl Pointer {
     /// The pointer in the desktop's cursor theme: settings.toml's
     /// Gtk/CursorThemeName (the settings app's Theme page), else XCURSOR_THEME,
-    /// else Vergence's own (install.sh, vergence-harness cursors; 2026-11-18)
+    /// else Vergence's own (install.sh, vergence-harness cursors)
     /// where it is installed, else Adwaita.
     pub fn load() -> Pointer {
         let theme_name = configured_theme()

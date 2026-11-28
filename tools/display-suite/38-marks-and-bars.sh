@@ -1,4 +1,4 @@
-# Two of Dave's wishes (2026-11-27), checked by their pictures (region.py):
+# Two features checked by their pictures (region.py):
 # AlbumWall's playing mark breathes (the Avalonia app's slow pulse: the same
 # place looks different half a breath later), and scroll bars widen as the
 # pointer comes for them: the toolkit's (AlbumWall's wall), a text area's own
@@ -82,7 +82,7 @@ scenario() {
 
     # The play bar's cover, the wall scrolled away: the playing album's panel
     # back in the middle of what can be seen (the wall less the play bar),
-    # not the album and its panel averaged (Dave, 2026-11-27).
+    # not the album and its panel averaged.
     vctl focus "$w" >/dev/null; vctl key Home >/dev/null; sleep 1.0
     press "$w" 'button "Go to Server Album 10"'
     sleep 1.2

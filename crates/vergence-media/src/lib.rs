@@ -1,7 +1,7 @@
 //! Removable drives: a USB stick or card is mounted when it is plugged in, and Eject lets go of
 //! it.
 //!
-//! Files milestone 1, step 10, docs/files-milestone-1.md; drives milestone 1. Mounted so the
+//! Files milestone 1, step 10; drives milestone 1. Mounted so the
 //! desktop and FileView show it. Used by vergence-server (which mounts and lists drives for
 //! the session) and vergence-widgets (the drives in the file list's sidebar). Uses
 //! vergence-dbus (its client, for udisks2) and vergence-protocol.
@@ -111,7 +111,7 @@ pub fn mount_image(image: &std::path::Path) -> Result<std::path::PathBuf, String
 /// argument, checked; no environment read; only /sbin/mount -p and
 /// /sbin/umount run. Returns the exit status.
 ///
-/// Its second job (files milestone 3, step 7, docs/files-milestone-3.md:
+/// Its second job (files milestone 3, step 7:
 /// mounting an ISO from the user's files): `media-eject attach IMAGE`
 /// attaches an ISO image the calling user owns (a regular file, an ISO 9660
 /// signature) read-only with mdconfig and mounts it at `/mnt/<name>`

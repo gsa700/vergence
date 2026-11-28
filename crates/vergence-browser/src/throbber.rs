@@ -1,4 +1,4 @@
-//! Navigate's throbber (Dave, 2026-11-28, a nod to Netscape Navigator's):
+//! Navigate's throbber (a nod to Netscape Navigator's):
 //! the icon's sextant, small, in the toolbar. While a page loads its index
 //! arm sweeps slowly across the arc, as if taking a sight; when the page has
 //! come the star glints and the arm settles. Fast loads barely show it; slow

@@ -1,7 +1,7 @@
 //! The shell's arithmetic and its knowledge of applications: the dock, work area, launcher,
 //! overview, snapping and app entries.
 //!
-//! Whitepaper §6.9; docs/shelf-milestone-1.md and the dock, overview and windows milestones.
+//! Whitepaper §6.9; shelf milestone 1 and the dock, overview and windows milestones.
 //! Plain functions and data, with no drawing and no windows, so each rule is tested here; the
 //! server draws and applies them. Used by vergence-server, vergence-settings, vergence-files,
 //! vergence-widgets and vergence-harness. Uses vergence-types (file types), vergence-look,
@@ -81,8 +81,8 @@ pub const GAP: i32 = vergence_look::SHELF_GAP as i32;
 pub const MAX_GAP: i32 = 24;
 pub const SNAP: i32 = 40;
 /// The sizes the person may give the dock (its thickness, and each place
-/// along it), in points: 48 unless the settings say another (see
-/// docs/apps-roadmap.md).
+/// along it), in points: 48 unless the settings say another (the
+/// apps roadmap).
 pub const MIN_SIZE: i32 = 32;
 pub const MAX_SIZE: i32 = 96;
 
@@ -96,7 +96,7 @@ pub enum Edge {
 }
 
 /// Where the dock is on its screen: at any edge or dragged anywhere, all of it
-/// adjustable in settings (see docs/shelf-milestone-1.md).
+/// adjustable in settings (shelf milestone 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// Along an edge, in the middle of it: upright at the sides, level at
@@ -122,7 +122,7 @@ pub struct Placement {
 
 impl Default for Placement {
     fn default() -> Placement {
-        // The bottom edge by default, with the launcher as a start menu (see docs/menus-milestone-1.md).
+        // The bottom edge by default, with the launcher as a start menu (menus milestone 1).
         Placement { place: Place::Edge(Edge::Bottom), gap: GAP, keep_clear: true, size: STRIP_W }
     }
 }
@@ -167,7 +167,7 @@ pub fn column(screen: Rect, at: &Placement) -> Option<Rect> {
     })
 }
 
-/// The dock itself (see docs/shelf-milestone-1.md): a panel as long as
+/// The dock itself (shelf milestone 1): a panel as long as
 /// the apps button's place and `items` places after it. At an edge it is in
 /// the middle of the edge, a gap in from it; floating, it is where it was
 /// put, moved only as far as keeps it whole on its screen. On a screen too
@@ -263,8 +263,8 @@ pub fn settle(dropped: Rect, upright: bool, screens: &[Rect]) -> Option<(usize, 
 mod tests {
     use super::*;
 
-    // Hubble's two screens as the server lays them out: the 14" 4K at scale 3
-    // (1280 x 720 points) and the ASUS at 1 (1920 x 1080) to its right.
+    // Two screens as the server lays them out: the 14" 4K at scale 3
+    // (1280 x 720 points) and a laptop panel at 1 (1920 x 1080) to its right.
     const SMALL: Rect = Rect::new(0, 180, 1280, 720);
     const LARGE: Rect = Rect::new(1280, 0, 1920, 1080);
 

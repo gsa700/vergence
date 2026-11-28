@@ -1,5 +1,5 @@
-// Windows drawn from their scenes (display lists milestone 1, step 2;
-// docs/display-lists-milestone-1.md). A native window that sends a scene
+// Windows drawn from their scenes (display lists milestone 1, step 2).
+// A native window that sends a scene
 // (bus v30 `Scene`, native.rs `take_scene`) has it drawn here by the same
 // renderer the apps use (vergence-render: its own GPU context, our code),
 // at the scale the window is shown at, into one of three GPU buffers the
@@ -7,7 +7,7 @@
 // as a GPU picture an app attached does (native.rs `native_attach_gpu`),
 // so the bar's frost, the rounded corners, the overview and the dock's
 // pictures all show it unchanged. Where the GPU renderer cannot start (a
-// machine with no GPU, canary) or fails, the CPU reference renderer draws
+// machine with no GPU) or fails, the CPU reference renderer draws
 // it into memory instead (VERGENCE_SCENES_CPU=1 asks for that, to test).
 //
 // Step 4: a window across screens of different scales. Its picture is

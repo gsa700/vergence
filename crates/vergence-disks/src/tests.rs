@@ -1,11 +1,11 @@
 use super::*;
 
-/// kepler's own GEOM picture (FreeBSD 15.1, one NVMe disk, ZFS on root; serial and UUIDs
+/// A FreeBSD machine's own GEOM picture (FreeBSD 15.1, one NVMe disk, ZFS on root; serial and UUIDs
 /// replaced): the disk, its four GPT partitions with their types, the labels that name them,
 /// and the one swapped on.
 #[test]
 fn freebsd_disks_from_geom() {
-    let list = geom::disks(include_str!("../testdata/kepler-geom.xml"), false);
+    let list = geom::disks(include_str!("../testdata/freebsd-geom.xml"), false);
     assert_eq!(list.len(), 1);
     let d = &list[0];
     assert_eq!(d.name, "nda0");
@@ -80,7 +80,7 @@ fn zpool_list_and_status() {
     assert_eq!(pools.len(), 1);
     let mut p = pools[0].clone();
     assert_eq!((p.size, p.alloc, p.free), (506_806_140_928, 42_632_736_768, 464_173_404_160));
-    parse_zpool_status(include_str!("../testdata/kepler-zpool-status.txt"), &mut p);
+    parse_zpool_status(include_str!("../testdata/freebsd-zpool-status.txt"), &mut p);
     assert_eq!(p.members, vec![("nda0p4".to_string(), "ONLINE".to_string())]);
     assert_eq!(p.errors, "No known data errors");
     assert_eq!(p.scan, "");
@@ -97,7 +97,7 @@ fn zpool_status_of_a_mirror() {
     assert_eq!(p.scan, "scrub in progress since Sun Nov 22 10:00:00 2026 1.2T / 3.4T scanned, 35% done");
 }
 
-/// techbench's EFI partition as udev records it.
+/// An EFI partition as udev records it.
 #[test]
 fn udev_records_and_words() {
     let u = parse_udev(
@@ -114,7 +114,7 @@ fn udev_records_and_words() {
     assert_eq!(ptype_word("!12345"), "!12345");
 }
 
-/// udev's escaped names: Hubble's Windows disk (GPT names) and a stick whose label has spaces.
+/// udev's escaped names: a Windows disk (GPT names) and a stick whose label has spaces.
 #[test]
 fn udev_labels_unescaped() {
     let gpt = parse_udev("E:ID_PART_ENTRY_NAME=Basic\\x20data\\x20partition\n");
@@ -164,7 +164,7 @@ fn the_bar_shows_real_gaps_only() {
     );
 }
 
-/// Hubble's two Crucial P3s: one holds `/`, the other Windows; a stick says its label.
+/// Two Crucial P3s: one holds `/`, the other Windows; a stick says its label.
 #[test]
 fn what_a_disk_is_for() {
     let part = |fs: &str, ptype: &str, mount: Option<&str>, label: &str, start: u64| Part {

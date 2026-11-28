@@ -1,6 +1,6 @@
 # Terminal agent milestone 1: the tab marks and the pill. A tab an agent
 # holds any grant for is marked in the agent's color for as long as the grant
-# lasts, that tab only (Dave: "this tab only, with a visual"): an outline for
+# lasts, that tab only: an outline for
 # reading, a tint and a band for typing; the pane shows "Claude is typing ·
 # stop" while it types. Two terminals, the person's (a read grant) and the
 # agent's own (typing); `vctl agents` lists the marks the bars draw; Escape

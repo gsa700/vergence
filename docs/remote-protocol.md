@@ -1,7 +1,6 @@
 # Vergence Remote protocol, version 4
 
-The stream between a viewer and a Vergence host (remote milestone 1,
-docs/remote-milestone-1.md). The reference implementation is
+The stream between a viewer and a Vergence host (remote milestone 1). The reference implementation is
 `crates/vergence-remote` (proto.rs, lz.rs); this document is the contract
 for anyone writing a viewer of their own.
 

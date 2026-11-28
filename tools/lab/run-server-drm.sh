@@ -1,6 +1,6 @@
 #!/bin/sh
 # vergence-server on the real monitors (stage 2), from a text console
-# (Ctrl+Alt+F2 on Hubble), not inside Xfce. Ctrl+Alt+Backspace quits; Ctrl+Alt+F9
+# (Ctrl+Alt+F2, say), not inside Xfce. Ctrl+Alt+Backspace quits; Ctrl+Alt+F9
 # goes back to Xfce. `vctl restart` (exit status 75) starts the server again,
 # with whatever build is there now, so it can be rebuilt and restarted over SSH.
 export XDG_RUNTIME_DIR=/tmp/xdg-$(id -u)

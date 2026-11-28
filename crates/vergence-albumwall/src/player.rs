@@ -1,4 +1,4 @@
-//! Playing (docs/albumwall-milestone-1.md, step 6; the Avalonia app's
+//! Playing (albumwall milestone 1, step 6; the Avalonia app's
 //! HymieEngine): one album's tracks, gaplessly, at each file's own rate.
 //!
 //! - **One stream, tracks fed back to back.** The decoders already trim each

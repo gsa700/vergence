@@ -34,7 +34,7 @@ use crate::library::{Album, Art, Track};
 
 /// Albums and songs asked for at a time.
 const PAGE: usize = 500;
-/// What one answer may be (the Avalonia app's security review, 2026-10-10):
+/// What one answer may be (the Avalonia app's security review):
 /// a page of 500 albums is well under 1 MB; a 3000-pixel JPEG a few MB.
 const MAX_JSON: u64 = 64 * 1024 * 1024;
 const MAX_COVER: u64 = 20 * 1024 * 1024;
@@ -45,7 +45,7 @@ const CLIENT: &str = "vergence-albumwall";
 /// A server signed in to, as the library list keeps it: no password.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Login {
-    /// The server's address as given, normalized ("http://10.0.1.5:4533",
+    /// The server's address as given, normalized ("http://10.20.30.40:4533",
     /// a path kept for a server behind a proxy: "https://example.com/music").
     pub address: String,
     pub user: String,
@@ -94,7 +94,7 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// An address as typed, made whole: "10.0.1.5:4533" is http://10.0.1.5:4533;
+/// An address as typed, made whole: "10.20.30.40:4533" is http://10.20.30.40:4533;
 /// a trailing slash and "/rest" are taken off.
 pub fn normalize(address: &str) -> Result<String, Error> {
     let a = address.trim();
@@ -185,7 +185,7 @@ impl Server {
     }
 
     /// Whether this server's address is on the local network, as connected
-    /// to (Dave, 2026-11-26: no warning for HTTP there), and whether it is HTTPS.
+    /// to (no warning for HTTP there), and whether it is HTTPS.
     pub fn https(&self) -> bool {
         self.base.https
     }

@@ -1,5 +1,5 @@
-# Frost milestone 1: frosted glass behind a see-through terminal
-# (docs/frost-milestone-1.md). The terminal at 80% over a bright test pattern:
+# Frost milestone 1: frosted glass behind a see-through terminal.
+# The terminal at 80% over a bright test pattern:
 # with Frosted glass on, the pattern seen through it is blurred (far less
 # sharp than with it off); while another window is in front, the terminal's
 # dark ground is more opaque (less of the bright pattern shows through) than

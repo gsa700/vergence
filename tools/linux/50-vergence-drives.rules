@@ -14,7 +14,7 @@ polkit.addRule(function(action, subject) {
         "org.freedesktop.udisks2.loop-setup"
     ];
     // Not the login screen's own account, which is in the seat's group only
-    // to draw the login screen (packaging review 2026-11-22, M1).
+    // to draw the login screen.
     if (removable.indexOf(action.id) >= 0 && subject.isInGroup("_seatd") && subject.user != "_vdm") {
         return polkit.Result.YES;
     }

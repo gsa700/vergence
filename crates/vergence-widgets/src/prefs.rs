@@ -403,8 +403,8 @@ impl Program for Prefs {
     }
 
     /// Light, whatever the app's own look, unless the desktop's Style forces
-    /// Dark, since settings are hard to read dark with small text (see
-    /// docs/app-settings-milestone-1.md); not the app's opacity either: no section of its own.
+    /// Dark, since settings are hard to read dark with small text (app
+    /// settings milestone 1); not the app's opacity either: no section of its own.
     fn theme(&self) -> Theme {
         Theme::from_desktop(&self.text, false, "[settings window]")
     }

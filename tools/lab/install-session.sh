@@ -5,11 +5,10 @@
 #
 # Its own file name: tools/install.sh writes vergence.desktop for the installed
 # build, and a display manager lists one entry per file name, so a dev file of
-# that name hid one of the two (Techbench's GDM started the installed build,
-# 2026-11-12). An older dev vergence.desktop (Exec not in a bin directory) is
+# that name hid one of the two (a display manager started the installed build). An older dev vergence.desktop (Exec not in a bin directory) is
 # removed here.
 #
-# Not used on Hubble since 2026-11-07: lightdm's Wayland sessions on FreeBSD
+# Not needed where vdm runs: lightdm's Wayland sessions on FreeBSD
 # (no logind) raced the outgoing X server, could not restart the server (seatd
 # could not set the VT mode), and once looped starting greeters. Kept for a
 # display manager that handles Wayland sessions well.

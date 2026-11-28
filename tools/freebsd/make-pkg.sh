@@ -32,7 +32,7 @@ done
 
 # What is built is what goes in: the release build brought up to date first
 # (nothing to do when it is). A package once held the night before's
-# server (2026-11-18); a guard by file times was wrong too, since cargo
+# server; a guard by file times was wrong too, since cargo
 # leaves a binary alone when only another crate changed.
 if command -v cargo >/dev/null 2>&1 || [ -f "$HOME/.cargo/env" ]; then
     [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"

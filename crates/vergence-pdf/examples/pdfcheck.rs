@@ -9,8 +9,8 @@
 //! again into a new folder and `compare` the two: every page whose pixels
 //! changed is listed, to be looked at.
 //!
-//! `time` only draws (nothing written) and reports the timing: kepler's
-//! check is a typical page in well under 100 ms.
+//! `time` only draws (nothing written) and reports the timing: on an Intel UHD 630
+//! machine, check is a typical page in well under 100 ms.
 //!
 //! The corpus and every picture drawn from it stay on the dev boxes, never
 //! in the repository. pdf.js's pictures for the by-eye pass come from

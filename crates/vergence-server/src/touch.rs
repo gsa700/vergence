@@ -1,6 +1,6 @@
 // Touch, the plain version: basic touch beside a keyboard and, later, a
 // spoken interface; an on-screen keyboard later if ever (see
-// docs/shelf-milestone-1.md).
+// shelf milestone 1).
 //
 // A finger on a window is the window's: it is brought forward and given the
 // keyboard, and the touch goes to it as Wayland touch (wl_touch), every

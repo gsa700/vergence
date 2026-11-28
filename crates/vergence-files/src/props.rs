@@ -1,5 +1,5 @@
 //! Properties (files milestone 2, step 3): a file's or folder's own window,
-//! Windows-style (see docs/files-milestone-2.md), opened by Get Info. Tabs inside it:
+//! Windows-style, opened by Get Info. Tabs inside it:
 //!
 //! - **General**: the mark, the name (changed here, undone with Ctrl+Z in
 //!   File Viewer), its kind, where it is, its size (a folder's counted on a

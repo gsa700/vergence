@@ -363,10 +363,10 @@ impl Gpu {
     /// there is neither; draw with [`crate::Cpu`] then.
     pub fn new() -> Result<Gpu, GpuError> {
         // VERGENCE_NO_GPU=1: as on a machine with no GPU (everything drawn on
-        // the CPU, GPU tests skipped). Kepler's test runs set it: the tests'
-        // GPU work hung its UHD 630 under FreeBSD's drm-kmod, resetting the
-        // live session's contexts with it (2026-11-26); Hubble and techbench
-        // keep testing the GPU.
+        // the CPU, GPU tests skipped). Test runs on FreeBSD set it: the tests'
+        // GPU work hung a UHD 630 under FreeBSD's drm-kmod, resetting the
+        // live session's contexts with it; the Linux machines keep testing
+        // the GPU.
         if std::env::var_os("VERGENCE_NO_GPU").is_some_and(|v| v == "1") {
             return Err(GpuError::NoDisplay);
         }
@@ -1049,8 +1049,8 @@ impl Gpu {
             // At most two clips per shape: one_clip's one where that is exact (before, a
             // frame with several was drawn in software and lost the frost under its
             // window's bar, the settings app at 133⅓%), else the two that matter (two_clips).
-            // Before that, a shape in the corners of two rounded clips (Files, resized on
-            // techbench 2026-11-24) switched every window's scenes to the CPU.
+            // Before that, a shape in the corners of two rounded clips (Files, resized)
+            // switched every window's scenes to the CPU.
             let (first, second) = match chain.as_slice() {
                 [] => (None, None),
                 [one] => (Some(*one), None),
@@ -1468,7 +1468,7 @@ fn reaches_corner(c: &RRect, b: [f32; 4]) -> bool {
 ///
 /// AlbumWall's play bar sliding in (a clipping panel) inside the wall's
 /// rounded area, around a rounded cover: three, and before this every
-/// window's scenes went to the CPU (techbench, 2026-11-26).
+/// window's scenes went to the CPU.
 pub(crate) fn two_clips(chain: &[RRect], bounds: [i32; 4]) -> Option<(Option<RRect>, Option<RRect>)> {
     let b = float_bounds(bounds);
     let matter: Vec<RRect> =

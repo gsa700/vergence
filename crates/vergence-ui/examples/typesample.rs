@@ -1,5 +1,5 @@
-//! A type sample for text milestone 1's checks (docs/text-milestone-1.md,
-//! step 7): Inter and JetBrains Mono at the sizes the desktop uses, kerning
+//! A type sample for text milestone 1's checks (step 7): Inter and
+//! JetBrains Mono at the sizes the desktop uses, kerning
 //! pairs, a paragraph, and the same on a light and a dark half, all fixed,
 //! so shots before and after a change can be put side by side.
 //!

@@ -1,4 +1,4 @@
-//! Covers for the wall (the Avalonia app's ArtCache; docs/albumwall-milestone-1.md,
+//! Covers for the wall (the Avalonia app's ArtCache; albumwall milestone 1,
 //! step 3): decoded once per size bucket and kept in memory, the least
 //! recently used let go past a budget; decoded on worker threads, the
 //! newest request first (what is on screen now, not what scrolled past).

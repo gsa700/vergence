@@ -1,4 +1,4 @@
-//! Archives in FileView (archive milestone 1, docs/archive-milestone-1.md):
+//! Archives in FileView (archive milestone 1):
 //! extracting (a double click, Extract Here, Extract To…) and Compress to
 //! .zip, each a job on a worker with its progress in the strip, as a copy
 //! is. The work is vergence-archive's: an archive is read only in its
@@ -59,7 +59,7 @@ impl Drop for Ends {
 /// `work` run on a worker, its outcome put in `result`; the window looks
 /// again while it runs (its ticks) and when it ends. A panic in the work is
 /// an outcome too, so the job always ends (else every later one would say
-/// "A copy is still going on": the review, 2026-11-23).
+/// "A copy is still going on", as a review found).
 fn on_worker(
     waker: Option<vergence_widgets::Waker>,
     result: JobResult,

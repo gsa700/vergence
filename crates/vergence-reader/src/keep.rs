@@ -1,5 +1,5 @@
 //! Reader's windows kept across restarts, so the documents open before a
-//! restart come back (see docs/reader-milestone-1.md), as Edit keeps its
+//! restart come back (reader milestone 1), as Edit keeps its
 //! own (vergence-edit keep.rs): each window's
 //! token (window memory puts it back where it was), its documents in tab
 //! order and which was in front, and each document's place: the page, how

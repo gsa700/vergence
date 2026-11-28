@@ -1,6 +1,6 @@
 //! Vergence's Disks app: the disks, their partitions and file systems, and ZFS pools.
 //!
-//! Disks milestone 1, step 1 (docs/disks-milestone-1.md): seeing only, as any user may. The
+//! Disks milestone 1, step 1: seeing only, as any user may. The
 //! readings are this crate's library (sysfs and udev on Linux, GEOM on FreeBSD, `zpool` for
 //! pools), read again every five seconds; Open and Eject go through the toolkit's drive actions
 //! (the server's, drives milestone 1). Health (behind Advanced) and changes (Erase, Rename,
@@ -135,7 +135,7 @@ impl Disks {
                 let share = size as f64 / total;
                 let weight = ((share * 1000.0).round() as u16).max(40);
                 let edge = chosen.then_some((t.accent, 2.0));
-                // Words only where there is room for them (seen on kepler: EFI, boot and swap
+                // Words only where there is room for them (EFI, boot and swap
                 // side by side wrote over each other); the list under the bar names every one.
                 let words: Vec<Element<Msg>> = if share >= 0.12 {
                     vec![label(title.clone()).size(11.0).weight(600), label(size_text(size)).size(10.0).dim()]
@@ -174,8 +174,8 @@ impl Disks {
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(", ");
-                // On the chosen row's accent the dim text and the pale tint vanished (seen on
-                // techbench): there the text takes the button's own color and the tint is solid.
+                // On the chosen row's accent the dim text and the pale tint vanished:
+                // there the text takes the button's own color and the tint is solid.
                 let tint = fs_color(&p.fs, t);
                 let swatch = if chosen { Color::rgba(tint.r, tint.g, tint.b, 255) } else { tint };
                 let soft = |l: Element<Msg>| if chosen { l } else { l.dim() };
@@ -419,7 +419,7 @@ impl Program for Disks {
         let entry = |title: String, sub: String, sel: Sel| -> Element<Msg> {
             let here = cur == Some(sel);
             button(
-                // Dim text vanished on the accent (seen on Hubble): there it takes the button's color.
+                // Dim text vanished on the accent: there it takes the button's color.
                 column(vec![label(title.clone()).wrap().width(Length::FILL), {
                     let l = label(sub).size(11.0);
                     if here { l } else { l.dim() }

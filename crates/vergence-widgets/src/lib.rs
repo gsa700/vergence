@@ -353,7 +353,7 @@ struct Host<P: Program> {
     /// The title last given to the window (at first, the one it opens with).
     title_sent: String,
     /// A finger down and still (touch and hold, so a right-click menu such
-    /// as the desktop's can be reached by touch; see docs/files-milestone-1.md):
+    /// as the desktop's can be reached by touch; files milestone 1):
     /// its id and where; held HOLD it is a right click there.
     hold: Option<(i32, f32, f32)>,
     /// The finger whose hold became a right click: the rest of its touch
@@ -556,8 +556,8 @@ impl<P: Program> vergence_ui::App for Host<P> {
     fn background(&self) -> Color {
         // A frosted window on the native road: no ground of its own, so the
         // server's frost of what is behind it shows wherever the view leaves
-        // its pixels clear, as the Mac's Quick Look looks (see
-        // docs/preview-milestone-1.md, step 6b). On the Wayland road no one
+        // its pixels clear, as the Mac's Quick Look looks (preview
+        // milestone 1, step 6b). On the Wayland road no one
         // frosts it: it keeps its ground.
         if self.native && self.program.style().frosted {
             return Color::rgba(0, 0, 0, 0);

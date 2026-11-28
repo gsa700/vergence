@@ -4,7 +4,7 @@ Edit colors a file by its language. Python, Markdown, HTML, XML, PHP,
 JavaScript and CSS are built in (vergence-syntax); every other language is
 described in a small TOML file, read by one rule-driven highlighter
 (`crates/vergence-syntax/src/rules.rs`). Adding a language is writing a
-file, not code (Dave, 2026-11-24: "build so they can be added").
+file, not code.
 
 ## Where the files live
 

@@ -1,7 +1,7 @@
 //! A sound server's outputs, through the PulseAudio native protocol, which
 //! PulseAudio and PipeWire (pipewire-pulse) both speak: Linux with a sound
 //! server running (Fedora's standard). Our own client of the wire protocol
-//! (see docs/sound-milestone-1.md), as with ALSA's kernel interface: no
+//! (sound milestone 1), as with ALSA's kernel interface: no
 //! libpulse between.
 //!
 //! - **The socket** is `$PULSE_SERVER` when it names one (`unix:/path`),
@@ -715,7 +715,7 @@ pub fn stream(rate: u32, channels: u32) -> io::Result<Box<dyn crate::Stream>> {
 /// own default, about two seconds, when None).
 pub fn stream_as(rate: u32, channels: u32, name: &str, buffer: Option<Duration>) -> io::Result<Box<dyn crate::Stream>> {
     // A stream named for a program connects as that program, so the sound
-    // server lists it by its name (techbench, 2026-11-26: pw-top showed
+    // server lists it by its name (otherwise pw-top showed
     // "+ Vergence" for AlbumWall).
     let mut p = if name == "Preview" {
         Pulse::connect()?

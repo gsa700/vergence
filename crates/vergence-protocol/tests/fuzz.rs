@@ -1,6 +1,6 @@
 //! Random and mutated input into the wire format and the bus messages: nothing
-//! may panic, and what encodes must decode to the same thing (security pass
-//! 2026-11-08). Deterministic (a fixed seed); FUZZ_ITERS raises the count for a
+//! may panic, and what encodes must decode to the same thing (a security
+//! pass). Deterministic (a fixed seed); FUZZ_ITERS raises the count for a
 //! long run: `FUZZ_ITERS=2000000 cargo test --release -p vergence-protocol`.
 
 use vergence_protocol::bus::{

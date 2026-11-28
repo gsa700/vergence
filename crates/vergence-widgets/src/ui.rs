@@ -228,7 +228,7 @@ const SLOP: f32 = 8.0;
 const WHEEL: f32 = 2.0;
 const BAR_W: f32 = 6.0;
 /// A scroll bar the pointer has come for: wider and darker, easier to catch
-/// (as macOS and GNOME widen theirs; Dave's wish, 2026-11-27), within
+/// (as macOS and GNOME widen theirs), within
 /// BAR_NEAR points of the place's right edge.
 const BAR_W_WIDE: f32 = 11.0;
 const BAR_NEAR: f32 = 18.0;
@@ -269,7 +269,7 @@ pub struct Ui<M> {
     focus_wanted: Option<Option<String>>,
     /// The strip at the window's top under the server's bar (look milestone
     /// 1): scroll bars start below it, not under the title bar
-    /// (see docs/app-settings-milestone-1.md).
+    /// (app settings milestone 1).
     under_bar: f32,
     /// The screen's text factor (Frame::text): sizes that labels name are
     /// drawn this much larger (the size of text that names none is the
@@ -293,7 +293,7 @@ pub struct Ui<M> {
     blink: Instant,
     /// The window has the keyboard (Input::Focus). Without it a field's
     /// caret stays, steady and gray, and nothing blinks (the terminal's way:
-    /// its block goes hollow); the selection turns gray (Dave, 2026-11-25).
+    /// its block goes hollow); the selection turns gray.
     keyboard: bool,
     /// Where the focused field's caret was drawn last (window points), for
     /// the window's meaning: the magnifier follows it.

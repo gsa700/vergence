@@ -1,5 +1,5 @@
-//! Vergence Remote's socket (remote milestone 1, step 3;
-//! docs/remote-milestone-1.md). Beside the bus, the server listens on
+//! Vergence Remote's socket (remote milestone 1, step 3).
+//! Beside the bus, the server listens on
 //! `$XDG_RUNTIME_DIR/vergence-remote-<display>` (owner only, the same user
 //! only, as the bus); `vergence-remote`, run by SSH for a viewer, connects
 //! and speaks Vergence Remote's own protocol (crates/vergence-remote,
@@ -15,7 +15,7 @@
 //! sent after the viewer's Ack, with whatever changed meanwhile merged in
 //! (drm.rs keeps it until it is pulled).
 //!
-//! Same user, no prompt (Dave, 2026-11-23): connecting as the session's
+//! Same user, no prompt: connecting as the session's
 //! own user (SSH with that user's key) is the person; the tile always shows.
 
 use std::io::Write;
@@ -64,13 +64,13 @@ struct Conn {
     program: String,
     /// Keys and mouse buttons this viewer holds down here: let go when it
     /// goes, so no key stays down on this machine (a Ctrl held across a
-    /// disconnect turned Shift+F into Find, 2026-11-23).
+    /// disconnect turned Shift+F into Find).
     keys_down: Vec<u32>,
     buttons_down: Vec<u32>,
 }
 
 /// desktop.toml's `[remote] enabled`: whether Vergence Remote may reach this
-/// computer (Privacy > Remote; off by default, Dave 2026-11-23). Read at most
+/// computer (Privacy > Remote; off by default). Read at most
 /// once a second.
 pub fn enabled() -> bool {
     static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);

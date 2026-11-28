@@ -3,7 +3,7 @@
 # the git copy (headless milestone 1, step 5):
 #
 #   tools/lab/display-suite.sh <host> [scenario...]
-#   tools/lab/display-suite.sh hubble 04-hotplug-add 05-hotplug-remove
+#   tools/lab/display-suite.sh <host> 04-hotplug-add 05-hotplug-remove
 #
 # Syncs the tree to <host> (tools/lab/sync.sh) and runs
 # tools/display-suite/run.sh there: each scenario in a headless session of

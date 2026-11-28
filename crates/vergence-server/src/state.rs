@@ -85,7 +85,7 @@ pub struct Server {
     pub tint_on: bool,
     pub tints: crate::tint::Tints,
     /// Scales set by `vctl scale` for tests, by connector: as if chosen in
-    /// the settings app, but never saved (testing method, 2026-11-18).
+    /// the settings app, but never saved (testing method).
     pub scale_test: std::collections::HashMap<String, f64>,
     /// Full-screen windows and where each was before (fullscreen.rs).
     pub fullscreen: std::collections::HashMap<Win, smithay::utils::Rectangle<i32, Logical>>,

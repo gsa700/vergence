@@ -1,4 +1,4 @@
-# Vergence's defaults for every account (defaults milestone 1, 2026-11-22).
+# Vergence's defaults for every account (defaults milestone 1).
 # tools/install.sh installs this as $prefix/share/vergence/defaults/desktop.toml,
 # @PREFIX@ replaced. Read under the machine's /etc/vergence/desktop.toml
 # (FreeBSD: /usr/local/etc/vergence/desktop.toml) and each person's own

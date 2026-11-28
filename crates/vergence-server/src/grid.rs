@@ -1,4 +1,4 @@
-// Native windows on whole pixels at a fractional scale (2026-11-18).
+// Native windows on whole pixels at a fractional scale.
 //
 // At a scale p/q in lowest terms (133⅓% = 4/3), q points are a whole number
 // of pixels (3 points = 4 pixels), and nothing shorter is. A native window

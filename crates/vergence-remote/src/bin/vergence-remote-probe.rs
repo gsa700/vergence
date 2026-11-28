@@ -1,7 +1,7 @@
 //! `vergence-remote-probe`: a viewer without a window, for tests and for
 //! looking at a connection: it runs a command that reaches a host's
 //! `vergence-remote` (`vergence-remote` itself on the same machine, or `ssh
-//! hubble vergence-remote`), says Hello, applies and acknowledges frames, and
+//! HOST vergence-remote`), says Hello, applies and acknowledges frames, and
 //! reports what came: frames, bytes on the wire, the picture's size. With
 //! `--out FILE` the last picture is written as a PPM.
 //!

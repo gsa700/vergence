@@ -1,7 +1,7 @@
 //! Our own vector rasterizer: paths filled, stroked and clipped, pictures drawn through any
 //! transform, PDF's blend modes.
 //!
-//! PDF milestone 1, step 2; docs/pdf-milestone-1.md: what PDF pages need and Vergence's scenes
+//! PDF milestone 1, step 2: what PDF pages need and Vergence's scenes
 //! do not have. Used by vergence-pdf; no dependencies. (Later it can stand in for resvg's
 //! renderer too: docs/borrowed-review.md.)
 //!

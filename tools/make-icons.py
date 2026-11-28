@@ -9,8 +9,7 @@ touches. Files and places share the folder blue and the same light.
 Writes data/icons/<app>.svg (the apps' own, installed in hicolor) and
 data/icons/places/*.svg, data/icons/kinds/*.svg (Vergence's apps draw them:
 installed in share/vergence/icons). Every file is self-contained (its own
-gradients), 64x64. The design canvas these came from:
-https://claude.ai/artifact/KE2ECDjA9NM5YR2yCEYyQ3 (board D).
+gradients), 64x64.
 """
 import os
 

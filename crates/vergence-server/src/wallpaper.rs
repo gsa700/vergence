@@ -1,4 +1,4 @@
-// The wallpaper (server milestone 1, 2026-11-07; the settings app writes it).
+// The wallpaper (server milestone 1; the settings app writes it).
 //
 // ~/.config/vergence/desktop.toml:
 //
@@ -7,7 +7,7 @@
 //     mode = "fill"        # fill | fit | center | stretch
 //     color = "#1a1a1a"    # behind the image, and alone without one
 //
-//     [[wallpaper.monitor]]   # optional: one monitor's own (2026-11-08)
+//     [[wallpaper.monitor]]   # optional: one monitor's own
 //     id = "3f2a9c0e1b7d4a55"  # its EDID (vergence_profile::monitor_id), any port
 //     label = "ASUS VS229"     # for people; not used
 //     image = "..."            # each field optional: unset ones come from above;
@@ -81,7 +81,7 @@ pub struct MonitorWallpaper {
 
 /// One of Vergence's own wallpapers named by a path where it is not (saved
 /// under one prefix, Vergence now installed under another: a checkout's
-/// /usr/local, the package's /usr; techbench 2026-11-22), found by its name
+/// /usr/local, the package's /usr), found by its name
 /// where Vergence's backgrounds are; any other path as it is.
 fn ours_wherever(p: &std::path::Path) -> PathBuf {
     if p.exists() || !p.parent().is_some_and(|d| d.ends_with("backgrounds/vergence")) {
@@ -210,7 +210,7 @@ pub struct Wallpaper {
     /// person's own wallpaper. Its pictures are kept under "lock:<output>".
     lock_image: Option<PathBuf>,
     /// The login picture's path and time when last read, so a new one chosen
-    /// under the same name is seen (review 2026-11-22, findings 2 and 7).
+    /// under the same name is seen (review, findings 2 and 7).
     login_stamp: Option<(PathBuf, Option<SystemTime>)>,
     /// The lock's own picture could not be drawn: it shows the person's own
     /// wallpaper instead, until the picture changes (finding 6).
@@ -649,7 +649,7 @@ enum Source {
 impl Source {
     /// Read a picture: decoded by the helper (vergence-decode, confined),
     /// never in the server, which sees every key and every window (security
-    /// pass 2026-11-15, finding 4). A picture bigger than it needs to be to
+    /// pass, finding 4). A picture bigger than it needs to be to
     /// fill `cover` comes back shrunk to that size; a drawing (SVG) comes
     /// drawn at that size, with no outside files. Unless shrinking is not
     /// allowed ("center"): then every pixel, a drawing at its own size.

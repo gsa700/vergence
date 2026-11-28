@@ -32,8 +32,8 @@ case $1 in
     # on the real monitors.
     *) echo "vergence: unknown option $1 (--clean, --monitorless SCREEN)" >&2; exit 2 ;;
 esac
-# The standard folders (defaults milestone 1, 2026-11-22; Dave: "create a set
-# of folders if they don't exist as is standard for most desktops"): the
+# The standard folders (defaults milestone 1; made when missing, as is
+# standard for most desktops): the
 # freedesktop user directories, named in user-dirs.dirs so other programs
 # (Firefox's downloads, GTK's file chooser) find them. A file already there,
 # with other names or in another language, is kept as it is; only the folders
@@ -117,7 +117,7 @@ fi
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Vergence
 # The system's locale when nothing set one (started over ssh, or by a launcher
 # that skipped the login shell): without it programs see POSIX and some
-# refuse to run (btop: "No UTF-8 locale detected", 2026-11-11). Linux keeps
+# refuse to run (btop: "No UTF-8 locale detected"). Linux keeps
 # it in /etc/locale.conf; FreeBSD's login.conf class sets it at login.
 if [ -z "${LANG:-}" ] && [ -r /etc/locale.conf ]; then
     while IFS='=' read -r key value; do
@@ -142,7 +142,7 @@ fi
 export RUST_LOG=${RUST_LOG:-info,smithay=warn}
 # The log: ~/.local/state/vergence/server.log (owner-only: window titles are in it),
 # beside vergd's; the previous run's is kept as server.log.1 (a `vctl restart`
-# after a GPU hang used to wipe the evidence, 2026-11-08).
+# after a GPU hang used to wipe the evidence).
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/vergence
 # The lock screen's marker (VDM milestone 1, review C1): the server writes it
 # while the session is locked. A fresh login has just proved who it is, so a

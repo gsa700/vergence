@@ -498,7 +498,7 @@ impl Server {
         self.tiles.list.get(i).map(|p| p.key())
     }
 
-    /// The mouse wheel over the dock or an open card (see docs/apps-roadmap.md,
+    /// The mouse wheel over the dock or an open card (the apps roadmap,
     /// polish batch 2): over
     /// the desktop's Sound tile, or its open card, each notch (a touchpad's
     /// travel, 15 points a step) is a volume key's 5%; up louder.
@@ -862,7 +862,7 @@ impl Server {
             };
             let mut top = pad;
             // Words kept within `room` points, an ellipsis where they are cut (a
-            // long video title ran past the card's edge: Dave's screenshot).
+            // long video title ran past the card's edge).
             let fit = |fonts: &mut vergence_text::Fonts, f, size: f32, text: &str, room: f32| -> String {
                 if fonts.layout(f, size, text).1 <= room {
                     return text.to_string();
@@ -1029,7 +1029,7 @@ impl Server {
                     fonts,
                     face,
                     11.0,
-                    // The rows' own ink: the dimmer one was unreadable on the frost (Dave, 2026-11-27).
+                    // The rows' own ink: the dimmer one was unreadable on the frost.
                     ink(s.menu_ink),
                     ScenePoint::new(14.0, baseline(fonts, top, 18.0, 11.0)),
                     &note,
@@ -1078,7 +1078,7 @@ impl Server {
 
     /// The frost under a card or the drawer: as a menu's, with the panel's
     /// corners, as see-through as the dock itself (its opacity, Settings > Dock,
-    /// scaled by the Frost step, as the dock's own frost: Dave, 2026-11-27). The
+    /// scaled by the Frost step, as the dock's own frost). The
     /// words keep their contrast however clear it is (`need`).
     pub fn panel_frost(&self, scale: f64) -> crate::backdrop::Look {
         let look = vergence_look::shelf_look(self.light_style());

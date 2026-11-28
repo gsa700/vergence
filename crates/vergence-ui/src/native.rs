@@ -205,7 +205,7 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
     }
     // Refused or unreachable: said once on the error output (the server's log
     // for apps it starts), then Wayland. A silent fallback hid a two-day-old
-    // terminal speaking an older bus version in headless sessions (2026-11-22).
+    // terminal speaking an older bus version in headless sessions.
     let mut client = match Client::connect(&app.app_id()) {
         Ok(c) => c,
         Err(e) => {

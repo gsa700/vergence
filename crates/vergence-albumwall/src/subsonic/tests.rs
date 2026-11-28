@@ -120,7 +120,7 @@ fn server(albums: usize, songs_per: usize) -> String {
 
 #[test]
 fn addresses_are_made_whole() {
-    assert_eq!(normalize("10.0.1.5:4533").unwrap(), "http://10.0.1.5:4533");
+    assert_eq!(normalize("10.20.30.40:4533").unwrap(), "http://10.20.30.40:4533");
     assert_eq!(normalize("https://music.example.com/navidrome/rest/").unwrap(), "https://music.example.com/navidrome");
     assert!(normalize("http://h/?x=1").is_err());
 }

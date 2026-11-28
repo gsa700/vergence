@@ -203,15 +203,15 @@ mod tests {
         let mut libs = Libraries::default();
         libs.add_folder(Path::new("/music")).unwrap();
         let login = crate::subsonic::Login {
-            address: "http://10.0.1.5:4533".into(),
-            user: "dave".into(),
+            address: "http://10.20.30.40:4533".into(),
+            user: "alice".into(),
             salt: "c19b2d00aa11".into(),
             token: "26719a1196d2a940705a59634eb18eab".into(),
             folder: Some("2".into()),
         };
         libs.add_server("MusicServer", login.clone());
         assert_eq!(libs.current, 1);
-        assert_eq!(libs.list[1].folder, Path::new("navidrome://dave@10.0.1.5:4533/folder/2"));
+        assert_eq!(libs.list[1].folder, Path::new("navidrome://alice@10.20.30.40:4533/folder/2"));
         let back = Libraries::from_text(&libs.to_text());
         assert_eq!(back, libs);
         // Signed in again: the same library, its sign-in renewed.

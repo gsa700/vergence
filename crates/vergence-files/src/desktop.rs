@@ -1,5 +1,5 @@
-//! The desktop's icons (files milestone 1, step 9; docs/files-milestone-1.md
-//! §6): the desktop works as a scratch folder for launchers and stray files,
+//! The desktop's icons (files milestone 1, step 9; §6): the desktop works as a
+//! scratch folder for launchers and stray files,
 //! as on Windows. `vergence-files --desktop`: a window of the Desktop kind
 //! (bus v17), which the server sizes to the main screen's work area and keeps
 //! under every window; its ground is clear, so the wallpaper shows.
@@ -123,7 +123,7 @@ pub fn arrange(names: &[String], placed: &HashMap<String, (i32, i32)>, cols: i32
 }
 
 /// The icons every desktop has before its files: Home, Trash and the mounted
-/// volumes (see docs/files-milestone-1.md). They open in
+/// volumes (files milestone 1). They open in
 /// File Viewer and take drops (into Home or a disk; the Trash trashes), but
 /// are not files of the Desktop folder: they cannot be renamed or trashed,
 /// and dragged they only move on the desktop (their drag carries no file
@@ -485,7 +485,7 @@ impl Desktop {
     /// first if it is not trusted), a file with its app.
     fn open(&mut self, i: usize) {
         let Some(e) = self.entries.get(i).cloned() else { return };
-        // The Trash: its own window (see docs/backup-milestone-1.md), made if not there yet.
+        // The Trash: its own window (backup milestone 1), made if not there yet.
         if self.fixed_of(&e) == Some(Fixed::Trash) {
             let _ = crate::start(std::process::Command::new("vergence-files").arg("--trash"));
             return;
@@ -897,7 +897,7 @@ impl Program for Desktop {
             }
             // A click on the bare ground (pressed and let go there, not
             // pulled): the windows move aside, or come back, as on the Mac
-            // (see docs/overview-milestone-1.md).
+            // (overview milestone 1).
             Msg::Touch(Touch::Release { x, y }) => {
                 if let Some((px, py, None)) = self.press.take()
                     && !self.dragged

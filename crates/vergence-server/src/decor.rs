@@ -1,5 +1,5 @@
-// Title bars drawn by the server (server milestone 1, 2026-11-07; the bar
-// itself from vergence-bar since bar milestone 1, 2026-11-12).
+// Title bars drawn by the server (server milestone 1; the bar
+// itself from vergence-bar since bar milestone 1).
 //
 // X11 windows that do not decorate themselves, Wayland windows that ask for
 // server-side decorations (xdg-decoration) and native windows that leave their
@@ -53,7 +53,7 @@ use crate::{Server, dispatch::ResizeEdge};
 // The sizes and colors are the desktop's one look (vergence-look), which the
 // toolkit's own bars are drawn with too: neither keeps a copy.
 /// The title bar's height, in points: the one bar's (vergence-bar), the
-/// toolkit's too (it was 24 for the server's own until 2026-11-12).
+/// toolkit's too (it was 24 for the server's own before bar milestone 1).
 pub const TITLE_H: i32 = vergence_bar::BAR_H as i32;
 /// The resize band around a decorated window, in points.
 pub const BORDER: i32 = vergence_look::RESIZE_BAND as i32;
@@ -891,7 +891,7 @@ impl Server {
     /// one its app asked for (`BarStyle`: its own setting, or under "App
     /// default" its built-in choice, which the toolkit works out), else the
     /// desktop's. An app's own choice wins over the desktop's Dark or Light
-    /// (see docs/app-settings-milestone-1.md).
+    /// (app settings milestone 1).
     pub fn bar_light(&self, w: &Win, desktop_light: bool) -> bool {
         match w.native().map(|n| n.bar_style()) {
             Some(vergence_protocol::window::BarStyle::Light) => true,
@@ -1185,7 +1185,7 @@ impl Server {
             if frame.is_some() || border.is_some() {
                 // A sidebar window's bar carries no title: its page shows its own
                 // name, so a heading over the page would say it twice (see
-                // docs/settings-milestone-1.md).
+                // settings milestone 1).
                 let title = if self.window_style(&w).kind == crate::style::Kind::Sidebar {
                     String::new()
                 } else {
@@ -1297,7 +1297,7 @@ impl Server {
                 }
                 let d = self.decor.get_mut(&w).unwrap();
                 // A native window with a frosted ground (bus v36; preview milestone
-                // 1, step 6b, to look like the Mac's; see docs/preview-milestone-1.md): one frost of what is
+                // 1, step 6b, to look like the Mac's; preview milestone 1): one frost of what is
                 // behind it under its bar and its whole body, as Quick Look's.
                 let ground_frosted = w.native().is_some_and(|n| n.frosted());
                 // A window whose picture's top is glass (bus v50, web milestone 2: a
@@ -1335,7 +1335,7 @@ impl Server {
                     let grants = f.tabs.as_ref().map(|t| t.grants.clone()).unwrap_or_default();
                     // A tab being dragged (dispatch.rs): left in its place, faint; its
                     // ghost follows the pointer and a line shows where it would land
-                    // (see docs/bar-milestone-1.md). The row is not reordered under the drag: a
+                    // (bar milestone 1). The row is not reordered under the drag: a
                     // row drawn with fewer titles than its layout had a blank tab.
                     let dragged = preview.map(|(from, _)| from).filter(|&i| i < titles.len());
                     // The program's own buttons (icons, pressable): part of what the picture shows.
@@ -1976,7 +1976,7 @@ impl Server {
 
     /// A window's title, as its app set it.
     /// Whether a window's program runs as the superuser (a server-drawn mark on
-    /// windows of root clients; see docs/look-milestone-1.md): its bar
+    /// windows of root clients; look milestone 1): its bar
     /// goes the alarm red. Asked once per window and kept with its decor.
     fn runs_as_root(&mut self, w: &Win) -> bool {
         if let Some(root) = self.decor.get(w).and_then(|d| d.root) {

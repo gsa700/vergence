@@ -192,7 +192,7 @@ pub enum KeyOut {
     /// Lock the screen: Super+L, or Ctrl+Super+Q (VDM milestone 1).
     Lock,
     /// The session dialog (Log Out, Sleep, Restart, Shut Down): the power
-    /// key, or Ctrl+Alt+Delete (see docs/menus-milestone-1.md).
+    /// key, or Ctrl+Alt+Delete (menus milestone 1).
     SessionDialog,
     /// The screen is locked: the key is the lock dialog's, and nobody else's.
     Locked,

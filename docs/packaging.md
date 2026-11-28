@@ -1,13 +1,12 @@
 # Packaging notes
 
-What a package of Vergence needs from the system, collected as it comes up
-(Dave, 2026-11-15: "lets make note of that for deps which will come up
-whenever we want to package this for distribution"). `tools/install.sh` does
+What a package of Vergence needs from the system, collected as it comes up.
+`tools/install.sh` does
 these things on a machine by hand today; a package (an xbps template, a
 FreeBSD port, a Fedora spec) has to do the same through its own means:
 dependencies, files it owns, and steps after installing.
 
-## FreeBSD: the package (2026-11-17)
+## FreeBSD: the package
 
 `tools/freebsd/make-pkg.sh` makes `dist/vergence-<version>.pkg` from a
 release build as an ordinary user (`pkg create`; the version is the
@@ -29,9 +28,9 @@ carries:
 What stays the administrator's, said in the message pkg shows: enabling
 seatd, dbus, vdm and autofs (`sysrc`), each user into `video` and
 `vergence`, `vdm login-screen on` for the login screen at boot, and the
-`/media` line in `/etc/auto_master`. Techbench (Dave's workstation, no
-root for Claude) is where this list is checked: every step that needs root
-is one a real user meets too.
+`/media` line in `/etc/auto_master`. The list is checked on a machine where
+the person installing is not root: every step that needs root is one a real
+user meets too.
 
 A machine set up earlier with `install.sh` has PAM files in `/etc/pam.d`;
 they are found first, so remove `/etc/pam.d/vdm*` after installing the
@@ -58,7 +57,7 @@ The session mounts a USB stick or card when it is plugged in
 - Needs: `udisks2` (which brings `polkit`) and a running system D-Bus.
 - **With logind** (Fedora, systemd distributions): nothing more. polkit
   sees the active local session and udisks2's own rules allow the mount.
-- **Without logind** (Void with seatd, Hubble): polkit cannot tell the
+- **Without logind** (Void with seatd): polkit cannot tell the
   person at the machine from anyone else, so udisks2 refuses every mount
   ("Not authorized") until a rule allows it. Install
   `tools/linux/50-vergence-drives.rules` as
@@ -72,7 +71,7 @@ The session mounts a USB stick or card when it is plugged in
   configuration (`dbus-send --system --dest=org.freedesktop.DBus /
   org.freedesktop.DBus.ReloadConfig`, or a reboot) before polkitd can claim
   its name; until then polkitd starts and exits again every second ("Lost
-  the name org.freedesktop.PolicyKit1"). Found on Hubble, 2026-11-15.
+  the name org.freedesktop.PolicyKit1").
 
 **FreeBSD** (the base system's automounter):
 
@@ -94,7 +93,7 @@ The session mounts a USB stick or card when it is plugged in
   FreeBSD: `seatd_enable` in rc.conf), and each user of the session in the
   seat group (`_seatd` on Void, `video` on FreeBSD).
 
-## Packages a Void machine needed (Hubble, 2026-11-09 onward)
+## Packages a Void machine needed
 
 For building: `base-devel pkg-config` and the `-devel` packages of
 `libseat libinput libxkbcommon MesaLib libgbm wayland eudev-libudev

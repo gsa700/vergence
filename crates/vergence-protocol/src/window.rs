@@ -106,11 +106,10 @@ pub enum Bar {
     Tools { buttons: Vec<BarButton>, from: f64 },
     /// The window's title as the program's name, beside the window's buttons:
     /// bold and larger, the way an app that draws its own bar names itself
-    /// (AlbumWall: its Avalonia app's bar, Dave 2026-11-27); its own buttons,
+    /// (AlbumWall: its Avalonia app's bar); its own buttons,
     /// if any, as `Tools`' (a Label at the far end). `look`: the program's
-    /// own bar (bus v47; Dave, 2026-11-27: "match the appearance color height
-    /// of the old version ... but integrate our window controls and menu"),
-    /// else the desktop's.
+    /// own bar (bus v47: the old version's color and height, with our window
+    /// controls and menu), else the desktop's.
     Brand { buttons: Vec<BarButton>, look: Option<BrandLook> },
 }
 
@@ -174,7 +173,7 @@ pub struct Tab {
     /// program's to choose.
     pub alert: bool,
     /// It has edits not saved (bus v14): the server marks it in the desktop's
-    /// color for that, the same in every app (see docs/editor-milestone-1.md).
+    /// color for that, the same in every app (editor milestone 1).
     pub edited: bool,
 }
 

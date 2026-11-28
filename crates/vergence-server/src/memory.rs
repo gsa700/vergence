@@ -1,24 +1,24 @@
-// Window placement memory (whitepaper Contract 2; server milestone 1, 2026-11-07).
+// Window placement memory (whitepaper Contract 2; server milestone 1).
 //
 // The server remembers where each window was on each monitor setup and puts it
 // back when the window opens again on that setup. The design is vergd's
-// (docs/milestone-3.md) with the server's units:
+// (milestone 3) with the server's units:
 //
 // - A setup is the set of connected monitors' EDIDs (vergence_profile's
 //   profile_key); a monitor is named by its EDID (monitor_id), not its port.
 //   Places are kept per size of the setup: its key and each monitor's size in
 //   points and scale (windows::sized_key_scaled), so the same monitors at
 //   another resolution or scale keep places of their own, and going back
-//   finds the old ones (see docs/bar-milestone-1.md). A size seen for the first time
+//   finds the old ones (bar milestone 1). A size seen for the first time
 //   starts from the most recent other size of the same monitors: at another
 //   resolution each place scaled in proportion to its monitor; at another
 //   scale of the same mode each keeps its size and place in points, pulled
 //   inside the monitor. A move there is kept for that size only.
 // - A window is its app's class (X11 WM_CLASS instance/class, Wayland app_id)
 //   and its place among open windows of that class. No titles (they change;
-//   see docs/server-milestone-1.md).
-//   A native window is its persistence token instead (bar milestone 1, step 5;
-//   docs/bar-milestone-1.md, "Windows that stay where they were"): issued by the
+//   server milestone 1).
+//   A native window is its persistence token instead (bar milestone 1, step 5,
+//   "Windows that stay where they were"): issued by the
 //   server, presented again by the program, so each window keeps its own place
 //   whatever else opened or closed. A new window (no memory for its token) starts
 //   where the last window of its program the user closed was; closing one for

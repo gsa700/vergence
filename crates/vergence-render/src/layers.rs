@@ -1,13 +1,13 @@
 //! Blurred groups ([`Command::PushBlur`] … [`Command::PopBlur`]): what is
 //! drawn between them, cut to the group's rectangle and blurred, as the
-//! Avalonia app's BlurEffect on AlbumWall's tracks behind the lyrics (Dave,
-//! 2026-11-26: "what about the blur we built for terminal?").
+//! Avalonia app's BlurEffect on AlbumWall's tracks behind the lyrics, with
+//! the blur built for the terminal.
 //!
 //! **Both renderers draw a group as a picture.** Before a scene is prepared,
 //! each group is drawn on its own by the CPU renderer (the reference, always
 //! here), blurred, and put in the scene as an [`Command::Image`] of exactly
 //! its pixels. So the GPU renderer never meets a command it could refuse: a
-//! refusal there draws every window on the CPU from then on (2026-11-26,
+//! refusal there draws every window on the CPU from then on (seen
 //! twice). The pictures are kept, by the group's contents and the scale: a
 //! group that does not change (the tracks behind words that scroll) is
 //! drawn once, and the GPU keeps its texture, as for any picture it is

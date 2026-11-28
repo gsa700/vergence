@@ -1,4 +1,4 @@
-// Other programs' screenshots (docs/screenshots-milestone-1.md, step 7):
+// Other programs' screenshots (screenshots milestone 1, step 7):
 // through the desktop portal, each program asked first.
 //
 // org.freedesktop.portal.Screenshot on the D-Bus edge (dbus.rs), version 2:

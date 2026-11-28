@@ -5,7 +5,7 @@
 //! dependencies.
 //!
 //! - [`wpa`]: a client of wpa_supplicant's control socket, the text protocol wpa_cli speaks (see
-//!   docs/settings-milestone-1.md): status, scans and their results, the known networks, joining
+//!   settings milestone 1): status, scans and their results, the known networks, joining
 //!   one with its password, forgetting one, and the events (a scan done, connected,
 //!   disconnected, a wrong password). The same on Void and FreeBSD.
 //! - [`ifaces`]: the machine's network interfaces, whether each is up and has a carrier, and

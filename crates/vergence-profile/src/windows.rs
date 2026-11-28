@@ -3,7 +3,7 @@
 //! A window is recognized by its class (`WM_CLASS` instance and class), its
 //! role (`WM_WINDOW_ROLE`, often empty) and its place among open windows of
 //! the same class (0 = the first opened). **Titles are never stored**
-//! (decision 2a in docs/milestone-3.md): they carry document names, email
+//! (decision 2a of milestone 3): they carry document names, email
 //! subjects and web page titles.
 //!
 //! Positions are relative to the top-left corner of the monitor the window
@@ -139,7 +139,7 @@ pub struct WindowProfile {
 /// A setup's key for one size of its monitors: the monitors' key (their
 /// EDIDs, [`crate::profile_key`]) and each monitor's size in points, so the
 /// same monitors at another resolution or scale keep places of their own
-/// (see docs/bar-milestone-1.md). `sizes`: (monitor id, width, height), in any order.
+/// (see bar milestone 1). `sizes`: (monitor id, width, height), in any order.
 pub fn sized_key(base: &str, sizes: &[(String, u32, u32)]) -> String {
     let mut v: Vec<String> = sizes.iter().map(|(id, w, h)| format!("{id}={w}x{h}")).collect();
     v.sort();
@@ -154,7 +154,7 @@ pub fn key_sizes(key: &str) -> (&str, Vec<(String, u32, u32)>) {
 }
 
 /// A monitor in a sized key: its id, its size in points, and its scale in
-/// 120ths when the key says (keys since 2026-11-18: "id=WxH@S").
+/// 120ths when the key says (newer keys: "id=WxH@S").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyMonitor {
     pub id: String,
@@ -376,7 +376,7 @@ mod tests {
         assert_eq!((base, sizes.len()), ("abc", 2));
         assert!(sizes.contains(&("m2".into(), 1280, 720)));
         assert_eq!(key_sizes("abc"), ("abc", vec![]), "a key from before sizes: no sizes");
-        // Keys with scales (2026-11-18), and the older ones without.
+        // Keys with scales, and the older ones without.
         let k = sized_key_scaled("abc", &[("m1".into(), 1920, 1080, 120), ("m2".into(), 1280, 720, 240)]);
         assert_eq!(k, "abc|m1=1920x1080@120,m2=1280x720@240");
         let (_, m) = key_monitors(&k);

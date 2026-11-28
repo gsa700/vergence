@@ -1,5 +1,5 @@
-// The input devices, for the settings app (settings milestone 1; see
-// docs/settings-milestone-1.md): separate Keyboard, Mouse, Touchpad and
+// The input devices, for the settings app (settings milestone 1):
+// separate Keyboard, Mouse, Touchpad and
 // Touchscreen pages, Keyboard and Mouse always, Touchpad and Touchscreen once
 // the machine has had one. The devices present go to subscribers of the bus
 // topic `inputs` (protocol v7) with every kind this machine has had, which

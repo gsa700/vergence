@@ -10,9 +10,9 @@
 # openrsync makes them but then fails setting their permissions (exit 23),
 # and a dev box builds from the checkout, never from packaging/.
 #
-# Usage: tools/lab/sync.sh [host]     (default: hubble; hosts by their DNS names)
+# Usage: tools/lab/sync.sh host
 set -euo pipefail
-host=${1:-hubble}
+host=${1:?usage: tools/lab/sync.sh host}
 here=$(cd "$(dirname "$0")/../.." && pwd)
 ssh -o BatchMode=yes "$host" 'mkdir -p ~/src/vergence'
 rsync -a --delete \

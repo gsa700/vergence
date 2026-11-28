@@ -1,10 +1,10 @@
-// Dialogs and palettes belong to their parent (docs/window-styles-milestone-1.md,
+// Dialogs and palettes belong to their parent (window styles milestone 1,
 // step 3): a slim bar with only close (decor.rs), opened over the parent,
 // going where it goes, in front of it whenever it comes forward, minimized and
 // back with it, and not listed apart from it (the dock's list, Alt+Tab). A
 // modal dialog dims its parent and takes every press on it: the press brings
 // the dialog forward and flashes its border (see
-// docs/window-styles-milestone-1.md).
+// window styles milestone 1).
 
 use std::time::{Duration, Instant};
 
@@ -116,7 +116,7 @@ impl Server {
 
     /// The keyboard went to `focused` (None: to no window). Palettes float
     /// above their own application's windows and only while it is in front
-    /// (as macOS's; see docs/window-styles-milestone-1.md): another application's are taken
+    /// (as macOS's; window styles milestone 1): another application's are taken
     /// off the screen, kept with their place; this one's come back on top.
     pub fn palettes_follow_focus(&mut self, focused: Option<&Win>) {
         self.dialogs.hidden.retain(|(w, _)| w.alive());

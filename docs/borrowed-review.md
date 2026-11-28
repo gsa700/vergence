@@ -1,9 +1,9 @@
 # Code we did not write: to review, and perhaps rewrite
 
-Dave, 2026-11-11: "make note to revisit any code we didn't write for later
-review and possible re-write." This is that list. The rule for adding to it
-is the borrowing rule (CLAUDE.md: nothing borrowed without asking him); the
-policy record is whitepaper §8's table. Licenses are in
+This is the list of code we did not write, kept so that it can be reviewed
+later and perhaps rewritten. The rule for adding to it is the borrowing
+rule (CONTRIBUTING.md: nothing borrowed unless it is necessary and agreed
+first); the policy record is whitepaper §8's table. Licenses are in
 THIRD-PARTY-NOTICES.md (tools/notices.py).
 
 Each entry: what it is, where, what we use it for, and what a review should
@@ -19,7 +19,7 @@ Smithay's smallvil example": `main.rs` (144 lines today), `state.rs` (417),
 `winit.rs` (189), `handlers/mod.rs` (177), `handlers/compositor.rs` (64),
 `handlers/xdg_shell.rs` (251). License: `LICENSE-smithay.txt`.
 
-**Seat milestone 1 (2026-11-12) took out the input part:** `grabs/` (598
+**Seat milestone 1 took out the input part:** `grabs/` (598
 lines, the move and resize grabs) is deleted, replaced by our own in
 `dispatch.rs`; `input.rs` (427 lines then, 267 now) is rewritten in our own
 words and no longer carries the attribution; `xdg_shell.rs` lost its grab
@@ -27,7 +27,7 @@ code (311 to 251). The decisions themselves are crates/vergence-seat (no
 Smithay in it). So 1,025 lines of smallvil's input code are gone or
 rewritten; 1,242 lines of files still marked as smallvil's remain.
 
-The server started from it on 2026-11-07 and these files have been rewritten
+The server started from it and these files have been rewritten
 heavily since (energy, touch, the shelf, `Win`, keyboard repeat, placement),
 so the counts are today's file sizes, not smallvil's share. Review: go
 through each file, mark what is still smallvil's, and rewrite those parts in
@@ -42,17 +42,16 @@ lieff, at ea99364, dedicated to the public domain), `src/alac.rs` (Apple's
 ALAC decoder at c38887c, Copyright (c) 2011 Apple Inc., Apache-2.0; its
 license in `crates/vergence-hymie/licenses/alac-LICENSE.txt`). Both came
 through Hymie, AlbumWall's engine (Spindle, C#), which ported them line
-for line in 2026-10; preview milestone 1 (2026-11-21, Dave: "let's use
-Hymie!") carried them to safe Rust, names kept for cross-reference. FLAC,
-WAV, the MP4 reader, the tags and ReplayGain are our own (Deadwax's and
-Hymie's). Review: none needed for license (CC0, Apache-2.0); a later
-rewrite only if the decoders become hard to keep.
+for line; preview milestone 1 carried them to safe Rust, names kept for
+cross-reference. FLAC, WAV, the MP4 reader, the tags and ReplayGain are our
+own (Deadwax's and Hymie's). Review: none needed for license (CC0,
+Apache-2.0); a later rewrite only if the decoders become hard to keep.
 
 **AAC: FAAD2 (GPL-2.0-or-later), apart.** `crates/vergence-hymie-aac`
 (its crate licensed GPL-2.0-or-later, `licenses/faad2-COPYING.txt`): FAAD2's
 AAC-LC path at 521d105 (code copyright Nero AG), by way of Hymie's Aac.cs,
 used only by its own confined helper program, libexec/vergence/
-vergence-hymie-aac (Dave, 2026-11-21: "separate GPL helper for AAC"). No
+vergence-hymie-aac. No
 other crate links it: vergence-hymie's MP4 reader takes a frame decoder
 through a license-neutral hook, and the sound client hands an AAC file to
 that helper when the main one answers that it needs it. Packages must ship
@@ -65,9 +64,10 @@ Where: `data/words/en_US.txt` (123,679 words, about 1.2 MB), made by
 `tools/make-words.py` from SCOWL 2020.12.07 (Kevin Atkinson's Spell
 Checker Oriented Word Lists; sizes 10 to 60, American spelling, as
 Hunspell's en_US); its terms in `data/words/SCOWL-COPYRIGHT.txt`, installed
-beside it and printed in THIRD-PARTY-NOTICES.md. Dave, 2026-11-15: "ship
-our own" (editor milestone 1, question 3). The checker reading it is ours
-(crates/vergence-spell); only the words are borrowed.
+beside it and printed in THIRD-PARTY-NOTICES.md. Vergence ships its own
+copy rather than relying on the system's (editor milestone 1, question 3).
+The checker reading it is ours (crates/vergence-spell); only the words are
+borrowed.
 
 Review: none needed for the code. Writing our own list of English words is
 not a sensible project; other languages would come the same way, from
@@ -79,27 +79,26 @@ Where: `data/fonts/` (about 2.4 MB): Inter 4.1's variable fonts
 (InterVariable.ttf, InterVariable-Italic.ttf) and JetBrains Mono 2.304's
 (JetBrainsMono-Variable.ttf and -Italic, renamed from `[wght]`), each with
 its license; installed in `share/vergence/fonts`. SHA-256 as downloaded
-from the projects' GitHub releases on 2026-11-16: InterVariable.ttf
+from the projects' GitHub releases: InterVariable.ttf
 4989b125…0ccaf, InterVariable-Italic.ttf d6f1f6a1…44586f,
 JetBrainsMono[wght].ttf 662a196d…cac016, JetBrainsMono-Italic[wght].ttf
-f115aaa1…1063f2. Dave, 2026-11-16: a uniform look on every system is
-"really important"; Inter and JetBrains Mono chosen, the OFL accepted. The
+f115aaa1…1063f2. The fonts ship with Vergence so that every system looks
+the same; Inter and JetBrains Mono were chosen, the OFL accepted. The
 code that reads and draws them is ours (crates/vergence-text); a family
 the system has itself is used from the system, ours the fallback.
 
 **Liberation 2.1.5** (SIL OFL 1.1, with the Reserved Font Name
-"Liberation"; added 2026-11-19, Dave: "ship Liberation"): Liberation Sans,
+"Liberation"): Liberation Sans,
 Serif and Mono, regular, bold, italic and bold italic (twelve TTFs, about
 4.2 MB) with Liberation-OFL.txt, from liberationfonts/liberation-fonts's
 release asset liberation-fonts-ttf-2.1.5.tar.gz (SHA-256 7191c669…8f25d0),
 unchanged. Why: the PDF reader draws a font a PDF does not embed with a
 stand-in, and these are metric-compatible with Helvetica, Times and
-Courier, so lines keep their length and shape on every machine (only
-Hubble had them installed). Read and drawn by our own code
-(crates/vergence-pdf font/truetype.rs).
+Courier, so lines keep their length and shape on every machine. Read and drawn by our own
+code (crates/vergence-pdf font/truetype.rs).
 
-Review: the roadmap's "fonts of our own: not every font, just a few"
-(Dave, 2026-11-14) would replace these; until then they are the default.
+Review: the roadmap's plan for fonts of our own ("not every font, just a
+few") would replace these; until then they are the default.
 The OFL lets them be shipped with the software and modified under another
 name; it forbids selling them alone.
 
@@ -108,7 +107,7 @@ name; it forbids selling them alone.
 Where: `third_party/drm-rs` (about 4,700 lines of Rust), our patch in
 `patches/drm-rs-freebsd-node.patch` (see `patches/README.md`). Smithay's DRM
 crate; we carry it for the FreeBSD node fix, and the fix is meant to go
-upstream (Dave's account).
+upstream.
 
 Review: once upstream has the fix, drop our copy and depend on the release.
 Rewriting drm-rs belongs with the decision about Smithay's DRM back end
@@ -119,26 +118,26 @@ below, not on its own.
 ### Smithay (MIT), git rev 65aa86f
 
 The server's Wayland front end, DRM/KMS and input back ends, the renderer.
-By far the largest borrowed part. Decided 2026-11-08: moving to a support
-role. Step 2 of native milestone 1 (`Win`, 2026-11-10) already put our own
+By far the largest borrowed part, and moving to a support role. Step 2 of
+native milestone 1 (`Win`) already put our own
 window element in front of Smithay's. Review per piece: the native protocol
 replaces its Wayland-facing parts for our own tools; the renderer is a
 candidate for vergence-render; the DRM and input back ends are the last and
 hardest (they wrap the OS interfaces, which are not borrowing).
 
-**What the native milestone showed (2026-11-11, steps 2 to 4).** Smithay
+**What the native milestone showed (steps 2 to 4).** Smithay
 assumes every window is a Wayland or X11 window, and each native feature
 went around it rather than through it: its `Window` knows only those two
 (hence `Win`); pointer and touch focus are typed as `WlSurface` (native
 windows run on a parallel pointer and touch path); the keyboard focus
 callback holds the keyboard's lock (the server froze when our code read
 the keymap there); useful pieces are private (the cursor-shape table was
-rewritten). Dave: "we spend enough time working around other people's code
-pretty soon it's easier to do our own. As we saw on Deadwax and
-AlbumWall." The seams are where our own code already stands beside it:
+rewritten). Past a certain amount of working around other people's code,
+writing our own is easier, as Deadwax and AlbumWall showed. The seams are
+where our own code already stands beside it:
 `Win`, the native pointer focus, `ClipOwner`.
 
-**Order of replacement, after native milestone 1 (agreed 2026-11-11):**
+**Order of replacement, after native milestone 1:**
 
 1. **The seat**: our own input dispatch, focus and grabs, with Wayland
    surfaces one kind of target among others. Removes the parallel pointer
@@ -152,15 +151,15 @@ AlbumWall." The seams are where our own code already stands beside it:
 4. **The DRM/KMS and input back ends**, last: thin wrappers over the OS's
    interfaces, which are not borrowing (the drm-rs patch goes with them).
 
-Step 1 is done (seat milestone 1, 2026-11-12, docs/seat-milestone-1.md):
+Step 1 is done (seat milestone 1):
 every pointer, keyboard and touch event goes through our seat; Smithay's
 pointer, keyboard and touch are called only for Wayland and X11 surfaces;
 the parallel native paths and the keyboard lock hazard are gone. Kept on
-purpose (Dave, 2026-11-12): Smithay's drag and drop between Wayland
+purpose: Smithay's drag and drop between Wayland
 programs (the seat's Edge grab), and its keyboard as the Wayland edge, fed
 every key beside our own xkb state.
 
-**The xdg-dialog protocol (window styles milestone 1, Dave 2026-11-14).**
+**The xdg-dialog protocol (window styles milestone 1).**
 Smithay's `wayland::shell::xdg::dialog` (in the `wayland_frontend` feature,
 no new dependency) answers GTK's and Qt's modal hint at the Wayland edge;
 the server records the hint on the window and decides what modal does.
@@ -176,7 +175,7 @@ crate and version Smithay builds on) for its own keyboard state, keys.rs.
 
 ### libarchive (BSD 2-clause), linked from the system
 
-Archive milestone 1 (Dave, 2026-11-23: "all leans", the borrowing agreed):
+Archive milestone 1 (the borrowing agreed):
 reading archives (zip, tar and its compressed kinds, 7z, rar and more) in
 the confined helper `vergence-unpack`, and writing Compress's .zip, through
 our own small FFI (crates/vergence-archive/src/ffi.rs; no bindings crate).
@@ -193,10 +192,10 @@ name in the C locale (3.8.11; the app writes only .zip).
 
 ### OpenSSL (Apache-2.0), linked from the system
 
-AlbumWall milestone 2 (Dave, 2026-11-26: "all leans, go ahead", question 2's
-lean: the system's OpenSSL in a confined helper): HTTPS for our own HTTP
+AlbumWall milestone 2 (question 2: the system's OpenSSL in a confined
+helper): HTTPS for our own HTTP
 client (crates/vergence-http), so a music server can be reached from
-outside the house. Only the helper `vergence-tls` links it, through our own
+outside the local network. Only the helper `vergence-tls` links it, through our own
 small FFI (crates/vergence-tls/src/bin/vergence-tls.rs; no bindings
 crate). Linked from the system, not shipped: Void's package manager uses
 it, FreeBSD has it in its base system. The program connects the socket and
@@ -213,7 +212,7 @@ certificate's dates were checked (the helper sets TZ=UTC0 first).
 
 ### Xwayland
 
-X11 applications, off by default since 2026-11-10. Review: keep as the only
+X11 applications, off by default. Review: keep as the only
 X11 route, or drop X11 entirely; an X server of our own is not planned.
 
 ### ab_glyph, owned_ttf_parser, ab_glyph_rasterizer (Apache-2.0)
@@ -231,10 +230,10 @@ large), or limit what we accept and draw it with vergence-render.
 ### image, png, xcursor (MIT / Apache-2.0)
 
 Decoding wallpapers and pictures, reading cursor themes. Files milestone 1
-(Dave, 2026-11-15) turns on `image`'s GIF and WebP decoders (the `gif` and
+turns on `image`'s GIF and WebP decoders (the `gif` and
 `image-webp` crates, pure Rust, MIT / Apache-2.0) for Close-Up, run in the
-decode helper; BMP is decoded by our own code. Since 2026-11-20 (Dave,
-PDF milestone 1 step 9) vergence-decode also calls `zune-jpeg` and
+decode helper; BMP is decoded by our own code. Since PDF milestone 1
+step 9, vergence-decode also calls `zune-jpeg` and
 `zune-core` (MIT / Apache-2.0 / Zlib), the JPEG decoder `image` already
 used, directly: the PDF reader needs a JPEG's CMYK samples as stored, and
 `image` only hands out RGB (it turned plain CMYK photos in PDFs black or
@@ -255,8 +254,7 @@ The pointer. Not shipped by us. Review: draw our own cursors.
 ### udisks2 (Linux; a system daemon, talked to over D-Bus)
 
 Mounts a drive plugged in, unmounts and powers it off on Eject (files
-milestone 1; Dave's yes, 2026-11-15: "udisks2 on Linux and automounter on
-kepler"). Not linked or shipped: vergence-media talks to it with our own
+milestone 1). Not linked or shipped: vergence-media talks to it with our own
 D-Bus client (vergence-dbus client.rs), and polkit decides what the
 session may do. FreeBSD uses the base system's automounter instead
 (autofs, /etc/autofs/special_vergence_media wrapping special_media, and our

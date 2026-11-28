@@ -1,10 +1,10 @@
 //! FLAC, read for playing: Hymie's Flac.cs and FlacTrack.cs, which are
 //! Deadwax's decoder (written from RFC 9639; it decoded a whole FLAC
-//! library the same as FFmpeg, 2026-10-20). decode_frame, subframe, residual,
+//! library the same as FFmpeg). decode_frame, subframe, residual,
 //! the bit reader and the CRCs are as they are there, so a fix can be carried
 //! over line for line; what playing adds is the tags and finding the frame
 //! that holds a given sample (seeking). The checks from Hymie's security
-//! review (2026-10-26) are kept: STREAMINFO at least 34 bytes, every frame's
+//! review are kept: STREAMINFO at least 34 bytes, every frame's
 //! channels as STREAMINFO says, no frame longer than its largest block.
 
 use crate::tags::{self, Tags};

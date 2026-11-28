@@ -260,7 +260,7 @@ pub enum ScaleMode {
     B,
 }
 
-/// Scaling settings (milestone 4, docs/milestone-4.md).
+/// Scaling settings (milestone 4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScalingConfig {
     /// Off until `vergd scale on` (decision 4).

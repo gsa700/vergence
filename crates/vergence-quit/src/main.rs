@@ -1,7 +1,7 @@
 //! Vergence's Force Quit: the user's running applications, and one of them ended at once after a
 //! question.
 //!
-//! Tools milestone 1, docs/tools-milestone-1.md: named as on the Mac, and kept very simple; the
+//! Tools milestone 1: named as on the Mac, and kept very simple; the
 //! terminal is for anything harder. Shows the apps with their icons. The list and the ending are
 //! the server's (its forcequit.rs) over the session bus (vergence-protocol); this is only the
 //! window, on vergence-widgets and vergence-ui. Opened from the launcher, or by Ctrl+Alt+Escape

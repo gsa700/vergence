@@ -3,7 +3,7 @@
 //!
 //! The window's buttons sit where the desktop's layout puts them, beside either tabs with a +
 //! (the terminal: [`Layout::new`]) or the window's title ([`Layout::plain`]). A crate of its own
-//! since bar milestone 1 (docs/bar-milestone-1.md): the server draws every bar from it (its title
+//! since bar milestone 1: the server draws every bar from it (its title
 //! bars, native windows' tabs), and vergence-ui draws the same bar where the server draws none
 //! (re-exported there as `vergence_ui::bar`, which the terminal uses).
 //!
@@ -44,7 +44,7 @@ const GAP: f32 = 2.0;
 const CLOSE_NEEDS: f32 = 72.0;
 
 /// A bar's proportions at one size of controls (look milestone 1, step 8;
-/// the presets of the chosen mock-up, see docs/look-milestone-1.md): the bar's
+/// the presets of the chosen mock-up, see look milestone 1): the bar's
 /// height, its tabs' and buttons' height, a button's width, the + tab's,
 /// the room at the sides and between items. Text stays FONT_SIZE: text size
 /// is a setting of its own.
@@ -127,7 +127,7 @@ pub fn without_app_menu((mut left, mut right): (Vec<WinButton>, Vec<WinButton>))
 }
 
 /// The button layout when none has been chosen: close, minimize, maximize
-/// on the left (see docs/bar-milestone-1.md).
+/// on the left (see bar milestone 1).
 pub const DEFAULT_LAYOUT: &str = "close,minimize,maximize:";
 
 /// The desktop's button layout: under GNOME, GNOME's own ([`host_layout`]:
@@ -135,7 +135,7 @@ pub const DEFAULT_LAYOUT: &str = "close,minimize,maximize:";
 /// Vergence's settings file (`~/.config/vergence/settings.toml`,
 /// `"Gtk/DecorationLayout" = "..."`, the settings app's Windows page); else
 /// [`DEFAULT_LAYOUT`]. What the terminal's bar follows, and the toolkit's own
-/// bar where the server draws none (see docs/bar-milestone-1.md).
+/// bar where the server draws none (see bar milestone 1).
 pub fn desktop_layout() -> (Vec<WinButton>, Vec<WinButton>) {
     let text = settings_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     // No app button where the toolkit draws its own bar: its menu is the server's.
@@ -324,7 +324,7 @@ impl Layout {
         // The tabs stand at the bar's bottom edge, joined to the page; the
         // window's buttons in the bar's middle, as in a plain bar: at the tabs'
         // height they had 9 points above and 3 below and looked low in the bar
-        // (see docs/look-milestone-1.md).
+        // (see look milestone 1).
         let (buttons, start, end) = Layout::buttons(width, left, right, &z, ((z.bar_h - z.item_h) / 2.0).round());
         // The tabs share what is left after +, down to a least width.
         let room = (end - start - z.plus_w - z.gap).max(0.0);
@@ -369,7 +369,7 @@ impl Layout {
     /// [`Layout::plain`] at a size of controls.
     pub fn plain_sized(width: f32, left: &[WinButton], right: &[WinButton], z: Sizes) -> Layout {
         // No tabs to stand with: everything in the bar's middle (see
-        // docs/settings-milestone-2.md).
+        // settings milestone 2).
         let top = ((z.bar_h - z.item_h) / 2.0).round();
         let (buttons, start, end) = Layout::buttons(width, left, right, &z, top);
         let title = Rect::new(start + 6.0, top, (end - start - 12.0).max(0.0), z.item_h);
@@ -582,7 +582,7 @@ pub struct Look<'a> {
     pub hover: Option<Part>,
     /// The tab being dragged (the server's, dispatch.rs): left in its place,
     /// faint, while its ghost follows the pointer and a line shows where it
-    /// would land (see docs/bar-milestone-1.md).
+    /// would land (see bar milestone 1).
     pub dragged: Option<usize>,
     /// The program's own buttons' icons and whether each can be pressed
     /// ([`Layout::tools`] gives where).
@@ -598,7 +598,7 @@ pub struct Look<'a> {
     /// program chooses how alarming its own bar looks: the bar's ground goes
     /// the alarm red, as a terminal's does while a root tab is in front, and a
     /// bar without tabs shows its title as a red tab, white on red (see
-    /// docs/look-milestone-1.md).
+    /// look milestone 1).
     pub root: bool,
     /// The window names itself (`Bar::Brand`): its title in this bold face,
     /// [`BRAND_SIZE`] points, in the bar's full ink (AlbumWall, as its

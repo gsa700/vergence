@@ -1,5 +1,5 @@
 //! `vshell apps`: what the shelf will see on this machine, for checking one
-//! over SSH (docs/shelf-milestone-1.md, step 2). One application a line:
+//! over SSH (shelf milestone 1, step 2). One application a line:
 //! its name, its id, what is run, and the icon file that would be drawn
 //! (at 32 points on a screen of scale 1; `--pixels N` asks for another
 //! size, `--theme NAME` for an icon theme).

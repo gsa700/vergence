@@ -532,7 +532,7 @@ mod tests {
         ] {
             assert!(password_line(l), "{l:?}");
         }
-        for l in ["$ ", "dave@techbench ~ % ", "vim notes.txt", "Spinning:", "password manager open", "> "] {
+        for l in ["$ ", "alice@laptop ~ % ", "vim notes.txt", "Spinning:", "password manager open", "> "] {
             assert!(!password_line(l), "{l:?}");
         }
     }
@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn its_own_echo_is_not_a_prompt() {
         use crate::session::{before_own_echo, password_line};
-        let line = "kepler% printf 'Password:";
+        let line = "laptop% printf 'Password:";
         assert!(password_line(line), "the whole line reads as a prompt");
         assert!(!password_line(before_own_echo(line, "printf 'Password:")), "but it is the agent's own echo");
         assert!(password_line(before_own_echo("Password: vis", "vis")), "a prompt before its echo still is one");

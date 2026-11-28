@@ -122,8 +122,8 @@ fn tile(
         // GroundOpacity): one square to within 6% fills the tile (shown whole
         // it would grow a stripe of color down each side); a properly oblong
         // one is shown whole, on the bare wall: the color is a stand-in for a
-        // cover and leaves as the cover fades in ("how about transparency
-        // instead of the colored borders", Dave; again 2026-11-27).
+        // cover and leaves as the cover fades in (transparency
+        // instead of colored borders).
         Some(c) => {
             let o = key.as_ref().map_or(1.0, |k| fades.opacity(k, now));
             let (iw, ih) = (c.image.width.max(1) as f32, c.image.height.max(1) as f32);
@@ -313,7 +313,7 @@ pub fn bar(
     g: &Ground,
 ) -> Element<Msg> {
     // The library picker in front of the counts, which are about the library
-    // it names (the Avalonia app's LibraryLink, decided 2026-09-22): its name
+    // it names (the Avalonia app's LibraryLink): its name
     // in semibold and a small ▾, the libraries in a menu that opens from it.
     let mut right: Vec<Element<Msg>> = Vec::new();
     if let Some(name) = libraries.get(current) {

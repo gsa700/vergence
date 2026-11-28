@@ -1,6 +1,6 @@
 [package]
 name = "vergence-seat"
-description = "Vergence's seat: who gets each pointer, keyboard and touch event, focus and grabs, as plain decisions (docs/seat-milestone-1.md)"
+description = "Vergence's seat: who gets each pointer, keyboard and touch event, focus and grabs, as plain decisions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

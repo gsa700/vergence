@@ -4,7 +4,7 @@
 
 `third_party/drm-rs` is drm-rs 0.14.1 (crates.io, MIT, Smithay's DRM crate)
 with this patch; the workspace uses it through `[patch.crates-io]`. Found on
-Hubble (FreeBSD 15.1, Intel UHD 630) on 2026-11-07, when Smithay's `anvil`
+a FreeBSD 15.1 machine (Intel UHD 630), when Smithay's `anvil`
 crashed on the real monitors and sway did not:
 
 1. `DrmNode::from_dev_id` took the node type from `minor(dev) >> 6`, Linux's
@@ -17,10 +17,10 @@ crashed on the real monitors and sway did not:
    came out as `renderD0`. Parenthesiz (FreeBSD and the other-BSD variant).
 3. Still open, cosmetic: the node's display name uses `minor()` ("renderD2").
 
-With it, anvil drives both of Hubble's monitors. Upstream:
-https://github.com/Smithay/drm-rs (a pull request is Dave's call). Drop the
+With it, anvil drives both of its monitors. Upstream:
+https://github.com/Smithay/drm-rs (a pull request is the maintainer's call). Drop the
 vendored copy once a release has the fix.
 
-The iced_tiny_skia patch (its clip mask rebuilt for every text, 2026-11-09)
-went with iced on 2026-11-10, when the settings app moved to the project's
+The iced_tiny_skia patch (its clip mask rebuilt for every text)
+went with iced when the settings app moved to the project's
 own toolkit; git has it.

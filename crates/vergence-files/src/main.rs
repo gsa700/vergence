@@ -1,16 +1,16 @@
 //! File Viewer, Vergence's file manager: folders as lists or icons, Space to preview, file
 //! operations, tabs.
 //!
-//! Files milestone 1, step 7; docs/files-milestone-1.md §5. Named after NeXTSTEP's Workspace
+//! Files milestone 1, step 7, §5. Named after NeXTSTEP's Workspace
 //! Manager window, with Space to preview as in macOS's Finder, and remote file systems through
-//! the system's own tools (see docs/apps-roadmap.md). It also draws the desktop's icons
+//! the system's own tools (the apps roadmap). It also draws the desktop's icons
 //! (`--desktop`, desktop.rs).
 //!
 //! - **The window**: the toolbar (Back, Forward, Up, the folder's path, List or Icons, the
 //!   preview pane, hidden files, a field that narrows the folder as you type), the places
 //!   sidebar, the folder as a list or icons (vergence-widgets files.rs, shared with the Open
-//!   dialog), the preview pane at the right. A folder a tab in the bar (see
-//!   docs/files-milestone-3.md): torn off into windows of their own and joined again; a folder
+//!   dialog), the preview pane at the right. A folder a tab in the bar (files
+//!   milestone 3): torn off into windows of their own and joined again; a folder
 //!   handed over opens in a tab of the window last used; each window's tabs kept across
 //!   restarts (keep.rs). One process for all of them (hand.rs).
 //! - **Preview**: Space shows the chosen file large over the list (pictures decoded apart by
@@ -714,7 +714,7 @@ impl Program for Viewer {
 
     fn update(&mut self, m: Msg, window: &mut Window) {
         // A name being changed in its row is kept when anything else is done,
-        // a click elsewhere included (see docs/files-milestone-3.md); a click on
+        // a click elsewhere included (files milestone 3); a click on
         // its own row leaves it be.
         if self.renaming_row().is_some() {
             let own_row = matches!(m, Msg::Click(k) | Msg::DragRow(k) if Some(k) == self.renaming_row());
@@ -1065,7 +1065,7 @@ fn main() {
     if args.iter().any(|a| a == "--desktop") {
         return desktop::run();
     }
-    // The Trash window (see docs/backup-milestone-1.md): the desktop's Trash and the
+    // The Trash window (backup milestone 1): the desktop's Trash and the
     // dock's; one, brought forward if it is open already.
     if args.iter().any(|a| a == "--trash") {
         if hand::hand_over(TRASH_ID, &[]) {

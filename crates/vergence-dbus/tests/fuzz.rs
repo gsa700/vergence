@@ -1,6 +1,6 @@
 //! Random and mutated input into the D-Bus wire protocol: nothing may panic,
-//! and what serializes must parse back to the same thing (security pass
-//! 2026-11-08). Deterministic (a fixed seed); FUZZ_ITERS raises the count for a
+//! and what serializes must parse back to the same thing (a security
+//! pass). Deterministic (a fixed seed); FUZZ_ITERS raises the count for a
 //! long run: `FUZZ_ITERS=2000000 cargo test --release -p vergence-dbus`.
 
 use vergence_dbus::auth::{Auth, Step};

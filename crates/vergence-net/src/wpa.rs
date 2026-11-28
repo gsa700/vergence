@@ -1074,10 +1074,10 @@ mod tests {
 
     #[test]
     fn wpa3_where_the_network_takes_it() {
-        // Hubble's dNET1: WPA2+WPA3 on 2.4 and 5 GHz, WPA3 alone on 6 GHz.
+        // A network on three bands: WPA2+WPA3 on 2.4 and 5 GHz, WPA3 alone on 6 GHz.
         let scan = "bssid / frequency / signal level / flags / ssid\n\
-            aa:bb:cc:dd:ee:01\t6135\t-38\t[WPA2-SAE-CCMP][SAE-H2E][ESS]\tdNET1\n\
-            aa:bb:cc:dd:ee:02\t5745\t-44\t[WPA2-PSK+SAE-CCMP][ESS]\tdNET1\n\
+            aa:bb:cc:dd:ee:01\t6135\t-38\t[WPA2-SAE-CCMP][SAE-H2E][ESS]\tLumen\n\
+            aa:bb:cc:dd:ee:02\t5745\t-44\t[WPA2-PSK+SAE-CCMP][ESS]\tLumen\n\
             aa:bb:cc:dd:ee:03\t2437\t-60\t[WPA2-PSK-CCMP][ESS]\tOld\n";
         let nets = by_network(parse_scan_results(scan));
         assert_eq!(nets[0].keys, Keys { psk: true, sae: true }, "across its access points");
@@ -1086,7 +1086,7 @@ mod tests {
         assert_eq!(Keys { psk: false, sae: true }.settings(), Some(("SAE", "2")));
         let f = fake(
             vec![
-                ("LIST_NETWORKS", "network id / ssid / bssid / flags\n0\tdNET1\tany\t[CURRENT]\n1\tOld\tany\t\n"),
+                ("LIST_NETWORKS", "network id / ssid / bssid / flags\n0\tLumen\tany\t[CURRENT]\n1\tOld\tany\t\n"),
                 ("GET_NETWORK 0 key_mgmt", "WPA-PSK WPA-EAP\n"),
                 ("GET_NETWORK 1 key_mgmt", "WPA-PSK WPA-EAP\n"),
                 ("GET_NETWORK", "FAIL\n"),
@@ -1112,7 +1112,7 @@ mod tests {
         c.set_power_save(false).unwrap();
         assert_eq!(*f.sent.lock().unwrap(), ["SET ps 0"]);
         f.sent.lock().unwrap().clear();
-        c.join(b"dNET1", Some("correct horse"), nets[0].keys).unwrap();
+        c.join(b"Lumen", Some("correct horse"), nets[0].keys).unwrap();
         let sent = f.sent.lock().unwrap().clone();
         assert!(sent.contains(&"SET_NETWORK 2 key_mgmt WPA-PSK SAE".to_string()));
     }

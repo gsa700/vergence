@@ -1,7 +1,7 @@
 //! The pointer: focus, the implicit grab, presses on the server's parts,
 //! and the grabs they begin.
 //!
-//! What a press does, in order (the server's if-chain until 2026-11-12):
+//! What a press does, in order (once the server's if-chain):
 //!
 //! 1. A grab in progress has it: a move or resize ends at the release of
 //!    its button; a drag and drop is Smithay's.

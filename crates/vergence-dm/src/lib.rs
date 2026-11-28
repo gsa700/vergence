@@ -1,7 +1,7 @@
 //! VDM, the Vergence display manager: the parts its root daemon, the server and the settings app
 //! share.
 //!
-//! See docs/vdm-milestone-1.md. The root daemon `vdm` (src/bin/vdm.rs) checks passwords for the
+//! See vdm milestone 1. The root daemon `vdm` (src/bin/vdm.rs) checks passwords for the
 //! lock screen, locks sessions before sleep, runs the login screen and carries out Sleep,
 //! Restart and Shut Down; `vdm-try` asks it from a terminal. vergence-server (lock screen, login
 //! screen, elevation prompt, power key) and vergence-settings (Lock Screen and Login pages) are

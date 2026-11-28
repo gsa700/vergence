@@ -1,11 +1,11 @@
-//! The screens' brightness (brightness milestone 1, docs/brightness-milestone-1.md):
+//! The screens' brightness (brightness milestone 1):
 //! which screens have a control, how bright each is, and vdm setting one.
 //!
 //! A built-in panel's backlight is read by anyone (Linux sysfs, FreeBSD
 //! backlight(9)) but only root may change it, and there is no logind on
 //! Vergence's systems to ask, so vdm does it as a named request on its power
 //! socket, "brightness <connector> <percent>", for someone with a session at
-//! the machine (as Sleep; Dave, 2026-11-27, question 2 a). vdm finds the
+//! the machine (as Sleep). vdm finds the
 //! control again from the connector's name itself: the asker names a screen,
 //! never a path.
 //!
@@ -288,7 +288,7 @@ mod linux {
 
 /// FreeBSD's backlight(9): /dev/backlight/backlightN, levels 0 to 100,
 /// read and set with ioctls. Written to its header (sys/backlight.h);
-/// not yet tried on a FreeBSD laptop (the lab has none, 2026-11-27).
+/// not yet tried on a FreeBSD laptop.
 #[cfg(target_os = "freebsd")]
 mod freebsd {
     use super::*;
@@ -362,7 +362,7 @@ mod tests {
 
     #[test]
     fn percents_and_device_levels() {
-        // Hubble's panel: 0 to 120000.
+        // A laptop's panel: 0 to 120000.
         assert_eq!(to_raw(0, 120000), 1200, "the floor, never black");
         assert_eq!(to_raw(100, 120000), 120000);
         assert_eq!(to_percent(120000, 120000), 100);

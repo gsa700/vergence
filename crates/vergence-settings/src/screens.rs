@@ -139,7 +139,7 @@ impl App {
     pub(crate) fn overview(&self) -> Element<Message> {
         // Every screen's scale here, each on its own, since monitors differ
         // and each needs its own scale, and the main screen; the size of
-        // everything is Accessibility's (see docs/settings-milestone-2.md).
+        // everything is Accessibility's (settings milestone 2).
         let primary = self.primary();
         let mut scales: Vec<Element<Message>> = Vec::new();
         for (i, o) in self.outputs.iter().enumerate() {
@@ -191,7 +191,7 @@ impl App {
             {
                 // Out of the way in Advanced, showing each screen: the scales
                 // above are the setting most people need; these two fine-tune
-                // them (see docs/settings-milestone-2.md).
+                // them (settings milestone 2).
                 items.push(self.advanced("screens", vec![self.same_size_row()]));
                 items.push(self.status_line());
                 items
@@ -200,7 +200,7 @@ impl App {
     }
 
     /// "Windows the same size on every screen", with what each screen has
-    /// now and why, so a soft screen says so (see docs/settings-milestone-2.md).
+    /// now and why, so a soft screen says so (settings milestone 2).
     fn same_size_row(&self) -> Element<Message> {
         let on = disp::same_size(&self.desktop);
         let screens: Vec<String> = self
@@ -234,7 +234,7 @@ impl App {
         let multi = self.outputs.len() > 1;
         let o = self.current_output();
         let title = o.map(screen_label).unwrap_or_else(|| "Screens".into());
-        // What the slider's marks are (Dave, 2026-11-22: no mention that the
+        // What the slider's marks are (without it, nothing said that the
         // ticks are the evenly dividing scales, or which is recommended).
         let description = if multi {
             "Its scale and where it sits, drawn at the screen's own pixels. The marks on the slider are the sharp scales: tall at whole numbers and the recommended one, short where the screen's pixels divide evenly."

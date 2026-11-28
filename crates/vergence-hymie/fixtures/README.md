@@ -1,5 +1,5 @@
 Test fixtures for vergence-hymie, generated (no recordings): sine tones made
-by ffmpeg on techbench, 2026-11-21.
+by ffmpeg.
 
 - tone16.flac: 1.5 s, 44.1 kHz, stereo, 16-bit (440 Hz left, 660 Hz right,
   ffmpeg's sine at 1/8 amplitude times 0.8: peaks about 0.1), compression level 8; title "Test Tone", artist "Vergence",
@@ -11,7 +11,7 @@ by ffmpeg on techbench, 2026-11-21.
 Both keep the MD5 of their decoded samples in STREAMINFO, which the tests
 check the decoder against.
 
-MP3s, encoded by LAME 4.0 on hubble, 2026-11-21, from WAVs written by a
+MP3s, encoded by LAME 4.0, from WAVs written by a
 Python script (16-bit, the tones at 0.5 amplitude starting at sample 0).
 Each keeps the Info frame with LAME's tag (frame count, encoder delay 576
 and padding), from which the tests check gapless length and placement:
@@ -29,11 +29,11 @@ and padding), from which the tests check gapless length and placement:
   12,000, so that short blocks and mid/side stereo are decoded; title
   "Bursts".
 
-FFmpeg 9.0.2 (techbench) decodes all three to the same length, and
+FFmpeg 9.0.2 decodes all three to the same length, and
 `HYMIE_MP3_REFERENCE=<folder of ffmpeg -f f32le decodes> cargo test` compares
-them sample by sample (about 2e-7 RMS apart, 2026-11-21).
+them sample by sample (about 2e-7 RMS apart).
 
-MP4s (.m4a), encoded by FFmpeg 9.0.2 on techbench, 2026-11-21 (muxer
+MP4s (.m4a), encoded by FFmpeg 9.0.2 (muxer
 Lavf63.1.102: an edit list starting at 0 for ALAC, at 1024 for AAC; the
 moov after the frames):
 
@@ -58,7 +58,7 @@ moov after the frames):
 
 AAC-LC with real sound, for vergence-hymie-aac's tests (they live here with
 the other sound fixtures), encoded by FFmpeg 9.0.2's own AAC encoder on
-techbench, 2026-11-21, from its aevalsrc (sines at 0.5 starting at sample 0),
+from its aevalsrc (sines at 0.5 starting at sample 0),
 with `-aac_pns 0` (PNS noise is random by design, so a seek could not be
 compared with a straight read); intensity stereo, M/S and TNS left on. An
 edit list starting at 1024 (the encoder's priming) and as long as the

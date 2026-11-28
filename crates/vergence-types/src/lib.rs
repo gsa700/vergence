@@ -14,8 +14,8 @@
 //!   file. An application that opens plain text is offered for a shell script.
 //! - **Which applications open it**: what each application's desktop entry says it opens (its
 //!   MimeType line), and the user's choices in the XDG `mimeapps.list` files ([`MimeApps`],
-//!   [`lists`]), Vergence's own first: `~/.config/vergence-mimeapps.list` (see
-//!   docs/files-milestone-1.md), so a choice made here holds in a Vergence session whatever else
+//!   [`lists`]), Vergence's own first: `~/.config/vergence-mimeapps.list` (files
+//!   milestone 1), so a choice made here holds in a Vergence session whatever else
 //!   rewrites the shared one.
 //!
 //! Our own code and data; nothing here reads the system's shared-mime-info.
@@ -39,8 +39,8 @@ const O_NOCTTY: i32 = 0o400;
 /// A named pipe, a device or a socket is refused without waiting: the open
 /// does not block (a pipe with no writer would hang it), a terminal does not
 /// become ours, and what was opened is checked with fstat before anything is
-/// read. Every "read the file the user named" goes through here (security
-/// pass 2026-11-15, finding 5).
+/// read. Every "read the file the user named" goes through here (a security
+/// pass, finding 5).
 pub fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK | O_NOCTTY).open(path)?;
@@ -232,7 +232,7 @@ pub fn of_bytes(head: &[u8]) -> Option<&'static str> {
     // XML, or a picture in it: by its root element, past the declaration,
     // comments, a DOCTYPE and processing instructions (AlbumWall's icon has
     // a long comment before <svg>, past the first 512 characters, and was
-    // taken for plain XML: the dock showed its letter, 2026-11-26).
+    // taken for plain XML: the dock showed its letter).
     if start.starts_with('<') {
         match xml_root(start).map(|r| r.to_ascii_lowercase()) {
             Some(r) if r == "svg" || r.ends_with(":svg") => return Some("image/svg+xml"),
@@ -558,7 +558,7 @@ pub struct App<'a> {
 /// first the choices made in Vergence (vergence-mimeapps.list) for the type
 /// or a type it is a kind of, then Vergence's own apps (`vergence-*`) that
 /// open it (Vergence apps first: GNOME's choice of its text editor for
-/// Markdown does not beat ours in a Vergence session; docs/files-milestone-1.md); then,
+/// Markdown does not beat ours in a Vergence session; files milestone 1); then,
 /// for the type and each type it is a kind of, the defaults the other lists
 /// give (the first list that names one wins), those added, and those whose
 /// entries list it; minus those removed (for the type or any nearer one),

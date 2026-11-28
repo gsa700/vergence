@@ -1,5 +1,5 @@
 //! The Open and Save dialog (editor milestone 1, step 4; the first part of
-//! docs/apps-roadmap.md item 5), the same in every native app: a modal
+//! the apps roadmap's item 5), the same in every native app: a modal
 //! dialog over the app's window.
 //!
 //! - **Places** on the left: Home and its usual folders, the whole

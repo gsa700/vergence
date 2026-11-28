@@ -435,7 +435,7 @@ impl Viewer {
     }
 
     /// A chosen item's menu, a blend of macOS's and Windows' with a Linux flavor
-    /// (see docs/apps-roadmap.md): every line always there, faint when it cannot be done.
+    /// (the apps roadmap): every line always there, faint when it cannot be done.
     pub(crate) fn item_menu(&mut self) -> Vec<MenuLine> {
         let chosen = self.chosen_paths();
         let one = chosen.len() == 1;

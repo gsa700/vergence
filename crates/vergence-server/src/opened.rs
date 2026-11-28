@@ -1,4 +1,4 @@
-// A new window and the keyboard (see docs/windows-milestone-1.md). Without
+// A new window and the keyboard (windows milestone 1). Without
 // these rules a window opened from the launcher waited for a click before it
 // could be typed in.
 //

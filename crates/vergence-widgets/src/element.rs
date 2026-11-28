@@ -604,7 +604,7 @@ impl<M> Element<M> {
     }
 
     /// How opaque it is, 0 to 1, with everything in it: a picture's own
-    /// opacity, anything else's colors faded (until 2026-11-26 a picture's
+    /// opacity, anything else's colors faded (once a picture's
     /// only: AlbumWall's panel contents never faded in as meant).
     pub fn opacity(mut self, opacity: f32) -> Self {
         let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
@@ -699,8 +699,8 @@ pub(crate) const CHECK_GAP: f32 = 8.0;
 /// A check box with its words: pressing either changes it. The program
 /// gives it `on_press` (what it sends: the box's new state is `!on`).
 /// Where a page has many settings the words carry them better than a
-/// switch at the far side of a row (AlbumWall's preferences, Dave
-/// 2026-11-26: "mimic the layout from avalonia").
+/// switch at the far side of a row (AlbumWall's preferences, laid out as
+/// the Avalonia app's).
 pub fn checkbox<M>(on: bool, words: impl Into<String>) -> Element<M> {
     toggle(ButtonLook::Check(on), words.into())
 }

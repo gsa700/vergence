@@ -10,7 +10,7 @@
 //! seen, a confirm or prompt cancelled, leaving a page allowed), permissions
 //! are denied until the shield's panel asks, downloads go to ~/Downloads.
 //!
-//! Program name vergence-browser, display name Navigate (Dave, 2026-11-28).
+//! Program name vergence-browser, display name Navigate.
 //!
 //! Start reading: `Navigate::view`, then `woken` (what pages said).
 

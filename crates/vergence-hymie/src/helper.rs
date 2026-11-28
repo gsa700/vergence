@@ -520,7 +520,7 @@ fn ask_child(
     }
 }
 
-/// A library's scan (AlbumWall, docs/albumwall-milestone-1.md step 2): one
+/// A library's scan (AlbumWall milestone 1, step 2): one
 /// helper answers for every file, each sent only its two ends
 /// ([`crate::facts`]), more when the helper asks. A helper stopped by a
 /// limit or by a file is started again for the next file; the file that

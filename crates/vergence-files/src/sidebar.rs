@@ -1,4 +1,4 @@
-//! FileView's sidebar (files milestone 3, step 3; see docs/files-milestone-3.md):
+//! FileView's sidebar (files milestone 3, step 3):
 //! the best of Explorer's and Finder's, reordered by drag and drop, with
 //! shortcuts made by dropping folders and files from the main window. Three
 //! sections, each folded by its heading:
@@ -21,7 +21,7 @@ use vergence_widgets::files::{self, Place};
 
 /// A row's height, a heading's, and the padding around them, in points.
 /// (Rows 28 and headings 26, for a larger font: names at 13 points, as
-/// Finder's, headings at 11; see docs/files-milestone-3.md.)
+/// Finder's, headings at 11; files milestone 3.)
 pub const ROW_H: f32 = 28.0;
 pub const HEAD_H: f32 = 26.0;
 pub const PAD: f32 = 6.0;
@@ -178,8 +178,8 @@ pub enum Drop {
     Nothing,
 }
 
-/// A drop's meaning by where it lands (Dave, 2026-11-26: a file dropped on
-/// "Downloads" made a shortcut instead of moving the file there). On a
+/// A drop's meaning by where it lands (a file dropped on "Downloads" made
+/// a shortcut instead of moving the file there). On a
 /// folder's row it goes into the folder; at the top or bottom quarter of a
 /// favorite's row, or on the Favorites heading, it is a new shortcut there.
 pub fn drop_at(lines: &[Line], y: f32) -> Drop {

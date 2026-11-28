@@ -1,7 +1,7 @@
 //! The seat: who gets each pointer, keyboard and touch event, as plain decisions the server
 //! applies.
 //!
-//! docs/seat-milestone-1.md, step 1; whitepaper §6.3. Used by vergence-server only (dispatch.rs
+//! seat milestone 1, step 1; whitepaper §6.3. Used by vergence-server only (dispatch.rs
 //! and input.rs first); no dependencies, so every rule is tested without a display.
 //!
 //! The server tells the seat what is under a point ([`Target`]) and what the hand did; the seat

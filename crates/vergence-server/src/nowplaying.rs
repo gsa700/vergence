@@ -1,5 +1,5 @@
-// Now Playing for the whole desktop (AlbumWall milestone 2, step 6;
-// docs/albumwall-milestone-2.md). The server is the session bus (dbus.rs), so it
+// Now Playing for the whole desktop (AlbumWall milestone 2, step 6).
+// The server is the session bus (dbus.rs), so it
 // sees every MPRIS player come and go (org.mpris.MediaPlayer2.*: AlbumWall,
 // Firefox playing a video, mpv) and hears what each one announces. It shows the
 // one most recently playing as a Dockworker tile and card (the cover, the track,
@@ -175,7 +175,7 @@ pub fn tile(players: &[Player], art: Option<&Picture>, now: Instant) -> Option<T
             rows.push((k.to_string(), short(v, 60)));
         }
     }
-    // AlbumWall's own transport buttons, in one row (Dave, 2026-11-27).
+    // AlbumWall's own transport buttons, in one row.
     let icon =
         |id: &str, label: &str, i: Icon| Control { id: id.into(), label: label.into(), kind: ControlKind::Icon(i) };
     let mut controls = vec![
@@ -209,7 +209,7 @@ pub fn tile(players: &[Player], art: Option<&Picture>, now: Instant) -> Option<T
         group: "System".into(),
         page: String::new(),
         // On the dock, the player's own icon with play or pause over its
-        // corner: a title cannot be read at that size (Dave, 2026-11-27).
+        // corner: a title cannot be read at that size.
         icon: p.icon.clone(),
         badge: Some(if p.playing() { Icon::Play } else { Icon::Pause }),
         card: Card {

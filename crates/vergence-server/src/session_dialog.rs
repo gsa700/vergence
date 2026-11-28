@@ -1,5 +1,5 @@
 //! The session dialog (a proper dialog for logging out, in place of a second
-//! small menu; see docs/vdm-milestone-1.md): every
+//! small menu; vdm milestone 1): every
 //! screen dimmed, a panel in the middle of the pointer's screen asking
 //! whether to log out, with Lock, Cancel and Log Out (the default: Enter).
 //! Escape, Cancel or a press outside the panel closes it. Opened by the
@@ -54,7 +54,7 @@ const BUTTONS: [(Button, &str); 6] = [
 const DEFAULT: usize = 5;
 /// The power buttons come first, a gap after them.
 const POWER_BUTTONS: usize = 3;
-// As the chosen mock-up, exactly (see docs/menus-milestone-1.md): a
+// As the chosen mock-up, exactly (menus milestone 1): a
 // 600-point panel, 24 inside, the heading and a line under it,
 // then the buttons, each as wide as its word, 8 apart, the power group well
 // apart from Lock, Cancel and Log Out.

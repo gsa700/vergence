@@ -5,8 +5,8 @@
 //!
 //! - **Timed lyrics** (LRC): the line being sung held in the middle, bright
 //!   and a little heavier, the others the panel's dim text; the first line
-//!   lit from the start, through an intro before its time ("start at the
-//!   first line whether or not the time is yet synced", Dave, 2026-11-01);
+//!   lit from the start, through an intro before its time (it starts at
+//!   the first line whether or not its time has come yet);
 //!   lit 150 ms early, so a line lights as it is sung. A click on a line
 //!   takes the song there. A gap in the singing shows a note.
 //! - **Plain lyrics** (most of them for now): every line bright, the window
@@ -14,7 +14,7 @@
 //!   fifth of the way down to the last a fifth from the foot; a song that
 //!   fits sits centered and does not move.
 //! - **Held**: the left button held on the words stops them, to be read;
-//!   let go, they go on from there (Dave, 2026-11-01).
+//!   let go, they go on from there.
 //! - It glides a share of the way each frame; with motion reduced it jumps.
 //!   New words (another song) start where they belong. Lines fade out at the
 //!   head and foot instead of being cut by the edge.

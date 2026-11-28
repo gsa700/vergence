@@ -1,4 +1,4 @@
-//! DDC/CI, our own (brightness milestone 1, step 5; Dave 2026-11-27, 3 a):
+//! DDC/CI, our own (brightness milestone 1, step 5):
 //! an external monitor's brightness, its "Luminance" (VCP code 0x10), read
 //! and set over the I²C line its DRM connector names as its own
 //! (`/sys/class/drm/card0-DP-1/ddc -> i2c-9`, opened as `/dev/i2c-9`, which

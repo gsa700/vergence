@@ -104,7 +104,7 @@ fn agree(
 
 /// The machine's fonts, then the checkout's own (data/fonts), as an installed
 /// Vergence has them after the system's: a clean system may have no fonts at
-/// all until Vergence is installed (Void's base, 2026-11-22).
+/// all until Vergence is installed (Void's base).
 fn fonts_with_ours() -> Fonts {
     let mut db = FontDb::system();
     let ours = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/fonts");
@@ -222,7 +222,7 @@ fn simple_shapes_agree_with_the_reference() {
     s.pop_clip();
     scenes.push(("clips", s));
     // Shapes in the corners of two rounded clips at once, and a rounded clip
-    // cut by a square one off the pixel grid (Files, 2026-11-24: one of these
+    // cut by a square one off the pixel grid (Files: one of these
     // switched every window's scenes to the CPU).
     let mut s = Scene::new(40.0, 40.0);
     s.push_clip(Rect::new(0.0, 0.0, 40.0, 40.0), 12.0);
@@ -236,7 +236,7 @@ fn simple_shapes_agree_with_the_reference() {
     s.pop_clip();
     scenes.push(("two clips", s));
     // A rounded clip cut by two square ones (top and bottom) inside a
-    // rounded area, far from its corners (AlbumWall, 2026-11-26: a cover at the edge of the play bar
+    // rounded area, far from its corners (AlbumWall: a cover at the edge of the play bar
     // sliding in switched every window's scenes to the CPU): the cover kept
     // rounded, the square ones met into one rectangle.
     let mut s = Scene::new(60.0, 60.0);

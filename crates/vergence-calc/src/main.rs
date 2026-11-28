@@ -1,6 +1,6 @@
-//! Vergence's calculator (tools milestone 1, docs/tools-milestone-1.md): a
+//! Vergence's calculator (tools milestone 1): a
 //! keypad window, basic with scientific keys as an option (see
-//! docs/apps-roadmap.md), exact decimal arithmetic of its own (dec.rs), the expression
+//! the apps roadmap), exact decimal arithmetic of its own (dec.rs), the expression
 //! typed shown above its result, a live answer while typing, and this
 //! session's calculations above it, each one taken back by a click. The
 //! scientific keys open on the left (View › Scientific in its menu). Keys

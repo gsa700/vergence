@@ -1,7 +1,7 @@
 # Remote milestone 1, step 6: connecting when no session of the person's is
-# running starts one with no monitors (Dave: "log in remotely and have no
-# active session on the server side. Like ssh can do, but with the vergence
-# desktop"), at the viewer's size and scale; it stays when the viewer goes,
+# running starts one with no monitors (logging in remotely with no session
+# running on the server side, as ssh does, but with the Vergence desktop),
+# at the viewer's size and scale; it stays when the viewer goes,
 # and the next viewer finds it. Its own throwaway HOME and runtime folder:
 # never the session on the monitors, nor the suite's headless one.
 scenario() {
@@ -11,7 +11,7 @@ scenario() {
     # Only the session this test started, by its process group (its
     # vergence-session is the group's leader: vergence-remote starts it with
     # setsid), never by name: a person's own session with no monitors runs
-    # the same commands (one of Dave's was killed so, 2026-11-23 22:35).
+    # the same commands (one was killed so once).
     pidfile=$base/session.pid
     ours() { [ -s "$pidfile" ] && pgrep -g "$(cat "$pidfile")" >/dev/null 2>&1; }
     stop_it() {

@@ -5,7 +5,7 @@
 use crate::{Rect, desktop::Entry};
 
 /// The launcher's category tabs after "All": a short fixed list, each shown
-/// only when it has an application (see docs/shelf-milestone-2.md), from the
+/// only when it has an application (shelf milestone 2), from the
 /// freedesktop main categories entries declare.
 pub const TABS: [&str; 9] =
     ["Internet", "Office", "Graphics", "Sound & Video", "Development", "Games", "Education", "Utilities", "System"];

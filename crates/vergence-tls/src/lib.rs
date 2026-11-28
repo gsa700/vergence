@@ -1,6 +1,6 @@
 //! HTTPS for Vergence's own HTTP client (AlbumWall milestone 2, step 1):
-//! TLS through the system's OpenSSL, in a confined helper (Dave,
-//! 2026-11-26, the lean of question 2: OpenSSL is on every machine Vergence
+//! TLS through the system's OpenSSL, in a confined helper (the
+//! lean of question 2: OpenSSL is on every machine Vergence
 //! runs on, and confined a flaw in it reaches no further than the helper).
 //!
 //! The program connects the socket itself and hands it to the helper,

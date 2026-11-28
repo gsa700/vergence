@@ -1,4 +1,4 @@
-//! Space's preview (preview milestone 1, docs/preview-milestone-1.md): a
+//! Space's preview (preview milestone 1): a
 //! window of its own over FileView's, shaped for what it shows, as macOS's
 //! Quick Look. A picture fills a
 //! window of its proportions, a PDF's pages scroll beside their thumbnails,
@@ -53,14 +53,14 @@ const PAGES_MAX: usize = 24;
 /// A PDF page's width when drawn, in pixels, and the thumbnail strip's width.
 /// Pages are drawn at twice their width in points (sharp at 133% and 200%;
 /// drawn once at a fixed 900 px, a larger window blurs them), and again when
-/// the window grows by a quarter (see docs/preview-milestone-1.md).
+/// the window grows by a quarter (preview milestone 1).
 const PAGE_SHARP: f32 = 2.0;
 const PAGE_REDRAW: f32 = 1.25;
 const STRIP_W: f32 = 112.0;
 const PAD: f32 = 12.0;
 /// The frost shown around the content card, below the bar too, and the
 /// card's corners: Quick Look's look, made with the toolkit's frost
-/// (see docs/preview-milestone-1.md, step 6b). The window has no ground of its own: the server frosts
+/// (preview milestone 1, step 6b). The window has no ground of its own: the server frosts
 /// what is behind it, and the content stands on that as an inset card.
 const MARGIN: f32 = 8.0;
 const CARD_R: f32 = 8.0;
@@ -202,7 +202,7 @@ impl Peek {
     }
 
     /// A sound file's worker, playing at once, as Quick Look does
-    /// (see docs/preview-milestone-1.md), unless
+    /// (preview milestone 1), unless
     /// `[files] preview-autoplay = false`. Not before the waker has come:
     /// the worker started without it is replaced at once, and would click.
     fn listen(&self, path: PathBuf) -> Shows {

@@ -1,5 +1,5 @@
 //! A D-Bus client: a connection to a bus (the system bus, for udisks2:
-//! files milestone 1, docs/files-milestone-1.md; the session bus, for a
+//! files milestone 1; the session bus, for a
 //! service such as AlbumWall's MPRIS player), blocking, one thread.
 //! Authenticates with EXTERNAL (our uid), says Hello, makes method calls and
 //! waits for their replies, and keeps what arrives meanwhile (signals, and

@@ -1,4 +1,4 @@
-// The volume keys (sound milestone 1, step 4, docs/sound-milestone-1.md).
+// The volume keys (sound milestone 1, step 4).
 //
 // Volume up and down change the default output's volume by 5% a press, to
 // the nearest multiple of 5; up also unmutes. Mute turns it

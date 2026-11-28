@@ -43,7 +43,7 @@ mod search_tests {
 
 impl App {
     /// The pages in the sidebar's groups, by type, as GNOME and macOS do
-    /// (see docs/settings-milestone-1.md), each with its group's color for its icon and
+    /// (settings milestone 1), each with its group's color for its icon and
     /// the words its settings go by, for the search.
     /// A sidebar page by its name, case and punctuation aside ("wifi" is Wi-Fi).
     pub(crate) fn page_named(&self, name: &str) -> Option<Page> {

@@ -1,4 +1,4 @@
-// The pointer through the seat (seat milestone 1, step 2; docs/seat-milestone-1.md).
+// The pointer through the seat (seat milestone 1, step 2).
 //
 // The seat (crates/vergence-seat) decides who gets each pointer event; this
 // file tells it what is under the pointer and carries out what it decides,
@@ -640,7 +640,7 @@ impl Server {
         // A press on the desktop (its icons' window or the bare wallpaper)
         // puts away whatever of the dock's or the desktop's is open: a
         // docket's card, the drawer, the menus, the launcher (see
-        // docs/apps-roadmap.md, polish batch 2).
+        // the apps roadmap, polish batch 2).
         let on_desktop = match &t {
             Target::Native(id) => self.input.wins.get(id).is_some_and(|w| self.is_desktop(w)),
             _ => false,
@@ -785,7 +785,7 @@ impl Server {
         let Some((bar, layout)) = self.bar_of(&hold.window) else { return };
         let (lx, ly) = ((pos.x - bar.loc.x as f64) as f32, (pos.y - bar.loc.y as f64) as f32);
         let moved = (pos.x - hold.from.x).hypot(pos.y - hold.from.y) as f32;
-        // A window's only tab moves the window, as a browser's does (see docs/bar-milestone-1.md).
+        // A window's only tab moves the window, as a browser's does (bar milestone 1).
         if hold.drag.is_none() && moved >= vergence_bar::DRAG_START && layout.tabs.len() == 1 {
             let Some(hold) = self.input.tab_hold.take() else { return };
             if self.grab_request(&hold.window, None) {

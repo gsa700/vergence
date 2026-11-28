@@ -2,7 +2,7 @@
 // with a chart of the last two minutes, which GPUs are awake, and in
 // Advanced the battery's health and make. From vergence-power (Linux's
 // /sys, FreeBSD's ACPI sysctls). Shown in the sidebar only where there is a
-// battery (see docs/settings-milestone-1.md).
+// battery (settings milestone 1).
 
 use std::collections::VecDeque;
 use std::time::Duration;

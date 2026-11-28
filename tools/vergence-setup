@@ -1,6 +1,6 @@
 #!/bin/sh
 # vergence-setup: the system setup Vergence needs, done once as root after
-# installing it (packaging milestone 1, 2026-11-22). A package enables nothing
+# installing it (packaging milestone 1). A package enables nothing
 # by itself (Void's way); this says what each step changes and asks first.
 # tools/install.sh runs it too (--yes), so there is one copy of these steps.
 #
@@ -283,8 +283,7 @@ fi
 # for a person who has none: theirs from then on, never written again; an
 # existing one is left as it is, with the line to add. Made with noclobber
 # (O_EXCL), so nothing at that path, a link included, is ever written through.
-# Their login shell becomes zsh only on a yes asked here, never with --yes
-# (Dave, 2026-11-27).
+# Their login shell becomes zsh only on a yes asked here, never with --yes.
 zshrc=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/share/vergence/zshrc
 if [ -n "$user" ] && [ -f "$zshrc" ]; then
     entry=$(getent passwd "$user")

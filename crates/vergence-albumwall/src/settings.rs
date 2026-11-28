@@ -9,7 +9,7 @@
 //! playing until it is chosen here, Light 21, Tint 2, the ink bars, the
 //! meters shown. Motion and text size are the desktop's (Settings ›
 //! Accessibility), as for every Vergence app: the Avalonia app had its own
-//! because other desktops gave it nothing to read (Dave, 2026-11-26).
+//! because other desktops gave it nothing to read.
 
 use crate::colors;
 use crate::player::Loudness;

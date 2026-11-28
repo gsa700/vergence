@@ -1,4 +1,4 @@
-# Edit syntax milestone 1, step 8: syntax colors (docs/edit-syntax-milestone-1.md).
+# Edit syntax milestone 1, step 8: syntax colors.
 # In light and in dark style: a Python, a Markdown and a PHP file open in Edit
 # colored by their language, which the status line names; a Rust file (its
 # language from a definition file, data/syntax/rust.toml) is colored too; with
@@ -66,7 +66,7 @@ RS
             n=$("$HARNESS" colors "$pic" | awk '{print $2}')
             echo "  .. $style $f: ${n:-0} colored pixels"
             # The window's own accents are about 450 colored pixels in either
-            # style (Hubble, 2026-11-24): colored text is well over twice that.
+            # style: colored text is well over twice that.
             check "$(yes_if "[ \"${n:-0}\" -gt 900 ]")" "$style: $f is colored"
             eval "colored_$(echo "$f" | tr . _)=${n:-0}"
         done

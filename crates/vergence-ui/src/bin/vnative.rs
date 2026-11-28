@@ -42,7 +42,7 @@
 //! instead of shared memory: two of them, taken in turn. A buffer is free
 //! to draw into again once a later one has been attached and a frame has
 //! followed (the server swaps pictures at attach). Moved here from
-//! vergence-protocol on 2026-11-11 for the renderer.
+//! vergence-protocol for the renderer.
 
 use std::time::Instant;
 

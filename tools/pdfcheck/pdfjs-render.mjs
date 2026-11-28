@@ -1,7 +1,7 @@
 // PDF milestone 1, step 9: pdf.js's pictures of the pages in a pdfcheck index,
 // for the by-eye comparison. A check tool on a dev box only, never shipped:
 // it runs from a folder where pdfjs-dist and @napi-rs/canvas were installed
-// with npm (docs/pdf-milestone-1.md, step 9).
+// with npm.
 //
 //   cd ~/pdfcheck/pdfjs && node ~/src/vergence/tools/pdfcheck/pdfjs-render.mjs ~/pdfcheck/ours ~/pdfcheck/pdfjs-out [scale]
 import fs from "node:fs";

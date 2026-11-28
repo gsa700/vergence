@@ -1,5 +1,5 @@
-//! A session's window (remote milestone 1, step 4;
-//! docs/remote-milestone-1.md): another Vergence machine's desktop in a
+//! A session's window (remote milestone 1, step 4):
+//! another Vergence machine's desktop in a
 //! window, used as if sitting at it.
 //!
 //!     vergence-remote-viewer HOST      (ssh HOST vergence-remote)
@@ -286,7 +286,7 @@ impl App for Viewer {
         let (aw, ah) = (frame.width, frame.height - frame.top);
         let k = (aw / self.size.0 as f32).min(ah / self.size.1 as f32);
         // On whole device pixels: a tile at a fraction of a pixel is blended
-        // at its edges, and the seams show as a faint grid (Dave, 2026-11-23).
+        // at its edges, and the seams show as a faint grid.
         let snap = |v: f32| (v * frame.scale).round() / frame.scale;
         let (ox, oy) =
             (snap((aw - self.size.0 as f32 * k) / 2.0), snap(frame.top + (ah - self.size.1 as f32 * k) / 2.0));
@@ -309,8 +309,8 @@ impl App for Viewer {
         // The keyboard taken whole when the window gets it, and again at a
         // click after Ctrl+Alt gave it back (the server's shortcuts then go
         // to the far machine too; switching consoles stays here).
-        // As a KVM's software does, the keyboard follows the pointer (Dave,
-        // 2026-11-23): leaving the window gives it back to this computer at
+        // As a KVM's software does, the keyboard follows the pointer:
+        // leaving the window gives it back to this computer at
         // once (its shortcuts work again), coming back in takes it again if
         // the window has the keyboard; a click takes it too.
         match input {
@@ -409,9 +409,7 @@ impl App for Viewer {
             .and_then(|s| s.shared.lock().ok().map(|sh| (sh.state == State::Live, sh.privacy, sh.host.clone())))
             .unwrap_or((false, false, String::new()));
         // The machine named, not "remote" (from the far side, this one is the
-        // remote): "Lock Hubble's Screen" says what happens there (Dave,
-        // 2026-11-23: "Lock Remote Screen and Show Remote Screen would be
-        // more accurate").
+        // remote): "Lock HOST's Screen" says what happens there.
         let host = if host.is_empty() { self.host.clone() } else { host };
         let now = (live && !self.view_only, privacy, host);
         if self.bar_said.as_ref() == Some(&now) {

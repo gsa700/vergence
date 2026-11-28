@@ -3,7 +3,7 @@
 # the git copy (testing method, layer 2):
 #
 #   tools/lab/display-check.sh <host> <screen> [scale...]
-#   tools/lab/display-check.sh techbench DP-1 1 1.25 1.3333333333 1.5 2
+#   tools/lab/display-check.sh <host> DP-1 1 1.25 1.3333333333 1.5 2
 #   tools/lab/display-check.sh <host> --headless "2560x1440 597x336" [scale...]
 #     (a session of its own, a screen in memory: the monitors untouched)
 #

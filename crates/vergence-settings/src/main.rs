@@ -2,8 +2,8 @@
 //! applied at once.
 //!
 //! On the project's own toolkit (vergence-widgets, toolkit milestone 2). Like macOS's System
-//! Settings, made for a desktop and not for phones, with its colors (see
-//! docs/settings-milestone-1.md): a warm gray sidebar of pages, the selected one filled with the
+//! Settings, made for a desktop and not for phones, with its colors (settings
+//! milestone 1): a warm gray sidebar of pages, the selected one filled with the
 //! desktop's accent; the page on a lighter ground, its heading centered in a card, settings in
 //! soft gray cards with the name on the left and the control on the right. Only one runs at a
 //! time (single.rs).
@@ -1088,7 +1088,7 @@ impl Program for App {
     fn theme(&self) -> Theme {
         let text = toml::to_string(&self.desktop).unwrap_or_default();
         // Light, since its small text is hard to read dark, unless the
-        // desktop's Style forces Dark (see docs/app-settings-milestone-1.md).
+        // desktop's Style forces Dark (app settings milestone 1).
         // Its own Style choice does not apply.
         let dark = vergence_ui::desktop_pick(&text) == Some(false);
         let mut t = Theme::new(dark, self.accent(), appearance_text(&self.desktop, "contrast") == "high");
@@ -1170,7 +1170,7 @@ impl Program for App {
             .height(Length::FILL)
     }
 
-    /// A sidebar window, as macOS's System Settings (see docs/window-styles-milestone-1.md):
+    /// A sidebar window, as macOS's System Settings (window styles milestone 1):
     /// its content runs up under the server's
     /// frosted bar, 760 x 480 to 1100 wide, no maximize.
     fn style(&self) -> vergence_ui::Style {
@@ -1188,7 +1188,7 @@ impl Program for App {
 
     /// No buttons and no title in the bar over the page, since the page shows
     /// its own name; the bar still starts where the sidebar ends
-    /// (see docs/settings-milestone-1.md).
+    /// (settings milestone 1).
     fn bar(&self) -> Option<vergence_ui::Bar> {
         Some(vergence_ui::Bar::Tools { buttons: Vec::new(), from: (SIDEBAR_W + 1.0) as f64 })
     }
@@ -1354,13 +1354,13 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
     // Vergence's settings are for a Vergence session only: other desktops have
-    // settings of their own (see docs/bar-milestone-1.md). The server gives every
+    // settings of their own (bar milestone 1). The server gives every
     // program it starts its bus, nested or not.
     if std::env::var_os(vergence_protocol::BUS_ENV).is_none() {
         eprintln!("vergence-settings: runs in a Vergence session only ({} is not set)", vergence_protocol::BUS_ENV);
         std::process::exit(1);
     }
-    // Portrait, as macOS's System Settings (see docs/window-styles-milestone-1.md): the server fits
+    // Portrait, as macOS's System Settings (window styles milestone 1): the server fits
     // the height to the screen; window memory decides after the first time.
     // `--page wifi`: the page to open with, by its sidebar name in lower case
     // ("wifi", "energy", "windows", "theme and fonts"); the server's "no network
@@ -1398,7 +1398,7 @@ struct OwnRows;
 impl vergence_widgets::prefs::Rows for OwnRows {
     fn parts(&self, text: &str) -> Vec<vergence_widgets::prefs::Part> {
         use vergence_widgets::prefs::{Control, Part, Row};
-        // Always light (see docs/app-settings-milestone-1.md): no Style or Title bar of its own to choose.
+        // Always light (app settings milestone 1): no Style or Title bar of its own to choose.
         let opacity = vergence_ui::opacity_setting(text, "[appearance]");
         vec![Part {
             title: "On this desktop".into(),

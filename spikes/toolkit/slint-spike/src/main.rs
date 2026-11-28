@@ -104,11 +104,11 @@ fn session() -> Vec<Line> {
     );
     let run = |t: &str, c| Run { text: t.into(), color: c };
     let line = |runs: Vec<Run>| Line { runs: slint::ModelRc::from(std::rc::Rc::new(slint::VecModel::from(runs))) };
-    let mut out = vec![line(vec![run("derickson", g), run("@", w), run("hubble", g), run(" ~/src/vergence $ ", b), run("ls -l crates", w)])];
+    let mut out = vec![line(vec![run("alice", g), run("@", w), run("desk", g), run(" ~/src/vergence $ ", b), run("ls -l crates", w)])];
     for (n, c) in [("vergd", b), ("vergence-dbus", b), ("vergence-edid", b), ("vergence-protocol", b), ("vergence-server", b), ("vergence-settings", b)] {
-        out.push(line(vec![run("drwxr-xr-x  4 derickson derickson  6 Nov  8 13:40 ", w), run(n, c)]));
+        out.push(line(vec![run("drwxr-xr-x  4 alice alice  6 Nov  8 13:40 ", w), run(n, c)]));
     }
-    out.push(line(vec![run("derickson", g), run("@", w), run("hubble", g), run(" ~/src/vergence $ ", b), run("cargo build --release", w)]));
+    out.push(line(vec![run("alice", g), run("@", w), run("desk", g), run(" ~/src/vergence $ ", b), run("cargo build --release", w)]));
     for i in 0..14 {
         out.push(line(vec![run("   Compiling ", g), run(&format!("crate-number-{i} v0.{i}.0"), w)]));
     }

@@ -1,6 +1,6 @@
 //! The look of the desktop's own drawing, in one place, so it is consistent throughout.
 //!
-//! See docs/look-milestone-1.md. The server draws title bars and borders; the toolkit draws
+//! See look milestone 1. The server draws title bars and borders; the toolkit draws
 //! window bars, tabs, buttons, menus and scrollbars. They are to look like one thing, so the
 //! numbers both draw with live here, and neither keeps a copy: a change here changes both.
 //! Lengths are in reference units (points at 96 to the inch, whitepaper Contract 1); colors are
@@ -39,7 +39,7 @@ impl Rgb {
 pub const RADIUS: f32 = 5.0;
 
 /// A text size on a screen with text factor `factor` (the server's
-/// `Configure::text`, 2026-11-18): larger or smaller by it, to half a unit.
+/// `Configure::text`): larger or smaller by it, to half a unit.
 pub fn text_size(size: f32, factor: f32) -> f32 {
     if !(factor.is_finite() && factor > 0.0) {
         return size;
@@ -48,7 +48,7 @@ pub fn text_size(size: f32, factor: f32) -> f32 {
 }
 
 /// **Menus** (the mock-up's black rounded design, a standard for every
-/// right-click menu, light where the look is light; docs/menus-milestone-1.md): the server's
+/// right-click menu, light where the look is light; menus milestone 1): the server's
 /// (the desktop's, the dock's, a title bar's, an app's own) and the
 /// toolkit's in a window (a field's, a choice's list) alike. Their colors
 /// are [`ShelfLook`]'s `menu`, `edge`, `separator`, `hover` and inks. The
@@ -77,7 +77,7 @@ pub const RESIZE_BAND: f32 = 6.0;
 /// ground, what is written and drawn on it, the tab in front when the
 /// program gives no page color of its own, the border line, and the shapes
 /// on it (a tab behind, a button, +), each for the window that has the
-/// keyboard and for the others. Look milestone 1, step 2 (2026-11-13): the
+/// keyboard and for the others. Look milestone 1, step 2: the
 /// server's bars follow Settings > Appearance > Style; until then they were
 /// dark only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,7 +261,7 @@ pub const fn front_veil(light: bool) -> u8 {
 /// The blur's reach in points at Standard. The blur's weights fall off as
 /// exp(-2r²) over the reach, so its spread (a CSS blur's px) is half of it:
 /// 12 is the mock-up's 6 px, the blur at which the frost first shows clearly
-/// (see docs/look-milestone-1.md); 14 was there before the steps took the blur too.
+/// (see look milestone 1); 14 was there before the steps took the blur too.
 pub const FROST_RADIUS: f32 = 12.0;
 /// The Frost setting's steps (Clear, Standard, Heavy): the blur's reach in
 /// points (spread 4, 6 and 10 px), stepped with the strength.
@@ -312,7 +312,7 @@ pub const SHELF_W: f32 = 48.0;
 /// The room between the shelf and the screen's edge, and between it and
 /// the windows' work area, unless the settings say another: the shelf
 /// floats, like a dock, a hair off its edge: 1 point (see
-/// docs/shelf-milestone-1.md).
+/// shelf milestone 1).
 pub const SHELF_GAP: f32 = 1.0;
 /// How far the apps popup and an icon's menu stand off the dock.
 pub const SHELF_POPUP_GAP: f32 = 6.0;
@@ -321,8 +321,8 @@ pub const SHELF_ICON: f32 = 32.0;
 pub const ACCENT: Rgb = Rgb(114, 159, 207);
 
 /// What the dock, the apps popup, the name beside a dock icon and the
-/// server's menus are drawn with, in one style (look milestone 1, step 2,
-/// 2026-11-13; dark only until then): the dock's ground and its line, the
+/// server's menus are drawn with, in one style (look milestone 1, step 2;
+/// dark only until then): the dock's ground and its line, the
 /// tile behind the letter of an application with no icon and that letter,
 /// the marks (the apps button's dots, a running application's mark), a
 /// menu's ground, text, text for what cannot be chosen (and hints), the line
@@ -350,7 +350,7 @@ pub const SHELF_DARK: ShelfLook = ShelfLook {
     tile: Rgb(70, 78, 98),
     tile_ink: Rgb(235, 235, 235),
     mark: BAR_DARK.ink_off,
-    // Near black, hardly blue (the menus' standard, docs/menus-milestone-1.md).
+    // Near black, hardly blue (the menus' standard, menus milestone 1).
     menu: Rgb(42, 44, 51),
     menu_ink: Rgb(235, 235, 235),
     menu_ink_off: Rgb(128, 128, 134),
@@ -385,7 +385,7 @@ pub const fn shelf_look(light: bool) -> &'static ShelfLook {
 }
 
 /// The grounds and inks of a window built of widgets (the settings app's,
-/// first; moved here 2026-11-10 so every tool of ours shares them). `hover`
+/// first; moved here so every tool of ours shares them). `hover`
 /// is laid over what the pointer is on, at `hover_alpha` (0 to 255).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
@@ -505,7 +505,7 @@ mod tests {
     use super::*;
 
     /// The Frost steps go from clear to heavy in the blur and the strength
-    /// both; Standard is the mock-up's 6 px blur (see docs/look-milestone-1.md).
+    /// both; Standard is the mock-up's 6 px blur (see look milestone 1).
     #[test]
     fn frost_steps_blur_and_tint_together() {
         assert!(frost_radius(0) < frost_radius(1) && frost_radius(1) < frost_radius(2));

@@ -1,5 +1,5 @@
-//! Vergence Remote's messages (remote milestone 1, step 2;
-//! docs/remote-milestone-1.md). Both sides speak over one SSH channel (the
+//! Vergence Remote's messages (remote milestone 1, step 2).
+//! Both sides speak over one SSH channel (the
 //! viewer runs `ssh <host> vergence-remote`; standard input and output are
 //! the channel). Nothing listens on the network.
 //!
@@ -521,7 +521,7 @@ mod tests {
         }
         let px = vec![200u8; 8 * 4 * 4];
         let to_viewer = [
-            ToViewer::Welcome { host: "hubble".into(), screens: vec![("eDP-1".into(), 1920, 1080)] },
+            ToViewer::Welcome { host: "desk".into(), screens: vec![("eDP-1".into(), 1920, 1080)] },
             ToViewer::Frame(Frame {
                 seq: 1,
                 width: 64,

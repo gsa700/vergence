@@ -391,7 +391,7 @@ pub fn parse_topology_spec(xml: &str) -> Vec<Place> {
 }
 
 /// The cores and threads in words, each kind marked where it runs two
-/// threads on a core (Dave's wording, 2026-11-26): "8 Performance
+/// threads on a core: "8 Performance
 /// (Hyper-Threading) + 16 Efficiency, 32 Threads"; one kind: "4 Cores
 /// (Hyper-Threading), 8 Threads", "6 Cores, 6 Threads". Intel's name for
 /// it is Hyper-Threading, AMD's SMT (from the processor's `model`).
@@ -1246,7 +1246,7 @@ mod tests {
         assert_eq!(parse_cpu_list(""), Vec::<usize>::new());
     }
 
-    /// techbench's i9-13900K as its sysfs says (read 2026-11-26): eight
+    /// An i9-13900K as its sysfs says: eight
     /// Performance cores of two threads (0-15), sixteen Efficiency cores
     /// of one (16-31) in clusters of four.
     #[test]
@@ -1339,7 +1339,7 @@ mod tests {
         assert_eq!(t.cores(), 6);
         assert_eq!(t.sections[0].clusters.len(), 3);
         assert_eq!(t.sections[0].clusters[2].cores.len(), 4);
-        // A chip of plain cores with no SMT (kepler's i5-8500T): one group,
+        // A chip of plain cores with no SMT (an i5-8500T): one group,
         // no flags; six cores of one thread, each its own cluster.
         let plain = parse_topology_spec(
             r#"<groups><group level="1" cache-level="3"><cpu count="6" mask="3f">0, 1, 2, 3, 4, 5</cpu></group></groups>"#,

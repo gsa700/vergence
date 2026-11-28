@@ -140,7 +140,7 @@ fn shapes(fonts: &mut Fonts, w: f32, h: f32) -> Scene {
         ("sans-serif", 400, 28.0, "Vergence: one scene, any density"),
         ("sans-serif", 700, 16.0, "The quick brown fox jumps over the lazy dog. 0123456789"),
         ("monospace", 400, 13.33, "fn main() { println!(\"é ñ ü ─│┌┐ ▁▂▃▄▅▆▇█ א ∑ → ≠\"); }"),
-        ("monospace", 700, 13.33, "derickson : ~ : cargo test --workspace"),
+        ("monospace", 700, 13.33, "alice : ~ : cargo test --workspace"),
         ("serif", 400, 11.0, "Small text, where hinting would matter most at one pixel to the unit."),
     ] {
         if let Some(face) = fonts.face(family, weight, false) {

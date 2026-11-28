@@ -8,7 +8,7 @@ white background. At the reference density (96 ppi at 71 cm) 200 units are
 size on the panel in millimeters; with Mode A it should be the same on every
 monitor and in every toolkit (whitepaper §4.8.3).
 
-    sh build.sh          # on Hubble: builds gtk3, gtk4, qt, xlib (Java and Electron run from source)
+    sh build.sh          # builds gtk3, gtk4, qt, xlib (Java and Electron run from source)
     sh measure.sh        # opens each, moves it to each monitor, measures
 
 Xlib draws in device pixels and is expected to stay unscaled ("consistently

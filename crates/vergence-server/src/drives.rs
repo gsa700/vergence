@@ -1,4 +1,4 @@
-// The drive list (drives milestone 1; see docs/drives-milestone-1.md): the
+// The drive list (drives milestone 1): the
 // server keeps the one list, since the desktop's icons and FileView, each
 // reading the mounts on its own, disagreed about a USB stick. A thread looks at the
 // mount table and the automounter's /media (vergence-media drives.rs) every
@@ -125,7 +125,7 @@ impl Server {
                     Ok(path) => {
                         self.bus_send(client, ServerMsg::DriveDone { serial, path: path.clone() });
                         // One notice, from here (the server's one "Safe to remove"; see
-                        // docs/drives-milestone-1.md); a disk image or a network mount let go of says nothing.
+                        // drives milestone 1); a disk image or a network mount let go of says nothing.
                         if action == DriveAction::Eject
                             && matches!(kind, Some(DriveKind::Removable | DriveKind::Optical))
                         {

@@ -1,5 +1,5 @@
 // A window's kind and its size limits, whatever program it belongs to
-// (docs/window-styles-milestone-1.md, step 1).
+// (window styles milestone 1, step 1).
 //
 // Native windows say them (bus protocol v4, `Style`; native.rs keeps it).
 // Wayland windows: a parent makes a dialog, modal by the xdg-dialog hint

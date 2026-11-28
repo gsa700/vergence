@@ -1,4 +1,4 @@
-//! AlbumWall for Vergence (docs/albumwall-milestone-1.md): the parts that are
+//! AlbumWall for Vergence (albumwall milestone 1): the parts that are
 //! not the window, kept here so they can be tested on their own.
 
 pub mod colors;

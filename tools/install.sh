@@ -106,8 +106,8 @@ if [ -n "$uninstall" ]; then
     # vdm's PAM files and the login screen at boot (the service itself is the
     # init system's to stop: vdm will not start without its binary).
     # Only the files install.sh itself wrote (they say "tools/install.sh"):
-    # a package's own copies of them are never removed (packaging review,
-    # 2026-11-22, H1: removing the package's PAM files locked people out).
+    # a package's own copies of them are never removed (removing the
+    # package's PAM files locked people out).
     ours() { [ -f "$1" ] && [ ! -L "$1" ] && grep -q 'tools/install.sh' "$1"; }
     if [ -z "$destdir" ]; then
         for f in /etc/pam.d/vdm /etc/pam.d/vdm-unlock /etc/pam.d/vdm-greeter /etc/pam.d/vdm-autologin /etc/pam.d/vdm-elevate; do
@@ -171,7 +171,7 @@ for t in $tools; do
     install -m 644 "$root/data/icons/$t.svg" "$icons/$t.svg"
 done
 for p in $programs; do install -m 755 "$release/$p" "$bin/$p"; done
-# vdm, VDM's root daemon (docs/vdm-milestone-1.md): it checks the lock
+# vdm, VDM's root daemon (VDM milestone 1): it checks the lock
 # screen's password for the account that asks, and always runs (question 3).
 [ -x "$release/vdm" ] || { echo "install.sh: $release/vdm is missing; run cargo build --release first" >&2; exit 1; }
 install -d -m 755 "$sbin"
@@ -474,8 +474,8 @@ elif [ -d /etc/sv ] && [ -d /var/service ]; then
     printf '%s\n' "#!/bin/sh" "exec vlogger -t vdm -p auth" > /etc/sv/vdm/log/run
     chmod 755 /etc/sv/vdm/run /etc/sv/vdm/log/run
     # runit's state in /run, as Void's packages lay it out (vsv): a package
-    # installed later cannot unpack over a real supervise folder (techbench,
-    # 2026-11-22). One runsv already made is left until it is restarted.
+    # installed later cannot unpack over a real supervise folder.
+    # One runsv already made is left until it is restarted.
     [ -e /etc/sv/vdm/supervise ] || ln -s /run/runit/supervise.vdm /etc/sv/vdm/supervise
     [ -e /etc/sv/vdm/log/supervise ] || ln -s /run/runit/supervise.vdm-log /etc/sv/vdm/log/supervise
     # Enabled by vergence-setup (below); a changed vdm restarted here.
@@ -517,7 +517,7 @@ if [ "$(uname -s)" = FreeBSD ]; then
     # autofs keeps an answer that mounted nothing (a stick's folder looked
     # into while it was out) for vfs.autofs.cache seconds, 600 by default,
     # and `automount -c` clears only /media itself: the stick plugged in
-    # meanwhile opened empty. Five seconds (see docs/drives-milestone-1.md).
+    # meanwhile opened empty. Five seconds (drives milestone 1).
     sysctl vfs.autofs.cache=5 >/dev/null 2>&1 || true
     if ! grep -q '^vfs\.autofs\.cache=' /etc/sysctl.conf 2>/dev/null; then
         printf '# Vergence (tools/install.sh): a drive plugged in is mounted at once\nvfs.autofs.cache=5\n' >> /etc/sysctl.conf
@@ -581,7 +581,7 @@ fi
 # The desktop's icons (vergence-files --desktop) run the program they
 # started with until they are started again: stopped here, a server that
 # keeps them running starts the new one at once, so the desktop and FileView
-# never differ (see docs/drives-milestone-1.md). Only
+# never differ (drives milestone 1). Only
 # with such a server (its log says so); an older one would leave no desktop.
 if [ -z "$destdir" ] && [ -n "$user" ] && command -v pgrep >/dev/null 2>&1; then
     home_of=$(getent passwd "$user" 2>/dev/null | cut -d: -f6)

@@ -1,9 +1,9 @@
-// The shelf (whitepaper §6.9; docs/shelf-milestone-1.md, step 1).
+// The shelf (whitepaper §6.9; shelf milestone 1, step 1).
 //
 // A dock on the right edge of the primary screen, drawn by the server: a
 // rounded panel as tall as what it holds, floating a gap in from the edge
 // (rounded with the same radius as all the other elements; see
-// docs/shelf-milestone-1.md). It stands in a column that runs the height of the screen
+// shelf milestone 1). It stands in a column that runs the height of the screen
 // (called the strip below, as vergence-shell calls it), and a screen with the
 // shelf has a WORK AREA, the screen less that column: maximize,
 // default placement and fitting, the desktop menu and notification cards keep
@@ -107,7 +107,7 @@ const MAX_ICON_SIDE: u32 = 4096;
 /// A file as an icon about `pixels` across. Run on the shelf's own thread,
 /// and decoded by the helper (vergence-decode, confined), never in the
 /// server: the file's path comes from a desktop entry's `Icon=` (security
-/// pass 2026-11-15, finding 4). Only the resizing of what comes back is
+/// pass, finding 4). Only the resizing of what comes back is
 /// done here.
 fn decode(path: &Path, pixels: u32) -> Option<Icon> {
     if std::fs::metadata(path).ok()?.len() > MAX_ICON_FILE {
@@ -204,7 +204,7 @@ impl Default for HideSetting {
 pub enum Hide {
     Never,
     /// While a window covers where it stands, as several desktops do (see
-    /// docs/shelf-milestone-1.md).
+    /// shelf milestone 1).
     Windows,
     /// Always, until the pointer comes to its sliver.
     Always,
@@ -256,7 +256,7 @@ impl ShelfConfig {
                 Some("left") => Edge::Left,
                 Some("top") => Edge::Top,
                 Some("right") => Edge::Right,
-                // The bottom edge by default (see docs/menus-milestone-1.md).
+                // The bottom edge by default (menus milestone 1).
                 _ => Edge::Bottom,
             }),
         };
@@ -604,7 +604,7 @@ impl Server {
         if name.is_empty() {
             return None;
         }
-        // The icon theme chosen in Settings; Vergence's when none is (2026-11-18).
+        // The icon theme chosen in Settings; Vergence's when none is.
         let theme = match self.settings.current.get(&(crate::settings::INTERFACE.to_string(), "icon-theme".to_string()))
         {
             Some(vergence_protocol::bus::SettingValue::Str(t)) if !t.is_empty() => t.clone(),
@@ -1227,7 +1227,7 @@ impl Server {
             self.shelf.held = Some((button, Held { start: at, dock, dragging: true, grip: Grip::Dock }));
             return;
         }
-        // Alt+drag moves the dock, as it moves any window (see docs/dock-milestone-1.md);
+        // Alt+drag moves the dock, as it moves any window (dock milestone 1);
         // a plain drag moves what was pressed.
         let alt = self.input.keys.as_ref().is_some_and(|k| k.mods().alt);
         let upright = self.shelf.config.placement().upright();
@@ -1355,7 +1355,7 @@ impl Server {
     /// a click on an application with one window: that window comes forward
     /// and has the keyboard, or comes back if it was minimized, or, if it is
     /// the one that has the keyboard already, is minimized (see
-    /// docs/shelf-milestone-1.md).
+    /// shelf milestone 1).
     /// With several: a list of them opens beside the icon.
     pub fn shelf_release(&mut self, at: Point<f64, Logical>) {
         let Some((_, held)) = self.shelf.held.take() else { return };
@@ -1769,7 +1769,7 @@ impl Server {
         let accent = self.accent();
         // Each application's windows, and how many of them are minimized: a
         // dot for each window under its icon, hollow for a minimized one
-        // (overview milestone 1, step 2; see docs/overview-milestone-1.md): as
+        // (overview milestone 1, step 2): as
         // on the Mac and Windows, the dots say there is something there. The
         // icon is never faint.
         let counts: Vec<(usize, usize)> = items
@@ -1881,7 +1881,7 @@ impl Server {
             let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
             let face = fonts.face("sans-serif", 700, false).or_else(|| fonts.face("sans-serif", 400, false));
             // The apps button at its head, saying the apps live there (after
-            // macOS's Apps icon; see docs/apps-roadmap.md): a search field across the
+            // macOS's Apps icon; the apps roadmap): a search field across the
             // top and six apps under it, two rows of three, inside a window's
             // outline, in the dock's own colors (the nine dots are the drawer's).
             // All of it in the outline of a window, so it reads as the apps'
@@ -2100,7 +2100,7 @@ impl Server {
                     (vm.ascent + vm.descent, if tile.label.is_empty() { 0.0 } else { lm.ascent + lm.descent });
                 let top = slot.y as f32 + (slot.h as f32 - vh - lh) / 2.0;
                 // Each line kept inside its slot: a long one is cut with an
-                // ellipsis, not drawn over its neighbors (Dave, 2026-11-23).
+                // ellipsis, not drawn over its neighbors.
                 let value = fit_line(&tile.value, room, |t| fonts.layout(big, vs, t).1);
                 let label = fit_line(&tile.label, room, |t| fonts.layout(small, ls, t).1);
                 let vw = fonts.layout(big, vs, &value).1;

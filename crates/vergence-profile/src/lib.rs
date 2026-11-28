@@ -13,7 +13,7 @@
 //! (47% of the linuxhw database has such trailing bytes). The key must not depend on how much a
 //! driver read.
 //!
-//! Open question (docs/milestone-1.md): two identical monitors without serial numbers have
+//! Open question (milestone 1): two identical monitors without serial numbers have
 //! identical EDIDs. The key still differs from a one-monitor setup (both blobs are hashed), but
 //! swapping them cannot be told apart. [`duplicate_count`] reports that case so a caller can say
 //! so.

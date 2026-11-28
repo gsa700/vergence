@@ -2,7 +2,7 @@
 // remembers everything: someone getting a setting just right, who has to
 // close the app to see the result, finds it again on the same page and at
 // the same place. It resets after a restart or a while away
-// (see docs/session-milestone-1.md).
+// (session milestone 1).
 //
 // ~/.local/state/vergence/settings-page (owner only): the page (its
 // sidebar name) or the app whose page is open, how far it is scrolled,

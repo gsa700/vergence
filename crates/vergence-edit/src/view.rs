@@ -118,7 +118,7 @@ impl EditWindow {
         let (l, c) = d.line_column();
         let (a, b) = d.selection();
         let mut status: Vec<Element<Msg>> = vec![space().width(Length::FILL)];
-        // Words: a word count in the status line (see docs/editor-milestone-1.md).
+        // Words: a word count in the status line (see editor milestone 1).
         let words = grouped(d.word_count());
         status.push(
             label(if a != b {

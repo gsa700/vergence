@@ -1,5 +1,5 @@
 // The desktop settings service (whitepaper §6.8: settings, one source of truth,
-// pushed to every subscriber; bus milestone 1 step 2c, 2026-11-08).
+// pushed to every subscriber; bus milestone 1 step 2c).
 //
 // Sources, both re-read within a second of a change:
 //   ~/.config/vergence/desktop.toml  [appearance]
@@ -287,7 +287,7 @@ pub fn build(desktop: Option<&str>, xsettings: Option<&str>, cursor_points: u32)
 /// at its calculated scale, which each screen's text factor keeps them.
 /// In points, as every app reads them (text milestone 1, step 5): 10 is
 /// 13.3, a hair over the 13 our apps drew the interface at before; 12 is
-/// Terminal's 16 (see docs/text-milestone-1.md).
+/// Terminal's 16 (text milestone 1).
 pub const DEFAULT_FONT: &str = vergence_xsettings::DEFAULT_FONT;
 pub const DEFAULT_MONO: &str = vergence_xsettings::DEFAULT_MONO;
 

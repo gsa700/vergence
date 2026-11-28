@@ -3,7 +3,7 @@
 that is not Vergence's own, with its license expression and the text of its
 license and notice files.
 
-Our own script, as decided on 2026-11-08 (no borrowed license tool): it asks
+Our own script (no borrowed license tool): it asks
 Cargo (`cargo metadata`) for the dependency graph, keeps what the programs
 link (normal dependencies, followed from the workspace members; not
 dev-dependencies, which only tests use, and not build-dependencies, which

@@ -4,10 +4,10 @@
 # ~/vergence-gpu-reports/<host>/, so reinstalling a box cannot lose them. Not
 # in the repository: error states hold the GPU's memory contents.
 #
-# Usage: tools/lab/fetch-gpu-reports.sh [host ...]   (default: kepler hubble techbench)
+# Usage: tools/lab/fetch-gpu-reports.sh host [host ...]
 set -uo pipefail
 hosts=("$@")
-[ ${#hosts[@]} -eq 0 ] && hosts=(kepler hubble techbench)
+[ ${#hosts[@]} -eq 0 ] && { echo "usage: $0 host [host ...]" >&2; exit 2; }
 for h in "${hosts[@]}"; do
     mkdir -p "$HOME/vergence-gpu-reports/$h"
     found=

@@ -4,7 +4,7 @@
 # REQUIRE: LOGIN seatd
 # KEYWORD: shutdown suspend
 #
-# vdm, VDM's root daemon (docs/vdm-milestone-1.md): the lock screen's
+# vdm, VDM's root daemon (VDM milestone 1): the lock screen's
 # password check, and the login screen (at boot after `install.sh --vdm`).
 # tools/install.sh installs this as /usr/local/etc/rc.d/vdm
 # and sets vdm_enable=YES. It logs to syslog (auth) itself; restarted if it ends.

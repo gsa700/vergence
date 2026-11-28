@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn media_subtypes() {
-        // IFM_ETHER | IFM_1000_T | IFM_FDX, as kepler's em0 answers.
+        // IFM_ETHER | IFM_1000_T | IFM_FDX, as a FreeBSD machine's em0 answers.
         assert_eq!(media_speed(0x20 | 16 | 0x0010_0000), Some(1000));
         assert_eq!(media_speed(0x20 | 6), Some(100));
         assert_eq!(media_speed(0x20 | 0x1f), None);

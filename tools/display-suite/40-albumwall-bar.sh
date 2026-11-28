@@ -1,8 +1,7 @@
-# AlbumWall's bar, its Avalonia app's look with Vergence's controls (Dave,
-# 2026-11-27: "match the appearance color height of the old version ... but
-# integrate our window controls and menu"; "we just need our logo in place of
-# the standard title"): Bar::Brand's look (bus v47), the library's bar color
-# with its edge as the rule, 44 points tall at the Standard size, "αlbumWall"
+# AlbumWall's bar, its Avalonia app's look with Vergence's controls (the old
+# version's appearance, color and height, with our window controls and menu,
+# and our logo in place of the standard title): Bar::Brand's look (bus v47),
+# the library's bar color with its edge as the rule, 44 points tall at the Standard size, "αlbumWall"
 # with the α in the library's hue in place of the title, and the window's
 # buttons still drawn by the server at its right end.
 scenario() {

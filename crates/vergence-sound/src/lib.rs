@@ -1,7 +1,7 @@
 //! Sound: the machine's outputs by the names people know, which one sound goes to, and each
 //! one's volume and mute.
 //!
-//! docs/sound-milestone-1.md. Used by the settings app's Sound page, the server's volume keys
+//! Sound milestone 1. Used by the settings app's Sound page, the server's volume keys
 //! and File Viewer's sound preview (playing, [`stream`]). No dependencies. Its programs
 //! (src/bin): `vsound` (the outputs from a terminal) and `sound-default` (FreeBSD's root helper).
 //!
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn pins_are_named_as_people_know_them() {
-        // kepler's (FreeBSD's snd_hda, Realtek ALC294).
+        // FreeBSD's snd_hda, on a Realtek ALC294.
         assert_eq!(
             pin_name("0x02211020 as=2 seq=0 device=Headphones conn=Jack ctype=1/8 loc=Front color=Black misc=0")
                 .as_deref(),
@@ -354,7 +354,7 @@ mod tests {
             (1, 3)
         );
         assert_eq!(asoundrc_default(""), (0, 0));
-        // Hubble's Master: 0 to 87.
+        // A laptop's Master: 0 to 87.
         assert_eq!((range_percent(0, 87, 87), range_percent(0, 87, 0), range_percent(0, 87, 44)), (100, 0, 51));
         assert_eq!((percent_range(0, 87, 100), percent_range(0, 87, 0), percent_range(0, 87, 50)), (87, 0, 44));
         assert_eq!(range_percent(0, 87, percent_range(0, 87, 37)), 37);

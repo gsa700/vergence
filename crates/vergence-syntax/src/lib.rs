@@ -1,7 +1,7 @@
 //! Syntax highlighting: a line of text cut into spans of a kind (keyword, string, comment...),
 //! one line at a time, with a state carried from each line to the next.
 //!
-//! Edit syntax milestone 1 (docs/edit-syntax-milestone-1.md). Used by vergence-widgets (the
+//! Edit syntax milestone 1. Used by vergence-widgets (the
 //! text area draws each span in its kind's color, from vergence-look) and vergence-edit (which
 //! language a file is, View > Language). No UI here and no dependencies.
 //!
@@ -11,7 +11,7 @@
 //!   the text area works lines out again from the edited one until a line ends in the state it
 //!   ended in before, which is usually at once, so typing in a long file stays cheap.
 //! - **Kinds, not colors**: [`Kind`]. The look chooses colors, for light and dark.
-//! - **Languages are pluggable** (Dave, 2026-11-24: "build so they can be added"): every
+//! - **Languages are pluggable**, so more can be added: every
 //!   language is a [`Language`] in one registry ([`languages`]), found by name, by a file's
 //!   extension or by its first line ([`detect`]). Built-in ones implement [`Highlight`];
 //!   definition files (step 7) will add rule-driven ones the same way. Nothing outside this
@@ -292,8 +292,7 @@ pub const MAX_LINE: usize = 10_000;
 
 /// A ground a line stands on, by what it says of itself: a Markdown list
 /// item marked done (✅, a ticked task box) or partly done (🚧), with its
-/// indented lines (Edit draws it behind the words: Dave's wish list,
-/// 2026-11-27).
+/// indented lines (Edit draws it behind the words).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ground {
     Done,

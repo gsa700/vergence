@@ -298,8 +298,8 @@ pub fn own_fonts() -> Vec<Vec<u8>> {
     files.sort();
     let (mut out, mut total) = (Vec::new(), 0usize);
     for f in files {
-        // A plain file only, read no further than 4 MB (review 2026-11-22,
-        // finding 10: a FIFO or a huge file in the folder would block or bloat
+        // A plain file only, read no further than 4 MB (a review's
+        // finding: a FIFO or a huge file in the folder would block or bloat
         // the helper before its limits are set).
         let Ok(bytes) = vergence_types::read_regular(&f, 4 << 20) else { continue };
         if bytes.len() > 4 << 20 || total + bytes.len() > 16 << 20 {
@@ -422,8 +422,8 @@ pub fn decode_bytes_with(data: &[u8], at_least: Option<(u32, u32)>, fonts: &[Vec
 
 /// The helper's limits, set before it decodes (see the crate's comment).
 /// Any limit that cannot be set ends the helper (exit 3): it never decodes
-/// with less confinement than it means to have (security pass 2026-11-15,
-/// finding 3).
+/// with less confinement than it means to have (a security pass's
+/// finding).
 fn limit_self() {
     confine(10);
 }
@@ -469,8 +469,7 @@ pub fn confine_allowing(cpu_seconds: u64, extra_linux: &[u32]) {
     let limits: [(i32, u64); 0] = [];
     let _ = cpu_seconds;
     // Nothing but the three standard descriptors stays open, however high
-    // an inherited one is (a loop to 1024 missed those above: the archive
-    // review, 2026-11-23).
+    // an inherited one is (a loop to 1024 missed those above).
     #[cfg(target_os = "linux")]
     {
         unsafe extern "C" {
@@ -529,8 +528,8 @@ pub fn confine_allowing(cpu_seconds: u64, extra_linux: &[u32]) {
     }
 }
 
-/// Linux's counterpart of Capsicum for the helper (security pass
-/// 2026-11-15, finding 2): a seccomp filter that allows only what decoding
+/// Linux's counterpart of Capsicum for the helper (a security pass's
+/// finding): a seccomp filter that allows only what decoding
 /// a picture already in memory and writing the answer needs (memory,
 /// reading and writing the standard descriptors, locks, the end). No open,
 /// no socket, no unlink or rename, no signal to another process: any other

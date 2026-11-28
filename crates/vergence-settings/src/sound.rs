@@ -45,8 +45,8 @@ impl App {
             return self.page_layout(title, about, vec![self.group(None, vec![setting(why, "", space())])]);
         };
         // The output in use, with its controls; the others one line each under
-        // "Other outputs", closed (Dave, 2026-11-22: "kind of busy ... just
-        // show the device in use").
+        // "Other outputs", closed (all of them open was busy; the device in
+        // use is what matters).
         let mut groups = Vec::new();
         let label_for = |o: &vergence_sound::Output| {
             // The system's name lives in Advanced, unless two outputs share a

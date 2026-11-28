@@ -33,7 +33,7 @@ pub const ELEVATE_SOCKET: &str = "/var/run/vdm/elevate";
 pub const ELEVATE_SERVICE: &str = "vdm-elevate";
 
 /// The administrators' group: who may approve an elevation (decision 1 a in
-/// docs/elevation-milestone-1.md).
+/// elevation milestone 1).
 pub const ADMIN_GROUP: &str = "wheel";
 
 /// The greeter socket: the login screen's (_vdm's) only.

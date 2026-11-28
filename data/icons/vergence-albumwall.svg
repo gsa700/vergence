@@ -2,7 +2,7 @@
 <!--
   AlbumWall — the application icon, for AlbumWall for Vergence: copied from
   the Avalonia AlbumWall's src/AlbumWall.App/Assets/icon.svg (drawn by the
-  project; Dave brings it under Vergence's license as its author).
+  project; its author brings it under Vergence's license).
 
   What it shows: a CD sliding out of its sleeve, a pair of notes on the front,
   and — look closely — the sleeve's artwork is a wall of album covers. The disc
@@ -12,8 +12,7 @@
 
   It replaced a first icon that was a diagram of the app's own screen (a grid
   of color chips with an unfolded panel). Faithful, but it could have been a
-  kanban board: nothing about it said music. His verdict on that one: "I think
-  we can do better?", and on this direction: "needs a music note or something".
+  kanban board: nothing about it said music, hence the notes here.
 
   The detail is layered on purpose. The little wall on the sleeve is there at
   256 px and quietly gone by 32; the notes and the disc survive to 16.
@@ -22,7 +21,7 @@
   <defs>
     <!-- ============ THE COLOR TO CHANGE, IF IT EVER CHANGES ============
          The sleeve. Orange is the accent this family of apps already uses.
-         "might want to adjust color at some point but good for now as is." -->
+         It may be adjusted some day; it is good for now. -->
     <linearGradient id="sleeve" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#e0452f"/>
       <stop offset="1" stop-color="#f2a23a"/>

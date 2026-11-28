@@ -23,7 +23,7 @@ CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$R
 # Every program of the workspace, not a list: a headless session runs
 # programs from here first on its PATH, and one left out stays as old as its
 # last build (the terminal, two days and five bus versions behind, opened over
-# Wayland in headless sessions; 2026-11-22).
+# Wayland in headless sessions).
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" --workspace --bins || exit 2
 PATTERN=$TARGET/examples/testpattern
 HARNESS=$TARGET/vergence-harness
@@ -32,7 +32,7 @@ mkdir -p "$BASE"
 # The test session's own place for sessions with no monitors (the same as
 # vergence-headless gives its programs): vergence-remote run here must find
 # the test session alone, not a real monitorless session the person left
-# running (it looks in that place always; Hubble, 2026-11-24).
+# running (it looks in that place always).
 export VERGENCE_MONITORLESS_DIR=$HOME/.cache/vergence-headless/monitorless
 
 if [ $# -gt 0 ]; then

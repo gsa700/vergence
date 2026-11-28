@@ -1,4 +1,4 @@
-// Windows tinted with the wallpaper behind them (docs/window-styles-milestone-1.md,
+// Windows tinted with the wallpaper behind them (window styles milestone 1,
 // step 6; as macOS's "Tint window background with wallpaper color").
 //
 // The server knows each screen's wallpaper (wallpaper.rs keeps its colors

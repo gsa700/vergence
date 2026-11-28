@@ -1,4 +1,4 @@
-// The Notifications page (see docs/settings-milestone-2.md): do not disturb,
+// The Notifications page (settings milestone 2): do not disturb,
 // how long a card stays, which corner the cards stack in, and a test card.
 // desktop.toml [notifications]; the server's notify.rs reads the same keys
 // within a second of a change.

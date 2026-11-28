@@ -1,7 +1,7 @@
 //! Reader, Vergence's PDF app: documents in tabs, read and drawn by vergence-pdf's confined
 //! helper.
 //!
-//! Reader milestone 1; docs/reader-milestone-1.md. Split from Close-Up, since a PDF wants a
+//! Reader milestone 1. Split from Close-Up, since a PDF wants a
 //! different window from a picture; Close-Up keeps pictures and hands PDFs here.
 //!
 //! - **Documents** are read and drawn by vergence-pdf's confined helper, never in this process
@@ -343,7 +343,7 @@ impl Program for Viewer {
         true
     }
 
-    /// The server's tabs, one document each (see docs/reader-milestone-1.md); each
+    /// The server's tabs, one document each (reader milestone 1); each
     /// keeps its own view. + opens a document.
     fn bar(&self) -> Option<Bar> {
         let tabs = self

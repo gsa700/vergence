@@ -6,9 +6,8 @@
 # ~/.config/vergence/shell.conf (written by Settings > Shell, or by hand).
 # This file is replaced on every Vergence update: do not edit it.
 #
-# Designed with Dave on techbench, 2026-11-26/27 (prompt and colors, red root,
-# small defaults, shell.conf parsed never run, live reload, Terminal's codes);
-# repo source data/shell/zshrc.
+# Its parts: prompt and colors, red root, small defaults, shell.conf parsed
+# never run, live reload, Terminal's codes; repo source data/shell/zshrc.
 
 [[ -o interactive ]] || return 0
 

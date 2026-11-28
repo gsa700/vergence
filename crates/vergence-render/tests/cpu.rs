@@ -433,7 +433,7 @@ fn a_font_this_machine_lacks_draws_nothing() {
 
 /// The machine's fonts, then the checkout's own (data/fonts), as an installed
 /// Vergence has them after the system's: a clean system may have no fonts at
-/// all until Vergence is installed (Void's base, 2026-11-22).
+/// all until Vergence is installed (Void's base).
 fn fonts_with_ours() -> Fonts {
     let mut db = FontDb::system();
     let ours = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/fonts");

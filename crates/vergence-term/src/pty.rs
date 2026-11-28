@@ -28,7 +28,7 @@ unsafe extern "C" {
 /// ICANON's differs: 2 on Linux's common layout, 0x100 on FreeBSD and on
 /// Linux's powerpc (alpha too, which Rust does not build for). Any other system (macOS's tcflag_t is 64 bits)
 /// must be added here, read from its headers: a wrong bit would read every
-/// password prompt as none (the security review of 2026-11-22).
+/// password prompt as none (found in a security review).
 const LFLAG_AT: usize = 12;
 const ECHO: u32 = 0o10;
 #[cfg(all(target_os = "linux", not(any(target_arch = "powerpc", target_arch = "powerpc64"))))]

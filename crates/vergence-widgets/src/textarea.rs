@@ -129,7 +129,7 @@ pub struct AreaOptions {
     pub spell: bool,
     /// The program's own lines at the end of the right-click menu (the
     /// Text Editor's New Tab, New Window, Find…, so its menu is as full as
-    /// the terminal's; see docs/apps-roadmap.md): the label, its id, its keys. A chosen one is read
+    /// the terminal's; the apps roadmap): the label, its id, its keys. A chosen one is read
     /// with [`Doc::take_command`] when the area's change message comes.
     pub commands: Vec<(String, u32, &'static str)>,
     /// Line height as a multiple of the text size (at least the font's own
@@ -471,7 +471,7 @@ pub struct Doc {
     pub(crate) caret_drawn: Option<Rect>,
     /// Space may take the ghost: what was typed is no word of its own
     /// (Space takes it, as on macOS, but a real word such as "in" stays as
-    /// typed; see docs/apps-roadmap.md).
+    /// typed; the apps roadmap).
     ghost_space: bool,
     list: Option<List>,
     /// Words from outside the document ([`Doc::set_words`]).
@@ -1637,7 +1637,7 @@ impl Doc {
             words.push("Ignore it here".into());
             actions.push(Action::Ignore(w));
         }
-        // The standard menu, as the terminal's (see docs/files-milestone-1.md):
+        // The standard menu, as the terminal's (files milestone 1):
         // every line always there, faint when it cannot be used, the keys at
         // the right; the spelling lines above it.
         let mut enabled = vec![true; words.len()];
@@ -1676,7 +1676,7 @@ impl Doc {
 
     /// The right-click menu just opened (context), for the server to draw as
     /// every window's right-click menu is (bus v20: one kind of menu
-    /// everywhere; see docs/menus-milestone-1.md): where, and its lines, each line's id its
+    /// everywhere; menus milestone 1): where, and its lines, each line's id its
     /// index from `base`. The menu is kept here, not drawn, until
     /// menu_chosen or anything else done in the area.
     pub(crate) fn menu_for_server(&mut self, base: u32) -> Option<((f32, f32), Vec<vergence_ui::MenuLine>)> {
@@ -2230,7 +2230,7 @@ impl Doc {
                 }
                 // A line that says how far it has come (a Markdown item marked
                 // done or partly done, its notes with it): a soft ground behind
-                // its words, green for done, amber for partly (Dave's wish list).
+                // its words, green for done, amber for partly.
                 if let (Some(lang), Some(said)) = (self.options.syntax, hl.as_ref())
                     && let Some(g) = syntax::ground(lang, &said.end)
                 {

@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 description = "Vergence's web component: WPE WebKit behind a platform of our own on Vergence's protocol"
 
-# WebKit (LGPL, the borrow Dave agreed on 2026-11-27, web milestone 1
+# WebKit (LGPL, the borrow agreed in web milestone 1,
 # question 1) is loaded at run time (dlopen), never linked: the workspace
 # builds and tests on every machine, WebKit or not, and only showing a page
 # needs the wpewebkit package. GLib comes with it.

@@ -188,7 +188,7 @@ impl Terminal {
         } else if let Some((id, area)) = pane {
             // The scrollbar's edge and a program that has the mouse get the arrow; text, the text bar.
             let on_bar = self.scrollbar(id, area).is_some_and(|bar| bar.holds(x, y));
-            // The bar widens under the pointer, as the toolkit's do (Dave's wish, 2026-11-27).
+            // The bar widens under the pointer, as the toolkit's do.
             let near = on_bar.then_some(id);
             if near != self.bar_near {
                 self.bar_near = near;

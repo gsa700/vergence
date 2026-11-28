@@ -1,13 +1,13 @@
 //! AlbumWall's settings window (step 8), laid out as the Avalonia app's
 //! PrefsWindow.axaml on the toolkit: a sidebar of pages, About set apart at
 //! its foot, and the page on a light sheet beside it, each page scrolling on
-//! its own. Dave, 2026-11-26: "There are too many settings for a single page
-//! layout. we learned that building albumwall. so use our toolkit but mimic
-//! the layout from avalonia". Every Vergence app's shared settings window
-//! (vergence_widgets::prefs) is one page; this one is AlbumWall's own.
+//! its own: AlbumWall has too many settings for a single page, as building
+//! the Avalonia app showed, so this is the toolkit in that app's layout.
+//! Every Vergence app's shared settings window (vergence_widgets::prefs) is
+//! one page; this one is AlbumWall's own.
 //!
-//! Light, as the Avalonia app's ("the music dark, the paperwork light",
-//! 2026-10-08), in its colors: the grey desk, the off-white sheet, near-black
+//! Light, as the Avalonia app's (the music dark, the paperwork
+//! light), in its colors: the grey desk, the off-white sheet, near-black
 //! ink, the library line picked a shade darker than the sheet. Choices are
 //! written straight through to desktop.toml's `[albumwall]` (no OK button);
 //! the wall follows at once. Light and Tint show on the wall as they move
