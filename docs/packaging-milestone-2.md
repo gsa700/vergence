@@ -57,13 +57,16 @@ stop working at the first bus change they missed.
      vergence-pdf, vergence-decode, vergence-hymie and vergence-hymie-aac,
      vergence-tls, vsound and sound-default, vergence-remote and its probe,
      media-eject), plus fonts, icons, the words list and the syntax files.
-     Anything new of that kind joins the core too.
+     Anything new of that kind joins the core too. **Hardware**
+     (`vergence-hw`) joins the core once process viewing is built into it
+     (Dave, 2026-11-28 10:45): a system tool, not an app on its own.
    - One template per app, each with its own version: `vergence-calc`,
      `vergence-edit`, `vergence-reader`, `vergence-closeup`,
-     `vergence-term`, `vergence-hw`, `vergence-disks`,
+     `vergence-term`, `vergence-hw` (until it gains process viewing),
+     `vergence-disks`,
      `vergence-albumwall`, `vergence-remote-viewer` (question 3), and
      Navigate (`vergence-browser`) when it exists. (The launcher's Process
-     Viewer is htop, a Void package, not ours.)
+     Viewer is htop, a Void package, not ours, until Hardware takes it over.)
    - `vergence-web`: the web component (the service, later the browser),
      depending on `wpewebkit`; its own app-facing protocol versioned with a
      window from its first release (question 4).
