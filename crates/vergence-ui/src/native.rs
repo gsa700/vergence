@@ -867,9 +867,13 @@ impl<'a> Native<'a> {
             WinEvent::Seen { window, seen } => {
                 self.with_window(window, |app, w| app.seen(seen, w))?;
             }
-            // Regions for other programs (bus v49): the toolkit's web view
-            // element takes these in web milestone 2, step 4.
-            WinEvent::EmbedToken { .. } | WinEvent::EmbedState { .. } => {}
+            // Regions for other programs (bus v49): the toolkit's web view.
+            WinEvent::EmbedToken { window, region, token } => {
+                self.with_window(window, |app, w| app.embed_token(region, &token, w))?;
+            }
+            WinEvent::EmbedState { window, region, joined } => {
+                self.with_window(window, |app, w| app.embed_state(region, joined, w))?;
+            }
             // The tabs agents hold a grant for (bus v39).
             WinEvent::AgentTabs { window, tabs } => {
                 let tabs: Vec<(u64, String, bool)> = tabs.into_iter().map(|t| (t.node, t.agent, t.typing)).collect();
@@ -1218,6 +1222,23 @@ impl<'a> Native<'a> {
         if let Some(tree) = self.windows[i].app.get().meaning() {
             self.send(meaning_request(id, &tree))?;
             self.windows[i].meaning = Some(tree);
+        }
+        // Its regions for other programs, where they moved (bus v49), from the
+        // scene's points to the window's (the scene starts below the strip
+        // under the bar).
+        for e in self.windows[i].app.get().embeds() {
+            let inset = self.windows[i].inset as f64;
+            self.send(match e {
+                crate::Embed::Set { region, x, y, width, height } => WinRequest::Embed {
+                    window: id,
+                    region,
+                    x: x as f64,
+                    y: y as f64 - inset,
+                    width: width as f64,
+                    height: height as f64,
+                },
+                crate::Embed::Remove(region) => WinRequest::EmbedRemove { window: id, region },
+            })?;
         }
         // Its app menu and bar style, when they have changed (app settings milestone 1).
         if let Some((terminal, commands)) = self.windows[i].app.get().commands() {

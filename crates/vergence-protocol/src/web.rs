@@ -704,8 +704,8 @@ impl From<WireError> for WebError {
 }
 
 /// Where the service's program is: `VERGENCE_WEB_SERVICE`, else beside this
-/// program (a build's target folder), else libexec/vergence beside this
-/// program's prefix, else the system's.
+/// program (a build's target folder) or one folder up (a cargo example's),
+/// else libexec/vergence beside this program's prefix, else the system's.
 fn service_program() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("VERGENCE_WEB_SERVICE") {
         return Some(PathBuf::from(p));
@@ -714,6 +714,8 @@ fn service_program() -> Option<PathBuf> {
     let dir = exe.parent()?;
     [
         dir.join("vergence-web"),
+        // A cargo example's folder sits beside the build's programs.
+        dir.parent()?.join("vergence-web"),
         dir.parent()?.join("libexec/vergence/vergence-web"),
         PathBuf::from("/usr/local/libexec/vergence/vergence-web"),
         PathBuf::from("/usr/libexec/vergence/vergence-web"),
@@ -791,6 +793,12 @@ impl Connection {
 
     pub fn raw_fd(&self) -> std::os::fd::RawFd {
         std::os::fd::AsRawFd::as_raw_fd(&self.stream)
+    }
+
+    /// A second handle on the same connection, for a thread that reads
+    /// while this one sends (then only that one reads).
+    pub fn try_clone(&self) -> io::Result<Connection> {
+        Ok(Connection { stream: self.stream.try_clone()?, reader: FrameReader::new(), version: self.version })
     }
 
     /// Reads what the socket has without waiting; false: the service went away.

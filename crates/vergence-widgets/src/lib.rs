@@ -47,6 +47,7 @@ pub mod textarea;
 mod theme;
 pub mod toolbar;
 mod ui;
+pub mod web;
 
 use std::io;
 use std::time::Instant;
@@ -54,12 +55,14 @@ use std::time::Instant;
 pub use element::{
     Align, ButtonLook, Element, Fit, Length, Padding, SliderColors, Touch, Weight, button, checkbox, choice, column,
     drawing, field, grid, label, panel, picture, radio, row, rule, scroll, slider, space, stack, switch, vrule,
+    web_view,
 };
 pub use layout::{Id, Line, Measure};
 pub use textarea::{AreaOptions, CODE_SPACING, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
 pub use ui::{Meaning, Response, Ui};
 pub use vergence_ui::{Frame, Input, Waker, Window};
+pub use web::{Facts, WebView};
 
 use vergence_scene::{Color, Scene};
 use vergence_text::{FaceId, Fonts};
@@ -685,13 +688,33 @@ impl<P: Program> vergence_ui::App for Host<P> {
 
     fn waker(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
+        self.ui.set_web_waker(waker.clone(), &self.program.app_id());
         self.program.waker(waker);
+    }
+
+    fn embeds(&mut self) -> Vec<vergence_ui::Embed> {
+        self.ui.embeds()
+    }
+
+    fn embed_token(&mut self, region: u32, token: &str, _window: &mut Window) {
+        self.ui.embed_token(region, token);
+    }
+
+    fn embed_state(&mut self, region: u32, joined: bool, _window: &mut Window) {
+        self.ui.embed_state(region, joined);
     }
 
     fn woken(&mut self, window: &mut Window) {
         if let FitToContent::Ask(w, h) = self.fit {
             self.fit = FitToContent::Done;
             window.request_size(w, h);
+        }
+        // What web views' pages said; their menus to the server.
+        if self.ui.web_woken() {
+            window.redraw();
+        }
+        if let Some((x, y, lines)) = self.ui.take_menu_request() {
+            window.menu(x, y, lines);
         }
         if self.program.woken(window) {
             self.changed(window);

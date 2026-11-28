@@ -329,7 +329,8 @@ the server's region code in
 [crates/vergence-server/src/native.rs](crates/vergence-server/src/native.rs)
 (`EmbedJoin`) and [decor.rs](crates/vergence-server/src/decor.rs)
 (`embed_elements`). `vweb` (vergence-protocol src/bin) is the program side
-from a shell.
+from a shell; in a toolkit program a `WebView` handle and the `web_view`
+element do it (vergence-widgets web.rs; the example `vwebview`).
 
 ### Login, lock and the session
 
@@ -414,7 +415,7 @@ of its entry file saying what it is for and where to start.
 | vergence-text | Fonts, fallback per character, glyph positions, glyph cache | `src/lib.rs` |
 | vergence-wl | Our own Wayland client code, for the toolkit's Wayland road | `src/lib.rs` |
 | vergence-ui | A window, its input and its frames, on the native or the Wayland road | `src/lib.rs`, `src/native.rs` |
-| vergence-widgets | Widgets, layout and meaning; text areas, the Open/Save dialog, file views, app settings windows | `src/lib.rs`, `src/ui.rs` |
+| vergence-widgets | Widgets, layout and meaning; text areas, the Open/Save dialog, file views, app settings windows, web views (`web_view`) | `src/lib.rs`, `src/ui.rs` |
 | vergence-web | The web service (`vergence-web`, libexec): WPE WebKit, loaded at run time, behind a WPE platform of our own; web views filling programs' regions | `src/bin/vergence-web.rs`, `src/platform.rs` |
 | vergence-bar | The window bar: buttons, title or tabs; laid out, hit-tested and drawn for server and toolkit alike | `src/lib.rs` |
 | vergence-look | The shared look: radii, sizes, colors, light and dark | `src/lib.rs` |

@@ -702,6 +702,15 @@ pub use vergence_protocol::commands::{Command as AppCommand, Role};
 pub use vergence_protocol::window::Action;
 pub use vergence_protocol::window::BarStyle;
 pub use vergence_protocol::window::MenuLine;
+
+/// A region of a window another program fills (bus v49: a web view, filled
+/// by vergence-web): where it is in the scene's points, or gone. A region of
+/// no size is hidden. The native road only.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Embed {
+    Set { region: u32, x: f32, y: f32, width: f32, height: f32 },
+    Remove(u32),
+}
 /// A program with one window.
 /// A window's kind, for [`Style`].
 pub use vergence_protocol::window::WinKind;
@@ -801,6 +810,19 @@ pub trait App {
     /// another window of the program ([`TabEvent::Join`]'s `into`). Native
     /// road only: called before the window's first frame.
     fn opened(&mut self, _id: u32) {}
+
+    /// The window's regions for other programs ([`Embed`]), as they changed
+    /// since last asked; asked after each frame is drawn. The native road only.
+    fn embeds(&mut self) -> Vec<Embed> {
+        Vec::new()
+    }
+
+    /// The server's one-time token for region `region`: whoever presents it
+    /// fills the region (bus v49).
+    fn embed_token(&mut self, _region: u32, _token: &str, _window: &mut Window) {}
+
+    /// Whether a program fills region `region` now.
+    fn embed_state(&mut self, _region: u32, _joined: bool, _window: &mut Window) {}
 
     /// The user asked to close the window (its bar's close button, the
     /// server's close). True closes it; false keeps it, and the program may

@@ -241,3 +241,35 @@ three things are new:
   document is black, since WebKit paints nothing there whatever the view's
   background color; a WebKit patch clearing it with the page's background,
   or the server filling under the region, decides it.
+- Step 4 (2026-11-28): the toolkit's `web_view` element. A program keeps a
+  `WebView` handle (crates/vergence-widgets web.rs) and writes
+  `web_view(&handle)` in its view; the handle loads, navigates, finds,
+  answers, and hands the program what the page said (`take_events`, from
+  `Program::woken`; `facts()` for the title, address, progress, history,
+  security, hovered link). vergence-ui: `App::embeds()` (asked after each
+  frame, so scrolling moves a region without a new layout; scene points to
+  window points there), `App::embed_token`, `App::embed_state`;
+  `vergence_ui::Embed`. vergence-widgets: `Kind::Web`/`What::Web`
+  (as wide and tall as it may be); `Ui::embeds` diffs the views laid out
+  against the regions told (hidden when scrolled out, removed when gone),
+  starts a view's connection the first time it is laid out; the
+  connection is made on a thread of its own (the first view starts the
+  service) that reads the service's events and wakes the window; requests
+  wait in the handle until the view is open. A right click and a select
+  list become the server's menus (`ServerMenu::Web`, `WebList`): Open Link
+  in New Tab (told to the program as a page's new window is), Copy Link,
+  Copy Image Address, Cut, Copy, Paste, Back, Forward, Reload, Select All;
+  a select list's lines with its groups and disabled lines faint, the
+  chosen line checked. The meaning tree: role "web view", the title as its
+  name, the address as its value, "busy" while loading. Off the native road
+  the element says pages show in a Vergence session. The test program:
+  `vwebview` (vergence-widgets examples; the suite builds it). Display
+  suite scenario 45: the page laid out under the toolbar across the
+  window, a page's alert answered by the program, a right click's menu
+  opening a new view, a select list's line chosen with the keys. Tests
+  1292/1292/1277. Not yet: a dismissed menu does not tell the page (the
+  server sends nothing when a menu closes unchosen: the select stays open
+  to WebKit until the next one), regions under glass (the toolkit cannot
+  yet leave a region clear in its picture: no clearing operation in the
+  scene; for Navigate, step 5), a view started again after the service
+  went away (a region's token works once).

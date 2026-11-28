@@ -110,6 +110,9 @@ pub(crate) enum What<M> {
         on_touch: Option<OnTouch<M>>,
         cursor: Option<vergence_ui::Cursor>,
     },
+    Web {
+        view: crate::web::WebView,
+    },
     Area {
         doc: crate::textarea::TextDoc,
         on_change: Option<M>,
@@ -354,7 +357,9 @@ impl Layout<'_> {
                 let after = after.as_ref().map(|a| (a.0 / cols.max(1), a.1));
                 Size { w: avail, h: grid_rows(*count, cols, cell_h, gap.1, after).1 }
             }
-            Kind::Picture { .. } | Kind::Drawing { .. } | Kind::Area { .. } => Size { w: 0.0, h: 0.0 },
+            Kind::Picture { .. } | Kind::Drawing { .. } | Kind::Web { .. } | Kind::Area { .. } => {
+                Size { w: 0.0, h: 0.0 }
+            }
         };
         Size {
             w: clamp_w(
@@ -672,6 +677,7 @@ impl Layout<'_> {
             }
             Kind::Picture { image, fit, radius, opacity } => push(out, What::Picture { image, fit, radius, opacity }),
             Kind::Drawing { draw, on_touch, cursor } => push(out, What::Drawing { draw, on_touch, cursor }),
+            Kind::Web { view } => push(out, What::Web { view }),
             Kind::Area { doc, on_change, autofocus } => push(out, What::Area { doc, on_change, autofocus }),
             Kind::Grid { count, fit, gap, build, after } => {
                 push(out, What::Group);

@@ -1,0 +1,437 @@
+//! Web views in a toolkit window (web milestone 2, step 4).
+//!
+//! A program keeps a [`WebView`] handle in its state and puts
+//! `web_view(&handle)` in its view, as it would a picture; the handle loads,
+//! navigates and finds, and hands the program what the page said
+//! ([`WebView::take_events`], from `Program::woken`). Nothing of WebKit is in
+//! the program: the toolkit asks the server for a region of the window where
+//! the element is laid out (vergence_ui::Embed), and hands the region's token
+//! to vergence-web, the session's web service, which fills it
+//! (vergence_protocol::web). The page's pixels and its input go between the
+//! server and the service.
+//!
+//! The connection is made on a thread of its own (the first view of a
+//! session starts the service, which takes a moment) that then reads the
+//! service's events and wakes the window; requests asked before the view is
+//! open wait in the handle and go in order once it is. A right click's menu
+//! and a select list are shown as the server's menus, by the toolkit
+//! (ui.rs), so they look as every other menu does.
+//!
+//! The native road only: on another road (no Vergence session) the element
+//! shows a line saying so.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use vergence_protocol::web::{Connection, EditCommand, Policy, Security, SelectItem, WebEvent, WebRequest};
+use vergence_ui::Waker;
+
+/// The program's number for a view on its connection: one view each.
+const VIEW: u32 = 1;
+
+/// Region numbers, unique in the process (a window's regions never meet
+/// another's, but one counter is simplest).
+static NEXT_REGION: AtomicU32 = AtomicU32::new(1);
+
+/// What the connection's thread shares with the window.
+#[derive(Default)]
+struct Shared {
+    /// The connection to send on, once made.
+    conn: Mutex<Option<Connection>>,
+    /// Events read, not yet taken.
+    incoming: Mutex<Vec<WebEvent>>,
+    /// Why there is no connection (the service could not start, or went away).
+    failed: Mutex<Option<String>>,
+}
+
+/// What a page told last, kept for the program to read at any time.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    pub title: String,
+    pub uri: String,
+    /// How far it has loaded (0 to 1) and whether it still is.
+    pub progress: (f64, bool),
+    /// Whether Back and Forward can go anywhere.
+    pub back: bool,
+    pub forward: bool,
+    pub security: Option<Security>,
+    /// The link under the pointer (empty: none).
+    pub hovered: String,
+}
+
+struct Inner {
+    region: u32,
+    policy: Policy,
+    shared: Arc<Shared>,
+    /// The connection's thread was started.
+    started: bool,
+    /// The region's token, until the view is opened with it.
+    token: Option<String>,
+    /// Open was sent.
+    open_sent: bool,
+    /// Asked before Open was sent.
+    queued: Vec<WebRequest>,
+    /// For the program (take_events).
+    for_program: Vec<WebEvent>,
+    facts: Facts,
+    /// The service fills the region now.
+    joined: bool,
+    /// Wakes the window (once started), so the program hears what the
+    /// toolkit tells it as it hears the page.
+    waker: Option<Waker>,
+}
+
+/// A web view: a handle the program keeps, shown where `web_view(&handle)`
+/// is laid out. Cloning gives another handle on the same view.
+#[derive(Clone)]
+pub struct WebView(Rc<RefCell<Inner>>);
+
+impl std::fmt::Debug for WebView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WebView(region {})", self.region())
+    }
+}
+
+impl Default for WebView {
+    fn default() -> Self {
+        WebView::new(Policy::default())
+    }
+}
+
+impl WebView {
+    /// A view that will load nothing until asked; `policy` fixes what its
+    /// pages may do (scripts).
+    pub fn new(policy: Policy) -> WebView {
+        WebView(Rc::new(RefCell::new(Inner {
+            region: NEXT_REGION.fetch_add(1, Ordering::Relaxed),
+            policy,
+            shared: Arc::new(Shared::default()),
+            started: false,
+            token: None,
+            open_sent: false,
+            queued: Vec::new(),
+            for_program: Vec::new(),
+            facts: Facts::default(),
+            joined: false,
+            waker: None,
+        })))
+    }
+
+    pub(crate) fn region(&self) -> u32 {
+        self.0.borrow().region
+    }
+
+    pub(crate) fn same(&self, other: &WebView) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Sent now if the view is open, else when it is.
+    fn ask(&self, r: WebRequest) {
+        let mut inner = self.0.borrow_mut();
+        if !inner.open_sent {
+            inner.queued.push(r);
+            return;
+        }
+        let shared = inner.shared.clone();
+        drop(inner);
+        let mut conn = shared.conn.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = conn.as_mut()
+            && c.send(&r).is_err()
+        {
+            *conn = None;
+        }
+    }
+
+    pub fn load(&self, uri: &str) {
+        self.ask(WebRequest::Load { view: VIEW, uri: uri.into() });
+    }
+
+    /// Shows `html` as a page whose relative links are read against `base`.
+    pub fn load_html(&self, html: &str, base: &str) {
+        self.ask(WebRequest::LoadHtml { view: VIEW, html: html.into(), base: base.into() });
+    }
+
+    pub fn back(&self) {
+        self.ask(WebRequest::Back { view: VIEW });
+    }
+
+    pub fn forward(&self) {
+        self.ask(WebRequest::Forward { view: VIEW });
+    }
+
+    pub fn reload(&self) {
+        self.ask(WebRequest::Reload { view: VIEW });
+    }
+
+    pub fn stop(&self) {
+        self.ask(WebRequest::Stop { view: VIEW });
+    }
+
+    pub fn zoom(&self, level: f64) {
+        self.ask(WebRequest::Zoom { view: VIEW, level });
+    }
+
+    /// The top `points` of the view lie under the window's glass.
+    pub fn top_inset(&self, points: f64) {
+        self.ask(WebRequest::TopInset { view: VIEW, points });
+    }
+
+    pub fn edit(&self, command: EditCommand) {
+        self.ask(WebRequest::Edit { view: VIEW, command });
+    }
+
+    /// Finds `text` (again: the next match; empty: done); matches come as
+    /// `WebEvent::Found`.
+    pub fn find(&self, text: &str, case_sensitive: bool, backwards: bool) {
+        self.ask(WebRequest::Find { view: VIEW, text: text.into(), case_sensitive, backwards });
+    }
+
+    /// The answer to a `PermissionRequested` or `ScriptDialog`.
+    pub fn answer(&self, ask: u32, yes: bool, text: &str) {
+        self.ask(WebRequest::Answer { view: VIEW, ask, yes, text: text.into() });
+    }
+
+    /// The answer to a `Download`: where to save it, or empty to cancel.
+    pub fn save_download(&self, download: u32, path: &str) {
+        self.ask(WebRequest::SaveDownload { download, path: path.into() });
+    }
+
+    /// What the page said since last asked, for the program: everything but
+    /// the right-click menus and select lists the toolkit shows itself.
+    pub fn take_events(&self) -> Vec<WebEvent> {
+        std::mem::take(&mut self.0.borrow_mut().for_program)
+    }
+
+    /// What the page told last.
+    pub fn facts(&self) -> Facts {
+        self.0.borrow().facts.clone()
+    }
+
+    /// Why the view cannot show (the service would not start, or went away).
+    pub fn failed(&self) -> Option<String> {
+        self.0.borrow().shared.failed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Starts the connection, once, on its own thread: it wakes the window
+    /// when it is made and whenever the service says something.
+    pub(crate) fn start(&self, waker: &Waker, app_id: &str) {
+        let mut inner = self.0.borrow_mut();
+        if inner.started {
+            return;
+        }
+        inner.started = true;
+        inner.waker = Some(waker.clone());
+        let (shared, waker, app_id) = (inner.shared.clone(), waker.clone(), app_id.to_string());
+        let spawned = std::thread::Builder::new().name("web view".into()).spawn(move || {
+            let reader = match Connection::open(&app_id).and_then(|c| {
+                let r = c.try_clone().map_err(vergence_protocol::web::WebError::Io)?;
+                Ok((c, r))
+            }) {
+                Ok((c, r)) => {
+                    *shared.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+                    waker.wake();
+                    r
+                }
+                Err(e) => {
+                    *shared.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.to_string());
+                    waker.wake();
+                    return;
+                }
+            };
+            let mut reader = reader;
+            loop {
+                match reader.read() {
+                    Ok(Some(e)) => {
+                        shared.incoming.lock().unwrap_or_else(|e| e.into_inner()).push(e);
+                        waker.wake();
+                    }
+                    _ => {
+                        *shared.failed.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some("the web service went away".into());
+                        *shared.conn.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        waker.wake();
+                        return;
+                    }
+                }
+            }
+        });
+        if spawned.is_err() {
+            *inner.shared.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some("no thread for the web view".into());
+        }
+    }
+
+    /// The server gave the region's token.
+    pub(crate) fn token(&self, token: &str) {
+        self.0.borrow_mut().token = Some(token.to_string());
+        self.open_if_ready();
+    }
+
+    pub(crate) fn joined(&self, joined: bool) {
+        self.0.borrow_mut().joined = joined;
+    }
+
+    /// Opens the view once there is both a connection and a token, then
+    /// sends what waited.
+    fn open_if_ready(&self) {
+        let mut inner = self.0.borrow_mut();
+        if inner.open_sent {
+            return;
+        }
+        let Some(token) = inner.token.clone() else { return };
+        let shared = inner.shared.clone();
+        let mut conn = shared.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(c) = conn.as_mut() else { return };
+        let mut ok = c.send(&WebRequest::Open { view: VIEW, token, policy: inner.policy.clone() }).is_ok();
+        for r in std::mem::take(&mut inner.queued) {
+            ok = ok && c.send(&r).is_ok();
+        }
+        if !ok {
+            *conn = None;
+        }
+        inner.open_sent = true;
+        inner.token = None;
+    }
+
+    /// After a wake: what the service said, sorted. Returns the right-click
+    /// menu or select list to show, if one came (the last wins).
+    pub(crate) fn pump(&self) -> Option<WebEvent> {
+        self.open_if_ready();
+        let incoming = {
+            let inner = self.0.borrow();
+            let shared = inner.shared.clone();
+            drop(inner);
+            std::mem::take(&mut *shared.incoming.lock().unwrap_or_else(|e| e.into_inner()))
+        };
+        let mut shown = None;
+        let mut inner = self.0.borrow_mut();
+        for e in incoming {
+            let f = &mut inner.facts;
+            match &e {
+                WebEvent::Title { title, .. } => f.title = title.clone(),
+                WebEvent::Address { uri, .. } => f.uri = uri.clone(),
+                WebEvent::Progress { fraction, loading, .. } => f.progress = (*fraction, *loading),
+                WebEvent::History { back, forward, .. } => (f.back, f.forward) = (*back, *forward),
+                WebEvent::Security { level, .. } => f.security = Some(*level),
+                WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
+                _ => {}
+            }
+            match e {
+                WebEvent::ContextMenu { .. } => shown = Some(e),
+                WebEvent::SelectList { .. } => shown = Some(e),
+                e => inner.for_program.push(e),
+            }
+        }
+        shown
+    }
+
+    /// The person chose line `index` of the select list (or none: -1).
+    pub(crate) fn choose(&self, index: i32) {
+        self.ask(WebRequest::Choose { view: VIEW, index });
+    }
+
+    /// For the program, as if the page had asked it (a menu's "Open Link in
+    /// New Tab" is the program's to do, as a page's new window is).
+    pub(crate) fn tell_program(&self, e: WebEvent) {
+        let mut inner = self.0.borrow_mut();
+        inner.for_program.push(e);
+        if let Some(w) = &inner.waker {
+            w.wake();
+        }
+    }
+}
+
+/// The lines of a select list as the server's menu: choices by their
+/// index, a group's heading and disabled lines faint, the selected one
+/// checked.
+pub(crate) fn list_lines(items: &[SelectItem], base: u32) -> Vec<vergence_ui::MenuLine> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| {
+            let label = if it.group_child { format!("    {}", it.label) } else { it.label.clone() };
+            vergence_ui::MenuLine::Item {
+                id: base + i as u32,
+                label,
+                keys: String::new(),
+                enabled: it.enabled && !it.group_label,
+                checked: (!it.group_label).then_some(it.selected),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_wait_for_the_view() {
+        let v = WebView::default();
+        v.load("https://example.org/");
+        v.top_inset(84.0);
+        assert_eq!(v.0.borrow().queued.len(), 2);
+        // No connection yet: a token alone opens nothing.
+        v.token("0123456789abcdef0123456789abcdef");
+        assert!(!v.0.borrow().open_sent);
+        assert_eq!(v.0.borrow().queued.len(), 2);
+    }
+
+    #[test]
+    fn menus_go_to_the_toolkit_the_rest_to_the_program() {
+        let v = WebView::default();
+        let shared = v.0.borrow().shared.clone();
+        shared.incoming.lock().unwrap().extend([
+            WebEvent::Title { view: 1, title: "Example".into() },
+            WebEvent::ContextMenu {
+                view: 1,
+                x: 1.0,
+                y: 2.0,
+                link: String::new(),
+                image: String::new(),
+                media: String::new(),
+                editable: false,
+                selection: false,
+            },
+            WebEvent::Found { view: 1, matches: 2 },
+        ]);
+        assert!(matches!(v.pump(), Some(WebEvent::ContextMenu { .. })));
+        assert_eq!(v.facts().title, "Example");
+        let told = v.take_events();
+        assert_eq!(told.len(), 2);
+        assert!(matches!(told[1], WebEvent::Found { matches: 2, .. }));
+    }
+
+    #[test]
+    fn a_select_list_as_menu_lines() {
+        let item = |label: &str, enabled, selected, group_label, group_child| SelectItem {
+            label: label.into(),
+            enabled,
+            selected,
+            group_label,
+            group_child,
+        };
+        let lines = list_lines(&[item("Fruit", false, false, true, false), item("Pear", true, true, false, true)], 100);
+        assert_eq!(
+            lines[0],
+            vergence_ui::MenuLine::Item {
+                id: 100,
+                label: "Fruit".into(),
+                keys: String::new(),
+                enabled: false,
+                checked: None
+            }
+        );
+        assert_eq!(
+            lines[1],
+            vergence_ui::MenuLine::Item {
+                id: 101,
+                label: "    Pear".into(),
+                keys: String::new(),
+                enabled: true,
+                checked: Some(true)
+            }
+        );
+    }
+}

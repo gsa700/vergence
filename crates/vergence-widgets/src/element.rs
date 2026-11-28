@@ -242,6 +242,10 @@ pub(crate) enum Kind<M> {
         on_touch: Option<OnTouch<M>>,
         cursor: Option<vergence_ui::Cursor>,
     },
+    /// A web view (web milestone 2): a region of the window vergence-web fills.
+    Web {
+        view: crate::web::WebView,
+    },
     Area {
         doc: crate::textarea::TextDoc,
         on_change: Option<M>,
@@ -849,6 +853,13 @@ pub fn drawing<M>(draw: impl Fn(&mut Scene, &mut Fonts, Rect, &Theme) + 'static)
         Length::FILL,
         Length::Fixed(100.0),
     )
+}
+
+/// A web page, shown by vergence-web where this is laid out (as wide and
+/// tall as it may be): `view` is the program's handle on it (load, back,
+/// find, what the page said). The native road only; elsewhere a line says so.
+pub fn web_view<M>(view: &crate::web::WebView) -> Element<M> {
+    Element::new(Kind::Web { view: view.clone() }, Length::FILL, Length::FILL)
 }
 
 impl<M> Element<M> {

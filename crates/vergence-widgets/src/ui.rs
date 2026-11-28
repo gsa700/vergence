@@ -168,6 +168,23 @@ enum ServerMenu {
     Area(Id),
     /// A field's: each line's act, by index.
     Field(Id, Vec<Option<FieldAct>>),
+    /// A web view's right click: each line's act, by index.
+    Web(crate::web::WebView, Vec<Option<WebAct>>),
+    /// A web view's select list: the line chosen is the page's own index.
+    WebList(crate::web::WebView),
+}
+
+/// What a line of a web view's right-click menu does.
+#[derive(Debug, Clone, PartialEq)]
+enum WebAct {
+    Back,
+    Forward,
+    Reload,
+    /// The program opens it, as it would a page's new window.
+    OpenLink(String),
+    /// Onto the clipboard (a link's or an image's address).
+    CopyText(String),
+    Edit(vergence_protocol::web::EditCommand),
 }
 
 /// What a line of a field's right-click menu does.
@@ -265,6 +282,10 @@ pub struct Ui<M> {
     /// by the host (take_menu_request), and what its lines do.
     menu_request: Option<(f32, f32, Vec<vergence_ui::MenuLine>)>,
     server_menu: Option<ServerMenu>,
+    /// The web views' regions as last told the server (by region), and
+    /// what starts their connections (set by the host).
+    webs: Vec<(crate::web::WebView, Rect)>,
+    web_waker: Option<(vergence_ui::Waker, String)>,
     switches: HashMap<Id, SwitchState>,
     drag: Option<Drag>,
     open: Option<Open>,
@@ -318,6 +339,8 @@ impl<M> Default for Ui<M> {
             server_menus: false,
             menu_request: None,
             server_menu: None,
+            webs: Vec::new(),
+            web_waker: None,
             switches: HashMap::new(),
             drag: None,
             open: None,
@@ -481,9 +504,141 @@ impl<M: Clone> Ui<M> {
                     self.field_act(id, act, &mut r);
                 }
             }
+            Some(ServerMenu::Web(view, acts)) => match acts.get(k).cloned().flatten() {
+                Some(WebAct::Back) => view.back(),
+                Some(WebAct::Forward) => view.forward(),
+                Some(WebAct::Reload) => view.reload(),
+                Some(WebAct::OpenLink(uri)) => {
+                    view.tell_program(vergence_protocol::web::WebEvent::NewViewRequested { view: 1, uri, user: true });
+                    r.redraw = true;
+                }
+                Some(WebAct::CopyText(t)) => r.copy = Some(t),
+                Some(WebAct::Edit(c)) => view.edit(c),
+                None => {}
+            },
+            Some(ServerMenu::WebList(view)) => view.choose(k as i32),
             None => {}
         }
         r
+    }
+
+    /// What starts web views' connections: the window's waker and the
+    /// program's name (set by the host before the first frame).
+    pub fn set_web_waker(&mut self, waker: vergence_ui::Waker, app_id: &str) {
+        self.web_waker = Some((waker, app_id.to_string()));
+    }
+
+    /// The web views' regions where they moved since last asked (after a
+    /// frame is drawn: scrolling moves them without a new layout), the
+    /// regions of views no longer laid out gone. Starts a view's connection
+    /// the first time it is laid out. The native road only.
+    pub fn embeds(&mut self) -> Vec<vergence_ui::Embed> {
+        use vergence_ui::Embed;
+        if !self.server_menus {
+            return Vec::new();
+        }
+        let mut now: Vec<(crate::web::WebView, Rect)> = Vec::new();
+        for i in 0..self.nodes.len() {
+            if let What::Web { view } = &self.nodes[i].what {
+                let r = meet(self.shown(i), self.clip_of(i));
+                now.push((view.clone(), r));
+            }
+        }
+        let mut out = Vec::new();
+        for (view, r) in &now {
+            if let Some((waker, app)) = &self.web_waker {
+                view.start(waker, app);
+            }
+            let last = self.webs.iter().find(|(v, _)| v.same(view)).map(|(_, r)| *r);
+            if last != Some(*r) {
+                out.push(Embed::Set { region: view.region(), x: r.x, y: r.y, width: r.w, height: r.h });
+            }
+        }
+        for (view, _) in &self.webs {
+            if !now.iter().any(|(v, _)| v.same(view)) {
+                out.push(Embed::Remove(view.region()));
+            }
+        }
+        self.webs = now;
+        out
+    }
+
+    /// The server's token for a web view's region.
+    pub fn embed_token(&mut self, region: u32, token: &str) {
+        if let Some((v, _)) = self.webs.iter().find(|(v, _)| v.region() == region) {
+            v.token(token);
+        }
+    }
+
+    /// Whether vergence-web fills a web view's region now.
+    pub fn embed_state(&mut self, region: u32, joined: bool) {
+        if let Some((v, _)) = self.webs.iter().find(|(v, _)| v.region() == region) {
+            v.joined(joined);
+        }
+    }
+
+    /// After a wake: each web view takes what its page said; a right click
+    /// or a select list becomes the server's menu (the last one asked).
+    /// True if anything came that the picture may show.
+    pub fn web_woken(&mut self) -> bool {
+        use vergence_protocol::web::{EditCommand, WebEvent};
+        use vergence_ui::MenuLine;
+        let mut any = false;
+        for (view, r) in self.webs.clone() {
+            let Some(e) = view.pump() else { continue };
+            any = true;
+            match e {
+                WebEvent::ContextMenu { x, y, link, image, editable, selection, .. } => {
+                    let facts = view.facts();
+                    let mut lines = Vec::new();
+                    let mut acts = Vec::new();
+                    let mut item = |label: &str, on: bool, act: WebAct, lines: &mut Vec<MenuLine>| {
+                        lines.push(MenuLine::Item {
+                            id: MENU_ID_BASE + acts.len() as u32,
+                            label: label.into(),
+                            keys: String::new(),
+                            enabled: on,
+                            checked: None,
+                        });
+                        acts.push(Some(act));
+                    };
+                    if !link.is_empty() {
+                        item("Open Link in New Tab", true, WebAct::OpenLink(link.clone()), &mut lines);
+                        item("Copy Link", true, WebAct::CopyText(link.clone()), &mut lines);
+                        lines.push(MenuLine::Separator);
+                    }
+                    if !image.is_empty() {
+                        item("Copy Image Address", true, WebAct::CopyText(image.clone()), &mut lines);
+                        lines.push(MenuLine::Separator);
+                    }
+                    if editable {
+                        item("Cut", selection, WebAct::Edit(EditCommand::Cut), &mut lines);
+                        item("Copy", selection, WebAct::Edit(EditCommand::Copy), &mut lines);
+                        item("Paste", true, WebAct::Edit(EditCommand::Paste), &mut lines);
+                        lines.push(MenuLine::Separator);
+                    } else if selection {
+                        item("Copy", true, WebAct::Edit(EditCommand::Copy), &mut lines);
+                        lines.push(MenuLine::Separator);
+                    } else if link.is_empty() && image.is_empty() {
+                        item("Back", facts.back, WebAct::Back, &mut lines);
+                        item("Forward", facts.forward, WebAct::Forward, &mut lines);
+                        item("Reload", true, WebAct::Reload, &mut lines);
+                        lines.push(MenuLine::Separator);
+                    }
+                    item("Select All", true, WebAct::Edit(EditCommand::SelectAll), &mut lines);
+                    self.menu_request = Some((r.x + x as f32, r.y + y as f32, lines));
+                    self.server_menu = Some(ServerMenu::Web(view.clone(), acts));
+                }
+                WebEvent::SelectList { x, y, height, items, .. } => {
+                    let lines = crate::web::list_lines(&items, MENU_ID_BASE);
+                    // Below the select, as a choice's list opens.
+                    self.menu_request = Some((r.x + x as f32, r.y + (y + height) as f32, lines));
+                    self.server_menu = Some(ServerMenu::WebList(view.clone()));
+                }
+                _ => {}
+            }
+        }
+        any
     }
 
     pub fn set_text_factor(&mut self, factor: f32) {
@@ -2705,6 +2860,21 @@ impl<M: Clone> Ui<M> {
                     draw(scene, fonts, r, theme);
                     scene.pop_clip();
                 }
+                What::Web { view } => {
+                    // The page is vergence-web's, in front of the window's
+                    // picture; under it, why there is none when there is none.
+                    let why = if !self.server_menus {
+                        Some("Web pages show in a Vergence session.".to_string())
+                    } else {
+                        view.failed()
+                    };
+                    if let (Some(why), Some(f)) = (why, face(fonts, 400)) {
+                        scene.push_clip(r, 0.0);
+                        let size = theme.text_size;
+                        text(scene, fonts, f, size, theme.dim, Point::new(r.x + 16.0, r.y + 16.0 + size), &why);
+                        scene.pop_clip();
+                    }
+                }
                 What::Area { doc, .. } => {
                     let focused = self.focus == Some(n.id);
                     // The part of it under the window's bar (look milestone 1).
@@ -2938,6 +3108,13 @@ impl<M: Clone> Ui<M> {
                 // An icon in a button is the button's (its name says it).
                 What::Drawing { .. } if parent_in_button && n.name.is_none() => None,
                 What::Drawing { .. } => mk("drawing", named(String::new()), n.value.clone(), states),
+                What::Web { view } => {
+                    let f = view.facts();
+                    if f.progress.1 {
+                        states.push("busy");
+                    }
+                    mk("web view", named(f.title), Some(f.uri), states)
+                }
                 What::Area { doc, .. } => {
                     let d = doc.borrow();
                     if !d.options().editable {
