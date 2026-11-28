@@ -372,3 +372,99 @@ fn window_messages_with_descriptors() {
         assert!(fds.len() <= before);
     }
 }
+
+/// The web protocol (web milestone 2): random messages round-trip; mutated
+/// and random frames never panic either decoder.
+mod web {
+    use super::{Rng, iters, mutate};
+    use vergence_protocol::web::{Policy, WebEvent, WebRequest};
+    use vergence_protocol::wire::FrameReader;
+
+    fn request(rng: &mut Rng) -> WebRequest {
+        let view = rng.next() as u32;
+        match rng.below(11) {
+            0 => WebRequest::Hello { min: rng.next() as u32, max: rng.next() as u32, app_id: rng.string(40) },
+            1 => WebRequest::Open { view, token: rng.string(40), policy: Policy { scripts: rng.below(2) == 0 } },
+            2 => WebRequest::Load { view, uri: rng.string(300) },
+            3 => WebRequest::LoadHtml { view, html: rng.string(2000), base: rng.string(80) },
+            4 => WebRequest::Back { view },
+            5 => WebRequest::Forward { view },
+            6 => WebRequest::Reload { view },
+            7 => WebRequest::Stop { view },
+            8 => WebRequest::Zoom { view, level: rng.f64() },
+            9 => WebRequest::Close { view },
+            _ => WebRequest::Load { view, uri: String::new() },
+        }
+    }
+
+    fn event(rng: &mut Rng) -> WebEvent {
+        let view = rng.next() as u32;
+        match rng.below(10) {
+            0 => WebEvent::Welcome { version: rng.next() as u32 },
+            1 => WebEvent::Opened { view },
+            2 => WebEvent::Refused { view, reason: rng.string(80) },
+            3 => WebEvent::Title { view, title: rng.string(200) },
+            4 => WebEvent::Address { view, uri: rng.string(300) },
+            5 => WebEvent::Progress { view, fraction: rng.f64(), loading: rng.below(2) == 0 },
+            6 => WebEvent::History { view, back: rng.below(2) == 0, forward: rng.below(2) == 0 },
+            7 => WebEvent::HoveredLink { view, uri: rng.string(300) },
+            8 => WebEvent::Crashed { view },
+            _ => WebEvent::Closed { view },
+        }
+    }
+
+    #[test]
+    fn web_messages_round_trip() {
+        let mut rng = Rng::new(11);
+        for _ in 0..iters() {
+            let (r, e) = (request(&mut rng), event(&mut rng));
+            for (bytes, is_request) in [(r.encode().unwrap(), true), (e.encode().unwrap(), false)] {
+                let mut reader = FrameReader::new();
+                reader.push(&bytes);
+                let f = reader.next_frame().unwrap().expect("one frame");
+                if is_request {
+                    assert_eq!(WebRequest::decode(&f).unwrap(), r);
+                } else {
+                    assert_eq!(WebEvent::decode(&f).unwrap(), e);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mutated_web_frames_never_panic() {
+        let mut rng = Rng::new(12);
+        let mut reader = FrameReader::new();
+        for _ in 0..iters() {
+            let mut bytes =
+                if rng.below(2) == 0 { request(&mut rng).encode().unwrap() } else { event(&mut rng).encode().unwrap() };
+            if rng.below(4) == 0 {
+                // A plausible header on random bytes.
+                let n = rng.below(60);
+                bytes = ((n + 2) as u32).to_le_bytes().to_vec();
+                bytes.extend((rng.next() as u16 % 112).to_le_bytes());
+                bytes.extend(rng.bytes(n));
+            }
+            for _ in 0..1 + rng.below(4) {
+                mutate(&mut rng, &mut bytes);
+            }
+            reader.push(&bytes);
+            loop {
+                match reader.next_frame() {
+                    Ok(Some(f)) => {
+                        let _ = WebRequest::decode(&f);
+                        let _ = WebEvent::decode(&f);
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        reader = FrameReader::new();
+                        break;
+                    }
+                }
+            }
+            if reader.pending() > vergence_protocol::wire::MAX_FRAME + 6 {
+                reader = FrameReader::new();
+            }
+        }
+    }
+}

@@ -87,8 +87,12 @@ releases were added late).
 2. **AlbumWall milestone 2**: Navidrome (the TLS borrowing question),
    lyrics, MPRIS and the media keys, compact mode, the other meters, the
    equalizer (docs/albumwall-milestone-1.md, "Later").
-3. **The web component**: WebKit (WPE) as a component any app can embed,
-   likely a service the server composites; then Mail and a browser on it.
+3. **The web component** (docs/web-milestone-1.md, -2.md): WebKit (WPE)
+   behind a platform of our own, as the session's web service; programs
+   place web views in regions of their windows, which the server
+   composites. Milestone 1 done; milestone 2 building (regions, the glass
+   band, the service and its protocol in; the toolkit's `web_view` and
+   Navigate, the browser, next); Mail after.
 4. **The Vergence system** (release pathway §4): our installer and ISO on a
    Void base, after the package; then a FreeBSD port.
 

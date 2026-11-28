@@ -1,0 +1,521 @@
+//! vergence-web: the session's web service (web milestone 2, step 2).
+//!
+//! One process per session, started by the first program that wants a web
+//! view (vergence_protocol::web::Connection::open) and gone a while after the
+//! last view closes. It listens on an owner-only socket in the runtime
+//! directory for programs speaking the web protocol; each view a program
+//! opens is a WebKitWebView on our WPE platform that fills a region of the
+//! program's window: vergence-web presents the region's token to the server
+//! (`EmbedJoin`) on its own connection, attaches the view's frames there and
+//! takes the input over the region from the server. The program never holds
+//! the page's pixels, and WebKit never runs in the program. Pages run in
+//! WebKit's own web processes, one per site, as WebKit does (Dave's answer 4).
+//!
+//! Installed in libexec/vergence. `VERGENCE_WEB_LINGER=S` keeps it S seconds
+//! after the last view and program are gone (30 by default).
+//!
+//! Rule: never call into WebKit while the server connection is borrowed:
+//! WebKit may hand over a frame from inside the call, and the view's host
+//! sends it on that connection.
+//!
+//! Start reading: `main`, then `Service::request` (a program's requests) and
+//! `Service::server_event` (the server's).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use vergence_protocol::{
+    Client,
+    bus::{ClientMsg, ServerMsg},
+    sock,
+    web::{self, WebEvent, WebRequest},
+    window::{WinEvent, WinRequest},
+    wire::FrameReader,
+};
+use vergence_web::{
+    Change, Platform, WebView,
+    host::{ServerHost, handle_event},
+};
+
+/// A program connected to the service.
+struct Program {
+    stream: UnixStream,
+    reader: FrameReader,
+    app_id: String,
+    /// Said hello and agreed a version.
+    welcomed: bool,
+}
+
+/// What a view last told its program, to send only what changed.
+#[derive(Default, PartialEq)]
+struct Told {
+    title: String,
+    uri: String,
+    progress: Option<(f64, bool)>,
+    history: Option<(bool, bool)>,
+    hover: String,
+}
+
+struct View {
+    program: u64,
+    /// The program's own number for it.
+    number: u32,
+    web: WebView,
+    /// Filled its region (the server answered the join).
+    joined: bool,
+    told: Told,
+}
+
+struct Service {
+    platform: Platform,
+    server: Rc<RefCell<Client>>,
+    programs: HashMap<u64, Program>,
+    /// The views, by the window number this connection gave their regions.
+    views: HashMap<u32, View>,
+    /// Joins asked of the server and not yet answered: serial to window.
+    joining: HashMap<u32, u32>,
+    next_program: u64,
+    next_window: u32,
+    idle_since: Option<Instant>,
+}
+
+impl Service {
+    fn send(&mut self, program: u64, e: &WebEvent) {
+        let Some(p) = self.programs.get(&program) else { return };
+        let Ok(bytes) = e.encode() else { return };
+        if sock::send_all(&p.stream, &bytes, &[]).is_err() {
+            // Gone or stuck: dropped with its views (on the next read it hangs up).
+            let _ = p.stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    fn window_of(&self, program: u64, number: u32) -> Option<u32> {
+        self.views.iter().find(|(_, v)| v.program == program && v.number == number).map(|(w, _)| *w)
+    }
+
+    /// One request from a program. False: it broke the protocol and goes.
+    fn request(&mut self, program: u64, r: WebRequest) -> bool {
+        let welcomed = self.programs.get(&program).is_some_and(|p| p.welcomed);
+        if let WebRequest::Hello { min, max, app_id } = r {
+            if welcomed {
+                return false;
+            }
+            return match web::agree(min, max) {
+                Some(version) => {
+                    if let Some(p) = self.programs.get_mut(&program) {
+                        p.welcomed = true;
+                        p.app_id = app_id;
+                    }
+                    self.send(program, &WebEvent::Welcome { version });
+                    true
+                }
+                None => {
+                    self.send(program, &WebEvent::Refused { view: 0, reason: format!("versions {min}-{max}") });
+                    false
+                }
+            };
+        }
+        if !welcomed {
+            return false;
+        }
+        if let WebRequest::Open { view: number, token, policy } = r {
+            if self.window_of(program, number).is_some() {
+                self.send(program, &WebEvent::Refused { view: number, reason: "that view is open".into() });
+                return true;
+            }
+            self.next_window = self.next_window.wrapping_add(1).max(1);
+            let window = self.next_window;
+            let web = self.platform.web_view(Box::new(ServerHost::new(self.server.clone(), window)));
+            web.set_scripts(policy.scripts);
+            self.views.insert(window, View { program, number, web, joined: false, told: Told::default() });
+            let serial = {
+                let mut s = self.server.borrow_mut();
+                let serial = s.next_serial();
+                let _ = s.send(&ClientMsg::Window(WinRequest::EmbedJoin { serial, window, token }));
+                serial
+            };
+            self.joining.insert(serial, window);
+            return true;
+        }
+        let number = match &r {
+            WebRequest::Load { view, .. }
+            | WebRequest::LoadHtml { view, .. }
+            | WebRequest::Back { view }
+            | WebRequest::Forward { view }
+            | WebRequest::Reload { view }
+            | WebRequest::Stop { view }
+            | WebRequest::Zoom { view, .. }
+            | WebRequest::Close { view } => *view,
+            WebRequest::Hello { .. } | WebRequest::Open { .. } => unreachable!("handled above"),
+        };
+        let Some(window) = self.window_of(program, number) else {
+            self.send(program, &WebEvent::Refused { view: number, reason: "no such view".into() });
+            return true;
+        };
+        if let WebRequest::Close { .. } = r {
+            self.close(window, true);
+            return true;
+        }
+        let web = &self.views[&window].web;
+        match r {
+            WebRequest::Load { uri, .. } => web.load(&uri),
+            WebRequest::LoadHtml { html, base, .. } => web.load_html(&html, &base),
+            WebRequest::Back { .. } => web.back(),
+            WebRequest::Forward { .. } => web.forward(),
+            WebRequest::Reload { .. } => web.reload(),
+            WebRequest::Stop { .. } => web.stop(),
+            WebRequest::Zoom { level, .. } => web.set_zoom(level),
+            WebRequest::Close { .. } | WebRequest::Hello { .. } | WebRequest::Open { .. } => {}
+        }
+        true
+    }
+
+    /// The view is gone; `ours`: we end its region's window (else the
+    /// server already has). Its program is told.
+    fn close(&mut self, window: u32, ours: bool) {
+        let Some(v) = self.views.remove(&window) else { return };
+        if ours && v.joined {
+            let _ = self.server.borrow_mut().send(&ClientMsg::Window(WinRequest::Destroy { window }));
+        }
+        let (program, number) = (v.program, v.number);
+        drop(v);
+        self.send(program, &WebEvent::Closed { view: number });
+    }
+
+    /// The program went away: its views with it.
+    fn drop_program(&mut self, program: u64) {
+        if let Some(p) = self.programs.remove(&program) {
+            eprintln!("vergence-web: {} left", if p.app_id.is_empty() { "a program" } else { &p.app_id });
+        }
+        let windows: Vec<u32> = self.views.iter().filter(|(_, v)| v.program == program).map(|(w, _)| *w).collect();
+        for w in windows {
+            self.close(w, true);
+        }
+    }
+
+    /// One message from the server. False: it ended the session for us.
+    fn server_event(&mut self, m: ServerMsg) {
+        match m {
+            ServerMsg::Window(WinEvent::Created { serial, window, .. }) => {
+                if self.joining.remove(&serial).is_some()
+                    && let Some(v) = self.views.get_mut(&window)
+                {
+                    v.joined = true;
+                    let (program, number) = (v.program, v.number);
+                    self.send(program, &WebEvent::Opened { view: number });
+                }
+            }
+            ServerMsg::Error { serial, message, .. } => {
+                if let Some(window) = self.joining.remove(&serial)
+                    && let Some(v) = self.views.remove(&window)
+                {
+                    let (program, number) = (v.program, v.number);
+                    drop(v);
+                    self.send(program, &WebEvent::Refused { view: number, reason: message });
+                } else {
+                    eprintln!("vergence-web: the server refused something: {message}");
+                }
+            }
+            ServerMsg::Window(WinEvent::Modifiers { depressed, locked, .. }) => {
+                // The keyboard's, not a window's: every view keeps them.
+                for v in self.views.values_mut() {
+                    v.web.modifiers(depressed, locked);
+                }
+            }
+            ServerMsg::Window(ev) => {
+                let Some(window) = window_of_event(&ev) else { return };
+                let Some(v) = self.views.get_mut(&window) else { return };
+                if !handle_event(&self.server, window, &mut v.web, ev) {
+                    // The region went away (its window closed, or removed).
+                    self.close(window, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What WebKit said changed, told to the views' programs.
+    fn changes(&mut self, changes: Vec<Change>) {
+        let mut out = Vec::new();
+        for c in changes {
+            let id = match &c {
+                Change::State(id) | Change::Hover(id, _) | Change::Crashed(id) => *id,
+            };
+            let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
+            let (program, view) = (v.program, v.number);
+            match c {
+                Change::State(_) => {
+                    let title = v.web.title().unwrap_or_default();
+                    if title != v.told.title {
+                        out.push((program, WebEvent::Title { view, title: title.clone() }));
+                        v.told.title = title;
+                    }
+                    let uri = v.web.uri();
+                    if uri != v.told.uri {
+                        out.push((program, WebEvent::Address { view, uri: uri.clone() }));
+                        v.told.uri = uri;
+                    }
+                    let progress = v.web.progress();
+                    if v.told.progress != Some(progress) {
+                        out.push((program, WebEvent::Progress { view, fraction: progress.0, loading: progress.1 }));
+                        v.told.progress = Some(progress);
+                    }
+                    let history = v.web.history();
+                    if v.told.history != Some(history) {
+                        out.push((program, WebEvent::History { view, back: history.0, forward: history.1 }));
+                        v.told.history = Some(history);
+                    }
+                }
+                Change::Hover(_, uri) => {
+                    if uri != v.told.hover {
+                        out.push((program, WebEvent::HoveredLink { view, uri: uri.clone() }));
+                        v.told.hover = uri;
+                    }
+                }
+                Change::Crashed(_) => out.push((program, WebEvent::Crashed { view })),
+            }
+        }
+        for (program, e) in out {
+            self.send(program, &e);
+        }
+    }
+}
+
+/// The window a server event is for (None: one that names no window).
+fn window_of_event(ev: &WinEvent) -> Option<u32> {
+    Some(match ev {
+        WinEvent::Configure { window, .. }
+        | WinEvent::Frame { window, .. }
+        | WinEvent::Close { window }
+        | WinEvent::PointerEnter { window, .. }
+        | WinEvent::PointerLeave { window, .. }
+        | WinEvent::PointerMotion { window, .. }
+        | WinEvent::PointerButton { window, .. }
+        | WinEvent::PointerAxis { window, .. }
+        | WinEvent::KeyboardEnter { window, .. }
+        | WinEvent::KeyboardLeave { window, .. }
+        | WinEvent::Key { window, .. } => *window,
+        _ => return None,
+    })
+}
+
+unsafe extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+const LOCK_EX: i32 = 2;
+const LOCK_NB: i32 = 4;
+
+/// The service's socket, if this process is the one: a lock beside it decides
+/// (two programs may start the service at once), then a socket left by one
+/// that went away is replaced.
+fn listen() -> Result<(UnixListener, std::fs::File), String> {
+    let path = web::socket_path().ok_or("no XDG_RUNTIME_DIR")?;
+    let lock_path = path.with_extension("lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("{}: {e}", lock_path.display()))?;
+    let _ = std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600));
+    // SAFETY: flock on a descriptor we own.
+    if unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
+        return Err("another vergence-web runs".into());
+    }
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    Ok((listener, lock))
+}
+
+/// Reads what a program sent; false: it hung up or broke the protocol.
+fn read_program(service: &Rc<RefCell<Service>>, program: u64) -> bool {
+    let mut requests = Vec::new();
+    {
+        let mut s = service.borrow_mut();
+        let Some(p) = s.programs.get_mut(&program) else { return false };
+        let mut buf = [0u8; 16384];
+        loop {
+            match (&p.stream).read(&mut buf) {
+                Ok(0) => return false,
+                Ok(n) => p.reader.push(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return false,
+            }
+        }
+        loop {
+            match p.reader.next_frame() {
+                Ok(Some(f)) => match WebRequest::decode(&f) {
+                    Ok(r) => requests.push(r),
+                    Err(_) => return false,
+                },
+                Ok(None) => break,
+                Err(_) => return false,
+            }
+        }
+    }
+    for r in requests {
+        if !service.borrow_mut().request(program, r) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Ends the service before it served: said, and its socket taken away.
+fn fail(e: String) -> ! {
+    eprintln!("vergence-web: {e}");
+    if let Some(p) = web::socket_path() {
+        let _ = std::fs::remove_file(p);
+    }
+    std::process::exit(1);
+}
+
+fn main() {
+    let (listener, _lock) = match listen() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("vergence-web: {e}");
+            std::process::exit(if e.starts_with("another") { 0 } else { 1 });
+        }
+    };
+    let socket = web::socket_path();
+    let server = match Client::connect("vergence-web") {
+        Ok(c) => Rc::new(RefCell::new(c)),
+        Err(e) => fail(format!("no Vergence session: {e:?}")),
+    };
+    let platform = match Platform::new() {
+        Ok(p) => p,
+        Err(e) => fail(e),
+    };
+    eprintln!(
+        "vergence-web: serving, drawing on the {}",
+        if vergence_web::on_gpu() { "GPU (dmabuf)" } else { "processor (shared memory)" }
+    );
+    let linger =
+        Duration::from_secs(std::env::var("VERGENCE_WEB_LINGER").ok().and_then(|v| v.parse().ok()).unwrap_or(30));
+    let service = Rc::new(RefCell::new(Service {
+        platform,
+        server: server.clone(),
+        programs: HashMap::new(),
+        views: HashMap::new(),
+        joining: HashMap::new(),
+        next_program: 0,
+        next_window: 0,
+        idle_since: None,
+    }));
+
+    // What WebKit says changed.
+    {
+        let service = service.clone();
+        vergence_web::on_changes(Box::new(move |c| service.borrow_mut().changes(c)));
+    }
+
+    // The server: its events for our regions' windows.
+    {
+        let service = service.clone();
+        let fd = server.borrow().raw_fd();
+        vergence_web::watch(
+            fd,
+            Box::new(move |ok| {
+                let alive = ok && matches!(server.borrow_mut().read_ready(), Ok(true));
+                loop {
+                    // The connection's borrow ends with this statement.
+                    let m = server.borrow_mut().try_event();
+                    match m {
+                        Ok(Some(m)) => service.borrow_mut().server_event(m),
+                        Ok(None) => break,
+                        Err(_) => {
+                            eprintln!("vergence-web: lost the server");
+                            vergence_web::quit();
+                            return false;
+                        }
+                    }
+                }
+                if !alive {
+                    eprintln!("vergence-web: the session ended");
+                    vergence_web::quit();
+                }
+                alive
+            }),
+        );
+    }
+
+    // Programs connecting.
+    {
+        let service = service.clone();
+        let fd = listener.as_raw_fd();
+        vergence_web::watch(
+            fd,
+            Box::new(move |ok| {
+                if !ok {
+                    return false;
+                }
+                let Ok((stream, _)) = listener.accept() else { return true };
+                if stream.set_nonblocking(true).is_err() {
+                    return true;
+                }
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let program = {
+                    let mut s = service.borrow_mut();
+                    s.next_program += 1;
+                    let id = s.next_program;
+                    let pfd = stream.as_raw_fd();
+                    s.programs.insert(
+                        id,
+                        Program { stream, reader: FrameReader::new(), app_id: String::new(), welcomed: false },
+                    );
+                    (id, pfd)
+                };
+                let (id, pfd) = program;
+                let service = service.clone();
+                vergence_web::watch(
+                    pfd,
+                    Box::new(move |ok| {
+                        if ok && read_program(&service, id) {
+                            return true;
+                        }
+                        service.borrow_mut().drop_program(id);
+                        false
+                    }),
+                );
+                true
+            }),
+        );
+    }
+
+    // Gone a while after the last view and program.
+    {
+        let service = service.clone();
+        vergence_web::every(
+            1000,
+            Box::new(move || {
+                let mut s = service.borrow_mut();
+                if !s.programs.is_empty() || !s.views.is_empty() {
+                    s.idle_since = None;
+                    return true;
+                }
+                let since = *s.idle_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= linger {
+                    vergence_web::quit();
+                    return false;
+                }
+                true
+            }),
+        );
+    }
+
+    vergence_web::run_loop();
+    // Views first (WebKit's), then the socket; the lock goes with the process.
+    service.borrow_mut().views.clear();
+    if let Some(p) = &socket {
+        let _ = std::fs::remove_file(p);
+    }
+}

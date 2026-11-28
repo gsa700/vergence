@@ -17,6 +17,7 @@
 //! shared memory (WPEBufferSHM), which the server copies.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 use std::sync::OnceLock;
 
@@ -76,8 +77,8 @@ pub struct GpuFrame {
     pub damage: Vec<(i32, i32, i32, i32)>,
 }
 
-/// Whoever shows the web view (the test window now; vergence-web's regions
-/// in milestone 2).
+/// Whoever shows a web view: a window of its own (vergence-web-view) or
+/// a region of a program's window (the service). One per view.
 pub trait Host {
     fn frame(&mut self, frame: Frame);
     /// A GPU frame: attached as it is, no copy.
@@ -95,11 +96,18 @@ struct Types {
 static LIB: OnceLock<Lib> = OnceLock::new();
 static TYPES: OnceLock<Result<Types, String>> = OnceLock::new();
 
+/// One view's host and its frames: the one WebKit gave last (shown at the
+/// next frame callback) and the one on the screen now, each holding a
+/// reference until released.
+pub(crate) struct Slot {
+    host: Box<dyn Host>,
+    pending: GPointer,
+    shown: GPointer,
+}
+
 thread_local! {
-    static HOST: RefCell<Option<Box<dyn Host>>> = RefCell::new(None);
-    /// The frame WebKit gave last (shown at the next frame callback) and the
-    /// one on the screen now: each holds a reference until released.
-    static FRAMES: RefCell<(GPointer, GPointer)> = const { RefCell::new((std::ptr::null_mut(), std::ptr::null_mut())) };
+    /// The views, by their WPE view's address.
+    static VIEWS: RefCell<HashMap<usize, Slot>> = RefCell::new(HashMap::new());
     static KEYMAP: RefCell<GPointer> = const { RefCell::new(std::ptr::null_mut()) };
     /// The GPU WebKit draws on (None: the processor), found once.
     static GPU: std::cell::OnceCell<Option<crate::ffi::Gpu>> = const { std::cell::OnceCell::new() };
@@ -327,8 +335,13 @@ unsafe extern "C" fn display_create_toplevel(display: GPointer, _max_views: c_ui
     top
 }
 
+/// Calls `f` with the host of WPE view `view`, if it has one.
+fn with_slot<R>(view: GPointer, f: impl FnOnce(&mut Slot) -> R) -> Option<R> {
+    VIEWS.with(|v| v.borrow_mut().get_mut(&(view as usize)).map(f))
+}
+
 unsafe extern "C" fn view_render_buffer(
-    _view: GPointer,
+    view: GPointer,
     buffer: GPointer,
     rects: *const [c_int; 4],
     n_rects: c_uint,
@@ -363,13 +376,11 @@ unsafe extern "C" fn view_render_buffer(
                 modifier: (lib.wpe_buffer_dma_buf_get_modifier)(buffer),
                 damage,
             };
-            HOST.with(|host| {
-                if let Some(host) = host.borrow_mut().as_mut() {
-                    host.gpu_frame(frame);
-                }
-            });
-            hold(buffer);
-            return 1;
+            return with_slot(view, |slot| {
+                slot.host.gpu_frame(frame);
+                hold(slot, buffer);
+            })
+            .is_some() as Gboolean;
         }
         if (lib.g_type_check_instance_is_a)(buffer, (lib.wpe_buffer_shm_get_type)()) == 0 {
             return 0;
@@ -384,47 +395,38 @@ unsafe extern "C" fn view_render_buffer(
         }
         let frame =
             Frame { pixels: std::slice::from_raw_parts(data, len), width: w as u32, height: h as u32, stride, damage };
-        HOST.with(|host| {
-            if let Some(host) = host.borrow_mut().as_mut() {
-                host.frame(frame);
-            }
-        });
-        hold(buffer);
+        with_slot(view, |slot| {
+            slot.host.frame(frame);
+            hold(slot, buffer);
+        })
+        .is_some() as Gboolean
     }
-    1
 }
 
 /// Keeps WebKit's buffer until the server has shown it (frame_done).
 ///
 /// # Safety
-/// `buffer` is the WPEBuffer WebKit just handed us.
-unsafe fn hold(buffer: GPointer) {
+/// `buffer` is the WPEBuffer WebKit just handed us for this slot's view.
+unsafe fn hold(slot: &mut Slot, buffer: GPointer) {
     let lib = lib();
-    // SAFETY: per the contract; references balanced in frame_done.
+    // SAFETY: per the contract; references balanced in frame_done and forget.
     unsafe { (lib.g_object_ref)(buffer) };
-    FRAMES.with(|f| {
-        let mut f = f.borrow_mut();
-        if !f.0.is_null() {
-            // A newer frame before the last was shown: dropped unshown, as
-            // WPE's headless view drops its pending one.
-            // SAFETY: the reference taken when it was held.
-            unsafe { (lib.g_object_unref)(f.0) };
-        }
-        f.0 = buffer;
-    });
+    if !slot.pending.is_null() {
+        // A newer frame before the last was shown: dropped unshown, as
+        // WPE's headless view drops its pending one.
+        // SAFETY: the reference taken when it was held.
+        unsafe { (lib.g_object_unref)(slot.pending) };
+    }
+    slot.pending = buffer;
 }
 
-unsafe extern "C" fn view_set_cursor_from_name(_: GPointer, name: *const c_char) {
+unsafe extern "C" fn view_set_cursor_from_name(view: GPointer, name: *const c_char) {
     if name.is_null() {
         return;
     }
     // SAFETY: a C string from WebKit.
     let name = unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned();
-    HOST.with(|host| {
-        if let Some(host) = host.borrow_mut().as_mut() {
-            host.cursor(&name);
-        }
-    });
+    with_slot(view, |slot| slot.host.cursor(&name));
 }
 
 unsafe extern "C" fn toplevel_set_title(_: GPointer, _: *const c_char) {}
@@ -440,7 +442,7 @@ pub struct Platform {
 }
 
 impl Platform {
-    pub fn new(host: Box<dyn Host>) -> Result<Platform, String> {
+    pub fn new() -> Result<Platform, String> {
         if LIB.get().is_none() {
             let lib = Lib::open()?;
             let _ = LIB.set(lib);
@@ -454,12 +456,12 @@ impl Platform {
         if unsafe { (lib.wpe_display_connect)(display, &mut err) } == 0 {
             return Err(lib.take_error(err));
         }
-        HOST.with(|h| *h.borrow_mut() = Some(host));
         Ok(Platform { display })
     }
 
-    /// A web view on our display, smooth scrolling off (Dave, 2026-11-26).
-    pub fn web_view(&self) -> crate::WebView {
+    /// A web view on our display, smooth scrolling off (Dave, 2026-11-26),
+    /// shown by `host`.
+    pub fn web_view(&self, host: Box<dyn Host>) -> crate::WebView {
         let lib = lib();
         let key = cstr("display");
         // SAFETY: WebKitWebView with its construct-only display.
@@ -468,7 +470,26 @@ impl Platform {
         };
         // SAFETY: the view's own settings object.
         unsafe { (lib.webkit_settings_set_enable_smooth_scrolling)((lib.webkit_web_view_get_settings)(web), 0) };
-        crate::WebView::new(web)
+        let view = crate::WebView::new(web);
+        VIEWS.with(|v| {
+            v.borrow_mut().insert(
+                view.wpe_view() as usize,
+                Slot { host, pending: std::ptr::null_mut(), shown: std::ptr::null_mut() },
+            )
+        });
+        view
+    }
+}
+
+/// The view is going: its host and the frames held for it are let go.
+pub(crate) fn forget(view: GPointer) {
+    let Some(slot) = VIEWS.with(|v| v.borrow_mut().remove(&(view as usize))) else { return };
+    let lib = lib();
+    for b in [slot.pending, slot.shown] {
+        if !b.is_null() {
+            // SAFETY: references taken in hold.
+            unsafe { (lib.g_object_unref)(b) };
+        }
     }
 }
 
@@ -476,21 +497,27 @@ impl Platform {
 /// rendered, and WebKit may draw the next.
 pub(crate) fn frame_done(view: GPointer) {
     let lib = lib();
-    FRAMES.with(|f| {
-        let mut f = f.borrow_mut();
-        if f.0.is_null() {
-            return;
+    // Taken out of the slot first: WebKit may draw again from inside these calls.
+    let Some((released, rendered)) = with_slot(view, |slot| {
+        if slot.pending.is_null() {
+            return None;
         }
-        // SAFETY: buffers we hold references to, for this view.
-        unsafe {
-            if !f.1.is_null() {
-                (lib.wpe_view_buffer_released)(view, f.1);
-                (lib.g_object_unref)(f.1);
-            }
-            f.1 = std::mem::replace(&mut f.0, std::ptr::null_mut());
-            (lib.wpe_view_buffer_rendered)(view, f.1);
+        let released = std::mem::replace(&mut slot.shown, slot.pending);
+        slot.pending = std::ptr::null_mut();
+        Some((released, slot.shown))
+    })
+    .flatten() else {
+        return;
+    };
+    // SAFETY: buffers of this view; `released` loses the reference hold took
+    // (`rendered` keeps its own, now as the one shown).
+    unsafe {
+        if !released.is_null() {
+            (lib.wpe_view_buffer_released)(view, released);
+            (lib.g_object_unref)(released);
         }
-    });
+        (lib.wpe_view_buffer_rendered)(view, rendered);
+    }
 }
 
 #[cfg(test)]

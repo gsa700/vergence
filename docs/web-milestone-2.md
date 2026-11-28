@@ -134,9 +134,11 @@ three things are new:
 6. **(a)** The browser skeleton, and a small test program for the suite.
 7. **(c) A name of its own: Navigate** (Dave, 02:12, barring conflicts;
    memory 01M8GKCQCKHEV4B14VMRYK2FZQ). The program stays
-   `vergence-browser`; Navigate is its title and display name. Open
-   before going public: two live USPTO NAVIGATE records with unknown goods
-   (Reg. 4799259, Serial 97906457), to check for Class 9/42 software.
+   `vergence-browser`; Navigate is its title and display name. The USPTO
+   check (2026-11-28, 10:35): Reg. 4799259 is dead (cancelled March 13,
+   2026); Serial 97906457 (Reg. 7465743) is a stylized logo for business
+   process consulting and its online software, no browsers. Settled (Dave,
+   10:37): "if they do we know how to name things".
 
 ## Progress
 
@@ -173,3 +175,35 @@ three things are new:
   three stand-in buttons sharp on it, the page crisp below; a click and
   typing still reach the page. Tests 1281/1281/1266; display suite 42/42 on
   techbench and Hubble.
+- Step 2, with the first part of step 3 (2026-11-28): the web service and
+  the web protocol, version 1. **vergence-protocol `web.rs`**: `WebRequest`
+  (Hello with the oldest and newest version spoken, Open with a region's
+  token and a policy, Load, LoadHtml, Back, Forward, Reload, Stop, Zoom,
+  Close) and `WebEvent` (Welcome, Opened, Refused, Title, Address,
+  Progress, History, HoveredLink, Crashed, Closed), on the bus's frames,
+  round-trip and fuzz tested; `Connection::open` connects to
+  `$XDG_RUNTIME_DIR/vergence-web.sock`, starting the service if none runs
+  (`VERGENCE_WEB_SERVICE`, else beside the program, else libexec/vergence).
+  **`vergence-web`** (crates/vergence-web, bin/vergence-web.rs, installed in
+  libexec/vergence): one per session, a lock beside its socket deciding
+  between two starts; each Open makes a web view and joins the region
+  (`EmbedJoin`) on the service's own server connection; requests for a view
+  go to it, WebKit's changes (its notify signals, the back-forward list's
+  `changed`, `mouse-target-changed`, `web-process-terminated`) are gathered
+  and told from idle time, only what changed; a program leaving closes its
+  views and their regions' windows; a region going away closes its view and
+  tells the program; gone 30 s (`VERGENCE_WEB_LINGER`) after its last view
+  and program. The platform now keeps one host and its frames per view
+  (platform.rs `Slot`), the window host and the server's events are shared
+  with vergence-web-view (host.rs), and GLib's loop takes any number of
+  watches and timers (`watch`, `every`, `run_loop`, `quit`). **`vweb`**
+  (vergence-protocol src/bin): the program side from a shell, requests from
+  its input, events printed. Display suite scenario 43: a vnative window's
+  region filled through the service started on demand, the page's blocks
+  at the region (cut at its edge), a click and typing reaching the page,
+  LoadHtml, Load, history and Back told, Close, a second program's view
+  closed when its window's program ends, the service gone after its last
+  view. Not yet: the rest of step 3's messages (Security, Icon,
+  NewViewRequested, ContextMenu, SelectList, Download, PermissionRequested,
+  Find, TopInset with the inset patch), the network and Protection parts of
+  the policy, a crashed view's restart.

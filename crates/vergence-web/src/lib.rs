@@ -1,21 +1,25 @@
 //! vergence-web: WPE WebKit behind a platform of our own on Vergence's
 //! protocol (docs/web-milestone-1.md).
 //!
-//! Milestone 1 shows one page in a plain window (`vergence-web-view`); the
-//! service process that places web views inside other programs' windows,
-//! over an engine-neutral protocol, is milestone 2 (the plan's "component's
-//! shape"). Nothing here names WebKit to the window code but this crate.
+//! Milestone 1 shows one page in a plain window (`vergence-web-view`);
+//! milestone 2 makes it the session's web service (`vergence-web`,
+//! bin/vergence-web.rs): web views inside other programs' windows, over the
+//! engine-neutral web protocol (vergence_protocol::web). Nothing here names
+//! WebKit to the window code but this crate.
 //!
 //! Start reading: platform.rs (our WPE display, view and toplevel), then
-//! ffi.rs (the calls into WebKit), then bin/vergence-web-view.rs.
+//! ffi.rs (the calls into WebKit), then bin/vergence-web.rs (the service)
+//! and bin/vergence-web-view.rs (one page in a window).
 //!
 //! Rule: WebKit is loaded at run time, never linked (ffi.rs); every call
 //! into it happens on the thread that runs GLib's main loop.
 
 mod ffi;
+pub mod host;
 mod platform;
 
-use std::ffi::{CStr, CString, c_int, c_uint};
+use std::cell::RefCell;
+use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 
 pub use ffi::LIB_NAME;
 use ffi::{GPointer, wpe_enum};
@@ -77,11 +81,223 @@ pub fn pixels(w: f64, h: f64, scale: f64) -> (u32, u32) {
     ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32)
 }
 
+/// Something about a view changed (gathered from WebKit's signals and handed
+/// over together from GLib's idle time, never from inside a call into
+/// WebKit, so whoever handles them may call WebKit again).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Its title, address, progress or history may have changed: ask it.
+    State(usize),
+    /// The link under the pointer (empty: none).
+    Hover(usize, String),
+    /// Its web process ended unasked.
+    Crashed(usize),
+}
+
+type OnChanges = Box<dyn FnMut(Vec<Change>)>;
+
+thread_local! {
+    static CHANGES: RefCell<Vec<Change>> = const { RefCell::new(Vec::new()) };
+    static ON_CHANGES: RefCell<Option<OnChanges>> = const { RefCell::new(None) };
+    static FLUSH_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Who hears [`Change`]s (one listener for the process).
+pub fn on_changes(f: OnChanges) {
+    ON_CHANGES.with(|c| *c.borrow_mut() = Some(f));
+}
+
+fn push_change(c: Change) {
+    CHANGES.with(|q| {
+        let mut q = q.borrow_mut();
+        if !q.contains(&c) {
+            q.push(c);
+        }
+    });
+    if !FLUSH_QUEUED.with(|f| f.replace(true)) {
+        unsafe extern "C" fn flush(_: GPointer) -> ffi::Gboolean {
+            FLUSH_QUEUED.with(|f| f.set(false));
+            let changes = CHANGES.with(|q| std::mem::take(&mut *q.borrow_mut()));
+            // Out of its cell while it runs, so it may close views (and their signals) freely.
+            let f = ON_CHANGES.with(|c| c.borrow_mut().take());
+            if let Some(mut f) = f {
+                f(changes);
+                ON_CHANGES.with(|c| {
+                    let mut c = c.borrow_mut();
+                    if c.is_none() {
+                        *c = Some(f);
+                    }
+                });
+            }
+            0
+        }
+        // SAFETY: GLib's default context; the callback takes no data.
+        unsafe { (lib().g_idle_add_full)(0, flush, std::ptr::null_mut(), None) };
+    }
+}
+
+unsafe extern "C" fn on_notify(web: GPointer, _: GPointer, _: GPointer) {
+    push_change(Change::State(web as usize));
+}
+
+/// The back-forward list changed: its view's history (`web`, the user data).
+unsafe extern "C" fn on_history(_list: GPointer, _added: GPointer, _removed: GPointer, web: GPointer) {
+    push_change(Change::State(web as usize));
+}
+
+unsafe extern "C" fn on_terminated(web: GPointer, _reason: c_uint, _: GPointer) {
+    push_change(Change::Crashed(web as usize));
+}
+
+unsafe extern "C" fn on_mouse_target(web: GPointer, hit: GPointer, _modifiers: c_uint, _: GPointer) {
+    let lib = lib();
+    // SAFETY: the hit test result WebKit passes, alive for this call.
+    let uri = unsafe {
+        if hit.is_null() || (lib.webkit_hit_test_result_context_is_link)(hit) == 0 {
+            String::new()
+        } else {
+            c_string((lib.webkit_hit_test_result_get_link_uri)(hit))
+        }
+    };
+    push_change(Change::Hover(web as usize, uri));
+}
+
+/// A C string WebKit owns, copied (null: empty).
+///
+/// # Safety
+/// `p` is null or a NUL-terminated string alive for this call.
+unsafe fn c_string(p: *const c_char) -> String {
+    if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
+}
+
+/// Connects `handler` to `signal` of `object`, with `data` as its user data.
+///
+/// # Safety
+/// `handler`'s C signature is the signal's, with the user data last.
+unsafe fn connect(object: GPointer, signal: &str, handler: ffi::Callback, data: GPointer) {
+    let s = CString::new(signal).expect("no NUL");
+    // SAFETY: per the contract.
+    unsafe { (lib().g_signal_connect_data)(object, s.as_ptr(), handler, data, std::ptr::null_mut(), 0) };
+}
+
 impl WebView {
     fn new(web: GPointer) -> WebView {
-        // SAFETY: a WebKitWebView just made on our display.
+        // SAFETY: a WebKitWebView just made on our display; each handler has
+        // its signal's signature (GObject's notify, WebKitWebView's
+        // web-process-terminated and mouse-target-changed, the back-forward
+        // list's changed); the list lives as long as the view.
+        unsafe {
+            connect(
+                web,
+                "notify",
+                std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer), ffi::Callback>(on_notify),
+                std::ptr::null_mut(),
+            );
+            connect(
+                web,
+                "web-process-terminated",
+                std::mem::transmute::<unsafe extern "C" fn(GPointer, c_uint, GPointer), ffi::Callback>(on_terminated),
+                std::ptr::null_mut(),
+            );
+            connect(
+                web,
+                "mouse-target-changed",
+                std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, c_uint, GPointer), ffi::Callback>(
+                    on_mouse_target,
+                ),
+                std::ptr::null_mut(),
+            );
+            // History has no property of the view's to notify: its list says.
+            connect(
+                (lib().webkit_web_view_get_back_forward_list)(web),
+                "changed",
+                std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer, GPointer), ffi::Callback>(
+                    on_history,
+                ),
+                web,
+            );
+        }
+        // SAFETY: as above.
         let view = unsafe { (lib().webkit_web_view_get_wpe_view)(web) };
         WebView { web, view, modifiers: 0, pointer: (0.0, 0.0) }
+    }
+
+    pub(crate) fn wpe_view(&self) -> GPointer {
+        self.view
+    }
+
+    /// The number [`Change`]s name this view by.
+    pub fn id(&self) -> usize {
+        self.web as usize
+    }
+
+    /// The address shown.
+    pub fn uri(&self) -> String {
+        // SAFETY: the view's own string, read at once.
+        unsafe { c_string((lib().webkit_web_view_get_uri)(self.web)) }
+    }
+
+    /// How far the page has loaded (0 to 1), and whether it still is.
+    pub fn progress(&self) -> (f64, bool) {
+        let lib = lib();
+        // SAFETY: our view.
+        unsafe {
+            (
+                (lib.webkit_web_view_get_estimated_load_progress)(self.web),
+                (lib.webkit_web_view_is_loading)(self.web) != 0,
+            )
+        }
+    }
+
+    /// Whether Back and Forward can go anywhere.
+    pub fn history(&self) -> (bool, bool) {
+        let lib = lib();
+        // SAFETY: our view.
+        unsafe {
+            ((lib.webkit_web_view_can_go_back)(self.web) != 0, (lib.webkit_web_view_can_go_forward)(self.web) != 0)
+        }
+    }
+
+    pub fn back(&self) {
+        // SAFETY: our view.
+        unsafe { (lib().webkit_web_view_go_back)(self.web) }
+    }
+
+    pub fn forward(&self) {
+        // SAFETY: our view.
+        unsafe { (lib().webkit_web_view_go_forward)(self.web) }
+    }
+
+    pub fn reload(&self) {
+        // SAFETY: our view.
+        unsafe { (lib().webkit_web_view_reload)(self.web) }
+    }
+
+    pub fn stop(&self) {
+        // SAFETY: our view.
+        unsafe { (lib().webkit_web_view_stop_loading)(self.web) }
+    }
+
+    /// Shows `html` as a page whose relative links are read against `base`.
+    pub fn load_html(&self, html: &str, base: &str) {
+        let (Ok(h), Ok(b)) = (CString::new(html), CString::new(base)) else { return };
+        // SAFETY: our view and C strings.
+        unsafe { (lib().webkit_web_view_load_html)(self.web, h.as_ptr(), b.as_ptr()) }
+    }
+
+    /// The page's zoom, 1.0 its own size (kept within what WebKit takes).
+    pub fn set_zoom(&self, level: f64) {
+        // SAFETY: our view.
+        unsafe { (lib().webkit_web_view_set_zoom_level)(self.web, level.clamp(0.25, 5.0)) }
+    }
+
+    /// Whether the page's scripts run.
+    pub fn set_scripts(&self, on: bool) {
+        let lib = lib();
+        // SAFETY: the view's own settings object.
+        unsafe {
+            (lib.webkit_settings_set_enable_javascript)((lib.webkit_web_view_get_settings)(self.web), on as c_int)
+        }
     }
 
     pub fn load(&self, uri: &str) {
@@ -278,45 +494,100 @@ impl WebView {
     }
 }
 
+impl Drop for WebView {
+    fn drop(&mut self) {
+        platform::forget(self.view);
+        // SAFETY: the reference g_object_new gave the platform's web_view.
+        unsafe { (lib().g_object_unref)(self.web) };
+    }
+}
+
 fn platform_keymap() -> GPointer {
     // SAFETY: our own display vfunc; it takes no display state.
     unsafe { platform::display_keymap() }
 }
 
-/// Runs GLib's main loop; `on_fd(true)` is called whenever `fd` (the
-/// server's socket) is readable, and `on_fd(false)` once at the start for
-/// what was read already (a request's wait queues the events it passed).
-/// It returns false to stop the loop.
-pub fn run(fd: std::os::fd::RawFd, mut on_fd: Box<dyn FnMut(bool) -> bool>) {
+thread_local! {
+    static LOOP: std::cell::Cell<GPointer> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+type Watch = Box<dyn FnMut(bool) -> bool>;
+type Tick = Box<dyn FnMut() -> bool>;
+
+/// Calls `f(true)` whenever `fd` is readable, or `f(false)` once when it hangs
+/// up or fails; the watch ends when `f` returns false (and after `f(false)`).
+pub fn watch(fd: std::os::fd::RawFd, f: Watch) {
+    unsafe extern "C" fn ready(_: c_int, cond: c_uint, data: GPointer) -> ffi::Gboolean {
+        // SAFETY: the box made below, alive until GLib calls drop_watch.
+        let f = unsafe { &mut *(data as *mut Watch) };
+        let ok = cond & (ffi::G_IO_HUP | ffi::G_IO_ERR) == 0;
+        (f(ok) && ok) as ffi::Gboolean
+    }
+    unsafe extern "C" fn drop_watch(data: GPointer) {
+        // SAFETY: the box made below, given back once.
+        drop(unsafe { Box::from_raw(data as *mut Watch) });
+    }
+    let data = Box::into_raw(Box::new(f)) as GPointer;
+    // SAFETY: GLib's default context; the box is ours until drop_watch.
+    unsafe { (lib().g_unix_fd_add_full)(0, fd, ffi::G_IO_IN | ffi::G_IO_HUP | ffi::G_IO_ERR, ready, data, drop_watch) };
+}
+
+/// Calls `f` every `ms` milliseconds until it returns false.
+pub fn every(ms: u32, f: Tick) {
+    unsafe extern "C" fn tick(data: GPointer) -> ffi::Gboolean {
+        // SAFETY: the box made below, alive until GLib calls drop_tick.
+        let f = unsafe { &mut *(data as *mut Tick) };
+        f() as ffi::Gboolean
+    }
+    unsafe extern "C" fn drop_tick(data: GPointer) {
+        // SAFETY: the box made below, given back once.
+        drop(unsafe { Box::from_raw(data as *mut Tick) });
+    }
+    let data = Box::into_raw(Box::new(f)) as GPointer;
+    // SAFETY: as in watch.
+    unsafe { (lib().g_timeout_add_full)(0, ms, tick, data, drop_tick) };
+}
+
+/// Runs GLib's main loop until [`quit`].
+pub fn run_loop() {
     let lib = lib();
-    /// The callback and the loop it may stop.
-    type OnFd = Option<(Box<dyn FnMut(bool) -> bool>, GPointer)>;
-    thread_local! {
-        static ON_FD: std::cell::RefCell<OnFd> = const { std::cell::RefCell::new(None) };
+    // SAFETY: GLib's default context.
+    unsafe {
+        let lp = (lib.g_main_loop_new)(std::ptr::null_mut(), 0);
+        LOOP.with(|l| l.set(lp));
+        (lib.g_main_loop_run)(lp);
+        LOOP.with(|l| l.set(std::ptr::null_mut()));
     }
-    unsafe extern "C" fn ready(_: c_int, cond: c_uint, _: GPointer) -> ffi::Gboolean {
-        let keep = ON_FD.with(|f| {
-            let mut f = f.borrow_mut();
-            let Some((cb, lp)) = f.as_mut() else { return false };
-            let keep = cond & (ffi::G_IO_HUP | ffi::G_IO_ERR) == 0 && cb(true);
-            if !keep {
-                // SAFETY: the loop made below.
-                unsafe { (platform::lib().g_main_loop_quit)(*lp) };
-            }
-            keep
-        });
-        keep as ffi::Gboolean
+}
+
+/// Ends [`run_loop`].
+pub fn quit() {
+    let lp = LOOP.with(|l| l.get());
+    if !lp.is_null() {
+        // SAFETY: the running loop.
+        unsafe { (lib().g_main_loop_quit)(lp) };
     }
-    // SAFETY: GLib's default context; our callback lives in ON_FD until the loop ends.
+}
+
+/// Runs GLib's main loop for one connection (vergence-web-view): `on_fd(true)`
+/// whenever `fd` (the server's socket) is readable, and `on_fd(false)` once at
+/// the start for what was read already (a request's wait queues the events it
+/// passed). The loop ends when it returns false or the socket hangs up.
+pub fn run(fd: std::os::fd::RawFd, mut on_fd: Box<dyn FnMut(bool) -> bool>) {
     if !on_fd(false) {
         return;
     }
-    unsafe {
-        let lp = (lib.g_main_loop_new)(std::ptr::null_mut(), 0);
-        ON_FD.with(|f| *f.borrow_mut() = Some((on_fd, lp)));
-        (lib.g_unix_fd_add)(fd, ffi::G_IO_IN | ffi::G_IO_HUP | ffi::G_IO_ERR, ready, std::ptr::null_mut());
-        (lib.g_main_loop_run)(lp);
-    }
+    watch(
+        fd,
+        Box::new(move |ok| {
+            let keep = ok && on_fd(true);
+            if !keep {
+                quit();
+            }
+            keep
+        }),
+    );
+    run_loop();
 }
 
 #[cfg(test)]

@@ -271,7 +271,7 @@ Files to open:
   [agents.rs](crates/vergence-server/src/agents.rs).
 - The small clients in
   [crates/vergence-protocol/src/bin/](crates/vergence-protocol/src/bin/):
-  `vbus`, `vtile`, `vagent`, `vergence-agent-mcp`, `vergence-screenshot`.
+  `vbus`, `vtile`, `vweb`, `vagent`, `vergence-agent-mcp`, `vergence-screenshot`.
 
 ### Untrusted files: decoding apart
 
@@ -303,6 +303,33 @@ Files to open:
 (`confine`, `decode_file`),
 [crates/vergence-pdf/src/helper.rs](crates/vergence-pdf/src/helper.rs),
 [crates/vergence-hymie/src/helper.rs](crates/vergence-hymie/src/helper.rs).
+
+### Web pages: a service and regions
+
+No program links WebKit. A program that shows a page asks the server for a
+region of its window (`WinRequest::Embed`, bus v49) and is given a one-time
+token; it hands the token to `vergence-web`, the session's web service, over
+the web protocol (vergence-protocol `web.rs`: its own owner-only socket in
+the runtime directory, a window of versions from the start, engine-neutral).
+The first program that asks starts the service; it goes a while after the
+last view closes. For each view the service makes a WebKitWebView on our own
+WPE platform and joins the region on its own server connection
+(`EmbedJoin`): its frames are attached there (GPU buffers as they are), the
+server composites them inside the program's window, under the window's glass
+band if it has one, and sends the input over the region straight to the
+service. The page's pixels never pass through the program. The service tells
+the program the title, address, progress, history and the link under the
+pointer.
+
+Files to open:
+[crates/vergence-protocol/src/web.rs](crates/vergence-protocol/src/web.rs),
+[crates/vergence-web/src/bin/vergence-web.rs](crates/vergence-web/src/bin/vergence-web.rs),
+[crates/vergence-web/src/platform.rs](crates/vergence-web/src/platform.rs),
+the server's region code in
+[crates/vergence-server/src/native.rs](crates/vergence-server/src/native.rs)
+(`EmbedJoin`) and [decor.rs](crates/vergence-server/src/decor.rs)
+(`embed_elements`). `vweb` (vergence-protocol src/bin) is the program side
+from a shell.
 
 ### Login, lock and the session
 
@@ -388,6 +415,7 @@ of its entry file saying what it is for and where to start.
 | vergence-wl | Our own Wayland client code, for the toolkit's Wayland road | `src/lib.rs` |
 | vergence-ui | A window, its input and its frames, on the native or the Wayland road | `src/lib.rs`, `src/native.rs` |
 | vergence-widgets | Widgets, layout and meaning; text areas, the Open/Save dialog, file views, app settings windows | `src/lib.rs`, `src/ui.rs` |
+| vergence-web | The web service (`vergence-web`, libexec): WPE WebKit, loaded at run time, behind a WPE platform of our own; web views filling programs' regions | `src/bin/vergence-web.rs`, `src/platform.rs` |
 | vergence-bar | The window bar: buttons, title or tabs; laid out, hit-tested and drawn for server and toolkit alike | `src/lib.rs` |
 | vergence-look | The shared look: radii, sizes, colors, light and dark | `src/lib.rs` |
 

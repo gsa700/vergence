@@ -72,7 +72,9 @@ pub const G_IO_IN: c_uint = 1;
 pub const G_IO_ERR: c_uint = 8;
 pub const G_IO_HUP: c_uint = 16;
 
-type FdFunc = unsafe extern "C" fn(fd: c_int, condition: c_uint, data: GPointer) -> Gboolean;
+pub type FdFunc = unsafe extern "C" fn(fd: c_int, condition: c_uint, data: GPointer) -> Gboolean;
+pub type SourceFunc = unsafe extern "C" fn(data: GPointer) -> Gboolean;
+pub type DestroyNotify = unsafe extern "C" fn(data: GPointer);
 pub type Callback = unsafe extern "C" fn();
 
 unsafe extern "C" {
@@ -127,7 +129,9 @@ calls! {
     g_main_loop_new: unsafe extern "C" fn(GPointer, Gboolean) -> GPointer;
     g_main_loop_run: unsafe extern "C" fn(GPointer);
     g_main_loop_quit: unsafe extern "C" fn(GPointer);
-    g_unix_fd_add: unsafe extern "C" fn(c_int, c_uint, FdFunc, GPointer) -> c_uint;
+    g_unix_fd_add_full: unsafe extern "C" fn(c_int, c_int, c_uint, FdFunc, GPointer, DestroyNotify) -> c_uint;
+    g_timeout_add_full: unsafe extern "C" fn(c_int, c_uint, SourceFunc, GPointer, DestroyNotify) -> c_uint;
+    g_idle_add_full: unsafe extern "C" fn(c_int, SourceFunc, GPointer, Option<DestroyNotify>) -> c_uint;
     g_bytes_get_data: unsafe extern "C" fn(GPointer, *mut usize) -> *const u8;
     // WPE Platform.
     wpe_display_get_type: unsafe extern "C" fn() -> GType;
@@ -176,6 +180,21 @@ calls! {
     webkit_web_view_get_settings: unsafe extern "C" fn(GPointer) -> GPointer;
     webkit_web_view_get_title: unsafe extern "C" fn(GPointer) -> *const c_char;
     webkit_settings_set_enable_smooth_scrolling: unsafe extern "C" fn(GPointer, Gboolean);
+    webkit_settings_set_enable_javascript: unsafe extern "C" fn(GPointer, Gboolean);
+    webkit_web_view_get_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_web_view_get_back_forward_list: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_get_estimated_load_progress: unsafe extern "C" fn(GPointer) -> f64;
+    webkit_web_view_is_loading: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_web_view_can_go_back: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_web_view_can_go_forward: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_web_view_go_back: unsafe extern "C" fn(GPointer);
+    webkit_web_view_go_forward: unsafe extern "C" fn(GPointer);
+    webkit_web_view_reload: unsafe extern "C" fn(GPointer);
+    webkit_web_view_stop_loading: unsafe extern "C" fn(GPointer);
+    webkit_web_view_load_html: unsafe extern "C" fn(GPointer, *const c_char, *const c_char);
+    webkit_web_view_set_zoom_level: unsafe extern "C" fn(GPointer, f64);
+    webkit_hit_test_result_context_is_link: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_hit_test_result_get_link_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
 }
 
 /// The library's name; `VERGENCE_WEBKIT_LIB` names another (a lab build).
