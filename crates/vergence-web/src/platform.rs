@@ -39,7 +39,7 @@ pub(crate) const fn class_size(vfuncs: usize) -> usize {
 }
 
 /// Where virtual function `index` of a WPE class sits in it.
-pub(crate) const fn vfunc_offset(index: usize) -> usize {
+pub const fn vfunc_offset(index: usize) -> usize {
     GOBJECT_CLASS_SIZE + index * PTR
 }
 
@@ -48,6 +48,7 @@ const DISPLAY_CONNECT: usize = 0;
 const DISPLAY_CREATE_VIEW: usize = 1;
 const DISPLAY_GET_EGL_DISPLAY: usize = 2;
 const DISPLAY_GET_KEYMAP: usize = 3;
+const DISPLAY_GET_CLIPBOARD: usize = 4;
 const DISPLAY_GET_DRM_DEVICE: usize = 8;
 const DISPLAY_CREATE_TOPLEVEL: usize = 11;
 const VIEW_RENDER_BUFFER: usize = 1;
@@ -142,7 +143,7 @@ fn cstr(s: &str) -> CString {
 /// # Safety
 /// `class` is a class structure of the size checked at registration, and
 /// `f` is a function pointer of the C signature that slot declares.
-unsafe fn set_vfunc(class: GPointer, index: usize, f: *const ()) {
+pub(crate) unsafe fn set_vfunc(class: GPointer, index: usize, f: *const ()) {
     // SAFETY: per the function's contract; the slot is pointer-aligned.
     unsafe { *((class as *mut u8).add(vfunc_offset(index)) as *mut *const ()) = f };
 }
@@ -153,6 +154,7 @@ unsafe extern "C" fn display_class_init(class: GPointer, _: GPointer) {
         set_vfunc(class, DISPLAY_CONNECT, display_connect as *const ());
         set_vfunc(class, DISPLAY_CREATE_VIEW, display_create_view as *const ());
         set_vfunc(class, DISPLAY_GET_KEYMAP, display_get_keymap as *const ());
+        set_vfunc(class, DISPLAY_GET_CLIPBOARD, crate::clipboard::display_get_clipboard as *const ());
         set_vfunc(class, DISPLAY_GET_EGL_DISPLAY, display_get_egl_display as *const ());
         set_vfunc(class, DISPLAY_GET_DRM_DEVICE, display_get_drm_device as *const ());
         set_vfunc(class, DISPLAY_CREATE_TOPLEVEL, display_create_toplevel as *const ());
@@ -177,11 +179,16 @@ unsafe extern "C" fn toplevel_class_init(class: GPointer, _: GPointer) {
 
 /// Registers a subclass of `parent` named `name`, after checking the
 /// parent's class is the size our offsets assume.
-fn register(lib: &Lib, parent: GType, name: &str, vfuncs: usize, init: crate::ffi::ClassInit) -> Result<GType, String> {
+pub(crate) fn register(
+    lib: &Lib,
+    parent: GType,
+    name: &str,
+    want: usize,
+    init: crate::ffi::ClassInit,
+) -> Result<GType, String> {
     let mut q = GTypeQuery { type_: 0, type_name: std::ptr::null(), class_size: 0, instance_size: 0 };
     // SAFETY: a valid GType and a query to fill.
     unsafe { (lib.g_type_query)(parent, &mut q) };
-    let want = class_size(vfuncs);
     if q.class_size as usize != want {
         return Err(format!(
             "this WebKit's {} class is {} bytes, vergence-web expects {want}: a WebKit version it was not written for",
@@ -214,9 +221,9 @@ fn types() -> Result<&'static Types, String> {
             let (d, v, t) =
                 unsafe { ((lib.wpe_display_get_type)(), (lib.wpe_view_get_type)(), (lib.wpe_toplevel_get_type)()) };
             Ok(Types {
-                display: register(lib, d, "VergenceWebDisplay", DISPLAY_VFUNCS, display_class_init)?,
-                view: register(lib, v, "VergenceWebView", VIEW_VFUNCS, view_class_init)?,
-                toplevel: register(lib, t, "VergenceWebToplevel", TOPLEVEL_VFUNCS, toplevel_class_init)?,
+                display: register(lib, d, "VergenceWebDisplay", class_size(DISPLAY_VFUNCS), display_class_init)?,
+                view: register(lib, v, "VergenceWebView", class_size(VIEW_VFUNCS), view_class_init)?,
+                toplevel: register(lib, t, "VergenceWebToplevel", class_size(TOPLEVEL_VFUNCS), toplevel_class_init)?,
             })
         })
         .as_ref()
@@ -466,6 +473,9 @@ impl Platform {
         if unsafe { (lib.wpe_display_connect)(display, &mut err) } == 0 {
             return Err(lib.take_error(err));
         }
+        // WebKit's pasteboard reads the primary display's clipboard: ours.
+        // SAFETY: a display just connected; WPE keeps its own reference.
+        unsafe { (lib.wpe_display_set_primary)(display) };
         crate::page::watch_downloads();
         Ok(Platform { display })
     }

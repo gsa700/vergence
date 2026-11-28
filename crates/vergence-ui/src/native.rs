@@ -1247,6 +1247,7 @@ impl<'a> Native<'a> {
                     height: height as f64,
                 },
                 crate::Embed::Remove(region) => WinRequest::EmbedRemove { window: id, region },
+                crate::Embed::Focus(region) => WinRequest::EmbedFocus { window: id, region },
             })?;
         }
         // Its app menu and bar style, when they have changed (app settings milestone 1).

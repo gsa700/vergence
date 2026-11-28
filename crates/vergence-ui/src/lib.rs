@@ -708,8 +708,17 @@ pub use vergence_protocol::window::MenuLine;
 /// no size is hidden. The native road only.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Embed {
-    Set { region: u32, x: f32, y: f32, width: f32, height: f32 },
+    Set {
+        region: u32,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
     Remove(u32),
+    /// The window's keyboard to this region (bus v51), or back to the window
+    /// itself (0).
+    Focus(u32),
 }
 /// A program with one window.
 /// A window's kind, for [`Style`].

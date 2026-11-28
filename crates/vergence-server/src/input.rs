@@ -143,7 +143,7 @@ impl Server {
                     self.input.typed_at = Some(std::time::Instant::now());
                 }
                 if let Some(w) = native {
-                    self.native_key(&w, code.raw(), pressed, serial.into(), time.millis());
+                    self.native_key(&w, code.raw(), key.sym, mods, pressed, serial.into(), time.millis());
                 }
             }
             KeyOut::Quit => self.loop_signal.stop(),

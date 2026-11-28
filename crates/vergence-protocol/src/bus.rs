@@ -108,11 +108,15 @@
 //! Version 50 (web milestone 2, the browser's frosted tabs and toolbar):
 //! `WinRequest::Glass`, the top of a window's picture frosted by the server over
 //! whatever shows there, its regions drawn behind the picture.
+//! Version 51 (web milestone 2, the browser's essentials): `WinRequest::EmbedFocus`,
+//! a window's keyboard handed to one of its regions (a page after its address is
+//! entered); and while a region has the keyboard, a key that is one of the window's
+//! own commands goes to the window as that command, not to the region.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks.
-pub const VERSION: u32 = 50;
+pub const VERSION: u32 = 51;
 
 /// Something a client can subscribe to. Values are fixed on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

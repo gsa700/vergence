@@ -72,7 +72,8 @@ use vergence_protocol::{
     window::{Buffer, Damage, SHM_ARGB8888, SHM_XRGB8888, WinEvent, WinRequest},
 };
 
-use crate::{Server, win::Win};
+use crate::{Server, shortcuts::command_for_key, win::Win};
+use vergence_seat::keyboard::Mods;
 
 /// Most windows one client may have open.
 const MAX_WINDOWS: usize = 64;
@@ -246,6 +247,9 @@ struct State {
     /// The region its keyboard goes to (the last clicked), the one the
     /// pointer is over, and the one a held button keeps.
     focus_region: Option<u32>,
+    /// Keys pressed that went to the window as its commands while a region had
+    /// its keyboard: their releases are not the region's either.
+    swallowed: std::collections::HashSet<u32>,
     pointer_region: Option<u32>,
     grab_region: Option<u32>,
     /// The top of its picture that is glass, in points (bus v50; 0: none).
@@ -288,6 +292,7 @@ impl State {
             scenes_off: None,
             regions: Vec::new(),
             focus_region: None,
+            swallowed: std::collections::HashSet::new(),
             pointer_region: None,
             grab_region: None,
             glass: 0,
@@ -855,6 +860,15 @@ impl Server {
                 if let Some(Win::Native(n)) = self.natives.get(&(client, window)) {
                     let h = if height.is_finite() { height.round().clamp(0.0, 16_384.0) as i32 } else { 0 };
                     n.state.lock().unwrap().glass = h;
+                }
+            }
+            WinRequest::EmbedFocus { window, region } => {
+                let Some(Win::Native(host)) = self.natives.get(&(client, window)).cloned() else { return };
+                let to = (region != 0).then_some(region);
+                let now = host.state.lock().unwrap().focus_region;
+                if now != to && to.is_none_or(|r| host.region_window(r).is_some()) {
+                    let serial = smithay::utils::SERIAL_COUNTER.next_serial().into();
+                    self.move_keys(&host, to, serial);
                 }
             }
             WinRequest::EmbedRemove { window, region } => {
@@ -2147,19 +2161,7 @@ impl Server {
                 }
             }
             if at != focus {
-                let has_keys = self
-                    .input
-                    .keyboard_native
-                    .as_ref()
-                    .is_some_and(|k| k.native().is_some_and(|k| std::ptr::eq(k, Arc::as_ptr(n))));
-                if has_keys {
-                    let from = n.key_target();
-                    self.bus_send(from.client, ServerMsg::Window(WinEvent::KeyboardLeave { window: from.id }));
-                }
-                n.state.lock().unwrap().focus_region = at.filter(|r| n.region_window(*r).is_some());
-                if has_keys {
-                    self.keys_enter(n, serial);
-                }
+                self.move_keys(n, at, serial);
             }
         }
         let to = at.and_then(|r| n.region_window(r)).unwrap_or_else(|| n.clone());
@@ -2225,11 +2227,54 @@ impl Server {
         self.bus_send(n.client, ServerMsg::Window(WinEvent::KeyboardLeave { window: n.id }));
     }
 
-    /// A key: the evdev code (xkb's minus 8), as Wayland sends it.
-    pub fn native_key(&mut self, w: &Win, xkb_code: u32, pressed: bool, serial: u32, time_ms: u32) {
-        let Win::Native(n) = w else { return };
-        let n = n.key_target();
+    /// `n`'s keyboard to its region `to` (filled), or to itself (None): the
+    /// one that had it is told it left, the other that it came, if `n` has the
+    /// keyboard at all (a click in a region, or `EmbedFocus`).
+    fn move_keys(&mut self, n: &Arc<NativeWindow>, to: Option<u32>, serial: u32) {
+        let has_keys = self
+            .input
+            .keyboard_native
+            .as_ref()
+            .is_some_and(|k| k.native().is_some_and(|k| std::ptr::eq(k, Arc::as_ptr(n))));
+        if has_keys {
+            let from = n.key_target();
+            self.bus_send(from.client, ServerMsg::Window(WinEvent::KeyboardLeave { window: from.id }));
+        }
+        n.state.lock().unwrap().focus_region = to.filter(|r| n.region_window(*r).is_some());
+        if has_keys {
+            self.keys_enter(n, serial);
+        }
+    }
+
+    /// A key: the evdev code (xkb's minus 8), as Wayland sends it. While one
+    /// of the window's regions has its keyboard (a browser's page), a key that
+    /// is one of the window's own commands (Ctrl+T: New tab) goes to the window
+    /// as that command, its release swallowed too; the rest go to the region.
+    pub fn native_key(
+        &mut self,
+        w: &Win,
+        xkb_code: u32,
+        sym: u32,
+        mods: Mods,
+        pressed: bool,
+        serial: u32,
+        time_ms: u32,
+    ) {
+        let Win::Native(host) = w else { return };
+        let n = host.key_target();
         let key = xkb_code.saturating_sub(8);
+        if !Arc::ptr_eq(&n, host) {
+            if pressed {
+                let (commands, terminal) = host.commands();
+                if let Some(id) = command_for_key(&commands, terminal, sym, mods) {
+                    host.state.lock().unwrap().swallowed.insert(key);
+                    self.bus_send(host.client, ServerMsg::Window(WinEvent::Command { window: host.id, id }));
+                    return;
+                }
+            } else if host.state.lock().unwrap().swallowed.remove(&key) {
+                return;
+            }
+        }
         self.bus_send(n.client, ServerMsg::Window(WinEvent::Key { window: n.id, serial, time_ms, key, pressed }));
     }
 

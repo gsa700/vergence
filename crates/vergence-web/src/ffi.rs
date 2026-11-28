@@ -294,6 +294,17 @@ calls! {
     webkit_download_cancel: unsafe extern "C" fn(GPointer);
     webkit_download_get_estimated_progress: unsafe extern "C" fn(GPointer) -> f64;
     webkit_network_error_quark: unsafe extern "C" fn() -> u32;
+    g_type_class_peek_parent: unsafe extern "C" fn(GPointer) -> GPointer;
+    g_ptr_array_new_with_free_func: unsafe extern "C" fn(Option<DestroyNotify>) -> GPointer;
+    g_ptr_array_add: unsafe extern "C" fn(GPointer, GPointer);
+    g_ptr_array_unref: unsafe extern "C" fn(GPointer);
+    g_intern_string: unsafe extern "C" fn(*const c_char) -> *const c_char;
+    wpe_display_set_primary: unsafe extern "C" fn(GPointer);
+    g_bytes_new: unsafe extern "C" fn(*const u8, usize) -> GPointer;
+    wpe_clipboard_get_type: unsafe extern "C" fn() -> GType;
+    wpe_clipboard_get_content: unsafe extern "C" fn(GPointer) -> GPointer;
+    wpe_clipboard_content_get_text: unsafe extern "C" fn(GPointer) -> *const c_char;
+    wpe_clipboard_content_get_bytes: unsafe extern "C" fn(GPointer, *const c_char) -> GPointer;
     webkit_policy_error_quark: unsafe extern "C" fn() -> u32;
 }
 

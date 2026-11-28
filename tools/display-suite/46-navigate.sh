@@ -66,6 +66,18 @@ print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))")
     check "$(yes_if "[ ${1:-0} -gt $(( ${2:-0} + 40 )) ]")" "scrolled, the red block shows through the toolbar's glass ($band)"
     vctl key Up >/dev/null; sleep 0.6
 
+    # Shortcuts while the page has the keyboard (it was just clicked): the
+    # window's own commands, sent by the server; a new tab's address field
+    # takes the typing; Ctrl+W closes it again.
+    vctl key ctrl+t >/dev/null
+    check "$(yes_if 'titled "Navigate"')" "Ctrl+T over the page opens a new tab ($(nav_title))"
+    sleep 0.4
+    vctl type "wqwq" >/dev/null; sleep 0.4
+    check "$(yes_if 'vctl tree | grep -q wqwq')" "the new tab's address field takes the typing"
+    vctl key ctrl+w >/dev/null
+    i=0; while nav_title | grep -q '^Navigate$' && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if '! nav_title | grep -q "^Navigate$"')" "Ctrl+W closes it, the first page in front again ($(nav_title))"
+
     # The address field, on the glass over the page: a click there is
     # Navigate's, not the page's, and typing lands in the field.
     vctl pointer $((ox + 300)) $((oy - 20)) >/dev/null; sleep 0.2

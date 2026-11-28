@@ -135,6 +135,17 @@ impl Host for ServerHost {
     }
 }
 
+thread_local! {
+    /// The serial of the last key or button the server sent (the clipboard's
+    /// Copy names the input it answers).
+    static LAST_INPUT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The serial of the last key or button press or release heard.
+pub fn last_input_serial() -> u32 {
+    LAST_INPUT.with(|l| l.get())
+}
+
 /// One event from the server for the view's window (`window`): its size,
 /// its frame callback, input. False: the server closed it.
 pub fn handle_event(client: &Rc<RefCell<Client>>, window: u32, view: &mut WebView, ev: WinEvent) -> bool {
@@ -148,14 +159,20 @@ pub fn handle_event(client: &Rc<RefCell<Client>>, window: u32, view: &mut WebVie
         WinEvent::PointerEnter { x, y, .. } => view.pointer_enter(0, x, y),
         WinEvent::PointerLeave { .. } => view.pointer_leave(0),
         WinEvent::PointerMotion { time_ms, x, y, .. } => view.pointer_motion(time_ms, x, y),
-        WinEvent::PointerButton { time_ms, button, pressed, .. } => view.pointer_button(time_ms, button, pressed),
+        WinEvent::PointerButton { serial, time_ms, button, pressed, .. } => {
+            LAST_INPUT.with(|l| l.set(serial));
+            view.pointer_button(time_ms, button, pressed)
+        }
         WinEvent::PointerAxis { time_ms, source, dx, dy, v120x, v120y, .. } => {
             view.scroll(time_ms, source, dx, dy, v120x, v120y)
         }
         WinEvent::KeyboardEnter { .. } => view.focus(true),
         WinEvent::KeyboardLeave { .. } => view.focus(false),
         WinEvent::Modifiers { depressed, locked, .. } => view.modifiers(depressed, locked),
-        WinEvent::Key { time_ms, key, pressed, .. } => view.key(time_ms, key, pressed),
+        WinEvent::Key { serial, time_ms, key, pressed, .. } => {
+            LAST_INPUT.with(|l| l.set(serial));
+            view.key(time_ms, key, pressed)
+        }
         _ => {}
     }
     true

@@ -81,6 +81,9 @@ struct Inner {
     /// Wakes the window (once started), so the program hears what the
     /// toolkit tells it as it hears the page.
     waker: Option<Waker>,
+    /// The keyboard to the page (true) or back to the window (false), asked
+    /// and not yet told the server.
+    keys_wanted: Option<bool>,
 }
 
 /// A web view: a handle the program keeps, shown where `web_view(&handle)`
@@ -116,6 +119,7 @@ impl WebView {
             facts: Facts::default(),
             joined: false,
             waker: None,
+            keys_wanted: None,
         })))
     }
 
@@ -196,6 +200,16 @@ impl WebView {
     /// The answer to a `Download`: where to save it, or empty to cancel.
     pub fn save_download(&self, download: u32, path: &str) {
         self.ask(WebRequest::SaveDownload { download, path: path.into() });
+    }
+
+    /// The window's keyboard to the page (a browser after its address is
+    /// entered), or back to the window (`false`: its own field takes it).
+    pub fn take_keys(&self, to_page: bool) {
+        self.0.borrow_mut().keys_wanted = Some(to_page);
+    }
+
+    pub(crate) fn keys_wanted(&self) -> Option<bool> {
+        self.0.borrow_mut().keys_wanted.take()
     }
 
     /// What the page said since last asked, for the program: everything but

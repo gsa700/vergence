@@ -559,6 +559,14 @@ impl<M: Clone> Ui<M> {
                 out.push(Embed::Remove(view.region()));
             }
         }
+        // The keyboard to a page, or back to the window, as a view asked.
+        for (view, _) in &now {
+            match view.keys_wanted() {
+                Some(true) => out.push(Embed::Focus(view.region())),
+                Some(false) => out.push(Embed::Focus(0)),
+                None => {}
+            }
+        }
         self.webs = now;
         out
     }

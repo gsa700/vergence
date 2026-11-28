@@ -94,6 +94,7 @@ mod session;
 mod session_dialog;
 mod settings;
 mod shelf;
+mod shortcuts;
 mod snap;
 mod sound;
 mod soundserver;

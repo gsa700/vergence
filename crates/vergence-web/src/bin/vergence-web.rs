@@ -315,6 +315,18 @@ impl Service {
                     eprintln!("vergence-web: the server refused something: {message}");
                 }
             }
+            // The clipboard: another program copied; another program pastes
+            // what a page here copied.
+            ServerMsg::Window(WinEvent::ClipboardOffer { kinds }) => vergence_web::clipboard::offered(&kinds),
+            ServerMsg::Window(WinEvent::ClipboardSend { kind, fd }) => {
+                use std::io::Write;
+                if let Some(bytes) = vergence_web::clipboard::local_bytes(&kind)
+                    && let Ok(own) = std::sync::Arc::try_unwrap(fd.0)
+                {
+                    let mut f = std::fs::File::from(own);
+                    let _ = f.write_all(&bytes);
+                }
+            }
             ServerMsg::Window(WinEvent::Modifiers { depressed, locked, .. }) => {
                 // The keyboard's, not a window's: every view keeps them.
                 for v in self.views.values_mut() {
@@ -557,6 +569,89 @@ fn read_program(service: &Rc<RefCell<Service>>, program: u64) -> bool {
     true
 }
 
+/// Every message read from the server and not yet handled; false if the
+/// connection broke (the service ends).
+fn drain(service: &Rc<RefCell<Service>>, server: &Rc<RefCell<Client>>) -> bool {
+    loop {
+        // The connection's borrow ends with this statement.
+        let m = server.borrow_mut().try_event();
+        match m {
+            Ok(Some(m)) => service.borrow_mut().server_event(m),
+            Ok(None) => return true,
+            Err(_) => {
+                eprintln!("vergence-web: lost the server");
+                vergence_web::quit();
+                return false;
+            }
+        }
+    }
+}
+
+/// The server's clipboard for WPE's (vergence_web::clipboard).
+struct ServerClipboard {
+    server: Rc<RefCell<Client>>,
+    service: Rc<RefCell<Service>>,
+}
+
+impl vergence_web::clipboard::Backend for ServerClipboard {
+    /// Asked of the server and waited for (WPE reads at once); what came in
+    /// meanwhile is handled from GLib's next turn.
+    fn read(&mut self, format: &str) -> Option<Vec<u8>> {
+        let reply = {
+            let mut c = self.server.try_borrow_mut().ok()?;
+            c.request(|serial| ClientMsg::Window(WinRequest::Paste { serial, kind: format.into() })).ok()?
+        };
+        let (service, server) = (self.service.clone(), self.server.clone());
+        vergence_web::every(
+            1,
+            Box::new(move || {
+                drain(&service, &server);
+                false
+            }),
+        );
+        let ServerMsg::Window(WinEvent::ClipboardData { fd, .. }) = reply else { return None };
+        read_pipe(fd)
+    }
+
+    fn offer(&mut self, formats: Vec<String>) {
+        if formats.is_empty() {
+            return;
+        }
+        let input_serial = vergence_web::host::last_input_serial();
+        if let Ok(mut c) = self.server.try_borrow_mut() {
+            let _ = c.send(&ClientMsg::Window(WinRequest::Copy { input_serial, kinds: formats }));
+        }
+    }
+}
+
+/// All a pipe holds, up to 16 MiB, giving up after 2 s of nothing.
+fn read_pipe(fd: vergence_protocol::window::Fd) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let own = std::sync::Arc::try_unwrap(fd.0).ok()?;
+    let mut f = std::fs::File::from(own);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut out = Vec::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let raw = f.as_raw_fd();
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if wait.is_zero() || !sock::poll_readable(&[Some(raw)], Some(wait)).ok()?.first().copied().unwrap_or(false) {
+            return None;
+        }
+        match f.read(&mut buf) {
+            Ok(0) => return Some(out),
+            Ok(n) => {
+                out.extend_from_slice(&buf[..n]);
+                if out.len() > 16 << 20 {
+                    return None;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}
+
 /// Ends the service before it served: said, and its socket taken away.
 fn fail(e: String) -> ! {
     eprintln!("vergence-web: {e}");
@@ -609,6 +704,12 @@ fn main() {
         vergence_web::on_changes(Box::new(move |c| service.borrow_mut().changes(c)));
     }
 
+    // The clipboard between pages and other programs: the server's.
+    vergence_web::clipboard::set_backend(Box::new(ServerClipboard {
+        server: server.clone(),
+        service: service.clone(),
+    }));
+
     // The server: its events for our regions' windows.
     {
         let service = service.clone();
@@ -617,18 +718,8 @@ fn main() {
             fd,
             Box::new(move |ok| {
                 let alive = ok && matches!(server.borrow_mut().read_ready(), Ok(true));
-                loop {
-                    // The connection's borrow ends with this statement.
-                    let m = server.borrow_mut().try_event();
-                    match m {
-                        Ok(Some(m)) => service.borrow_mut().server_event(m),
-                        Ok(None) => break,
-                        Err(_) => {
-                            eprintln!("vergence-web: lost the server");
-                            vergence_web::quit();
-                            return false;
-                        }
-                    }
+                if !drain(&service, &server) {
+                    return false;
                 }
                 if !alive {
                     eprintln!("vergence-web: the session ended");

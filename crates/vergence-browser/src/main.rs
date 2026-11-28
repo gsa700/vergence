@@ -5,26 +5,27 @@
 //! the Protection shield, the menu). Each tab is a web view
 //! (vergence_widgets::WebView) whose page vergence-web shows in a region of
 //! the window; a tab in back keeps its page in a region of no size. No
-//! bookmarks, history or Protection yet (web milestone 4); the page's own
-//! dialogs get safe answers until Navigate has dialogs of its own (an alert
-//! seen, a confirm or prompt cancelled, leaving a page allowed), permissions
-//! are denied until the shield's panel asks, downloads go to ~/Downloads.
+//! bookmarks, history or Protection yet (web milestone 4); a page's own
+//! dialogs are dialogs of the window (dialog.rs), permissions are denied
+//! until the shield's panel asks, downloads go to ~/Downloads.
 //!
 //! Program name vergence-browser, display name Navigate.
 //!
 //! Start reading: `Navigate::view`, then `woken` (what pages said).
 
 use std::cell::Cell;
-use vergence_protocol::web::{DialogKind, Policy, WebEvent};
+use vergence_protocol::web::{Policy, WebEvent};
 use vergence_ui::{AppCommand as C, Bar, BarTab, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
 
 use vergence_widgets::{
-    Element, Length, Padding, Program, Theme, WebView, Window, column, field, label, panel, row, space, stack, web_view,
+    Element, Input, Length, Padding, Program, Theme, WebView, Window, column, field, label, panel, row, space, stack,
+    web_view,
 };
 
 use vergence_browser::{download_path, downloads_dir, to_uri};
 
+mod dialog;
 mod throbber;
 use throbber::{State as Throb, throbber};
 
@@ -37,6 +38,7 @@ mod cmd {
     pub const NEW_WINDOW: u32 = 3;
     pub const RELOAD: u32 = 4;
     pub const ABOUT: u32 = 5;
+    pub const ADDRESS: u32 = 6;
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +77,8 @@ struct Navigate {
     desktop: String,
     /// The address field lets go of the keyboard (after Return: the page's).
     let_go: bool,
+    /// The address field takes the keyboard, its text chosen (Ctrl+L, a new tab).
+    to_address: bool,
 }
 
 impl Navigate {
@@ -90,6 +94,7 @@ impl Navigate {
             top: Cell::new(0.0),
             desktop: desktop_text(),
             let_go: false,
+            to_address: false,
         };
         if urls.is_empty() {
             n.open_tab(None);
@@ -116,6 +121,9 @@ impl Navigate {
                 // ground of its own, so a view with nothing loaded is see-through.
                 web.load("about:blank");
                 self.address.clear();
+                // The keyboard to the address field, for what to open.
+                web.take_keys(false);
+                self.to_address = true;
             }
         }
         self.typing = uri.is_none();
@@ -138,6 +146,7 @@ impl Navigate {
         }
         if self.front == id {
             let next = &self.tabs[i.min(self.tabs.len() - 1)];
+            next.web.take_keys(true);
             self.front = next.id;
             self.show_front_address();
         }
@@ -178,7 +187,30 @@ impl Program for Navigate {
     }
 
     fn focus_to(&mut self) -> Option<Option<String>> {
+        if std::mem::take(&mut self.to_address) {
+            self.let_go = false;
+            return Some(Some("Address".into()));
+        }
         std::mem::take(&mut self.let_go).then_some(None)
+    }
+
+    /// Its shortcuts while Navigate itself has the keyboard (the address field,
+    /// a button): while a page has it, the server sends them as commands.
+    fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
+        let Input::Key { sym, pressed: true, modifiers, .. } = input else { return None };
+        if !modifiers.ctrl || modifiers.alt || modifiers.logo || modifiers.shift {
+            return None;
+        }
+        let id = match *sym {
+            0x74 => cmd::NEW_TAB,    // t
+            0x77 => cmd::CLOSE_TAB,  // w
+            0x6c => cmd::ADDRESS,    // l
+            0x72 => cmd::RELOAD,     // r
+            0x6e => cmd::NEW_WINDOW, // n
+            _ => return None,
+        };
+        self.command(id, window);
+        Some(true)
     }
 
     fn title(&self) -> String {
@@ -222,6 +254,10 @@ impl Program for Navigate {
                 self.front = id;
                 self.show_front_address();
                 self.throb = Throb::Still;
+                // The chosen tab's page takes the keyboard (not one hidden behind it).
+                if let Some(t) = self.front_tab() {
+                    t.web.take_keys(true);
+                }
             }
             TabEvent::Close(id) => self.close_tab(id, window),
             TabEvent::CloseOthers(id) => {
@@ -322,6 +358,8 @@ impl Program for Navigate {
                 let uri = to_uri(&self.address);
                 if let Some(w) = web {
                     w.load(&uri);
+                    // Typing goes to the page from now on.
+                    w.take_keys(true);
                 }
                 self.address = uri;
                 self.typing = false;
@@ -335,16 +373,15 @@ impl Program for Navigate {
     fn woken(&mut self, window: &mut Window) -> bool {
         let mut close = Vec::new();
         let mut open = Vec::new();
+        let mut dialogs = Vec::new();
         for tab in &self.tabs {
             for e in tab.web.take_events() {
                 match e {
                     WebEvent::Address { uri, .. } if tab.id == self.front && !self.typing => self.address = uri,
                     WebEvent::NewViewRequested { uri, .. } => open.push(uri),
                     WebEvent::CloseRequested { .. } => close.push(tab.id),
-                    WebEvent::ScriptDialog { ask, kind, .. } => {
-                        // Safe answers until Navigate has dialogs of its own.
-                        let yes = matches!(kind, DialogKind::Alert | DialogKind::BeforeUnload);
-                        tab.web.answer(ask, yes, "");
+                    WebEvent::ScriptDialog { ask, kind, message, text, .. } => {
+                        dialogs.push((tab.web.clone(), ask, kind, message, text));
                     }
                     WebEvent::PermissionRequested { ask, .. } => tab.web.answer(ask, false, ""),
                     WebEvent::Download { download, name, .. } => {
@@ -360,6 +397,11 @@ impl Program for Navigate {
         }
         for uri in open {
             self.open_tab(Some(&uri));
+        }
+        // A page's dialogs, each a dialog of this window.
+        for (web, ask, kind, message, text) in dialogs {
+            let d = dialog::PageDialog::new(web, ask, kind, message, text, self.theme());
+            window.open_window(vergence_widgets::window(d));
         }
         for id in close {
             self.close_tab(id, window);
@@ -394,6 +436,7 @@ impl Program for Navigate {
                 C::role(cmd::NEW_WINDOW, Role::NewWindow),
                 C::role(cmd::CLOSE_TAB, Role::CloseTab),
                 C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
+                C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
                 C::role(cmd::ABOUT, Role::About),
             ],
         ))
@@ -412,6 +455,12 @@ impl Program for Navigate {
                 if let Some(t) = self.front_tab() {
                     t.web.reload();
                 }
+            }
+            cmd::ADDRESS => {
+                if let Some(t) = self.front_tab() {
+                    t.web.take_keys(false);
+                }
+                self.to_address = true;
             }
             cmd::ABOUT => {
                 let about = vergence_widgets::about::About::new(

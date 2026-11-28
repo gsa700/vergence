@@ -541,6 +541,15 @@ pub enum WinRequest {
         window: u32,
         height: f64,
     },
+    /// The window's keyboard to its region `region` (bus v51), as a click in
+    /// it would give it (a browser's page after its address is entered), or
+    /// back to the window itself with region 0 (its address field, by Ctrl+L
+    /// while the page had the keys). A click on the window's own widgets takes
+    /// it back too. Nothing if the region is not filled.
+    EmbedFocus {
+        window: u32,
+        region: u32,
+    },
     /// Every key to this window while it has the keyboard, the server's own
     /// shortcuts included (bus v40, remote milestone 1: Vergence Remote's
     /// viewer), or no longer. The server answers [`WinEvent::KeysCaptured`];
@@ -1152,6 +1161,7 @@ pub(crate) mod op {
     pub const EMBED_REMOVE: u16 = 133;
     pub const EMBED_JOIN: u16 = 134;
     pub const GLASS: u16 = 135;
+    pub const EMBED_FOCUS: u16 = 136;
     // Server to client.
     pub const CREATED: u16 = 100;
     pub const CONFIGURE: u16 = 101;
@@ -1714,6 +1724,11 @@ impl WinRequest {
                 e.u32(*window).f64(*height);
                 e
             }
+            WinRequest::EmbedFocus { window, region } => {
+                let mut e = Encoder::frame(op::EMBED_FOCUS);
+                e.u32(*window).u32(*region);
+                e
+            }
             WinRequest::TextPage { window, serial, node, found, offset, total, text } => {
                 let mut e = Encoder::frame(op::TEXT_PAGE);
                 e.u32(*window).u32(*serial).u64(*node).bool(*found).u32(*offset).u32(*total).str(text);
@@ -1928,6 +1943,7 @@ impl WinRequest {
             op::EMBED_REMOVE => WinRequest::EmbedRemove { window: d.u32()?, region: d.u32()? },
             op::EMBED_JOIN => WinRequest::EmbedJoin { serial: d.u32()?, window: d.u32()?, token: d.str()? },
             op::GLASS => WinRequest::Glass { window: d.u32()?, height: d.f64()? },
+            op::EMBED_FOCUS => WinRequest::EmbedFocus { window: d.u32()?, region: d.u32()? },
             op::TEXT_PAGE => {
                 let (window, serial, node, found, offset, total) =
                     (d.u32()?, d.u32()?, d.u64()?, d.bool()?, d.u32()?, d.u32()?);
@@ -2685,6 +2701,7 @@ mod tests {
             WinRequest::EmbedRemove { window: 1, region: 2 },
             WinRequest::Glass { window: 1, height: 84.0 },
             WinRequest::Glass { window: 1, height: 0.0 },
+            WinRequest::EmbedFocus { window: 1, region: 2 },
             WinRequest::EmbedJoin { serial: 9, window: 7, token: "0123456789abcdef0123456789abcdef".into() },
             WinRequest::TextPage {
                 window: 1,
