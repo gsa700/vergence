@@ -134,6 +134,16 @@ pub(crate) fn lib() -> &'static Lib {
     LIB.get().expect("WebKit opened")
 }
 
+/// WebKit opened, if it can be (without the platform: the filter store's
+/// own use, and its test).
+pub(crate) fn open_lib() -> Result<&'static Lib, String> {
+    if LIB.get().is_none() {
+        let lib = Lib::open()?;
+        let _ = LIB.set(lib);
+    }
+    Ok(lib())
+}
+
 fn cstr(s: &str) -> CString {
     CString::new(s).expect("no NUL")
 }

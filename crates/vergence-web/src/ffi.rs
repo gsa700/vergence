@@ -76,6 +76,8 @@ pub type FdFunc = unsafe extern "C" fn(fd: c_int, condition: c_uint, data: GPoin
 pub type SourceFunc = unsafe extern "C" fn(data: GPointer) -> Gboolean;
 pub type DestroyNotify = unsafe extern "C" fn(data: GPointer);
 pub type Callback = unsafe extern "C" fn();
+/// GAsyncReadyCallback: the source object, the GAsyncResult, the data.
+pub type AsyncReady = unsafe extern "C" fn(source: GPointer, result: GPointer, data: GPointer);
 
 unsafe extern "C" {
     fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
@@ -306,6 +308,23 @@ calls! {
     wpe_clipboard_content_get_text: unsafe extern "C" fn(GPointer) -> *const c_char;
     wpe_clipboard_content_get_bytes: unsafe extern "C" fn(GPointer, *const c_char) -> GPointer;
     webkit_policy_error_quark: unsafe extern "C" fn() -> u32;
+    g_bytes_unref: unsafe extern "C" fn(GPointer);
+    // Content blockers (Protection): compiled into a store on disk, added
+    // to a view's content manager.
+    webkit_user_content_filter_store_new: unsafe extern "C" fn(*const c_char) -> GPointer;
+    webkit_user_content_filter_store_save:
+        unsafe extern "C" fn(GPointer, *const c_char, GPointer, GPointer, AsyncReady, GPointer);
+    webkit_user_content_filter_store_save_finish: unsafe extern "C" fn(GPointer, GPointer, *mut *mut GError) -> GPointer;
+    webkit_user_content_filter_store_load: unsafe extern "C" fn(GPointer, *const c_char, GPointer, AsyncReady, GPointer);
+    webkit_user_content_filter_store_load_finish: unsafe extern "C" fn(GPointer, GPointer, *mut *mut GError) -> GPointer;
+    webkit_user_content_filter_store_remove: unsafe extern "C" fn(GPointer, *const c_char, GPointer, AsyncReady, GPointer);
+    webkit_user_content_filter_store_remove_finish:
+        unsafe extern "C" fn(GPointer, GPointer, *mut *mut GError) -> Gboolean;
+    webkit_user_content_filter_unref: unsafe extern "C" fn(GPointer);
+    webkit_user_content_manager_new: unsafe extern "C" fn() -> GPointer;
+    webkit_user_content_manager_add_filter: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_user_content_manager_remove_filter: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_user_content_manager_remove_all_filters: unsafe extern "C" fn(GPointer);
 }
 
 /// The library's name; `VERGENCE_WEBKIT_LIB` names another (a lab build).

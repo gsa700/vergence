@@ -16,6 +16,7 @@
 
 pub mod clipboard;
 mod ffi;
+pub mod filters;
 pub mod host;
 pub mod page;
 mod platform;

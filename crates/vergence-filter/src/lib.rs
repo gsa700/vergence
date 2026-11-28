@@ -1,0 +1,27 @@
+//! Filter lists, Protection's input (Protection milestone 1, steps 1 and 2).
+//!
+//! [`parse`] reads a list in uBlock Origin's and Adblock Plus's syntax (the
+//! EasyList family, uBlock's own lists, a person's own filters) or a hosts
+//! file into an engine-neutral model: network filters, element hiding, and
+//! page-wide exceptions. What the model cannot carry (scriptlets,
+//! redirects, procedural selectors and the like) is counted by kind, never
+//! dropped silently, so the settings page can say how much of a list is in
+//! effect.
+//!
+//! [`compile`] turns parsed lists into WebKit's content blockers (its
+//! content-extension JSON), so blocking runs inside WebKit with nothing
+//! asked of us per request. The model stays the input, so another engine
+//! can compile it its own way.
+//!
+//! Every list comes from the network: the parser is a pure function of the
+//! text, a line it cannot read is counted and skipped, and nothing panics.
+//!
+//! No dependencies (whitepaper §8, "Our own parts").
+
+pub mod compile;
+mod json;
+pub mod parse;
+mod pattern;
+
+pub use compile::{Compiled, compile};
+pub use parse::{Cosmetic, Domains, List, Network, PageException, PageKind, Party, Pattern, Types, parse};

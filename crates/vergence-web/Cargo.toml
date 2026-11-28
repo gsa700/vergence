@@ -12,3 +12,4 @@ description = "Vergence's web component: WPE WebKit behind a platform of our own
 # needs the wpewebkit package. GLib comes with it.
 [dependencies]
 vergence-protocol.workspace = true
+vergence-filter.workspace = true
