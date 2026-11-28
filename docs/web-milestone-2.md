@@ -314,6 +314,19 @@ three things are new:
   from the picture's top; the bar's inset had been taken off). Display suite
   scenario 46: the window titled from the page, the page below the toolbar
   across the window, a click reaching it, a link with a target opening a
-  tab in front with its page shown. Next in step 5: the glass (tabs and
-  toolbar frosted over the page scrolling under them), the hovered link's
-  overlay.
+  tab in front with its page shown.
+- Step 5, second part (2026-11-28): **the glass** and **the hovered link**.
+  vergence-ui `Style::glass` (points from the picture's top): sent as
+  `WinRequest::Glass` when a window is created and whenever it changes (the
+  first window's style is now kept, so its changes are told too); a window
+  with glass keeps no ground of its own on the native road (the regions
+  drawn behind its picture show where it draws nothing). Navigate's glass is
+  the bar and the toolbar (`Theme::top` + 40); its pages are laid out over
+  the whole window and each is told that height as its top inset, so a page
+  starts below the toolbar and scrolls up under the tabs and toolbar,
+  frosted (and at its top the band shows the page's background, the
+  clear-every-frame patch). The hovered link's address shows in a small
+  card at the window's bottom left while the pointer is on a link, drawn by
+  the toolkit over the page. Scenario 46 also: scrolled a little, the red
+  block shows reddened through the toolbar's glass; the hovered link's
+  card. (Every literal `vergence_ui::Style` gained `glass: 0.0`.)

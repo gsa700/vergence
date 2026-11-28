@@ -733,6 +733,13 @@ pub struct Style {
     /// whole body, joined with its bar, as macOS's Quick Look window; the
     /// window paints only what stands on the frost (an inset card).
     pub frosted: bool,
+    /// The top this many points of the picture are glass (bus v50, web
+    /// milestone 2: a browser's tabs and toolbar over its page): the server
+    /// frosts whatever shows there, the window's regions included, and draws
+    /// the regions behind the picture; the window keeps no ground of its own
+    /// on the native road, so its regions show where it draws nothing. For
+    /// a window drawing under its bar; 0: none.
+    pub glass: f64,
 }
 
 pub trait App {

@@ -41,6 +41,30 @@ print(-1, -1)")
     vctl pointer $((ox + 120)) $((oy + 190)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
     check "$(yes_if 'titled "clicked — Navigate"')" "a click on the page's link ($(nav_title))"
+    # The pointer still on the link: its address in a card at the bottom left.
+    sleep 0.6
+    s=$(shot MEM-1 hovered)
+    card=$(python3 -c "
+import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
+px = region.region(region.read('$s'), $((x + 12)), $((y + h - 16)), 80, 8)
+print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))")
+    set -- $card
+    check "$(yes_if "[ ${1:-255} -lt 235 ] || [ ${3:-255} -lt 235 ]")" "the hovered link's card at the bottom left ($card)"
+
+    # The glass: scrolled a little, the page's red block passes up under the
+    # toolbar, frosted there (reddened), not hidden.
+    vctl pointer $((ox + 700)) $((oy + 400)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.2
+    vctl key Down >/dev/null
+    sleep 0.8
+    s=$(shot MEM-1 under-glass)
+    band=$(python3 -c "
+import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
+px = region.region(region.read('$s'), $((ox + 20)), $((oy - 20)), 60, 12)
+print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))")
+    set -- $band
+    check "$(yes_if "[ ${1:-0} -gt $(( ${2:-0} + 40 )) ]")" "scrolled, the red block shows through the toolbar's glass ($band)"
+    vctl key Up >/dev/null; sleep 0.6
 
     # A link with a target: a second tab, in front.
     vctl pointer $((ox + 480)) $((oy + 190)) >/dev/null; sleep 0.2

@@ -269,11 +269,18 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
     let app_style = app.style();
     let mut first = Win::new(1, Run::Borrowed(app), size, bar_by_server);
     first.created = true;
+    // Told, so a change is told too (a glass whose height the first frame knows).
+    first.style = Some(app_style);
     if under_bar {
         client.send(&ClientMsg::Window(WinRequest::UnderBar { window: 1 })).map_err(client_error)?;
     }
     if let Some(r) = style_request(app_style, 1) {
         client.send(&ClientMsg::Window(r)).map_err(client_error)?;
+    }
+    if app_style.glass > 0.0 {
+        client
+            .send(&ClientMsg::Window(WinRequest::Glass { window: 1, height: app_style.glass }))
+            .map_err(client_error)?;
     }
     let mut n = Native {
         client,
@@ -637,6 +644,9 @@ impl<'a> Native<'a> {
                         // does, the server takes it for a dialog (no window memory).
                         let style = self.windows[i].app.get().style();
                         self.windows[i].style = Some(style);
+                        if style.glass > 0.0 {
+                            self.send(WinRequest::Glass { window, height: style.glass })?;
+                        }
                         let opened = self.windows[i].opened_by != 0;
                         if let Some(r) = style_request(style, window).or_else(|| {
                             opened.then_some(WinRequest::Style {
@@ -1248,8 +1258,11 @@ impl<'a> Native<'a> {
         }
         // Its kind, limits and frost, when they have changed since told.
         let style = self.windows[i].app.get().style();
-        if self.windows[i].style.is_some_and(|s| s != style) {
+        if let Some(told) = self.windows[i].style.filter(|s| *s != style) {
             self.windows[i].style = Some(style);
+            if told.glass != style.glass {
+                self.send(WinRequest::Glass { window: id, height: style.glass })?;
+            }
             self.send(WinRequest::Style {
                 window: id,
                 kind: style.kind,

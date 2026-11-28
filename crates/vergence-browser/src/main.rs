@@ -14,10 +14,14 @@
 //!
 //! Start reading: `Navigate::view`, then `woken` (what pages said).
 
+use std::cell::Cell;
 use vergence_protocol::web::{DialogKind, Policy, WebEvent};
 use vergence_ui::{AppCommand as C, Bar, BarTab, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
-use vergence_widgets::{Element, Length, Program, Theme, WebView, Window, column, field, stack, web_view};
+
+use vergence_widgets::{
+    Element, Length, Padding, Program, Theme, WebView, Window, column, field, label, panel, row, space, stack, web_view,
+};
 
 use vergence_browser::{download_path, downloads_dir, to_uri};
 
@@ -49,6 +53,8 @@ enum Msg {
 struct Tab {
     id: u32,
     web: WebView,
+    /// The top inset its page was told (the glass's height).
+    inset: Cell<f32>,
 }
 
 struct Navigate {
@@ -62,6 +68,9 @@ struct Navigate {
     size: (f32, f32),
     /// The throbber, following the front tab's loading.
     throb: Throb,
+    /// The bar's height the view was last built for (Theme::top): the glass
+    /// is it and the toolbar.
+    top: Cell<f32>,
 }
 
 impl Navigate {
@@ -74,6 +83,7 @@ impl Navigate {
             typing: false,
             size: (0.0, 0.0),
             throb: Throb::Still,
+            top: Cell::new(0.0),
         };
         if urls.is_empty() {
             n.open_tab(None);
@@ -98,7 +108,7 @@ impl Navigate {
             None => self.address.clear(),
         }
         self.typing = uri.is_none();
-        self.tabs.push(Tab { id, web });
+        self.tabs.push(Tab { id, web, inset: Cell::new(0.0) });
         self.front = id;
     }
 
@@ -227,17 +237,43 @@ impl Program for Navigate {
             toolbar::tool(Icon::Shield, "Protection", None),
             toolbar::tool(Icon::More, "Menu", Some(Msg::Menu)),
         ];
-        // Every tab's page is laid out; those in back at no size, so they
-        // keep their pages while hidden.
+        // The glass: the bar and the toolbar, frosted by the server over the
+        // page, which scrolls up under them (its top inset the same height).
+        self.top.set(t.top);
+        let glass = t.top + toolbar::HEIGHT;
+        // Every tab's page is laid out over the whole window, under the
+        // glass; those in back at no size, so they keep their pages hidden.
         let pages: Vec<Element<Msg>> = self
             .tabs
             .iter()
             .map(|tab| {
+                if tab.inset.get() != glass {
+                    tab.web.top_inset(glass as f64);
+                    tab.inset.set(glass);
+                }
                 let v = web_view(&tab.web);
                 if tab.id == self.front { v } else { v.width(Length::Fixed(0.0)).height(Length::Fixed(0.0)) }
             })
             .collect();
-        column(vec![toolbar::toolbar(tools, t), stack(pages).width(Length::FILL).height(Length::FILL)])
+        // The link under the pointer, in a small card at the page's bottom
+        // left while the pointer is on it (no status bar by default).
+        let hovered = if facts.hovered.is_empty() {
+            space().height(Length::Fixed(0.0))
+        } else {
+            row(vec![
+                panel(label(facts.hovered.clone()).size(12.0).elide())
+                    .color(t.card)
+                    .radius(6.0)
+                    .padding(Padding::hv(4.0, 8.0))
+                    .max_width(640.0),
+                space().width(Length::FILL),
+            ])
+            .width(Length::FILL)
+        };
+        let over = column(vec![toolbar::toolbar(tools, t), space().height(Length::FILL), hovered])
+            .width(Length::FILL)
+            .height(Length::FILL);
+        stack(vec![stack(pages).width(Length::FILL).height(Length::FILL), over])
             .width(Length::FILL)
             .height(Length::FILL)
     }
@@ -363,7 +399,13 @@ impl Program for Navigate {
     }
 
     fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style { min: (480.0, 360.0), ..Default::default() }
+        let top = self.top.get();
+        vergence_ui::Style {
+            min: (480.0, 360.0),
+            // Known once the view has been built for the bar's height.
+            glass: if top > 0.0 { (top + toolbar::HEIGHT) as f64 } else { 0.0 },
+            ..Default::default()
+        }
     }
 }
 

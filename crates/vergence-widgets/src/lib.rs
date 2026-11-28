@@ -562,6 +562,12 @@ impl<P: Program> vergence_ui::App for Host<P> {
         if self.native && self.program.style().frosted {
             return Color::rgba(0, 0, 0, 0);
         }
+        // Glass over regions (a browser's page under its tabs and toolbar):
+        // the regions are drawn behind the picture, so it keeps no ground
+        // where they are to show.
+        if self.native && self.program.style().glass > 0.0 {
+            return Color::rgba(0, 0, 0, 0);
+        }
         self.theme.ground()
     }
 

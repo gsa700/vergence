@@ -501,6 +501,7 @@ impl Program for Prefs {
             max: (900.0, 0.0),
             alone: false,
             frosted: false,
+            glass: 0.0,
         }
     }
 

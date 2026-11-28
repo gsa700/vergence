@@ -251,6 +251,7 @@ impl Program for KeepDialog {
             max: (0.0, 0.0),
             alone: false,
             frosted: false,
+            glass: 0.0,
         }
     }
     /// The countdown: a thread wakes the dialog twice a second until the
