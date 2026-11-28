@@ -182,7 +182,7 @@ fn main() {
             window: WINDOW,
             role: "main".into(),
             token: String::new(),
-            title: "Web".into(),
+            title: "Navigate".into(),
             width: size.0,
             height: size.1,
             parent: 0,
