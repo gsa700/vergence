@@ -2189,6 +2189,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-browser"
+version = "0.4.1"
+dependencies = [
+ "vergence-protocol",
+ "vergence-scene",
+ "vergence-ui",
+ "vergence-widgets",
+]
+
+[[package]]
 name = "vergence-calc"
 version = "0.4.1"
 dependencies = [

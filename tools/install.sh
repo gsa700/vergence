@@ -13,12 +13,12 @@
 #   cargo build --release
 #
 # What goes where (PREFIX=/usr/local):
-#   bin/vergence-server, vergence-term, vergence-settings, vergence-calc, vergence-quit, vergence-hw, vergence-disks, vergence-edit, vergence-closeup, vergence-reader, vergence-files, vergence-screenshot, vergence-open, vbus, vtile, vweb, vagent, vergence-agent-mcp, vnative, vsound, vshell, vergence-remote (SSH runs it for Vergence Remote), vergence-remote-probe, vergence-remote-viewer, vergence-albumwall, vctl   the programs
+#   bin/vergence-server, vergence-term, vergence-settings, vergence-calc, vergence-quit, vergence-hw, vergence-disks, vergence-edit, vergence-closeup, vergence-reader, vergence-files, vergence-screenshot, vergence-open, vbus, vtile, vweb, vagent, vergence-browser (Navigate), vergence-agent-mcp, vnative, vsound, vshell, vergence-remote (SSH runs it for Vergence Remote), vergence-remote-probe, vergence-remote-viewer, vergence-albumwall, vctl   the programs
 #   bin/vergence-session                     the session launcher (tools/vergence-session)
 #   bin/vergence -> vergence-session         start the session from a text console
 #   sbin/vergence-setup                      the system setup, run once as root (install.sh runs it with --yes)
 #   share/wayland-sessions/vergence.desktop  "Vergence" at a display manager's login screen
-#   share/applications/vergence-*.desktop    the terminal, the settings app, the calculator, Force Quit, Hardware, the text editor, FileView and its Trash window (NoDisplay: the dock's icon only), AlbumWall, for the shelf and any launcher
+#   share/applications/vergence-*.desktop    the terminal, the settings app, the calculator, Force Quit, Hardware, the text editor, FileView and its Trash window (NoDisplay: the dock's icon only), AlbumWall, Navigate, for the shelf and any launcher
 #   share/icons/hicolor/scalable/apps/       their icons (data/icons, drawn by the project)
 #   share/doc/vergence/                      LICENSE-APACHE, LICENSE-GPL, THIRD-PARTY-NOTICES.md
 #   share/vergence/words/                    the spelling list (data/words/en_US.txt, from SCOWL) and its terms
@@ -86,8 +86,8 @@ applications=$destdir$prefix/share/applications
 icons=$destdir$prefix/share/icons/hicolor/scalable/apps
 docs=$destdir$prefix/share/doc/vergence       # license and notices (the settings app's About page names it)
 docfiles="LICENSE-APACHE LICENSE-GPL THIRD-PARTY-NOTICES.md"
-programs="vergence-server vergence-term vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-screenshot vergence-open vbus vtile vweb vagent vergence-agent-mcp vnative vsound vshell vdm-try vergence-remote vergence-remote-probe vergence-remote-viewer vergence-albumwall"
-tools="vergence-term vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-trash vergence-screenshot vergence-albumwall"
+programs="vergence-server vergence-term vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-screenshot vergence-open vbus vtile vweb vergence-browser vagent vergence-agent-mcp vnative vsound vshell vdm-try vergence-remote vergence-remote-probe vergence-remote-viewer vergence-albumwall"
+tools="vergence-term vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-trash vergence-screenshot vergence-albumwall vergence-browser"
 libexec=$destdir$prefix/libexec/vergence
 sbin=$destdir$prefix/sbin
 words=$destdir$prefix/share/vergence/words

@@ -61,6 +61,12 @@ pub enum Icon {
     TextSelect,
     /// Cropping: two corners crossing (a picture's edges cut).
     Crop,
+    /// Load again: an arrow round most of a circle.
+    Reload,
+    /// A shield (a browser's protection for the site shown).
+    Shield,
+    /// More: three dots in a row (a menu).
+    More,
 }
 
 /// An icon at `size` points, in the theme's text color (dim when `dim`).
@@ -156,6 +162,34 @@ pub fn icon<M: 'static>(which: Icon, size: f32, dim: bool) -> Element<M> {
                 line!((x(3.5), 13.0), (x(9.5), 13.0));
                 line!((x(9.5), 13.0), (x(9.5), 9.0));
                 line!((x(9.5), 9.0), (x(3.5), 9.0));
+            }
+            Icon::Reload => {
+                // From the top right round to the right, three quarters of a circle.
+                let (cx, cy, rr) = (8.0f32, 8.5f32, 5.0f32);
+                let pt = |deg: f32| (cx + rr * deg.to_radians().cos(), cy - rr * deg.to_radians().sin());
+                let steps = 14;
+                for i in 0..steps {
+                    let a = 60.0 + 280.0 * i as f32 / steps as f32;
+                    let b = 60.0 + 280.0 * (i + 1) as f32 / steps as f32;
+                    line!(pt(a), pt(b));
+                }
+                // The arrowhead at the start, pointing on round.
+                let tip = pt(60.0);
+                line!(tip, (tip.0 - 3.2, tip.1 - 0.6));
+                line!(tip, (tip.0 + 0.4, tip.1 + 3.1));
+            }
+            Icon::Shield => {
+                line!((8.0, 1.5), (13.5, 3.5));
+                line!((13.5, 3.5), (13.0, 8.5));
+                line!((13.0, 8.5), (8.0, 14.5));
+                line!((8.0, 14.5), (3.0, 8.5));
+                line!((3.0, 8.5), (2.5, 3.5));
+                line!((2.5, 3.5), (8.0, 1.5));
+            }
+            Icon::More => {
+                for x in [3.0, 8.0, 13.0] {
+                    scene.fill_rounded(rect(x - 1.1, 6.9, 2.2, 2.2), 1.1 * k, ink);
+                }
             }
             Icon::Crop => {
                 line!((4.5, 1.5), (4.5, 11.5));

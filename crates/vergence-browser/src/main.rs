@@ -1,0 +1,380 @@
+//! Navigate, Vergence's web browser (web milestone 2, step 5: the skeleton).
+//!
+//! A plain Vergence window: the server draws its tabs (`Bar::Tabs`), and under
+//! them one toolbar Navigate draws (Back, Forward, Reload, the address field,
+//! the Protection shield, the menu). Each tab is a web view
+//! (vergence_widgets::WebView) whose page vergence-web shows in a region of
+//! the window; a tab in back keeps its page in a region of no size. No
+//! bookmarks, history or Protection yet (web milestone 4); the page's own
+//! dialogs get safe answers until Navigate has dialogs of its own (an alert
+//! seen, a confirm or prompt cancelled, leaving a page allowed), permissions
+//! are denied until the shield's panel asks, downloads go to ~/Downloads.
+//!
+//! Program name vergence-browser, display name Navigate (Dave, 2026-11-28).
+//!
+//! Start reading: `Navigate::view`, then `woken` (what pages said).
+
+use vergence_protocol::web::{DialogKind, Policy, WebEvent};
+use vergence_ui::{AppCommand as C, Bar, BarTab, Role, TabEvent};
+use vergence_widgets::toolbar::{self, Icon};
+use vergence_widgets::{Element, Length, Program, Theme, WebView, Window, column, field, stack, web_view};
+
+use vergence_browser::{download_path, downloads_dir, to_uri};
+
+mod throbber;
+use throbber::{State as Throb, throbber};
+
+const APP_ID: &str = "vergence-browser";
+const NAME: &str = "Navigate";
+
+mod cmd {
+    pub const NEW_TAB: u32 = 1;
+    pub const CLOSE_TAB: u32 = 2;
+    pub const NEW_WINDOW: u32 = 3;
+    pub const RELOAD: u32 = 4;
+    pub const ABOUT: u32 = 5;
+}
+
+#[derive(Debug, Clone)]
+enum Msg {
+    Back,
+    Forward,
+    Reload,
+    Stop,
+    Address(String),
+    Go,
+    Menu,
+}
+
+struct Tab {
+    id: u32,
+    web: WebView,
+}
+
+struct Navigate {
+    tabs: Vec<Tab>,
+    front: u32,
+    next_id: u32,
+    /// The address field's text, and whether it is being typed into (the
+    /// front page's address waits until it is used).
+    address: String,
+    typing: bool,
+    size: (f32, f32),
+    /// The throbber, following the front tab's loading.
+    throb: Throb,
+}
+
+impl Navigate {
+    fn new(urls: Vec<String>) -> Navigate {
+        let mut n = Navigate {
+            tabs: Vec::new(),
+            front: 0,
+            next_id: 1,
+            address: String::new(),
+            typing: false,
+            size: (0.0, 0.0),
+            throb: Throb::Still,
+        };
+        if urls.is_empty() {
+            n.open_tab(None);
+        }
+        for u in urls {
+            n.open_tab(Some(&u));
+        }
+        n
+    }
+
+    /// A new tab in front, loading `uri` (none: a blank one, its address
+    /// field ready for typing).
+    fn open_tab(&mut self, uri: Option<&str>) {
+        let web = WebView::new(Policy::default());
+        let id = self.next_id;
+        self.next_id += 1;
+        match uri {
+            Some(u) => {
+                web.load(u);
+                self.address = u.to_string();
+            }
+            None => self.address.clear(),
+        }
+        self.typing = uri.is_none();
+        self.tabs.push(Tab { id, web });
+        self.front = id;
+    }
+
+    fn front_tab(&self) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == self.front)
+    }
+
+    /// Closes tab `id` (its page goes with its region); the window when it
+    /// was the last.
+    fn close_tab(&mut self, id: u32, window: &mut Window) {
+        let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return };
+        self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            window.close();
+            return;
+        }
+        if self.front == id {
+            let next = &self.tabs[i.min(self.tabs.len() - 1)];
+            self.front = next.id;
+            self.show_front_address();
+        }
+    }
+
+    fn show_front_address(&mut self) {
+        self.address = self.front_tab().map(|t| t.web.facts().uri).unwrap_or_default();
+        self.typing = false;
+    }
+
+    fn tab_title(t: &Tab) -> String {
+        let f = t.web.facts();
+        if !f.title.is_empty() {
+            f.title
+        } else if !f.uri.is_empty() && f.uri != "about:blank" {
+            f.uri
+        } else {
+            "New Tab".into()
+        }
+    }
+}
+
+impl Program for Navigate {
+    type Message = Msg;
+
+    fn title(&self) -> String {
+        match self.front_tab().map(|t| t.web.facts().title).filter(|t| !t.is_empty()) {
+            Some(t) => format!("{t} — {NAME}"),
+            None => NAME.into(),
+        }
+    }
+
+    fn app_id(&self) -> String {
+        APP_ID.into()
+    }
+
+    fn under_bar(&self) -> bool {
+        true
+    }
+
+    fn bar(&self) -> Option<Bar> {
+        Some(Bar::Tabs {
+            tabs: self
+                .tabs
+                .iter()
+                .map(|t| BarTab {
+                    id: t.id,
+                    title: Navigate::tab_title(t),
+                    closable: true,
+                    alert: false,
+                    edited: false,
+                })
+                .collect(),
+            front: self.front,
+            plus: true,
+            accent: None,
+            menu: Vec::new(),
+        })
+    }
+
+    fn tab(&mut self, event: TabEvent, window: &mut Window) {
+        match event {
+            TabEvent::Chosen(id) => {
+                self.front = id;
+                self.show_front_address();
+                self.throb = Throb::Still;
+            }
+            TabEvent::Close(id) => self.close_tab(id, window),
+            TabEvent::CloseOthers(id) => {
+                self.tabs.retain(|t| t.id == id);
+                self.front = id;
+                self.show_front_address();
+            }
+            TabEvent::New => self.open_tab(None),
+            TabEvent::Moved { tab, to } => {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == tab) {
+                    let t = self.tabs.remove(i);
+                    let to = (to as usize).min(self.tabs.len());
+                    self.tabs.insert(to, t);
+                }
+            }
+            // Tabs between windows wait for Navigate's own windows (a page's
+            // region belongs to one window).
+            TabEvent::Out { .. } | TabEvent::Join { .. } | TabEvent::Menu { .. } => {}
+        }
+        window.redraw();
+    }
+
+    fn view(&self, t: &Theme) -> Element<Msg> {
+        let facts = self.front_tab().map(|t| t.web.facts()).unwrap_or_default();
+        let loading = facts.progress.1;
+        let tools = vec![
+            toolbar::group(vec![
+                toolbar::tool(Icon::Back, "Back", facts.back.then_some(Msg::Back)),
+                toolbar::tool(Icon::Forward, "Forward", facts.forward.then_some(Msg::Forward)),
+                if loading {
+                    toolbar::tool(Icon::Remove, "Stop", Some(Msg::Stop))
+                } else {
+                    toolbar::tool(Icon::Reload, "Reload", Some(Msg::Reload))
+                },
+            ]),
+            field(self.address.clone(), Msg::Address)
+                .placeholder("Search or enter an address")
+                .on_submit(Msg::Go)
+                .name("Address"),
+            throbber(self.throb),
+            // Protection's shield: its panel comes with Protection (milestone 4).
+            toolbar::tool(Icon::Shield, "Protection", None),
+            toolbar::tool(Icon::More, "Menu", Some(Msg::Menu)),
+        ];
+        // Every tab's page is laid out; those in back at no size, so they
+        // keep their pages while hidden.
+        let pages: Vec<Element<Msg>> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let v = web_view(&tab.web);
+                if tab.id == self.front { v } else { v.width(Length::Fixed(0.0)).height(Length::Fixed(0.0)) }
+            })
+            .collect();
+        column(vec![toolbar::toolbar(tools, t), stack(pages).width(Length::FILL).height(Length::FILL)])
+            .width(Length::FILL)
+            .height(Length::FILL)
+    }
+
+    fn update(&mut self, message: Msg, window: &mut Window) {
+        let web = self.front_tab().map(|t| t.web.clone());
+        match message {
+            Msg::Back => web.iter().for_each(WebView::back),
+            Msg::Forward => web.iter().for_each(WebView::forward),
+            Msg::Reload => web.iter().for_each(WebView::reload),
+            Msg::Stop => web.iter().for_each(WebView::stop),
+            Msg::Address(a) => {
+                self.address = a;
+                self.typing = true;
+            }
+            Msg::Go => {
+                let uri = to_uri(&self.address);
+                if let Some(w) = web {
+                    w.load(&uri);
+                }
+                self.address = uri;
+                self.typing = false;
+            }
+            // The menu: the server's, with Navigate's commands, at the button.
+            Msg::Menu => window.context_menu(self.size.0 - 30.0, toolbar::HEIGHT),
+        }
+    }
+
+    fn woken(&mut self, window: &mut Window) -> bool {
+        let mut close = Vec::new();
+        let mut open = Vec::new();
+        for tab in &self.tabs {
+            for e in tab.web.take_events() {
+                match e {
+                    WebEvent::Address { uri, .. } if tab.id == self.front && !self.typing => self.address = uri,
+                    WebEvent::NewViewRequested { uri, .. } => open.push(uri),
+                    WebEvent::CloseRequested { .. } => close.push(tab.id),
+                    WebEvent::ScriptDialog { ask, kind, .. } => {
+                        // Safe answers until Navigate has dialogs of its own.
+                        let yes = matches!(kind, DialogKind::Alert | DialogKind::BeforeUnload);
+                        tab.web.answer(ask, yes, "");
+                    }
+                    WebEvent::PermissionRequested { ask, .. } => tab.web.answer(ask, false, ""),
+                    WebEvent::Download { download, name, .. } => {
+                        let path = downloads_dir()
+                            .filter(|d| std::fs::create_dir_all(d).is_ok())
+                            .map(|d| download_path(&d, &name).to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        tab.web.save_download(download, &path);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for uri in open {
+            self.open_tab(Some(&uri));
+        }
+        for id in close {
+            self.close_tab(id, window);
+        }
+        // The throbber follows the front tab: sweeping while it loads, a
+        // glint when it has come.
+        let loading = self.front_tab().is_some_and(|t| t.web.facts().progress.1);
+        self.throb = match (self.throb, loading) {
+            (Throb::Sweeping(_), true) => self.throb,
+            (_, true) => Throb::Sweeping(std::time::Instant::now()),
+            (Throb::Sweeping(_), false) => Throb::Glinting(std::time::Instant::now()),
+            (t, false) => t,
+        };
+        // The title, the tabs' names and the toolbar follow the pages.
+        window.redraw();
+        true
+    }
+
+    fn animating(&self) -> bool {
+        self.throb.moving()
+    }
+
+    fn resized(&mut self, width: f32, height: f32) {
+        self.size = (width, height);
+    }
+
+    fn commands(&self) -> Option<(bool, Vec<C>)> {
+        Some((
+            false,
+            vec![
+                C::role(cmd::NEW_TAB, Role::NewTab).featured(),
+                C::role(cmd::NEW_WINDOW, Role::NewWindow),
+                C::role(cmd::CLOSE_TAB, Role::CloseTab),
+                C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
+                C::role(cmd::ABOUT, Role::About),
+            ],
+        ))
+    }
+
+    fn command(&mut self, id: u32, window: &mut Window) {
+        match id {
+            cmd::NEW_TAB => self.open_tab(None),
+            cmd::CLOSE_TAB => self.close_tab(self.front, window),
+            cmd::NEW_WINDOW => {
+                if let Ok(me) = std::env::current_exe() {
+                    let _ = std::process::Command::new(me).spawn();
+                }
+            }
+            cmd::RELOAD => {
+                if let Some(t) = self.front_tab() {
+                    t.web.reload();
+                }
+            }
+            cmd::ABOUT => {
+                let about = vergence_widgets::about::About::new(
+                    APP_ID,
+                    NAME,
+                    env!("CARGO_PKG_VERSION"),
+                    "Vergence's web browser: pages shown by vergence-web, WebKit kept out of the browser itself.",
+                    self.theme(),
+                );
+                window.open_window(vergence_widgets::window(about));
+            }
+            _ => {}
+        }
+        window.redraw();
+    }
+
+    fn style(&self) -> vergence_ui::Style {
+        vergence_ui::Style { min: (480.0, 360.0), ..Default::default() }
+    }
+}
+
+fn main() -> std::io::Result<()> {
+    // Addresses on the command line, each in a tab; a local path opens as a file.
+    let urls: Vec<String> = std::env::args()
+        .skip(1)
+        .map(|a| match std::fs::canonicalize(&a) {
+            Ok(p) if !a.contains("://") => format!("file://{}", p.display()),
+            _ => to_uri(&a),
+        })
+        .collect();
+    vergence_widgets::run(Navigate::new(urls), (1100, 800))
+}

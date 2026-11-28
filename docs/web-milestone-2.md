@@ -267,9 +267,53 @@ three things are new:
   suite scenario 45: the page laid out under the toolbar across the
   window, a page's alert answered by the program, a right click's menu
   opening a new view, a select list's line chosen with the keys. Tests
-  1292/1292/1277. Not yet: a dismissed menu does not tell the page (the
+  1292/1292/1277. **Correction:** step 4's commit (2a8ac47) says display
+  suite 45/45 on Hubble; Hubble's run was 44/45 (scenario 44's band check,
+  flaky there) and was not read before the commit. The cause and its fix
+  are below (WebKit's clear-every-frame patch). Not yet: a dismissed menu does not tell the page (the
   server sends nothing when a menu closes unchosen: the select stays open
   to WebKit until the next one), regions under glass (the toolkit cannot
   yet leave a region clear in its picture: no clearing operation in the
   scene; for Navigate, step 5), a view started again after the service
   went away (a region's token works once).
+- The band above the document (2026-11-28, after step 4): WebKit's
+  compositor cleared a frame only while scrolling (AcceleratedSurface's
+  clear, with an opaque background), so under a top inset the band above
+  the document, which no layer covers, kept whatever a reused buffer last
+  held (stale rows) or came out black in a new one. Our wpewebkit package's
+  second patch, `clear-every-frame.patch` (2.54.3_3, installed on techbench
+  and Hubble), clears each frame with the page's background; vergence-web
+  turns off WebKit's damage-only compositing for each view
+  (`UseDamagingInformationForCompositing`, set by name through WebKit's
+  features API, read as optional calls) so the clear covers the whole frame.
+  The band is now the page's background (white by default). Scenario 44
+  checks it white with nothing of the page left there; 5 of 5 runs passed on
+  Hubble and techbench, where it had been flaky. (A size change undone after
+  the next frame was tried first and dropped: WebKit's buffers are pooled.)
+- Step 5, first part (2026-11-28): **Navigate**, crates/vergence-browser
+  (program `vergence-browser`): the server's tabs (`Bar::Tabs`, a + for a new
+  tab, Close, Close Others, moved by dragging; tabs between windows wait),
+  each tab a `WebView`, those in back laid out at no size so they keep their
+  pages; the toolbar (vergence-widgets toolbar.rs, new icons Reload, Shield,
+  More): Back, Forward, Reload (Stop while loading), the address field
+  (`to_uri`: an address as typed, a host over HTTPS, else a DuckDuckGo
+  search), **the throbber** (throbber.rs: the icon's sextant, its index arm
+  sweeping across the arc while the front tab loads, the star glinting when
+  it has come), the shield (its panel with Protection, milestone 4), the
+  menu (the server's, with New Tab, New Window, Close Tab, Reload, About).
+  A page's new window opens a tab in front; window.close() closes its tab;
+  the page's dialogs get safe answers (an alert seen, a confirm or prompt
+  cancelled, leaving allowed) and permissions are denied until Navigate has
+  its own dialogs and the shield's panel; downloads go to ~/Downloads
+  (`download_path`: no folders in the name, nothing hidden, "(2)" when
+  taken). **The icon** (data/icons/vergence-browser.svg): a sextant taking a
+  sight of a star over a night-blue horizon, Dave's idea, our drawing, for
+  his review. The desktop entry names it Navigate (Web Browser); it does not
+  claim web links (Firefox keeps them until Dave says). vergence-ui: regions
+  are sent in the picture's points (a window drawing under its bar counts
+  from the picture's top; the bar's inset had been taken off). Display suite
+  scenario 46: the window titled from the page, the page below the toolbar
+  across the window, a click reaching it, a link with a target opening a
+  tab in front with its page shown. Next in step 5: the glass (tabs and
+  toolbar frosted over the page scrolling under them), the hovered link's
+  overlay.

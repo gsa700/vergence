@@ -1223,17 +1223,16 @@ impl<'a> Native<'a> {
             self.send(meaning_request(id, &tree))?;
             self.windows[i].meaning = Some(tree);
         }
-        // Its regions for other programs, where they moved (bus v49), from the
-        // scene's points to the window's (the scene starts below the strip
-        // under the bar).
+        // Its regions for other programs, where they moved (bus v49): in the
+        // picture's points, as the scene's are (a region of a window drawing
+        // under its bar counts from the picture's top, under the bar).
         for e in self.windows[i].app.get().embeds() {
-            let inset = self.windows[i].inset as f64;
             self.send(match e {
                 crate::Embed::Set { region, x, y, width, height } => WinRequest::Embed {
                     window: id,
                     region,
                     x: x as f64,
-                    y: y as f64 - inset,
+                    y: y as f64,
                     width: width as f64,
                     height: height as f64,
                 },

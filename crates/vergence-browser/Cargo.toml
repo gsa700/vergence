@@ -1,0 +1,22 @@
+[package]
+name = "vergence-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Navigate, Vergence's web browser: web views from vergence-web in a toolkit window with the server's tabs"
+
+# Navigate holds no engine: its pages are vergence-web's, in regions of its
+# window (web milestone 2). Its window is the toolkit's.
+[dependencies]
+vergence-protocol.workspace = true
+vergence-scene.workspace = true
+vergence-ui.workspace = true
+vergence-widgets.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vergence-browser"
+path = "src/main.rs"

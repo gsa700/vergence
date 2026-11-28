@@ -704,7 +704,7 @@ pub use vergence_protocol::window::BarStyle;
 pub use vergence_protocol::window::MenuLine;
 
 /// A region of a window another program fills (bus v49: a web view, filled
-/// by vergence-web): where it is in the scene's points, or gone. A region of
+/// by vergence-web): where it is in the scene's points (the picture's), or gone. A region of
 /// no size is hidden. The native road only.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Embed {

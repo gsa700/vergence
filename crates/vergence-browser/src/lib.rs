@@ -1,0 +1,103 @@
+//! Navigate's own logic, apart from its window (so it can be tested): what
+//! is typed into the address field, and where downloads go.
+
+use std::path::{Path, PathBuf};
+
+/// Where a search goes when the address field holds words, not an address.
+/// DuckDuckGo: Protection's design builds on it (web milestone 1).
+pub const SEARCH: &str = "https://duckduckgo.com/?q=";
+
+/// What the address field's text means: an address as it is (it names its
+/// scheme), a host to open over HTTPS (one word with a dot, `localhost`, an
+/// address with a port), or words to search for.
+pub fn to_uri(typed: &str) -> String {
+    let t = typed.trim();
+    if t.is_empty() {
+        return "about:blank".into();
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.contains("://") || ["about:", "data:", "file:", "mailto:"].iter().any(|s| lower.starts_with(s)) {
+        return t.to_string();
+    }
+    let host = t.split(['/', '?', '#']).next().unwrap_or("");
+    let one_word = !t.contains(char::is_whitespace);
+    let looks_like_host = host.contains('.')
+        || host == "localhost"
+        || host.starts_with("localhost:")
+        || host.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    if one_word && looks_like_host && !host.starts_with('.') && !host.ends_with('.') {
+        return format!("https://{t}");
+    }
+    format!("{SEARCH}{}", encode_query(t))
+}
+
+/// Words as a URL query's value: letters, digits and `-_.~` as they are,
+/// spaces as `+`, every other byte as `%XX`.
+pub fn encode_query(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Where a download named `name` is saved in `dir`: the name made safe (no
+/// folders, nothing hidden), and a number added before its extension while
+/// that name is taken ("report.pdf", "report (2).pdf").
+pub fn download_path(dir: &Path, name: &str) -> PathBuf {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim().trim_start_matches('.');
+    let base = if base.is_empty() { "download" } else { base };
+    let (stem, ext) = match base.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (base, String::new()),
+    };
+    let mut p = dir.join(base);
+    let mut n = 2;
+    while p.exists() {
+        p = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    p
+}
+
+/// The person's Downloads folder (`XDG_DOWNLOAD_DIR` is not read: the
+/// desktop's folders are fixed, as FileView's are).
+pub fn downloads_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_hosts_and_words() {
+        assert_eq!(to_uri("https://example.org/a"), "https://example.org/a");
+        assert_eq!(to_uri("  example.org  "), "https://example.org");
+        assert_eq!(to_uri("example.org/path?q=1"), "https://example.org/path?q=1");
+        assert_eq!(to_uri("localhost:8080"), "https://localhost:8080");
+        assert_eq!(to_uri("about:blank"), "about:blank");
+        assert_eq!(to_uri("file:///home/u/a.html"), "file:///home/u/a.html");
+        assert_eq!(to_uri("rust borrow checker"), format!("{SEARCH}rust+borrow+checker"));
+        assert_eq!(to_uri("what is 2+2?"), format!("{SEARCH}what+is+2%2B2%3F"));
+        assert_eq!(to_uri("vergence"), format!("{SEARCH}vergence"));
+        assert_eq!(to_uri(""), "about:blank");
+    }
+
+    #[test]
+    fn download_names() {
+        let dir = std::env::temp_dir().join(format!("navigate-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(download_path(&dir, "report.pdf"), dir.join("report.pdf"));
+        std::fs::write(dir.join("report.pdf"), b"x").unwrap();
+        assert_eq!(download_path(&dir, "report.pdf"), dir.join("report (2).pdf"));
+        assert_eq!(download_path(&dir, "../../etc/passwd"), dir.join("passwd"));
+        assert_eq!(download_path(&dir, ".bashrc"), dir.join("bashrc"));
+        assert_eq!(download_path(&dir, ""), dir.join("download"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
