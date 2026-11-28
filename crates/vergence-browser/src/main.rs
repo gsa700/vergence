@@ -71,6 +71,10 @@ struct Navigate {
     /// The bar's height the view was last built for (Theme::top): the glass
     /// is it and the toolbar.
     top: Cell<f32>,
+    /// desktop.toml's text, for the look (read once, at the start).
+    desktop: String,
+    /// The address field lets go of the keyboard (after Return: the page's).
+    let_go: bool,
 }
 
 impl Navigate {
@@ -84,6 +88,8 @@ impl Navigate {
             size: (0.0, 0.0),
             throb: Throb::Still,
             top: Cell::new(0.0),
+            desktop: desktop_text(),
+            let_go: false,
         };
         if urls.is_empty() {
             n.open_tab(None);
@@ -154,8 +160,26 @@ impl Navigate {
     }
 }
 
+/// desktop.toml's text (the look the person chose), or nothing.
+fn desktop_text() -> String {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")));
+    dir.and_then(|d| std::fs::read_to_string(d.join("vergence/desktop.toml")).ok()).unwrap_or_default()
+}
+
 impl Program for Navigate {
     type Message = Msg;
+
+    /// The desktop's look; no spelling marks (addresses are not words, as
+    /// FileView's names are not).
+    fn theme(&self) -> Theme {
+        Theme { spell: false, ..Theme::from_desktop(&self.desktop, false, "[browser]") }
+    }
+
+    fn focus_to(&mut self) -> Option<Option<String>> {
+        std::mem::take(&mut self.let_go).then_some(None)
+    }
 
     fn title(&self) -> String {
         match self.front_tab().map(|t| t.web.facts().title).filter(|t| !t.is_empty()) {
@@ -301,6 +325,7 @@ impl Program for Navigate {
                 }
                 self.address = uri;
                 self.typing = false;
+                self.let_go = true;
             }
             // The menu: the server's, with Navigate's commands, at the button.
             Msg::Menu => window.context_menu(self.size.0 - 30.0, toolbar::HEIGHT),
