@@ -3,7 +3,8 @@
 # (Back, Forward, Up, the path in its box, the views, New Folder, the
 # filter); the sidebar's three sections; the list grouped by kind under
 # headings; the free space in the status line; a third folder handed over
-# joins the window as a tab; F2 makes a name a field in its row.
+# joins the window as a tab; F2 makes a name a field in its row; New Folder
+# makes the folder at once, its name a field ready to type over.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     home=$HOME/.cache/vergence-headless/home
@@ -38,5 +39,12 @@ scenario() {
     vctl focus "$w" >/dev/null; vctl key F2 >/dev/null; sleep 0.8
     check "$(yes_if "vctl tree '$w' | grep -q 'text field \"New name\" = \"notes.txt\"'")" "F2: the name a field in its row"
     vctl key Escape >/dev/null; sleep 0.5
+    # New Folder: made at once in the folder shown, its name a field in its
+    # row ready to type over; what is typed renames it.
+    vctl key ctrl+shift+n >/dev/null; sleep 0.8
+    check "$(yes_if "[ -d '$d/one/New folder' ]")" "New Folder makes the folder at once"
+    check "$(yes_if "vctl tree '$w' | grep -q 'text field \"New name\" = \"New folder\"'")" "its name a field in its row"
+    vctl key ctrl+a >/dev/null; vctl type "drafts" >/dev/null; vctl key Return >/dev/null; sleep 0.8
+    check "$(yes_if "[ -d '$d/one/drafts' ] && [ ! -e '$d/one/New folder' ]")" "the name typed there renames it"
     shot MEM-1 end >/dev/null
 }

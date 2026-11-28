@@ -197,6 +197,27 @@ impl Viewer {
         self.read_all();
     }
 
+    /// A new folder made at once in the folder shown ("New folder", or
+    /// "New folder 2" when that is taken), chosen, its name a field in its row
+    /// ready to type over, as Finder and Explorer do; Escape keeps the name.
+    pub(crate) fn new_folder_in_place(&mut self) {
+        let Some(dir) = self.here() else { return };
+        let to = dir.join(ops::free_name("New folder", |x| dir.join(x).symlink_metadata().is_ok()));
+        match std::fs::create_dir(&to) {
+            Ok(()) => {
+                self.shared.borrow_mut().undo.push(ops::Done::NewFolder(to.clone()));
+                self.read_all();
+                if let Some(t) = self.front_mut() {
+                    t.chosen = vec![to.clone()];
+                    t.cursor = Some(to.clone());
+                    t.turn += 1;
+                }
+                self.start_rename(to);
+            }
+            Err(e) => self.notice = Some(format!("It could not be done: {}", files::plain(&e))),
+        }
+    }
+
     /// The name strip's Enter: the folder made, or the file renamed.
     pub(crate) fn name_done(&mut self) {
         let Some(n) = self.naming.take() else { return };

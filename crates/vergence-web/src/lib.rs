@@ -458,6 +458,21 @@ impl WebView {
     }
 
     pub fn pointer_button(&mut self, time: u32, evdev: u32, pressed: bool) {
+        // The mouse's side buttons (BTN_SIDE, BTN_EXTRA) go back and forward
+        // in the page's history, as in every browser; WebKit leaves them to us.
+        match evdev {
+            0x113 => {
+                return if pressed {
+                    self.back()
+                };
+            }
+            0x114 => {
+                return if pressed {
+                    self.forward()
+                };
+            }
+            _ => {}
+        }
         let Some(button) = wpe_button(evdev) else { return };
         let bit = wpe_enum::MODIFIER_BUTTON1 << (button.min(5) - 1);
         let (x, y) = self.pointer;

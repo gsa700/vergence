@@ -14,7 +14,7 @@ const SWEEP: f32 = 1.6;
 /// How long the star glints after a page has come.
 pub const GLINT: Duration = Duration::from_millis(700);
 /// The toolbar's square for it.
-const SIZE: f32 = 30.0;
+const SIZE: f32 = 36.0;
 
 /// What the throbber shows.
 #[derive(Debug, Clone, Copy, PartialEq)]

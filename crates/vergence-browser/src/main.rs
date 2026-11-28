@@ -23,7 +23,7 @@ use vergence_widgets::{
     web_view,
 };
 
-use vergence_browser::{download_path, downloads_dir, to_uri};
+use vergence_browser::{download_path, downloads_dir, parse_session, session_text, to_uri};
 
 mod dialog;
 mod throbber;
@@ -79,6 +79,10 @@ struct Navigate {
     let_go: bool,
     /// The address field takes the keyboard, its text chosen (Ctrl+L, a new tab).
     to_address: bool,
+    /// The session file as last written (written again only when it changes).
+    kept: String,
+    /// The session told us it is ending (the window's close is not the person's).
+    ending: Option<std::time::Instant>,
 }
 
 impl Navigate {
@@ -95,14 +99,43 @@ impl Navigate {
             desktop: desktop_text(),
             let_go: false,
             to_address: false,
+            kept: String::new(),
+            ending: None,
+        };
+        // Nothing asked: the tabs of the last session, if it ended from
+        // outside (a logout, a crash), else one new tab.
+        let (urls, front) = if urls.is_empty() && vergence_widgets::session::restore() {
+            session_path().and_then(|p| std::fs::read_to_string(p).ok()).map_or((vec![], 0), |t| parse_session(&t))
+        } else {
+            (urls, usize::MAX)
         };
         if urls.is_empty() {
             n.open_tab(None);
         }
-        for u in urls {
-            n.open_tab(Some(&u));
+        for u in &urls {
+            n.open_tab(Some(u));
+        }
+        if let Some(t) = n.tabs.get(front) {
+            n.front = t.id;
+            n.show_front_address();
         }
         n
+    }
+
+    /// The tabs as the session file keeps them, written when they changed.
+    fn keep(&mut self) {
+        let Some(path) = session_path() else { return };
+        let tabs: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|t| t.web.facts().uri)
+            .map(|u| if u.is_empty() { "about:blank".into() } else { u })
+            .collect();
+        let front = self.tabs.iter().position(|t| t.id == self.front).unwrap_or(0);
+        let text = session_text(&tabs, front);
+        if text != self.kept && vergence_widgets::session::write_private(&path, &text).is_ok() {
+            self.kept = text;
+        }
     }
 
     /// A new tab in front, loading `uri` (none: a blank one, its address
@@ -169,6 +202,50 @@ impl Navigate {
     }
 }
 
+/// Navigate's toolbar: the shared toolbar's look, larger (the address is
+/// read and typed all day): the strip's height below the bar, a tool's
+/// square, its icon, the address field's height.
+const BAR_H: f32 = 48.0;
+const TOOL: f32 = 36.0;
+const ICON: f32 = 20.0;
+const FIELD_H: f32 = 34.0;
+
+/// A tool of Navigate's toolbar (toolbar::tool, larger).
+fn tool(which: Icon, name: &str, on: Option<Msg>) -> Element<Msg> {
+    let b = vergence_widgets::button(toolbar::icon(which, ICON, on.is_none()))
+        .look(vergence_widgets::ButtonLook::Plain)
+        .padding(Padding::all(0.0))
+        .width(Length::Fixed(TOOL))
+        .height(Length::Fixed(TOOL))
+        .name(name);
+    match on {
+        Some(m) => b.on_press(m),
+        None => b,
+    }
+}
+
+/// The strip under the bar (toolbar::toolbar, taller): reaching up under the
+/// bar by `t.top`, so it and the bar are one band of glass.
+fn nav_toolbar(items: Vec<Element<Msg>>, t: &Theme) -> Element<Msg> {
+    let shade = vergence_scene::Color { a: if t.dark { 26 } else { 16 }, ..t.text };
+    panel(
+        row(items)
+            .spacing(10.0)
+            .align(vergence_widgets::Align::Center)
+            .width(Length::FILL)
+            .height(Length::Fixed(BAR_H)),
+    )
+    .color(shade)
+    .radius(0.0)
+    .padding(Padding { top: t.top, bottom: 0.0, left: 10.0, right: 10.0 })
+    .width(Length::FILL)
+}
+
+/// Where Navigate keeps its tabs for the next start.
+fn session_path() -> Option<std::path::PathBuf> {
+    vergence_widgets::session::state_dir().map(|d| d.join("navigate-tabs"))
+}
+
 /// desktop.toml's text (the look the person chose), or nothing.
 fn desktop_text() -> String {
     let dir = std::env::var_os("XDG_CONFIG_HOME")
@@ -183,7 +260,9 @@ impl Program for Navigate {
     /// The desktop's look; no spelling marks (addresses are not words, as
     /// FileView's names are not).
     fn theme(&self) -> Theme {
-        Theme { spell: false, ..Theme::from_desktop(&self.desktop, false, "[browser]") }
+        let t = Theme::from_desktop(&self.desktop, false, "[browser]");
+        // A point larger: the address is read and typed all day.
+        Theme { spell: false, text_size: t.text_size + 1.0, ..t }
     }
 
     fn focus_to(&mut self) -> Option<Option<String>> {
@@ -285,27 +364,29 @@ impl Program for Navigate {
         let loading = facts.progress.1;
         let tools = vec![
             toolbar::group(vec![
-                toolbar::tool(Icon::Back, "Back", facts.back.then_some(Msg::Back)),
-                toolbar::tool(Icon::Forward, "Forward", facts.forward.then_some(Msg::Forward)),
+                tool(Icon::Back, "Back", facts.back.then_some(Msg::Back)),
+                tool(Icon::Forward, "Forward", facts.forward.then_some(Msg::Forward)),
                 if loading {
-                    toolbar::tool(Icon::Remove, "Stop", Some(Msg::Stop))
+                    tool(Icon::Remove, "Stop", Some(Msg::Stop))
                 } else {
-                    toolbar::tool(Icon::Reload, "Reload", Some(Msg::Reload))
+                    tool(Icon::Reload, "Reload", Some(Msg::Reload))
                 },
             ]),
             field(self.address.clone(), Msg::Address)
                 .placeholder("Search or enter an address")
                 .on_submit(Msg::Go)
-                .name("Address"),
-            throbber(self.throb),
+                .name("Address")
+                .height(Length::Fixed(FIELD_H)),
             // Protection's shield: its panel comes with Protection (milestone 4).
-            toolbar::tool(Icon::Shield, "Protection", None),
-            toolbar::tool(Icon::More, "Menu", Some(Msg::Menu)),
+            tool(Icon::Shield, "Protection", None),
+            tool(Icon::More, "Menu", Some(Msg::Menu)),
+            // The throbber at the far right.
+            throbber(self.throb),
         ];
         // The glass: the bar and the toolbar, frosted by the server over the
         // page, which scrolls up under them (its top inset the same height).
         self.top.set(t.top);
-        let glass = t.top + toolbar::HEIGHT;
+        let glass = t.top + BAR_H;
         // Every tab's page is laid out over the whole window, under the
         // glass; those in back at no size, so they keep their pages hidden.
         let pages: Vec<Element<Msg>> = self
@@ -335,7 +416,7 @@ impl Program for Navigate {
             ])
             .width(Length::FILL)
         };
-        let over = column(vec![toolbar::toolbar(tools, t), space().height(Length::FILL), hovered])
+        let over = column(vec![nav_toolbar(tools, t), space().height(Length::FILL), hovered])
             .width(Length::FILL)
             .height(Length::FILL);
         stack(vec![stack(pages).width(Length::FILL).height(Length::FILL), over])
@@ -366,7 +447,7 @@ impl Program for Navigate {
                 self.let_go = true;
             }
             // The menu: the server's, with Navigate's commands, at the button.
-            Msg::Menu => window.context_menu(self.size.0 - 30.0, toolbar::HEIGHT),
+            Msg::Menu => window.context_menu(self.size.0 - 2.0 * TOOL, BAR_H),
         }
     }
 
@@ -415,9 +496,29 @@ impl Program for Navigate {
             (Throb::Sweeping(_), false) => Throb::Glinting(std::time::Instant::now()),
             (t, false) => t,
         };
+        self.keep();
         // The title, the tabs' names and the toolbar follow the pages.
         window.redraw();
         true
+    }
+
+    fn session_ending(&mut self) {
+        self.ending = Some(std::time::Instant::now());
+        self.keep();
+    }
+
+    /// Closed by the person: the next start is a new tab, not these.
+    fn closed(&mut self) {
+        if !vergence_widgets::session::ending(self.ending)
+            && let Some(p) = session_path()
+        {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Its bar in its own style, so the glass and what stands on it agree.
+    fn bar_style(&self) -> Option<vergence_ui::BarStyle> {
+        Some(if self.theme().dark { vergence_ui::BarStyle::Dark } else { vergence_ui::BarStyle::Light })
     }
 
     fn animating(&self) -> bool {
@@ -482,7 +583,7 @@ impl Program for Navigate {
         vergence_ui::Style {
             min: (480.0, 360.0),
             // Known once the view has been built for the bar's height.
-            glass: if top > 0.0 { (top + toolbar::HEIGHT) as f64 } else { 0.0 },
+            glass: if top > 0.0 { (top + BAR_H) as f64 } else { 0.0 },
             ..Default::default()
         }
     }

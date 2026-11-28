@@ -212,11 +212,7 @@ impl Viewer {
                     self.start_rename(one.clone());
                 }
             }
-            cmd::NEW_FOLDER => {
-                if self.here().is_some() {
-                    self.naming = Some(Naming { rename: None, text: "New folder".into(), file: false });
-                }
-            }
+            cmd::NEW_FOLDER => self.new_folder_in_place(),
             cmd::TRASH => self.trash_chosen(),
             cmd::DELETE => {
                 let paths = self.chosen_paths();

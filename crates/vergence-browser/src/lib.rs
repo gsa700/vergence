@@ -70,9 +70,41 @@ pub fn downloads_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads"))
 }
 
+/// The tabs kept for the next start (their addresses in order, which is in
+/// front), as the session file holds them: "front N", then one address a line.
+pub fn session_text(tabs: &[String], front: usize) -> String {
+    let mut t = format!("front {front}\n");
+    for u in tabs {
+        // An address never holds a line break; one that did is not kept.
+        if !u.contains(['\n', '\r']) {
+            t.push_str(u);
+            t.push('\n');
+        }
+    }
+    t
+}
+
+/// The tabs a session file kept, and which was in front (within them).
+pub fn parse_session(text: &str) -> (Vec<String>, usize) {
+    let mut lines = text.lines();
+    let front = lines.next().and_then(|l| l.strip_prefix("front ")).and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    let tabs: Vec<String> = lines.map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+    let front = front.min(tabs.len().saturating_sub(1));
+    (tabs, front)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_kept_and_read() {
+        let tabs = vec!["https://example.org/".to_string(), "about:blank".to_string()];
+        let t = session_text(&tabs, 1);
+        assert_eq!(parse_session(&t), (tabs, 1));
+        assert_eq!(parse_session("front 9\nhttps://a.example/\n"), (vec!["https://a.example/".to_string()], 0));
+        assert_eq!(parse_session(""), (vec![], 0));
+    }
 
     #[test]
     fn addresses_hosts_and_words() {
