@@ -705,7 +705,7 @@ Dave's Pi 5: **8 GB, PoE HAT, NVMe**. A spike once the browser settles:
 Vergence on 64-bit ARM, Linux only for now (FreeBSD's Pi 5 support has no
 GPU driver yet, as far as we know). **The base: Raspberry Pi OS Lite
 (64-bit, headless)** (Dave, 2026-11-28), then Vergence installed by a script
-there: the first of the installer's back ends beyond Void and FrereBSD
+there: the first of the installer's back ends beyond Void and FreeBSD
 (docs/release-pathway.md §4.5). Raspberry Pi's own kernel, firmware, NVMe
 boot, PoE HAT fan and the Mesa v3d it maintains, so the first look tests our
 GPU path against the driver the hardware is tuned for. Our side: built and
