@@ -1,0 +1,28 @@
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+@@ -1108,10 +1108,11 @@
+     if (backgroundColor && !backgroundColor->isOpaque())
+         return SK_ColorTRANSPARENT;
+ 
+-    if (reasons.contains(CompositionReason::AsyncScrolling))
+-        return backgroundColor ? SkColor(*backgroundColor) : SK_ColorWHITE;
+-
+-    return std::nullopt;
++    // Vergence: cleared every frame, not only while scrolling: what the
++    // layers do not cover (the band above the document under a program's
++    // obscured content insets) would keep a reused buffer's old pixels.
++    UNUSED_PARAM(reasons);
++    return backgroundColor ? SkColor(*backgroundColor) : SK_ColorWHITE;
+ }
+ 
+ void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reasons)
+@@ -1131,7 +1132,8 @@
+         return;
+     }
+ 
+-    if (reasons.contains(CompositionReason::AsyncScrolling)) {
++    // Vergence: every frame (see skiaClearColor).
++    {
+         if (backgroundColor) {
+             auto [r, g, b, a] = backgroundColor->toResolvedColorComponentsInColorSpace(WebCore::ColorSpace::SRGB);
+             glClearColor(r, g, b, a);

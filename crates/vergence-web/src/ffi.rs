@@ -146,6 +146,13 @@ optional_calls! {
     webkit_web_view_set_obscured_content_insets: unsafe extern "C" fn(GPointer, f64, f64, f64, f64);
     webkit_user_media_permission_is_for_display_device: unsafe extern "C" fn(GPointer) -> Gboolean;
     webkit_clipboard_permission_request_get_type: unsafe extern "C" fn() -> GType;
+    // WebKit's features by name (2.42 and later).
+    webkit_settings_get_all_features: unsafe extern "C" fn() -> GPointer;
+    webkit_feature_list_get_length: unsafe extern "C" fn(GPointer) -> usize;
+    webkit_feature_list_get: unsafe extern "C" fn(GPointer, usize) -> GPointer;
+    webkit_feature_list_unref: unsafe extern "C" fn(GPointer);
+    webkit_feature_get_identifier: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_settings_set_feature_enabled: unsafe extern "C" fn(GPointer, GPointer, Gboolean);
 }
 
 /// WebKitRectangle (WPE): a rectangle in the view's points.

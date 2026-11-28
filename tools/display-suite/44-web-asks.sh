@@ -127,9 +127,9 @@ print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))"
     mark=$(mean "$s" $((x + 20 + 450)) $((y + 20 + 160)) 60 20)
     stale=$(mean "$s" $((x + 20 + 450)) $((y + 20 + 60)) 60 20)
     check "$(yes_if "near_color '$mark' 255 153 0")" "the orange mark moved down too ($mark)"
-    # (The band itself is black: WebKit paints nothing above the document,
-    # whatever the view's background; for Navigate's glass, step 5.)
-    check "$(yes_if "! near_color '$stale' 255 153 0")" "and nothing of it left in the band ($stale)"
+    # The band above the document is the page's background, cleared each
+    # frame (our wpewebkit package's clear-every-frame patch, 2.54.3_3).
+    check "$(yes_if "near_color '$stale' 255 255 255")" "and the band above the page white, nothing of it left there ($stale)"
 
     # A load that fails.
     echo "load http://nowhere.invalid/" >&9

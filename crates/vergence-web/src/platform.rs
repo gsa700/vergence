@@ -481,6 +481,12 @@ impl Platform {
         };
         // SAFETY: the view's own settings object.
         unsafe { (lib.webkit_settings_set_enable_smooth_scrolling)((lib.webkit_web_view_get_settings)(web), 0) };
+        // Every frame composited whole: with only the damaged parts redrawn,
+        // what WebKit never paints (the band above the document under a
+        // program's glass) keeps whatever a reused buffer last held (stale
+        // rows; Hubble, 2026-11-28). The rectangles that changed are still
+        // told to the server.
+        set_feature(web, "UseDamagingInformationForCompositing", false);
         let view = crate::WebView::new(web);
         VIEWS.with(|v| {
             v.borrow_mut().insert(
@@ -489,6 +495,38 @@ impl Platform {
             )
         });
         view
+    }
+}
+
+/// Turns one of WebKit's features (by its identifier) on or off for `web`;
+/// nothing if this WebKit lacks the feature or the calls.
+fn set_feature(web: GPointer, identifier: &str, on: bool) {
+    let o = &lib().optional;
+    let (Some(all), Some(len), Some(get), Some(unref), Some(id), Some(set)) = (
+        o.webkit_settings_get_all_features,
+        o.webkit_feature_list_get_length,
+        o.webkit_feature_list_get,
+        o.webkit_feature_list_unref,
+        o.webkit_feature_get_identifier,
+        o.webkit_settings_set_feature_enabled,
+    ) else {
+        return;
+    };
+    // SAFETY: WebKit's feature list, read and let go; the view's settings.
+    unsafe {
+        let list = all();
+        if list.is_null() {
+            return;
+        }
+        for i in 0..len(list) {
+            let f = get(list, i);
+            let name = id(f);
+            if !name.is_null() && CStr::from_ptr(name).to_bytes() == identifier.as_bytes() {
+                set((lib().webkit_web_view_get_settings)(web), f, on as Gboolean);
+                break;
+            }
+        }
+        unref(list);
     }
 }
 

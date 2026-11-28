@@ -16,9 +16,12 @@
 # dependency: the vergence package lists wpewebkit in its depends.
 # patches/obscured-content-insets.patch exposes WebKit's own obscured content
 # insets (pages scrolling under a frosted toolbar; the inset spike, 2026-11-28).
+# patches/clear-every-frame.patch clears each frame with the page's
+# background, not only while scrolling: the band above the document under
+# those insets kept a reused buffer's old pixels (web milestone 2, step 3).
 pkgname=wpewebkit
 version=2.54.3
-revision=2
+revision=3
 build_style=cmake
 configure_args="-DPORT=WPE -DCMAKE_SKIP_RPATH=ON
  -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF

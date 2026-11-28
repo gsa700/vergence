@@ -648,16 +648,10 @@ impl WebView {
     /// below them and scrolls under them. False: this WebKit lacks our patch.
     pub fn set_top_inset(&self, points: f64) -> bool {
         let Some(f) = lib().optional.webkit_web_view_set_obscured_content_insets else { return false };
-        // SAFETY: our view; the patch's function.
+        // SAFETY: our view; the patch's function. (The band above the
+        // document is cleared with the page's background each frame: our
+        // package's clear-every-frame patch, with whole frames composited.)
         unsafe { f(self.web, points.max(0.0), 0.0, 0.0, 0.0) };
-        // WebKit draws again only what the page's new layout touches, and
-        // never the band above the document: what the last frames showed
-        // there would stay. A size change, undone at once, draws it all.
-        let (w, h, scale) = self.size;
-        if w > 1.0 && h > 1.0 {
-            self.resize(w, h - 1.0, scale);
-            self.resize(w, h, scale);
-        }
         true
     }
 
