@@ -2091,7 +2091,9 @@ impl Server {
     /// The filled region of `host` at a point of the desktop (the last made
     /// in front), its window, and the point in that window's units. Regions
     /// are in the host's picture's points, which start `inset` above the
-    /// place the server's bar leaves for the window.
+    /// place the server's bar leaves for the window. None over the host's
+    /// glass (bus v50): what stands on it is the host's (a browser's toolbar
+    /// over its page), though the region shows beneath it.
     fn region_at(
         &self,
         host: &Arc<NativeWindow>,
@@ -2099,6 +2101,9 @@ impl Server {
     ) -> Option<(u32, Arc<NativeWindow>, (f64, f64))> {
         let (x, y) = self.native_local(host, pos);
         let y = y + host.inset() as f64;
+        if y < host.glass() as f64 {
+            return None;
+        }
         let s = host.state.lock().unwrap();
         s.regions.iter().rev().find_map(|r| {
             let Some(Win::Native(e)) = &r.joined else { return None };

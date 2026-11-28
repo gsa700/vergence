@@ -66,6 +66,14 @@ print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))")
     check "$(yes_if "[ ${1:-0} -gt $(( ${2:-0} + 40 )) ]")" "scrolled, the red block shows through the toolbar's glass ($band)"
     vctl key Up >/dev/null; sleep 0.6
 
+    # The address field, on the glass over the page: a click there is
+    # Navigate's, not the page's, and typing lands in the field.
+    vctl pointer $((ox + 300)) $((oy - 20)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.3
+    vctl type "zqzq" >/dev/null; sleep 0.4
+    check "$(yes_if 'vctl tree | grep -q zqzq')" "a click on the address field over the page, and typing there, are Navigate's"
+    vctl key Escape >/dev/null
+
     # A link with a target: a second tab, in front.
     vctl pointer $((ox + 480)) $((oy + 190)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
