@@ -123,8 +123,10 @@ pub struct Decor {
     mark: Id,
     /// The shade over a parent a modal dialog blocks (dialogs.rs).
     dim: Id,
-    /// The outline a modal dialog flashes when its parent is pressed.
+    /// The outline a modal dialog flashes when its parent is pressed, and its
+    /// rounded corners per output scale, as `corners`.
     flash: [Id; 4],
+    flash_corners: std::collections::HashMap<u64, ([u8; 3], [MemoryRenderBuffer; 4])>,
     /// The ghost of a tab dragged out of this bar: what it shows (title, size,
     /// scale's bits, light) and its pixels.
     ghost: Option<((String, i32, i32, u64, bool), MemoryRenderBuffer, (i32, i32))>,
@@ -184,6 +186,7 @@ impl Decor {
             mark: Id::new(),
             dim: Id::new(),
             flash: std::array::from_fn(|_| Id::new()),
+            flash_corners: Default::default(),
             ghost: None,
             root: None,
         }
@@ -253,19 +256,25 @@ fn physical(r: Rectangle<f64, Logical>, output_loc: Point<i32, Logical>, scale: 
 /// right) for one scale and color: each RADIUS + EDGE points square, the
 /// line EDGE wide on the circle concentric with the window's own corner.
 fn corner_pictures(fonts: &mut vergence_text::Fonts, scale: f64, rgb: [u8; 3]) -> Option<[MemoryRenderBuffer; 4]> {
-    let e = vergence_look::EDGE;
-    let s = vergence_look::RADIUS + e;
+    corner_arcs(fonts, scale, rgb, vergence_look::RADIUS, vergence_look::EDGE)
+}
+
+/// The four corners of a rounded outline `e` points wide whose inside is
+/// rounded by `radius`: each a square `radius + e` on a side.
+fn corner_arcs(
+    fonts: &mut vergence_text::Fonts,
+    scale: f64,
+    rgb: [u8; 3],
+    radius: f32,
+    e: f32,
+) -> Option<[MemoryRenderBuffer; 4]> {
+    let s = radius + e;
     let color = vergence_scene::Color::rgb(rgb[0], rgb[1], rgb[2]);
     let mut out = Vec::with_capacity(4);
     for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut scene = vergence_scene::Scene::new(s, s);
         let at = |far: bool| if far { s - e / 2.0 - 2.0 * s } else { e / 2.0 };
-        scene.stroke(
-            vergence_scene::Rect::new(at(right), at(bottom), 2.0 * s, 2.0 * s),
-            vergence_look::RADIUS + e / 2.0,
-            e,
-            color,
-        );
+        scene.stroke(vergence_scene::Rect::new(at(right), at(bottom), 2.0 * s, 2.0 * s), radius + e / 2.0, e, color);
         let p = vergence_render::Cpu::new()
             .render(&scene, fonts, scale as f32, vergence_scene::Color::rgba(0, 0, 0, 0))
             .ok()?;
@@ -1248,10 +1257,11 @@ impl Server {
                     && !self.restore.contains_key(&w)
                     && native_texture(renderer, &w).is_some();
                 // A modal dialog whose parent was pressed flashes its border in the accent (dialogs.rs).
-                let flash = self.flashing(&w).then(|| {
+                let flash_rgb = self.flashing(&w).then(|| {
                     let a = self.accent();
-                    [a.r as f32 / 255.0, a.g as f32 / 255.0, a.b as f32 / 255.0, 1.0]
+                    [a.r, a.g, a.b]
                 });
+                let flash = flash_rgb.map(|a| [a[0] as f32 / 255.0, a[1] as f32 / 255.0, a[2] as f32 / 255.0, 1.0]);
                 let d = self.decor.get_mut(&w).unwrap();
                 let solid = |i: usize, r: Rectangle<f64, Logical>, c: [f32; 4]| {
                     SceneElement::Solid(SolidColorRenderElement::new(
@@ -1274,14 +1284,18 @@ impl Server {
                     let (ox, oy, ow, oh) = (r.loc.x - e, r.loc.y - e, r.size.w + 2.0 * e, r.size.h + 2.0 * e);
                     // Its flash: a bolder outline in the accent just outside the border
                     // (3 points), in front of everything of the window's.
-                    if let Some(fc) = flash {
+                    let mut flash_arcs = None;
+                    if let (Some(fc), Some(frgb)) = (flash, flash_rgb) {
                         let k = 3.0;
                         let (fx, fy, fw, fh) = (ox - k, oy - k, ow + 2.0 * k, oh + 2.0 * k);
+                        // Rounded as the window is: the bars stop short of the
+                        // corners, where arcs carry the outline round.
+                        let fs = if rounded { s + k } else { k };
                         let sides = [
-                            Rectangle::<f64, Logical>::new((fx, fy).into(), (fw, k).into()),
-                            Rectangle::new((fx, fy + fh - k).into(), (fw, k).into()),
-                            Rectangle::new((fx, fy + k).into(), (k, fh - 2.0 * k).into()),
-                            Rectangle::new((fx + fw - k, fy + k).into(), (k, fh - 2.0 * k).into()),
+                            Rectangle::<f64, Logical>::new((fx + fs - k, fy).into(), (fw - 2.0 * (fs - k), k).into()),
+                            Rectangle::new((fx + fs - k, fy + fh - k).into(), (fw - 2.0 * (fs - k), k).into()),
+                            Rectangle::new((fx, fy + fs).into(), (k, fh - 2.0 * fs).into()),
+                            Rectangle::new((fx + fw - k, fy + fs).into(), (k, fh - 2.0 * fs).into()),
                         ];
                         for (i, r) in sides.into_iter().enumerate() {
                             elements.push(SceneElement::Solid(SolidColorRenderElement::new(
@@ -1292,13 +1306,16 @@ impl Server {
                                 Kind::Unspecified,
                             )));
                         }
+                        if rounded {
+                            flash_arcs = Some((fx, fy, fw, fh, fs, k, frgb));
+                        }
                     }
                     elements.push(solid(6, Rectangle::new((ox + s, oy).into(), (ow - 2.0 * s, e).into()), c));
                     elements.push(solid(7, Rectangle::new((ox + s, oy + oh - e).into(), (ow - 2.0 * s, e).into()), c));
                     elements.push(solid(8, Rectangle::new((ox, oy + s).into(), (e, oh - 2.0 * s).into()), c));
                     elements.push(solid(9, Rectangle::new((ox + ow - e, oy + s).into(), (e, oh - 2.0 * s).into()), c));
                     if rounded {
-                        let rgb = [edge.0, edge.1, edge.2];
+                        let rgb = flash_rgb.unwrap_or([edge.0, edge.1, edge.2]);
                         let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
                         let d = self.decor.get_mut(&w).unwrap();
                         let fresh = d.corners.get(&scale.to_bits()).is_none_or(|(c, _)| *c != rgb);
@@ -1322,6 +1339,38 @@ impl Server {
                                     Kind::Unspecified,
                                 ) {
                                     elements.push(SceneElement::Memory(e));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((fx, fy, fw, fh, fs, k, frgb)) = flash_arcs {
+                        let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
+                        let d = self.decor.get_mut(&w).unwrap();
+                        let fresh = d.flash_corners.get(&scale.to_bits()).is_none_or(|(c, _)| *c != frgb);
+                        if fresh
+                            && let Some(set) =
+                                corner_arcs(fonts, scale, frgb, vergence_look::RADIUS + e as f32, k as f32)
+                        {
+                            d.flash_corners.insert(scale.to_bits(), (frgb, set));
+                        }
+                        if let Some((_, set)) = d.flash_corners.get(&scale.to_bits()) {
+                            let side = fs.round() as i32;
+                            let px = (side as f64 * scale).round() as i32;
+                            let whole = Rectangle::<f64, Logical>::from_size((px as f64, px as f64).into());
+                            let places =
+                                [(fx, fy), (fx + fw - fs, fy), (fx, fy + fh - fs), (fx + fw - fs, fy + fh - fs)];
+                            for (buffer, (x, y)) in set.iter().zip(places) {
+                                let at = (Point::<f64, Logical>::from((x, y)) - out.loc.to_f64()).to_physical(scale);
+                                if let Ok(el) = MemoryRenderBufferRenderElement::from_buffer(
+                                    renderer,
+                                    at,
+                                    buffer,
+                                    None,
+                                    Some(whole),
+                                    Some((side, side).into()),
+                                    Kind::Unspecified,
+                                ) {
+                                    elements.push(SceneElement::Memory(el));
                                 }
                             }
                         }

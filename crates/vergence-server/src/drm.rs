@@ -1766,11 +1766,16 @@ fn watchdog(event_loop: &mut EventLoop<Server>) -> Result<(), Box<dyn std::error
             })
             .unwrap_or_default();
         // Idle screens: looked at once a second, so a change that woke
-        // nothing is drawn within a second, and logged (wake.rs).
+        // nothing is drawn within a second, and logged (wake.rs). Not when a
+        // change is marked already (a timer in this same turn of the loop, such
+        // as the clock's): wake_idle draws them right after, and a look here
+        // would call that change unannounced.
         let idle: Vec<Key> = state
             .backend
             .as_mut()
-            .filter(|_| state.session.as_ref().is_none_or(|s| s.is_active()) && !state.energy.screens_off)
+            .filter(|_| {
+                !state.changed && state.session.as_ref().is_none_or(|s| s.is_active()) && !state.energy.screens_off
+            })
             .map(|b| {
                 b.surfaces
                     .iter_mut()
