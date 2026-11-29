@@ -2,7 +2,7 @@
 name = "vergence-settings"
 # Its own version: 0.3 for its third interface (Slint, then iced, then
 # vergence-ui). The other crates follow the workspace's.
-version = "0.3.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

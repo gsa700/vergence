@@ -991,19 +991,13 @@ impl Program for Hardware {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        Some((false, vec![C::role(1, Role::About)]))
+        Some((false, vec![C::role(1, Role::About).labeled("About Vergence")]))
     }
 
-    fn command(&mut self, id: u32, window: &mut Window) {
+    fn command(&mut self, id: u32, _window: &mut Window) {
+        // A core app: its version is Vergence's, in Settings › About.
         if id == 1 {
-            let about = vergence_widgets::about::About::new(
-                APP_ID,
-                "Hardware",
-                env!("CARGO_PKG_VERSION"),
-                "What this computer is and what it is doing now: processors, memory, storage, network, graphics and power.",
-                self.theme(),
-            );
-            window.open_window(vergence_widgets::window(about));
+            vergence_widgets::about::open_vergence_about();
         }
     }
 

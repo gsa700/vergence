@@ -163,10 +163,9 @@ impl App {
             _ => "an X11 desktop".to_string(),
         };
         let mut v = vec![
-            // The Settings app's own version, as before: which number names
-            // Vergence itself (workspace 0.4.0-pre.3 vs the package's pre16)
-            // is for the release to settle.
-            ("Settings app", format!("version {}", env!("CARGO_PKG_VERSION"))),
+            // Vergence's version: the core's, which Settings is part of (the
+            // core apps' "About Vergence" opens this page).
+            ("Vergence", format!("version {}", env!("CARGO_PKG_VERSION"))),
             ("Session", session),
         ];
         v.push(("System", f.system.clone()));

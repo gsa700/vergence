@@ -293,19 +293,13 @@ impl Program for ForceQuit {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        Some((false, vec![C::role(1, Role::About)]))
+        Some((false, vec![C::role(1, Role::About).labeled("About Vergence")]))
     }
 
-    fn command(&mut self, id: u32, window: &mut Window) {
+    fn command(&mut self, id: u32, _window: &mut Window) {
+        // A core app: its version is Vergence's, in Settings › About.
         if id == 1 {
-            let about = vergence_widgets::about::About::new(
-                APP_ID,
-                "Force Quit",
-                env!("CARGO_PKG_VERSION"),
-                "Ends an application that has stopped answering, at once. Ctrl+Alt+Escape opens it anywhere.",
-                self.theme(),
-            );
-            window.open_window(vergence_widgets::window(about));
+            vergence_widgets::about::open_vergence_about();
         }
     }
 

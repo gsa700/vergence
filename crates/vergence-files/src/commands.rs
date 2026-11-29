@@ -413,16 +413,8 @@ impl Viewer {
                 }
             }
             cmd::SETTINGS => self.open_settings(window),
-            cmd::ABOUT => {
-                let about = vergence_widgets::about::About::new(
-                    APP_ID,
-                    "FileView",
-                    env!("CARGO_PKG_VERSION"),
-                    "Vergence's file manager: your folders as a list or icons, Preview on the space bar, files opened with the apps chosen for them.",
-                    self.theme(),
-                );
-                window.open_window(vergence_widgets::window(about));
-            }
+            // A core app: its version is Vergence's, in Settings › About.
+            cmd::ABOUT => vergence_widgets::about::open_vergence_about(),
             _ => {}
         }
         self.want_picture();
@@ -565,7 +557,7 @@ impl Viewer {
                     C::own(cmd::ROWS_LARGE, "View", "Large rows", "").checked(self.list_look().rows == RowSize::Large),
                     C::own(cmd::RELOAD, "View", "Read again", "Ctrl+R"),
                     C::role(cmd::SETTINGS, Role::Settings),
-                    C::role(cmd::ABOUT, Role::About),
+                    C::role(cmd::ABOUT, Role::About).labeled("About Vergence"),
                 ],
             ));
         }
@@ -609,7 +601,7 @@ impl Viewer {
                 C::own(cmd::FORWARD, "Go", "Forward", "Alt+Right"),
                 C::own(cmd::UP, "Go", "Up", "Alt+Up"),
                 C::role(cmd::SETTINGS, Role::Settings),
-                C::role(cmd::ABOUT, Role::About),
+                C::role(cmd::ABOUT, Role::About).labeled("About Vergence"),
             ],
         ))
     }

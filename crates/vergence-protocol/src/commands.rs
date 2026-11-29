@@ -189,9 +189,18 @@ impl Command {
         }
     }
 
-    /// Its label as shown, `{app}` filled in.
+    /// About named otherwise: a core app's is "About Vergence" (its version
+    /// is Vergence's, shown in Settings › About). Every other role keeps the
+    /// desktop's words whatever an app sends.
+    pub fn labeled(mut self, label: &str) -> Command {
+        self.label = label.into();
+        self
+    }
+
+    /// Its label as shown, `{app}` filled in; About's own, if it gave one.
     pub fn label_shown(&self, app: &str) -> String {
         match self.role.info() {
+            Some(_) if self.role == Role::About && !self.label.is_empty() => self.label.clone(),
             Some(i) => i.label.replace("{app}", app),
             None => self.label.clone(),
         }
@@ -275,6 +284,8 @@ mod tests {
         assert_eq!(Command::role(1, Role::Copy).keys_shown(true), "Ctrl+C");
         assert_eq!(Command::role(1, Role::Paste).keys_shown(true), "Ctrl+V");
         assert_eq!(Command::role(1, Role::Settings).keys_shown(true), "Ctrl+,");
+        assert_eq!(Command::role(1, Role::About).label_shown("Files"), "About Files");
+        assert_eq!(Command::role(1, Role::About).labeled("About Vergence").label_shown("Files"), "About Vergence");
         assert_eq!(Command::role(1, Role::Redo).keys_shown(true), "Ctrl+Shift+Z");
         assert_eq!(Command::role(1, Role::NewTab).keys_shown(false), "Ctrl+T");
     }

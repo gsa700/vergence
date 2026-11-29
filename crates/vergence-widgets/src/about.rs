@@ -1,10 +1,26 @@
 //! An app's About window (tools milestone 1): its name, version, what it
 //! is and its license, the same in every app of ours. The About role of the
 //! app menu opens it; a dialog over the app's window.
+//!
+//! Only an app with a version of its own has one (Navigate, AlbumWall, Edit,
+//! Terminal...: released when they change). A core app (FileView, Hardware,
+//! Disks, Force Quit) is part of Vergence and has Vergence's version: its
+//! menu says "About Vergence" and opens Settings › About ([`open_vergence_about`]).
 
 use crate::{
     Align, ButtonLook, Element, Length, Padding, Program, Theme, Window, button, column, label, panel, row, space,
 };
+
+/// Vergence's own version: the core's, which every app here was built with.
+pub const VERGENCE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The core app's About: Settings › About, with Vergence's version and the
+/// computer.
+pub fn open_vergence_about() {
+    if let Err(e) = std::process::Command::new("vergence-settings").args(["--page", "about"]).spawn() {
+        eprintln!("Settings could not be opened: {e}");
+    }
+}
 
 pub struct About {
     pub app_id: String,
@@ -45,7 +61,11 @@ impl Program for About {
                 label(self.name.clone()).size(20.0).weight(700),
                 label(format!("Version {}", self.version)).size(12.0).dim(),
                 label(self.what.clone()).wrap().width(Length::FILL),
-                label("Part of Vergence. Apache-2.0 OR GPL-2.0-or-later.").size(11.0).dim().wrap().width(Length::FILL),
+                label(format!("For Vergence {VERGENCE_VERSION}. Apache-2.0 OR GPL-2.0-or-later."))
+                    .size(11.0)
+                    .dim()
+                    .wrap()
+                    .width(Length::FILL),
                 row(vec![
                     space().width(Length::FILL),
                     button(label("Close").size(12.0))
