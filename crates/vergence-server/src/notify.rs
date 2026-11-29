@@ -151,7 +151,6 @@ pub enum Place {
     BottomLeft,
 }
 
-#[derive(Default)]
 pub struct Notifications {
     notes: Vec<Note>,
     next_id: u32,
@@ -164,6 +163,23 @@ pub struct Notifications {
     /// App names that sent cards, and when they were last written down (unix
     /// s): only to skip writing; the file is the list.
     apps: Option<HashMap<String, u64>>,
+}
+
+impl Default for Notifications {
+    /// With desktop.toml's choices from the start: read only when the file
+    /// changed, a session started after it was saved kept the defaults (cards
+    /// at the top right whatever the corner chosen).
+    fn default() -> Notifications {
+        Notifications {
+            notes: Vec::new(),
+            next_id: 0,
+            anchor: None,
+            timer_running: false,
+            paused: false,
+            config: if cfg!(test) { Config::default() } else { load() },
+            apps: None,
+        }
+    }
 }
 
 /// `[notifications]` from desktop.toml.

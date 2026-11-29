@@ -338,7 +338,6 @@ impl Server {
         }
         if diff.iter().any(|s| s.namespace == KEYBOARD) {
             self.apply_key_repeat();
-            self.notes.config = crate::notify::load();
         }
         if diff.iter().any(|s| s.namespace == MOUSE || s.namespace == TOUCHPAD) {
             self.apply_pointer_settings();
