@@ -196,6 +196,19 @@ impl Surface {
         }
     }
 
+    /// One frame of this screen's running mode: how long to wait before
+    /// looking for changes again when nothing changed (no VBlank comes
+    /// without a frame, so a timer stands in for it). A fixed 16 ms here made
+    /// a 144 Hz monitor start drawing up to two refreshes late after a quiet
+    /// stretch.
+    fn frame_interval(&self) -> Duration {
+        if let Present::Memory(m) = &self.present {
+            return m.interval;
+        }
+        let mhz = self.modes.get(self.mode as usize).map_or(60_000, |m| m.refresh_mhz).clamp(1_000, 500_000);
+        Duration::from_micros(1_000_000_000 / mhz as u64)
+    }
+
     /// Draw it in full next time.
     fn reset_buffers(&mut self) {
         if let Some(out) = self.drm() {
@@ -1305,10 +1318,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             // In memory it is "on the screen" at once; the next frame comes
             // after a frame's time, as a VBlank would.
             let name = s.connector.clone();
-            let interval = match &s.present {
-                Present::Memory(m) => m.interval,
-                Present::Drm { .. } => Duration::from_millis(16),
-            };
+            let interval = s.frame_interval();
             let screens = b.surfaces.len();
             state.lock_frame_queued(name.clone());
             state.lock_frame_shown(&name, screens);
@@ -1344,11 +1354,10 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
         }
         Ok(Relayed::Nothing) => {
             // Nothing changed: look again in a frame's time (no VBlank comes without a frame).
-            let _ =
-                state.loop_handle.insert_source(Timer::from_duration(Duration::from_millis(16)), move |_, _, st| {
-                    render(st, crtc);
-                    TimeoutAction::Drop
-                });
+            let _ = state.loop_handle.insert_source(Timer::from_duration(s.frame_interval()), move |_, _, st| {
+                render(st, crtc);
+                TimeoutAction::Drop
+            });
         }
         Err(e) => {
             // Try again shortly: without a frame no VBlank comes, and drawing
