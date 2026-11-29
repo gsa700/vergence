@@ -16,6 +16,7 @@
 // on the CPU and kept while nothing in it changes, the frost behind it, the
 // pictures in front, drawn again 15 times a second while it is open.
 
+use crate::wake::InsertMarked;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
@@ -98,7 +99,7 @@ impl Server {
         self.redraw_all();
         if first {
             // Live: drawn again while it is open.
-            let _ = self.loop_handle.insert_source(Timer::from_duration(crate::thumbs::EVERY), |_, _, st| {
+            let _ = self.loop_handle.insert_marked(Timer::from_duration(crate::thumbs::EVERY), |_, _, st| {
                 if st.picker.is_none() {
                     return TimeoutAction::Drop;
                 }
@@ -164,7 +165,7 @@ impl Server {
         }
         let on_icon = self.picker_slot().is_some_and(|s| s.to_f64().contains(at));
         if !self.picker_at(at) && !on_icon {
-            let _ = self.loop_handle.insert_source(Timer::from_duration(AWAY), |_, _, st| {
+            let _ = self.loop_handle.insert_marked(Timer::from_duration(AWAY), |_, _, st| {
                 let at = st.pointer_location();
                 let on_icon = st.picker_slot().is_some_and(|s| s.to_f64().contains(at));
                 if !st.picker_at(at) && !on_icon {

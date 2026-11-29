@@ -34,6 +34,7 @@
 // (behind a switch, on by default once Firefox, a GTK and a Qt app pass; see
 // files milestone 1).
 
+use crate::wake::InsertMarked;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -309,7 +310,7 @@ impl Server {
             return s.clone();
         }
         let (tx, rx) = channel::channel::<(u32, Option<i32>, String)>();
-        let inserted = self.loop_handle.insert_source(rx, |event, _, state| {
+        let inserted = self.loop_handle.insert_marked(rx, |event, _, state| {
             if let channel::Event::Msg((pid, code, out)) = event {
                 state.portal_answer(pid, code, &out);
             }

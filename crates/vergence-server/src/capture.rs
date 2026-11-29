@@ -21,6 +21,7 @@
 // main thread. Super+Shift+3 takes the screen under the pointer; every
 // screen is a setting (step 8).
 
+use crate::wake::InsertMarked;
 use std::path::PathBuf;
 
 use smithay::utils::{Logical, Rectangle};
@@ -892,7 +893,7 @@ impl Server {
     /// Looks again when it is due to go; kept while hovered or held.
     fn shot_timer(&mut self) {
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-        let _ = self.loop_handle.insert_source(
+        let _ = self.loop_handle.insert_marked(
             Timer::from_duration(SHOT_TIME + std::time::Duration::from_millis(50)),
             |_, _, st| {
                 let now = std::time::Instant::now();
@@ -1412,7 +1413,7 @@ impl Server {
                     b.picture = None;
                 }
                 self.redraw_all();
-                let _ = self.loop_handle.insert_source(
+                let _ = self.loop_handle.insert_marked(
                     Timer::from_duration(std::time::Duration::from_millis(250)),
                     move |_, _, st| {
                         let Some(b) = st.capture_bar.as_mut() else { return TimeoutAction::Drop };

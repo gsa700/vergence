@@ -13,6 +13,7 @@
 //
 // The places are not remembered: window memory keeps where they were.
 
+use crate::wake::InsertMarked;
 use std::time::{Duration, Instant};
 
 use smithay::{
@@ -113,7 +114,7 @@ impl Server {
         let first = self.aside.sliding.is_none();
         self.aside.sliding = Some((Instant::now(), out));
         if first {
-            let _ = self.loop_handle.insert_source(Timer::from_duration(STEP), |_, _, st| {
+            let _ = self.loop_handle.insert_marked(Timer::from_duration(STEP), |_, _, st| {
                 let Some((since, out)) = st.aside.sliding else { return TimeoutAction::Drop };
                 let t = since.elapsed().as_secs_f64() / SLIDE.as_secs_f64();
                 let k = ease(t);

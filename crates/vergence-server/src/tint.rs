@@ -108,7 +108,12 @@ impl Server {
             let Some(at) = self.space.element_location(&w) else { continue };
             let last = self.tints.sent.get(&w).map(|s| (s.at, s.grids, s.rgb, s.when));
             let moved = last.is_none_or(|(a, g, r, _)| a != at || g != grids || (r.is_some() != on));
-            if !moved || last.is_some_and(|(.., when)| when.elapsed() < EVERY) {
+            if !moved {
+                continue;
+            }
+            if let Some((.., when)) = last.filter(|(.., when)| when.elapsed() < EVERY) {
+                // Too soon: told once its time is up, even if it stops moving now (wake.rs).
+                self.redraw_at(when + EVERY);
                 continue;
             }
             let rgb = if on { self.wallpaper_under(&w) } else { None };

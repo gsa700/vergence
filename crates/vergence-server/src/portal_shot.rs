@@ -21,6 +21,7 @@
 // ~/.local/state/vergence/screenshot-programs (owner only); Settings will
 // list them (step 8). Never while the screen is locked.
 
+use crate::wake::InsertMarked;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -254,7 +255,7 @@ impl Server {
         let path = shots_dir().join(format!("screenshot-{}-{}.png", std::process::id(), self.portal_shots.count));
         let (conn, handle, name) = (a.conn, a.handle.clone(), a.name.clone());
         let (tx, rx) = smithay::reexports::calloop::channel::channel::<Option<PathBuf>>();
-        let _ = self.loop_handle.insert_source(rx, move |ev, _, st| {
+        let _ = self.loop_handle.insert_marked(rx, move |ev, _, st| {
             if let smithay::reexports::calloop::channel::Event::Msg(p) = ev {
                 match p {
                     Some(p) => {

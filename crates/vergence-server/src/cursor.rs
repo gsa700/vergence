@@ -56,6 +56,9 @@ pub struct Pointer {
     sources: HashMap<CursorIcon, Option<Source>>,
     /// Shrunk frames by shape and pixel size (one entry per monitor density).
     scaled: HashMap<(CursorIcon, i32, i32), Vec<Scaled>>,
+    /// An animated shape's next frame comes in this long (from the last
+    /// `elements`): the screen changes by itself then (wake.rs).
+    pub next_frame: Option<Duration>,
 }
 
 impl Pointer {
@@ -78,6 +81,7 @@ impl Pointer {
             status: CursorImageStatus::default_named(),
             sources: HashMap::new(),
             scaled: HashMap::new(),
+            next_frame: None,
         }
     }
 
@@ -90,6 +94,7 @@ impl Pointer {
         scale: f64,
         time: Duration,
     ) -> Vec<Drawn> {
+        self.next_frame = None;
         // A client's cursor surface that has gone away: back to the arrow.
         if let CursorImageStatus::Surface(s) = &self.status
             && !s.is_alive()
@@ -161,6 +166,7 @@ impl Pointer {
                 .collect()
         });
         let frame = pick(frames, time);
+        self.next_frame = next_frame_in(frames, time);
         // The whole buffer as the source: with only a size given, Smithay crops the
         // source to that size too (24x24 of 79x79 showed the arrow's top-left, enlarged).
         let whole = Rectangle::<f64, Logical>::from_size((pw as f64, ph as f64).into());
@@ -249,6 +255,27 @@ fn configured_theme() -> Option<String> {
     }
 }
 
+/// How long until an animated pointer shows its next frame (None: still).
+fn next_frame_in(frames: &[Scaled], time: Duration) -> Option<Duration> {
+    let delays: Vec<u32> = frames.iter().map(|f| f.delay).collect();
+    next_step(&delays, time)
+}
+
+fn next_step(delays: &[u32], time: Duration) -> Option<Duration> {
+    let total: u32 = delays.iter().sum();
+    if total == 0 || delays.len() < 2 {
+        return None;
+    }
+    let mut ms = (time.as_millis() % total as u128) as u32;
+    for d in delays {
+        if ms < *d {
+            return Some(Duration::from_millis((d - ms) as u64));
+        }
+        ms -= d;
+    }
+    None
+}
+
 fn pick(frames: &[Scaled], time: Duration) -> &Scaled {
     let total: u32 = frames.iter().map(|f| f.delay).sum();
     if total == 0 || frames.len() == 1 {
@@ -313,7 +340,17 @@ fn shrink(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::shrink;
+    use super::*;
+
+    #[test]
+    fn an_animated_pointer_says_when_its_next_frame_comes() {
+        let ms = Duration::from_millis;
+        assert_eq!(next_step(&[50, 50, 100], ms(0)), Some(ms(50)));
+        assert_eq!(next_step(&[50, 50, 100], ms(60)), Some(ms(40)));
+        assert_eq!(next_step(&[50, 50, 100], ms(260)), Some(ms(40)));
+        assert_eq!(next_step(&[50], ms(10)), None, "one frame is still");
+        assert_eq!(next_step(&[0, 0], ms(10)), None, "no delays is still");
+    }
 
     #[test]
     fn shrink_averages_areas() {

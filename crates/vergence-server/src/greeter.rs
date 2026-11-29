@@ -21,6 +21,7 @@
 //! the session. A press on a person chooses them; on the session line,
 //! changes it.
 
+use crate::wake::InsertMarked;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -132,7 +133,7 @@ impl Server {
     /// and the sessions are read.
     pub fn start_greeter(&mut self) {
         let (tx, rx) = channel::channel::<Heard>();
-        let res = self.loop_handle.insert_source(rx, |event, _, st| {
+        let res = self.loop_handle.insert_marked(rx, |event, _, st| {
             if let Event::Msg(h) = event {
                 st.greeter_heard(h);
             }

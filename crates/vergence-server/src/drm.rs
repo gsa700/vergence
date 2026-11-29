@@ -13,6 +13,7 @@
 // were connected. Ctrl+Alt+Backspace quits; Ctrl+Alt+Fn
 // switches consoles (input.rs).
 
+use crate::wake::InsertMarked;
 use std::{collections::HashMap, path::Path, time::Duration};
 
 use smithay::{
@@ -93,6 +94,10 @@ fn screen_elements(
                 crate::cursor::Drawn::Surface(e) => crate::zoom::Inner::PointerSurface(e),
             });
         }
+        // An animated pointer changes by itself at its next frame (wake.rs).
+        if let Some(next) = state.pointer_image.next_frame {
+            state.redraw_at(std::time::Instant::now() + next);
+        }
     }
     // Super+Shift+4's picker, over everything but the pointer, and the last
     // screenshot's thumbnail (capture.rs).
@@ -155,6 +160,16 @@ struct Surface {
     vrr_capable: bool,
     vrr: crate::displays::Vrr,
     vrr_on: Option<bool>,
+    /// Drawing on change (wake.rs): the last look found nothing new and no
+    /// frame or timer is coming by itself; drawn again when something happens.
+    idle: bool,
+    /// Draws begun, so a look arranged for an idle screen is dropped if the
+    /// screen was drawn meanwhile.
+    renders: u64,
+    /// This draw is the watchdog's once-a-second look at an idle screen, and
+    /// when such a look last found a change no event announced (logged).
+    by_watchdog: bool,
+    unannounced_logged: Option<std::time::Instant>,
 }
 
 /// How a screen's frames get out (headless milestone 1, step 1).
@@ -444,7 +459,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
     // The other GPUs' connectors after a thread woke them (screens_on): scanned
     // here, now quickly, as the card is awake.
     let (probed, probed_rx) = smithay::reexports::calloop::channel::channel::<usize>();
-    event_loop.handle().insert_source(probed_rx, |event, _, state| {
+    event_loop.handle().insert_marked(probed_rx, |event, _, state| {
         if let smithay::reexports::calloop::channel::Event::Msg(gpu) = event {
             let anchors = state.window_anchors();
             if scan_gpu(state, gpu, false) {
@@ -469,7 +484,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
     let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
     libinput.udev_assign_seat(&seat).map_err(|_| "libinput: cannot assign seat")?;
     let libinput_for_session = libinput.clone();
-    event_loop.handle().insert_source(LibinputInputBackend::new(libinput), |event, _, state| {
+    event_loop.handle().insert_marked(LibinputInputBackend::new(libinput), |event, _, state| {
         // Mice and touchpads are kept, to be given their settings (pointer.rs).
         match &event {
             smithay::backend::input::InputEvent::DeviceAdded { device } => state.pointer_device_added(device.clone()),
@@ -505,7 +520,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
 
     // Console switches.
     let mut libinput = libinput_for_session;
-    event_loop.handle().insert_source(notifier, move |event, _, state| match event {
+    event_loop.handle().insert_marked(notifier, move |event, _, state| match event {
         SessionEvent::PauseSession => {
             tracing::info!("session paused");
             libinput.suspend();
@@ -542,7 +557,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
     // every 2 s as well, in case FreeBSD's udev emulation does not pass on DRM
     // hotplug events (devd's "DRM HOTPLUG").
     let udev = UdevBackend::new(&seat)?;
-    event_loop.handle().insert_source(udev, |event, _, state| {
+    event_loop.handle().insert_marked(udev, |event, _, state| {
         if let smithay::backend::udev::UdevEvent::Changed { .. } = event {
             scan(state, false);
         }
@@ -556,7 +571,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
     {
         let (tx, rx) = smithay::reexports::calloop::channel::channel::<()>();
         std::thread::spawn(move || devd_hotplug(tx));
-        event_loop.handle().insert_source(rx, |event, _, state| {
+        event_loop.handle().insert_marked(rx, |event, _, state| {
             if let smithay::reexports::calloop::channel::Event::Msg(()) = event
                 && state.session.as_ref().is_some_and(|s| s.is_active())
             {
@@ -624,7 +639,7 @@ fn scan_gpu(state: &mut Server, gpu: usize, startup: bool) -> bool {
                     );
                 }
                 let _ =
-                    state.loop_handle.insert_source(Timer::from_duration(Duration::from_secs(1)), move |_, _, st| {
+                    state.loop_handle.insert_marked(Timer::from_duration(Duration::from_secs(1)), move |_, _, st| {
                         if st.energy.screens_off {
                             if let Some(b) = st.backend.as_mut() {
                                 if !b.waiting.contains(&(gpu, handle, crtc)) {
@@ -1036,6 +1051,10 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             vrr_capable,
             vrr,
             vrr_on: None,
+            idle: false,
+            renders: 0,
+            by_watchdog: false,
+            unannounced_logged: None,
         },
     );
 }
@@ -1145,6 +1164,11 @@ fn render(state: &mut Server, crtc: Key) {
         return;
     }
     let Some(mut backend) = state.backend.take() else { return };
+    // Whatever this draw finds, it arranges what comes next (or idles again).
+    if let Some(s) = backend.surfaces.get_mut(&crtc) {
+        s.idle = false;
+        s.renders += 1;
+    }
     let t = std::time::Instant::now();
     render_with(state, &mut backend, crtc);
     let ms = t.elapsed().as_millis();
@@ -1358,6 +1382,15 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     // windows are not asked for their next one then (asking on every 3 ms look
     // had glmark2 drawing ~110 frames a second for a 60 Hz screen).
     let paced = !matches!(outcome, Ok(Relayed::Waiting));
+    // The watchdog's look at an idle screen found something new: a change
+    // that woke nothing (wake.rs). Logged so its source can be marked.
+    if std::mem::take(&mut s.by_watchdog)
+        && matches!(outcome, Ok(Relayed::Shown))
+        && s.unannounced_logged.is_none_or(|t| t.elapsed() > Duration::from_secs(60))
+    {
+        s.unannounced_logged = Some(std::time::Instant::now());
+        tracing::info!("{}: a change no event announced, drawn by the watchdog's look (wake.rs)", s.connector);
+    }
     match outcome {
         Ok(Relayed::Waiting) => {
             // The primary is still drawing it: look again in 3 ms, not a frame.
@@ -1405,11 +1438,8 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             }
         }
         Ok(Relayed::Nothing) => {
-            // Nothing changed: look again in a frame's time (no VBlank comes without a frame).
-            let _ = state.loop_handle.insert_source(Timer::from_duration(s.frame_interval()), move |_, _, st| {
-                render(st, crtc);
-                TimeoutAction::Drop
-            });
+            // Nothing changed: idle until something happens (wake.rs, wake_idle).
+            s.idle = true;
         }
         Err(e) => {
             // Try again shortly: without a frame no VBlank comes, and drawing
@@ -1730,11 +1760,31 @@ fn watchdog(event_loop: &mut EventLoop<Server>) -> Result<(), Box<dyn std::error
             .map(|b| {
                 b.surfaces
                     .iter()
-                    .filter(|(_, s)| s.last.elapsed() > Duration::from_secs(2))
+                    .filter(|(_, s)| !s.idle && s.last.elapsed() > Duration::from_secs(2))
                     .map(|(c, s)| (*c, s.connector.clone(), s.last.elapsed().as_millis()))
                     .collect()
             })
             .unwrap_or_default();
+        // Idle screens: looked at once a second, so a change that woke
+        // nothing is drawn within a second, and logged (wake.rs).
+        let idle: Vec<Key> = state
+            .backend
+            .as_mut()
+            .filter(|_| state.session.as_ref().is_none_or(|s| s.is_active()) && !state.energy.screens_off)
+            .map(|b| {
+                b.surfaces
+                    .iter_mut()
+                    .filter(|(_, s)| s.idle && s.last.elapsed() >= Duration::from_secs(1))
+                    .map(|(k, s)| {
+                        s.by_watchdog = true;
+                        *k
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for key in idle {
+            render(state, key);
+        }
         for (key, name, ms) in stalled {
             tracing::warn!("watchdog: {name} not drawn for {ms} ms (VBlank lost?); drawing it again");
             if let Some(b) = state.backend.as_mut()
@@ -1748,6 +1798,53 @@ fn watchdog(event_loop: &mut EventLoop<Server>) -> Result<(), Box<dyn std::error
         TimeoutAction::ToDuration(Duration::from_secs(1))
     })?;
     Ok(())
+}
+
+/// After each turn of the event loop (main.rs): an idle screen is looked at
+/// when something happened since (`Server::changed`, wake.rs) or when
+/// something drawn from the clock changes now (`Server::redraw_at`); no sooner
+/// than one of its frames after its last draw, so it is never drawn faster
+/// than its monitor shows.
+pub fn wake_idle(state: &mut Server) {
+    let now = std::time::Instant::now();
+    if let Some(t) = state.redraw_at {
+        if t <= now {
+            state.redraw_at = None;
+            state.changed = true;
+        } else if state.redraw_armed.is_none_or(|a| a > t) {
+            // Nothing else may wake the loop then: a timer does (and ends the turn).
+            state.redraw_armed = Some(t);
+            let _ = state.loop_handle.insert_source(Timer::from_deadline(t), move |_, _, st| {
+                if st.redraw_armed == Some(t) {
+                    st.redraw_armed = None;
+                }
+                TimeoutAction::Drop
+            });
+        }
+    }
+    if !state.changed {
+        return;
+    }
+    state.changed = false;
+    if state.energy.screens_off {
+        return;
+    }
+    let Some(b) = state.backend.as_mut() else { return };
+    if b.paused {
+        return;
+    }
+    for (key, s) in b.surfaces.iter_mut().filter(|(_, s)| s.idle) {
+        s.idle = false;
+        let (key, drawn) = (*key, s.renders);
+        let wait = s.frame_interval().saturating_sub(s.last.elapsed());
+        let _ = state.loop_handle.insert_source(Timer::from_duration(wait), move |_, _, st| {
+            // Drawn meanwhile (a VBlank, a direct draw): that draw arranged the next.
+            if st.backend.as_ref().and_then(|b| b.surfaces.get(&key)).is_some_and(|s| s.renders == drawn) {
+                render(st, key);
+            }
+            TimeoutAction::Drop
+        });
+    }
 }
 
 /// A screen in memory, one frame: drawn into its texture (what changed).
@@ -1848,6 +1945,10 @@ pub fn add_memory_screen(
             vrr_capable: false,
             vrr: crate::displays::Vrr::Off,
             vrr_on: None,
+            idle: false,
+            renders: 0,
+            by_watchdog: false,
+            unannounced_logged: None,
         },
     );
     let anchors = state.window_anchors();
@@ -2081,7 +2182,7 @@ fn run_captures(state: &mut Server, renderer: &mut GlesRenderer, pointer_at: Poi
                 // Made PNG on a thread, put on the clipboard on the main loop.
                 Some(Ok((w, h, rgba))) => {
                     let (tx, rx) = smithay::reexports::calloop::channel::channel::<(Vec<u8>, Pixels, f64)>();
-                    let _ = state.loop_handle.insert_source(rx, |ev, _, st| {
+                    let _ = state.loop_handle.insert_marked(rx, |ev, _, st| {
                         if let smithay::reexports::calloop::channel::Event::Msg((png, (tw, th, thumb), s)) = ev {
                             tracing::info!("screenshot: to the clipboard ({} KB)", png.len() >> 10);
                             st.server_copy_picture(png);
@@ -2111,7 +2212,7 @@ fn run_captures(state: &mut Server, renderer: &mut GlesRenderer, pointer_at: Poi
                 Ok((w, h, rgba)) => {
                     let thumb = (thumbs && i == 0).then(|| crate::capture::thumb_pixels(w, h, &rgba, s));
                     let (tx, rx) = smithay::reexports::calloop::channel::channel::<(std::path::PathBuf, Pixels)>();
-                    let _ = state.loop_handle.insert_source(rx, move |ev, _, st| {
+                    let _ = state.loop_handle.insert_marked(rx, move |ev, _, st| {
                         if let smithay::reexports::calloop::channel::Event::Msg((p, (tw, th, px))) = ev {
                             st.shot_show(Some(p), tw, th, px, s);
                         }

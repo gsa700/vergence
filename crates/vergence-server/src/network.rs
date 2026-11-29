@@ -18,6 +18,7 @@
 // knows no network, a notification says so and opens the settings app's
 // Wi-Fi page; never again (~/.local/state/vergence/network.toml, 0600).
 
+use crate::wake::InsertMarked;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -344,7 +345,7 @@ impl Server {
             return;
         }
         let (tx, rx) = channel::<Said>();
-        let _ = self.loop_handle.insert_source(rx, |event, _, state| match event {
+        let _ = self.loop_handle.insert_marked(rx, |event, _, state| match event {
             Event::Msg(Said::NoCable) => state.network_no_cable_note(),
             Event::Msg(Said::Available(words)) => state.network_available_note(words),
             _ => {}

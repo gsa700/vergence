@@ -72,6 +72,7 @@ use vergence_protocol::{
     window::{Buffer, Damage, SHM_ARGB8888, SHM_XRGB8888, WinEvent, WinRequest},
 };
 
+use crate::wake::InsertMarked;
 use crate::{Server, shortcuts::command_for_key, win::Win};
 use vergence_seat::keyboard::Mods;
 
@@ -2421,7 +2422,7 @@ impl Server {
             return tracing::info!("paste into the server: nothing on the clipboard ({e})");
         }
         let (tx, rx) = smithay::reexports::calloop::channel::channel::<String>();
-        let _ = self.loop_handle.insert_source(rx, move |ev, _, st| {
+        let _ = self.loop_handle.insert_marked(rx, move |ev, _, st| {
             if let smithay::reexports::calloop::channel::Event::Msg(text) = ev {
                 then(st, text);
             }

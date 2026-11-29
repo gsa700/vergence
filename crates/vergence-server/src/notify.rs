@@ -37,6 +37,7 @@
 // of apps; the server's own cards are not. Written when an app is new or was
 // last written down more than an hour ago, so a chatty app costs nothing.
 
+use crate::wake::InsertMarked;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
@@ -561,7 +562,7 @@ impl Server {
             return;
         }
         self.notes.timer_running = true;
-        let res = self.loop_handle.insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, state| {
+        let res = self.loop_handle.insert_marked(Timer::from_duration(Duration::from_millis(250)), |_, _, state| {
             let now = Instant::now();
             let expired: Vec<(Origin, u32)> = state
                 .notes

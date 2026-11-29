@@ -30,6 +30,7 @@
 // whole app from before is not honored there. These grants live in memory
 // only (a tab's id is its process's).
 
+use crate::wake::InsertMarked;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
@@ -1718,7 +1719,7 @@ impl Server {
         if !self.agents.ring_timer {
             self.agents.ring_timer = true;
             use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-            let _ = self.loop_handle.insert_source(Timer::from_duration(RING_STEP), |_, _, st| {
+            let _ = self.loop_handle.insert_marked(Timer::from_duration(RING_STEP), |_, _, st| {
                 st.agents.rings.retain(|r| r.since.elapsed() < RING_HOLD + RING_FADE);
                 st.redraw_all();
                 if st.agents.rings.is_empty() {

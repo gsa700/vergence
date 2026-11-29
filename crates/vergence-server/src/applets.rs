@@ -6,6 +6,7 @@
 //! open and every two seconds otherwise; sound and power every four.
 //! A card's controls on the desktop's tiles are carried out here.
 
+use crate::wake::InsertMarked;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -106,7 +107,7 @@ impl Server {
     /// Start reading for the desktop's tiles.
     pub fn start_applets(&mut self) {
         let (tx, rx) = channel::channel::<Found>();
-        let res = self.loop_handle.insert_source(rx, |event, _, state| {
+        let res = self.loop_handle.insert_marked(rx, |event, _, state| {
             if let Event::Msg(found) = event {
                 match found {
                     Found::Set(tile) => state.tile_set(Owner::Desktop, *tile),

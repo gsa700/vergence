@@ -106,6 +106,7 @@ mod thumbs;
 mod tiles;
 mod tint;
 mod touch;
+mod wake;
 mod wallpaper;
 mod win;
 mod winit;
@@ -212,9 +213,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spawn_client();
     }
 
-    let ran = event_loop.run(None, &mut state, move |_| {
-        // Server is running
-    });
+    // After each turn of the loop: idle screens are looked at when something
+    // happened, or when something drawn from the clock changes (wake.rs).
+    let ran = event_loop.run(None, &mut state, crate::drm::wake_idle);
     // The sound server goes with its session bus (soundserver.rs).
     crate::soundserver::stop();
     ran?;

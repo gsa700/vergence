@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::wake::InsertMarked;
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -156,8 +157,10 @@ impl Server {
                     sw.at = sw.list.len() - 1;
                 }
                 self.input.switching = Some(sw);
+                // It shows exactly when its time comes, not at the tiles' next tick (wake.rs).
+                self.redraw_at(std::time::Instant::now() + SHOW_AFTER);
                 // Live tiles: drawn again while the list is up (thumbs.rs).
-                let _ = self.loop_handle.insert_source(
+                let _ = self.loop_handle.insert_marked(
                     smithay::reexports::calloop::timer::Timer::from_duration(crate::thumbs::EVERY),
                     |_, _, st| {
                         if st.input.switching.is_none() {

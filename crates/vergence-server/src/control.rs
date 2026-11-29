@@ -49,6 +49,7 @@ use std::{
     path::PathBuf,
 };
 
+use crate::wake::InsertMarked;
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
 use crate::Server;
@@ -102,7 +103,7 @@ pub fn listen(state: &mut Server) {
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let _ = listener.set_nonblocking(true);
-    let res = state.loop_handle.insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, l, state| {
+    let res = state.loop_handle.insert_marked(Generic::new(listener, Interest::READ, Mode::Level), |_, l, state| {
         while let Ok((stream, _)) = l.accept() {
             // Owner only.
             let ours = our_uid();

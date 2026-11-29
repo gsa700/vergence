@@ -19,6 +19,7 @@
 // When DBUS_SESSION_BUS_ADDRESS named another bus at start (dbus.rs header),
 // players register there and the edge sees none: Now Playing stays away.
 
+use crate::wake::InsertMarked;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -278,7 +279,7 @@ impl Server {
     /// The picture's channel and the once-a-second look while the card is open.
     pub fn nowplaying_start(&mut self) {
         let (tx, rx) = channel::channel::<(String, Option<Picture>)>();
-        let _ = self.loop_handle.insert_source(rx, |e, _, st| {
+        let _ = self.loop_handle.insert_marked(rx, |e, _, st| {
             if let channel::Event::Msg((url, pic)) = e
                 && st.nowplaying.art.as_ref().is_some_and(|(u, _)| *u == url)
             {
@@ -287,7 +288,7 @@ impl Server {
             }
         });
         self.nowplaying.art_tx = Some(tx);
-        let _ = self.loop_handle.insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, st| {
+        let _ = self.loop_handle.insert_marked(Timer::from_duration(Duration::from_secs(1)), |_, _, st| {
             st.nowplaying_tick();
             TimeoutAction::ToDuration(Duration::from_secs(1))
         });

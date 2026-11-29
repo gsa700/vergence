@@ -16,6 +16,7 @@
 // by xdg_wm_base's ping); one asked more than NOT_RESPONDING ago and still
 // silent is not responding. X11 clients are taken as answering.
 
+use crate::wake::InsertMarked;
 use std::collections::BTreeSet;
 
 use vergence_protocol::bus::{APP_ICON, AppInfo, MAX_APP_ICONS};
@@ -142,7 +143,7 @@ impl Server {
         let (key, name) = (key.to_string(), item.name.clone());
         let (fallback, fallback_key) = (pids.clone(), key.clone());
         let timer = smithay::reexports::calloop::timer::Timer::from_duration(GRACE);
-        let inserted = self.loop_handle.insert_source(timer, move |_, _, state| {
+        let inserted = self.loop_handle.insert_marked(timer, move |_, _, state| {
             for p in &pids {
                 if alive(*p) {
                     // SAFETY: as above.

@@ -36,6 +36,7 @@ use std::{
     time::SystemTime,
 };
 
+use crate::wake::InsertMarked;
 use serde::Deserialize;
 use smithay::{
     backend::{
@@ -254,7 +255,7 @@ impl Server {
         let (done_tx, done_rx) = channel::<Done>();
         let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
         std::thread::spawn(move || worker(job_rx, done_tx));
-        let _ = self.loop_handle.insert_source(done_rx, |event, _, state| {
+        let _ = self.loop_handle.insert_marked(done_rx, |event, _, state| {
             if let smithay::reexports::calloop::channel::Event::Msg(d) = event {
                 state.wallpaper_done(d);
             }
@@ -274,7 +275,7 @@ impl Server {
         };
         w.reload_if_changed();
         self.wallpaper = Some(w);
-        let _ = self.loop_handle.insert_source(
+        let _ = self.loop_handle.insert_marked(
             smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_secs(1)),
             |_, _, state| {
                 let t = std::time::Instant::now();
@@ -433,6 +434,8 @@ impl Server {
 
     /// Draw every output again in full (wallpaper or settings changed).
     pub fn redraw_all(&mut self) {
+        // Idle screens too (wake.rs), whatever called it.
+        self.changed = true;
         if let Some(b) = self.backend.as_mut() {
             b.redraw_all();
         }

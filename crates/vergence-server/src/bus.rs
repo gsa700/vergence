@@ -22,6 +22,7 @@ use std::{
     path::PathBuf,
 };
 
+use crate::wake::InsertMarked;
 use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken, generic::Generic};
 use vergence_protocol::{
     bus::{ClientMsg, ErrorCode, OutputInfo, ServerMsg, Topic, VERSION},
@@ -105,7 +106,7 @@ pub fn listen(state: &mut Server) {
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let _ = listener.set_nonblocking(true);
-    let res = state.loop_handle.insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, l, state| {
+    let res = state.loop_handle.insert_marked(Generic::new(listener, Interest::READ, Mode::Level), |_, l, state| {
         while let Ok((stream, _)) = l.accept() {
             state.bus_accept(stream);
         }
@@ -140,7 +141,7 @@ impl Server {
         self.bus.next_id = self.bus.next_id.wrapping_add(1).max(1);
         let id = self.bus.next_id;
         let res =
-            self.loop_handle.insert_source(Generic::new(stream, Interest::READ, Mode::Level), move |_, s, state| {
+            self.loop_handle.insert_marked(Generic::new(stream, Interest::READ, Mode::Level), move |_, s, state| {
                 Ok(if state.bus_readable(id, s) { PostAction::Continue } else { PostAction::Remove })
             });
         if let Err(e) = res {
@@ -609,7 +610,7 @@ impl Server {
         }
         let Ok(half) = c.stream.try_clone() else { return self.bus_close(id) };
         let res =
-            self.loop_handle.insert_source(Generic::new(half, Interest::WRITE, Mode::Level), move |_, _, state| {
+            self.loop_handle.insert_marked(Generic::new(half, Interest::WRITE, Mode::Level), move |_, _, state| {
                 if state.bus_flush(id) {
                     if let Some(c) = state.bus.clients.get_mut(&id) {
                         c.write_source = None;

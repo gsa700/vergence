@@ -8,6 +8,7 @@
 //! off the dock onto the drawer's tile (or into the open drawer), or out of
 //! the drawer onto the dock; desktop.toml `[shelf]` tiles keeps the choice.
 
+use crate::wake::InsertMarked;
 use std::hash::{Hash, Hasher};
 
 use smithay::{
@@ -154,7 +155,7 @@ impl Server {
         if self.tiles.drawer.is_none() || self.drawer_keeps(at) {
             return;
         }
-        let _ = self.loop_handle.insert_source(Timer::from_duration(AWAY), |_, _, st| {
+        let _ = self.loop_handle.insert_marked(Timer::from_duration(AWAY), |_, _, st| {
             let at = st.pointer_location();
             if !st.drawer_keeps(at) && st.tiles.lift.is_none() {
                 st.drawer_close();

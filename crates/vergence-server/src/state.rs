@@ -1,4 +1,5 @@
 // Based on Smithay's smallvil example (MIT; see LICENSE-smithay.txt), adapted for Vergence.
+use crate::wake::InsertMarked;
 use crate::win::Win;
 use std::{ffi::OsString, sync::Arc};
 
@@ -239,6 +240,14 @@ pub struct Server {
     pub loop_handle: smithay::reexports::calloop::LoopHandle<'static, Server>,
     /// The pointer image: themed shapes at each output's scale, or a client's surface.
     pub pointer_image: crate::cursor::Pointer,
+    /// Drawing on change (wake.rs): an event-loop source ran since idle
+    /// screens were last looked at.
+    pub changed: bool,
+    /// The earliest moment something drawn from the clock changes by itself
+    /// (wake.rs `redraw_at`), asked while building frames.
+    pub redraw_at: Option<std::time::Instant>,
+    /// The moment a timer is set for, to draw at `redraw_at` (one at a time).
+    pub redraw_armed: Option<std::time::Instant>,
 }
 
 impl Server {
@@ -421,6 +430,9 @@ impl Server {
             session: None,
             loop_handle: event_loop.handle(),
             pointer_image: crate::cursor::Pointer::load(),
+            changed: false,
+            redraw_at: None,
+            redraw_armed: None,
         }
     }
 
@@ -435,7 +447,7 @@ impl Server {
         let loop_handle = event_loop.handle();
 
         loop_handle
-            .insert_source(listening_socket, move |client_stream, _, state| {
+            .insert_marked(listening_socket, move |client_stream, _, state| {
                 // Inside the callback, you should insert the client into the display.
                 //
                 // You may also associate some data with the client when inserting the client.
@@ -450,7 +462,7 @@ impl Server {
 
         // You also need to add the display itself to the event loop, so that client events will be processed by wayland-server.
         loop_handle
-            .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
+            .insert_marked(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
                 // Safety: we don't drop the display
                 unsafe {
                     display.get_mut().dispatch_clients(state).unwrap();
@@ -508,7 +520,7 @@ impl Server {
         };
         let dh = self.display_handle.clone();
         let mut ready = Some(ready);
-        let res = self.loop_handle.insert_source(xwayland, move |event, _, state| match event {
+        let res = self.loop_handle.insert_marked(xwayland, move |event, _, state| match event {
             XWaylandEvent::Ready { x11_socket, display_number } => {
                 // One scale for all X clients: the densest monitor's (or a number from
                 // VERGENCE_XWAYLAND_SCALE), so X apps draw sharp there and are scaled

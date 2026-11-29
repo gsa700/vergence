@@ -154,7 +154,12 @@ Files to open:
 5. **The screen shows it.** `drm.rs` drives DRM/KMS: one buffer per screen at
    its native resolution, page flips at that screen's pace. A screen on a
    second GPU is drawn by the primary GPU and copied across. After a screen
-   is drawn the server sends `WinEvent::Frame` to the windows on it.
+   is drawn the server sends `WinEvent::Frame` to the windows on it. A screen
+   is drawn only when something may have changed (`wake.rs`): every event
+   source marks the server changed, a screen with nothing new goes idle,
+   and anything drawn from the clock in steps says when it next changes.
+   A screen that can (FreeSync, Adaptive-Sync) changes its refresh to meet
+   the frames, for full-screen apps by default.
 
 Scenes are untrusted input. A scene over the cost budget, or too slow to
 draw, switches that window off scenes: the server sends `WinEvent::ScenesOff`

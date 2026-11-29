@@ -20,6 +20,7 @@
 // lens-width, lens-height (points); the Accessibility page writes them.
 // Zooming is smooth on the GPU unless Reduce motion is on.
 
+use crate::wake::InsertMarked;
 use std::time::{Duration, Instant};
 
 use smithay::{
@@ -268,7 +269,7 @@ impl Server {
         }
         self.zoom.timer = true;
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-        let _ = self.loop_handle.insert_source(Timer::immediate(), |_, _, st| {
+        let _ = self.loop_handle.insert_marked(Timer::immediate(), |_, _, st| {
             let done = st.zoom_step();
             st.redraw_all();
             if done {

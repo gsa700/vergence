@@ -8,6 +8,7 @@
 //! program asks, as the kernel named it to vdm. Escape or Cancel declines;
 //! Enter or Allow answers. The lock, if it comes on, is in front of it.
 
+use crate::wake::InsertMarked;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
@@ -87,7 +88,7 @@ impl Server {
                 }
                 if self.elevate.heard.is_none() {
                     let (tx, rx) = channel::channel::<Heard>();
-                    if let Err(e) = self.loop_handle.insert_source(rx, |event, _, st| {
+                    if let Err(e) = self.loop_handle.insert_marked(rx, |event, _, st| {
                         if let Event::Msg(h) = event {
                             st.elevate_heard(h);
                         }

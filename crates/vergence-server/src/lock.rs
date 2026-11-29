@@ -22,6 +22,7 @@
 //! one that ended locked, and a server that finds the marker starts locked
 //! (review C1).
 
+use crate::wake::InsertMarked;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
@@ -344,7 +345,7 @@ impl Server {
     /// session that ended locked starts locked (review C1).
     pub fn start_lock(&mut self) {
         let (tx, rx) = channel::channel::<Heard>();
-        let res = self.loop_handle.insert_source(rx, |event, _, st| {
+        let res = self.loop_handle.insert_marked(rx, |event, _, st| {
             if let Event::Msg(h) = event {
                 st.lock_heard(h);
             }
@@ -906,6 +907,8 @@ impl Server {
     ) -> Option<SceneElement> {
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let (local, _) = vergence_shell::tiles::now_at(secs)?;
+        // The clock changes by itself at the next minute (wake.rs).
+        self.redraw_in_ms(crate::wake::until_next_step(secs.max(0) as u128 * 1000, 60_000));
         let time = format!("{:02}:{:02}", local.hour, local.min);
         let user = std::env::var("USER").unwrap_or_default();
         let dots = self.lock.field.as_ref().map_or(0, |f| f.chars());

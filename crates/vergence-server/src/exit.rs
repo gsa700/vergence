@@ -8,6 +8,7 @@
 // so the next session starts them again. Ctrl+Alt+Backspace still ends the
 // session at once.
 
+use crate::wake::InsertMarked;
 use std::time::{Duration, Instant};
 
 use crate::{Server, win::Win};
@@ -57,7 +58,7 @@ impl Server {
         }
         let started = Instant::now();
         let timer = smithay::reexports::calloop::timer::Timer::from_duration(Duration::from_millis(300));
-        let inserted = self.loop_handle.insert_source(timer, move |_, _, state| {
+        let inserted = self.loop_handle.insert_marked(timer, move |_, _, state| {
             let left = state.exit_waits_for();
             if left.is_empty() {
                 tracing::info!("exit: every app closed; the session ends");

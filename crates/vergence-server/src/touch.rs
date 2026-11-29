@@ -40,6 +40,7 @@
 // The settings app's Touchscreen page makes the tie from a list of screens;
 // not yet by touching the screen itself.
 
+use crate::wake::InsertMarked;
 use std::collections::{HashMap, HashSet};
 
 use smithay::{
@@ -276,7 +277,7 @@ impl Server {
                     self.touch_deliver(o, t, n, at, time)
                 }
                 Out::LongPressTimer(press) => {
-                    let _ = self.loop_handle.insert_source(Timer::from_duration(LONG), move |_, _, st| {
+                    let _ = self.loop_handle.insert_marked(Timer::from_duration(LONG), move |_, _, st| {
                         st.touch_long_press(press);
                         TimeoutAction::Drop
                     });

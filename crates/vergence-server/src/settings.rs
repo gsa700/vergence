@@ -38,6 +38,7 @@
 // Subscribers: the core bus's settings topic (bus.rs) and the portal's
 // SettingChanged signal (dbus.rs).
 
+use crate::wake::InsertMarked;
 use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
 
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -385,7 +386,7 @@ impl Server {
         self.settings.stamps = stamps();
         self.apply_key_repeat();
         let res =
-            self.loop_handle.insert_source(Timer::from_duration(std::time::Duration::from_secs(1)), |_, _, state| {
+            self.loop_handle.insert_marked(Timer::from_duration(std::time::Duration::from_secs(1)), |_, _, state| {
                 // vdm hears the main screen once it can (lock.rs; a no-op when told).
                 state.tell_vdm_main_screen();
                 let now = stamps();

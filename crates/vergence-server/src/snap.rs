@@ -244,7 +244,10 @@ impl Server {
             // Still the same part of the same screen: it keeps its time.
             (Some(a), Some((zone, screen, ..))) if a.zone == zone && a.screen == screen => {}
             (_, Some((zone, screen, rect, shared))) => {
-                self.snap.aim = Some(Aim { zone, rect, screen, since: Instant::now(), shared })
+                let since = Instant::now();
+                self.snap.aim = Some(Aim { zone, rect, screen, since, shared });
+                // The preview shows after a hold, with nothing else happening (wake.rs).
+                self.redraw_at(since + if shared { PRESS } else { DWELL });
             }
             (_, None) => self.snap.aim = None,
         }
@@ -645,9 +648,16 @@ impl Server {
                         self.open_window_menu(&w, true);
                         self.set_menu_by_hover();
                         self.redraw_all();
+                    } else {
+                        // Its time comes with the pointer still (wake.rs).
+                        let at = *since + HOVER;
+                        self.redraw_at(at);
                     }
                 }
-                _ => self.snap.hover = Some((w, Instant::now())),
+                _ => {
+                    self.snap.hover = Some((w, Instant::now()));
+                    self.redraw_at(Instant::now() + HOVER);
+                }
             },
             None => self.snap.hover = None,
         }

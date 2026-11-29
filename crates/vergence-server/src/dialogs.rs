@@ -169,6 +169,8 @@ impl Server {
     pub fn flash_dialog(&mut self, dialog: &Win) {
         self.focus_window(dialog, smithay::utils::SERIAL_COUNTER.next_serial());
         self.dialogs.flash = Some((dialog.clone(), Instant::now()));
+        // Its end changes the border by itself (wake.rs).
+        self.redraw_at(Instant::now() + FLASH);
         self.redraw_all();
     }
 

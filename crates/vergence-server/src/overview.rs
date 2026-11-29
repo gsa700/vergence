@@ -15,6 +15,7 @@
 // the empty ground closes it. While it is open it has every key (the seat's
 // Menu::Overview) and every press (Part::Overview).
 
+use crate::wake::InsertMarked;
 use std::hash::{Hash, Hasher};
 
 use smithay::{
@@ -162,7 +163,7 @@ impl Server {
         self.overview_arrange();
         self.redraw_all();
         // Live: drawn again while it is open.
-        let _ = self.loop_handle.insert_source(Timer::from_duration(crate::thumbs::EVERY), |_, _, st| {
+        let _ = self.loop_handle.insert_marked(Timer::from_duration(crate::thumbs::EVERY), |_, _, st| {
             if st.overview.is_none() {
                 return TimeoutAction::Drop;
             }

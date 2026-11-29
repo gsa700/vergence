@@ -35,6 +35,7 @@
 // The screen is the primary one ([displays] primary, else the first in
 // arrangement order): vergence_profile::primary, the settings app's rule.
 
+use crate::wake::InsertMarked;
 use crate::win::Win;
 use serde::Deserialize;
 use smithay::{
@@ -596,6 +597,10 @@ impl Server {
             now.duration_since(*since) < STARTING
                 && items.iter().find(|(i, _)| i.key == *key).map_or(0, |(_, w)| w.len()) <= *had
         });
+        // Its time running out changes the dock by itself (wake.rs).
+        if let Some(end) = self.shelf.starting.iter().map(|(_, since, _)| *since + STARTING).min() {
+            self.redraw_at(end);
+        }
         items
     }
 
@@ -638,7 +643,7 @@ impl Server {
                     }
                 }
             });
-            let listening = self.loop_handle.insert_source(results, |event, _, state| {
+            let listening = self.loop_handle.insert_marked(results, |event, _, state| {
                 if let Event::Msg((name, pixels, found)) = event {
                     let asked = match found {
                         Found::Icon(icon) => Asked::Done(Some(Arc::new(icon))),
@@ -804,7 +809,7 @@ impl Server {
         }
         self.shelf.slide = Some((std::time::Instant::now(), out));
         let tick = smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(16));
-        let _ = self.loop_handle.insert_source(tick, move |_, _, state| {
+        let _ = self.loop_handle.insert_marked(tick, move |_, _, state| {
             state.redraw_all();
             match state.shelf.slide {
                 Some((since, to)) if to == out && since.elapsed() < SLIDE => {
@@ -858,7 +863,7 @@ impl Server {
         } else if self.shelf.away.is_none() {
             self.shelf.away = Some(std::time::Instant::now());
             let wait = smithay::reexports::calloop::timer::Timer::from_duration(AWAY);
-            let _ = self.loop_handle.insert_source(wait, |_, _, state| {
+            let _ = self.loop_handle.insert_marked(wait, |_, _, state| {
                 if state.shelf.away.is_some_and(|t| t.elapsed() >= AWAY - std::time::Duration::from_millis(20))
                     && state.menu.is_none()
                     && !state.launcher_is_open()
@@ -978,7 +983,7 @@ impl Server {
             // Resting on a running app: its windows' picker; on one that is
             // not running, its name.
             let rest = smithay::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(500));
-            let _ = self.loop_handle.insert_source(rest, move |_, _, state| {
+            let _ = self.loop_handle.insert_marked(rest, move |_, _, state| {
                 let busy = state.shelf.held.is_some()
                     || state.shelf.lift.is_some()
                     || state.shelf.dragged.is_some()
@@ -1791,6 +1796,10 @@ impl Server {
                     .then(|| !moving || (self.start_time.elapsed().as_millis() / 500) % 2 == 0)
             })
             .collect();
+        // Steps drawn from the clock: the dock changes by itself at the next (wake.rs).
+        if moving && asking.iter().any(Option::is_some) {
+            self.redraw_in_ms(crate::wake::until_next_step(self.start_time.elapsed().as_millis(), 500));
+        }
         let starting: Vec<Option<u8>> = items
             .iter()
             .map(|(item, _)| {
@@ -1798,6 +1807,17 @@ impl Server {
                 Some(if moving { ((since.elapsed().as_millis() / 100) % 10) as u8 } else { 5 })
             })
             .collect();
+        if moving {
+            let next = self
+                .shelf
+                .starting
+                .iter()
+                .map(|(_, since, _)| crate::wake::until_next_step(since.elapsed().as_millis(), 100))
+                .min();
+            if let Some(ms) = next {
+                self.redraw_in_ms(ms);
+            }
+        }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for (((item, _), icon), count) in items.iter().zip(&icons).zip(&counts) {
             (&item.key, &item.name, item.focused, icon.is_some(), count).hash(&mut hasher);

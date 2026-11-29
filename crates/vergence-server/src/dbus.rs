@@ -37,6 +37,7 @@ use std::{
     path::PathBuf,
 };
 
+use crate::wake::InsertMarked;
 use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken, channel, generic::Generic};
 use vergence_dbus::{
     BUS_NAME, BUS_PATH, Message, Value,
@@ -138,7 +139,7 @@ pub fn listen(state: &mut Server) {
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let _ = listener.set_nonblocking(true);
-    let res = state.loop_handle.insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, l, state| {
+    let res = state.loop_handle.insert_marked(Generic::new(listener, Interest::READ, Mode::Level), |_, l, state| {
         while let Ok((stream, _)) = l.accept() {
             state.dbus_accept(stream);
         }
@@ -148,7 +149,7 @@ pub fn listen(state: &mut Server) {
         return tracing::warn!("dbus: {e}");
     }
     let (tx, rx) = channel::channel::<(u32, String)>();
-    let res = state.loop_handle.insert_source(rx, |event, _, state| {
+    let res = state.loop_handle.insert_marked(rx, |event, _, state| {
         if let channel::Event::Msg((id, program)) = event {
             state.dbus_program_known(id, program);
         }
@@ -244,7 +245,7 @@ impl Server {
         self.dbus.next_id = self.dbus.next_id.wrapping_add(1).max(1);
         let id = self.dbus.next_id;
         let res =
-            self.loop_handle.insert_source(Generic::new(stream, Interest::READ, Mode::Level), move |_, s, state| {
+            self.loop_handle.insert_marked(Generic::new(stream, Interest::READ, Mode::Level), move |_, s, state| {
                 Ok(if state.dbus_readable(id, s) { PostAction::Continue } else { PostAction::Remove })
             });
         if let Err(e) = res {
@@ -864,7 +865,7 @@ impl Server {
         }
         let Ok(half) = c.stream.try_clone() else { return };
         let res =
-            self.loop_handle.insert_source(Generic::new(half, Interest::WRITE, Mode::Level), move |_, _, state| {
+            self.loop_handle.insert_marked(Generic::new(half, Interest::WRITE, Mode::Level), move |_, _, state| {
                 if state.dbus_flush(id) {
                     if let Some(c) = state.dbus.conns.get_mut(&id) {
                         c.write_source = None;

@@ -4,6 +4,7 @@
 //! Voice and agents will reach the same list later, with their permission
 //! questions (whitepaper §6.5, §7); nothing else runs them yet.
 
+use crate::wake::InsertMarked;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use vergence_protocol::tile::ControlKind;
 use vergence_shell::actions::{self, Action};
@@ -52,7 +53,7 @@ impl Server {
             "sound.down" => self.volume_key(-5),
             // After a moment: the key that ran it, let go, is input and would wake them.
             "screens.off" => {
-                let _ = self.loop_handle.insert_source(
+                let _ = self.loop_handle.insert_marked(
                     Timer::from_duration(std::time::Duration::from_millis(700)),
                     |_, _, st| {
                         st.energy.screens_off = true;

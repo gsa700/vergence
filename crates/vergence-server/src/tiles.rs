@@ -5,6 +5,7 @@
 //! clock is the first tile; programs publish theirs over the bus from
 //! step 3.
 
+use crate::wake::InsertMarked;
 use std::hash::{Hash, Hasher};
 
 use smithay::backend::allocator::Fourcc;
@@ -556,7 +557,7 @@ impl Server {
         self.tiles.hover = over.clone();
         match over {
             Some(id) => {
-                let _ = self.loop_handle.insert_source(Timer::from_duration(REST), move |_, _, st| {
+                let _ = self.loop_handle.insert_marked(Timer::from_duration(REST), move |_, _, st| {
                     // Not if a press or a drag began meanwhile.
                     let busy = st.tiles.lift.is_some() || st.tiles.pending.is_some() || st.shelf.held.is_some();
                     if st.tiles.hover.as_ref() == Some(&id) && !busy {
@@ -566,7 +567,7 @@ impl Server {
                 });
             }
             None if self.tiles.card.is_some() => {
-                let _ = self.loop_handle.insert_source(Timer::from_duration(AWAY), |_, _, st| {
+                let _ = self.loop_handle.insert_marked(Timer::from_duration(AWAY), |_, _, st| {
                     let at = st.pointer_location();
                     let on_tile = st.key_under(at) == st.tiles.card.as_ref().map(|c| c.id.clone());
                     let sliding = st.tiles.card.as_ref().is_some_and(|c| c.sliding.is_some());

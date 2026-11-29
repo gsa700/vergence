@@ -18,6 +18,7 @@
 //! Same user, no prompt: connecting as the session's
 //! own user (SSH with that user's key) is the person; the tile always shows.
 
+use crate::wake::InsertMarked;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -140,7 +141,7 @@ pub fn listen(state: &mut Server) {
     };
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let (tx, rx) = channel::channel::<Event>();
-    let res = state.loop_handle.insert_source(rx, |ev, _, state| {
+    let res = state.loop_handle.insert_marked(rx, |ev, _, state| {
         if let channel::Event::Msg(e) = ev {
             state.remote_event(e);
         }

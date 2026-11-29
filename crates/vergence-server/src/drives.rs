@@ -8,6 +8,7 @@
 // remove" comes from the server whichever app asked (a disk image put away
 // says nothing). `vctl drives` prints the list.
 
+use crate::wake::InsertMarked;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -50,7 +51,7 @@ impl Server {
             return;
         }
         let (tx, rx) = channel::channel::<Heard>();
-        let res = self.loop_handle.insert_source(rx, |event, _, state| {
+        let res = self.loop_handle.insert_marked(rx, |event, _, state| {
             if let Event::Msg(heard) = event {
                 state.drives_heard(heard);
             }

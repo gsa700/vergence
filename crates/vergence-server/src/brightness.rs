@@ -23,6 +23,7 @@
 //! directory instead of `/` and set there directly, not through vdm (the
 //! display suite's stand-in backlight; never a real one).
 
+use crate::wake::InsertMarked;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -198,7 +199,7 @@ impl Server {
     /// Start the brightness thread (at startup).
     pub fn start_brightness(&mut self) {
         let (tx, rx) = channel::channel::<Vec<(String, u32)>>();
-        let res = self.loop_handle.insert_source(rx, |event, _, state| {
+        let res = self.loop_handle.insert_marked(rx, |event, _, state| {
             if let Event::Msg(levels) = event {
                 let waiting = levels
                     .iter()

@@ -44,6 +44,7 @@ use smithay::{
 };
 
 use crate::state::Server;
+use crate::wake::InsertMarked;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -182,7 +183,7 @@ pub fn default_sleep_command() -> &'static str {
 impl Server {
     /// Check the idle clock every second (the DRM session only).
     pub fn start_energy(&mut self) {
-        let res = self.loop_handle.insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, state| {
+        let res = self.loop_handle.insert_marked(Timer::from_duration(Duration::from_secs(1)), |_, _, state| {
             state.energy_tick();
             TimeoutAction::ToDuration(Duration::from_secs(1))
         });
