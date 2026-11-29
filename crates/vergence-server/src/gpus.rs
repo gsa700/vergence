@@ -108,6 +108,15 @@ fn probe_one(
     path: &std::path::Path,
     drawing: Option<(&DrmDeviceFd, &Formats)>,
 ) -> GpuInfo {
+    // A GPU the session does not draw with is described from sysfs where
+    // there is one: opening it or asking it anything wakes a sleeping card
+    // (a laptop's NVIDIA card took 1.8 s, the session waiting), and it is to
+    // sleep unless a screen is on it or a program asks for it.
+    if drawing.is_none()
+        && let Some(info) = from_sysfs(path)
+    {
+        return info;
+    }
     let mut info = GpuInfo {
         path: path.display().to_string(),
         slot: slot_of(path),
@@ -184,6 +193,49 @@ fn probe_one(
     info
 }
 
+/// A GPU's driver and connectors from sysfs, without opening it (Linux; None
+/// elsewhere). Its scan-out and render formats stay unknown: asking for them
+/// would wake it. Reading a connector's status gives the kernel's last word and
+/// does not wake the card.
+fn from_sysfs(path: &std::path::Path) -> Option<GpuInfo> {
+    let card = path.file_name()?.to_str()?.to_string();
+    let base = std::path::Path::new("/sys/class/drm");
+    let dir = base.join(&card);
+    if !dir.exists() {
+        return None;
+    }
+    let driver = std::fs::read_link(dir.join("device/driver"))
+        .ok()
+        .and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let prefix = format!("{card}-");
+    let mut connectors: Vec<(String, bool)> = std::fs::read_dir(base)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let conn = name.strip_prefix(&prefix)?.to_string();
+            let status = std::fs::read_to_string(e.path().join("status")).ok()?;
+            Some((conn, status.trim() == "connected"))
+        })
+        .collect();
+    connectors.sort();
+    Some(GpuInfo {
+        path: path.display().to_string(),
+        slot: slot_of(path),
+        driver,
+        primary: false,
+        connectors,
+        ..Default::default()
+    })
+}
+
+/// Whether a GPU has a screen on one of its connectors now, by sysfs (Linux;
+/// None where there is none): asked without waking it.
+pub fn has_screen(path: &str) -> Option<bool> {
+    from_sysfs(std::path::Path::new(path)).map(|g| g.connectors.iter().any(|(_, on)| *on))
+}
+
 /// Probe every GPU on the seat; `primary` is the path drm.rs draws with,
 /// `fd` its open descriptor and `formats` what its renderer offers.
 pub fn probe(
@@ -213,7 +265,11 @@ fn log(g: &GpuInfo) {
         if g.primary { "(draws the session)" } else { "(not used yet)" },
         g.driver,
         if screens.is_empty() { "none".into() } else { screens.join(", ") },
-        g.scanout.join(" ")
+        if g.scanout.is_empty() && !g.primary {
+            "not asked (not woken for it)".to_string()
+        } else {
+            g.scanout.join(" ")
+        }
     );
     match (&g.render, &g.error) {
         (Some(f), _) => tracing::info!(

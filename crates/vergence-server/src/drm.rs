@@ -125,6 +125,8 @@ struct Device {
     renderer: Option<GlesRenderer>,
     /// Its device node's path, for the log.
     path: String,
+    /// A thread is probing its connectors (probe_gpu): one at a time.
+    probing: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct Surface {
@@ -335,6 +337,9 @@ pub struct Backend {
     /// screens_on. Setting one up turns it on, and a monitor that drops off in
     /// standby (some do) then woke and dropped again.
     waiting: Vec<(usize, connector::Handle, crtc::Handle)>,
+    /// GPUs other than the primary with connectors but no screen on them yet:
+    /// not opened, so they sleep (wake_gpus opens one when a screen comes).
+    sleeping: Vec<String>,
     /// Tells the main loop that a thread has woken another GPU and probed its
     /// connectors (screens_on), so its scan is quick.
     probed: smithay::reexports::calloop::channel::Sender<usize>,
@@ -402,50 +407,30 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
         render_formats.clone(),
     );
 
-    let mut devices =
-        vec![Device { manager, scanner: DrmScanner::new(), renderer: None, path: path.display().to_string() }];
+    let mut devices = vec![Device {
+        manager,
+        scanner: DrmScanner::new(),
+        renderer: None,
+        path: path.display().to_string(),
+        probing: Default::default(),
+    }];
     // The other GPUs with connectors: the primary draws their screens into
     // linear buffers in its own memory, and each copies the frame into its
     // own scan-out buffer with its own renderer (step 3). Their VBlank sources below.
     let mut notifiers = Vec::new();
+    let mut sleeping = Vec::new();
     let others: Vec<String> =
         state.gpus.iter().filter(|g| !g.primary && !g.connectors.is_empty()).map(|g| g.path.clone()).collect();
     for other in others {
-        let opened = (|| -> Result<(Device, smithay::backend::drm::DrmDeviceNotifier), Box<dyn std::error::Error>> {
-            let p = Path::new(&other);
-            let fd = session_handle.open(p, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)?;
-            let fd = DrmDeviceFd::new(DeviceFd::from(fd));
-            let (drm, notifier) = DrmDevice::new(fd.clone(), true)?;
-            let gbm = GbmDevice::new(fd)?;
-            let node = DrmNode::from_path(p)?;
-            let display = unsafe { EGLDisplay::new(gbm.clone())? };
-            let context = EGLContext::new(&display)?;
-            let mut copier = unsafe { GlesRenderer::new(context)? };
-            // Which driver really draws there: Mesa falls back to software
-            // (llvmpipe) when the GPU's own GL driver is missing. On an NVIDIA
-            // card Mesa 26 runs nouveau's GL through Zink, which needs NVK, and
-            // without it the "GPU copy" of a screen's frames was the CPU's
-            // (40 to 77 ms a 4K frame).
-            let name = gl_renderer(&mut copier);
-            if is_software(&name) {
-                tracing::warn!(
-                    "gpu: {other}: its GL is {name}, software on the CPU: screens on it will be slow. Its own GL driver is missing (nouveau: Mesa's Vulkan driver NVK and the Vulkan loader, for Zink)"
-                );
-            } else {
-                tracing::info!("gpu: {other} copies with {name}");
-            }
-            let formats: FormatSet = copier.egl_context().dmabuf_render_formats().iter().copied().collect();
-            let manager = DrmOutputManager::new(
-                drm,
-                GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT),
-                GbmFramebufferExporter::new(gbm.clone(), Some(node).into()),
-                Some(gbm),
-                [Fourcc::Xrgb8888, Fourcc::Argb8888],
-                formats,
-            );
-            Ok((Device { manager, scanner: DrmScanner::new(), renderer: Some(copier), path: other.clone() }, notifier))
-        })();
-        match opened {
+        // No screen on it: left asleep, opened when one is plugged in (the
+        // udev source below, wake_gpus). Opening it, or making its copier,
+        // wakes a sleeping card (1.8 s for a laptop's NVIDIA card).
+        if crate::gpus::has_screen(&other) == Some(false) {
+            tracing::info!("gpu: {other}: no screen on it; left asleep until one is plugged in");
+            sleeping.push(other);
+            continue;
+        }
+        match open_other(&mut session_handle, &other) {
             Ok((dev, notifier)) => {
                 tracing::info!(
                     "gpu: {other} shows screens: drawn by {}, copied there by its own renderer",
@@ -475,6 +460,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
         surfaces: HashMap::new(),
         paused: false,
         waiting: Vec::new(),
+        sleeping,
         probed,
         remotes: Vec::new(),
         refused: 0,
@@ -497,27 +483,12 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
 
     // VBlank: the frame is on screen; draw the next one. One source per GPU.
     for (gpu, notifier) in std::iter::once((0usize, drm_notifier)).chain(notifiers) {
-        event_loop.handle().insert_source(notifier, move |event, _, state| match event {
-            DrmEvent::VBlank(crtc) => {
-                let key = (gpu, crtc);
-                let mut shown = None;
-                if let Some(b) = state.backend.as_mut()
-                    && let Some(s) = b.surfaces.get_mut(&key)
-                {
-                    s.frame_submitted();
-                    shown = Some((s.connector.clone(), b.surfaces.len()));
-                }
-                // The lock's frame is on this screen now (lock.rs, before sleep).
-                if let Some((name, screens)) = shown {
-                    state.lock_frame_shown(&name, screens);
-                }
-                render(state, key);
-            }
-            DrmEvent::Error(e) => tracing::error!("drm (gpu {gpu}): {e:?}"),
-        })?;
+        watch_vblanks(&state.loop_handle, gpu, notifier)?;
     }
 
     watchdog(event_loop)?;
+    #[cfg(not(target_os = "freebsd"))]
+    watch_unplugs(event_loop)?;
 
     // Console switches.
     let mut libinput = libinput_for_session;
@@ -560,6 +531,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
     let udev = UdevBackend::new(&seat)?;
     event_loop.handle().insert_marked(udev, |event, _, state| {
         if let smithay::backend::udev::UdevEvent::Changed { .. } = event {
+            wake_gpus(state);
             scan(state, false);
         }
     })?;
@@ -586,6 +558,155 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
         render(state, c);
     }
     Ok(())
+}
+
+/// A GPU's VBlank events: the frame is on screen; draw the next one.
+fn watch_vblanks(
+    handle: &smithay::reexports::calloop::LoopHandle<'static, Server>,
+    gpu: usize,
+    notifier: smithay::backend::drm::DrmDeviceNotifier,
+) -> Result<(), Box<dyn std::error::Error>> {
+    handle.insert_source(notifier, move |event, _, state| match event {
+        DrmEvent::VBlank(crtc) => {
+            let key = (gpu, crtc);
+            let mut shown = None;
+            if let Some(b) = state.backend.as_mut()
+                && let Some(s) = b.surfaces.get_mut(&key)
+            {
+                s.frame_submitted();
+                shown = Some((s.connector.clone(), b.surfaces.len()));
+            }
+            // The lock's frame is on this screen now (lock.rs, before sleep).
+            if let Some((name, screens)) = shown {
+                state.lock_frame_shown(&name, screens);
+            }
+            render(state, key);
+        }
+        DrmEvent::Error(e) => tracing::error!("drm (gpu {gpu}): {e:?}"),
+    })?;
+    Ok(())
+}
+
+/// A screen was plugged into a sleeping GPU (udev): it is opened now and
+/// its notifier watched, before the scan sets the screen up.
+fn wake_gpus(state: &mut Server) {
+    let Some(b) = state.backend.as_ref() else { return };
+    let now: Vec<String> = b.sleeping.iter().filter(|p| crate::gpus::has_screen(p) == Some(true)).cloned().collect();
+    for other in now {
+        let Some(session) = state.session.as_mut() else { return };
+        let opened = open_other(session, &other);
+        let Some(b) = state.backend.as_mut() else { return };
+        b.sleeping.retain(|p| *p != other);
+        match opened {
+            Ok((dev, notifier)) => {
+                let gpu = b.devices.len();
+                b.devices.push(dev);
+                tracing::info!("gpu: {other}: a screen was plugged in; it shows screens now (gpu {gpu})");
+                if let Err(e) = watch_vblanks(&state.loop_handle, gpu, notifier) {
+                    tracing::warn!("gpu: {other}: its VBlanks: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("gpu: {other}: cannot show screens on it: {e}"),
+        }
+    }
+}
+
+/// Probe a GPU's connectors on a thread of its own (a forced probe reads
+/// each monitor's EDID and can take half a second), then have the main loop
+/// scan it (Backend::probed). One probe at a time per GPU.
+fn probe_gpu(b: &Backend, gpu: usize) {
+    let dev = &b.devices[gpu];
+    if dev.probing.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let fd = dev.manager.device().device_fd().clone();
+    let (tx, busy) = (b.probed.clone(), dev.probing.clone());
+    let spawned = std::thread::Builder::new().name("gpu-probe".into()).spawn(move || {
+        if let Ok(res) = fd.resource_handles() {
+            for c in res.connectors() {
+                let _ = fd.get_connector(*c, true);
+            }
+        }
+        busy.store(false, std::sync::atomic::Ordering::Release);
+        let _ = tx.send(gpu);
+    });
+    if let Err(e) = spawned {
+        dev.probing.store(false, std::sync::atomic::Ordering::Release);
+        tracing::warn!("gpu: cannot probe {}: {e}", dev.path);
+    }
+}
+
+/// While another GPU shows a screen, its connectors are probed every 2 s:
+/// nouveau did not tell an unplugged monitor (no hotplug event; the kernel
+/// noticed only when the screen was next drawn, a minute later), and the
+/// desktop kept a screen nobody could see. The card is awake while it shows
+/// a screen, so this wakes nothing. FreeBSD's devd tells of unplugs itself.
+#[cfg(not(target_os = "freebsd"))]
+fn watch_unplugs(event_loop: &mut EventLoop<Server>) -> Result<(), Box<dyn std::error::Error>> {
+    event_loop.handle().insert_source(Timer::from_duration(Duration::from_secs(2)), |_, _, state| {
+        if let Some(b) = state.backend.as_ref()
+            && !b.paused
+            && !state.energy.screens_off
+        {
+            for gpu in 1..b.devices.len() {
+                if b.surfaces.keys().any(|k| k.0 == gpu) {
+                    probe_gpu(b, gpu);
+                }
+            }
+        }
+        TimeoutAction::ToDuration(Duration::from_secs(2))
+    })?;
+    Ok(())
+}
+
+/// Open a GPU other than the primary to show screens: its DRM device, and
+/// its own renderer, which copies the frames the primary draws into its
+/// scan-out buffers. Wakes the card: only when a screen is on it.
+fn open_other(
+    session: &mut LibSeatSession,
+    other: &str,
+) -> Result<(Device, smithay::backend::drm::DrmDeviceNotifier), Box<dyn std::error::Error>> {
+    let p = Path::new(&other);
+    let fd = session.open(p, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    let (drm, notifier) = DrmDevice::new(fd.clone(), true)?;
+    let gbm = GbmDevice::new(fd)?;
+    let node = DrmNode::from_path(p)?;
+    let display = unsafe { EGLDisplay::new(gbm.clone())? };
+    let context = EGLContext::new(&display)?;
+    let mut copier = unsafe { GlesRenderer::new(context)? };
+    // Which driver really draws there: Mesa falls back to software
+    // (llvmpipe) when the GPU's own GL driver is missing. On an NVIDIA
+    // card Mesa 26 runs nouveau's GL through Zink, which needs NVK, and
+    // without it the "GPU copy" of a screen's frames was the CPU's
+    // (40 to 77 ms a 4K frame).
+    let name = gl_renderer(&mut copier);
+    if is_software(&name) {
+        tracing::warn!(
+            "gpu: {other}: its GL is {name}, software on the CPU: screens on it will be slow. Its own GL driver is missing (nouveau: Mesa's Vulkan driver NVK and the Vulkan loader, for Zink)"
+        );
+    } else {
+        tracing::info!("gpu: {other} copies with {name}");
+    }
+    let formats: FormatSet = copier.egl_context().dmabuf_render_formats().iter().copied().collect();
+    let manager = DrmOutputManager::new(
+        drm,
+        GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT),
+        GbmFramebufferExporter::new(gbm.clone(), Some(node).into()),
+        Some(gbm),
+        [Fourcc::Xrgb8888, Fourcc::Argb8888],
+        formats,
+    );
+    Ok((
+        Device {
+            manager,
+            scanner: DrmScanner::new(),
+            renderer: Some(copier),
+            path: other.to_string(),
+            probing: Default::default(),
+        },
+        notifier,
+    ))
 }
 
 /// The connected monitors: an output each, at its EDID's scale, laid out left to right.
@@ -1666,6 +1787,7 @@ pub fn run_headless(
         surfaces: HashMap::new(),
         paused: false,
         waiting: Vec::new(),
+        sleeping: Vec::new(),
         probed,
         remotes: Vec::new(),
         refused: 0,
@@ -2336,19 +2458,7 @@ pub fn screens_on(state: &mut Server) {
     // probes and the main loop scans once the card is awake.
     if let Some(b) = state.backend.as_ref() {
         for gpu in 1..b.devices.len() {
-            let fd = b.devices[gpu].manager.device().device_fd().clone();
-            let tx = b.probed.clone();
-            let spawned = std::thread::Builder::new().name("gpu-probe".into()).spawn(move || {
-                if let Ok(res) = fd.resource_handles() {
-                    for c in res.connectors() {
-                        let _ = fd.get_connector(*c, true);
-                    }
-                }
-                let _ = tx.send(gpu);
-            });
-            if let Err(e) = spawned {
-                tracing::warn!("gpu: cannot probe {} on waking: {e}", b.devices[gpu].path);
-            }
+            probe_gpu(b, gpu);
         }
     }
     let waiting = state.backend.as_mut().map(|b| std::mem::take(&mut b.waiting)).unwrap_or_default();
