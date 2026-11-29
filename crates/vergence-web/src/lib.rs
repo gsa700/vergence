@@ -21,6 +21,7 @@ pub mod host;
 pub mod page;
 mod platform;
 pub mod protection;
+pub mod repeat;
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint};

@@ -245,14 +245,22 @@ impl Server {
             // Alt+Tab's list: what it holds, which row is stepped to, whether it shows.
             "switching" => self.switching_report(),
             // A modifier held down or let go across commands (Alt held while Tab is
-            // pressed several times shows Alt+Tab's list): `hold alt`, `let-go alt`.
+            // pressed several times shows Alt+Tab's list): `hold alt`, `let-go alt`;
+            // or a small letter, held while it repeats (`hold x`).
             "hold" | "let-go" => {
+                const LETTERS: [(&str, u32); 3] = [("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)];
+                let letter = |a: &str| {
+                    let mut c = a.chars();
+                    let (Some(c), None) = (c.next(), c.next()) else { return None };
+                    LETTERS.iter().find_map(|(row, first)| row.find(c).map(|i| first + i as u32))
+                };
                 let code: u32 = match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
                     Some("alt") => 56,
                     Some("ctrl") | Some("control") => 29,
                     Some("shift") => 42,
                     Some("super") => 125,
-                    _ => return "hold|let-go alt|ctrl|shift|super".into(),
+                    Some(a) if letter(a).is_some() => letter(a).unwrap_or(0),
+                    _ => return "hold|let-go alt|ctrl|shift|super|<a-z>".into(),
                 };
                 use smithay::backend::input::{InputTime, KeyState};
                 let state = if cmd == "hold" { KeyState::Pressed } else { KeyState::Released };

@@ -48,6 +48,7 @@ use vergence_web::{
     host::{ServerHost, handle_event},
     page::{Dialog, Download, OptionMenu, Permission},
     protection::{self, Paths, Settings},
+    repeat::KeyRepeat,
 };
 
 /// A program connected to the service.
@@ -141,6 +142,10 @@ struct Service {
     guard: Guard,
     /// Itself, for what answers later (a refresh's thread, WebKit's store).
     me: Weak<RefCell<Service>>,
+    /// The key held in a page, repeated at the session's rate (repeat.rs),
+    /// and when it was pressed: the server's time and ours.
+    repeat: KeyRepeat,
+    pressed_at: (u32, Instant),
 }
 
 impl Service {
@@ -535,6 +540,7 @@ impl Service {
     /// server already has). Its program is told.
     fn close(&mut self, window: u32, ours: bool) {
         let Some(v) = self.views.remove(&window) else { return };
+        self.repeat.leave(window);
         if ours && v.joined {
             let _ = self.server.borrow_mut().send(&ClientMsg::Window(WinRequest::Destroy { window }));
         }
@@ -599,8 +605,20 @@ impl Service {
                     v.web.modifiers(depressed, locked);
                 }
             }
+            ServerMsg::Window(WinEvent::Repeat { rate, delay }) => self.repeat.set(rate, delay),
             ServerMsg::Window(ev) => {
                 let Some(window) = window_of_event(&ev) else { return };
+                match ev {
+                    WinEvent::Key { key, pressed: true, time_ms, .. } => {
+                        if let Some(n) = self.repeat.press(window, key) {
+                            self.pressed_at = (time_ms, Instant::now());
+                            self.start_repeat(n);
+                        }
+                    }
+                    WinEvent::Key { key, pressed: false, .. } => self.repeat.release(key),
+                    WinEvent::KeyboardLeave { .. } | WinEvent::Close { .. } => self.repeat.leave(window),
+                    _ => {}
+                }
                 let Some(v) = self.views.get_mut(&window) else { return };
                 if !handle_event(&self.server, window, &mut v.web, ev) {
                     // The region went away (its window closed, or removed).
@@ -609,6 +627,37 @@ impl Service {
             }
             _ => {}
         }
+    }
+
+    /// Repeats start `n`'s key after the delay, then at the rate, until it
+    /// is let go, another key is pressed, or its view loses the keyboard.
+    fn start_repeat(&mut self, n: u64) {
+        let me = self.me.clone();
+        vergence_web::every(
+            self.repeat.first(),
+            Box::new(move || {
+                let Some(s) = me.upgrade() else { return false };
+                if !s.borrow_mut().repeat_once(n) {
+                    return false;
+                }
+                let interval = s.borrow().repeat.interval();
+                let me = me.clone();
+                vergence_web::every(
+                    interval,
+                    Box::new(move || me.upgrade().is_some_and(|s| s.borrow_mut().repeat_once(n))),
+                );
+                false
+            }),
+        );
+    }
+
+    /// One repeat of start `n`'s key, as another key down. False: it stopped.
+    fn repeat_once(&mut self, n: u64) -> bool {
+        let Some((window, key)) = self.repeat.current(n) else { return false };
+        let Some(v) = self.views.get_mut(&window) else { return false };
+        let (time, at) = self.pressed_at;
+        v.web.key(time.wrapping_add(at.elapsed().as_millis() as u32), key, true);
+        true
     }
 
     /// What WebKit said changed or asks, told to the views' programs.
@@ -993,6 +1042,8 @@ fn main() {
             }
         },
         me: Weak::new(),
+        repeat: KeyRepeat::default(),
+        pressed_at: (0, Instant::now()),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
     // Protection on: its filters from WebKit's store (the lists fetched only
