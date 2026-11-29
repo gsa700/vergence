@@ -384,11 +384,15 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(21) {
+        match rng.below(25) {
             17 => WebRequest::ProtectionStatus,
             18 => WebRequest::SetProtection { on: rng.below(2) == 0 },
             19 => WebRequest::UpdateLists,
             20 => WebRequest::SetSiteProtection { site: rng.string(60), on: rng.below(2) == 0 },
+            21 => WebRequest::AddList { name: rng.string(40), address: rng.string(120) },
+            22 => WebRequest::RemoveList { address: rng.string(120) },
+            23 => WebRequest::MyFilters,
+            24 => WebRequest::SetMyFilters { text: rng.string(400) },
             11 => WebRequest::TopInset { view, points: rng.f64() },
             12 => WebRequest::Edit {
                 view,
@@ -430,7 +434,7 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(24) {
+        match rng.below(25) {
             22 => {
                 let n = rng.below(6);
                 let lists = (0..n)
@@ -450,9 +454,12 @@ mod web {
                     error: rng.string(60),
                     lists,
                     sites_off: (0..rng.below(4)).map(|_| rng.string(40)).collect(),
+                    own: (0..rng.below(3)).map(|_| rng.string(80)).collect(),
+                    mine: rng.next() as u32,
                 }
             }
             23 => WebEvent::Site { view, site: rng.string(60), protection: rng.below(2) == 0 },
+            24 => WebEvent::MyFilters { text: rng.string(400) },
             10 => WebEvent::Security {
                 view,
                 level: [Security::Local, Security::Secure, Security::Mixed, Security::Insecure, Security::Broken]

@@ -108,6 +108,8 @@ struct Guard {
     state: ProtectionState,
     error: String,
     lists: Vec<ListStatus>,
+    /// How many of the person's own filters are in effect.
+    mine: u32,
     store: Option<Store>,
     filters: Vec<Rc<Filter>>,
     /// A refresh is running (on its thread, or WebKit compiling).
@@ -244,6 +246,63 @@ impl Service {
                 self.tell_protection();
                 return true;
             }
+            WebRequest::AddList { name, address } => {
+                let address = address.trim().to_string();
+                let own = &mut self.guard.settings.own;
+                if protection::address_allowed(&address)
+                    && own.len() < protection::MAX_OWN
+                    && !own.iter().any(|(_, a)| *a == address)
+                {
+                    let name: String = name.trim().chars().filter(|c| !c.is_control()).take(80).collect();
+                    let name = if name.is_empty() { protection::name_for(&address) } else { name };
+                    own.push((name, address));
+                    self.save_settings();
+                    self.list_changed();
+                } else {
+                    self.guard.error = if protection::address_allowed(&address) {
+                        "That list is already there, or there are too many.".into()
+                    } else {
+                        "A list's address must start with https://.".into()
+                    };
+                    self.tell_protection();
+                }
+                return true;
+            }
+            WebRequest::RemoveList { address } => {
+                let own = &mut self.guard.settings.own;
+                if let Some(i) = own.iter().position(|(_, a)| *a == address) {
+                    own.remove(i);
+                    if let Some(paths) = &self.guard.paths {
+                        let id = protection::own_id(&address);
+                        let _ = std::fs::remove_file(paths.lists.join(format!("{id}.txt")));
+                        let _ = std::fs::remove_file(paths.lists.join(format!("{id}.meta")));
+                    }
+                    self.save_settings();
+                    self.list_changed();
+                }
+                return true;
+            }
+            WebRequest::MyFilters => {
+                let text = self.guard.paths.as_ref().and_then(|p| std::fs::read_to_string(&p.mine).ok());
+                self.send(program, &WebEvent::MyFilters { text: text.unwrap_or_default() });
+                return true;
+            }
+            WebRequest::SetMyFilters { text } => {
+                let mut end = text.len().min(vergence_protocol::web::MAX_MY_FILTERS);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                if let Some(paths) = &self.guard.paths {
+                    if let Some(dir) = paths.mine.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    if let Err(e) = protection::write_whole(&paths.mine, &text.as_bytes()[..end]) {
+                        eprintln!("vergence-web: Protection: your filters could not be kept: {e}");
+                    }
+                }
+                self.list_changed();
+                return true;
+            }
             WebRequest::UpdateLists => {
                 if self.guard.settings.on {
                     self.start_refresh(true);
@@ -288,7 +347,11 @@ impl Service {
             | WebRequest::ProtectionStatus
             | WebRequest::SetProtection { .. }
             | WebRequest::UpdateLists
-            | WebRequest::SetSiteProtection { .. } => unreachable!("handled above"),
+            | WebRequest::SetSiteProtection { .. }
+            | WebRequest::AddList { .. }
+            | WebRequest::RemoveList { .. }
+            | WebRequest::MyFilters
+            | WebRequest::SetMyFilters { .. } => unreachable!("handled above"),
         };
         let Some(window) = self.window_of(program, number) else {
             self.send(program, &WebEvent::Refused { view: number, reason: "no such view".into() });
@@ -334,7 +397,11 @@ impl Service {
             | WebRequest::ProtectionStatus
             | WebRequest::SetProtection { .. }
             | WebRequest::UpdateLists
-            | WebRequest::SetSiteProtection { .. } => {}
+            | WebRequest::SetSiteProtection { .. }
+            | WebRequest::AddList { .. }
+            | WebRequest::RemoveList { .. }
+            | WebRequest::MyFilters
+            | WebRequest::SetMyFilters { .. } => {}
         }
         true
     }
@@ -347,6 +414,8 @@ impl Service {
             error: g.error.clone(),
             lists: g.lists.clone(),
             sites_off: g.settings.sites_off.iter().take(vergence_protocol::web::MAX_SITES).cloned().collect(),
+            own: g.settings.own.iter().map(|(_, a)| a.clone()).collect(),
+            mine: g.mine,
         }
     }
 
@@ -357,6 +426,16 @@ impl Service {
         for p in programs {
             self.send(p, &e);
         }
+    }
+
+    /// The lists or the person's own filters changed: made into filters again
+    /// (a new list fetched) if Protection is on; told either way.
+    fn list_changed(&mut self) {
+        self.guard.error.clear();
+        if self.guard.settings.on {
+            self.start_refresh(false);
+        }
+        self.tell_protection();
     }
 
     fn save_settings(&self) {
@@ -428,8 +507,10 @@ impl Service {
             self.guard.busy = false;
             return;
         };
+        let sources = protection::sources(&self.guard.settings.own);
+        let mine = std::fs::read_to_string(&paths.mine).unwrap_or_default();
         std::thread::spawn(move || {
-            let r = protection::refresh(&protection::sources(), &paths, protection::now(), force, &protection::fetch);
+            let r = protection::refresh(&sources, &mine, &paths, protection::now(), force, &protection::fetch);
             let _ = tx.send(r);
             let _ = std::io::Write::write_all(&mut wake_w, b"1");
         });
@@ -453,6 +534,7 @@ impl Service {
     fn refreshed(service: &Rc<RefCell<Service>>, r: protection::Refreshed) {
         let mut s = service.borrow_mut();
         s.guard.lists = r.lists;
+        s.guard.mine = r.mine;
         s.guard.error = r.error;
         let (Some(compiled), true) = (r.compiled, s.guard.store.is_some()) else {
             s.finish_refresh(None);
@@ -1043,6 +1125,7 @@ fn main() {
                 state: ProtectionState::Ready,
                 error: String::new(),
                 lists: Vec::new(),
+                mine: 0,
                 store,
                 filters: Vec::new(),
                 busy: false,

@@ -162,7 +162,7 @@ fn main() {
                             format!("downloaded {download} canceled")
                         }
                     }
-                    WebEvent::Protection { on, state, error, lists, sites_off } => {
+                    WebEvent::Protection { on, state, error, lists, sites_off, own, mine } => {
                         let mut l = format!(
                             "protection {} {}{}",
                             if on { "on" } else { "off" },
@@ -185,6 +185,17 @@ fn main() {
                         }
                         for s in sites_off {
                             l.push_str(&format!("\n  off {s}"));
+                        }
+                        for a in own {
+                            l.push_str(&format!("\n  own {a}"));
+                        }
+                        l.push_str(&format!("\n  mine {mine}"));
+                        l
+                    }
+                    WebEvent::MyFilters { text } => {
+                        let mut l = "my filters".to_string();
+                        for line in text.lines() {
+                            l.push_str(&format!("\n  {line}"));
                         }
                         l
                     }
@@ -276,6 +287,25 @@ fn request(line: &str) -> Option<WebRequest> {
             Some((site, on @ ("on" | "off"))) => WebRequest::SetSiteProtection { site: site.into(), on: on == "on" },
             _ => {
                 say("site <name> on|off");
+                return None;
+            }
+        },
+        // A list of one's own: "list add <address> [name]", "list remove <address>".
+        "list" => match rest.trim().splitn(3, ' ').collect::<Vec<_>>()[..] {
+            ["add", address] => WebRequest::AddList { name: String::new(), address: address.into() },
+            ["add", address, name] => WebRequest::AddList { name: name.into(), address: address.into() },
+            ["remove", address] => WebRequest::RemoveList { address: address.into() },
+            _ => {
+                say("list add <address> [name] | list remove <address>");
+                return None;
+            }
+        },
+        // My Filters: "filters" prints them, "filters set <a>|<b>" sets them (| between lines).
+        "filters" => match rest.trim().split_once(' ') {
+            None if rest.trim().is_empty() => WebRequest::MyFilters,
+            Some(("set", text)) => WebRequest::SetMyFilters { text: text.replace('|', "\n") },
+            _ => {
+                say("filters | filters set <filter>|<filter>...");
                 return None;
             }
         },

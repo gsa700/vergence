@@ -16,6 +16,11 @@ headless() {
     cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
     mkdir -p "$(dirname "$cfg")"
     grep -q '^\[remote\]' "$cfg" 2>/dev/null || printf '\n[remote]\nenabled = true\n' >> "$cfg"
+    # Protection off, its lists and filters gone, whatever an earlier scenario
+    # left: a web view must never start fetching the real lists in a test.
+    home=$HOME/.cache/vergence-headless/home
+    rm -rf "$home/.config/vergence/protection" "$home/.config/vergence/protection-filters" \
+        "$home/.local/share/vergence/web/lists" "$home/.local/share/vergence/web/filters"
     VERGENCE_SERVER="$TARGET/vergence-server" "$ROOT/tools/vergence-headless" start "$@" >/dev/null || return 1
     eval "$("$ROOT/tools/vergence-headless" env)"
     SHOTS=$HOME/.cache/vergence-headless/home/.cache/vergence-lab/shots

@@ -79,6 +79,10 @@ pub struct Protection {
     pub lists: Vec<ListStatus>,
     /// The sites it is turned off for.
     pub sites_off: Vec<String>,
+    /// The addresses of the lists that are the person's own.
+    pub own: Vec<String>,
+    /// How many of the person's own filters are in effect.
+    pub mine: u32,
 }
 
 struct Inner {
@@ -239,6 +243,27 @@ impl WebView {
         self.ask(WebRequest::SetSiteProtection { site: site.into(), on });
     }
 
+    /// A list of the person's own, fetched with the others (`name` empty:
+    /// named from its address).
+    pub fn add_list(&self, name: &str, address: &str) {
+        self.ask(WebRequest::AddList { name: name.into(), address: address.into() });
+    }
+
+    /// One of the person's own lists taken away.
+    pub fn remove_list(&self, address: &str) {
+        self.ask(WebRequest::RemoveList { address: address.into() });
+    }
+
+    /// Asks for the person's own filters: they come as a `MyFilters` event.
+    pub fn my_filters(&self) {
+        self.ask(WebRequest::MyFilters);
+    }
+
+    /// The person's own filters, replacing what was there.
+    pub fn set_my_filters(&self, text: &str) {
+        self.ask(WebRequest::SetMyFilters { text: text.into() });
+    }
+
     /// The answer to a `Download`: where to save it, or empty to cancel.
     pub fn save_download(&self, download: u32, path: &str) {
         self.ask(WebRequest::SaveDownload { download, path: path.into() });
@@ -372,13 +397,15 @@ impl WebView {
                 WebEvent::Security { level, .. } => f.security = Some(*level),
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
                 WebEvent::Site { site, protection, .. } => (f.site, f.protected) = (site.clone(), *protection),
-                WebEvent::Protection { on, state, error, lists, sites_off } => {
+                WebEvent::Protection { on, state, error, lists, sites_off, own, mine } => {
                     f.protection = Some(Protection {
                         on: *on,
                         state: *state,
                         error: error.clone(),
                         lists: lists.clone(),
                         sites_off: sites_off.clone(),
+                        own: own.clone(),
+                        mine: *mine,
                     })
                 }
                 _ => {}

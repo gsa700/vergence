@@ -28,11 +28,54 @@ pub struct Source {
     pub address: String,
 }
 
-/// The lists Protection uses: EasyList, EasyPrivacy, and uBlock Origin's own
-/// two (its filters and its privacy list), close to uBlock Origin's own
-/// defaults. `VERGENCE_PROTECTION_LISTS` names others instead (`name=address`
+/// The lists Protection uses: uBlock Origin's own defaults (EasyList,
+/// EasyPrivacy, uBlock's filters, privacy, badware, quick-fix and unbreak
+/// lists, Peter Lowe's server list and the malicious URL list), then the
+/// person's own (`own`: name and address). With them all WebKit compiles
+/// about 262,000 rules in two filters, about 9 s on techbench, off the main
+/// loop and only when a list changed; the filters in use stay until then.
+/// `VERGENCE_PROTECTION_LISTS` names others in place of the four (`name=address`
 /// each, `;` between), for tests with lists of their own.
-pub fn sources() -> Vec<Source> {
+pub fn sources(own: &[(String, String)]) -> Vec<Source> {
+    let mut all = default_sources();
+    for (name, address) in own {
+        all.push(Source { id: own_id(address), name: name.clone(), address: address.clone() });
+    }
+    all
+}
+
+/// The file name in the lists folder for a list of the person's own: from
+/// its address, so the same list keeps its copy.
+pub fn own_id(address: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in address.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("own-{h:016x}")
+}
+
+/// Whether a person's own list may come from `address`: HTTPS only (the
+/// lists carry no signature), or a file in a test (VERGENCE_PROTECTION_LISTS set).
+pub fn address_allowed(address: &str) -> bool {
+    let a = address.trim();
+    let test = std::env::var_os("VERGENCE_PROTECTION_LISTS").is_some();
+    a.len() <= 2048
+        && !a.contains(char::is_whitespace)
+        && (a.starts_with("https://") && a.len() > "https://".len() || test && a.starts_with("file:///"))
+}
+
+/// A name for a list added without one: its address's host (or file name).
+pub fn name_for(address: &str) -> String {
+    let rest = address.split_once("://").map_or(address, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() { rest.rsplit('/').next().unwrap_or(rest).to_string() } else { host.to_string() }
+}
+
+/// The most lists of a person's own.
+pub const MAX_OWN: usize = 32;
+
+fn default_sources() -> Vec<Source> {
     if let Ok(v) = std::env::var("VERGENCE_PROTECTION_LISTS") {
         return v
             .split(';')
@@ -50,6 +93,27 @@ pub fn sources() -> Vec<Source> {
         ("easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt"),
         ("ublock-filters", "uBlock filters", "https://ublockorigin.github.io/uAssets/filters/filters.txt"),
         ("ublock-privacy", "uBlock filters – Privacy", "https://ublockorigin.github.io/uAssets/filters/privacy.txt"),
+        (
+            "ublock-badware",
+            "uBlock filters – Badware risks",
+            "https://ublockorigin.github.io/uAssets/filters/badware.txt",
+        ),
+        (
+            "ublock-quick-fixes",
+            "uBlock filters – Quick fixes",
+            "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
+        ),
+        ("ublock-unbreak", "uBlock filters – Unbreak", "https://ublockorigin.github.io/uAssets/filters/unbreak.txt"),
+        (
+            "peter-lowe",
+            "Peter Lowe's Ad and tracking server list",
+            "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=1&mimetype=plaintext",
+        ),
+        (
+            "urlhaus",
+            "Online Malicious URL Blocklist",
+            "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-ag-online.txt",
+        ),
     ]
     .into_iter()
     .map(|(id, name, address)| Source { id: id.into(), name: name.into(), address: address.into() })
@@ -65,6 +129,8 @@ pub struct Paths {
     pub lists: PathBuf,
     /// WebKit's store of compiled filters.
     pub store: PathBuf,
+    /// The person's own filters ("My Filters").
+    pub mine: PathBuf,
 }
 
 impl Paths {
@@ -75,6 +141,7 @@ impl Paths {
         let data = home.join(".local/share/vergence/web");
         Some(Paths {
             settings: home.join(".config/vergence/protection"),
+            mine: home.join(".config/vergence/protection-filters"),
             lists: data.join("lists"),
             store: data.join("filters"),
         })
@@ -88,6 +155,8 @@ pub struct Settings {
     pub on: bool,
     /// Sites Protection leaves alone (each with everything under it).
     pub sites_off: BTreeSet<String>,
+    /// Lists of the person's own: name and address.
+    pub own: Vec<(String, String)>,
 }
 
 impl Settings {
@@ -104,6 +173,14 @@ impl Settings {
                         s.sites_off.insert(site);
                     }
                 }
+                // "list <address> <name...>"
+                (Some("list"), Some(address)) if s.own.len() < MAX_OWN => {
+                    let name = words.collect::<Vec<_>>().join(" ");
+                    if !s.own.iter().any(|(_, a)| a == address) {
+                        let name = if name.is_empty() { name_for(address) } else { name };
+                        s.own.push((name, address.to_string()));
+                    }
+                }
                 _ => {}
             }
         }
@@ -115,6 +192,10 @@ impl Settings {
         let mut text = format!("protection {}\n", if self.on { "on" } else { "off" });
         for site in &self.sites_off {
             text.push_str(&format!("site-off {site}\n"));
+        }
+        for (name, address) in &self.own {
+            let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            text.push_str(&format!("list {address} {name}\n"));
         }
         write_whole(path, text.as_bytes())
     }
@@ -161,7 +242,7 @@ pub fn host_of(uri: &str) -> String {
     host.to_ascii_lowercase()
 }
 
-fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -241,15 +322,17 @@ pub struct Refreshed {
     pub unchanged: bool,
     /// Something to tell over all the lists ("" if nothing).
     pub error: String,
+    /// How many of the person's own filters are in effect.
+    pub mine: u32,
 }
 
 /// The largest list taken (EasyList is about 2 MB).
 const MAX_LIST: usize = 32 * 1024 * 1024;
 
 /// Brings the lists up to date (each fetched if due, or all if `force`)
-/// and makes the filters from them. Runs off the main loop: it waits on
-/// the network.
-pub fn refresh(sources: &[Source], paths: &Paths, now: u64, force: bool, fetch: Fetch) -> Refreshed {
+/// and makes the filters from them and the person's own (`mine`, in the
+/// lists' language). Runs off the main loop: it waits on the network.
+pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: bool, fetch: Fetch) -> Refreshed {
     let mut out = Refreshed::default();
     let _ = std::fs::create_dir_all(&paths.lists);
     let mut parsed = Vec::new();
@@ -315,9 +398,14 @@ pub fn refresh(sources: &[Source], paths: &Paths, now: u64, force: bool, fetch: 
             parsed.push(l);
         }
     }
-    if parsed.is_empty() {
+    let own = vergence_filter::parse(mine);
+    out.mine = own.carried() as u32;
+    if parsed.is_empty() && own.carried() == 0 {
         out.error = "No list could be fetched yet.".into();
         return out;
+    }
+    if own.carried() > 0 {
+        parsed.push(own);
     }
     let refs: Vec<_> = parsed.iter().collect();
     let compiled = vergence_filter::compile(&refs, vergence_filter::compile::MAX_RULES);
@@ -387,7 +475,7 @@ mod tests {
     fn tmp(name: &str) -> Paths {
         let d = std::env::temp_dir().join(format!("vergence-protection-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        Paths { settings: d.join("settings"), lists: d.join("lists"), store: d.join("filters") }
+        Paths { settings: d.join("settings"), lists: d.join("lists"), store: d.join("filters"), mine: d.join("mine") }
     }
 
     fn src() -> Vec<Source> {
@@ -430,7 +518,7 @@ mod tests {
             asked.borrow_mut().push(h.to_vec());
             Ok(Fetched { status: 200, body: LIST.into(), etag: "\"v1\"".into(), modified: String::new() })
         };
-        let r = refresh(&src(), &p, 1000, false, &ok);
+        let r = refresh(&src(), "", &p, 1000, false, &ok);
         assert!(r.error.is_empty());
         assert_eq!(r.lists[0].carried, 3);
         assert_eq!(r.lists[0].updated, 1000);
@@ -439,7 +527,7 @@ mod tests {
         assert!(asked.borrow()[0].is_empty(), "the first fetch asks for all");
 
         // Not due yet (the list says two days): not fetched; the filters unchanged.
-        let r = refresh(&src(), &p, 1000 + 86_400, false, &ok);
+        let r = refresh(&src(), "", &p, 1000 + 86_400, false, &ok);
         assert_eq!(asked.borrow().len(), 1);
         assert!(r.unchanged);
 
@@ -448,7 +536,7 @@ mod tests {
             asked.borrow_mut().push(h.to_vec());
             Ok(Fetched { status: 304, ..Default::default() })
         };
-        let r = refresh(&src(), &p, 1000 + 3 * 86_400, false, &same);
+        let r = refresh(&src(), "", &p, 1000 + 3 * 86_400, false, &same);
         assert_eq!(asked.borrow()[1], vec![("If-None-Match".to_string(), "\"v1\"".to_string())]);
         assert_eq!(r.lists[0].updated, 1000 + 3 * 86_400);
         assert!(r.unchanged);
@@ -459,16 +547,16 @@ mod tests {
     fn a_bad_fetch_keeps_the_copy() {
         let p = tmp("bad");
         let ok = |_: &str, _: &[(String, String)]| Ok(Fetched { status: 200, body: LIST.into(), ..Default::default() });
-        refresh(&src(), &p, 1000, false, &ok);
+        refresh(&src(), "", &p, 1000, false, &ok);
         let empty = |_: &str, _: &[(String, String)]| {
             Ok(Fetched { status: 200, body: b"! nothing\n".to_vec(), ..Default::default() })
         };
-        let r = refresh(&src(), &p, 1000, true, &empty);
+        let r = refresh(&src(), "", &p, 1000, true, &empty);
         assert_eq!(r.lists[0].carried, 3, "the last copy kept");
         assert!(r.lists[0].error.contains("nearly empty"));
         assert!(r.compiled.is_some());
         let down = |_: &str, _: &[(String, String)]| Err("unreachable".to_string());
-        let r = refresh(&src(), &p, 1000, true, &down);
+        let r = refresh(&src(), "", &p, 1000, true, &down);
         assert_eq!(r.lists[0].error, "unreachable");
         assert_eq!(r.lists[0].carried, 3);
         let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
@@ -478,10 +566,34 @@ mod tests {
     fn nothing_fetched_is_told() {
         let p = tmp("none");
         let down = |_: &str, _: &[(String, String)]| Err("offline".to_string());
-        let r = refresh(&src(), &p, 1000, false, &down);
+        let r = refresh(&src(), "", &p, 1000, false, &down);
         assert!(r.compiled.is_none());
         assert_eq!(r.lists[0].updated, 0);
         assert!(!r.error.is_empty());
+        let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
+    }
+
+    #[test]
+    fn own_lists_and_filters() {
+        let p = tmp("own");
+        let mut s = Settings { on: true, ..Default::default() };
+        s.own.push(("Mine".into(), "https://lists.example/mine.txt".into()));
+        s.own.push(("lists.example".into(), "https://lists.example/two.txt".into()));
+        s.save(&p.settings).unwrap();
+        assert_eq!(Settings::load(&p.settings), s);
+        let all = sources(&s.own);
+        assert_eq!(all.len(), default_sources().len() + 2);
+        assert_eq!(all.last().unwrap().id, own_id("https://lists.example/two.txt"));
+        assert_eq!(name_for("https://lists.example/x/y.txt"), "lists.example");
+        assert!(address_allowed("https://lists.example/a.txt"));
+        assert!(!address_allowed("http://lists.example/a.txt"));
+        assert!(!address_allowed("https://"));
+        assert!(!address_allowed("https://a.example/x y"));
+        // Only the person's own filters: they alone are made into filters.
+        let down = |_: &str, _: &[(String, String)]| Err("offline".to_string());
+        let r = refresh(&src(), "||mine.example^\n! a comment\n", &p, 1000, false, &down);
+        assert_eq!(r.mine, 1);
+        assert!(r.compiled.is_some());
         let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
     }
 

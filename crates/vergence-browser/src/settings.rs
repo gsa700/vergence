@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use vergence_protocol::web::ProtectionState;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Protection, Theme, Waker, Window, button, column, label,
-    panel, row, scroll, space,
+    Align, AreaOptions, ButtonLook, Element, Length, Padding, Program, Protection, TextDoc, Theme, Waker, Window,
+    button, column, field, label, panel, row, scroll, space, text_area,
 };
 
 use vergence_browser::thousands;
@@ -24,6 +24,10 @@ pub enum Ask {
     Protect(bool),
     UpdateLists,
     Site(String, bool),
+    AddList(String),
+    RemoveList(String),
+    MyFilters,
+    SetMyFilters(String),
 }
 
 /// A page of the window.
@@ -50,6 +54,8 @@ pub struct Link {
     pub protection: Option<Protection>,
     /// Asked by the settings window, not yet sent.
     pub asks: Vec<Ask>,
+    /// The person's own filters as the web service last told them.
+    pub my_filters: Option<String>,
     /// The settings window is open (one at a time), on this page.
     pub open: bool,
     pub page: Page,
@@ -66,6 +72,7 @@ impl Link {
         Rc::new(RefCell::new(Link {
             protection: None,
             asks: Vec::new(),
+            my_filters: None,
             open: false,
             page: Page::Protection,
             browser: None,
@@ -88,7 +95,7 @@ pub fn protection_words(p: Option<&Protection>) -> String {
     let Some(p) = p else { return "Asking the web service…".into() };
     if !p.on {
         return "Off. Turned on, Navigate blocks ads and trackers on every site with public filter lists \
-                (EasyList, EasyPrivacy, uBlock's), fetched then and kept up to date."
+                (uBlock Origin's own: EasyList, EasyPrivacy and more), fetched then and kept up to date."
             .into();
     }
     match p.state {
@@ -126,17 +133,41 @@ pub enum Msg {
     Protect(bool),
     UpdateLists,
     SiteOn(String),
+    NewList(String),
+    AddList,
+    RemoveList(String),
+    MineChanged,
+    SaveMine,
 }
 
 pub struct Settings {
     link: Shared,
     theme: Theme,
+    /// The address being typed for a list of one's own.
+    new_list: String,
+    /// The person's own filters being edited, and the text last saved (or
+    /// told by the service): Save is offered while they differ.
+    mine: TextDoc,
+    mine_saved: Option<String>,
 }
 
 impl Settings {
     pub fn new(link: Shared, theme: Theme) -> Settings {
-        link.borrow_mut().open = true;
-        Settings { link, theme }
+        {
+            let mut l = link.borrow_mut();
+            l.open = true;
+            l.my_filters = None;
+        }
+        // Their own filters, asked for now; shown when told.
+        Link::ask(&link, Ask::MyFilters);
+        let options = AreaOptions {
+            line_numbers: false,
+            current_line: false,
+            complete: false,
+            spell: false,
+            ..AreaOptions::default()
+        };
+        Settings { link, theme, new_list: String::new(), mine: TextDoc::with_options("", options), mine_saved: None }
     }
 
     fn sidebar(&self, page: Page) -> Element<Msg> {
@@ -202,6 +233,17 @@ impl Settings {
                 if !list.error.is_empty() {
                     about.push(note(format!("The last fetch failed: {}", list.error)));
                 }
+                if p.own.contains(&list.address) {
+                    about.push(
+                        row(vec![
+                            space().width(Length::FILL),
+                            button(label("Remove"))
+                                .name(format!("Remove {}", list.name))
+                                .on_press(Msg::RemoveList(list.address.clone())),
+                        ])
+                        .width(Length::FILL),
+                    );
+                }
                 lines.push(
                     panel(column(about).spacing(3.0).width(Length::FILL))
                         .edge(t.line, 1.0)
@@ -220,6 +262,50 @@ impl Settings {
                 .spacing(12.0)
                 .align(Align::Center)
                 .width(Length::FILL),
+            );
+            // A list of one's own, by its address.
+            let typed = self.new_list.trim().starts_with("https://") || self.new_list.trim().starts_with("file:///");
+            let add = button(label("Add List")).name("Add List");
+            lines.push(
+                row(vec![
+                    field(self.new_list.clone(), Msg::NewList)
+                        .placeholder("Add a list by its address: https://…")
+                        .on_submit(Msg::AddList)
+                        .name("New list address")
+                        .width(Length::FILL),
+                    if typed { add.on_press(Msg::AddList) } else { add },
+                ])
+                .spacing(10.0)
+                .align(Align::Center)
+                .width(Length::FILL),
+            );
+
+            lines.push(heading("My Filters"));
+            lines.push(note(
+                "Filters of your own, one a line, in the lists' language: ||ads.example^ blocks a site, \
+                 example.org##.banner hides a part of a page, @@||example.org^ lets a site through."
+                    .into(),
+            ));
+            lines.push(
+                panel(text_area(&self.mine).on_change(Msg::MineChanged).name("My Filters"))
+                    .edge(t.line, 1.0)
+                    .radius(6.0)
+                    .padding(Padding::all(4.0))
+                    .width(Length::FILL)
+                    .height(Length::Fixed(150.0)),
+            );
+            let changed = self.mine_saved.as_deref().is_some_and(|s| s != self.mine.borrow().text());
+            let in_effect = match p.mine {
+                0 => "None of your filters are in effect yet.".to_string(),
+                1 => "1 of your filters is in effect.".to_string(),
+                n => format!("{} of your filters are in effect.", thousands(n)),
+            };
+            let save = button(label("Save")).name("Save My Filters");
+            lines.push(
+                row(vec![note(in_effect), if changed { save.on_press(Msg::SaveMine) } else { save }])
+                    .spacing(12.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
             );
         }
         lines.push(heading("Sites where Protection is off"));
@@ -249,7 +335,12 @@ impl Settings {
     fn about_page(&self, t: &Theme) -> Element<Msg> {
         column(vec![
             label("Navigate").size(t.text_size + 5.0).weight(600),
-            label(format!("Version {}", env!("CARGO_PKG_VERSION"))).dim(),
+            label(format!(
+                "Version {}, for Vergence {}",
+                env!("CARGO_PKG_VERSION"),
+                vergence_widgets::about::VERGENCE_VERSION
+            ))
+            .dim(),
             label(
                 "Vergence's web browser. Pages are shown by vergence-web, the session's web service, \
                  with WPE WebKit kept out of the browser itself.",
@@ -320,6 +411,21 @@ impl Program for Settings {
             Msg::Protect(on) => Link::ask(&self.link, Ask::Protect(on)),
             Msg::UpdateLists => Link::ask(&self.link, Ask::UpdateLists),
             Msg::SiteOn(site) => Link::ask(&self.link, Ask::Site(site, true)),
+            Msg::NewList(s) => self.new_list = s,
+            Msg::AddList => {
+                let a = self.new_list.trim().to_string();
+                if a.starts_with("https://") || a.starts_with("file:///") {
+                    Link::ask(&self.link, Ask::AddList(a));
+                    self.new_list.clear();
+                }
+            }
+            Msg::RemoveList(a) => Link::ask(&self.link, Ask::RemoveList(a)),
+            Msg::MineChanged => {}
+            Msg::SaveMine => {
+                let text = self.mine.borrow().text();
+                self.mine_saved = Some(text.clone());
+                Link::ask(&self.link, Ask::SetMyFilters(text));
+            }
         }
         window.redraw();
     }
@@ -328,8 +434,15 @@ impl Program for Settings {
         self.link.borrow_mut().settings = Some(waker);
     }
 
-    /// The browser window was told something new.
+    /// The browser window was told something new: their own filters, the
+    /// first time, go into the box.
     fn woken(&mut self, _window: &mut Window) -> bool {
+        if self.mine_saved.is_none()
+            && let Some(text) = self.link.borrow().my_filters.clone()
+        {
+            self.mine.borrow_mut().set_text(&text);
+            self.mine_saved = Some(text);
+        }
         true
     }
 

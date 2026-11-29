@@ -216,6 +216,10 @@ impl Navigate {
                     settings::Ask::Protect(on) => t.web.set_protection(on),
                     settings::Ask::UpdateLists => t.web.update_lists(),
                     settings::Ask::Site(site, on) => t.web.set_site_protection(&site, on),
+                    settings::Ask::AddList(address) => t.web.add_list("", &address),
+                    settings::Ask::RemoveList(address) => t.web.remove_list(&address),
+                    settings::Ask::MyFilters => t.web.my_filters(),
+                    settings::Ask::SetMyFilters(text) => t.web.set_my_filters(&text),
                 }
             }
         }
@@ -618,6 +622,14 @@ impl Program for Navigate {
                         dialogs.push((tab.web.clone(), ask, kind, message, text));
                     }
                     WebEvent::PermissionRequested { ask, .. } => tab.web.answer(ask, false, ""),
+                    // Their own filters, for the settings window.
+                    WebEvent::MyFilters { text } => {
+                        let mut l = self.link.borrow_mut();
+                        l.my_filters = Some(text);
+                        if let Some(w) = &l.settings {
+                            w.wake();
+                        }
+                    }
                     WebEvent::Download { download, name, .. } => {
                         let path = downloads_dir()
                             .filter(|d| std::fs::create_dir_all(d).is_ok())

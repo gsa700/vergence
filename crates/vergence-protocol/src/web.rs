@@ -31,7 +31,9 @@
 //! its lists updated, a site's own setting; told Protection's state and its
 //! lists', and the setting of the site a view shows. Version 3 (Protection
 //! milestone 1, the settings window): Protection's state also names the sites
-//! it is turned off for.
+//! it is turned off for. Version 4: lists of a person's own added and
+//! removed, and their own filters ("My Filters") read and written; told which
+//! lists are their own, and how many of their own filters are in effect.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -45,7 +47,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -328,7 +330,27 @@ pub enum WebRequest {
         site: String,
         on: bool,
     },
+    /// A list of the person's own, fetched from `address` (HTTPS) with the
+    /// others (version 4); `name` empty: named from the list or its host.
+    AddList {
+        name: String,
+        address: String,
+    },
+    /// One of the person's own lists taken away (version 4).
+    RemoveList {
+        address: String,
+    },
+    /// The person's own filters, answered by [`WebEvent::MyFilters`] (version 4).
+    MyFilters,
+    /// The person's own filters, in the lists' language, replacing what was
+    /// there (version 4). At most [`MAX_MY_FILTERS`] bytes.
+    SetMyFilters {
+        text: String,
+    },
 }
+
+/// The most of a person's own filters kept (well inside a frame).
+pub const MAX_MY_FILTERS: usize = 48 * 1024;
 
 /// From vergence-web to the program.
 #[derive(Debug, Clone, PartialEq)]
@@ -399,10 +421,22 @@ pub enum WebEvent {
     /// asked (version 2).
     /// `sites_off`: the sites Protection is turned off for (version 3; none
     /// from an older service).
-    Protection { on: bool, state: ProtectionState, error: String, lists: Vec<ListStatus>, sites_off: Vec<String> },
+    /// `own`: the addresses of the lists that are the person's own, and
+    /// `mine`: how many of their own filters are in effect (version 4).
+    Protection {
+        on: bool,
+        state: ProtectionState,
+        error: String,
+        lists: Vec<ListStatus>,
+        sites_off: Vec<String>,
+        own: Vec<String>,
+        mine: u32,
+    },
     /// The site a view shows and whether Protection applies to it (version 2):
     /// when the site changes, or its setting.
     Site { view: u32, site: String, protection: bool },
+    /// The person's own filters, as asked (version 4).
+    MyFilters { text: String },
 }
 
 mod op {
@@ -426,6 +460,10 @@ mod op {
     pub const SET_PROTECTION: u16 = 18;
     pub const UPDATE_LISTS: u16 = 19;
     pub const SET_SITE_PROTECTION: u16 = 20;
+    pub const ADD_LIST: u16 = 21;
+    pub const REMOVE_LIST: u16 = 22;
+    pub const MY_FILTERS_ASK: u16 = 23;
+    pub const SET_MY_FILTERS: u16 = 24;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -451,6 +489,7 @@ mod op {
     pub const DOWNLOAD_DONE: u16 = 121;
     pub const PROTECTION: u16 = 122;
     pub const SITE: u16 = 123;
+    pub const MY_FILTERS: u16 = 124;
 }
 
 impl WebRequest {
@@ -528,6 +567,22 @@ impl WebRequest {
                 e.str(site).bool(*on);
                 e
             }
+            WebRequest::AddList { name, address } => {
+                let mut e = Encoder::frame(op::ADD_LIST);
+                e.str(name).str(address);
+                e
+            }
+            WebRequest::RemoveList { address } => {
+                let mut e = Encoder::frame(op::REMOVE_LIST);
+                e.str(address);
+                e
+            }
+            WebRequest::MyFilters => Encoder::frame(op::MY_FILTERS_ASK),
+            WebRequest::SetMyFilters { text } => {
+                let mut e = Encoder::frame(op::SET_MY_FILTERS);
+                e.str(text);
+                e
+            }
         };
         e.finish()
     }
@@ -561,6 +616,10 @@ impl WebRequest {
             op::SET_PROTECTION => WebRequest::SetProtection { on: d.bool()? },
             op::UPDATE_LISTS => WebRequest::UpdateLists,
             op::SET_SITE_PROTECTION => WebRequest::SetSiteProtection { site: d.str()?, on: d.bool()? },
+            op::ADD_LIST => WebRequest::AddList { name: d.str()?, address: d.str()? },
+            op::REMOVE_LIST => WebRequest::RemoveList { address: d.str()? },
+            op::MY_FILTERS_ASK => WebRequest::MyFilters,
+            op::SET_MY_FILTERS => WebRequest::SetMyFilters { text: d.str()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -650,7 +709,7 @@ impl WebEvent {
                 e.u32(*download).str(path).str(error);
                 e
             }
-            WebEvent::Protection { on, state, error, lists, sites_off } => {
+            WebEvent::Protection { on, state, error, lists, sites_off, own, mine } => {
                 let mut e = Encoder::frame(op::PROTECTION);
                 e.bool(*on).u8(state.to_wire()).str(error).count(lists.len());
                 for l in lists {
@@ -660,6 +719,16 @@ impl WebEvent {
                 for s in sites_off {
                     e.str(s);
                 }
+                e.count(own.len());
+                for s in own {
+                    e.str(s);
+                }
+                e.u32(*mine);
+                e
+            }
+            WebEvent::MyFilters { text } => {
+                let mut e = Encoder::frame(op::MY_FILTERS);
+                e.str(text);
                 e
             }
             WebEvent::Site { view, site, protection } => {
@@ -765,9 +834,22 @@ impl WebEvent {
                         sites_off.push(d.str()?);
                     }
                 }
-                WebEvent::Protection { on, state, error, lists, sites_off }
+                // Version 4's own lists and filters, at the end.
+                let (mut own, mut mine) = (Vec::new(), 0);
+                if !d.at_end() {
+                    let n = d.count(4)?;
+                    if n > MAX_LISTS {
+                        return Err(WireError::TooLong(n));
+                    }
+                    for _ in 0..n {
+                        own.push(d.str()?);
+                    }
+                    mine = d.u32()?;
+                }
+                WebEvent::Protection { on, state, error, lists, sites_off, own, mine }
             }
             op::SITE => WebEvent::Site { view: d.u32()?, site: d.str()?, protection: d.bool()? },
+            op::MY_FILTERS => WebEvent::MyFilters { text: d.str()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -778,7 +860,8 @@ impl WebEvent {
             WebEvent::Welcome { .. }
             | WebEvent::DownloadProgress { .. }
             | WebEvent::DownloadDone { .. }
-            | WebEvent::Protection { .. } => None,
+            | WebEvent::Protection { .. }
+            | WebEvent::MyFilters { .. } => None,
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -1018,6 +1101,10 @@ mod tests {
             WebRequest::SetProtection { on: true },
             WebRequest::UpdateLists,
             WebRequest::SetSiteProtection { site: "example.org".into(), on: false },
+            WebRequest::AddList { name: "Mine".into(), address: "https://lists.example/mine.txt".into() },
+            WebRequest::RemoveList { address: "https://lists.example/mine.txt".into() },
+            WebRequest::MyFilters,
+            WebRequest::SetMyFilters { text: "||ads.example^\n".into() },
         ]
     }
 
@@ -1108,7 +1195,10 @@ mod tests {
                     error: String::new(),
                 }],
                 sites_off: vec!["example.org".into(), "news.example".into()],
+                own: vec!["https://lists.example/mine.txt".into()],
+                mine: 3,
             },
+            WebEvent::MyFilters { text: "||ads.example^\nexample.org##.banner\n".into() },
             WebEvent::Site { view: 1, site: "example.org".into(), protection: false },
         ] {
             assert_eq!(WebEvent::decode(&frame(&m.encode().unwrap())).unwrap(), m);

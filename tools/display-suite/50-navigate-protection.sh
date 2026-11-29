@@ -99,6 +99,22 @@ print(84)")
     check "$(yes_if 'has "Turn on for 127.0.0.1"')" "the site Protection is off for, listed"
     sleep 0.5
     shot MEM-1 settings >/dev/null
+    sw=$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)
+    # A list of one's own (a file here; HTTPS for anyone else), then removed.
+    printf '! Title: Second\n##.nothing-here\n' > "$OUT/list2.txt"
+    vctl act "$sw" "$(node 'field "New list address"')" set "file://$OUT/list2.txt" >/dev/null
+    vctl act "$sw" "$(node 'button "Add List"')" press >/dev/null
+    check "$(yes_if 'has "button \"Remove list2.txt\""')" "a list of one's own added, removable"
+    check "$(yes_if 'has "Blocking ads and trackers with 3 filters from 2 lists"')" "and fetched with the others"
+    vctl act "$sw" "$(node 'button "Remove list2.txt"')" press >/dev/null
+    check "$(yes_if 'gone "button \"Remove list2.txt\""')" "and removed"
+    # My Filters: one of one's own, saved and in effect.
+    vctl act "$sw" "$(node 'text area "My Filters"')" set "example.org##.banner" >/dev/null
+    vctl act "$sw" "$(node 'button "Save My Filters"')" press >/dev/null
+    check "$(yes_if 'has "1 of your filters is in effect"')" "My Filters: one's own filter in effect"
+    check "$(yes_if "grep -q 'example.org##.banner' '$home/.config/vergence/protection-filters'")" "and kept"
+    vctl act "$sw" "$(node 'button "Save My Filters"')" reveal >/dev/null; sleep 0.5
+    shot MEM-1 my-filters >/dev/null
     vctl act "$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)" "$(node 'button "Turn on for 127.0.0.1"')" press >/dev/null
     check "$(yes_if 'has "None. Turn Protection off for one site"')" "turned on again from the settings window"
     w=$(nav_line | cut -d' ' -f1)
