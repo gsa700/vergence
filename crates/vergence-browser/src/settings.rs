@@ -238,8 +238,8 @@ impl Settings {
                 // Our own list, built into Vergence: nothing fetched.
                 let built_in = list.address == "built in";
                 let when = if built_in {
-                    "Built into Vergence: Facebook, Instagram, X, Pinterest, LinkedIn, Reddit, TikTok and \
-                     others, where other sites load them"
+                    "Built into Vergence: social trackers (Facebook, Instagram, X, Pinterest, LinkedIn, \
+                     Reddit, TikTok and others, where other sites load them), and Google's AdMob"
                         .to_string()
                 } else if list.updated == 0 {
                     "Not fetched yet".to_string()

@@ -84,8 +84,8 @@ pub fn name_for(address: &str) -> String {
 /// The most lists of a person's own.
 pub const MAX_OWN: usize = 32;
 
-/// Social networks' trackers: our own list, built in (social.txt), always
-/// with the others.
+/// Our own list, built in (social.txt), always with the others: the social
+/// networks' trackers, and a few others the test sites found getting through.
 pub const SOCIAL: &str = include_str!("social.txt");
 /// What the settings show for its address.
 pub const SOCIAL_ADDRESS: &str = "built in";
@@ -437,7 +437,7 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
     // The social trackers, built in: blocked whatever came over the network.
     let social = vergence_filter::parse(SOCIAL);
     out.lists.push(ListStatus {
-        name: "Social trackers".into(),
+        name: "Vergence's own list".into(),
         address: SOCIAL_ADDRESS.into(),
         filters: social.filters,
         carried: social.carried(),

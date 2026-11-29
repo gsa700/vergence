@@ -1,5 +1,5 @@
-! Title: Social trackers (Vergence)
-! The social networks' tracking: their pixels, analytics and the scripts
+! Title: Vergence's own list
+! Mostly the social networks' tracking: their pixels, analytics and the scripts
 ! and widgets they put in other sites, where they follow a person from site
 ! to site. Blocked only where another site loads them ($third-party), so
 ! the networks' own sites work; pixels that serve nothing but tracking are
@@ -65,3 +65,9 @@
 ||vk.com/rtrg^
 ||top-fwz1.mail.ru^
 ||ad.mail.ru^
+!
+! Others the test sites found getting through: Google's AdMob (its ads in
+! apps, and in pages that load its scripts).
+||admob.com^
+||media.admob.com^
+||admob.googleapis.com^$third-party

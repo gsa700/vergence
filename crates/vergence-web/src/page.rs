@@ -416,7 +416,11 @@ unsafe extern "C" fn on_not_found(_finder: GPointer, web: GPointer) {
     push_change(Change::Found(web as usize, 0));
 }
 
-unsafe extern "C" fn on_blocked(web: GPointer, _uri: *const c_char, _: GPointer) {
+unsafe extern "C" fn on_blocked(web: GPointer, uri: *const c_char, _: GPointer) {
+    // What was blocked, for finding a rule that blocks too much (VERGENCE_WEB_DEBUG=1).
+    // SAFETY: WebKit's string, alive for this call (or null).
+    let uri = unsafe { c_string(uri) };
+    crate::debug(&format!("blocked {uri}"));
     push_change(Change::Blocked(web as usize));
 }
 
