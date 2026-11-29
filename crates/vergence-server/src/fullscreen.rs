@@ -69,6 +69,18 @@ impl Server {
         self.redraw_all();
     }
 
+    /// Some full-screen window covers this screen (with the keyboard or not):
+    /// variable refresh follows it there (drm.rs, Surface::follow_vrr).
+    pub fn fullscreen_on(&self, screen: Rectangle<i32, Logical>) -> bool {
+        self.fullscreen.keys().any(|f| {
+            f.alive()
+                && self
+                    .space
+                    .element_geometry(f)
+                    .is_some_and(|g| g.intersection(screen).is_some_and(|i| i.size.w * 2 >= screen.size.w))
+        })
+    }
+
     /// The window with the keyboard is full screen on this screen: the dock
     /// there is neither drawn nor pressed.
     pub fn fullscreen_covers(&self, screen: Rectangle<i32, Logical>) -> bool {

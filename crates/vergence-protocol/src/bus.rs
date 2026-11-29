@@ -115,11 +115,14 @@
 //! Version 52 (Protection milestone 1, the shield's panel): `WinRequest::EmbedCover`,
 //! parts of a window's picture that stand over its regions, where the pointer is
 //! the window's (a panel opened from a browser's toolbar over its page).
+//! Version 53: `OutputInfo::vrr`, whether the screen can change its refresh
+//! to meet the frames (variable refresh: FreeSync, Adaptive-Sync), so the
+//! settings app offers the choice only where it does something.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks.
-pub const VERSION: u32 = 52;
+pub const VERSION: u32 = 53;
 
 /// Something a client can subscribe to. Values are fixed on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -426,6 +429,9 @@ pub struct OutputInfo {
     /// much smaller than calculated its text is. Information only now:
     /// the text factor it once drove is gone (always 1).
     pub text_ratio: f64,
+    /// The screen and its GPU can change its refresh to meet the frames
+    /// (variable refresh, version 53).
+    pub vrr: bool,
 }
 
 /// A monitor's mode: its size in pixels, its refresh in millihertz (59940 is
@@ -1103,7 +1109,7 @@ impl ServerMsg {
                     for m in &o.modes {
                         e.u32(m.width).u32(m.height).u32(m.refresh_mhz).bool(m.preferred);
                     }
-                    e.u32(o.mode).f64(o.text_ratio);
+                    e.u32(o.mode).f64(o.text_ratio).bool(o.vrr);
                 }
                 e.str(setup);
                 e
@@ -1278,6 +1284,7 @@ impl ServerMsg {
                         },
                         mode: d.u32()?,
                         text_ratio: d.f64()?,
+                        vrr: d.bool()?,
                     });
                 }
                 let setup = d.str()?;
@@ -1414,6 +1421,7 @@ mod tests {
                 ],
                 mode: 0,
                 text_ratio: 1.09,
+                vrr: true,
             },
             OutputInfo {
                 id: "9b1c22d4e5f60718".into(),
@@ -1432,6 +1440,7 @@ mod tests {
                 modes: Vec::new(),
                 mode: u32::MAX,
                 text_ratio: 0.86,
+                vrr: false,
             },
         ]
     }

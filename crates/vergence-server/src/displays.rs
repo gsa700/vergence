@@ -12,6 +12,7 @@
 //     label = "ASUS VS229"    # for people
 //     distance = "desktop"    # optional: laptop | desktop | tv (else guessed)
 //     scale = 2.0             # optional: the screen's scale, chosen; else the default
+//     vrr = "fullscreen"      # optional: variable refresh, off | fullscreen | always
 //
 //     [[displays.arrangement]]   # where the screens sit, per monitor setup
 //     setup = "<profile key>"    # (the set of connected EDIDs, as window memory)
@@ -57,6 +58,31 @@ pub struct ScreenConfig {
     /// A mode chosen in the settings app: "3840x2160@60", "1920x1080@59.94"
     /// (settings milestone 2). The server sets it only if the monitor offers it.
     pub mode: Option<String>,
+    /// Variable refresh (FreeSync, Adaptive-Sync), where the screen can:
+    /// "off", "fullscreen" (the default) or "always".
+    pub vrr: Option<String>,
+}
+
+/// When a screen that can change its refresh to meet the frames does so.
+/// Full-screen apps only by default: a game or a video gains from it, while
+/// on the desktop some panels flicker in brightness as the rate changes and
+/// the pointer moves unevenly when the rate drops.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Vrr {
+    Off,
+    #[default]
+    Fullscreen,
+    Always,
+}
+
+impl Vrr {
+    pub fn parse(s: &str) -> Self {
+        match s.trim() {
+            "off" => Vrr::Off,
+            "always" => Vrr::Always,
+            _ => Vrr::Fullscreen,
+        }
+    }
 }
 
 /// "3840x2160@59.94" -> (3840, 2160, 59940): width, height, refresh in millihertz.
@@ -127,6 +153,11 @@ impl DisplaysConfig {
     /// The mode chosen for a screen, if any.
     pub fn mode_for(&self, id: &str) -> Option<(u32, u32, u32)> {
         self.screen.iter().find(|s| s.id == id).and_then(|s| s.mode.as_deref()).and_then(parse_mode)
+    }
+
+    /// A screen's variable refresh choice (the default when none is written).
+    pub fn vrr_for(&self, id: &str) -> Vrr {
+        self.screen(id).and_then(|s| s.vrr.as_deref()).map_or(Vrr::default(), Vrr::parse)
     }
 
     pub fn size(&self) -> f64 {
@@ -383,6 +414,18 @@ mod tests {
             "[[displays.arrangement]]\nsetup = \"s\"\nplaces = [{ id = \"a\", x = -1170, y = -10 }, { id = \"b\", x = 0, y = 0 }]\n",
         );
         assert_eq!(lay_out(&c, "s", &screens), [(0, 0), (1170, 10)]);
+    }
+
+    #[test]
+    fn variable_refresh_defaults_to_full_screen() {
+        let c = cfg(
+            "[[displays.screen]]\nid = \"a\"\nvrr = \"always\"\n[[displays.screen]]\nid = \"b\"\nvrr = \"off\"\n[[displays.screen]]\nid = \"c\"\n",
+        );
+        assert_eq!(c.vrr_for("a"), Vrr::Always);
+        assert_eq!(c.vrr_for("b"), Vrr::Off);
+        assert_eq!(c.vrr_for("c"), Vrr::Fullscreen);
+        assert_eq!(c.vrr_for("unknown"), Vrr::Fullscreen);
+        assert_eq!(Vrr::parse("nonsense"), Vrr::Fullscreen);
     }
 }
 

@@ -7,6 +7,7 @@
 use super::*;
 
 const SCREEN_CONTROLS_NAMES: [&str; 4] = ["Automatic", "Compact", "Standard", "Large"];
+const SCREEN_VRR_NAMES: [&str; 3] = ["Full-screen apps only", "Always", "Off"];
 
 /// A screen being dragged on the overview: which, where the press was, how
 /// far it has gone (in the drawing's units).
@@ -336,6 +337,18 @@ impl App {
                 ));
             }
             rows.extend(mode_rows);
+            // Only where the screen and its GPU can do it (bus OutputInfo::vrr).
+            if o.vrr {
+                let names: Vec<String> = SCREEN_VRR_NAMES.iter().map(|s| s.to_string()).collect();
+                rows.push(setting(
+                    "Variable refresh",
+                    "The screen waits for each new frame instead of its fixed rate: smoother games and \
+                     videos. Some screens flicker with it on the desktop.",
+                    choice(names, Some(disp::vrr(&self.desktop, &o.id)), Message::ScreenVrr)
+                        .width(Length::Fixed(200.0))
+                        .name("Variable refresh"),
+                ));
+            }
             // A screen on one GPU drawn by another (GPUs milestone 1) says so up front.
             if !o.shown_by.is_empty() && o.shown_by != o.drawn_by {
                 rows.push(setting(
@@ -419,6 +432,12 @@ impl App {
                 if let Some(o) = self.current_output() {
                     let (id, label) = (o.id.clone(), screen_label(o));
                     self.save(|d| disp::set_controls(d, &id, &label, i));
+                }
+            }
+            Message::ScreenVrr(i) => {
+                if let Some(o) = self.current_output() {
+                    let (id, label) = (o.id.clone(), screen_label(o));
+                    self.save(|d| disp::set_vrr(d, &id, &label, i));
                 }
             }
             Message::SameSize(on) => self.save(|d| disp::set_same_size(d, on)),

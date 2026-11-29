@@ -131,6 +131,7 @@ fn output(rng: &mut Rng) -> OutputInfo {
             .collect(),
         mode: rng.next() as u32,
         text_ratio: rng.f64(),
+        vrr: rng.below(2) == 1,
     }
 }
 

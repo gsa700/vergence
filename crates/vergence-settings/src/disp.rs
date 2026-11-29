@@ -118,6 +118,42 @@ pub fn set_controls(desktop: &mut Table, id: &str, label: &str, choice: usize) {
     };
 }
 
+/// A screen's variable refresh as desktop.toml writes it, in the order the
+/// choice lists them: full-screen apps only (the default, unset), always, off.
+pub const VRR: [&str; 3] = ["fullscreen", "always", "off"];
+
+pub fn vrr(desktop: &Table, id: &str) -> usize {
+    desktop
+        .get("displays")
+        .and_then(|d| d.get("screen"))
+        .and_then(Value::as_array)
+        .and_then(|a| a.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id)))
+        .and_then(|e| e.get("vrr"))
+        .and_then(Value::as_str)
+        .and_then(|c| VRR.iter().position(|x| *x == c))
+        .unwrap_or(0)
+}
+
+/// Set a screen's variable refresh (full-screen apps only takes the key away).
+pub fn set_vrr(desktop: &mut Table, id: &str, label: &str, choice: usize) {
+    let list = list_mut(displays_mut(desktop), "screen");
+    let i = match list.iter().position(|s| s.get("id").and_then(Value::as_str) == Some(id)) {
+        Some(i) => i,
+        None => {
+            let mut t = Table::new();
+            t.insert("id".into(), id.into());
+            list.push(Value::Table(t));
+            list.len() - 1
+        }
+    };
+    let t = list[i].as_table_mut().unwrap();
+    t.insert("label".into(), label.into());
+    match choice.min(2) {
+        0 => t.remove("vrr"),
+        c => t.insert("vrr".into(), VRR[c].into()),
+    };
+}
+
 /// The scale slider's marks: every whole number from 1 to `max`, and the
 /// default if it falls between them.
 pub fn detents(default: f64, max: f64) -> Vec<f64> {
@@ -257,6 +293,20 @@ mod tests {
 
     fn r(id: &str, x: i32, y: i32, w: i32, h: i32) -> Rect {
         Rect { id: id.into(), x, y, w, h }
+    }
+
+    #[test]
+    fn variable_refresh_written_and_read() {
+        let mut d = Table::new();
+        assert_eq!(vrr(&d, "a"), 0, "full-screen apps only when unset");
+        set_vrr(&mut d, "a", "LG", 1);
+        assert_eq!(vrr(&d, "a"), 1);
+        assert!(toml::to_string(&d).unwrap().contains("vrr = \"always\""));
+        set_vrr(&mut d, "a", "LG", 2);
+        assert_eq!(vrr(&d, "a"), 2);
+        set_vrr(&mut d, "a", "LG", 0);
+        assert_eq!(vrr(&d, "a"), 0);
+        assert!(!toml::to_string(&d).unwrap().contains("vrr"), "the default takes the key away");
     }
 
     #[test]

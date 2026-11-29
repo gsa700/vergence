@@ -149,6 +149,12 @@ struct Surface {
     /// When it was connected, in order: screens a setup has no places for
     /// are laid out in this order, so a new one goes on the right.
     since: u64,
+    /// Variable refresh (FreeSync, Adaptive-Sync): whether the monitor and
+    /// its GPU can change the refresh without a modeset, the choice for it
+    /// (desktop.toml), and whether it is on (None: not set by us yet).
+    vrr_capable: bool,
+    vrr: crate::displays::Vrr,
+    vrr_on: Option<bool>,
 }
 
 /// How a screen's frames get out (headless milestone 1, step 1).
@@ -207,6 +213,35 @@ impl Surface {
         }
         let mhz = self.modes.get(self.mode as usize).map_or(60_000, |m| m.refresh_mhz).clamp(1_000, 500_000);
         Duration::from_micros(1_000_000_000 / mhz as u64)
+    }
+
+    /// Variable refresh on or off for the frames from now on, as the choice
+    /// says: `fullscreen` when a full-screen window covers this screen.
+    fn follow_vrr(&mut self, fullscreen: bool) {
+        if !self.vrr_capable {
+            return;
+        }
+        let want = match self.vrr {
+            crate::displays::Vrr::Off => false,
+            crate::displays::Vrr::Fullscreen => fullscreen,
+            crate::displays::Vrr::Always => true,
+        };
+        if self.vrr_on == Some(want) {
+            return;
+        }
+        let name = self.connector.clone();
+        let Some(out) = self.drm() else { return };
+        match out.with_compositor(|c| c.use_vrr(want)) {
+            Ok(()) => {
+                tracing::info!("{name}: variable refresh {}", if want { "on" } else { "off" });
+                self.vrr_on = Some(want);
+            }
+            Err(e) => {
+                // Not asked again every frame: the screen is taken as unable.
+                tracing::warn!("{name}: variable refresh {}: {e:?}", if want { "on" } else { "off" });
+                self.vrr_capable = false;
+            }
+        }
     }
 
     /// Draw it in full next time.
@@ -822,6 +857,7 @@ pub fn displays_changed(state: &mut Server) {
             s.scale = scales.shown;
             s.output.change_current_state(None, None, Some(Scale::Fractional(scales.shown)), None);
         }
+        s.vrr = cfg.vrr_for(&s.id);
         notes.push((s.connector.clone(), scales));
     }
     b.redraw_all();
@@ -970,6 +1006,16 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
     if gpu > 0 {
         tracing::info!("{name}: shown by {}, drawn by {} and copied there", b.devices[gpu].path, b.devices[0].path);
     }
+    // Only where it can be turned on and off without a modeset: one each
+    // time a full-screen window came and went would blank the screen.
+    let vrr_capable = matches!(
+        drm_output.with_compositor(|c| c.vrr_supported(conn.handle())),
+        Ok(smithay::backend::drm::VrrSupport::Supported)
+    );
+    if vrr_capable {
+        tracing::info!("{name}: variable refresh available");
+    }
+    let vrr = crate::displays::load().vrr_for(&id);
     b.surfaces.insert(
         (gpu, crtc),
         Surface {
@@ -987,6 +1033,9 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             modes,
             mode: mode_index,
             since: CONNECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            vrr_capable,
+            vrr,
+            vrr_on: None,
         },
     );
 }
@@ -1288,6 +1337,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     // Remote views of this screen: drawn again at each viewer's scale.
     if b.remotes.iter().any(|r| r.source == s.connector) {
         remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &s.connector, geo, pointer_at, clear);
+    }
+    if s.vrr_capable {
+        s.follow_vrr(state.fullscreen_on(geo));
     }
     let outcome = if crtc.0 == MEMORY {
         memory_frame(&mut b.renderer, s, &elements, clear)
@@ -1793,6 +1845,9 @@ pub fn add_memory_screen(
             modes,
             mode: 0,
             since: CONNECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            vrr_capable: false,
+            vrr: crate::displays::Vrr::Off,
+            vrr_on: None,
         },
     );
     let anchors = state.window_anchors();
@@ -2205,6 +2260,11 @@ pub fn screens_on(state: &mut Server) {
 
 impl Backend {
     /// A screen's modes and the index of the one running (u32::MAX: unknown).
+    /// The screen can change its refresh to meet the frames (bus `OutputInfo::vrr`).
+    pub fn vrr_capable(&self, connector: &str) -> bool {
+        self.surfaces.values().any(|s| s.connector == connector && s.vrr_capable)
+    }
+
     pub fn modes_of(&self, connector: &str) -> (Vec<vergence_protocol::bus::ModeInfo>, u32) {
         self.surfaces
             .values()

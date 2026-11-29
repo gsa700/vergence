@@ -232,6 +232,8 @@ enum Message {
     /// The size of controls: the desktop's (Appearance), a screen's own (Screens).
     Controls(usize),
     ScreenControls(usize),
+    /// A screen's variable refresh: 0 full-screen apps only, 1 always, 2 off.
+    ScreenVrr(usize),
     // Theme and fonts.
     Pick(&'static str, String),
     FontSize(bool, String),
@@ -1003,6 +1005,7 @@ impl App {
             | Message::SoundDefault(..)
             | Message::SoundTone(..)) => self.sound_message(m),
             m @ (Message::ScreenControls(..)
+            | Message::ScreenVrr(..)
             | Message::SameSize(..)
             | Message::Scale(..)
             | Message::ScaleDone
