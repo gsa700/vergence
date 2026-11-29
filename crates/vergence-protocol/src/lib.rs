@@ -41,6 +41,23 @@ use wire::{FrameReader, WireError};
 /// everything it starts (like `WAYLAND_DISPLAY`).
 pub const BUS_ENV: &str = "VERGENCE_BUS";
 
+/// The render node the server draws the screens with ("/dev/dri/renderD129"),
+/// in the environment of everything the session starts: apps and the web
+/// view draw on that GPU, since a picture drawn on another (a laptop's NVIDIA
+/// card listed before its Intel GPU) is shown empty.
+pub const RENDER_NODE_ENV: &str = "VERGENCE_RENDER_NODE";
+
+/// Render node numbers to try, in order: the session's own GPU first
+/// (`RENDER_NODE_ENV`), then the rest from renderD128.
+pub fn render_nodes() -> Vec<u32> {
+    render_nodes_from(std::env::var(RENDER_NODE_ENV).ok().as_deref())
+}
+
+fn render_nodes_from(env: Option<&str>) -> Vec<u32> {
+    let first = env.and_then(|p| p.strip_prefix("/dev/dri/renderD")).and_then(|n| n.parse::<u32>().ok());
+    first.into_iter().chain((128..136).filter(|n| Some(*n) != first)).collect()
+}
+
 /// The bus socket for a server whose Wayland socket is `wayland_name`:
 /// `$XDG_RUNTIME_DIR/vergence-bus-<wayland_name>`, so a nested server and the
 /// session's own never share one.
@@ -247,4 +264,19 @@ pub fn reply_serial(m: &ServerMsg) -> Option<u32> {
         ServerMsg::Agent(a) => a.serial(),
     };
     (s != 0).then_some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sessions_gpu_comes_first() {
+        assert_eq!(render_nodes_from(None), (128..136).collect::<Vec<_>>());
+        let v = render_nodes_from(Some("/dev/dri/renderD129"));
+        assert_eq!(v[0], 129);
+        assert_eq!(v.len(), 8);
+        assert_eq!(v.iter().filter(|n| **n == 129).count(), 1);
+        assert_eq!(render_nodes_from(Some("nonsense")), (128..136).collect::<Vec<_>>());
+    }
 }

@@ -390,6 +390,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
         }
         Err(e) => tracing::warn!("linux-dmabuf: {e:?}"),
     }
+    session_render_node(render_node);
 
     let primary_gbm = gbm.clone();
     let manager = DrmOutputManager::new(
@@ -1655,6 +1656,7 @@ pub fn run_headless(
             }
             Err(e) => tracing::warn!("linux-dmabuf: {e:?}"),
         }
+        session_render_node(node);
     }
     let (probed, _probed_rx) = smithay::reexports::calloop::channel::channel::<usize>();
     state.backend = Some(Backend {
@@ -1803,6 +1805,18 @@ fn watchdog(event_loop: &mut EventLoop<Server>) -> Result<(), Box<dyn std::error
         TimeoutAction::ToDuration(Duration::from_secs(1))
     })?;
     Ok(())
+}
+
+/// The render node the screens are drawn with, told to everything the session
+/// starts (vergence_protocol::RENDER_NODE_ENV): our apps and the web view drew
+/// on the first GPU listed, a laptop's NVIDIA card before its Intel GPU, and
+/// their pictures showed empty on screens the Intel GPU draws.
+fn session_render_node(node: smithay::backend::drm::DrmNode) {
+    let Some(path) = node.dev_path() else { return };
+    tracing::info!("apps draw on {}", path.display());
+    // SAFETY: set while the session starts, as WAYLAND_DISPLAY and the bus's
+    // address are (main.rs, bus.rs), before any program is started.
+    unsafe { std::env::set_var(vergence_protocol::RENDER_NODE_ENV, &path) };
 }
 
 /// After each turn of the event loop (main.rs): an idle screen is looked at

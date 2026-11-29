@@ -1313,8 +1313,19 @@ impl Drop for Gpu {
     }
 }
 
-/// An initialized EGL display: on the first GPU render node that works,
-/// else Mesa's surfaceless platform.
+/// An initialized EGL display: on the first GPU render node that works, the
+/// session's own GPU first, else Mesa's surfaceless platform.
+/// Render node numbers to try: the one the server draws the screens with
+/// first (VERGENCE_RENDER_NODE, vergence_protocol::RENDER_NODE_ENV, which this
+/// crate does not depend on), then the rest from renderD128. A picture drawn
+/// on another GPU than the server's is shown empty.
+fn render_nodes() -> Vec<u32> {
+    let first = std::env::var("VERGENCE_RENDER_NODE")
+        .ok()
+        .and_then(|p| p.strip_prefix("/dev/dri/renderD").and_then(|n| n.parse::<u32>().ok()));
+    first.into_iter().chain((128..136).filter(|n| Some(*n) != first)).collect()
+}
+
 #[allow(clippy::type_complexity)]
 fn open_display(egl: &Egl) -> Option<(*mut c_void, Option<(Gbm, *mut c_void)>)> {
     use std::os::fd::IntoRawFd;
@@ -1324,7 +1335,7 @@ fn open_display(egl: &Egl) -> Option<(*mut c_void, Option<(Gbm, *mut c_void)>)> 
         !display.is_null() && unsafe { (egl.eglInitialize)(display, &mut major, &mut minor) } != 0
     };
     if let Some(gbm) = Gbm::load() {
-        for n in 128..136 {
+        for n in render_nodes() {
             let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(format!("/dev/dri/renderD{n}"))
             else {
                 continue;

@@ -419,9 +419,10 @@ fn primary_for(render: u32) -> Option<CString> {
 }
 
 impl Gpu {
-    /// The first render node that gives a GBM device and an EGL display, as
-    /// the toolkit's GPU renderer chooses (vergence-render's open_display),
-    /// so web frames come from the GPU the rest of the desktop draws on.
+    /// The first render node that gives a GBM device and an EGL display, the
+    /// session's own GPU first (vergence_protocol::RENDER_NODE_ENV), as the
+    /// toolkit's GPU renderer chooses (vergence-render's open_display), so web
+    /// frames come from the GPU the server draws the screens with.
     /// None: no GPU, and WebKit draws on the processor.
     pub fn open() -> Option<Gpu> {
         use std::os::fd::IntoRawFd;
@@ -432,7 +433,7 @@ impl Gpu {
             unsafe { std::mem::transmute(sym(gbm, "gbm_create_device")?) };
         let get_platform_display: unsafe extern "C" fn(u32, GPointer, *const isize) -> GPointer =
             unsafe { std::mem::transmute(sym(egl, "eglGetPlatformDisplay")?) };
-        for n in 128..136u32 {
+        for n in vergence_protocol::render_nodes() {
             let path = format!("/dev/dri/renderD{n}");
             let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
             // The device keeps the descriptor for as long as the process lives.
