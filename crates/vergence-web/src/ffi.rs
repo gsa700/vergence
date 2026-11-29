@@ -246,6 +246,16 @@ calls! {
     webkit_web_view_go_back: unsafe extern "C" fn(GPointer);
     webkit_web_view_go_forward: unsafe extern "C" fn(GPointer);
     webkit_web_view_reload: unsafe extern "C" fn(GPointer);
+    webkit_web_view_evaluate_javascript: unsafe extern "C" fn(
+        GPointer,
+        *const c_char,
+        isize,
+        *const c_char,
+        *const c_char,
+        GPointer,
+        Option<AsyncReady>,
+        GPointer,
+    );
     webkit_web_view_stop_loading: unsafe extern "C" fn(GPointer);
     webkit_web_view_load_html: unsafe extern "C" fn(GPointer, *const c_char, *const c_char);
     webkit_web_view_set_zoom_level: unsafe extern "C" fn(GPointer, f64);

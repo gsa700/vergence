@@ -55,7 +55,7 @@ EOF
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $srv 2>/dev/null; return; }
     vctl spawn "$TARGET/vnative --title protect-host --size 800x600 --region 20,20,760,560 --embed-run 'sh $OUT/fill.sh {token}'" >/dev/null
-    check "$(yes_if 'titled "img=loaded hidden=no"')" "Protection off at first: the ad image and box shown ($(last_title))"
+    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no"')" "Protection off at first: the ad image and box shown ($(last_title))"
     check "$(yes_if 'sited "site 127.0.0.1 off"')" "the view told its site and that Protection is off there"
     check "$(yes_if '[ ! -e "$home/.local/share/vergence/web/lists" ]')" "nothing fetched before Protection is turned on"
     shot MEM-1 off >/dev/null
@@ -66,7 +66,7 @@ EOF
     check "$(yes_if 'said "^protection on ready"')" "and made into WebKit's filters"
     check "$(yes_if 'sited "site 127.0.0.1 on"')" "the view told Protection is on for its site"
     echo "reload" >&9
-    check "$(yes_if 'titled "img=blocked hidden=yes"')" "the ad image blocked and the box hidden ($(last_title))"
+    check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes"')" "the ad image blocked and collapsed, the box hidden ($(last_title))"
     shot MEM-1 on >/dev/null
     check "$(yes_if "grep -q '^protection on' '$home/.config/vergence/protection'")" "the setting kept"
     check "$(yes_if "[ -s '$home/.local/share/vergence/web/lists/list-0.txt' ]")" "the list kept"
@@ -74,18 +74,18 @@ EOF
     echo "site 127.0.0.1 off" >&9
     check "$(yes_if 'sited "site 127.0.0.1 off"')" "Protection off for the site, told"
     echo "reload" >&9
-    check "$(yes_if 'titled "img=loaded hidden=no"')" "the site shown whole ($(last_title))"
+    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no"')" "the site shown whole ($(last_title))"
     check "$(yes_if "grep -q '^site-off 127.0.0.1' '$home/.config/vergence/protection'")" "the site's setting kept"
 
     echo "site 127.0.0.1 on" >&9
     check "$(yes_if 'sited "site 127.0.0.1 on"')" "on again for the site"
     echo "reload" >&9
-    check "$(yes_if 'titled "img=blocked hidden=yes"')" "blocked again ($(last_title))"
+    check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes"')" "blocked again ($(last_title))"
 
     echo "protection off" >&9
     check "$(yes_if 'said "^protection off ready"')" "turned off, told"
     echo "reload" >&9
-    check "$(yes_if 'titled "img=loaded hidden=no"')" "off: the page whole ($(last_title))"
+    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no"')" "off: the page whole ($(last_title))"
 
     echo "close" >&9
     exec 9>&-

@@ -245,6 +245,47 @@ impl Settings {
     }
 }
 
+/// The most blocked addresses kept per page for collapsing.
+pub const MAX_COLLAPSE: usize = 1000;
+
+/// The script that hides what was blocked (uBlock's "collapse"): every image,
+/// frame, embedded object or medium in the page whose address is one of
+/// `urls`, so a blocked ad leaves no empty box. Run in a world of our own
+/// (WebView::run_isolated), after each batch of blocks and when the page has
+/// loaded (an element the blocked load was for may come after the block).
+pub fn collapse_script(urls: &[String]) -> String {
+    let list: Vec<String> = urls.iter().map(|u| js_string(u)).collect();
+    format!(
+        "(function(urls){{const set=new Set(urls);\
+         const abs=function(u){{try{{return new URL(u,document.baseURI).href}}catch(e){{return u}}}};\
+         for(const el of document.querySelectorAll('img,iframe,frame,embed,object,video,audio,source')){{\
+         const s=el.currentSrc||el.src||el.data||el.getAttribute('src')||'';\
+         if(s&&set.has(abs(s))){{const t=el.tagName==='SOURCE'?el.parentElement:el;\
+         if(t)t.style.setProperty('display','none','important')}}}}}})([{}]);",
+        list.join(",")
+    )
+}
+
+/// A JavaScript string literal of `s` (quotes, backslashes, line breaks and
+/// the rest of the control characters escaped; `<` too, harmless anywhere).
+fn js_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '<' => out.push_str("\\u003c"),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// A site's name as the settings keep it: lowercase, no `www.`; None if it
 /// is not a name.
 pub fn site_name(s: &str) -> Option<String> {
@@ -654,6 +695,17 @@ mod tests {
         let l = vergence_filter::parse(SOCIAL);
         assert!(l.filters > 40);
         assert_eq!(l.carried(), l.filters, "not carried: {:?}", l.not_carried);
+    }
+
+    #[test]
+    fn the_collapse_script_quotes_what_it_is_given() {
+        assert_eq!(
+            js_string("https://a.example/x?b=\"1\"\n</script>"),
+            r#""https://a.example/x?b=\"1\"\u000a\u003c/script>""#
+        );
+        let s = collapse_script(&["https://ads.example/b.png".into(), "https://t.example/\\".into()]);
+        assert!(s.ends_with(r#"(["https://ads.example/b.png","https://t.example/\\"]);"#), "{s}");
+        assert!(s.contains("querySelectorAll('img,iframe,frame,embed,object,video,audio,source')"));
     }
 
     #[test]

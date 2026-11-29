@@ -121,8 +121,8 @@ pub enum Change {
     Dialog(usize, page::Dialog),
     /// Find's matches (0: none).
     Found(usize, u32),
-    /// A content blocker blocked a load (our package's patch).
-    Blocked(usize),
+    /// A content blocker blocked a load, at this address (our package's patch).
+    Blocked(usize, String),
     /// A download waiting for a destination.
     Download(page::Download),
     /// A download's progress, by [`page::Download::id`].
@@ -314,6 +314,26 @@ impl WebView {
     pub fn forward(&self) {
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_go_forward)(self.web) }
+    }
+
+    /// Runs `script` in the page's main frame, in a world of our own: it sees
+    /// the page's elements, not its scripts, and the page cannot see it. Its
+    /// result is not waited for.
+    pub fn run_isolated(&self, script: &str) {
+        let Ok(s) = CString::new(script) else { return };
+        // SAFETY: our view; WebKit copies the script; no callback.
+        unsafe {
+            (lib().webkit_web_view_evaluate_javascript)(
+                self.web,
+                s.as_ptr(),
+                -1,
+                c"vergence".as_ptr(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+            )
+        }
     }
 
     pub fn reload(&self) {

@@ -14,7 +14,10 @@ function report() {
   const img = document.getElementById('img');
   const loaded = img.complete && img.naturalWidth > 0;
   const hidden = getComputedStyle(document.getElementById('box')).display === 'none';
-  document.title = 'img=' + (loaded ? 'loaded' : 'blocked') + ' hidden=' + (hidden ? 'yes' : 'no');
+  // A blocked image collapsed by Protection (no empty box left).
+  const collapsed = getComputedStyle(img).display === 'none';
+  document.title = 'img=' + (loaded ? 'loaded' : 'blocked') + ' hidden=' + (hidden ? 'yes' : 'no')
+    + ' collapsed=' + (collapsed ? 'yes' : 'no');
 }
 window.addEventListener('load', () => setTimeout(report, 300));
 // A click that reaches the page, said too (one over Navigate's panel must not).

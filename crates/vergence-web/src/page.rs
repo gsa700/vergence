@@ -421,7 +421,7 @@ unsafe extern "C" fn on_blocked(web: GPointer, uri: *const c_char, _: GPointer) 
     // SAFETY: WebKit's string, alive for this call (or null).
     let uri = unsafe { c_string(uri) };
     crate::debug(&format!("blocked {uri}"));
-    push_change(Change::Blocked(web as usize));
+    push_change(Change::Blocked(web as usize, uri));
 }
 
 /// The page's signals for `web` (called once, when the view is made).

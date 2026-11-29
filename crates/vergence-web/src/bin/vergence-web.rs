@@ -100,6 +100,10 @@ struct View {
     filtered: bool,
     /// Loads Protection blocked on its page so far.
     blocked: u32,
+    /// Their addresses (at most protection::MAX_COLLAPSE), for hiding what
+    /// they were for; and whether that was done again once the page loaded.
+    blocked_urls: Vec<String>,
+    collapsed_at_load: bool,
 }
 
 /// Protection: the person's settings, its lists' state, and the filters
@@ -216,6 +220,8 @@ impl Service {
                     manager,
                     filtered: false,
                     blocked: 0,
+                    blocked_urls: Vec::new(),
+                    collapsed_at_load: false,
                 },
             );
             let serial = {
@@ -780,8 +786,10 @@ impl Service {
         let mut out = Vec::new();
         // Views whose address changed: Protection follows the site.
         let mut moved = Vec::new();
-        // Views whose blocked count went up: told once, after the batch.
+        // Views whose blocked count went up: told once, after the batch; the
+        // addresses blocked in this batch, collapsed after it.
         let mut counted = Vec::new();
+        let mut collapse: Vec<(usize, Vec<String>)> = Vec::new();
         for c in changes {
             let id = match &c {
                 // Downloads are the programs', not a view's, once begun.
@@ -820,7 +828,7 @@ impl Service {
                 | Change::Permission(id, ..)
                 | Change::Dialog(id, _)
                 | Change::Found(id, _)
-                | Change::Blocked(id) => *id,
+                | Change::Blocked(id, _) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -841,6 +849,12 @@ impl Service {
                         moved.push(v.web.id());
                     }
                     let progress = v.web.progress();
+                    // Loaded: what was blocked collapsed once more, for the
+                    // elements that came after their loads were blocked.
+                    if !progress.1 && !v.collapsed_at_load && !v.blocked_urls.is_empty() {
+                        v.collapsed_at_load = true;
+                        v.web.run_isolated(&protection::collapse_script(&v.blocked_urls));
+                    }
                     if v.told.progress != Some(progress) {
                         out.push((program, WebEvent::Progress { view, fraction: progress.0, loading: progress.1 }));
                         v.told.progress = Some(progress);
@@ -859,13 +873,22 @@ impl Service {
                 }
                 Change::LoadStarted(_) => {
                     v.mixed = false;
+                    v.blocked_urls.clear();
+                    v.collapsed_at_load = false;
                     if v.blocked != 0 {
                         v.blocked = 0;
                         out.push((program, WebEvent::Blocked { view, count: 0 }));
                     }
                 }
-                Change::Blocked(_) => {
+                Change::Blocked(_, uri) => {
                     v.blocked = v.blocked.saturating_add(1);
+                    if v.blocked_urls.len() < protection::MAX_COLLAPSE && !uri.is_empty() {
+                        v.blocked_urls.push(uri.clone());
+                        match collapse.iter_mut().find(|(i, _)| *i == id) {
+                            Some((_, urls)) => urls.push(uri),
+                            None => collapse.push((id, vec![uri])),
+                        }
+                    }
                     if !counted.contains(&(program, view)) {
                         counted.push((program, view));
                     }
@@ -926,6 +949,11 @@ impl Service {
                     self.downloads.insert(d.id(), Saving { number, program, download: d });
                 }
                 Change::DownloadProgress(..) | Change::DownloadDone(..) => {}
+            }
+        }
+        for (id, urls) in collapse {
+            if let Some(v) = self.views.values().find(|v| v.web.id() == id) {
+                v.web.run_isolated(&protection::collapse_script(&urls));
             }
         }
         for (program, view) in counted {
