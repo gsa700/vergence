@@ -719,6 +719,9 @@ pub enum Embed {
     /// The window's keyboard to this region (bus v51), or back to the window
     /// itself (0).
     Focus(u32),
+    /// The parts of the picture standing over its regions, x, y, width and
+    /// height (bus v52): the pointer there is the window's.
+    Cover(Vec<[f32; 4]>),
 }
 /// A program with one window.
 /// A window's kind, for [`Style`].

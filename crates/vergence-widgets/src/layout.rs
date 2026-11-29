@@ -139,6 +139,8 @@ pub(crate) struct Node<M> {
     /// Its opacity and blur, with everything in it ([`crate::Element::opacity`], [`crate::Element::blur`]).
     pub fade: f32,
     pub blur: f32,
+    /// Stands over the window's web views ([`crate::Element::over_pages`]).
+    pub over: bool,
 }
 
 pub(crate) fn child_id(parent: Id, index: usize, key: Option<u64>) -> Id {
@@ -482,6 +484,7 @@ impl Layout<'_> {
         let pointer = e.pointer;
         let on_menu = e.on_menu;
         let (fade, blur) = (e.fade, e.blur);
+        let over = e.over;
         let push = |out: &mut Vec<Node<M>>, what: What<M>| {
             out.push(Node {
                 id,
@@ -496,6 +499,7 @@ impl Layout<'_> {
                 pointer,
                 fade,
                 blur,
+                over,
             })
         };
         // Each element is one node, pushed before its children.

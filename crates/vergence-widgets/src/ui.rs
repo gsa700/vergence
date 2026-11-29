@@ -285,6 +285,8 @@ pub struct Ui<M> {
     /// The web views' regions as last told the server (by region), and
     /// what starts their connections (set by the host).
     webs: Vec<(crate::web::WebView, Rect)>,
+    /// The parts over the web views last told the server (`over_pages`).
+    covers: Vec<Rect>,
     web_waker: Option<(vergence_ui::Waker, String)>,
     switches: HashMap<Id, SwitchState>,
     drag: Option<Drag>,
@@ -340,6 +342,7 @@ impl<M> Default for Ui<M> {
             menu_request: None,
             server_menu: None,
             webs: Vec::new(),
+            covers: Vec::new(),
             web_waker: None,
             switches: HashMap::new(),
             drag: None,
@@ -545,6 +548,17 @@ impl<M: Clone> Ui<M> {
             }
         }
         let mut out = Vec::new();
+        // What stands over the pages, where the pointer is the window's.
+        let covers: Vec<Rect> = (0..self.nodes.len())
+            .filter(|&i| self.nodes[i].over)
+            .map(|i| meet(self.shown(i), self.clip_of(i)))
+            .filter(|r| r.w > 0.0 && r.h > 0.0)
+            .take(vergence_protocol::window::MAX_COVERS)
+            .collect();
+        if covers != self.covers {
+            out.push(Embed::Cover(covers.iter().map(|r| [r.x, r.y, r.w, r.h]).collect()));
+            self.covers = covers;
+        }
         for (view, r) in &now {
             if let Some((waker, app)) = &self.web_waker {
                 view.start(waker, app);

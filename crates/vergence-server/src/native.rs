@@ -254,6 +254,9 @@ struct State {
     grab_region: Option<u32>,
     /// The top of its picture that is glass, in points (bus v50; 0: none).
     glass: i32,
+    /// Parts of its picture over its regions, x, y, width, height in the
+    /// picture's points (bus v52): the pointer there is the window's.
+    covers: Vec<[f64; 4]>,
 }
 
 impl State {
@@ -296,6 +299,7 @@ impl State {
             pointer_region: None,
             grab_region: None,
             glass: 0,
+            covers: Vec::new(),
         }
     }
 }
@@ -860,6 +864,12 @@ impl Server {
                 if let Some(Win::Native(n)) = self.natives.get(&(client, window)) {
                     let h = if height.is_finite() { height.round().clamp(0.0, 16_384.0) as i32 } else { 0 };
                     n.state.lock().unwrap().glass = h;
+                }
+            }
+            WinRequest::EmbedCover { window, rects } => {
+                if let Some(Win::Native(n)) = self.natives.get(&(client, window)) {
+                    let ok = |r: &[f64; 4]| r.iter().all(|v| v.is_finite()) && r[2] > 0.0 && r[3] > 0.0;
+                    n.state.lock().unwrap().covers = rects.into_iter().filter(ok).collect();
                 }
             }
             WinRequest::EmbedFocus { window, region } => {
@@ -2107,7 +2117,8 @@ impl Server {
     /// are in the host's picture's points, which start `inset` above the
     /// place the server's bar leaves for the window. None over the host's
     /// glass (bus v50): what stands on it is the host's (a browser's toolbar
-    /// over its page), though the region shows beneath it.
+    /// over its page), though the region shows beneath it; and so over a
+    /// part the host covers (bus v52: a panel opened over the page).
     fn region_at(
         &self,
         host: &Arc<NativeWindow>,
@@ -2119,6 +2130,10 @@ impl Server {
             return None;
         }
         let s = host.state.lock().unwrap();
+        // Over a part of the picture that stands over the regions (bus v52).
+        if s.covers.iter().any(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) {
+            return None;
+        }
         s.regions.iter().rev().find_map(|r| {
             let Some(Win::Native(e)) = &r.joined else { return None };
             let (rx, ry) = (r.rect.loc.x as f64, r.rect.loc.y as f64);

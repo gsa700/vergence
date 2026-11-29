@@ -25,7 +25,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use vergence_protocol::web::{Connection, EditCommand, Policy, Security, SelectItem, WebEvent, WebRequest};
+use vergence_protocol::web::{
+    Connection, EditCommand, ListStatus, Policy, ProtectionState, Security, SelectItem, WebEvent, WebRequest,
+};
 use vergence_ui::Waker;
 
 /// The program's number for a view on its connection: one view each.
@@ -59,6 +61,22 @@ pub struct Facts {
     pub security: Option<Security>,
     /// The link under the pointer (empty: none).
     pub hovered: String,
+    /// The site the page is on (`example.com`; empty: none, a blank page),
+    /// and whether Protection blocks on it now.
+    pub site: String,
+    pub protected: bool,
+    /// Protection as last told, for every site (none yet: not asked).
+    pub protection: Option<Protection>,
+}
+
+/// Protection's state as the web service last told it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Protection {
+    pub on: bool,
+    pub state: ProtectionState,
+    /// Why the last update of its lists failed ("" if it did not).
+    pub error: String,
+    pub lists: Vec<ListStatus>,
 }
 
 struct Inner {
@@ -197,6 +215,28 @@ impl WebView {
         self.ask(WebRequest::Answer { view: VIEW, ask, yes, text: text.into() });
     }
 
+    /// Asks for Protection's state: it comes as [`Facts::protection`] (and
+    /// a `Protection` event), as it does whenever it changes.
+    pub fn protection_status(&self) {
+        self.ask(WebRequest::ProtectionStatus);
+    }
+
+    /// Protection on or off for every site (on the first time, its lists
+    /// are fetched then).
+    pub fn set_protection(&self, on: bool) {
+        self.ask(WebRequest::SetProtection { on });
+    }
+
+    /// Protection's lists fetched again now.
+    pub fn update_lists(&self) {
+        self.ask(WebRequest::UpdateLists);
+    }
+
+    /// Protection on or off for `site` (as [`Facts::site`] names it).
+    pub fn set_site_protection(&self, site: &str, on: bool) {
+        self.ask(WebRequest::SetSiteProtection { site: site.into(), on });
+    }
+
     /// The answer to a `Download`: where to save it, or empty to cancel.
     pub fn save_download(&self, download: u32, path: &str) {
         self.ask(WebRequest::SaveDownload { download, path: path.into() });
@@ -329,6 +369,11 @@ impl WebView {
                 WebEvent::History { back, forward, .. } => (f.back, f.forward) = (*back, *forward),
                 WebEvent::Security { level, .. } => f.security = Some(*level),
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
+                WebEvent::Site { site, protection, .. } => (f.site, f.protected) = (site.clone(), *protection),
+                WebEvent::Protection { on, state, error, lists } => {
+                    f.protection =
+                        Some(Protection { on: *on, state: *state, error: error.clone(), lists: lists.clone() })
+                }
                 _ => {}
             }
             match e {

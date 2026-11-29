@@ -278,6 +278,8 @@ pub struct Element<M> {
     pub(crate) fade: f32,
     /// What it draws, blurred by this many points ([`Element::blur`]).
     pub(crate) blur: f32,
+    /// Stands over the window's web views ([`Element::over_pages`]).
+    pub(crate) over: bool,
 }
 
 impl<M> Element<M> {
@@ -296,6 +298,7 @@ impl<M> Element<M> {
             on_menu: None,
             fade: 1.0,
             blur: 0.0,
+            over: false,
         }
     }
 
@@ -332,6 +335,15 @@ impl<M> Element<M> {
     /// screen has no hover: show it always on the row that is chosen.
     pub fn shown_on_hover(mut self) -> Self {
         self.hover_only = true;
+        self
+    }
+
+    /// Laid over a web view (a panel opened from a browser's toolbar over
+    /// the page): the server sends the pointer over it to the window, not to
+    /// the page beneath it, as it would for anything else drawn there. The
+    /// native road only.
+    pub fn over_pages(mut self) -> Self {
+        self.over = true;
         self
     }
 

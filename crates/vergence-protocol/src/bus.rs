@@ -112,11 +112,14 @@
 //! a window's keyboard handed to one of its regions (a page after its address is
 //! entered); and while a region has the keyboard, a key that is one of the window's
 //! own commands goes to the window as that command, not to the region.
+//! Version 52 (Protection milestone 1, the shield's panel): `WinRequest::EmbedCover`,
+//! parts of a window's picture that stand over its regions, where the pointer is
+//! the window's (a panel opened from a browser's toolbar over its page).
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks.
-pub const VERSION: u32 = 51;
+pub const VERSION: u32 = 52;
 
 /// Something a client can subscribe to. Values are fixed on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

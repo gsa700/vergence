@@ -62,7 +62,7 @@ pub use textarea::{AreaOptions, CODE_SPACING, PROSE_SPACING, TextDoc, WeakDoc, W
 pub use theme::{Theme, parse_hex, tint_amount};
 pub use ui::{Meaning, Response, Ui};
 pub use vergence_ui::{Frame, Input, Waker, Window};
-pub use web::{Facts, WebView};
+pub use web::{Facts, Protection, WebView};
 
 use vergence_scene::{Color, Scene};
 use vergence_text::{FaceId, Fonts};

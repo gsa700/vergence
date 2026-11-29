@@ -93,9 +93,31 @@ pub fn parse_session(text: &str) -> (Vec<String>, usize) {
     (tabs, front)
 }
 
+/// A count with commas between its thousands: 138,678.
+pub fn thousands(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_with_commas() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1,000");
+        assert_eq!(thousands(138_678), "138,678");
+        assert_eq!(thousands(4_294_967_295), "4,294,967,295");
+    }
 
     #[test]
     fn a_session_kept_and_read() {

@@ -17,6 +17,8 @@ function report() {
   document.title = 'img=' + (loaded ? 'loaded' : 'blocked') + ' hidden=' + (hidden ? 'yes' : 'no');
 }
 window.addEventListener('load', () => setTimeout(report, 300));
+// A click that reaches the page, said too (one over Navigate's panel must not).
+document.addEventListener('mousedown', () => { document.title = 'page clicked'; });
 </script>
 </body>
 </html>

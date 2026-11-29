@@ -1248,6 +1248,9 @@ impl<'a> Native<'a> {
                 },
                 crate::Embed::Remove(region) => WinRequest::EmbedRemove { window: id, region },
                 crate::Embed::Focus(region) => WinRequest::EmbedFocus { window: id, region },
+                crate::Embed::Cover(rects) => {
+                    WinRequest::EmbedCover { window: id, rects: rects.iter().map(|r| r.map(f64::from)).collect() }
+                }
             })?;
         }
         // Its app menu and bar style, when they have changed (app settings milestone 1).

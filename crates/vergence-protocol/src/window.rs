@@ -85,6 +85,8 @@ pub const MAX_ITEMS: usize = 512;
 pub const MAX_SIDE: u32 = 16_384;
 /// A bar's tabs, a tab title's bytes, and the program's own tab-menu entries.
 pub const MAX_TABS: usize = 256;
+/// The most parts of a picture over its regions in one `EmbedCover`.
+pub const MAX_COVERS: usize = 16;
 pub const MAX_TAB_TITLE: usize = 1024;
 pub const MAX_MENU: usize = 16;
 
@@ -549,6 +551,15 @@ pub enum WinRequest {
     EmbedFocus {
         window: u32,
         region: u32,
+    },
+    /// Parts of the window's picture that stand over its regions (bus v52: a
+    /// browser's panel opened from its toolbar over the page), as x, y,
+    /// width and height in the picture's points: the pointer there is the
+    /// window's, not the region's beneath. Each request replaces the last;
+    /// none: no part. At most [`MAX_COVERS`].
+    EmbedCover {
+        window: u32,
+        rects: Vec<[f64; 4]>,
     },
     /// Every key to this window while it has the keyboard, the server's own
     /// shortcuts included (bus v40, remote milestone 1: Vergence Remote's
@@ -1162,6 +1173,7 @@ pub(crate) mod op {
     pub const EMBED_JOIN: u16 = 134;
     pub const GLASS: u16 = 135;
     pub const EMBED_FOCUS: u16 = 136;
+    pub const EMBED_COVER: u16 = 137;
     // Server to client.
     pub const CREATED: u16 = 100;
     pub const CONFIGURE: u16 = 101;
@@ -1729,6 +1741,14 @@ impl WinRequest {
                 e.u32(*window).u32(*region);
                 e
             }
+            WinRequest::EmbedCover { window, rects } => {
+                let mut e = Encoder::frame(op::EMBED_COVER);
+                e.u32(*window).count(rects.len());
+                for r in rects {
+                    e.f64(r[0]).f64(r[1]).f64(r[2]).f64(r[3]);
+                }
+                e
+            }
             WinRequest::TextPage { window, serial, node, found, offset, total, text } => {
                 let mut e = Encoder::frame(op::TEXT_PAGE);
                 e.u32(*window).u32(*serial).u64(*node).bool(*found).u32(*offset).u32(*total).str(text);
@@ -1944,6 +1964,18 @@ impl WinRequest {
             op::EMBED_JOIN => WinRequest::EmbedJoin { serial: d.u32()?, window: d.u32()?, token: d.str()? },
             op::GLASS => WinRequest::Glass { window: d.u32()?, height: d.f64()? },
             op::EMBED_FOCUS => WinRequest::EmbedFocus { window: d.u32()?, region: d.u32()? },
+            op::EMBED_COVER => {
+                let window = d.u32()?;
+                let n = d.count(32)?;
+                if n > MAX_COVERS {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut rects = Vec::with_capacity(n);
+                for _ in 0..n {
+                    rects.push([d.f64()?, d.f64()?, d.f64()?, d.f64()?]);
+                }
+                WinRequest::EmbedCover { window, rects }
+            }
             op::TEXT_PAGE => {
                 let (window, serial, node, found, offset, total) =
                     (d.u32()?, d.u32()?, d.u64()?, d.bool()?, d.u32()?, d.u32()?);
@@ -2702,6 +2734,8 @@ mod tests {
             WinRequest::Glass { window: 1, height: 84.0 },
             WinRequest::Glass { window: 1, height: 0.0 },
             WinRequest::EmbedFocus { window: 1, region: 2 },
+            WinRequest::EmbedCover { window: 1, rects: vec![[600.0, 84.0, 320.0, 240.5]] },
+            WinRequest::EmbedCover { window: 1, rects: vec![] },
             WinRequest::EmbedJoin { serial: 9, window: 7, token: "0123456789abcdef0123456789abcdef".into() },
             WinRequest::TextPage {
                 window: 1,

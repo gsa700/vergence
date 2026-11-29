@@ -5,16 +5,20 @@
 //! the Protection shield, the menu). Each tab is a web view
 //! (vergence_widgets::WebView) whose page vergence-web shows in a region of
 //! the window; a tab in back keeps its page in a region of no size. No
-//! bookmarks, history or Protection yet (web milestone 4); a page's own
-//! dialogs are dialogs of the window (dialog.rs), permissions are denied
-//! until the shield's panel asks, downloads go to ~/Downloads.
+//! bookmarks or history yet (web milestone 4); a page's own dialogs are
+//! dialogs of the window (dialog.rs), permissions are denied until the
+//! shield's panel asks, downloads go to ~/Downloads.
+//!
+//! The shield opens Protection's panel over the page (`protection_panel`):
+//! Protection on or off for every site, and for the site the front tab is
+//! on. vergence-web keeps the settings and blocks; Navigate only asks.
 //!
 //! Program name vergence-browser, display name Navigate.
 //!
 //! Start reading: `Navigate::view`, then `woken` (what pages said).
 
 use std::cell::Cell;
-use vergence_protocol::web::{Policy, WebEvent};
+use vergence_protocol::web::{Policy, ProtectionState, WebEvent};
 use vergence_ui::{AppCommand as C, Bar, BarTab, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
 
@@ -23,7 +27,7 @@ use vergence_widgets::{
     web_view,
 };
 
-use vergence_browser::{download_path, downloads_dir, parse_session, session_text, to_uri};
+use vergence_browser::{download_path, downloads_dir, parse_session, session_text, thousands, to_uri};
 
 mod dialog;
 mod throbber;
@@ -50,6 +54,12 @@ enum Msg {
     Address(String),
     Go,
     Menu,
+    /// The shield: Protection's panel opened or closed.
+    Shield,
+    /// Protection on or off for every site, and for the front tab's site.
+    Protect(bool),
+    ProtectSite(bool),
+    UpdateLists,
 }
 
 struct Tab {
@@ -83,6 +93,8 @@ struct Navigate {
     kept: String,
     /// The session told us it is ending (the window's close is not the person's).
     ending: Option<std::time::Instant>,
+    /// Protection's panel is open, under the shield.
+    panel: bool,
 }
 
 impl Navigate {
@@ -101,6 +113,7 @@ impl Navigate {
             to_address: false,
             kept: String::new(),
             ending: None,
+            panel: false,
         };
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -142,6 +155,8 @@ impl Navigate {
     /// field ready for typing).
     fn open_tab(&mut self, uri: Option<&str>) {
         let web = WebView::new(Policy::default());
+        // Protection's state, for the shield's panel (told again when it changes).
+        web.protection_status();
         let id = self.next_id;
         self.next_id += 1;
         match uri {
@@ -160,6 +175,7 @@ impl Navigate {
             }
         }
         self.typing = uri.is_none();
+        self.panel = false;
         self.tabs.push(Tab { id, web, inset: Cell::new(0.0) });
         self.front = id;
     }
@@ -224,6 +240,85 @@ fn tool(which: Icon, name: &str, on: Option<Msg>) -> Element<Msg> {
     }
 }
 
+/// Protection's panel, as wide as this.
+const PANEL_W: f32 = 320.0;
+
+/// Protection's panel, opened from the shield over the page: Protection for
+/// every site (off until turned on: its lists are fetched then), and for the
+/// site the front tab shows.
+fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> {
+    let p = facts.protection.as_ref();
+    let on = p.is_some_and(|p| p.on);
+    let note = |s: String| label(s).size(t.text_size - 1.0).color(t.dim).wrap().width(Length::FILL);
+    let mut lines = vec![
+        row(vec![
+            label("Protection").weight(600),
+            space().width(Length::FILL),
+            vergence_widgets::switch(on, Msg::Protect).name("Protection for every site"),
+        ])
+        .align(vergence_widgets::Align::Center)
+        .width(Length::FILL),
+    ];
+    let state = match p {
+        None => "Asking the web service…".to_string(),
+        Some(p) if !p.on => "Off. Turned on, Navigate blocks ads and trackers on every site with public \
+                             filter lists (EasyList, EasyPrivacy, uBlock's), fetched then and kept up to date."
+            .into(),
+        Some(p) => match p.state {
+            ProtectionState::Fetching => "Fetching the filter lists…".into(),
+            ProtectionState::Compiling => "Making the filters…".into(),
+            ProtectionState::Ready => {
+                let carried: u32 = p.lists.iter().map(|l| l.carried).sum();
+                let fetched = p.lists.iter().filter(|l| l.updated > 0).count();
+                if carried == 0 {
+                    "No filters yet: the lists could not be fetched.".into()
+                } else {
+                    let lists = if fetched == 1 { "list" } else { "lists" };
+                    let filters = if carried == 1 { "filter" } else { "filters" };
+                    format!("Blocking ads and trackers with {} {filters} from {fetched} {lists}.", thousands(carried))
+                }
+            }
+        },
+    };
+    lines.push(note(state));
+    if let Some(p) = p.filter(|p| !p.error.is_empty()) {
+        lines.push(note(format!("The last update failed: {}", p.error)));
+    }
+    if on && !facts.site.is_empty() {
+        lines.push(vergence_widgets::rule());
+        lines.push(
+            row(vec![
+                label(facts.site.clone()).weight(600).elide().width(Length::FILL),
+                vergence_widgets::switch(facts.protected, Msg::ProtectSite).name("Protection on this site"),
+            ])
+            .spacing(10.0)
+            .align(vergence_widgets::Align::Center)
+            .width(Length::FILL),
+        );
+        lines.push(note(if facts.protected {
+            "On for this site: its ads and trackers are blocked.".into()
+        } else {
+            "Off for this site: it is shown whole, ads and all.".into()
+        }));
+    }
+    if on {
+        let busy = p.is_some_and(|p| p.state != ProtectionState::Ready);
+        let b = vergence_widgets::button(label("Update Lists")).name("Update Lists");
+        lines.push(
+            row(vec![space().width(Length::FILL), if busy { b } else { b.on_press(Msg::UpdateLists) }])
+                .width(Length::FILL),
+        );
+    }
+    panel(column(lines).spacing(10.0).width(Length::FILL))
+        .color(t.card)
+        .edge(t.line, 1.0)
+        .radius(10.0)
+        .padding(Padding::all(14.0))
+        .width(Length::Fixed(PANEL_W))
+        .name("Protection panel")
+        .over_pages()
+}
+
 /// The strip under the bar (toolbar::toolbar, taller): reaching up under the
 /// bar by `t.top`, so it and the bar are one band of glass.
 fn nav_toolbar(items: Vec<Element<Msg>>, t: &Theme) -> Element<Msg> {
@@ -277,6 +372,15 @@ impl Program for Navigate {
     /// a button): while a page has it, the server sends them as commands.
     fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
         let Input::Key { sym, pressed: true, modifiers, .. } = input else { return None };
+        // Escape closes Protection's panel.
+        if *sym == 0xff1b && self.panel && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+            self.panel = false;
+            // The keyboard back to the page the panel took it from.
+            if let Some(t) = self.front_tab() {
+                t.web.take_keys(true);
+            }
+            return Some(true);
+        }
         if !modifiers.ctrl || modifiers.alt || modifiers.logo || modifiers.shift {
             return None;
         }
@@ -331,6 +435,7 @@ impl Program for Navigate {
         match event {
             TabEvent::Chosen(id) => {
                 self.front = id;
+                self.panel = false;
                 self.show_front_address();
                 self.throb = Throb::Still;
                 // The chosen tab's page takes the keyboard (not one hidden behind it).
@@ -377,8 +482,12 @@ impl Program for Navigate {
                 .on_submit(Msg::Go)
                 .name("Address")
                 .height(Length::Fixed(FIELD_H)),
-            // Protection's shield: its panel comes with Protection (milestone 4).
-            tool(Icon::Shield, "Protection", None),
+            // Protection's shield: its panel, shaded while open.
+            tool(Icon::Shield, "Protection", Some(Msg::Shield)).look(if self.panel {
+                vergence_widgets::ButtonLook::Chosen
+            } else {
+                vergence_widgets::ButtonLook::Plain
+            }),
             tool(Icon::More, "Menu", Some(Msg::Menu)),
             // The throbber at the far right.
             throbber(self.throb),
@@ -416,7 +525,18 @@ impl Program for Navigate {
             ])
             .width(Length::FILL)
         };
-        let over = column(vec![nav_toolbar(tools, t), space().height(Length::FILL), hovered])
+        // Protection's panel under the shield, at the window's right.
+        let shield_panel = if self.panel {
+            column(vec![
+                space().height(Length::Fixed(6.0)),
+                row(vec![space().width(Length::FILL), protection_panel(&facts, t), space().width(Length::Fixed(10.0))])
+                    .width(Length::FILL),
+            ])
+            .width(Length::FILL)
+        } else {
+            space().height(Length::Fixed(0.0))
+        };
+        let over = column(vec![nav_toolbar(tools, t), shield_panel, space().height(Length::FILL), hovered])
             .width(Length::FILL)
             .height(Length::FILL);
         stack(vec![stack(pages).width(Length::FILL).height(Length::FILL), over])
@@ -445,9 +565,30 @@ impl Program for Navigate {
                 self.address = uri;
                 self.typing = false;
                 self.let_go = true;
+                self.panel = false;
             }
             // The menu: the server's, with Navigate's commands, at the button.
             Msg::Menu => window.context_menu(self.size.0 - 2.0 * TOOL, BAR_H),
+            Msg::Shield => {
+                self.panel = !self.panel;
+                // The keyboard to the window while the panel is open (Escape
+                // closes it), whether the shield was clicked or pressed by an agent.
+                if self.panel
+                    && let Some(w) = web
+                {
+                    w.take_keys(false);
+                }
+            }
+            Msg::Protect(on) => web.iter().for_each(|w| w.set_protection(on)),
+            Msg::ProtectSite(on) => {
+                if let Some(w) = web {
+                    let site = w.facts().site;
+                    if !site.is_empty() {
+                        w.set_site_protection(&site, on);
+                    }
+                }
+            }
+            Msg::UpdateLists => web.iter().for_each(WebView::update_lists),
         }
     }
 
@@ -500,6 +641,14 @@ impl Program for Navigate {
         // The title, the tabs' names and the toolbar follow the pages.
         window.redraw();
         true
+    }
+
+    /// Protection's panel closes when the window lets go of the keyboard
+    /// (a click in the page, another window), as a menu would.
+    fn saw(&mut self, input: &Input) {
+        if matches!(input, Input::Focus(false)) {
+            self.panel = false;
+        }
     }
 
     fn session_ending(&mut self) {
