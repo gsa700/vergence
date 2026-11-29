@@ -107,7 +107,7 @@ print(84)")
     check "$(yes_if 'has "2 of 2 filters in use"')" "with its filters counted"
     check "$(yes_if 'has "Updated [A-Z][a-z][a-z] [0-9]*, [0-9]*:[0-9][0-9] [AP]M"')" "and when it was fetched"
     check "$(yes_if 'has "Turn on for 127.0.0.1"')" "the site Protection is off for, listed"
-    check "$(yes_if 'has "label \"Vergence's own list\""')" "the social trackers, built in, on by default"
+    check "$(yes_if 'has "label \"Vergence.s own list\""')" "the social trackers, built in, on by default"
     check "$(yes_if 'has "switch \"Hide cookie notices\".*off"')" "cookie notices shown until one says otherwise"
     sleep 0.5
     shot MEM-1 settings >/dev/null
