@@ -1,0 +1,67 @@
+! Title: Social trackers (Vergence)
+! The social networks' tracking: their pixels, analytics and the scripts
+! and widgets they put in other sites, where they follow a person from site
+! to site. Blocked only where another site loads them ($third-party), so
+! the networks' own sites work; pixels that serve nothing but tracking are
+! blocked everywhere. The addresses the ad-block test sites found getting
+! through EasyList, EasyPrivacy and uBlock's lists, as Firefox's tracking
+! protection blocks them. A site that needs them (an embedded post, "Log
+! in with Facebook") works with Protection off for it.
+!
+! Facebook and Meta
+||facebook.net^$third-party
+||connect.facebook.net^$third-party
+||graph.facebook.com^$third-party
+||tr.facebook.com^
+||pixel.facebook.com^
+||an.facebook.com^
+||facebook.com/tr^
+! Instagram
+||graph.instagram.com^$third-party
+||i.instagram.com^$third-party
+||platform.instagram.com^$third-party
+! X and Twitter
+||platform.twitter.com^$third-party
+||syndication.twitter.com^$third-party
+||analytics.twitter.com^
+||static.ads-twitter.com^
+||ads-api.twitter.com^
+||ads-twitter.com^
+||platform.x.com^$third-party
+||analytics.x.com^
+||ads-api.x.com^
+||ads.x.com^
+! Pinterest
+||widgets.pinterest.com^$third-party
+||assets.pinterest.com^$third-party
+||log.pinterest.com^
+||ct.pinterest.com^
+||trk.pinterest.com^
+||analytics.pinterest.com^
+! LinkedIn
+||platform.linkedin.com^$third-party
+||snap.licdn.com^
+||px.ads.linkedin.com^
+||analytics.pointdrive.linkedin.com^
+! Reddit
+||d.reddit.com^
+||alb.reddit.com^
+||pixel.redditmedia.com^
+||events.redditmedia.com^
+! Quora
+||pixel.quora.com^
+||qevents.quora.com^
+! TikTok
+||analytics.tiktok.com^
+||analytics-sg.tiktok.com^
+||business-api.tiktok.com^
+||log.byteoversea.com^
+! Snapchat
+||tr.snapchat.com^
+||sc-static.net^$third-party
+||sc-analytics.appspot.com^
+! VK and Mail.ru
+||ads.vk.com^
+||vk.com/rtrg^
+||top-fwz1.mail.ru^
+||ad.mail.ru^

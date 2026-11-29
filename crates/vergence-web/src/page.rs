@@ -416,6 +416,10 @@ unsafe extern "C" fn on_not_found(_finder: GPointer, web: GPointer) {
     push_change(Change::Found(web as usize, 0));
 }
 
+unsafe extern "C" fn on_blocked(web: GPointer, _uri: *const c_char, _: GPointer) {
+    push_change(Change::Blocked(web as usize));
+}
+
 /// The page's signals for `web` (called once, when the view is made).
 ///
 /// # Safety
@@ -483,6 +487,10 @@ pub(crate) unsafe fn connect_page(web: GPointer) {
             std::mem::transmute::<unsafe extern "C" fn(GPointer, c_uint, GPointer), C>(on_insecure_content),
             null,
         );
+        // What Protection blocked, where our package's patch tells it.
+        if let Some(f) = lib().optional.webkit_web_view_set_content_blocked_callback {
+            f(web, Some(on_blocked), null);
+        }
         let finder = (lib().webkit_web_view_get_find_controller)(web);
         connect(
             finder,

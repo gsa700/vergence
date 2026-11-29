@@ -27,7 +27,7 @@ use vergence_widgets::{
     web_view,
 };
 
-use vergence_browser::{download_path, downloads_dir, parse_session, session_text, to_uri};
+use vergence_browser::{download_path, downloads_dir, parse_session, session_text, thousands, to_uri};
 
 mod dialog;
 mod settings;
@@ -220,6 +220,7 @@ impl Navigate {
                     settings::Ask::RemoveList(address) => t.web.remove_list(&address),
                     settings::Ask::MyFilters => t.web.my_filters(),
                     settings::Ask::SetMyFilters(text) => t.web.set_my_filters(&text),
+                    settings::Ask::Extra(name, on) => t.web.set_extra(&name, on),
                 }
             }
         }
@@ -310,10 +311,13 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
             .align(vergence_widgets::Align::Center)
             .width(Length::FILL),
         );
-        lines.push(note(if facts.protected {
+        lines.push(note(if !facts.protected {
+            "Off for this site: it is shown whole, ads and all.".into()
+        } else if facts.blocked == 0 {
             "On for this site: its ads and trackers are blocked.".into()
         } else {
-            "Off for this site: it is shown whole, ads and all.".into()
+            let loads = if facts.blocked == 1 { "ad or tracker" } else { "ads and trackers" };
+            format!("On for this site: {} {loads} blocked on this page.", thousands(facts.blocked))
         }));
     }
     if on {
@@ -332,6 +336,30 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
         .width(Length::Fixed(PANEL_W))
         .name("Protection panel")
         .over_pages()
+}
+
+/// Protection's shield, shaded while its panel is open, with how many loads
+/// it blocked on the page beside it (none shown at 0, or from a WebKit
+/// without our package's patch for counting).
+fn shield(blocked: u32, open: bool) -> Element<Msg> {
+    let icon = toolbar::icon(Icon::Shield, ICON, false);
+    let (child, width) = if blocked == 0 {
+        (icon, Length::Fixed(TOOL))
+    } else {
+        let n = if blocked > 999 { "999+".to_string() } else { blocked.to_string() };
+        (
+            row(vec![icon, label(n).size(11.0).weight(600)]).spacing(3.0).align(vergence_widgets::Align::Center),
+            Length::Shrink,
+        )
+    };
+    let b = vergence_widgets::button(child)
+        .look(if open { vergence_widgets::ButtonLook::Chosen } else { vergence_widgets::ButtonLook::Plain })
+        .padding(Padding::hv(0.0, if blocked == 0 { 0.0 } else { 8.0 }))
+        .width(width)
+        .height(Length::Fixed(TOOL))
+        .name("Protection")
+        .on_press(Msg::Shield);
+    if blocked == 0 { b } else { b.value(format!("{blocked} blocked")) }
 }
 
 /// The strip under the bar (toolbar::toolbar, taller): reaching up under the
@@ -499,11 +527,7 @@ impl Program for Navigate {
                 .name("Address")
                 .height(Length::Fixed(FIELD_H)),
             // Protection's shield: its panel, shaded while open.
-            tool(Icon::Shield, "Protection", Some(Msg::Shield)).look(if self.panel {
-                vergence_widgets::ButtonLook::Chosen
-            } else {
-                vergence_widgets::ButtonLook::Plain
-            }),
+            shield(facts.blocked, self.panel),
             tool(Icon::More, "Menu", Some(Msg::Menu)),
             // The throbber at the far right.
             throbber(self.throb),

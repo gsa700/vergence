@@ -19,9 +19,12 @@
 # patches/clear-every-frame.patch clears each frame with the page's
 # background, not only while scrolling: the band above the document under
 # those insets kept a reused buffer's old pixels (web milestone 2, step 3).
+# patches/content-blocked.patch tells the program each load a content
+# blocker blocked (WebKit's content rule list notification, which the GLib
+# API left out), for the count on Navigate's shield.
 pkgname=wpewebkit
 version=2.54.3
-revision=3
+revision=4
 build_style=cmake
 configure_args="-DPORT=WPE -DCMAKE_SKIP_RPATH=ON
  -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF

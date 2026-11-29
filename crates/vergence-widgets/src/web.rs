@@ -67,6 +67,8 @@ pub struct Facts {
     pub protected: bool,
     /// Protection as last told, for every site (none yet: not asked).
     pub protection: Option<Protection>,
+    /// Loads Protection blocked on this page so far.
+    pub blocked: u32,
 }
 
 /// Protection's state as the web service last told it.
@@ -83,6 +85,8 @@ pub struct Protection {
     pub own: Vec<String>,
     /// How many of the person's own filters are in effect.
     pub mine: u32,
+    /// The lists turned on by name ("cookie-notices").
+    pub extras: Vec<String>,
 }
 
 struct Inner {
@@ -254,6 +258,11 @@ impl WebView {
         self.ask(WebRequest::RemoveList { address: address.into() });
     }
 
+    /// One of the lists turned on by name ("cookie-notices"), on or off.
+    pub fn set_extra(&self, name: &str, on: bool) {
+        self.ask(WebRequest::SetExtra { name: name.into(), on });
+    }
+
     /// Asks for the person's own filters: they come as a `MyFilters` event.
     pub fn my_filters(&self) {
         self.ask(WebRequest::MyFilters);
@@ -397,7 +406,8 @@ impl WebView {
                 WebEvent::Security { level, .. } => f.security = Some(*level),
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
                 WebEvent::Site { site, protection, .. } => (f.site, f.protected) = (site.clone(), *protection),
-                WebEvent::Protection { on, state, error, lists, sites_off, own, mine } => {
+                WebEvent::Blocked { count, .. } => f.blocked = *count,
+                WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras } => {
                     f.protection = Some(Protection {
                         on: *on,
                         state: *state,
@@ -406,6 +416,7 @@ impl WebView {
                         sites_off: sites_off.clone(),
                         own: own.clone(),
                         mine: *mine,
+                        extras: extras.clone(),
                     })
                 }
                 _ => {}

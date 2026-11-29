@@ -98,6 +98,8 @@ struct View {
     manager: Option<Manager>,
     /// Protection's filters are in its manager now.
     filtered: bool,
+    /// Loads Protection blocked on its page so far.
+    blocked: u32,
 }
 
 /// Protection: the person's settings, its lists' state, and the filters
@@ -213,6 +215,7 @@ impl Service {
                     next_ask: 0,
                     manager,
                     filtered: false,
+                    blocked: 0,
                 },
             );
             let serial = {
@@ -279,6 +282,25 @@ impl Service {
                     }
                     self.save_settings();
                     self.list_changed();
+                }
+                return true;
+            }
+            WebRequest::SetExtra { name, on } => {
+                if let Some((key, id, ..)) = protection::EXTRAS.iter().find(|e| e.0 == name) {
+                    let changed = if on {
+                        self.guard.settings.extras.insert(key.to_string())
+                    } else {
+                        self.guard.settings.extras.remove(*key)
+                    };
+                    if changed {
+                        // Off: its copy goes with it (fetched again if turned on).
+                        if !on && let Some(paths) = &self.guard.paths {
+                            let _ = std::fs::remove_file(paths.lists.join(format!("{id}.txt")));
+                            let _ = std::fs::remove_file(paths.lists.join(format!("{id}.meta")));
+                        }
+                        self.save_settings();
+                        self.list_changed();
+                    }
                 }
                 return true;
             }
@@ -351,7 +373,8 @@ impl Service {
             | WebRequest::AddList { .. }
             | WebRequest::RemoveList { .. }
             | WebRequest::MyFilters
-            | WebRequest::SetMyFilters { .. } => unreachable!("handled above"),
+            | WebRequest::SetMyFilters { .. }
+            | WebRequest::SetExtra { .. } => unreachable!("handled above"),
         };
         let Some(window) = self.window_of(program, number) else {
             self.send(program, &WebEvent::Refused { view: number, reason: "no such view".into() });
@@ -401,7 +424,8 @@ impl Service {
             | WebRequest::AddList { .. }
             | WebRequest::RemoveList { .. }
             | WebRequest::MyFilters
-            | WebRequest::SetMyFilters { .. } => {}
+            | WebRequest::SetMyFilters { .. }
+            | WebRequest::SetExtra { .. } => {}
         }
         true
     }
@@ -416,6 +440,7 @@ impl Service {
             sites_off: g.settings.sites_off.iter().take(vergence_protocol::web::MAX_SITES).cloned().collect(),
             own: g.settings.own.iter().map(|(_, a)| a.clone()).collect(),
             mine: g.mine,
+            extras: g.settings.extras.iter().cloned().collect(),
         }
     }
 
@@ -507,7 +532,7 @@ impl Service {
             self.guard.busy = false;
             return;
         };
-        let sources = protection::sources(&self.guard.settings.own);
+        let sources = protection::sources(&self.guard.settings.own, &self.guard.settings.extras);
         let mine = std::fs::read_to_string(&paths.mine).unwrap_or_default();
         std::thread::spawn(move || {
             let r = protection::refresh(&sources, &mine, &paths, protection::now(), force, &protection::fetch);
@@ -755,6 +780,8 @@ impl Service {
         let mut out = Vec::new();
         // Views whose address changed: Protection follows the site.
         let mut moved = Vec::new();
+        // Views whose blocked count went up: told once, after the batch.
+        let mut counted = Vec::new();
         for c in changes {
             let id = match &c {
                 // Downloads are the programs', not a view's, once begun.
@@ -792,7 +819,8 @@ impl Service {
                 | Change::SelectList(id, ..)
                 | Change::Permission(id, ..)
                 | Change::Dialog(id, _)
-                | Change::Found(id, _) => *id,
+                | Change::Found(id, _)
+                | Change::Blocked(id) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -829,7 +857,19 @@ impl Service {
                         v.told.security = Some(level);
                     }
                 }
-                Change::LoadStarted(_) => v.mixed = false,
+                Change::LoadStarted(_) => {
+                    v.mixed = false;
+                    if v.blocked != 0 {
+                        v.blocked = 0;
+                        out.push((program, WebEvent::Blocked { view, count: 0 }));
+                    }
+                }
+                Change::Blocked(_) => {
+                    v.blocked = v.blocked.saturating_add(1);
+                    if !counted.contains(&(program, view)) {
+                        counted.push((program, view));
+                    }
+                }
                 Change::Hover(_, uri) => {
                     if uri != v.told.hover {
                         out.push((program, WebEvent::HoveredLink { view, uri: uri.clone() }));
@@ -886,6 +926,11 @@ impl Service {
                     self.downloads.insert(d.id(), Saving { number, program, download: d });
                 }
                 Change::DownloadProgress(..) | Change::DownloadDone(..) => {}
+            }
+        }
+        for (program, view) in counted {
+            if let Some(v) = self.views.values().find(|v| v.program == program && v.number == view) {
+                out.push((program, WebEvent::Blocked { view, count: v.blocked }));
             }
         }
         for (program, e) in out {

@@ -146,6 +146,9 @@ optional_calls! {
     // Our patch (packaging/void/srcpkgs/wpewebkit/patches): the page laid out
     // below a program's glass and scrolling up under it.
     webkit_web_view_set_obscured_content_insets: unsafe extern "C" fn(GPointer, f64, f64, f64, f64);
+    // And each load a content blocker blocked, for the shield's count.
+    webkit_web_view_set_content_blocked_callback:
+        unsafe extern "C" fn(GPointer, Option<unsafe extern "C" fn(GPointer, *const c_char, GPointer)>, GPointer);
     webkit_user_media_permission_is_for_display_device: unsafe extern "C" fn(GPointer) -> Gboolean;
     webkit_clipboard_permission_request_get_type: unsafe extern "C" fn() -> GType;
     // WebKit's features by name (2.42 and later).

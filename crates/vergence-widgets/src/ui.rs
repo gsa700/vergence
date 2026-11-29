@@ -3098,7 +3098,8 @@ impl<M: Clone> Ui<M> {
                             }
                             mk("radio", named(self.text_under(i)), Some(if t { "on" } else { "off" }.into()), states)
                         }
-                        _ => mk("button", named(self.text_under(i)), None, states),
+                        // Its value, where it has one (a shield's count).
+                        _ => mk("button", named(self.text_under(i)), n.value.clone(), states),
                     }
                 }
                 What::Rule { .. } => mk("separator", String::new(), None, states),

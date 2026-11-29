@@ -28,6 +28,7 @@ pub enum Ask {
     RemoveList(String),
     MyFilters,
     SetMyFilters(String),
+    Extra(String, bool),
 }
 
 /// A page of the window.
@@ -103,7 +104,8 @@ pub fn protection_words(p: Option<&Protection>) -> String {
         ProtectionState::Compiling => "Making the filters…".into(),
         ProtectionState::Ready => {
             let carried: u32 = p.lists.iter().map(|l| l.carried).sum();
-            let fetched = p.lists.iter().filter(|l| l.updated > 0).count();
+            // Fetched, or built in.
+            let fetched = p.lists.iter().filter(|l| l.updated > 0 || l.address == "built in").count();
             if carried == 0 {
                 return "No filters yet: the lists could not be fetched.".into();
             }
@@ -138,6 +140,7 @@ pub enum Msg {
     RemoveList(String),
     MineChanged,
     SaveMine,
+    CookieNotices(bool),
 }
 
 pub struct Settings {
@@ -211,6 +214,20 @@ impl Settings {
             lines.push(note(format!("The last update failed: {}", p.error)));
         }
         if on && let Some(p) = p {
+            let cookies = p.extras.iter().any(|x| x == "cookie-notices");
+            lines.push(
+                row(vec![
+                    label("Hide cookie notices").width(Length::FILL),
+                    vergence_widgets::switch(cookies, Msg::CookieNotices).name("Hide cookie notices"),
+                ])
+                .align(Align::Center)
+                .width(Length::FILL),
+            );
+            lines.push(note(
+                "Hides the cookie consent banners many sites show, with EasyList's Cookie List. A site that \
+                 waits for an answer may not work until Protection is off for it."
+                    .into(),
+            ));
             lines.push(heading("Filter lists"));
             for list in &p.lists {
                 let counts = if list.filters == 0 {
@@ -218,7 +235,13 @@ impl Settings {
                 } else {
                     format!("{} of {} filters in use", thousands(list.carried), thousands(list.filters))
                 };
-                let when = if list.updated == 0 {
+                // Our own list, built into Vergence: nothing fetched.
+                let built_in = list.address == "built in";
+                let when = if built_in {
+                    "Built into Vergence: Facebook, Instagram, X, Pinterest, LinkedIn, Reddit, TikTok and \
+                     others, where other sites load them"
+                        .to_string()
+                } else if list.updated == 0 {
                     "Not fetched yet".to_string()
                 } else {
                     format!("Updated {}", when_words(list.updated))
@@ -227,9 +250,11 @@ impl Settings {
                     row(vec![label(list.name.clone()).weight(600).width(Length::FILL), label(counts).dim()])
                         .spacing(10.0)
                         .width(Length::FILL),
-                    label(when).dim(),
-                    label(list.address.clone()).size(t.text_size - 1.0).dim().elide().width(Length::FILL),
+                    label(when).dim().wrap().width(Length::FILL),
                 ];
+                if !built_in {
+                    about.push(label(list.address.clone()).size(t.text_size - 1.0).dim().elide().width(Length::FILL));
+                }
                 if !list.error.is_empty() {
                     about.push(note(format!("The last fetch failed: {}", list.error)));
                 }
@@ -421,6 +446,7 @@ impl Program for Settings {
             }
             Msg::RemoveList(a) => Link::ask(&self.link, Ask::RemoveList(a)),
             Msg::MineChanged => {}
+            Msg::CookieNotices(on) => Link::ask(&self.link, Ask::Extra("cookie-notices".into(), on)),
             Msg::SaveMine => {
                 let text = self.mine.borrow().text();
                 self.mine_saved = Some(text.clone());

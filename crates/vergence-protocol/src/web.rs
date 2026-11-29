@@ -34,6 +34,8 @@
 //! it is turned off for. Version 4: lists of a person's own added and
 //! removed, and their own filters ("My Filters") read and written; told which
 //! lists are their own, and how many of their own filters are in effect.
+//! Version 5: told how many loads Protection blocked on a view's page; lists
+//! a person turns on by name (cookie notices) turned on and off, and told.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -47,7 +49,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -347,6 +349,12 @@ pub enum WebRequest {
     SetMyFilters {
         text: String,
     },
+    /// One of the lists a person turns on in the settings, by its name
+    /// ("cookie-notices"), on or off (version 5).
+    SetExtra {
+        name: String,
+        on: bool,
+    },
 }
 
 /// The most of a person's own filters kept (well inside a frame).
@@ -431,12 +439,18 @@ pub enum WebEvent {
         sites_off: Vec<String>,
         own: Vec<String>,
         mine: u32,
+        /// The lists turned on by name (version 5).
+        extras: Vec<String>,
     },
     /// The site a view shows and whether Protection applies to it (version 2):
     /// when the site changes, or its setting.
     Site { view: u32, site: String, protection: bool },
     /// The person's own filters, as asked (version 4).
     MyFilters { text: String },
+    /// How many loads Protection has blocked on the view's page so far
+    /// (version 5): 0 when a new page starts. Never sent by a WebKit without
+    /// our package's patch for it.
+    Blocked { view: u32, count: u32 },
 }
 
 mod op {
@@ -464,6 +478,7 @@ mod op {
     pub const REMOVE_LIST: u16 = 22;
     pub const MY_FILTERS_ASK: u16 = 23;
     pub const SET_MY_FILTERS: u16 = 24;
+    pub const SET_EXTRA: u16 = 25;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -490,6 +505,7 @@ mod op {
     pub const PROTECTION: u16 = 122;
     pub const SITE: u16 = 123;
     pub const MY_FILTERS: u16 = 124;
+    pub const BLOCKED: u16 = 125;
 }
 
 impl WebRequest {
@@ -583,6 +599,11 @@ impl WebRequest {
                 e.str(text);
                 e
             }
+            WebRequest::SetExtra { name, on } => {
+                let mut e = Encoder::frame(op::SET_EXTRA);
+                e.str(name).bool(*on);
+                e
+            }
         };
         e.finish()
     }
@@ -620,6 +641,7 @@ impl WebRequest {
             op::REMOVE_LIST => WebRequest::RemoveList { address: d.str()? },
             op::MY_FILTERS_ASK => WebRequest::MyFilters,
             op::SET_MY_FILTERS => WebRequest::SetMyFilters { text: d.str()? },
+            op::SET_EXTRA => WebRequest::SetExtra { name: d.str()?, on: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -709,7 +731,7 @@ impl WebEvent {
                 e.u32(*download).str(path).str(error);
                 e
             }
-            WebEvent::Protection { on, state, error, lists, sites_off, own, mine } => {
+            WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras } => {
                 let mut e = Encoder::frame(op::PROTECTION);
                 e.bool(*on).u8(state.to_wire()).str(error).count(lists.len());
                 for l in lists {
@@ -724,11 +746,20 @@ impl WebEvent {
                     e.str(s);
                 }
                 e.u32(*mine);
+                e.count(extras.len());
+                for x in extras {
+                    e.str(x);
+                }
                 e
             }
             WebEvent::MyFilters { text } => {
                 let mut e = Encoder::frame(op::MY_FILTERS);
                 e.str(text);
+                e
+            }
+            WebEvent::Blocked { view, count } => {
+                let mut e = Encoder::frame(op::BLOCKED);
+                e.u32(*view).u32(*count);
                 e
             }
             WebEvent::Site { view, site, protection } => {
@@ -846,10 +877,22 @@ impl WebEvent {
                     }
                     mine = d.u32()?;
                 }
-                WebEvent::Protection { on, state, error, lists, sites_off, own, mine }
+                // Version 5's lists turned on by name.
+                let mut extras = Vec::new();
+                if !d.at_end() {
+                    let n = d.count(4)?;
+                    if n > MAX_LISTS {
+                        return Err(WireError::TooLong(n));
+                    }
+                    for _ in 0..n {
+                        extras.push(d.str()?);
+                    }
+                }
+                WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras }
             }
             op::SITE => WebEvent::Site { view: d.u32()?, site: d.str()?, protection: d.bool()? },
             op::MY_FILTERS => WebEvent::MyFilters { text: d.str()? },
+            op::BLOCKED => WebEvent::Blocked { view: d.u32()?, count: d.u32()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -881,7 +924,8 @@ impl WebEvent {
             | WebEvent::ScriptDialog { view, .. }
             | WebEvent::Found { view, .. }
             | WebEvent::Download { view, .. }
-            | WebEvent::Site { view, .. } => Some(*view),
+            | WebEvent::Site { view, .. }
+            | WebEvent::Blocked { view, .. } => Some(*view),
         }
     }
 }
@@ -1105,6 +1149,7 @@ mod tests {
             WebRequest::RemoveList { address: "https://lists.example/mine.txt".into() },
             WebRequest::MyFilters,
             WebRequest::SetMyFilters { text: "||ads.example^\n".into() },
+            WebRequest::SetExtra { name: "cookie-notices".into(), on: true },
         ]
     }
 
@@ -1197,8 +1242,10 @@ mod tests {
                 sites_off: vec!["example.org".into(), "news.example".into()],
                 own: vec!["https://lists.example/mine.txt".into()],
                 mine: 3,
+                extras: vec!["cookie-notices".into()],
             },
             WebEvent::MyFilters { text: "||ads.example^\nexample.org##.banner\n".into() },
+            WebEvent::Blocked { view: 1, count: 42 },
             WebEvent::Site { view: 1, site: "example.org".into(), protection: false },
         ] {
             assert_eq!(WebEvent::decode(&frame(&m.encode().unwrap())).unwrap(), m);

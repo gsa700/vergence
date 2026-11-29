@@ -36,8 +36,17 @@ pub struct Source {
 /// loop and only when a list changed; the filters in use stay until then.
 /// `VERGENCE_PROTECTION_LISTS` names others in place of the four (`name=address`
 /// each, `;` between), for tests with lists of their own.
-pub fn sources(own: &[(String, String)]) -> Vec<Source> {
+pub fn sources(own: &[(String, String)], extras: &BTreeSet<String>) -> Vec<Source> {
     let mut all = default_sources();
+    // A test's own lists (VERGENCE_PROTECTION_LISTS): the extras fetched from
+    // nowhere, never the network.
+    let test = std::env::var_os("VERGENCE_PROTECTION_LISTS").is_some();
+    for (key, id, name, address) in EXTRAS {
+        if extras.contains(*key) {
+            let address = if test { format!("file:///nonexistent/{id}.txt") } else { (*address).into() };
+            all.push(Source { id: (*id).into(), name: (*name).into(), address });
+        }
+    }
     for (name, address) in own {
         all.push(Source { id: own_id(address), name: name.clone(), address: address.clone() });
     }
@@ -74,6 +83,22 @@ pub fn name_for(address: &str) -> String {
 
 /// The most lists of a person's own.
 pub const MAX_OWN: usize = 32;
+
+/// Social networks' trackers: our own list, built in (social.txt), always
+/// with the others.
+pub const SOCIAL: &str = include_str!("social.txt");
+/// What the settings show for its address.
+pub const SOCIAL_ADDRESS: &str = "built in";
+
+/// Lists a person turns on in the settings, off until then: (name in the
+/// settings file, its source). Cookie notices hidden: EasyList's cookie
+/// list, in uBlock's form (it can break a site that waits for consent).
+pub const EXTRAS: &[(&str, &str, &str, &str)] = &[(
+    "cookie-notices",
+    "easylist-cookie",
+    "EasyList Cookie List",
+    "https://secure.fanboy.co.nz/fanboy-cookiemonster_ubo.txt",
+)];
 
 fn default_sources() -> Vec<Source> {
     if let Ok(v) = std::env::var("VERGENCE_PROTECTION_LISTS") {
@@ -157,6 +182,8 @@ pub struct Settings {
     pub sites_off: BTreeSet<String>,
     /// Lists of the person's own: name and address.
     pub own: Vec<(String, String)>,
+    /// The lists turned on in the settings ([`EXTRAS`], by their keys).
+    pub extras: BTreeSet<String>,
 }
 
 impl Settings {
@@ -172,6 +199,9 @@ impl Settings {
                     if let Some(site) = site_name(site) {
                         s.sites_off.insert(site);
                     }
+                }
+                (Some("extra"), Some(key)) if EXTRAS.iter().any(|e| e.0 == key) => {
+                    s.extras.insert(key.to_string());
                 }
                 // "list <address> <name...>"
                 (Some("list"), Some(address)) if s.own.len() < MAX_OWN => {
@@ -192,6 +222,9 @@ impl Settings {
         let mut text = format!("protection {}\n", if self.on { "on" } else { "off" });
         for site in &self.sites_off {
             text.push_str(&format!("site-off {site}\n"));
+        }
+        for key in &self.extras {
+            text.push_str(&format!("extra {key}\n"));
         }
         for (name, address) in &self.own {
             let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
@@ -398,12 +431,22 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
             parsed.push(l);
         }
     }
+    if parsed.is_empty() {
+        out.error = "No list could be fetched yet.".into();
+    }
+    // The social trackers, built in: blocked whatever came over the network.
+    let social = vergence_filter::parse(SOCIAL);
+    out.lists.push(ListStatus {
+        name: "Social trackers".into(),
+        address: SOCIAL_ADDRESS.into(),
+        filters: social.filters,
+        carried: social.carried(),
+        updated: 0,
+        error: String::new(),
+    });
+    parsed.push(social);
     let own = vergence_filter::parse(mine);
     out.mine = own.carried() as u32;
-    if parsed.is_empty() && own.carried() == 0 {
-        out.error = "No list could be fetched yet.".into();
-        return out;
-    }
     if own.carried() > 0 {
         parsed.push(own);
     }
@@ -567,8 +610,10 @@ mod tests {
         let p = tmp("none");
         let down = |_: &str, _: &[(String, String)]| Err("offline".to_string());
         let r = refresh(&src(), "", &p, 1000, false, &down);
-        assert!(r.compiled.is_none());
+        // The built-in social list is made into filters all the same.
+        assert!(r.compiled.is_some());
         assert_eq!(r.lists[0].updated, 0);
+        assert_eq!(r.lists.last().unwrap().address, SOCIAL_ADDRESS);
         assert!(!r.error.is_empty());
         let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
     }
@@ -581,8 +626,15 @@ mod tests {
         s.own.push(("lists.example".into(), "https://lists.example/two.txt".into()));
         s.save(&p.settings).unwrap();
         assert_eq!(Settings::load(&p.settings), s);
-        let all = sources(&s.own);
+        let all = sources(&s.own, &s.extras);
         assert_eq!(all.len(), default_sources().len() + 2);
+        // Cookie notices, turned on: its list fetched with the others, kept.
+        s.extras.insert("cookie-notices".into());
+        s.save(&p.settings).unwrap();
+        assert_eq!(Settings::load(&p.settings), s);
+        let all = sources(&s.own, &s.extras);
+        assert!(all.iter().any(|x| x.id == "easylist-cookie"));
+        assert_eq!(all.len(), default_sources().len() + 3);
         assert_eq!(all.last().unwrap().id, own_id("https://lists.example/two.txt"));
         assert_eq!(name_for("https://lists.example/x/y.txt"), "lists.example");
         assert!(address_allowed("https://lists.example/a.txt"));
@@ -595,6 +647,13 @@ mod tests {
         assert_eq!(r.mine, 1);
         assert!(r.compiled.is_some());
         let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
+    }
+
+    #[test]
+    fn the_social_list_is_carried_whole() {
+        let l = vergence_filter::parse(SOCIAL);
+        assert!(l.filters > 40);
+        assert_eq!(l.carried(), l.filters, "not carried: {:?}", l.not_carried);
     }
 
     #[test]

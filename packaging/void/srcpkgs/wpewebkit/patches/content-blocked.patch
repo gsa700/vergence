@@ -1,0 +1,58 @@
+--- a/Source/WebKit/UIProcess/API/glib/WebKitNavigationClient.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitNavigationClient.cpp
+@@ -33,3 +33,4 @@
+ #include "WebKitWebViewPrivate.h"
++#include <WebCore/ContentRuleListResults.h>
+ #include <wtf/glib/GUniquePtr.h>
+ #include <wtf/text/CString.h>
+@@ -41,6 +42,11 @@
+ using namespace WebKit;
+ using namespace WebCore;
+
++// Vergence: told each load a content blocker blocked in a view, with its
++// address (set by webkit_web_view_set_content_blocked_callback): the browser
++// counts them for its shield. Kept on the view as object data.
++typedef void (*WebKitContentBlockedCallback)(WebKitWebView*, const char* uri, gpointer userData);
++
+ class NavigationClient : public API::NavigationClient {
+ public:
+     explicit NavigationClient(WebKitWebView* webView)
+@@ -183,6 +189,19 @@
+ #endif
+     }
+
++#if ENABLE(CONTENT_EXTENSIONS)
++    void contentRuleListNotification(WebPageProxy&, URL&& url, ContentRuleListResults&& results) override
++    {
++        if (!results.summary.blockedLoad)
++            return;
++        auto* object = G_OBJECT(m_webView);
++        auto callback = reinterpret_cast<WebKitContentBlockedCallback>(g_object_get_data(object, "vergence-content-blocked"));
++        if (!callback)
++            return;
++        callback(m_webView, url.string().utf8().data(), g_object_get_data(object, "vergence-content-blocked-data"));
++    }
++#endif
++
+     WebKitWebView* m_webView;
+ };
+
+@@ -190,4 +209,18 @@
+ {
+     webkitWebViewGetPage(webView).setNavigationClient(makeUniqueRef<NavigationClient>(webView));
+ }
++
++/**
++ * webkit_web_view_set_content_blocked_callback:
++ * @web_view: a #WebKitWebView
++ *
++ * Vergence: @callback is called with each address a content blocker blocked
++ * in @web_view (on the main loop), with @user_data; %NULL stops it.
++ */
++extern "C" WEBKIT_API void webkit_web_view_set_content_blocked_callback(WebKitWebView* webView, WebKitContentBlockedCallback callback, gpointer userData)
++{
++    g_return_if_fail(WEBKIT_IS_WEB_VIEW(webView));
++    g_object_set_data(G_OBJECT(webView), "vergence-content-blocked", reinterpret_cast<gpointer>(callback));
++    g_object_set_data(G_OBJECT(webView), "vergence-content-blocked-data", userData);
++}
+ 

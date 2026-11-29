@@ -162,7 +162,7 @@ fn main() {
                             format!("downloaded {download} canceled")
                         }
                     }
-                    WebEvent::Protection { on, state, error, lists, sites_off, own, mine } => {
+                    WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras } => {
                         let mut l = format!(
                             "protection {} {}{}",
                             if on { "on" } else { "off" },
@@ -190,8 +190,12 @@ fn main() {
                             l.push_str(&format!("\n  own {a}"));
                         }
                         l.push_str(&format!("\n  mine {mine}"));
+                        for x in extras {
+                            l.push_str(&format!("\n  extra {x}"));
+                        }
                         l
                     }
+                    WebEvent::Blocked { count, .. } => format!("blocked {count}"),
                     WebEvent::MyFilters { text } => {
                         let mut l = "my filters".to_string();
                         for line in text.lines() {
@@ -306,6 +310,14 @@ fn request(line: &str) -> Option<WebRequest> {
             Some(("set", text)) => WebRequest::SetMyFilters { text: text.replace('|', "\n") },
             _ => {
                 say("filters | filters set <filter>|<filter>...");
+                return None;
+            }
+        },
+        // A list turned on by name: "extra cookie-notices on".
+        "extra" => match rest.trim().split_once(' ') {
+            Some((name, on @ ("on" | "off"))) => WebRequest::SetExtra { name: name.into(), on: on == "on" },
+            _ => {
+                say("extra <name> on|off");
                 return None;
             }
         },

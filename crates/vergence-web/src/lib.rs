@@ -121,6 +121,8 @@ pub enum Change {
     Dialog(usize, page::Dialog),
     /// Find's matches (0: none).
     Found(usize, u32),
+    /// A content blocker blocked a load (our package's patch).
+    Blocked(usize),
     /// A download waiting for a destination.
     Download(page::Download),
     /// A download's progress, by [`page::Download::id`].

@@ -76,7 +76,7 @@ print(84)")
     vctl press left >/dev/null; vctl release left >/dev/null
     check "$(yes_if 'has "switch \"Protection for every site\".*on"')" "a click on its switch turns Protection on"
     check "$(yes_if '[ "$(nav_title)" != "page clicked — Navigate" ]')" "and the page beneath the panel never got the click ($(nav_title))"
-    check "$(yes_if 'has "Blocking ads and trackers with 2 filters from 1 list"')" "the lists fetched and made into filters"
+    check "$(yes_if 'has "Blocking ads and trackers with [0-9,]* filters from 2 lists"')" "the list fetched and made into filters, with the built-in social list"
     check "$(yes_if 'has "label \"127.0.0.1\""')" "the front tab's site named"
     check "$(yes_if 'has "switch \"Protection on this site\".*on"')" "with Protection on for it"
     sleep 0.4
@@ -84,6 +84,16 @@ print(84)")
 
     vctl key ctrl+r >/dev/null
     check "$(yes_if 'titled "img=blocked hidden=yes"')" "reloaded: the ad blocked and hidden ($(nav_title))"
+    # The count beside the shield, where WebKit has our patch for it.
+    lib=${VERGENCE_WEBKIT_LIB:-/usr/lib/libWPEWebKit-2.0.so.1}
+    if grep -q webkit_web_view_set_content_blocked_callback "$lib" 2>/dev/null; then
+        check "$(yes_if 'has "button \"Protection\" = \"1 blocked\""')" "the shield counts the one load blocked"
+        check "$(yes_if 'has "1 ad or tracker blocked on this page"')" "and its panel says so"
+        sleep 0.4
+        shot MEM-1 counted >/dev/null
+    else
+        echo "  skip the blocked count: this WebKit lacks the patch for it"
+    fi
     vctl act "$w" "$(node 'switch "Protection on this site"')" press >/dev/null
     check "$(yes_if 'has "Off for this site"')" "Protection off for the site"
     vctl key ctrl+r >/dev/null
@@ -97,6 +107,8 @@ print(84)")
     check "$(yes_if 'has "2 of 2 filters in use"')" "with its filters counted"
     check "$(yes_if 'has "Updated [A-Z][a-z][a-z] [0-9]*, [0-9]*:[0-9][0-9] [AP]M"')" "and when it was fetched"
     check "$(yes_if 'has "Turn on for 127.0.0.1"')" "the site Protection is off for, listed"
+    check "$(yes_if 'has "label \"Social trackers\""')" "the social trackers, built in, on by default"
+    check "$(yes_if 'has "switch \"Hide cookie notices\".*off"')" "cookie notices shown until one says otherwise"
     sleep 0.5
     shot MEM-1 settings >/dev/null
     sw=$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)
@@ -105,7 +117,7 @@ print(84)")
     vctl act "$sw" "$(node 'field "New list address"')" set "file://$OUT/list2.txt" >/dev/null
     vctl act "$sw" "$(node 'button "Add List"')" press >/dev/null
     check "$(yes_if 'has "button \"Remove list2.txt\""')" "a list of one's own added, removable"
-    check "$(yes_if 'has "Blocking ads and trackers with 3 filters from 2 lists"')" "and fetched with the others"
+    check "$(yes_if 'has "Blocking ads and trackers with [0-9,]* filters from 3 lists"')" "and fetched with the others"
     vctl act "$sw" "$(node 'button "Remove list2.txt"')" press >/dev/null
     check "$(yes_if 'gone "button \"Remove list2.txt\""')" "and removed"
     # My Filters: one of one's own, saved and in effect.
@@ -113,6 +125,12 @@ print(84)")
     vctl act "$sw" "$(node 'button "Save My Filters"')" press >/dev/null
     check "$(yes_if 'has "1 of your filters is in effect"')" "My Filters: one's own filter in effect"
     check "$(yes_if "grep -q 'example.org##.banner' '$home/.config/vergence/protection-filters'")" "and kept"
+    # Cookie notices hidden: the switch kept (its list, here, from nowhere).
+    vctl act "$sw" "$(node 'switch "Hide cookie notices"')" press >/dev/null
+    check "$(yes_if 'has "switch \"Hide cookie notices\".*on"')" "Hide cookie notices turned on"
+    check "$(yes_if "grep -q '^extra cookie-notices' '$home/.config/vergence/protection'")" "and kept"
+    vctl act "$sw" "$(node 'switch "Hide cookie notices"')" press >/dev/null
+    check "$(yes_if 'has "switch \"Hide cookie notices\".*off"')" "and off again"
     vctl act "$sw" "$(node 'button "Save My Filters"')" reveal >/dev/null; sleep 0.5
     shot MEM-1 my-filters >/dev/null
     vctl act "$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)" "$(node 'button "Turn on for 127.0.0.1"')" press >/dev/null
