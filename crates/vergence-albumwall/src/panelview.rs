@@ -36,7 +36,7 @@ pub struct Words {
     pub reduced: bool,
     /// How opaque the title and tracks are behind the words: 0.22 while the
     /// words show, 1 without, easing between over 250 ms (the Avalonia app's
-    /// DockPanel.tracks.behind; its blur is not drawn here yet).
+    /// DockPanel.tracks.behind), blurred by up to 7 points with it.
     pub behind: f32,
 }
 
@@ -127,6 +127,7 @@ fn ground(item: usize, p: &Palette, down: bool) -> Element<Msg> {
 }
 
 /// One line of the track list.
+#[allow(clippy::too_many_arguments)]
 fn line(
     album_index: usize,
     album: &Album,
@@ -135,6 +136,7 @@ fn line(
     text: f32,
     playing: Option<usize>,
     cursor: Option<usize>,
+    still: bool,
 ) -> Element<Msg> {
     match l {
         Line::Disc(words) => boxed(label(words.clone()).size(11.0).weight(700).color(color(p.accent)))
@@ -150,14 +152,17 @@ fn line(
             // back over 2.2 s, stepped twelve times a second (main.rs, the
             // PULSE timer, only while it plays with the album open). With
             // motion reduced it holds still ("the marker holds still", the
-            // Avalonia app's Accessibility page).
+            // Avalonia app's Accessibility page). It holds still too while the
+            // tracks are faded and blurred behind the lyrics: unseen there,
+            // and a mark changing every frame would make the server blur the
+            // whole tall column again every frame instead of reusing it.
             let here = playing == Some(*i);
             let mark: Element<Msg> = if here {
                 let c = color(p.text);
                 row(vec![
                     space().width(Length::FILL),
                     drawing(move |scene, _, r: Rect, theme| {
-                        let pulse = if theme.reduced_motion {
+                        let pulse = if still || theme.reduced_motion {
                             1.0
                         } else {
                             let s = std::time::SystemTime::now()
@@ -279,7 +284,8 @@ fn contents(
     let behind = words.as_ref().map_or(1.0, |w| w.behind);
     let full = *p;
     let col = |lines: &[Line]| -> Element<Msg> {
-        column(lines.iter().map(|l| line(i, album, l, p, text, playing, cursor)).collect()).width(Length::FILL)
+        column(lines.iter().map(|l| line(i, album, l, p, text, playing, cursor, behind < 1.0)).collect())
+            .width(Length::FILL)
     };
     let words_col = column(vec![
         label(album.title.clone()).size(21.0).weight(700).color(color(p.text)).elide().width(Length::FILL),

@@ -1472,7 +1472,11 @@ impl AlbumWall {
         self.seen
             && !self.reduced()
             && self.player.as_ref().and_then(|p| p.state().now).is_some_and(|n| !n.paused)
-            && self.opened.as_ref().is_some_and(|o| self.playing_track(o.index).is_some())
+            && self.opened.as_ref().is_some_and(|o| {
+                self.playing_track(o.index).is_some()
+                    // Behind the lyrics the mark holds still (panelview::line).
+                    && !self.words_of(o.index).is_some_and(|w| w.behind < 1.0)
+            })
     }
 
     /// Starts the breathing's timer when it should run and is not.
