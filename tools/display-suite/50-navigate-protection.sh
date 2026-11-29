@@ -88,19 +88,35 @@ print(84)")
     check "$(yes_if 'has "Off for this site"')" "Protection off for the site"
     vctl key ctrl+r >/dev/null
     check "$(yes_if 'titled "img=loaded hidden=no"')" "the site shown whole ($(nav_title))"
-    vctl act "$w" "$(node 'switch "Protection on this site"')" press >/dev/null
-    check "$(yes_if 'has "On for this site"')" "and on again"
+    # The settings window (Ctrl+, from the app menu): the list and its
+    # counts, the site that is off, turned on again from there.
+    vctl key ctrl+, >/dev/null
+    i=0; while ! vctl windows | grep -q '"Navigate Settings"' && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if 'vctl windows | grep -q "\"Navigate Settings\""')" "Ctrl+, opens Navigate's settings window"
+    check "$(yes_if 'has "label \"Suite list\""')" "its Protection page names the list"
+    check "$(yes_if 'has "2 of 2 filters in use"')" "with its filters counted"
+    check "$(yes_if 'has "Updated [A-Z][a-z][a-z] [0-9]*, [0-9]*:[0-9][0-9] [AP]M"')" "and when it was fetched"
+    check "$(yes_if 'has "Turn on for 127.0.0.1"')" "the site Protection is off for, listed"
+    sleep 0.5
+    shot MEM-1 settings >/dev/null
+    vctl act "$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)" "$(node 'button "Turn on for 127.0.0.1"')" press >/dev/null
+    check "$(yes_if 'has "None. Turn Protection off for one site"')" "turned on again from the settings window"
+    w=$(nav_line | cut -d' ' -f1)
+    vctl focus "$w" >/dev/null; sleep 0.3
+    vctl act "$w" "$(node 'button "Protection"')" press >/dev/null
+    check "$(yes_if 'has "On for this site"')" "the shield's panel agrees"
 
-    # A click in the page, away from the panel: it closes, the page has it.
-    vctl pointer $((x + 200)) $((y + glass + 300)) >/dev/null; sleep 0.2
+    # A click in the page, away from the panel (and the settings window over
+    # the middle): the panel closes, the page has the click.
+    vctl pointer $((x + 100)) $((y + glass + 300)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
-    check "$(yes_if 'gone "switch \"Protection for every site\""')" "a click in the page closes the panel"
+    check "$(yes_if 'gone "switch \"Protection on this site\""')" "a click in the page closes the panel"
     check "$(yes_if 'titled "page clicked"')" "the click the page's ($(nav_title))"
     vctl act "$w" "$(node 'button "Protection"')" press >/dev/null
-    has "switch \"Protection for every site\"" >/dev/null
+    has "switch \"Protection on this site\"" >/dev/null
     vctl focus "$w" >/dev/null; sleep 0.2
     vctl key Escape >/dev/null
-    check "$(yes_if 'gone "switch \"Protection for every site\""')" "Escape closes it too"
+    check "$(yes_if 'gone "switch \"Protection on this site\""')" "Escape closes it too"
 
     vctl key ctrl+w >/dev/null
     kill $srv 2>/dev/null; wait $srv 2>/dev/null

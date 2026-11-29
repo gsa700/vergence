@@ -77,6 +77,8 @@ pub struct Protection {
     /// Why the last update of its lists failed ("" if it did not).
     pub error: String,
     pub lists: Vec<ListStatus>,
+    /// The sites it is turned off for.
+    pub sites_off: Vec<String>,
 }
 
 struct Inner {
@@ -370,9 +372,14 @@ impl WebView {
                 WebEvent::Security { level, .. } => f.security = Some(*level),
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
                 WebEvent::Site { site, protection, .. } => (f.site, f.protected) = (site.clone(), *protection),
-                WebEvent::Protection { on, state, error, lists } => {
-                    f.protection =
-                        Some(Protection { on: *on, state: *state, error: error.clone(), lists: lists.clone() })
+                WebEvent::Protection { on, state, error, lists, sites_off } => {
+                    f.protection = Some(Protection {
+                        on: *on,
+                        state: *state,
+                        error: error.clone(),
+                        lists: lists.clone(),
+                        sites_off: sites_off.clone(),
+                    })
                 }
                 _ => {}
             }

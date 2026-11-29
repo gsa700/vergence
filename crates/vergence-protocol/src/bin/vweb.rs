@@ -162,7 +162,7 @@ fn main() {
                             format!("downloaded {download} canceled")
                         }
                     }
-                    WebEvent::Protection { on, state, error, lists } => {
+                    WebEvent::Protection { on, state, error, lists, sites_off } => {
                         let mut l = format!(
                             "protection {} {}{}",
                             if on { "on" } else { "off" },
@@ -182,6 +182,9 @@ fn main() {
                                 x.updated,
                                 if x.error.is_empty() { String::new() } else { format!(" {}", x.error) }
                             ));
+                        }
+                        for s in sites_off {
+                            l.push_str(&format!("\n  off {s}"));
                         }
                         l
                     }

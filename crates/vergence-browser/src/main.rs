@@ -27,9 +27,10 @@ use vergence_widgets::{
     web_view,
 };
 
-use vergence_browser::{download_path, downloads_dir, parse_session, session_text, thousands, to_uri};
+use vergence_browser::{download_path, downloads_dir, parse_session, session_text, to_uri};
 
 mod dialog;
+mod settings;
 mod throbber;
 use throbber::{State as Throb, throbber};
 
@@ -43,6 +44,7 @@ mod cmd {
     pub const RELOAD: u32 = 4;
     pub const ABOUT: u32 = 5;
     pub const ADDRESS: u32 = 6;
+    pub const SETTINGS: u32 = 7;
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +97,8 @@ struct Navigate {
     ending: Option<std::time::Instant>,
     /// Protection's panel is open, under the shield.
     panel: bool,
+    /// What the settings window and this one share.
+    link: settings::Shared,
 }
 
 impl Navigate {
@@ -114,6 +118,7 @@ impl Navigate {
             kept: String::new(),
             ending: None,
             panel: false,
+            link: settings::Link::new(),
         };
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -201,6 +206,32 @@ impl Navigate {
         }
     }
 
+    /// What the settings window asked, sent on the front tab's view; what
+    /// the web service told, shown in the settings window.
+    fn settings_link(&mut self) {
+        let asks = std::mem::take(&mut self.link.borrow_mut().asks);
+        if let Some(t) = self.front_tab() {
+            for a in asks {
+                match a {
+                    settings::Ask::Protect(on) => t.web.set_protection(on),
+                    settings::Ask::UpdateLists => t.web.update_lists(),
+                    settings::Ask::Site(site, on) => t.web.set_site_protection(&site, on),
+                }
+            }
+        }
+        let told = self
+            .front_tab()
+            .and_then(|t| t.web.facts().protection)
+            .or_else(|| self.tabs.iter().find_map(|t| t.web.facts().protection));
+        let mut l = self.link.borrow_mut();
+        if told.is_some() && told != l.protection {
+            l.protection = told;
+            if let Some(w) = &l.settings {
+                w.wake();
+            }
+        }
+    }
+
     fn show_front_address(&mut self) {
         self.address = self.front_tab().map(|t| t.web.facts().uri).unwrap_or_default();
         self.typing = false;
@@ -259,27 +290,7 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
         .align(vergence_widgets::Align::Center)
         .width(Length::FILL),
     ];
-    let state = match p {
-        None => "Asking the web service…".to_string(),
-        Some(p) if !p.on => "Off. Turned on, Navigate blocks ads and trackers on every site with public \
-                             filter lists (EasyList, EasyPrivacy, uBlock's), fetched then and kept up to date."
-            .into(),
-        Some(p) => match p.state {
-            ProtectionState::Fetching => "Fetching the filter lists…".into(),
-            ProtectionState::Compiling => "Making the filters…".into(),
-            ProtectionState::Ready => {
-                let carried: u32 = p.lists.iter().map(|l| l.carried).sum();
-                let fetched = p.lists.iter().filter(|l| l.updated > 0).count();
-                if carried == 0 {
-                    "No filters yet: the lists could not be fetched.".into()
-                } else {
-                    let lists = if fetched == 1 { "list" } else { "lists" };
-                    let filters = if carried == 1 { "filter" } else { "filters" };
-                    format!("Blocking ads and trackers with {} {filters} from {fetched} {lists}.", thousands(carried))
-                }
-            }
-        },
-    };
+    let state = settings::protection_words(p);
     lines.push(note(state));
     if let Some(p) = p.filter(|p| !p.error.is_empty()) {
         lines.push(note(format!("The last update failed: {}", p.error)));
@@ -390,6 +401,7 @@ impl Program for Navigate {
             0x6c => cmd::ADDRESS,    // l
             0x72 => cmd::RELOAD,     // r
             0x6e => cmd::NEW_WINDOW, // n
+            0x2c => cmd::SETTINGS,   // ,
             _ => return None,
         };
         self.command(id, window);
@@ -638,6 +650,7 @@ impl Program for Navigate {
             (t, false) => t,
         };
         self.keep();
+        self.settings_link();
         // The title, the tabs' names and the toolbar follow the pages.
         window.redraw();
         true
@@ -649,6 +662,10 @@ impl Program for Navigate {
         if matches!(input, Input::Focus(false)) {
             self.panel = false;
         }
+    }
+
+    fn waker(&mut self, waker: vergence_widgets::Waker) {
+        self.link.borrow_mut().browser = Some(waker);
     }
 
     fn session_ending(&mut self) {
@@ -687,6 +704,7 @@ impl Program for Navigate {
                 C::role(cmd::CLOSE_TAB, Role::CloseTab),
                 C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
                 C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
+                C::role(cmd::SETTINGS, Role::Settings),
                 C::role(cmd::ABOUT, Role::About),
             ],
         ))
@@ -711,6 +729,13 @@ impl Program for Navigate {
                     t.web.take_keys(false);
                 }
                 self.to_address = true;
+            }
+            // One settings window: asked again while open, nothing more opens.
+            cmd::SETTINGS => {
+                if !self.link.borrow().open {
+                    let s = settings::Settings::new(self.link.clone(), self.theme());
+                    window.open_window(vergence_widgets::window(s));
+                }
             }
             cmd::ABOUT => {
                 let about = vergence_widgets::about::About::new(

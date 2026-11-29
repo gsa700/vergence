@@ -449,6 +449,7 @@ mod web {
                         [rng.below(3)],
                     error: rng.string(60),
                     lists,
+                    sites_off: (0..rng.below(4)).map(|_| rng.string(40)).collect(),
                 }
             }
             23 => WebEvent::Site { view, site: rng.string(60), protection: rng.below(2) == 0 },

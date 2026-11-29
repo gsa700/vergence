@@ -260,6 +260,8 @@ impl Service {
                     if changed {
                         self.save_settings();
                         self.apply_all();
+                        // The sites it is off for are part of its state (a settings window lists them).
+                        self.tell_protection();
                     }
                 }
                 return true;
@@ -339,7 +341,13 @@ impl Service {
 
     fn protection_event(&self) -> WebEvent {
         let g = &self.guard;
-        WebEvent::Protection { on: g.settings.on, state: g.state, error: g.error.clone(), lists: g.lists.clone() }
+        WebEvent::Protection {
+            on: g.settings.on,
+            state: g.state,
+            error: g.error.clone(),
+            lists: g.lists.clone(),
+            sites_off: g.settings.sites_off.iter().take(vergence_protocol::web::MAX_SITES).cloned().collect(),
+        }
     }
 
     /// Protection's state to every program that said hello.

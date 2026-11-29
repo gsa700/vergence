@@ -29,7 +29,9 @@
 //! downloads, a crash. Version 2 (Protection milestone 1): a view's policy
 //! says whether Protection may apply to it; Protection turned on and off,
 //! its lists updated, a site's own setting; told Protection's state and its
-//! lists', and the setting of the site a view shows.
+//! lists', and the setting of the site a view shows. Version 3 (Protection
+//! milestone 1, the settings window): Protection's state also names the sites
+//! it is turned off for.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -43,7 +45,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -115,6 +117,10 @@ impl ProtectionState {
 
 /// A list's status is at least its strings' lengths and its numbers.
 const MAX_LISTS: usize = 256;
+
+/// The most sites Protection's state names as turned off (with its lists,
+/// well inside a frame).
+pub const MAX_SITES: usize = 1024;
 
 /// An editing command, on the page's focused field or its selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,7 +397,9 @@ pub enum WebEvent {
     DownloadDone { download: u32, path: String, error: String },
     /// Protection's state, to every program when it changes and to one that
     /// asked (version 2).
-    Protection { on: bool, state: ProtectionState, error: String, lists: Vec<ListStatus> },
+    /// `sites_off`: the sites Protection is turned off for (version 3; none
+    /// from an older service).
+    Protection { on: bool, state: ProtectionState, error: String, lists: Vec<ListStatus>, sites_off: Vec<String> },
     /// The site a view shows and whether Protection applies to it (version 2):
     /// when the site changes, or its setting.
     Site { view: u32, site: String, protection: bool },
@@ -642,11 +650,15 @@ impl WebEvent {
                 e.u32(*download).str(path).str(error);
                 e
             }
-            WebEvent::Protection { on, state, error, lists } => {
+            WebEvent::Protection { on, state, error, lists, sites_off } => {
                 let mut e = Encoder::frame(op::PROTECTION);
                 e.bool(*on).u8(state.to_wire()).str(error).count(lists.len());
                 for l in lists {
                     e.str(&l.name).str(&l.address).u32(l.filters).u32(l.carried).u64(l.updated).str(&l.error);
+                }
+                e.count(sites_off.len());
+                for s in sites_off {
+                    e.str(s);
                 }
                 e
             }
@@ -742,7 +754,18 @@ impl WebEvent {
                         error: d.str()?,
                     });
                 }
-                WebEvent::Protection { on, state, error, lists }
+                // Version 3's sites, at the end (none from an older service).
+                let mut sites_off = Vec::new();
+                if !d.at_end() {
+                    let n = d.count(4)?;
+                    if n > MAX_SITES {
+                        return Err(WireError::TooLong(n));
+                    }
+                    for _ in 0..n {
+                        sites_off.push(d.str()?);
+                    }
+                }
+                WebEvent::Protection { on, state, error, lists, sites_off }
             }
             op::SITE => WebEvent::Site { view: d.u32()?, site: d.str()?, protection: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
@@ -1084,6 +1107,7 @@ mod tests {
                     updated: 1_795_900_000,
                     error: String::new(),
                 }],
+                sites_off: vec!["example.org".into(), "news.example".into()],
             },
             WebEvent::Site { view: 1, site: "example.org".into(), protection: false },
         ] {
@@ -1095,8 +1119,9 @@ mod tests {
     fn versions_meet_or_not() {
         assert_eq!(agree(1, 1), Some(1));
         assert_eq!(agree(1, 9), Some(VERSION));
-        assert_eq!(agree(2, 9), Some(2));
-        assert_eq!(agree(3, 9), None);
+        assert_eq!(agree(2, 2), Some(2));
+        assert_eq!(agree(2, 9), Some(VERSION));
+        assert_eq!(agree(VERSION + 1, 9), None);
         assert_eq!(agree(0, 0), None);
         assert_eq!(agree(3, 1), None);
     }
