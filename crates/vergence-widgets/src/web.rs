@@ -26,7 +26,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vergence_protocol::web::{
-    Connection, EditCommand, ListStatus, Policy, ProtectionState, Security, SelectItem, WebEvent, WebRequest,
+    Connection, EditCommand, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem, WebEvent,
+    WebRequest,
 };
 use vergence_ui::Waker;
 
@@ -69,6 +70,22 @@ pub struct Facts {
     pub protection: Option<Protection>,
     /// Loads Protection blocked on this page so far.
     pub blocked: u32,
+    /// What is kept of the site's cookies and data, and its remembered
+    /// permissions (kind, allowed).
+    pub keep: Keep,
+    pub permissions: Vec<(String, bool)>,
+    /// Site data's settings for every site, as last told (none yet: not asked).
+    pub site_data: Option<SiteData>,
+}
+
+/// What is kept of sites' cookies and data, and the remembered permissions.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SiteData {
+    /// For a site with no setting of its own.
+    pub default: Keep,
+    /// Sites with a setting of their own.
+    pub sites: Vec<(String, Keep)>,
+    pub permissions: Vec<Remembered>,
 }
 
 /// Protection's state as the web service last told it.
@@ -222,7 +239,38 @@ impl WebView {
 
     /// The answer to a `PermissionRequested` or `ScriptDialog`.
     pub fn answer(&self, ask: u32, yes: bool, text: &str) {
-        self.ask(WebRequest::Answer { view: VIEW, ask, yes, text: text.into() });
+        self.ask(WebRequest::Answer { view: VIEW, ask, yes, text: text.into(), remember: false });
+    }
+
+    /// The answer to a `PermissionRequested`, kept for the site until taken
+    /// back (it is not asked again).
+    pub fn answer_and_remember(&self, ask: u32, yes: bool) {
+        self.ask(WebRequest::Answer { view: VIEW, ask, yes, text: String::new(), remember: true });
+    }
+
+    /// What is kept of `site`'s cookies and data (None: as for new sites).
+    pub fn set_site_data(&self, site: &str, keep: Option<Keep>) {
+        self.ask(WebRequest::SetSiteData { site: site.into(), keep });
+    }
+
+    /// What is kept of a new site's cookies and data.
+    pub fn set_data_default(&self, keep: Keep) {
+        self.ask(WebRequest::SetDataDefault { keep });
+    }
+
+    /// Every cookie and all data of `site` removed now.
+    pub fn forget_site(&self, site: &str) {
+        self.ask(WebRequest::ForgetSite { site: site.into() });
+    }
+
+    /// A remembered permission taken back: `site` asks again next time.
+    pub fn forget_permission(&self, site: &str, kind: &str) {
+        self.ask(WebRequest::ForgetPermission { site: site.into(), kind: kind.into() });
+    }
+
+    /// Asks for site data's settings: they come as [`Facts::site_data`].
+    pub fn site_data_status(&self) {
+        self.ask(WebRequest::SiteDataStatus);
     }
 
     /// Asks for Protection's state: it comes as [`Facts::protection`] (and
@@ -405,7 +453,14 @@ impl WebView {
                 WebEvent::History { back, forward, .. } => (f.back, f.forward) = (*back, *forward),
                 WebEvent::Security { level, .. } => f.security = Some(*level),
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
-                WebEvent::Site { site, protection, .. } => (f.site, f.protected) = (site.clone(), *protection),
+                WebEvent::Site { site, protection, keep, permissions, .. } => {
+                    (f.site, f.protected, f.keep, f.permissions) =
+                        (site.clone(), *protection, *keep, permissions.clone())
+                }
+                WebEvent::SiteData { default, sites, permissions } => {
+                    f.site_data =
+                        Some(SiteData { default: *default, sites: sites.clone(), permissions: permissions.clone() })
+                }
                 WebEvent::Blocked { count, .. } => f.blocked = *count,
                 WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras } => {
                     f.protection = Some(Protection {

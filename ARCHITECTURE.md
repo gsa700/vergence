@@ -325,6 +325,17 @@ service. The page's pixels never pass through the program. The service tells
 the program the title, address, progress, history and the link under the
 pointer.
 
+The service also keeps what a person chose about sites, so every program
+that shows pages agrees: Protection's filters (`protection.rs`,
+`filters.rs`), what is kept of each site's cookies and data, and the
+permissions a site was answered (`sitedata.rs`). WebKit names a site's data
+by its registrable domain, so a site's data is found and removed without a
+public suffix list of our own; data set to be forgotten when its tabs close
+goes a little after the site's last view does, and what is kept only for the
+session goes at the first start of the service in a new one
+(`VERGENCE_SESSION`). A remembered permission is answered by the service
+without asking the program.
+
 Files to open:
 [crates/vergence-protocol/src/web.rs](crates/vergence-protocol/src/web.rs),
 [crates/vergence-web/src/bin/vergence-web.rs](crates/vergence-web/src/bin/vergence-web.rs),

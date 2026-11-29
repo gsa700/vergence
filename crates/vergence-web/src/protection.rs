@@ -14,10 +14,10 @@
 //! they come over HTTPS only, and the size check stands between a broken or
 //! emptied list and the filters.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use vergence_protocol::web::ListStatus;
+use vergence_protocol::web::{Keep, ListStatus};
 
 /// A list Protection fetches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +184,40 @@ pub struct Settings {
     pub own: Vec<(String, String)>,
     /// The lists turned on in the settings ([`EXTRAS`], by their keys).
     pub extras: BTreeSet<String>,
+    /// What is kept of a new site's cookies and data, and the sites with a
+    /// setting of their own (each with everything under it).
+    pub data_default: Keep,
+    pub data_sites: BTreeMap<String, Keep>,
+    /// Permissions' remembered answers: site and kind, allowed or not.
+    pub permissions: BTreeMap<(String, String), bool>,
+}
+
+/// The most sites with a data setting of their own, and remembered answers.
+pub const MAX_SITE_SETTINGS: usize = vergence_protocol::web::MAX_SITE_DATA;
+
+/// The kinds of permission whose answers are remembered.
+pub const PERMISSION_KINDS: &[&str] = &["geolocation", "notifications", "camera", "microphone", "screen", "clipboard"];
+
+fn keep_word(k: Keep) -> &'static str {
+    match k {
+        Keep::Keep => "keep",
+        Keep::UntilQuit => "until-quit",
+        Keep::Forget => "forget",
+    }
+}
+
+fn keep_of(w: &str) -> Option<Keep> {
+    match w {
+        "keep" => Some(Keep::Keep),
+        "until-quit" => Some(Keep::UntilQuit),
+        "forget" => Some(Keep::Forget),
+        _ => None,
+    }
+}
+
+/// Whether `host` is `domain` or under it (`a.example.org` under `example.org`).
+pub fn under(host: &str, domain: &str) -> bool {
+    !domain.is_empty() && (host == domain || host.strip_suffix(domain).is_some_and(|h| h.ends_with('.')))
 }
 
 impl Settings {
@@ -202,6 +236,26 @@ impl Settings {
                 }
                 (Some("extra"), Some(key)) if EXTRAS.iter().any(|e| e.0 == key) => {
                     s.extras.insert(key.to_string());
+                }
+                (Some("data-default"), Some(k)) => {
+                    if let Some(k) = keep_of(k) {
+                        s.data_default = k;
+                    }
+                }
+                // "data <site> keep|until-quit|forget"
+                (Some("data"), Some(site)) if s.data_sites.len() < MAX_SITE_SETTINGS => {
+                    if let (Some(site), Some(k)) = (site_name(site), words.next().and_then(keep_of)) {
+                        s.data_sites.insert(site, k);
+                    }
+                }
+                // "permission <site> <kind> allow|deny"
+                (Some("permission"), Some(site)) if s.permissions.len() < MAX_SITE_SETTINGS => {
+                    let (kind, answer) = (words.next(), words.next());
+                    if let (Some(site), Some(kind), Some(a @ ("allow" | "deny"))) = (site_name(site), kind, answer)
+                        && PERMISSION_KINDS.contains(&kind)
+                    {
+                        s.permissions.insert((site, kind.to_string()), a == "allow");
+                    }
                 }
                 // "list <address> <name...>"
                 (Some("list"), Some(address)) if s.own.len() < MAX_OWN => {
@@ -230,7 +284,60 @@ impl Settings {
             let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
             text.push_str(&format!("list {address} {name}\n"));
         }
+        if self.data_default != Keep::Keep {
+            text.push_str(&format!("data-default {}\n", keep_word(self.data_default)));
+        }
+        for (site, k) in &self.data_sites {
+            text.push_str(&format!("data {site} {}\n", keep_word(*k)));
+        }
+        for ((site, kind), allow) in &self.permissions {
+            text.push_str(&format!("permission {site} {kind} {}\n", if *allow { "allow" } else { "deny" }));
+        }
         write_whole(path, text.as_bytes())
+    }
+
+    /// The site with a data setting of its own that `host` is under (the
+    /// nearest), if any.
+    pub fn data_site_of(&self, host: &str) -> Option<&str> {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.data_sites.keys().map(String::as_str).filter(|s| under(&host, s)).max_by_key(|s| s.len())
+    }
+
+    /// What is kept of the cookies and data of a page on `host`.
+    pub fn keep_for(&self, host: &str) -> Keep {
+        self.data_site_of(host).map_or(self.data_default, |s| self.data_sites[s])
+    }
+
+    /// `site`'s remembered answers: kind and allowed.
+    pub fn permissions_of(&self, site: &str) -> Vec<(String, bool)> {
+        self.permissions.iter().filter(|((s, _), _)| s == site).map(|((_, k), a)| (k.clone(), *a)).collect()
+    }
+
+    /// Which of WebKit's site data records (by their registrable domains) to
+    /// forget now that pages on the `leaving` hosts are gone: a record a
+    /// leaving host is under, when that host's data is forgotten on close and
+    /// no page still open (`open`) is under it.
+    pub fn forget_on_leave(&self, records: &[String], leaving: &[String], open: &[String]) -> Vec<usize> {
+        (0..records.len())
+            .filter(|&i| {
+                let n = &records[i];
+                leaving.iter().any(|h| under(h, n) && self.keep_for(h) == Keep::Forget)
+                    && !open.iter().any(|h| under(h, n))
+            })
+            .collect()
+    }
+
+    /// Which records to forget when the service starts with no pages open:
+    /// those forgotten on close (left over from a crash or a logout), and
+    /// those kept until the session ended when this is a new session.
+    pub fn forget_at_start(&self, records: &[String], new_session: bool) -> Vec<usize> {
+        (0..records.len())
+            .filter(|&i| match self.keep_for(&records[i]) {
+                Keep::Forget => true,
+                Keep::UntilQuit => new_session,
+                Keep::Keep => false,
+            })
+            .collect()
     }
 
     /// Whether Protection applies to a page on `host`.
@@ -243,6 +350,12 @@ impl Settings {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         self.sites_off.iter().map(String::as_str).find(|s| host == *s || host.ends_with(&format!(".{s}")))
     }
+}
+
+/// Which of WebKit's site data records belong to `site`: the record it is
+/// under (its registrable domain), and any under it.
+pub fn records_of(records: &[String], site: &str) -> Vec<usize> {
+    (0..records.len()).filter(|&i| under(site, &records[i]) || under(&records[i], site)).collect()
 }
 
 /// The most blocked addresses kept per page for collapsing.
@@ -711,5 +824,89 @@ mod tests {
     #[test]
     fn only_https() {
         assert!(fetch("http://lists.example/a.txt", &[]).unwrap_err().contains("HTTPS"));
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn under_is_by_whole_labels() {
+        assert!(under("example.org", "example.org"));
+        assert!(under("a.b.example.org", "example.org"));
+        assert!(!under("badexample.org", "example.org"));
+        assert!(!under("example.org", ""));
+    }
+
+    #[test]
+    fn site_data_settings_are_kept() {
+        let dir = std::env::temp_dir().join(format!("vergence-web-sitedata-{}", std::process::id()));
+        let path = dir.join("protection");
+        let mut s = Settings { data_default: Keep::Forget, ..Default::default() };
+        s.data_sites.insert("mail.example.org".into(), Keep::Keep);
+        s.data_sites.insert("news.example".into(), Keep::UntilQuit);
+        s.permissions.insert(("maps.example".into(), "geolocation".into()), true);
+        s.permissions.insert(("spam.example".into(), "notifications".into()), false);
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unknown_permission_kinds_and_answers_are_dropped() {
+        let dir = std::env::temp_dir().join(format!("vergence-web-perm-{}", std::process::id()));
+        let path = dir.join("protection");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            "permission a.example teleport allow\npermission a.example camera maybe\ndata b.example sometimes\n",
+        )
+        .unwrap();
+        let s = Settings::load(&path);
+        assert!(s.permissions.is_empty());
+        assert!(s.data_sites.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_nearest_site_setting_wins() {
+        let mut s = Settings::default();
+        s.data_sites.insert("example.org".into(), Keep::Forget);
+        s.data_sites.insert("mail.example.org".into(), Keep::Keep);
+        assert_eq!(s.keep_for("www.example.org"), Keep::Forget);
+        assert_eq!(s.keep_for("inbox.mail.example.org"), Keep::Keep);
+        assert_eq!(s.keep_for("other.example"), Keep::Keep);
+        s.data_default = Keep::UntilQuit;
+        assert_eq!(s.keep_for("other.example"), Keep::UntilQuit);
+    }
+
+    #[test]
+    fn a_site_is_forgotten_only_when_its_last_page_is_gone() {
+        let mut s = Settings::default();
+        s.data_sites.insert("shop.example".into(), Keep::Forget);
+        let records = names(&["shop.example", "news.example"]);
+        // Its page closed, none left: forgotten.
+        assert_eq!(s.forget_on_leave(&records, &names(&["www.shop.example"]), &[]), vec![0]);
+        // Another of its pages still open: kept for now.
+        assert!(s.forget_on_leave(&records, &names(&["www.shop.example"]), &names(&["cart.shop.example"])).is_empty());
+        // A site that is kept: never.
+        assert!(s.forget_on_leave(&records, &names(&["news.example"]), &[]).is_empty());
+    }
+
+    #[test]
+    fn starting_forgets_what_should_not_have_outlived_the_session() {
+        let mut s = Settings::default();
+        s.data_sites.insert("a.example".into(), Keep::Forget);
+        s.data_sites.insert("b.example".into(), Keep::UntilQuit);
+        let records = names(&["a.example", "b.example", "c.example"]);
+        assert_eq!(s.forget_at_start(&records, false), vec![0]);
+        assert_eq!(s.forget_at_start(&records, true), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_sites_records_are_its_domain_and_below() {
+        let records = names(&["example.org", "cdn.example.org", "example.com"]);
+        assert_eq!(records_of(&records, "mail.example.org"), vec![0]);
+        assert_eq!(records_of(&records, "example.org"), vec![0, 1]);
     }
 }

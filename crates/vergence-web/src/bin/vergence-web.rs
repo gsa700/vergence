@@ -38,7 +38,7 @@ use vergence_protocol::{
     Client,
     bus::{ClientMsg, ServerMsg},
     sock,
-    web::{self, ListStatus, ProtectionState, Security, WebEvent, WebRequest},
+    web::{self, Keep, ListStatus, ProtectionState, Remembered, Security, WebEvent, WebRequest},
     window::{WinEvent, WinRequest},
     wire::FrameReader,
 };
@@ -49,7 +49,12 @@ use vergence_web::{
     page::{Dialog, Download, OptionMenu, Permission},
     protection::{self, Paths, Settings},
     repeat::KeyRepeat,
+    sitedata,
 };
+
+/// How long after a site's last page goes before its data is forgotten, when
+/// it is forgotten on close (a reload or a quick return keeps it).
+const FORGET_GRACE: Duration = Duration::from_secs(15);
 
 /// A program connected to the service.
 struct Program {
@@ -69,13 +74,17 @@ struct Told {
     history: Option<(bool, bool)>,
     hover: String,
     security: Option<Security>,
-    /// The site shown and whether Protection applies to it.
-    site: Option<(String, bool)>,
+    site: Option<SiteTold>,
 }
+
+/// The site shown, whether Protection applies to it, what is kept of its
+/// data and its remembered permissions (kind, allowed).
+type SiteTold = (String, bool, Keep, Vec<(String, bool)>);
 
 /// A question the page asked that waits for the program's answer.
 enum Ask {
-    Permission(Permission),
+    /// The request, its kind and the site that asked.
+    Permission(Permission, String, String),
     Dialog(Dialog),
 }
 
@@ -104,6 +113,9 @@ struct View {
     /// they were for; and whether that was done again once the page loaded.
     blocked_urls: Vec<String>,
     collapsed_at_load: bool,
+    /// The host of the page it shows (for forgetting a site's data once its
+    /// last page is gone).
+    host: String,
 }
 
 /// Protection: the person's settings, its lists' state, and the filters
@@ -154,6 +166,9 @@ struct Service {
     /// and when it was pressed: the server's time and ours.
     repeat: KeyRepeat,
     pressed_at: (u32, Instant),
+    /// Hosts whose pages went away (closed, or moved to another site), and
+    /// when: their data is forgotten after FORGET_GRACE if so set.
+    leaving: Vec<(String, Instant)>,
 }
 
 impl Service {
@@ -222,6 +237,7 @@ impl Service {
                     blocked: 0,
                     blocked_urls: Vec::new(),
                     collapsed_at_load: false,
+                    host: String::new(),
                 },
             );
             let serial = {
@@ -246,6 +262,7 @@ impl Service {
             WebRequest::SetProtection { on } => {
                 if self.guard.settings.on != on {
                     self.guard.settings.on = on;
+                    sitedata::set_tracking_prevention(on);
                     self.save_settings();
                     if on {
                         self.start_refresh(false);
@@ -337,6 +354,50 @@ impl Service {
                 }
                 return true;
             }
+            WebRequest::SetSiteData { site, keep } => {
+                if let Some(site) = protection::site_name(&site) {
+                    let sites = &mut self.guard.settings.data_sites;
+                    let changed = match keep {
+                        Some(k) if sites.len() < protection::MAX_SITE_SETTINGS || sites.contains_key(&site) => {
+                            sites.insert(site, k) != Some(k)
+                        }
+                        Some(_) => false,
+                        None => sites.remove(&site).is_some(),
+                    };
+                    if changed {
+                        self.site_data_changed();
+                    }
+                }
+                return true;
+            }
+            WebRequest::SetDataDefault { keep } => {
+                if self.guard.settings.data_default != keep {
+                    self.guard.settings.data_default = keep;
+                    self.site_data_changed();
+                }
+                return true;
+            }
+            WebRequest::ForgetSite { site } => {
+                if let Some(site) = protection::site_name(&site) {
+                    sitedata::fetch(move |records| {
+                        let names: Vec<String> = records.iter().map(|r| r.name.clone()).collect();
+                        let pick = protection::records_of(&names, &site);
+                        sitedata::remove(take(records, &pick));
+                    });
+                }
+                return true;
+            }
+            WebRequest::ForgetPermission { site, kind } => {
+                if self.guard.settings.permissions.remove(&(site, kind)).is_some() {
+                    self.site_data_changed();
+                }
+                return true;
+            }
+            WebRequest::SiteDataStatus => {
+                let e = self.site_data_event();
+                self.send(program, &e);
+                return true;
+            }
             WebRequest::SetSiteProtection { site, on } => {
                 if let Some(site) = protection::site_name(&site) {
                     let changed = if on {
@@ -380,7 +441,12 @@ impl Service {
             | WebRequest::RemoveList { .. }
             | WebRequest::MyFilters
             | WebRequest::SetMyFilters { .. }
-            | WebRequest::SetExtra { .. } => unreachable!("handled above"),
+            | WebRequest::SetExtra { .. }
+            | WebRequest::SetSiteData { .. }
+            | WebRequest::SetDataDefault { .. }
+            | WebRequest::ForgetSite { .. }
+            | WebRequest::ForgetPermission { .. }
+            | WebRequest::SiteDataStatus => unreachable!("handled above"),
         };
         let Some(window) = self.window_of(program, number) else {
             self.send(program, &WebEvent::Refused { view: number, reason: "no such view".into() });
@@ -414,8 +480,19 @@ impl Service {
                     m.choose(index);
                 }
             }
-            WebRequest::Answer { ask, yes, text, .. } => match v.asks.remove(&ask) {
-                Some(Ask::Permission(p)) => p.answer(yes),
+            WebRequest::Answer { ask, yes, text, remember, .. } => match v.asks.remove(&ask) {
+                Some(Ask::Permission(p, kind, site)) => {
+                    p.answer(yes);
+                    // Kept until taken back in the shield's panel or the settings.
+                    if remember
+                        && !site.is_empty()
+                        && protection::PERMISSION_KINDS.contains(&kind.as_str())
+                        && self.guard.settings.permissions.len() < protection::MAX_SITE_SETTINGS
+                    {
+                        self.guard.settings.permissions.insert((site, kind), yes);
+                        self.site_data_changed();
+                    }
+                }
                 Some(Ask::Dialog(d)) => d.answer(yes, &text),
                 None => {}
             },
@@ -431,9 +508,89 @@ impl Service {
             | WebRequest::RemoveList { .. }
             | WebRequest::MyFilters
             | WebRequest::SetMyFilters { .. }
-            | WebRequest::SetExtra { .. } => {}
+            | WebRequest::SetExtra { .. }
+            | WebRequest::SetSiteData { .. }
+            | WebRequest::SetDataDefault { .. }
+            | WebRequest::ForgetSite { .. }
+            | WebRequest::ForgetPermission { .. }
+            | WebRequest::SiteDataStatus => {}
         }
         true
+    }
+
+    fn site_data_event(&self) -> WebEvent {
+        let s = &self.guard.settings;
+        WebEvent::SiteData {
+            default: s.data_default,
+            sites: s.data_sites.iter().map(|(site, k)| (site.clone(), *k)).collect(),
+            permissions: s
+                .permissions
+                .iter()
+                .map(|((site, kind), allow)| Remembered { site: site.clone(), kind: kind.clone(), allow: *allow })
+                .collect(),
+        }
+    }
+
+    /// Site data's settings or a remembered permission changed: kept, told
+    /// to every program, and each view's site told again.
+    fn site_data_changed(&mut self) {
+        self.save_settings();
+        let e = self.site_data_event();
+        let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
+        for p in programs {
+            self.send(p, &e);
+        }
+        let windows: Vec<u32> = self.views.keys().copied().collect();
+        for w in windows {
+            self.apply(w);
+        }
+    }
+
+    /// The site a page on `host` is shown as: the site Protection is turned
+    /// off for that it is under, else its own name.
+    fn site_for(&self, host: &str) -> String {
+        if host.is_empty() {
+            return String::new();
+        }
+        self.guard
+            .settings
+            .site_of(host)
+            .map(String::from)
+            .unwrap_or_else(|| protection::site_name(host).unwrap_or_else(|| host.to_string()))
+    }
+
+    /// A view's page is on another host now (or gone: empty): the host it
+    /// left may have its data forgotten.
+    fn moved_host(&mut self, window: u32, host: String) {
+        let Some(v) = self.views.get_mut(&window) else { return };
+        let old = std::mem::replace(&mut v.host, host);
+        if !old.is_empty() && old != v.host {
+            self.leaving.push((old, Instant::now()));
+        }
+    }
+
+    /// Hosts left longer ago than the grace: the data of those set to be
+    /// forgotten on close, unless a page on the same site is open again.
+    fn forget_left(&mut self) {
+        if !self.leaving.iter().any(|(_, at)| at.elapsed() >= FORGET_GRACE) {
+            return;
+        }
+        let (due, wait): (Vec<_>, Vec<_>) = self.leaving.drain(..).partition(|(_, at)| at.elapsed() >= FORGET_GRACE);
+        self.leaving = wait;
+        let leaving: Vec<String> = due.into_iter().map(|(h, _)| h).collect();
+        // None of them forgotten on close: nothing to read.
+        if !leaving.iter().any(|h| self.guard.settings.keep_for(h) == Keep::Forget) {
+            return;
+        }
+        let me = self.me.clone();
+        sitedata::fetch(move |records| {
+            let Some(s) = me.upgrade() else { return };
+            let s = s.borrow();
+            let open: Vec<String> = s.views.values().map(|v| v.host.clone()).filter(|h| !h.is_empty()).collect();
+            let names: Vec<String> = records.iter().map(|r| r.name.clone()).collect();
+            let pick = s.guard.settings.forget_on_leave(&names, &leaving, &open);
+            sitedata::remove(take(records, &pick));
+        });
     }
 
     fn protection_event(&self) -> WebEvent {
@@ -495,20 +652,15 @@ impl Service {
             }
             v.filtered = want;
         }
-        let site = if host.is_empty() {
-            String::new()
-        } else {
-            self.guard
-                .settings
-                .site_of(&host)
-                .map(String::from)
-                .unwrap_or_else(|| protection::site_name(&host).unwrap_or(host))
-        };
-        let told = (site.clone(), applies);
+        let site = self.site_for(&host);
+        let keep = self.guard.settings.keep_for(&host);
+        let permissions = self.guard.settings.permissions_of(&site);
+        let Some(v) = self.views.get_mut(&window) else { return };
+        let told = (site.clone(), applies, keep, permissions.clone());
         if v.told.site.as_ref() != Some(&told) {
             v.told.site = Some(told);
             let (program, view) = (v.program, v.number);
-            self.send(program, &WebEvent::Site { view, site, protection: applies });
+            self.send(program, &WebEvent::Site { view, site, protection: applies, keep, permissions });
         }
     }
 
@@ -666,6 +818,9 @@ impl Service {
             let _ = self.server.borrow_mut().send(&ClientMsg::Window(WinRequest::Destroy { window }));
         }
         let (program, number) = (v.program, v.number);
+        if !v.host.is_empty() {
+            self.leaving.push((v.host.clone(), Instant::now()));
+        }
         drop(v);
         self.send(program, &WebEvent::Closed { view: number });
     }
@@ -925,10 +1080,26 @@ impl Service {
                     out.push((program, WebEvent::SelectList { view, x, y, width, height, items }));
                 }
                 Change::Permission(_, request, kind) => {
+                    let uri = v.web.uri();
+                    let host = protection::host_of(&uri);
+                    let site = if host.is_empty() {
+                        String::new()
+                    } else {
+                        self.guard
+                            .settings
+                            .site_of(&host)
+                            .map(String::from)
+                            .unwrap_or_else(|| protection::site_name(&host).unwrap_or_else(|| host.clone()))
+                    };
+                    // Answered before for this site: the same answer, not asked again.
+                    if let Some(&allow) = self.guard.settings.permissions.get(&(site.clone(), kind.clone())) {
+                        request.answer(allow);
+                        continue;
+                    }
                     v.next_ask = v.next_ask.wrapping_add(1).max(1);
                     let ask = v.next_ask;
-                    v.asks.insert(ask, Ask::Permission(request));
-                    let origin = vergence_web::page::origin(&v.web.uri());
+                    v.asks.insert(ask, Ask::Permission(request, kind.clone(), site));
+                    let origin = vergence_web::page::origin(&uri);
                     out.push((program, WebEvent::PermissionRequested { view, ask, kind, origin }));
                 }
                 Change::Dialog(_, dialog) => {
@@ -965,7 +1136,8 @@ impl Service {
             self.send(program, &e);
         }
         for id in moved {
-            if let Some(w) = self.views.iter().find(|(_, v)| v.web.id() == id).map(|(w, _)| *w) {
+            if let Some((w, uri)) = self.views.iter().find(|(_, v)| v.web.id() == id).map(|(w, v)| (*w, v.web.uri())) {
+                self.moved_host(w, protection::host_of(&uri));
                 self.apply(w);
             }
         }
@@ -1147,6 +1319,26 @@ fn fail(e: String) -> ! {
     std::process::exit(1);
 }
 
+/// The records at `pick` (indices into `records`, ascending), the rest dropped.
+fn take(records: Vec<sitedata::Record>, pick: &[usize]) -> Vec<sitedata::Record> {
+    records.into_iter().enumerate().filter(|(i, _)| pick.contains(i)).map(|(_, r)| r).collect()
+}
+
+/// Whether this is the first start of the service in this session (the
+/// server's id for it, VERGENCE_SESSION), noting it: what is kept only until
+/// the session ends is forgotten then. Without an id, never.
+fn new_session(paths: &Paths) -> bool {
+    let Ok(id) = std::env::var("VERGENCE_SESSION") else { return false };
+    let Some(dir) = paths.lists.parent() else { return false };
+    let file = dir.join("session");
+    if std::fs::read_to_string(&file).is_ok_and(|t| t.trim() == id) {
+        return false;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = protection::write_whole(&file, id.as_bytes());
+    true
+}
+
 fn main() {
     let (listener, _lock) = match listen() {
         Ok(l) => l,
@@ -1208,8 +1400,34 @@ fn main() {
         me: Weak::new(),
         repeat: KeyRepeat::default(),
         pressed_at: (0, Instant::now()),
+        leaving: Vec::new(),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
+    // Cookies: tracking prevention with Protection; with no pages open yet,
+    // what should not have outlived the last session (or this service) goes.
+    {
+        let s = service.borrow();
+        sitedata::set_tracking_prevention(s.guard.settings.on);
+        let fresh = s.guard.paths.as_ref().is_some_and(new_session);
+        let me = Rc::downgrade(&service);
+        sitedata::fetch(move |records| {
+            let Some(s) = me.upgrade() else { return };
+            let names: Vec<String> = records.iter().map(|r| r.name.clone()).collect();
+            let pick = s.borrow().guard.settings.forget_at_start(&names, fresh);
+            sitedata::remove(take(records, &pick));
+        });
+    }
+    // Sites whose last page went away: forgotten after the grace, if so set.
+    {
+        let service = service.clone();
+        vergence_web::every(
+            5000,
+            Box::new(move || {
+                service.borrow_mut().forget_left();
+                true
+            }),
+        );
+    }
     // Protection on: its filters from WebKit's store (the lists fetched only
     // if due), and looked at again every hour.
     if service.borrow().guard.settings.on {
@@ -1311,7 +1529,12 @@ fn main() {
             1000,
             Box::new(move || {
                 let mut s = service.borrow_mut();
-                if !s.programs.is_empty() || !s.views.is_empty() || !s.downloads.is_empty() || s.guard.busy {
+                if !s.programs.is_empty()
+                    || !s.views.is_empty()
+                    || !s.downloads.is_empty()
+                    || s.guard.busy
+                    || !s.leaving.is_empty()
+                {
                     s.idle_since = None;
                     return true;
                 }

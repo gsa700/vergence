@@ -2,6 +2,8 @@
 //! tab): pages in a sidebar at the left, the page at the right, laid out as
 //! AlbumWall's. Protection's page: the switch, its lists with their counts
 //! and when each was fetched, Update Now, and the sites it is turned off for.
+//! Sites: what is kept of a new site's cookies and data, the sites with a
+//! setting of their own, and the permissions remembered for sites.
 //!
 //! The window holds no connection of its own to the web service: it asks
 //! through the browser window (`Link::asks`), which sends on a tab's view,
@@ -10,10 +12,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use vergence_protocol::web::ProtectionState;
+use vergence_protocol::web::{Keep, ProtectionState};
 use vergence_widgets::{
-    Align, AreaOptions, ButtonLook, Element, Length, Padding, Program, Protection, TextDoc, Theme, Waker, Window,
-    button, column, field, label, panel, row, scroll, space, text_area,
+    Align, AreaOptions, ButtonLook, Element, Length, Padding, Program, Protection, SiteData, TextDoc, Theme, Waker,
+    Window, button, choice, column, field, label, panel, row, scroll, space, text_area,
 };
 
 use vergence_browser::thousands;
@@ -29,21 +31,53 @@ pub enum Ask {
     MyFilters,
     SetMyFilters(String),
     Extra(String, bool),
+    /// A site's own data setting (None: taken away), the one for new sites.
+    SiteData(String, Option<Keep>),
+    DataDefault(Keep),
+    /// A remembered permission taken back: site, kind.
+    ForgetPermission(String, String),
 }
 
 /// A page of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Protection,
+    Sites,
     About,
 }
 
+/// The choices for what is kept of a site's cookies and data, in order.
+pub const KEEPS: [Keep; 3] = [Keep::Keep, Keep::UntilQuit, Keep::Forget];
+
+/// What is kept, in words (the shield's panel and the settings alike).
+pub fn keep_words(k: Keep) -> &'static str {
+    match k {
+        Keep::Keep => "Keep",
+        Keep::UntilQuit => "Keep until the session ends",
+        Keep::Forget => "Forget when its tabs close",
+    }
+}
+
+/// A permission's kind, named.
+pub fn permission_name(kind: &str) -> &'static str {
+    match kind {
+        "geolocation" => "Location",
+        "notifications" => "Notifications",
+        "camera" => "Camera",
+        "microphone" => "Microphone",
+        "screen" => "Screen sharing",
+        "clipboard" => "Clipboard",
+        _ => "Other",
+    }
+}
+
 impl Page {
-    const ALL: [Page; 2] = [Page::Protection, Page::About];
+    const ALL: [Page; 3] = [Page::Protection, Page::Sites, Page::About];
 
     fn name(self) -> &'static str {
         match self {
             Page::Protection => "Protection",
+            Page::Sites => "Sites",
             Page::About => "About",
         }
     }
@@ -57,6 +91,8 @@ pub struct Link {
     pub asks: Vec<Ask>,
     /// The person's own filters as the web service last told them.
     pub my_filters: Option<String>,
+    /// Site data's settings and remembered permissions, as last told.
+    pub site_data: Option<SiteData>,
     /// The settings window is open (one at a time), on this page.
     pub open: bool,
     pub page: Page,
@@ -74,6 +110,7 @@ impl Link {
             protection: None,
             asks: Vec::new(),
             my_filters: None,
+            site_data: None,
             open: false,
             page: Page::Protection,
             browser: None,
@@ -141,6 +178,9 @@ pub enum Msg {
     MineChanged,
     SaveMine,
     CookieNotices(bool),
+    DataDefault(usize),
+    SiteDefault(String),
+    ForgetPermission(String, String),
 }
 
 pub struct Settings {
@@ -357,6 +397,78 @@ impl Settings {
         column(lines).spacing(10.0).width(Length::FILL)
     }
 
+    fn sites_page(&self, t: &Theme) -> Element<Msg> {
+        let l = self.link.borrow();
+        let d = l.site_data.clone().unwrap_or_default();
+        let note = |s: String| label(s).dim().wrap().width(Length::FILL);
+        let heading =
+            |s: &str| panel(label(s.to_string()).weight(600)).padding(Padding { top: 10.0, ..Padding::all(0.0) });
+        let line = |words: String, value: String, button_words: &str, name: String, m: Msg| {
+            row(vec![
+                label(words).elide().width(Length::FILL),
+                label(value).dim(),
+                button(label(button_words.to_string())).name(name).on_press(m),
+            ])
+            .spacing(10.0)
+            .align(Align::Center)
+            .width(Length::FILL)
+        };
+        let mut lines = vec![
+            label("Sites").size(t.text_size + 5.0).weight(600),
+            heading("Cookies and site data"),
+            row(vec![
+                label("For a new site").width(Length::FILL),
+                choice(
+                    KEEPS.iter().map(|k| keep_words(*k).to_string()).collect(),
+                    KEEPS.iter().position(|k| *k == d.default),
+                    Msg::DataDefault,
+                )
+                .width(Length::Fixed(240.0))
+                .name("Cookies and site data for a new site"),
+            ])
+            .align(Align::Center)
+            .width(Length::FILL),
+            note(
+                "A site's cookies keep you signed in to it. Forgotten when its tabs close, they go a few \
+                 seconds after its last tab closes; kept until the session ends, when you next log in. \
+                 Cookies from other sites than the one shown are always refused."
+                    .into(),
+            ),
+            heading("Sites with their own setting"),
+        ];
+        if d.sites.is_empty() {
+            lines.push(note("None. Choose one for a site from the shield in the toolbar, while on it.".into()));
+        }
+        for (site, keep) in &d.sites {
+            lines.push(line(
+                site.clone(),
+                keep_words(*keep).to_string(),
+                "Remove",
+                format!("Remove the setting for {site}"),
+                Msg::SiteDefault(site.clone()),
+            ));
+        }
+        lines.push(heading("Permissions"));
+        if d.permissions.is_empty() {
+            lines.push(note(
+                "None remembered. When a site asks for your location, notifications, camera or the like, \
+                 your answer is remembered for it here."
+                    .into(),
+            ));
+        }
+        for p in &d.permissions {
+            let name = permission_name(&p.kind);
+            lines.push(line(
+                format!("{}: {name}", p.site),
+                if p.allow { "Allowed" } else { "Blocked" }.to_string(),
+                "Forget",
+                format!("Forget {} for {}", name.to_lowercase(), p.site),
+                Msg::ForgetPermission(p.site.clone(), p.kind.clone()),
+            ));
+        }
+        column(lines).spacing(10.0).width(Length::FILL)
+    }
+
     fn about_page(&self, t: &Theme) -> Element<Msg> {
         column(vec![
             label("Navigate").size(t.text_size + 5.0).weight(600),
@@ -401,6 +513,7 @@ impl Program for Settings {
         let page = self.link.borrow().page;
         let body = match page {
             Page::Protection => self.protection_page(t),
+            Page::Sites => self.sites_page(t),
             Page::About => self.about_page(t),
         };
         panel(
@@ -447,6 +560,13 @@ impl Program for Settings {
             Msg::RemoveList(a) => Link::ask(&self.link, Ask::RemoveList(a)),
             Msg::MineChanged => {}
             Msg::CookieNotices(on) => Link::ask(&self.link, Ask::Extra("cookie-notices".into(), on)),
+            Msg::DataDefault(i) => {
+                if let Some(k) = KEEPS.get(i) {
+                    Link::ask(&self.link, Ask::DataDefault(*k));
+                }
+            }
+            Msg::SiteDefault(site) => Link::ask(&self.link, Ask::SiteData(site, None)),
+            Msg::ForgetPermission(site, kind) => Link::ask(&self.link, Ask::ForgetPermission(site, kind)),
             Msg::SaveMine => {
                 let text = self.mine.borrow().text();
                 self.mine_saved = Some(text.clone());

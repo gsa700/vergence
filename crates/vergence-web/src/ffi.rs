@@ -39,6 +39,14 @@ pub struct GTypeInfo {
     pub value_table: *const c_void,
 }
 
+/// GLib's doubly linked list (the website data manager's lists).
+#[repr(C)]
+pub struct GList {
+    pub data: GPointer,
+    pub next: *mut GList,
+    pub prev: *mut GList,
+}
+
 #[repr(C)]
 pub struct GError {
     pub domain: u32,
@@ -66,6 +74,11 @@ pub mod wpe_enum {
     pub const MODIFIER_BUTTON1: u32 = 1 << 8;
     pub const TOPLEVEL_STATE_ACTIVE: u32 = 1 << 2;
 }
+
+/// WebKit's WebKitWebsiteDataTypes: every kind (WEBKIT_WEBSITE_DATA_ALL).
+pub const WEBSITE_DATA_ALL: c_uint = (1 << 12) - 1;
+/// WebKitCookieAcceptPolicy's ACCEPT_NO_THIRD_PARTY.
+pub const COOKIE_POLICY_NO_THIRD_PARTY: c_uint = 2;
 
 /// GIOCondition's G_IO_IN, G_IO_HUP, G_IO_ERR.
 pub const G_IO_IN: c_uint = 1;
@@ -338,6 +351,21 @@ calls! {
     webkit_user_content_manager_add_filter: unsafe extern "C" fn(GPointer, GPointer);
     webkit_user_content_manager_remove_filter: unsafe extern "C" fn(GPointer, GPointer);
     webkit_user_content_manager_remove_all_filters: unsafe extern "C" fn(GPointer);
+    // Cookies and site data (Protection's step 6): the default network
+    // session's managers, its tracking prevention, and its data by site.
+    webkit_network_session_get_website_data_manager: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_network_session_get_cookie_manager: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_network_session_set_itp_enabled: unsafe extern "C" fn(GPointer, Gboolean);
+    webkit_cookie_manager_set_accept_policy: unsafe extern "C" fn(GPointer, c_uint);
+    webkit_website_data_manager_fetch: unsafe extern "C" fn(GPointer, c_uint, GPointer, AsyncReady, GPointer);
+    webkit_website_data_manager_fetch_finish: unsafe extern "C" fn(GPointer, GPointer, *mut *mut GError) -> *mut GList;
+    webkit_website_data_manager_remove:
+        unsafe extern "C" fn(GPointer, c_uint, *mut GList, GPointer, AsyncReady, GPointer);
+    webkit_website_data_manager_remove_finish: unsafe extern "C" fn(GPointer, GPointer, *mut *mut GError) -> Gboolean;
+    webkit_website_data_get_name: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_website_data_unref: unsafe extern "C" fn(GPointer);
+    g_list_prepend: unsafe extern "C" fn(*mut GList, GPointer) -> *mut GList;
+    g_list_free: unsafe extern "C" fn(*mut GList);
 }
 
 /// The library's name; `VERGENCE_WEBKIT_LIB` names another (a lab build).

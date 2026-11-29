@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; font: 16px sans-serif; }
+  body { display: flex; align-items: center; justify-content: center; }
+</style>
+</head>
+<body>
+<p>A cookie and stored data, set on every visit; a click asks to show notifications.</p>
+<script>
+  // What the last visit left: the title says whether its cookie and its
+  // stored value are still here, then both are set again.
+  const cookie = document.cookie.split('; ').includes('visit=1') ? 'yes' : 'no';
+  let stored = 'no';
+  try { stored = localStorage.getItem('visit') === '1' ? 'yes' : 'no'; } catch (e) {}
+  document.title = 'cookie=' + cookie + ' stored=' + stored;
+  document.cookie = 'visit=1; max-age=86400; path=/';
+  try { localStorage.setItem('visit', '1'); } catch (e) {}
+  document.addEventListener('click', function () {
+    Notification.requestPermission().then(function (p) { document.title = 'notify:' + p; });
+  });
+</script>
+</body>
+</html>

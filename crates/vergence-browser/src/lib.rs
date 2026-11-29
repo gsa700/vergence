@@ -106,9 +106,32 @@ pub fn thousands(n: u32) -> String {
     out
 }
 
+/// The host of an address (`https://a.example:8080/x` gives `a.example`),
+/// lowercase, without `www.`; "" when it has none.
+pub fn host_of(uri: &str) -> String {
+    let Some((_, rest)) = uri.split_once("://") else { return String::new() };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if authority.starts_with('[') {
+        authority.split_once(']').map_or(authority, |(h, _)| h).trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let host = host.to_ascii_lowercase();
+    host.strip_prefix("www.").map(String::from).unwrap_or(host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_of_addresses() {
+        assert_eq!(host_of("https://www.Example.org:8080/a?b"), "example.org");
+        assert_eq!(host_of("https://user@maps.example.org/"), "maps.example.org");
+        assert_eq!(host_of("http://[::1]:8000/"), "::1");
+        assert_eq!(host_of("about:blank"), "");
+    }
 
     #[test]
     fn counts_with_commas() {

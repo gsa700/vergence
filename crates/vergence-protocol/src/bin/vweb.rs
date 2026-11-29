@@ -15,6 +15,9 @@
 //   find <text> | findback <text> | findcase <text> | findend
 //   choose <index> | answer <ask> yes|no [text] | save <download> <path>
 //   protection on|off|status|update | site <name> on|off
+//   remember <ask> yes|no (a permission's answer kept for its site)
+//   data <site> keep|quit|forget|none | datadefault keep|quit|forget
+//   forget <site> | forgetpermission <site> <kind> | sitedata
 //
 // What the service says is printed, one line each: "opened", "refused
 // <why>", "title <t>", "address <uri>", "progress <0-1> loading|done",
@@ -27,7 +30,10 @@
 // "found <n>", "download <n> <uri> <name>", "downloading <n> <0-1>",
 // "downloaded <n> <path>|failed <why>|canceled", "protection on|off
 // ready|fetching|compiling [error]" then a line per list ("  list <name>
-// <carried>/<filters> updated=<secs> [error]"), "site <name> on|off",
+// <carried>/<filters> updated=<secs> [error]"), "site <name> on|off" then
+// "data <name> keep|quit|forget [<kind>=allow|deny ...]", "sitedata
+// default=<keep>" then
+// "  data <site> <keep>" and "  permission <site> <kind> allow|deny" lines,
 // "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
@@ -36,7 +42,7 @@ use std::io::Write;
 
 use vergence_protocol::{
     sock::poll_readable,
-    web::{Connection, DialogKind, EditCommand, Policy, ProtectionState, Security, WebEvent, WebRequest},
+    web::{Connection, DialogKind, EditCommand, Keep, Policy, ProtectionState, Security, WebEvent, WebRequest},
 };
 
 const VIEW: u32 = 1;
@@ -203,12 +209,32 @@ fn main() {
                         }
                         l
                     }
-                    WebEvent::Site { site, protection, .. } => {
-                        format!(
-                            "site {} {}",
-                            if site.is_empty() { "-" } else { &site },
-                            if protection { "on" } else { "off" }
-                        )
+                    WebEvent::Site { site, protection, keep, permissions, .. } => {
+                        let site = if site.is_empty() { "-".to_string() } else { site };
+                        let mut l = format!(
+                            "site {site} {}\ndata {site} {}",
+                            if protection { "on" } else { "off" },
+                            keep_word(keep)
+                        );
+                        for (kind, allow) in permissions {
+                            l.push_str(&format!(" {kind}={}", if allow { "allow" } else { "deny" }));
+                        }
+                        l
+                    }
+                    WebEvent::SiteData { default, sites, permissions } => {
+                        let mut l = format!("sitedata default={}", keep_word(default));
+                        for (site, keep) in sites {
+                            l.push_str(&format!("\n  data {site} {}", keep_word(keep)));
+                        }
+                        for p in permissions {
+                            l.push_str(&format!(
+                                "\n  permission {} {} {}",
+                                p.site,
+                                p.kind,
+                                if p.allow { "allow" } else { "deny" }
+                            ));
+                        }
+                        l
                     }
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
@@ -325,8 +351,41 @@ fn request(line: &str) -> Option<WebRequest> {
             let mut f = rest.splitn(3, ' ');
             let ask = f.next().and_then(|a| a.parse().ok()).unwrap_or(0);
             let yes = f.next() == Some("yes");
-            WebRequest::Answer { view: VIEW, ask, yes, text: f.next().unwrap_or("").into() }
+            WebRequest::Answer { view: VIEW, ask, yes, text: f.next().unwrap_or("").into(), remember: false }
         }
+        "remember" => {
+            let mut f = rest.split_whitespace();
+            let ask = f.next().and_then(|a| a.parse().ok()).unwrap_or(0);
+            let yes = f.next() == Some("yes");
+            WebRequest::Answer { view: VIEW, ask, yes, text: String::new(), remember: true }
+        }
+        "data" => {
+            let mut f = rest.split_whitespace();
+            match (f.next(), f.next().map(|w| (w, keep_of(w)))) {
+                (Some(site), Some((_, Some(keep)))) => WebRequest::SetSiteData { site: site.into(), keep: Some(keep) },
+                (Some(site), Some(("none", None))) => WebRequest::SetSiteData { site: site.into(), keep: None },
+                _ => {
+                    say("data <site> keep|quit|forget|none");
+                    return None;
+                }
+            }
+        }
+        "datadefault" => match keep_of(rest.trim()) {
+            Some(keep) => WebRequest::SetDataDefault { keep },
+            None => {
+                say("datadefault keep|quit|forget");
+                return None;
+            }
+        },
+        "forget" => WebRequest::ForgetSite { site: rest.trim().into() },
+        "forgetpermission" => match rest.trim().split_once(' ') {
+            Some((site, kind)) => WebRequest::ForgetPermission { site: site.into(), kind: kind.trim().into() },
+            None => {
+                say("forgetpermission <site> <kind>");
+                return None;
+            }
+        },
+        "sitedata" => WebRequest::SiteDataStatus,
         "save" => {
             let (n, path) = rest.split_once(' ').unwrap_or((rest, ""));
             WebRequest::SaveDownload { download: n.parse().unwrap_or(0), path: path.into() }
@@ -337,4 +396,21 @@ fn request(line: &str) -> Option<WebRequest> {
             return None;
         }
     })
+}
+
+fn keep_word(k: Keep) -> &'static str {
+    match k {
+        Keep::Keep => "keep",
+        Keep::UntilQuit => "quit",
+        Keep::Forget => "forget",
+    }
+}
+
+fn keep_of(w: &str) -> Option<Keep> {
+    match w {
+        "keep" => Some(Keep::Keep),
+        "quit" => Some(Keep::UntilQuit),
+        "forget" => Some(Keep::Forget),
+        _ => None,
+    }
 }

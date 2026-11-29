@@ -36,6 +36,11 @@
 //! lists are their own, and how many of their own filters are in effect.
 //! Version 5: told how many loads Protection blocked on a view's page; lists
 //! a person turns on by name (cookie notices) turned on and off, and told.
+//! Version 6 (Protection milestone 1, step 6): what is kept of a site's
+//! cookies and data (kept, kept until the session ends, forgotten when its
+//! last view closes), per site and for new sites, and a site's data forgotten
+//! now; a permission's answer remembered for its site, and taken back; told
+//! with a view's site, and all of them together for the settings window.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -49,7 +54,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -118,6 +123,46 @@ impl ProtectionState {
         })
     }
 }
+
+/// What is kept of a site's cookies and data (version 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Keep {
+    /// Kept until the person forgets them.
+    #[default]
+    Keep,
+    /// Kept until the session ends.
+    UntilQuit,
+    /// Forgotten a short while after the site's last view closes.
+    Forget,
+}
+
+impl Keep {
+    pub fn to_wire(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_wire(v: u8) -> Result<Keep, WireError> {
+        Ok(match v {
+            0 => Keep::Keep,
+            1 => Keep::UntilQuit,
+            2 => Keep::Forget,
+            _ => return Err(WireError::BadValue("keep")),
+        })
+    }
+}
+
+/// A permission's remembered answer for a site (version 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remembered {
+    pub site: String,
+    /// geolocation, notifications, camera, microphone, screen, clipboard.
+    pub kind: String,
+    pub allow: bool,
+}
+
+/// The most sites with a setting of their own, and remembered permissions,
+/// told at once (well inside a frame).
+pub const MAX_SITE_DATA: usize = 1024;
 
 /// A list's status is at least its strings' lengths and its numbers.
 const MAX_LISTS: usize = 256;
@@ -304,12 +349,15 @@ pub enum WebRequest {
         index: i32,
     },
     /// The answer to `PermissionRequested` or `ScriptDialog` number `ask`:
-    /// allowed (OK), or not; a prompt's text.
+    /// allowed (OK), or not; a prompt's text. `remember` (version 6): a
+    /// permission's answer is kept for its site until taken back, so the
+    /// site is not asked again (false from an older program).
     Answer {
         view: u32,
         ask: u32,
         yes: bool,
         text: String,
+        remember: bool,
     },
     /// The answer to `Download`: where to save it (a full path), or empty to
     /// cancel it. Sent again with an empty path, it cancels it while it runs.
@@ -355,6 +403,30 @@ pub enum WebRequest {
         name: String,
         on: bool,
     },
+    /// What is kept of `site`'s cookies and data (version 6); `None`: as for
+    /// new sites (its own setting taken away).
+    SetSiteData {
+        site: String,
+        keep: Option<Keep>,
+    },
+    /// What is kept of a new site's cookies and data (version 6).
+    SetDataDefault {
+        keep: Keep,
+    },
+    /// Every cookie and all data of `site` (and what is under it) removed
+    /// now (version 6).
+    ForgetSite {
+        site: String,
+    },
+    /// A permission's remembered answer for `site` taken back (version 6):
+    /// the site asks again next time.
+    ForgetPermission {
+        site: String,
+        kind: String,
+    },
+    /// Site data's settings and remembered permissions, answered by
+    /// [`WebEvent::SiteData`] (version 6).
+    SiteDataStatus,
 }
 
 /// The most of a person's own filters kept (well inside a frame).
@@ -443,14 +515,20 @@ pub enum WebEvent {
         extras: Vec<String>,
     },
     /// The site a view shows and whether Protection applies to it (version 2):
-    /// when the site changes, or its setting.
-    Site { view: u32, site: String, protection: bool },
+    /// when the site changes, or its setting. `keep`: what is kept of its
+    /// cookies and data, and `permissions`: its remembered answers, kind and
+    /// allowed (version 6; Keep and none from an older service).
+    Site { view: u32, site: String, protection: bool, keep: Keep, permissions: Vec<(String, bool)> },
     /// The person's own filters, as asked (version 4).
     MyFilters { text: String },
     /// How many loads Protection has blocked on the view's page so far
     /// (version 5): 0 when a new page starts. Never sent by a WebKit without
     /// our package's patch for it.
     Blocked { view: u32, count: u32 },
+    /// What is kept of new sites' cookies and data, the sites with a setting
+    /// of their own, and every remembered permission (version 6): to every
+    /// program when they change, and to one that asked.
+    SiteData { default: Keep, sites: Vec<(String, Keep)>, permissions: Vec<Remembered> },
 }
 
 mod op {
@@ -479,6 +557,11 @@ mod op {
     pub const MY_FILTERS_ASK: u16 = 23;
     pub const SET_MY_FILTERS: u16 = 24;
     pub const SET_EXTRA: u16 = 25;
+    pub const SET_SITE_DATA: u16 = 26;
+    pub const SET_DATA_DEFAULT: u16 = 27;
+    pub const FORGET_SITE: u16 = 28;
+    pub const FORGET_PERMISSION: u16 = 29;
+    pub const SITE_DATA_STATUS: u16 = 30;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -506,6 +589,7 @@ mod op {
     pub const SITE: u16 = 123;
     pub const MY_FILTERS: u16 = 124;
     pub const BLOCKED: u16 = 125;
+    pub const SITE_DATA: u16 = 126;
 }
 
 impl WebRequest {
@@ -561,9 +645,9 @@ impl WebRequest {
                 e.u32(*view).i32(*index);
                 e
             }
-            WebRequest::Answer { view, ask, yes, text } => {
+            WebRequest::Answer { view, ask, yes, text, remember } => {
                 let mut e = Encoder::frame(op::ANSWER);
-                e.u32(*view).u32(*ask).bool(*yes).str(text);
+                e.u32(*view).u32(*ask).bool(*yes).str(text).bool(*remember);
                 e
             }
             WebRequest::SaveDownload { download, path } => {
@@ -604,6 +688,28 @@ impl WebRequest {
                 e.str(name).bool(*on);
                 e
             }
+            WebRequest::SetSiteData { site, keep } => {
+                let mut e = Encoder::frame(op::SET_SITE_DATA);
+                // 255: no setting of its own.
+                e.str(site).u8(keep.map_or(255, Keep::to_wire));
+                e
+            }
+            WebRequest::SetDataDefault { keep } => {
+                let mut e = Encoder::frame(op::SET_DATA_DEFAULT);
+                e.u8(keep.to_wire());
+                e
+            }
+            WebRequest::ForgetSite { site } => {
+                let mut e = Encoder::frame(op::FORGET_SITE);
+                e.str(site);
+                e
+            }
+            WebRequest::ForgetPermission { site, kind } => {
+                let mut e = Encoder::frame(op::FORGET_PERMISSION);
+                e.str(site).str(kind);
+                e
+            }
+            WebRequest::SiteDataStatus => Encoder::frame(op::SITE_DATA_STATUS),
         };
         e.finish()
     }
@@ -631,7 +737,11 @@ impl WebRequest {
                 WebRequest::Find { view: d.u32()?, text: d.str()?, case_sensitive: d.bool()?, backwards: d.bool()? }
             }
             op::CHOOSE => WebRequest::Choose { view: d.u32()?, index: d.i32()? },
-            op::ANSWER => WebRequest::Answer { view: d.u32()?, ask: d.u32()?, yes: d.bool()?, text: d.str()? },
+            op::ANSWER => {
+                let (view, ask, yes, text) = (d.u32()?, d.u32()?, d.bool()?, d.str()?);
+                let remember = if d.at_end() { false } else { d.bool()? };
+                WebRequest::Answer { view, ask, yes, text, remember }
+            }
             op::SAVE_DOWNLOAD => WebRequest::SaveDownload { download: d.u32()?, path: d.str()? },
             op::PROTECTION_STATUS => WebRequest::ProtectionStatus,
             op::SET_PROTECTION => WebRequest::SetProtection { on: d.bool()? },
@@ -642,6 +752,18 @@ impl WebRequest {
             op::MY_FILTERS_ASK => WebRequest::MyFilters,
             op::SET_MY_FILTERS => WebRequest::SetMyFilters { text: d.str()? },
             op::SET_EXTRA => WebRequest::SetExtra { name: d.str()?, on: d.bool()? },
+            op::SET_SITE_DATA => {
+                let site = d.str()?;
+                let keep = match d.u8()? {
+                    255 => None,
+                    v => Some(Keep::from_wire(v)?),
+                };
+                WebRequest::SetSiteData { site, keep }
+            }
+            op::SET_DATA_DEFAULT => WebRequest::SetDataDefault { keep: Keep::from_wire(d.u8()?)? },
+            op::FORGET_SITE => WebRequest::ForgetSite { site: d.str()? },
+            op::FORGET_PERMISSION => WebRequest::ForgetPermission { site: d.str()?, kind: d.str()? },
+            op::SITE_DATA_STATUS => WebRequest::SiteDataStatus,
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -762,9 +884,24 @@ impl WebEvent {
                 e.u32(*view).u32(*count);
                 e
             }
-            WebEvent::Site { view, site, protection } => {
+            WebEvent::Site { view, site, protection, keep, permissions } => {
                 let mut e = Encoder::frame(op::SITE);
-                e.u32(*view).str(site).bool(*protection);
+                e.u32(*view).str(site).bool(*protection).u8(keep.to_wire()).count(permissions.len());
+                for (kind, allow) in permissions {
+                    e.str(kind).bool(*allow);
+                }
+                e
+            }
+            WebEvent::SiteData { default, sites, permissions } => {
+                let mut e = Encoder::frame(op::SITE_DATA);
+                e.u8(default.to_wire()).count(sites.len());
+                for (site, keep) in sites {
+                    e.str(site).u8(keep.to_wire());
+                }
+                e.count(permissions.len());
+                for p in permissions {
+                    e.str(&p.site).str(&p.kind).bool(p.allow);
+                }
                 e
             }
         };
@@ -890,7 +1027,43 @@ impl WebEvent {
                 }
                 WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras }
             }
-            op::SITE => WebEvent::Site { view: d.u32()?, site: d.str()?, protection: d.bool()? },
+            op::SITE => {
+                let (view, site, protection) = (d.u32()?, d.str()?, d.bool()?);
+                // Version 6's data setting and permissions, at the end.
+                let (mut keep, mut permissions) = (Keep::Keep, Vec::new());
+                if !d.at_end() {
+                    keep = Keep::from_wire(d.u8()?)?;
+                    // Each is at least its kind's length and a flag.
+                    let n = d.count(5)?;
+                    if n > MAX_SITE_DATA {
+                        return Err(WireError::TooLong(n));
+                    }
+                    for _ in 0..n {
+                        permissions.push((d.str()?, d.bool()?));
+                    }
+                }
+                WebEvent::Site { view, site, protection, keep, permissions }
+            }
+            op::SITE_DATA => {
+                let default = Keep::from_wire(d.u8()?)?;
+                let n = d.count(5)?;
+                if n > MAX_SITE_DATA {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut sites = Vec::with_capacity(n);
+                for _ in 0..n {
+                    sites.push((d.str()?, Keep::from_wire(d.u8()?)?));
+                }
+                let n = d.count(9)?;
+                if n > MAX_SITE_DATA {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut permissions = Vec::with_capacity(n);
+                for _ in 0..n {
+                    permissions.push(Remembered { site: d.str()?, kind: d.str()?, allow: d.bool()? });
+                }
+                WebEvent::SiteData { default, sites, permissions }
+            }
             op::MY_FILTERS => WebEvent::MyFilters { text: d.str()? },
             op::BLOCKED => WebEvent::Blocked { view: d.u32()?, count: d.u32()? },
             other => return Err(WireError::UnknownOpcode(other)),
@@ -904,6 +1077,7 @@ impl WebEvent {
             | WebEvent::DownloadProgress { .. }
             | WebEvent::DownloadDone { .. }
             | WebEvent::Protection { .. }
+            | WebEvent::SiteData { .. }
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
@@ -1139,7 +1313,13 @@ mod tests {
             WebRequest::Find { view: 1, text: "suite".into(), case_sensitive: false, backwards: true },
             WebRequest::Find { view: 1, text: String::new(), case_sensitive: true, backwards: false },
             WebRequest::Choose { view: 1, index: -1 },
-            WebRequest::Answer { view: 1, ask: 7, yes: true, text: "a name".into() },
+            WebRequest::Answer { view: 1, ask: 7, yes: true, text: "a name".into(), remember: true },
+            WebRequest::SetSiteData { site: "example.org".into(), keep: Some(Keep::Forget) },
+            WebRequest::SetSiteData { site: "example.org".into(), keep: None },
+            WebRequest::SetDataDefault { keep: Keep::UntilQuit },
+            WebRequest::ForgetSite { site: "example.org".into() },
+            WebRequest::ForgetPermission { site: "example.org".into(), kind: "geolocation".into() },
+            WebRequest::SiteDataStatus,
             WebRequest::SaveDownload { download: 3, path: "/home/u/Downloads/a b.zip".into() },
             WebRequest::ProtectionStatus,
             WebRequest::SetProtection { on: true },
@@ -1246,7 +1426,18 @@ mod tests {
             },
             WebEvent::MyFilters { text: "||ads.example^\nexample.org##.banner\n".into() },
             WebEvent::Blocked { view: 1, count: 42 },
-            WebEvent::Site { view: 1, site: "example.org".into(), protection: false },
+            WebEvent::Site {
+                view: 1,
+                site: "example.org".into(),
+                protection: false,
+                keep: Keep::UntilQuit,
+                permissions: vec![("geolocation".into(), true), ("notifications".into(), false)],
+            },
+            WebEvent::SiteData {
+                default: Keep::Forget,
+                sites: vec![("example.org".into(), Keep::Keep)],
+                permissions: vec![Remembered { site: "example.org".into(), kind: "camera".into(), allow: false }],
+            },
         ] {
             assert_eq!(WebEvent::decode(&frame(&m.encode().unwrap())).unwrap(), m);
         }
@@ -1270,6 +1461,28 @@ mod tests {
         e.u32(1).str("token").bool(true);
         let r = WebRequest::decode(&frame(&e.finish().unwrap())).unwrap();
         assert_eq!(r, WebRequest::Open { view: 1, token: "token".into(), policy: Policy::default() });
+    }
+
+    #[test]
+    fn older_site_and_answer_read_as_before() {
+        // A version 5 service's Site, and a version 5 program's Answer.
+        let mut e = Encoder::frame(op::SITE);
+        e.u32(2).str("example.org").bool(true);
+        let site = WebEvent::decode(&frame(&e.finish().unwrap())).unwrap();
+        assert_eq!(
+            site,
+            WebEvent::Site {
+                view: 2,
+                site: "example.org".into(),
+                protection: true,
+                keep: Keep::Keep,
+                permissions: vec![]
+            }
+        );
+        let mut e = Encoder::frame(op::ANSWER);
+        e.u32(1).u32(3).bool(false).str("");
+        let answer = WebRequest::decode(&frame(&e.finish().unwrap())).unwrap();
+        assert_eq!(answer, WebRequest::Answer { view: 1, ask: 3, yes: false, text: String::new(), remember: false });
     }
 
     #[test]

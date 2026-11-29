@@ -6,19 +6,22 @@
 //! (vergence_widgets::WebView) whose page vergence-web shows in a region of
 //! the window; a tab in back keeps its page in a region of no size. No
 //! bookmarks or history yet (web milestone 4); a page's own dialogs are
-//! dialogs of the window (dialog.rs), permissions are denied until the
-//! shield's panel asks, downloads go to ~/Downloads.
+//! dialogs of the window (dialog.rs), a permission a page asks for is asked
+//! in a bar under the toolbar (`permission_bar`, remembered for the site),
+//! downloads go to ~/Downloads.
 //!
 //! The shield opens Protection's panel over the page (`protection_panel`):
 //! Protection on or off for every site, and for the site the front tab is
-//! on. vergence-web keeps the settings and blocks; Navigate only asks.
+//! on; what is kept of that site's cookies and data, Forget Now, and its
+//! remembered permissions. vergence-web keeps the settings, blocks and
+//! forgets; Navigate only asks.
 //!
 //! Program name vergence-browser, display name Navigate.
 //!
 //! Start reading: `Navigate::view`, then `woken` (what pages said).
 
 use std::cell::Cell;
-use vergence_protocol::web::{Policy, ProtectionState, WebEvent};
+use vergence_protocol::web::{Keep, Policy, ProtectionState, WebEvent};
 use vergence_ui::{AppCommand as C, Bar, BarTab, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
 
@@ -62,6 +65,14 @@ enum Msg {
     Protect(bool),
     ProtectSite(bool),
     UpdateLists,
+    /// What is kept of the front tab's site's cookies and data.
+    KeepData(Keep),
+    /// The front tab's site's cookies and data removed now.
+    ForgetSite,
+    /// A remembered permission of the front tab's site taken back, by kind.
+    ForgetPermission(String),
+    /// The answer to the front tab's first permission request: tab, ask, allowed.
+    Permit(u32, u32, bool),
 }
 
 struct Tab {
@@ -69,6 +80,9 @@ struct Tab {
     web: WebView,
     /// The top inset its page was told (the glass's height).
     inset: Cell<f32>,
+    /// Permissions its page asked for, waiting for an answer: ask, kind,
+    /// origin (the first is shown in the bar).
+    asks: Vec<(u32, String, String)>,
 }
 
 struct Navigate {
@@ -162,6 +176,7 @@ impl Navigate {
         let web = WebView::new(Policy::default());
         // Protection's state, for the shield's panel (told again when it changes).
         web.protection_status();
+        web.site_data_status();
         let id = self.next_id;
         self.next_id += 1;
         match uri {
@@ -181,7 +196,7 @@ impl Navigate {
         }
         self.typing = uri.is_none();
         self.panel = false;
-        self.tabs.push(Tab { id, web, inset: Cell::new(0.0) });
+        self.tabs.push(Tab { id, web, inset: Cell::new(0.0), asks: Vec::new() });
         self.front = id;
     }
 
@@ -221,6 +236,22 @@ impl Navigate {
                     settings::Ask::MyFilters => t.web.my_filters(),
                     settings::Ask::SetMyFilters(text) => t.web.set_my_filters(&text),
                     settings::Ask::Extra(name, on) => t.web.set_extra(&name, on),
+                    settings::Ask::SiteData(site, keep) => t.web.set_site_data(&site, keep),
+                    settings::Ask::DataDefault(keep) => t.web.set_data_default(keep),
+                    settings::Ask::ForgetPermission(site, kind) => t.web.forget_permission(&site, &kind),
+                }
+            }
+        }
+        let site_data = self
+            .front_tab()
+            .and_then(|t| t.web.facts().site_data)
+            .or_else(|| self.tabs.iter().find_map(|t| t.web.facts().site_data));
+        {
+            let mut l = self.link.borrow_mut();
+            if site_data.is_some() && site_data != l.site_data {
+                l.site_data = site_data;
+                if let Some(w) = &l.settings {
+                    w.wake();
                 }
             }
         }
@@ -320,6 +351,49 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
             format!("On for this site: {} {loads} blocked on this page.", thousands(facts.blocked))
         }));
     }
+    // The site's cookies and data, and its remembered permissions: whether or
+    // not Protection is on.
+    if !facts.site.is_empty() {
+        if !on {
+            lines.push(vergence_widgets::rule());
+            lines.push(label(facts.site.clone()).weight(600).elide().width(Length::FILL));
+        }
+        lines.push(label("Cookies and site data").weight(600));
+        for keep in [Keep::Keep, Keep::UntilQuit, Keep::Forget] {
+            let words = settings::keep_words(keep);
+            lines.push(vergence_widgets::radio(facts.keep == keep, words).name(words).on_press(Msg::KeepData(keep)));
+        }
+        lines.push(
+            row(vec![
+                note("Sign-ins and preferences go with them.".into()),
+                vergence_widgets::button(label("Forget Now"))
+                    .name("Forget this site's data now")
+                    .on_press(Msg::ForgetSite),
+            ])
+            .spacing(10.0)
+            .align(vergence_widgets::Align::Center)
+            .width(Length::FILL),
+        );
+        if !facts.permissions.is_empty() {
+            lines.push(label("Permissions").weight(600));
+            for (kind, allow) in &facts.permissions {
+                let name = settings::permission_name(kind);
+                lines.push(
+                    row(vec![
+                        label(format!("{name}: {}", if *allow { "allowed" } else { "blocked" }))
+                            .elide()
+                            .width(Length::FILL),
+                        vergence_widgets::button(label("Forget"))
+                            .name(format!("Forget the {} answer", name.to_lowercase()))
+                            .on_press(Msg::ForgetPermission(kind.clone())),
+                    ])
+                    .spacing(10.0)
+                    .align(vergence_widgets::Align::Center)
+                    .width(Length::FILL),
+                );
+            }
+        }
+    }
     if on {
         let busy = p.is_some_and(|p| p.state != ProtectionState::Ready);
         let b = vergence_widgets::button(label("Update Lists")).name("Update Lists");
@@ -336,6 +410,47 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
         .width(Length::Fixed(PANEL_W))
         .name("Protection panel")
         .over_pages()
+}
+
+/// What a page asks to do, as the permission bar says it.
+fn permission_words(kind: &str) -> &'static str {
+    match kind {
+        "geolocation" => "wants to know your location",
+        "notifications" => "wants to show notifications",
+        "camera" => "wants to use your camera",
+        "microphone" => "wants to use your microphone",
+        "screen" => "wants to see your screen",
+        "clipboard" => "wants to read your clipboard",
+        _ => "wants to use a part of this computer",
+    }
+}
+
+/// The bar under the toolbar for a tab's first permission request: who asks,
+/// for what, and the two answers (remembered for the site).
+fn permission_bar(tab: u32, ask: &(u32, String, String), t: &Theme) -> Element<Msg> {
+    let (ask, kind, origin) = ask;
+    let who = vergence_browser::host_of(origin);
+    let who = if who.is_empty() { "This page".to_string() } else { who };
+    panel(
+        row(vec![
+            label(format!("{who} {}.", permission_words(kind))).elide().width(Length::FILL),
+            vergence_widgets::button(label("Don't Allow")).name("Don't Allow").on_press(Msg::Permit(tab, *ask, false)),
+            vergence_widgets::button(label("Allow"))
+                .look(vergence_widgets::ButtonLook::Accent)
+                .name("Allow")
+                .on_press(Msg::Permit(tab, *ask, true)),
+        ])
+        .spacing(10.0)
+        .align(vergence_widgets::Align::Center)
+        .width(Length::FILL),
+    )
+    .color(t.card)
+    .edge(t.line, 1.0)
+    .radius(10.0)
+    .padding(Padding::hv(8.0, 14.0))
+    .width(Length::FILL)
+    .name("Permission request")
+    .over_pages()
 }
 
 /// Protection's shield, shaded while its panel is open, with how many loads
@@ -576,7 +691,14 @@ impl Program for Navigate {
         } else {
             space().height(Length::Fixed(0.0))
         };
-        let over = column(vec![nav_toolbar(tools, t), shield_panel, space().height(Length::FILL), hovered])
+        // A permission the front page asks for, in a bar under the toolbar.
+        let asking = match self.front_tab().and_then(|tab| tab.asks.first().map(|a| (tab.id, a))) {
+            Some((id, a)) => {
+                panel(permission_bar(id, a, t)).padding(Padding { top: 6.0, bottom: 0.0, left: 10.0, right: 10.0 })
+            }
+            None => space().height(Length::Fixed(0.0)),
+        };
+        let over = column(vec![nav_toolbar(tools, t), asking, shield_panel, space().height(Length::FILL), hovered])
             .width(Length::FILL)
             .height(Length::FILL);
         stack(vec![stack(pages).width(Length::FILL).height(Length::FILL), over])
@@ -629,6 +751,36 @@ impl Program for Navigate {
                 }
             }
             Msg::UpdateLists => web.iter().for_each(WebView::update_lists),
+            Msg::KeepData(keep) => {
+                if let Some(w) = web {
+                    let site = w.facts().site;
+                    if !site.is_empty() {
+                        w.set_site_data(&site, Some(keep));
+                    }
+                }
+            }
+            Msg::ForgetSite => {
+                if let Some(w) = web {
+                    let site = w.facts().site;
+                    if !site.is_empty() {
+                        w.forget_site(&site);
+                    }
+                }
+            }
+            Msg::ForgetPermission(kind) => {
+                if let Some(w) = web {
+                    let site = w.facts().site;
+                    if !site.is_empty() {
+                        w.forget_permission(&site, &kind);
+                    }
+                }
+            }
+            Msg::Permit(id, ask, yes) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.asks.retain(|a| a.0 != ask);
+                    tab.web.answer_and_remember(ask, yes);
+                }
+            }
         }
     }
 
@@ -636,16 +788,32 @@ impl Program for Navigate {
         let mut close = Vec::new();
         let mut open = Vec::new();
         let mut dialogs = Vec::new();
-        for tab in &self.tabs {
+        let front = self.front;
+        for tab in &mut self.tabs {
             for e in tab.web.take_events() {
                 match e {
-                    WebEvent::Address { uri, .. } if tab.id == self.front && !self.typing => self.address = uri,
+                    WebEvent::Address { uri, .. } => {
+                        // Gone to another site: what the last one asked is moot.
+                        let host = vergence_browser::host_of(&uri);
+                        tab.asks.retain(|(_, _, origin)| vergence_browser::host_of(origin) == host);
+                        if tab.id == front && !self.typing {
+                            self.address = uri;
+                        }
+                    }
                     WebEvent::NewViewRequested { uri, .. } => open.push(uri),
                     WebEvent::CloseRequested { .. } => close.push(tab.id),
                     WebEvent::ScriptDialog { ask, kind, message, text, .. } => {
                         dialogs.push((tab.web.clone(), ask, kind, message, text));
                     }
-                    WebEvent::PermissionRequested { ask, .. } => tab.web.answer(ask, false, ""),
+                    // Asked in the bar; at most a few waiting (a page that
+                    // asks again and again is answered no for the rest).
+                    WebEvent::PermissionRequested { ask, kind, origin, .. } => {
+                        if tab.asks.len() < 4 {
+                            tab.asks.push((ask, kind, origin));
+                        } else {
+                            tab.web.answer(ask, false, "");
+                        }
+                    }
                     // Their own filters, for the settings window.
                     WebEvent::MyFilters { text } => {
                         let mut l = self.link.borrow_mut();
