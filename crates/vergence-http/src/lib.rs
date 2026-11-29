@@ -193,6 +193,9 @@ pub struct Options {
     /// Sent as User-Agent.
     pub agent: String,
     pub tls: Option<std::sync::Arc<dyn Connector>>,
+    /// Further request headers (a conditional request's If-None-Match);
+    /// a name or value holding a line break is not sent.
+    pub headers: Vec<(String, String)>,
 }
 
 impl Default for Options {
@@ -204,6 +207,7 @@ impl Default for Options {
             range: None,
             agent: "Vergence".into(),
             tls: None,
+            headers: Vec::new(),
         }
     }
 }
@@ -572,6 +576,12 @@ fn get_once(url: &Url, opts: &Options) -> Result<Response, Error> {
             Some(t) => format!("Range: bytes={from}-{t}\r\n"),
             None => format!("Range: bytes={from}-\r\n"),
         });
+    }
+    for (name, value) in &opts.headers {
+        let clean = |t: &str| !t.contains(['\r', '\n']);
+        if clean(name) && clean(value) && !name.is_empty() && !name.contains(':') {
+            req.push_str(&format!("{name}: {value}\r\n"));
+        }
     }
     req.push_str("\r\n");
     conn.write_all(req.as_bytes()).map_err(Error::Io)?;

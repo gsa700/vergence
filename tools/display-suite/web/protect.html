@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>waiting</title>
+<style>body { font: 18px sans-serif; margin: 20px } .ad-box { width: 300px; height: 80px; background: #e02020; color: #fff }</style>
+</head>
+<body>
+<div class="ad-box" id="box">An ad box (hidden by the list's ##.ad-box)</div>
+<p><img id="img" src="ad-banner.png" width="64" height="64" alt=""> An ad image (blocked by the list)</p>
+<script>
+// What Protection did, said in the title for the suite to read.
+function report() {
+  const img = document.getElementById('img');
+  const loaded = img.complete && img.naturalWidth > 0;
+  const hidden = getComputedStyle(document.getElementById('box')).display === 'none';
+  document.title = 'img=' + (loaded ? 'loaded' : 'blocked') + ' hidden=' + (hidden ? 'yes' : 'no');
+}
+window.addEventListener('load', () => setTimeout(report, 300));
+</script>
+</body>
+</html>

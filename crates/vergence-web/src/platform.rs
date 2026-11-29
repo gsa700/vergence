@@ -491,13 +491,31 @@ impl Platform {
     }
 
     /// A web view on our display, smooth scrolling off,
-    /// shown by `host`.
-    pub fn web_view(&self, host: Box<dyn Host>) -> crate::WebView {
+    /// shown by `host`; its content manager `manager` (Protection's filters
+    /// go there), or WebKit's own for it.
+    pub fn web_view(&self, host: Box<dyn Host>, manager: Option<&crate::filters::Manager>) -> crate::WebView {
         let lib = lib();
         let key = cstr("display");
-        // SAFETY: WebKitWebView with its construct-only display.
+        let mkey = cstr("user-content-manager");
+        // SAFETY: WebKitWebView with its construct-only display and content
+        // manager (the view keeps its own reference to it), NULL-terminated.
         let web = unsafe {
-            (lib.g_object_new)((lib.webkit_web_view_get_type)(), key.as_ptr(), self.display, std::ptr::null::<c_char>())
+            match manager {
+                Some(m) => (lib.g_object_new)(
+                    (lib.webkit_web_view_get_type)(),
+                    key.as_ptr(),
+                    self.display,
+                    mkey.as_ptr(),
+                    m.raw(),
+                    std::ptr::null::<c_char>(),
+                ),
+                None => (lib.g_object_new)(
+                    (lib.webkit_web_view_get_type)(),
+                    key.as_ptr(),
+                    self.display,
+                    std::ptr::null::<c_char>(),
+                ),
+            }
         };
         // SAFETY: the view's own settings object.
         unsafe { (lib.webkit_settings_set_enable_smooth_scrolling)((lib.webkit_web_view_get_settings)(web), 0) };

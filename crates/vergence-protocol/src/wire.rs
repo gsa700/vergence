@@ -133,6 +133,12 @@ impl<'a> Decoder<'a> {
         Decoder { data: payload }
     }
 
+    /// Nothing left: a field added at a message's end in a later version is
+    /// missing from an older peer's.
+    pub fn at_end(&self) -> bool {
+        self.data.is_empty()
+    }
+
     fn take(&mut self, n: usize) -> Result<&'a [u8], WireError> {
         if self.data.len() < n {
             return Err(WireError::Short);

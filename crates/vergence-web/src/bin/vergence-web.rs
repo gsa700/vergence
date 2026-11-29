@@ -31,21 +31,23 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use vergence_protocol::{
     Client,
     bus::{ClientMsg, ServerMsg},
     sock,
-    web::{self, Security, WebEvent, WebRequest},
+    web::{self, ListStatus, ProtectionState, Security, WebEvent, WebRequest},
     window::{WinEvent, WinRequest},
     wire::FrameReader,
 };
 use vergence_web::{
     Change, Platform, WebView,
+    filters::{Filter, Manager, Store},
     host::{ServerHost, handle_event},
     page::{Dialog, Download, OptionMenu, Permission},
+    protection::{self, Paths, Settings},
 };
 
 /// A program connected to the service.
@@ -66,6 +68,8 @@ struct Told {
     history: Option<(bool, bool)>,
     hover: String,
     security: Option<Security>,
+    /// The site shown and whether Protection applies to it.
+    site: Option<(String, bool)>,
 }
 
 /// A question the page asked that waits for the program's answer.
@@ -89,6 +93,26 @@ struct View {
     /// Permission requests and dialogs waiting for Answer, by their number.
     asks: HashMap<u32, Ask>,
     next_ask: u32,
+    /// Its content manager, when its policy lets Protection apply.
+    manager: Option<Manager>,
+    /// Protection's filters are in its manager now.
+    filtered: bool,
+}
+
+/// Protection: the person's settings, its lists' state, and the filters
+/// WebKit compiled from them.
+struct Guard {
+    paths: Option<Paths>,
+    settings: Settings,
+    state: ProtectionState,
+    error: String,
+    lists: Vec<ListStatus>,
+    store: Option<Store>,
+    filters: Vec<Rc<Filter>>,
+    /// A refresh is running (on its thread, or WebKit compiling).
+    busy: bool,
+    /// Another was asked for meanwhile (forced, if any asked so).
+    again: Option<bool>,
 }
 
 /// A download, told to the program whose view it came from.
@@ -114,6 +138,9 @@ struct Service {
     next_program: u64,
     next_window: u32,
     idle_since: Option<Instant>,
+    guard: Guard,
+    /// Itself, for what answers later (a refresh's thread, WebKit's store).
+    me: Weak<RefCell<Service>>,
 }
 
 impl Service {
@@ -162,7 +189,8 @@ impl Service {
             }
             self.next_window = self.next_window.wrapping_add(1).max(1);
             let window = self.next_window;
-            let web = self.platform.web_view(Box::new(ServerHost::new(self.server.clone(), window)));
+            let manager = if policy.protection { Manager::new().ok() } else { None };
+            let web = self.platform.web_view(Box::new(ServerHost::new(self.server.clone(), window)), manager.as_ref());
             web.set_scripts(policy.scripts);
             self.views.insert(
                 window,
@@ -176,6 +204,8 @@ impl Service {
                     menu: None,
                     asks: HashMap::new(),
                     next_ask: 0,
+                    manager,
+                    filtered: false,
                 },
             );
             let serial = {
@@ -191,6 +221,46 @@ impl Service {
             self.save_download(program, download, &path);
             return true;
         }
+        match r {
+            WebRequest::ProtectionStatus => {
+                let e = self.protection_event();
+                self.send(program, &e);
+                return true;
+            }
+            WebRequest::SetProtection { on } => {
+                if self.guard.settings.on != on {
+                    self.guard.settings.on = on;
+                    self.save_settings();
+                    if on {
+                        self.start_refresh(false);
+                    }
+                    self.apply_all();
+                }
+                self.tell_protection();
+                return true;
+            }
+            WebRequest::UpdateLists => {
+                if self.guard.settings.on {
+                    self.start_refresh(true);
+                }
+                return true;
+            }
+            WebRequest::SetSiteProtection { site, on } => {
+                if let Some(site) = protection::site_name(&site) {
+                    let changed = if on {
+                        self.guard.settings.sites_off.remove(&site)
+                    } else {
+                        self.guard.settings.sites_off.insert(site)
+                    };
+                    if changed {
+                        self.save_settings();
+                        self.apply_all();
+                    }
+                }
+                return true;
+            }
+            _ => {}
+        }
         let number = match &r {
             WebRequest::TopInset { view, .. }
             | WebRequest::Edit { view, .. }
@@ -205,9 +275,13 @@ impl Service {
             | WebRequest::Stop { view }
             | WebRequest::Zoom { view, .. }
             | WebRequest::Close { view } => *view,
-            WebRequest::Hello { .. } | WebRequest::Open { .. } | WebRequest::SaveDownload { .. } => {
-                unreachable!("handled above")
-            }
+            WebRequest::Hello { .. }
+            | WebRequest::Open { .. }
+            | WebRequest::SaveDownload { .. }
+            | WebRequest::ProtectionStatus
+            | WebRequest::SetProtection { .. }
+            | WebRequest::UpdateLists
+            | WebRequest::SetSiteProtection { .. } => unreachable!("handled above"),
         };
         let Some(window) = self.window_of(program, number) else {
             self.send(program, &WebEvent::Refused { view: number, reason: "no such view".into() });
@@ -249,9 +323,201 @@ impl Service {
             WebRequest::Close { .. }
             | WebRequest::Hello { .. }
             | WebRequest::Open { .. }
-            | WebRequest::SaveDownload { .. } => {}
+            | WebRequest::SaveDownload { .. }
+            | WebRequest::ProtectionStatus
+            | WebRequest::SetProtection { .. }
+            | WebRequest::UpdateLists
+            | WebRequest::SetSiteProtection { .. } => {}
         }
         true
+    }
+
+    fn protection_event(&self) -> WebEvent {
+        let g = &self.guard;
+        WebEvent::Protection { on: g.settings.on, state: g.state, error: g.error.clone(), lists: g.lists.clone() }
+    }
+
+    /// Protection's state to every program that said hello.
+    fn tell_protection(&mut self) {
+        let e = self.protection_event();
+        let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
+        for p in programs {
+            self.send(p, &e);
+        }
+    }
+
+    fn save_settings(&self) {
+        if let Some(paths) = &self.guard.paths
+            && let Err(e) = self.guard.settings.save(&paths.settings)
+        {
+            eprintln!("vergence-web: Protection's settings could not be kept: {e}");
+        }
+    }
+
+    /// Protection's filters put in or taken out of a view's manager, as its
+    /// site and the settings say; its program told the site's setting.
+    fn apply(&mut self, window: u32) {
+        let Some(v) = self.views.get_mut(&window) else { return };
+        let host = protection::host_of(&v.web.uri());
+        let applies = v.manager.is_some() && self.guard.settings.applies(&host);
+        let want = applies && !self.guard.filters.is_empty();
+        if let Some(m) = &v.manager
+            && want != v.filtered
+        {
+            m.clear();
+            if want {
+                for f in &self.guard.filters {
+                    m.add(f);
+                }
+            }
+            v.filtered = want;
+        }
+        let site = if host.is_empty() {
+            String::new()
+        } else {
+            self.guard
+                .settings
+                .site_of(&host)
+                .map(String::from)
+                .unwrap_or_else(|| protection::site_name(&host).unwrap_or(host))
+        };
+        let told = (site.clone(), applies);
+        if v.told.site.as_ref() != Some(&told) {
+            v.told.site = Some(told);
+            let (program, view) = (v.program, v.number);
+            self.send(program, &WebEvent::Site { view, site, protection: applies });
+        }
+    }
+
+    fn apply_all(&mut self) {
+        let windows: Vec<u32> = self.views.keys().copied().collect();
+        for w in windows {
+            // New filters: every manager made again from them.
+            if let Some(v) = self.views.get_mut(&w) {
+                v.filtered = v.filtered && !self.guard.filters.is_empty() && v.manager.is_some();
+            }
+            self.apply(w);
+        }
+    }
+
+    /// Brings the lists up to date on a thread of its own and has WebKit
+    /// make the filters (`force`: every list fetched now).
+    fn start_refresh(&mut self, force: bool) {
+        if self.guard.busy {
+            self.guard.again = Some(self.guard.again.unwrap_or(false) || force);
+            return;
+        }
+        let Some(paths) = self.guard.paths.clone() else { return };
+        self.guard.busy = true;
+        self.guard.state = ProtectionState::Fetching;
+        self.tell_protection();
+        let (Ok((wake_r, mut wake_w)), (tx, rx)) = (UnixStream::pair(), std::sync::mpsc::channel()) else {
+            self.guard.busy = false;
+            return;
+        };
+        std::thread::spawn(move || {
+            let r = protection::refresh(&protection::sources(), &paths, protection::now(), force, &protection::fetch);
+            let _ = tx.send(r);
+            let _ = std::io::Write::write_all(&mut wake_w, b"1");
+        });
+        let me = self.me.clone();
+        let fd = wake_r.as_raw_fd();
+        vergence_web::watch(
+            fd,
+            Box::new(move |_| {
+                let _keep = &wake_r;
+                let Ok(r) = rx.try_recv() else { return true };
+                if let Some(s) = me.upgrade() {
+                    Service::refreshed(&s, r);
+                }
+                false
+            }),
+        );
+    }
+
+    /// A refresh's lists, made into WebKit's filters (or loaded from its
+    /// store when they are what they were).
+    fn refreshed(service: &Rc<RefCell<Service>>, r: protection::Refreshed) {
+        let mut s = service.borrow_mut();
+        s.guard.lists = r.lists;
+        s.guard.error = r.error;
+        let (Some(compiled), true) = (r.compiled, s.guard.store.is_some()) else {
+            s.finish_refresh(None);
+            return;
+        };
+        if !compiled.not_carried.is_empty() {
+            eprintln!("vergence-web: Protection: WebKit cannot take {:?}", compiled.not_carried);
+        }
+        if r.unchanged && !s.guard.filters.is_empty() {
+            s.finish_refresh(None);
+            return;
+        }
+        s.guard.state = if r.unchanged { ProtectionState::Ready } else { ProtectionState::Compiling };
+        s.tell_protection();
+        // One filter after another, the next started when one is done.
+        drop(s);
+        Service::make_filters(service.clone(), Rc::new(compiled.filters), 0, r.unchanged, Vec::new());
+    }
+
+    fn make_filters(
+        service: Rc<RefCell<Service>>,
+        jsons: Rc<Vec<String>>,
+        i: usize,
+        load: bool,
+        mut made: Vec<Rc<Filter>>,
+    ) {
+        if i == jsons.len() {
+            let mut s = service.borrow_mut();
+            if !load && let Some(paths) = &s.guard.paths {
+                protection::mark_stored(paths, &jsons);
+            }
+            s.finish_refresh(Some(made));
+            return;
+        }
+        let id = format!("protection-{i}");
+        let svc = service.clone();
+        let all = jsons.clone();
+        let done = move |r: Result<Filter, String>| match r {
+            Ok(f) => {
+                made.push(Rc::new(f));
+                Service::make_filters(svc, all, i + 1, load, made);
+            }
+            // Not in the store after all (removed under it): compiled again.
+            Err(_) if load => Service::make_filters(svc, all, 0, false, Vec::new()),
+            Err(e) => {
+                eprintln!("vergence-web: Protection: WebKit refused filter {i}: {e}");
+                let mut s = svc.borrow_mut();
+                s.guard.error = format!("The filters could not be made: {e}");
+                s.finish_refresh(None);
+            }
+        };
+        let s = service.borrow();
+        let Some(store) = s.guard.store.as_ref() else { return };
+        if load {
+            store.load(&id, done);
+        } else {
+            store.save(&id, &jsons[i], done);
+        }
+    }
+
+    /// The refresh is over: new filters (if any) in every view, told.
+    fn finish_refresh(&mut self, made: Option<Vec<Rc<Filter>>>) {
+        if let Some(m) = made {
+            self.guard.filters = m;
+            for v in self.views.values_mut() {
+                v.filtered = false;
+                if let Some(mgr) = &v.manager {
+                    mgr.clear();
+                }
+            }
+            self.apply_all();
+        }
+        self.guard.busy = false;
+        self.guard.state = ProtectionState::Ready;
+        self.tell_protection();
+        if let Some(force) = self.guard.again.take() {
+            self.start_refresh(force);
+        }
     }
 
     /// The program's answer to a download: saved at `path`, or canceled
@@ -348,6 +614,8 @@ impl Service {
     /// What WebKit said changed or asks, told to the views' programs.
     fn changes(&mut self, changes: Vec<Change>) {
         let mut out = Vec::new();
+        // Views whose address changed: Protection follows the site.
+        let mut moved = Vec::new();
         for c in changes {
             let id = match &c {
                 // Downloads are the programs', not a view's, once begun.
@@ -403,6 +671,7 @@ impl Service {
                     if uri != v.told.uri {
                         out.push((program, WebEvent::Address { view, uri: uri.clone() }));
                         v.told.uri = uri;
+                        moved.push(v.web.id());
                     }
                     let progress = v.web.progress();
                     if v.told.progress != Some(progress) {
@@ -482,6 +751,11 @@ impl Service {
         }
         for (program, e) in out {
             self.send(program, &e);
+        }
+        for id in moved {
+            if let Some(w) = self.views.iter().find(|(_, v)| v.web.id() == id).map(|(w, _)| *w) {
+                self.apply(w);
+            }
         }
     }
 }
@@ -696,7 +970,49 @@ fn main() {
         next_program: 0,
         next_window: 0,
         idle_since: None,
+        guard: {
+            let paths = Paths::home();
+            let settings = paths.as_ref().map(|p| Settings::load(&p.settings)).unwrap_or_default();
+            let store = paths.as_ref().and_then(|p| match Store::new(&p.store) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("vergence-web: Protection has no filter store: {e}");
+                    None
+                }
+            });
+            Guard {
+                paths,
+                settings,
+                state: ProtectionState::Ready,
+                error: String::new(),
+                lists: Vec::new(),
+                store,
+                filters: Vec::new(),
+                busy: false,
+                again: None,
+            }
+        },
+        me: Weak::new(),
     }));
+    service.borrow_mut().me = Rc::downgrade(&service);
+    // Protection on: its filters from WebKit's store (the lists fetched only
+    // if due), and looked at again every hour.
+    if service.borrow().guard.settings.on {
+        service.borrow_mut().start_refresh(false);
+    }
+    {
+        let service = service.clone();
+        vergence_web::every(
+            3600 * 1000,
+            Box::new(move || {
+                let mut s = service.borrow_mut();
+                if s.guard.settings.on {
+                    s.start_refresh(false);
+                }
+                true
+            }),
+        );
+    }
 
     // What WebKit says changed.
     {
@@ -780,7 +1096,7 @@ fn main() {
             1000,
             Box::new(move || {
                 let mut s = service.borrow_mut();
-                if !s.programs.is_empty() || !s.views.is_empty() || !s.downloads.is_empty() {
+                if !s.programs.is_empty() || !s.views.is_empty() || !s.downloads.is_empty() || s.guard.busy {
                     s.idle_since = None;
                     return true;
                 }

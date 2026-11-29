@@ -14,6 +14,7 @@
 //   cut | copy | paste | selectall | undo | redo
 //   find <text> | findback <text> | findcase <text> | findend
 //   choose <index> | answer <ask> yes|no [text] | save <download> <path>
+//   protection on|off|status|update | site <name> on|off
 //
 // What the service says is printed, one line each: "opened", "refused
 // <why>", "title <t>", "address <uri>", "progress <0-1> loading|done",
@@ -24,7 +25,10 @@
 // ("  <i> <label> [selected] [disabled] [group]"), "permission <ask> <kind>
 // <origin>", "dialog <ask> alert|confirm|prompt|beforeunload <message>",
 // "found <n>", "download <n> <uri> <name>", "downloading <n> <0-1>",
-// "downloaded <n> <path>|failed <why>|canceled", "crashed", "closed". vweb
+// "downloaded <n> <path>|failed <why>|canceled", "protection on|off
+// ready|fetching|compiling [error]" then a line per list ("  list <name>
+// <carried>/<filters> updated=<secs> [error]"), "site <name> on|off",
+// "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
 
@@ -32,7 +36,7 @@ use std::io::Write;
 
 use vergence_protocol::{
     sock::poll_readable,
-    web::{Connection, DialogKind, EditCommand, Policy, Security, WebEvent, WebRequest},
+    web::{Connection, DialogKind, EditCommand, Policy, ProtectionState, Security, WebEvent, WebRequest},
 };
 
 const VIEW: u32 = 1;
@@ -67,7 +71,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    send(&mut c, WebRequest::Open { view: VIEW, token, policy: Policy { scripts } });
+    send(&mut c, WebRequest::Open { view: VIEW, token, policy: Policy { scripts, ..Policy::default() } });
     if let Some(uri) = url {
         send(&mut c, WebRequest::Load { view: VIEW, uri });
     }
@@ -158,6 +162,36 @@ fn main() {
                             format!("downloaded {download} canceled")
                         }
                     }
+                    WebEvent::Protection { on, state, error, lists } => {
+                        let mut l = format!(
+                            "protection {} {}{}",
+                            if on { "on" } else { "off" },
+                            match state {
+                                ProtectionState::Ready => "ready",
+                                ProtectionState::Fetching => "fetching",
+                                ProtectionState::Compiling => "compiling",
+                            },
+                            if error.is_empty() { String::new() } else { format!(" {error}") }
+                        );
+                        for x in lists {
+                            l.push_str(&format!(
+                                "\n  list {} {}/{} updated={}{}",
+                                x.name,
+                                x.carried,
+                                x.filters,
+                                x.updated,
+                                if x.error.is_empty() { String::new() } else { format!(" {}", x.error) }
+                            ));
+                        }
+                        l
+                    }
+                    WebEvent::Site { site, protection, .. } => {
+                        format!(
+                            "site {} {}",
+                            if site.is_empty() { "-" } else { &site },
+                            if protection { "on" } else { "off" }
+                        )
+                    }
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
                         say("closed");
@@ -225,6 +259,23 @@ fn request(line: &str) -> Option<WebRequest> {
         },
         "findend" => WebRequest::Find { view: VIEW, text: String::new(), case_sensitive: false, backwards: false },
         "choose" => WebRequest::Choose { view: VIEW, index: rest.trim().parse().unwrap_or(-1) },
+        "protection" => match rest.trim() {
+            "on" => WebRequest::SetProtection { on: true },
+            "off" => WebRequest::SetProtection { on: false },
+            "status" => WebRequest::ProtectionStatus,
+            "update" => WebRequest::UpdateLists,
+            _ => {
+                say("protection on|off|status|update");
+                return None;
+            }
+        },
+        "site" => match rest.trim().split_once(' ') {
+            Some((site, on @ ("on" | "off"))) => WebRequest::SetSiteProtection { site: site.into(), on: on == "on" },
+            _ => {
+                say("site <name> on|off");
+                return None;
+            }
+        },
         "answer" => {
             let mut f = rest.splitn(3, ' ');
             let ask = f.next().and_then(|a| a.parse().ok()).unwrap_or(0);

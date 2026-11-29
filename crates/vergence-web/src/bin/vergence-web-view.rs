@@ -92,7 +92,7 @@ fn main() {
         eprintln!("vergence-web-view: the server refused the window: {e:?}");
         std::process::exit(1);
     }
-    let view = Rc::new(RefCell::new(platform.web_view(Box::new(host))));
+    let view = Rc::new(RefCell::new(platform.web_view(Box::new(host), None)));
     eprintln!(
         "vergence-web-view: drawing on the {}",
         if vergence_web::on_gpu() { "GPU (dmabuf)" } else { "processor (shared memory)" }

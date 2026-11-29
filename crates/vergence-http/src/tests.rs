@@ -173,6 +173,23 @@ fn a_chunked_answer_and_one_read_to_close() {
 }
 
 #[test]
+fn further_headers_are_sent_and_line_breaks_refused() {
+    let u = serve(|req| {
+        let mine: Vec<&str> = req.lines().filter(|l| l.starts_with("If-None-Match:") || l.starts_with("X-")).collect();
+        let body = mine.join("|").into_bytes();
+        let mut r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+        r.extend_from_slice(&body);
+        r
+    });
+    let headers = vec![
+        ("If-None-Match".to_string(), "\"abc\"".to_string()),
+        ("X-Bad".to_string(), "a\r\nX-Injected: 1".to_string()),
+    ];
+    let r = get(&u, &Options { headers, ..Options::default() }).unwrap();
+    assert_eq!(r.bytes().unwrap(), b"If-None-Match: \"abc\"");
+}
+
+#[test]
 fn a_range_is_asked_for() {
     let u = serve(|req| {
         let range = req.lines().find(|l| l.starts_with("Range:")).unwrap_or("").to_string();

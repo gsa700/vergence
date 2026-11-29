@@ -146,7 +146,6 @@ impl Manager {
         Ok(Manager(unsafe { (lib.webkit_user_content_manager_new)() }))
     }
 
-    #[allow(dead_code)]
     pub(crate) fn raw(&self) -> GPointer {
         self.0
     }

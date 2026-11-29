@@ -1,0 +1,492 @@
+//! Protection's lists and settings (Protection milestone 1, steps 3 and 5):
+//! what is kept on disk and how the lists are brought up to date. Nothing
+//! here touches WebKit: the service runs [`refresh`] on a thread of its own
+//! and hands what it compiled to WebKit's store on its main loop.
+//!
+//! Protection is off until a person turns it on, and nothing is fetched
+//! before then. Turned on, each list is fetched, kept with what its server
+//! said about it (its ETag, its date), and fetched again when its copy is
+//! older than the list says to keep it (`! Expires:`; four days when it does
+//! not say), asking the server whether it changed. A fetch that fails, or
+//! brings back a list far smaller than the last, keeps the copy there is.
+//!
+//! The lists carry no signature (none of the lists' publishers sign them):
+//! they come over HTTPS only, and the size check stands between a broken or
+//! emptied list and the filters.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use vergence_protocol::web::ListStatus;
+
+/// A list Protection fetches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    /// Its file name in the lists folder.
+    pub id: String,
+    pub name: String,
+    pub address: String,
+}
+
+/// The lists Protection uses: EasyList, EasyPrivacy, and uBlock Origin's own
+/// two (its filters and its privacy list), close to uBlock Origin's own
+/// defaults. `VERGENCE_PROTECTION_LISTS` names others instead (`name=address`
+/// each, `;` between), for tests with lists of their own.
+pub fn sources() -> Vec<Source> {
+    if let Ok(v) = std::env::var("VERGENCE_PROTECTION_LISTS") {
+        return v
+            .split(';')
+            .filter_map(|part| part.split_once('='))
+            .enumerate()
+            .map(|(i, (name, address))| Source {
+                id: format!("list-{i}"),
+                name: name.trim().to_string(),
+                address: address.trim().to_string(),
+            })
+            .collect();
+    }
+    [
+        ("easylist", "EasyList", "https://easylist.to/easylist/easylist.txt"),
+        ("easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt"),
+        ("ublock-filters", "uBlock filters", "https://ublockorigin.github.io/uAssets/filters/filters.txt"),
+        ("ublock-privacy", "uBlock filters – Privacy", "https://ublockorigin.github.io/uAssets/filters/privacy.txt"),
+    ]
+    .into_iter()
+    .map(|(id, name, address)| Source { id: id.into(), name: name.into(), address: address.into() })
+    .collect()
+}
+
+/// Where Protection keeps things.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// The settings file.
+    pub settings: PathBuf,
+    /// The lists as fetched, and what their servers said.
+    pub lists: PathBuf,
+    /// WebKit's store of compiled filters.
+    pub store: PathBuf,
+}
+
+impl Paths {
+    /// Under the person's home: settings in `~/.config/vergence`, lists and
+    /// filters in `~/.local/share/vergence/web`.
+    pub fn home() -> Option<Paths> {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let data = home.join(".local/share/vergence/web");
+        Some(Paths {
+            settings: home.join(".config/vergence/protection"),
+            lists: data.join("lists"),
+            store: data.join("filters"),
+        })
+    }
+}
+
+/// What the person chose.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// Off until turned on.
+    pub on: bool,
+    /// Sites Protection leaves alone (each with everything under it).
+    pub sites_off: BTreeSet<String>,
+}
+
+impl Settings {
+    /// The settings in `path` (off, if there are none or they cannot be read).
+    pub fn load(path: &Path) -> Settings {
+        let mut s = Settings::default();
+        let Ok(text) = std::fs::read_to_string(path) else { return s };
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            match (words.next(), words.next()) {
+                (Some("protection"), Some(v)) => s.on = v == "on",
+                (Some("site-off"), Some(site)) => {
+                    if let Some(site) = site_name(site) {
+                        s.sites_off.insert(site);
+                    }
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    /// Written whole, through a file beside it (never half written).
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let mut text = format!("protection {}\n", if self.on { "on" } else { "off" });
+        for site in &self.sites_off {
+            text.push_str(&format!("site-off {site}\n"));
+        }
+        write_whole(path, text.as_bytes())
+    }
+
+    /// Whether Protection applies to a page on `host`.
+    pub fn applies(&self, host: &str) -> bool {
+        self.on && self.site_of(host).is_none()
+    }
+
+    /// The site in `sites_off` that `host` is under, if any.
+    pub fn site_of(&self, host: &str) -> Option<&str> {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.sites_off.iter().map(String::as_str).find(|s| host == *s || host.ends_with(&format!(".{s}")))
+    }
+}
+
+/// A site's name as the settings keep it: lowercase, no `www.`; None if it
+/// is not a name.
+pub fn site_name(s: &str) -> Option<String> {
+    let s = s.trim().trim_end_matches('.').to_ascii_lowercase();
+    let s = s.strip_prefix("www.").unwrap_or(&s).to_string();
+    let ok = !s.is_empty()
+        && s.len() <= 253
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-' || c == b':' || c == b'[' || c == b']')
+        && !s.starts_with('.');
+    ok.then_some(s)
+}
+
+/// The host of an address (`https://user@a.example:8080/x` gives
+/// `a.example`), lowercase; "" when it has none.
+pub fn host_of(uri: &str) -> String {
+    let Some((scheme, rest)) = uri.split_once("://") else { return String::new() };
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+        return String::new();
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if authority.starts_with('[') {
+        authority.split_once(']').map_or(authority, |(h, _)| h).trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.to_ascii_lowercase()
+}
+
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("new");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// What is known of a list's copy (kept beside it as `<id>.meta`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Meta {
+    pub etag: String,
+    pub modified: String,
+    /// When it was fetched or found unchanged (seconds since 1970).
+    pub fetched: u64,
+    /// How long the copy is good for, in seconds.
+    pub expires: u64,
+    /// Why the last fetch failed.
+    pub error: String,
+}
+
+impl Meta {
+    fn load(path: &Path) -> Meta {
+        let mut m = Meta::default();
+        let Ok(text) = std::fs::read_to_string(path) else { return m };
+        for line in text.lines() {
+            let (k, v) = line.split_once(' ').unwrap_or((line, ""));
+            match k {
+                "etag" => m.etag = v.to_string(),
+                "modified" => m.modified = v.to_string(),
+                "fetched" => m.fetched = v.parse().unwrap_or(0),
+                "expires" => m.expires = v.parse().unwrap_or(0),
+                "error" => m.error = v.to_string(),
+                _ => {}
+            }
+        }
+        m
+    }
+
+    fn save(&self, path: &Path) -> std::io::Result<()> {
+        let one = |s: &str| s.replace(['\r', '\n'], " ");
+        let text = format!(
+            "etag {}\nmodified {}\nfetched {}\nexpires {}\nerror {}\n",
+            one(&self.etag),
+            one(&self.modified),
+            self.fetched,
+            self.expires,
+            one(&self.error)
+        );
+        write_whole(path, text.as_bytes())
+    }
+}
+
+/// A copy is good this long when its list does not say.
+pub const DEFAULT_EXPIRES: u64 = 4 * 86_400;
+
+/// What a fetch brought back.
+#[derive(Debug, Clone, Default)]
+pub struct Fetched {
+    /// 200 with a body, or 304: unchanged.
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub etag: String,
+    pub modified: String,
+}
+
+/// Fetches an address with some request headers.
+pub type Fetch<'a> = &'a dyn Fn(&str, &[(String, String)]) -> Result<Fetched, String>;
+
+/// What a refresh found.
+#[derive(Debug, Default)]
+pub struct Refreshed {
+    pub lists: Vec<ListStatus>,
+    /// The filters made from every list there is a copy of (None: none).
+    pub compiled: Option<vergence_filter::Compiled>,
+    /// The filters are what they were last time (WebKit's copies are good).
+    pub unchanged: bool,
+    /// Something to tell over all the lists ("" if nothing).
+    pub error: String,
+}
+
+/// The largest list taken (EasyList is about 2 MB).
+const MAX_LIST: usize = 32 * 1024 * 1024;
+
+/// Brings the lists up to date (each fetched if due, or all if `force`)
+/// and makes the filters from them. Runs off the main loop: it waits on
+/// the network.
+pub fn refresh(sources: &[Source], paths: &Paths, now: u64, force: bool, fetch: Fetch) -> Refreshed {
+    let mut out = Refreshed::default();
+    let _ = std::fs::create_dir_all(&paths.lists);
+    let mut parsed = Vec::new();
+    for src in sources {
+        let text_path = paths.lists.join(format!("{}.txt", src.id));
+        let meta_path = paths.lists.join(format!("{}.meta", src.id));
+        let mut meta = Meta::load(&meta_path);
+        let mut text = std::fs::read_to_string(&text_path).ok();
+        let mut list = text.as_deref().map(vergence_filter::parse);
+        let good_for = if meta.expires == 0 { DEFAULT_EXPIRES } else { meta.expires };
+        if force || text.is_none() || now >= meta.fetched.saturating_add(good_for) {
+            let mut headers = Vec::new();
+            if text.is_some() {
+                if !meta.etag.is_empty() {
+                    headers.push(("If-None-Match".to_string(), meta.etag.clone()));
+                }
+                if !meta.modified.is_empty() {
+                    headers.push(("If-Modified-Since".to_string(), meta.modified.clone()));
+                }
+            }
+            match fetch(&src.address, &headers) {
+                Ok(f) if f.status == 304 && text.is_some() => {
+                    meta.fetched = now;
+                    meta.error.clear();
+                }
+                Ok(f) if f.status == 200 => {
+                    let new_text = String::from_utf8_lossy(&f.body).into_owned();
+                    let new_list = vergence_filter::parse(&new_text);
+                    let before = list.as_ref().map_or(0, |l| l.carried());
+                    if f.body.len() > MAX_LIST {
+                        meta.error = "The list was too large; the last copy is kept.".into();
+                    } else if new_list.carried() == 0 || new_list.carried() < before / 2 {
+                        meta.error = "The list came back nearly empty; the last copy is kept.".into();
+                    } else if let Err(e) = write_whole(&text_path, new_text.as_bytes()) {
+                        meta.error = format!("It could not be kept: {e}");
+                    } else {
+                        meta = Meta {
+                            etag: f.etag,
+                            modified: f.modified,
+                            fetched: now,
+                            expires: new_list.expires.unwrap_or(DEFAULT_EXPIRES),
+                            error: String::new(),
+                        };
+                        text = Some(new_text);
+                        list = Some(new_list);
+                    }
+                }
+                Ok(f) => meta.error = format!("The server answered {}.", f.status),
+                Err(e) => meta.error = e,
+            }
+            let _ = meta.save(&meta_path);
+        }
+        let (filters, carried) = list.as_ref().map_or((0, 0), |l| (l.filters, l.carried()));
+        out.lists.push(ListStatus {
+            name: src.name.clone(),
+            address: src.address.clone(),
+            filters,
+            carried,
+            updated: if text.is_some() { meta.fetched } else { 0 },
+            error: meta.error.clone(),
+        });
+        if let Some(l) = list {
+            parsed.push(l);
+        }
+    }
+    if parsed.is_empty() {
+        out.error = "No list could be fetched yet.".into();
+        return out;
+    }
+    let refs: Vec<_> = parsed.iter().collect();
+    let compiled = vergence_filter::compile(&refs, vergence_filter::compile::MAX_RULES);
+    let digest = digest(&compiled.filters);
+    let digest_path = paths.lists.join("compiled");
+    out.unchanged = std::fs::read_to_string(&digest_path).is_ok_and(|d| d.trim() == digest);
+    out.compiled = Some(compiled);
+    out
+}
+
+/// Marks the filters as in WebKit's store (after it compiled them), so an
+/// unchanged set is loaded from there next time rather than compiled again.
+pub fn mark_stored(paths: &Paths, filters: &[String]) {
+    let _ = write_whole(&paths.lists.join("compiled"), format!("{}\n", digest(filters)).as_bytes());
+}
+
+/// A fingerprint of the filters (FNV-1a over their bytes and count): whether
+/// they changed, not a guard against anyone.
+fn digest(filters: &[String]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for f in filters {
+        for b in f.bytes().chain([0u8]) {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{h:016x}-{}", filters.len())
+}
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Fetches over HTTPS (vergence-http, the system's TLS through its helper);
+/// `file://` addresses are read from disk (tests' own lists).
+pub fn fetch(address: &str, headers: &[(String, String)]) -> Result<Fetched, String> {
+    if let Some(path) = address.strip_prefix("file://") {
+        let body = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        return Ok(Fetched { status: 200, body, ..Default::default() });
+    }
+    let url = vergence_http::Url::parse(address).map_err(|e| format!("{e}"))?;
+    if !url.https {
+        return Err("Lists are fetched over HTTPS only.".into());
+    }
+    let tls = vergence_tls::Tls::system().ok_or("HTTPS is not available (the TLS helper is missing).")?;
+    let opts = vergence_http::Options {
+        tls: Some(std::sync::Arc::new(tls)),
+        max_body: MAX_LIST as u64 + 1,
+        answer: std::time::Duration::from_secs(120),
+        headers: headers.to_vec(),
+        ..Default::default()
+    };
+    let r = vergence_http::get(&url, &opts).map_err(|e| format!("{e}"))?;
+    let status = r.status();
+    let etag = r.head.header("etag").unwrap_or("").to_string();
+    let modified = r.head.header("last-modified").unwrap_or("").to_string();
+    let body = if status == 200 { r.bytes().map_err(|e| format!("{e}"))? } else { Vec::new() };
+    Ok(Fetched { status, body, etag, modified })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn tmp(name: &str) -> Paths {
+        let d = std::env::temp_dir().join(format!("vergence-protection-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        Paths { settings: d.join("settings"), lists: d.join("lists"), store: d.join("filters") }
+    }
+
+    fn src() -> Vec<Source> {
+        vec![Source { id: "a".into(), name: "A".into(), address: "https://lists.example/a.txt".into() }]
+    }
+
+    const LIST: &str = "! Title: A\n! Expires: 2 days\n||ads.example^\n||track.example^\n##.banner\n";
+
+    #[test]
+    fn settings_kept_and_read() {
+        let p = tmp("settings");
+        assert_eq!(Settings::load(&p.settings), Settings::default(), "off when there are none");
+        let mut s = Settings { on: true, ..Default::default() };
+        s.sites_off.insert("shop.example".into());
+        s.save(&p.settings).unwrap();
+        let back = Settings::load(&p.settings);
+        assert_eq!(back, s);
+        assert!(!back.applies("shop.example"));
+        assert!(!back.applies("www.shop.example"));
+        assert!(back.applies("othershop.example"));
+        assert!(!Settings::default().applies("a.example"), "off applies nowhere");
+        let _ = std::fs::remove_dir_all(p.settings.parent().unwrap());
+    }
+
+    #[test]
+    fn hosts_and_sites() {
+        assert_eq!(host_of("https://user@A.Example:8080/x?y"), "a.example");
+        assert_eq!(host_of("http://[::1]:80/"), "::1");
+        assert_eq!(host_of("about:blank"), "");
+        assert_eq!(host_of("file:///home/u/a.html"), "");
+        assert_eq!(site_name("WWW.Example.org."), Some("example.org".into()));
+        assert_eq!(site_name("a b"), None);
+    }
+
+    #[test]
+    fn fetched_when_due_and_asked_if_changed() {
+        let p = tmp("refresh");
+        let asked: RefCell<Vec<Vec<(String, String)>>> = RefCell::new(Vec::new());
+        let ok = |_: &str, h: &[(String, String)]| {
+            asked.borrow_mut().push(h.to_vec());
+            Ok(Fetched { status: 200, body: LIST.into(), etag: "\"v1\"".into(), modified: String::new() })
+        };
+        let r = refresh(&src(), &p, 1000, false, &ok);
+        assert!(r.error.is_empty());
+        assert_eq!(r.lists[0].carried, 3);
+        assert_eq!(r.lists[0].updated, 1000);
+        assert!(!r.unchanged);
+        mark_stored(&p, &r.compiled.as_ref().unwrap().filters);
+        assert!(asked.borrow()[0].is_empty(), "the first fetch asks for all");
+
+        // Not due yet (the list says two days): not fetched; the filters unchanged.
+        let r = refresh(&src(), &p, 1000 + 86_400, false, &ok);
+        assert_eq!(asked.borrow().len(), 1);
+        assert!(r.unchanged);
+
+        // Due: asked whether it changed; the server says no.
+        let same = |_: &str, h: &[(String, String)]| {
+            asked.borrow_mut().push(h.to_vec());
+            Ok(Fetched { status: 304, ..Default::default() })
+        };
+        let r = refresh(&src(), &p, 1000 + 3 * 86_400, false, &same);
+        assert_eq!(asked.borrow()[1], vec![("If-None-Match".to_string(), "\"v1\"".to_string())]);
+        assert_eq!(r.lists[0].updated, 1000 + 3 * 86_400);
+        assert!(r.unchanged);
+        let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
+    }
+
+    #[test]
+    fn a_bad_fetch_keeps_the_copy() {
+        let p = tmp("bad");
+        let ok = |_: &str, _: &[(String, String)]| Ok(Fetched { status: 200, body: LIST.into(), ..Default::default() });
+        refresh(&src(), &p, 1000, false, &ok);
+        let empty = |_: &str, _: &[(String, String)]| {
+            Ok(Fetched { status: 200, body: b"! nothing\n".to_vec(), ..Default::default() })
+        };
+        let r = refresh(&src(), &p, 1000, true, &empty);
+        assert_eq!(r.lists[0].carried, 3, "the last copy kept");
+        assert!(r.lists[0].error.contains("nearly empty"));
+        assert!(r.compiled.is_some());
+        let down = |_: &str, _: &[(String, String)]| Err("unreachable".to_string());
+        let r = refresh(&src(), &p, 1000, true, &down);
+        assert_eq!(r.lists[0].error, "unreachable");
+        assert_eq!(r.lists[0].carried, 3);
+        let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
+    }
+
+    #[test]
+    fn nothing_fetched_is_told() {
+        let p = tmp("none");
+        let down = |_: &str, _: &[(String, String)]| Err("offline".to_string());
+        let r = refresh(&src(), &p, 1000, false, &down);
+        assert!(r.compiled.is_none());
+        assert_eq!(r.lists[0].updated, 0);
+        assert!(!r.error.is_empty());
+        let _ = std::fs::remove_dir_all(p.lists.parent().unwrap());
+    }
+
+    #[test]
+    fn only_https() {
+        assert!(fetch("http://lists.example/a.txt", &[]).unwrap_err().contains("HTTPS"));
+    }
+}

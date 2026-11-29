@@ -26,7 +26,10 @@
 //! address, progress, history, security, the link under the pointer, load
 //! failures, new windows and close asked for, what a right click is on,
 //! select lists, permission requests, a page's dialogs, find's matches,
-//! downloads, a crash.
+//! downloads, a crash. Version 2 (Protection milestone 1): a view's policy
+//! says whether Protection may apply to it; Protection turned on and off,
+//! its lists updated, a site's own setting; told Protection's state and its
+//! lists', and the setting of the site a view shows.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -40,7 +43,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -59,13 +62,59 @@ pub fn agree(min: u32, max: u32) -> Option<u32> {
 pub struct Policy {
     /// JavaScript runs (a mail message's view says no).
     pub scripts: bool,
+    /// Protection applies when it is on (version 2; a program's own local
+    /// page may say no). Missing from a version 1 program's: yes.
+    pub protection: bool,
 }
 
 impl Default for Policy {
     fn default() -> Policy {
-        Policy { scripts: true }
+        Policy { scripts: true, protection: true }
     }
 }
+
+/// One filter list of Protection's, as the settings page shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListStatus {
+    pub name: String,
+    pub address: String,
+    /// Filters in it, and how many of them are in effect.
+    pub filters: u32,
+    pub carried: u32,
+    /// When the copy in use was fetched (seconds since 1970; 0: never).
+    pub updated: u64,
+    /// Why the last fetch failed ("" if it did not).
+    pub error: String,
+}
+
+/// What Protection is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectionState {
+    /// Off, or on and blocking with the lists it has.
+    Ready,
+    /// Fetching its lists.
+    Fetching,
+    /// Making its filters from them.
+    Compiling,
+}
+
+impl ProtectionState {
+    fn to_wire(self) -> u8 {
+        self as u8
+    }
+
+    fn from_wire(v: u8) -> Result<ProtectionState, WireError> {
+        Ok(match v {
+            0 => ProtectionState::Ready,
+            1 => ProtectionState::Fetching,
+            2 => ProtectionState::Compiling,
+            _ => return Err(WireError::BadValue("protection state")),
+        })
+    }
+}
+
+/// A list's status is at least its strings' lengths and its numbers.
+const MAX_LISTS: usize = 256;
 
 /// An editing command, on the page's focused field or its selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,6 +307,21 @@ pub enum WebRequest {
         download: u32,
         path: String,
     },
+    /// Protection's state, answered by [`WebEvent::Protection`] (version 2).
+    ProtectionStatus,
+    /// Protection on or off for every site; on for the first time, its lists
+    /// are fetched then (version 2).
+    SetProtection {
+        on: bool,
+    },
+    /// The lists fetched again now, whether or not they are due (version 2).
+    UpdateLists,
+    /// Protection on or off for one site (`example.com` and what is under it),
+    /// apart from the global switch (version 2).
+    SetSiteProtection {
+        site: String,
+        on: bool,
+    },
 }
 
 /// From vergence-web to the program.
@@ -325,6 +389,12 @@ pub enum WebEvent {
     /// A download ended: saved at `path`, or not (`error` says why; empty
     /// error, empty path: canceled).
     DownloadDone { download: u32, path: String, error: String },
+    /// Protection's state, to every program when it changes and to one that
+    /// asked (version 2).
+    Protection { on: bool, state: ProtectionState, error: String, lists: Vec<ListStatus> },
+    /// The site a view shows and whether Protection applies to it (version 2):
+    /// when the site changes, or its setting.
+    Site { view: u32, site: String, protection: bool },
 }
 
 mod op {
@@ -344,6 +414,10 @@ mod op {
     pub const CHOOSE: u16 = 14;
     pub const ANSWER: u16 = 15;
     pub const SAVE_DOWNLOAD: u16 = 16;
+    pub const PROTECTION_STATUS: u16 = 17;
+    pub const SET_PROTECTION: u16 = 18;
+    pub const UPDATE_LISTS: u16 = 19;
+    pub const SET_SITE_PROTECTION: u16 = 20;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -367,6 +441,8 @@ mod op {
     pub const DOWNLOAD: u16 = 119;
     pub const DOWNLOAD_PROGRESS: u16 = 120;
     pub const DOWNLOAD_DONE: u16 = 121;
+    pub const PROTECTION: u16 = 122;
+    pub const SITE: u16 = 123;
 }
 
 impl WebRequest {
@@ -379,7 +455,7 @@ impl WebRequest {
             }
             WebRequest::Open { view, token, policy } => {
                 let mut e = Encoder::frame(op::OPEN);
-                e.u32(*view).str(token).bool(policy.scripts);
+                e.u32(*view).str(token).bool(policy.scripts).bool(policy.protection);
                 e
             }
             WebRequest::Load { view, uri } => {
@@ -432,6 +508,18 @@ impl WebRequest {
                 e.u32(*download).str(path);
                 e
             }
+            WebRequest::ProtectionStatus => Encoder::frame(op::PROTECTION_STATUS),
+            WebRequest::SetProtection { on } => {
+                let mut e = Encoder::frame(op::SET_PROTECTION);
+                e.bool(*on);
+                e
+            }
+            WebRequest::UpdateLists => Encoder::frame(op::UPDATE_LISTS),
+            WebRequest::SetSiteProtection { site, on } => {
+                let mut e = Encoder::frame(op::SET_SITE_PROTECTION);
+                e.str(site).bool(*on);
+                e
+            }
         };
         e.finish()
     }
@@ -440,7 +528,11 @@ impl WebRequest {
         let mut d = Decoder::new(&frame.payload);
         Ok(match frame.opcode {
             op::HELLO => WebRequest::Hello { min: d.u32()?, max: d.u32()?, app_id: d.str()? },
-            op::OPEN => WebRequest::Open { view: d.u32()?, token: d.str()?, policy: Policy { scripts: d.bool()? } },
+            op::OPEN => {
+                let (view, token, scripts) = (d.u32()?, d.str()?, d.bool()?);
+                let protection = if d.at_end() { true } else { d.bool()? };
+                WebRequest::Open { view, token, policy: Policy { scripts, protection } }
+            }
             op::LOAD => WebRequest::Load { view: d.u32()?, uri: d.str()? },
             op::LOAD_HTML => WebRequest::LoadHtml { view: d.u32()?, html: d.str()?, base: d.str()? },
             op::BACK => WebRequest::Back { view: d.u32()? },
@@ -457,6 +549,10 @@ impl WebRequest {
             op::CHOOSE => WebRequest::Choose { view: d.u32()?, index: d.i32()? },
             op::ANSWER => WebRequest::Answer { view: d.u32()?, ask: d.u32()?, yes: d.bool()?, text: d.str()? },
             op::SAVE_DOWNLOAD => WebRequest::SaveDownload { download: d.u32()?, path: d.str()? },
+            op::PROTECTION_STATUS => WebRequest::ProtectionStatus,
+            op::SET_PROTECTION => WebRequest::SetProtection { on: d.bool()? },
+            op::UPDATE_LISTS => WebRequest::UpdateLists,
+            op::SET_SITE_PROTECTION => WebRequest::SetSiteProtection { site: d.str()?, on: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -546,6 +642,19 @@ impl WebEvent {
                 e.u32(*download).str(path).str(error);
                 e
             }
+            WebEvent::Protection { on, state, error, lists } => {
+                let mut e = Encoder::frame(op::PROTECTION);
+                e.bool(*on).u8(state.to_wire()).str(error).count(lists.len());
+                for l in lists {
+                    e.str(&l.name).str(&l.address).u32(l.filters).u32(l.carried).u64(l.updated).str(&l.error);
+                }
+                e
+            }
+            WebEvent::Site { view, site, protection } => {
+                let mut e = Encoder::frame(op::SITE);
+                e.u32(*view).str(site).bool(*protection);
+                e
+            }
         };
         e.finish()
     }
@@ -615,6 +724,27 @@ impl WebEvent {
                 WebEvent::DownloadProgress { download: d.u32()?, fraction: finite(d.f64()?, "progress")? }
             }
             op::DOWNLOAD_DONE => WebEvent::DownloadDone { download: d.u32()?, path: d.str()?, error: d.str()? },
+            op::PROTECTION => {
+                let (on, state, error) = (d.bool()?, ProtectionState::from_wire(d.u8()?)?, d.str()?);
+                // Each list is at least its two strings' lengths, its numbers and its error's length.
+                let n = d.count(4 + 4 + 4 + 4 + 8 + 4)?;
+                if n > MAX_LISTS {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut lists = Vec::with_capacity(n);
+                for _ in 0..n {
+                    lists.push(ListStatus {
+                        name: d.str()?,
+                        address: d.str()?,
+                        filters: d.u32()?,
+                        carried: d.u32()?,
+                        updated: d.u64()?,
+                        error: d.str()?,
+                    });
+                }
+                WebEvent::Protection { on, state, error, lists }
+            }
+            op::SITE => WebEvent::Site { view: d.u32()?, site: d.str()?, protection: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -622,7 +752,10 @@ impl WebEvent {
     /// The view an event is about (None: Welcome, and a download's later news).
     pub fn view(&self) -> Option<u32> {
         match self {
-            WebEvent::Welcome { .. } | WebEvent::DownloadProgress { .. } | WebEvent::DownloadDone { .. } => None,
+            WebEvent::Welcome { .. }
+            | WebEvent::DownloadProgress { .. }
+            | WebEvent::DownloadDone { .. }
+            | WebEvent::Protection { .. } => None,
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -641,7 +774,8 @@ impl WebEvent {
             | WebEvent::PermissionRequested { view, .. }
             | WebEvent::ScriptDialog { view, .. }
             | WebEvent::Found { view, .. }
-            | WebEvent::Download { view, .. } => Some(*view),
+            | WebEvent::Download { view, .. }
+            | WebEvent::Site { view, .. } => Some(*view),
         }
     }
 }
@@ -841,7 +975,7 @@ mod tests {
         vec![
             WebRequest::Hello { min: 1, max: 1, app_id: "vergence-browser".into() },
             WebRequest::Open { view: 1, token: "0123456789abcdef0123456789abcdef".into(), policy: Policy::default() },
-            WebRequest::Open { view: 2, token: String::new(), policy: Policy { scripts: false } },
+            WebRequest::Open { view: 2, token: String::new(), policy: Policy { scripts: false, protection: false } },
             WebRequest::Load { view: 1, uri: "https://example.org/a b?c=d#é".into() },
             WebRequest::LoadHtml { view: 2, html: "<p>Hi</p>".into(), base: "about:blank".into() },
             WebRequest::Back { view: 1 },
@@ -857,6 +991,10 @@ mod tests {
             WebRequest::Choose { view: 1, index: -1 },
             WebRequest::Answer { view: 1, ask: 7, yes: true, text: "a name".into() },
             WebRequest::SaveDownload { download: 3, path: "/home/u/Downloads/a b.zip".into() },
+            WebRequest::ProtectionStatus,
+            WebRequest::SetProtection { on: true },
+            WebRequest::UpdateLists,
+            WebRequest::SetSiteProtection { site: "example.org".into(), on: false },
         ]
     }
 
@@ -934,6 +1072,20 @@ mod tests {
             WebEvent::Download { view: 1, download: 5, uri: "https://example.org/a.zip".into(), name: "a.zip".into() },
             WebEvent::DownloadProgress { download: 5, fraction: 0.5 },
             WebEvent::DownloadDone { download: 5, path: "/tmp/a.zip".into(), error: String::new() },
+            WebEvent::Protection {
+                on: true,
+                state: ProtectionState::Fetching,
+                error: String::new(),
+                lists: vec![ListStatus {
+                    name: "EasyList".into(),
+                    address: "https://easylist.to/easylist/easylist.txt".into(),
+                    filters: 79_402,
+                    carried: 78_832,
+                    updated: 1_795_900_000,
+                    error: String::new(),
+                }],
+            },
+            WebEvent::Site { view: 1, site: "example.org".into(), protection: false },
         ] {
             assert_eq!(WebEvent::decode(&frame(&m.encode().unwrap())).unwrap(), m);
         }
@@ -943,9 +1095,19 @@ mod tests {
     fn versions_meet_or_not() {
         assert_eq!(agree(1, 1), Some(1));
         assert_eq!(agree(1, 9), Some(VERSION));
-        assert_eq!(agree(2, 9), None);
+        assert_eq!(agree(2, 9), Some(2));
+        assert_eq!(agree(3, 9), None);
         assert_eq!(agree(0, 0), None);
         assert_eq!(agree(3, 1), None);
+    }
+
+    #[test]
+    fn a_version_1_open_has_protection() {
+        // Version 1's Open ended at its scripts flag.
+        let mut e = Encoder::frame(op::OPEN);
+        e.u32(1).str("token").bool(true);
+        let r = WebRequest::decode(&frame(&e.finish().unwrap())).unwrap();
+        assert_eq!(r, WebRequest::Open { view: 1, token: "token".into(), policy: Policy::default() });
     }
 
     #[test]

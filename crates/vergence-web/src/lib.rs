@@ -20,6 +20,7 @@ pub mod filters;
 pub mod host;
 pub mod page;
 mod platform;
+pub mod protection;
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint};

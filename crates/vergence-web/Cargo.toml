@@ -13,3 +13,5 @@ description = "Vergence's web component: WPE WebKit behind a platform of our own
 [dependencies]
 vergence-protocol.workspace = true
 vergence-filter.workspace = true
+vergence-http.workspace = true
+vergence-tls.workspace = true

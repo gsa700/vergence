@@ -377,12 +377,18 @@ fn window_messages_with_descriptors() {
 /// and random frames never panic either decoder.
 mod web {
     use super::{Rng, iters, mutate};
-    use vergence_protocol::web::{DialogKind, EditCommand, Policy, Security, SelectItem, WebEvent, WebRequest};
+    use vergence_protocol::web::{
+        DialogKind, EditCommand, ListStatus, Policy, ProtectionState, Security, SelectItem, WebEvent, WebRequest,
+    };
     use vergence_protocol::wire::FrameReader;
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(17) {
+        match rng.below(21) {
+            17 => WebRequest::ProtectionStatus,
+            18 => WebRequest::SetProtection { on: rng.below(2) == 0 },
+            19 => WebRequest::UpdateLists,
+            20 => WebRequest::SetSiteProtection { site: rng.string(60), on: rng.below(2) == 0 },
             11 => WebRequest::TopInset { view, points: rng.f64() },
             12 => WebRequest::Edit {
                 view,
@@ -405,7 +411,11 @@ mod web {
             15 => WebRequest::Answer { view, ask: rng.next() as u32, yes: rng.below(2) == 0, text: rng.string(80) },
             16 => WebRequest::SaveDownload { download: view, path: rng.string(200) },
             0 => WebRequest::Hello { min: rng.next() as u32, max: rng.next() as u32, app_id: rng.string(40) },
-            1 => WebRequest::Open { view, token: rng.string(40), policy: Policy { scripts: rng.below(2) == 0 } },
+            1 => WebRequest::Open {
+                view,
+                token: rng.string(40),
+                policy: Policy { scripts: rng.below(2) == 0, protection: rng.below(2) == 0 },
+            },
             2 => WebRequest::Load { view, uri: rng.string(300) },
             3 => WebRequest::LoadHtml { view, html: rng.string(2000), base: rng.string(80) },
             4 => WebRequest::Back { view },
@@ -420,7 +430,28 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(22) {
+        match rng.below(24) {
+            22 => {
+                let n = rng.below(6);
+                let lists = (0..n)
+                    .map(|_| ListStatus {
+                        name: rng.string(30),
+                        address: rng.string(80),
+                        filters: rng.next() as u32,
+                        carried: rng.next() as u32,
+                        updated: rng.next(),
+                        error: rng.string(40),
+                    })
+                    .collect();
+                WebEvent::Protection {
+                    on: rng.below(2) == 0,
+                    state: [ProtectionState::Ready, ProtectionState::Fetching, ProtectionState::Compiling]
+                        [rng.below(3)],
+                    error: rng.string(60),
+                    lists,
+                }
+            }
+            23 => WebEvent::Site { view, site: rng.string(60), protection: rng.below(2) == 0 },
             10 => WebEvent::Security {
                 view,
                 level: [Security::Local, Security::Secure, Security::Mixed, Security::Insecure, Security::Broken]
