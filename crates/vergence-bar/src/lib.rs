@@ -267,6 +267,8 @@ pub enum Part {
     Tab(usize),
     /// The close button of this tab.
     CloseTab(usize),
+    /// The speaker of this tab, while it plays sound: clicked, it mutes.
+    TabSound(usize),
     Plus,
     /// One of the program's own buttons ([`Layout::tools_sized`]), by its place.
     Tool(usize),
@@ -300,6 +302,9 @@ pub struct Layout {
     pub tabs: Vec<Rect>,
     /// Each tab's close button, where the tab has room for one.
     pub closes: Vec<Option<Rect>>,
+    /// Each tab's speaker, while it plays sound and has room for one
+    /// ([`Layout::mark_sounds`]): before its title.
+    pub sounds: Vec<Option<Rect>>,
     /// The + after the tabs; no wider than nothing in a bar without tabs.
     pub plus: Rect,
     /// Where the window's title is written, in a bar without tabs.
@@ -348,10 +353,12 @@ impl Layout {
             closes.push(close);
             x += tab_w + z.gap;
         }
+        let sounds = vec![None; tabs.len()];
         Layout {
             buttons,
             tabs,
             closes,
+            sounds,
             plus: Rect::new(x, top, z.plus_w, tab_h),
             title: None,
             tools: Vec::new(),
@@ -377,6 +384,7 @@ impl Layout {
             buttons,
             tabs: Vec::new(),
             closes: Vec::new(),
+            sounds: Vec::new(),
             plus: Rect::new(end, top, 0.0, z.item_h),
             title: Some(title),
             tools: Vec::new(),
@@ -424,6 +432,7 @@ impl Layout {
             buttons,
             tabs: Vec::new(),
             closes: Vec::new(),
+            sounds: Vec::new(),
             plus: Rect::new(end, top, 0.0, z.item_h),
             title: Some(title),
             tools: rects,
@@ -457,6 +466,24 @@ impl Layout {
         (buttons, x + if left.is_empty() { 0.0 } else { z.gap }, end)
     }
 
+    /// A speaker for each tab that plays sound (`sounding`, by place), before
+    /// its title, where the tab has room for it and a title beside it.
+    pub fn mark_sounds(&mut self, sounding: &[bool]) {
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let on = sounding.get(i).copied().unwrap_or(false);
+            let from = match self.closes[i] {
+                Some(c) if self.controls_left => c.x + c.w + 4.0,
+                _ => tab.x + 8.0,
+            };
+            let end = match self.closes[i] {
+                Some(c) if !self.controls_left => c.x - 4.0,
+                _ => tab.x + tab.w - 8.0,
+            };
+            self.sounds[i] = (on && end - from >= SOUND_W + 24.0)
+                .then(|| Rect::new(from, tab.y + (tab.h - SOUND_W) / 2.0, SOUND_W, SOUND_W));
+        }
+    }
+
     /// What is at a point of the window, if the point is in the bar.
     pub fn at(&self, x: f32, y: f32) -> Option<Part> {
         if !(0.0..self.sizes.bar_h).contains(&y) {
@@ -468,6 +495,9 @@ impl Layout {
         for (i, tab) in self.tabs.iter().enumerate() {
             if self.closes[i].is_some_and(|c| inside(&c, x, y)) {
                 return Some(Part::CloseTab(i));
+            }
+            if self.sounds.get(i).copied().flatten().is_some_and(|s| inside(&s, x, y)) {
+                return Some(Part::TabSound(i));
             }
             if inside(tab, x, y) {
                 return Some(Part::Tab(i));
@@ -541,6 +571,39 @@ fn icon(scene: &mut Scene, r: &Rect, what: Part, size: f32, ink: Color) {
     }
 }
 
+/// A tab's speaker box: square, beside the title.
+const SOUND_W: f32 = 18.0;
+
+/// A speaker, centered in `r`, with two waves, or struck through (muted).
+fn speaker(scene: &mut Scene, r: &Rect, muted: bool, ink: Color) {
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let p = |x: f32, y: f32| Point::new(cx + x, cy + y);
+    // The box and the cone, filled.
+    scene.fill_rounded(Rect::new(cx - 6.0, cy - 2.5, 3.5, 5.0), 0.75, ink);
+    for k in 0..6 {
+        // The cone as a stack of short strokes widening to the right.
+        let x = -2.5 + k as f32 * 0.8;
+        let h = 2.5 + k as f32 * 0.9;
+        scene.line(p(x, -h), p(x, h), 1.0, ink);
+    }
+    if muted {
+        scene.line(p(-7.0, 6.5), p(7.0, -6.5), 1.5, ink);
+    } else {
+        // Two waves, each three strokes along an arc.
+        for (radius, reach) in [(4.0f32, 0.9f32), (7.0, 1.0)] {
+            let pts: Vec<Point> = (0..=4)
+                .map(|j| {
+                    let a = (-0.75 + j as f32 * 0.375) * reach;
+                    p(2.0 + radius * a.cos(), radius * a.sin())
+                })
+                .collect();
+            for w in pts.windows(2) {
+                scene.line(w[0], w[1], 1.25, ink);
+            }
+        }
+    }
+}
+
 /// An agent's grant on a tab, as its tab shows it ([`Look::grants`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TabGrant {
@@ -569,6 +632,9 @@ pub struct Look<'a> {
     pub alerts: &'a [bool],
     /// Which tabs have edits not saved: marked in the look's `edited` color.
     pub edited: &'a [bool],
+    /// Which tabs play sound: Some(false) playing, Some(true) muted (their
+    /// speakers are where [`Layout::mark_sounds`] put them).
+    pub sounds: &'a [Option<bool>],
     /// Which tabs an agent holds a grant for (the server's, terminal agent
     /// milestone 1): the agent's own color, and whether it may type there.
     /// Reading: the tab outlined in that color. Typing: tinted as well, and a
@@ -695,7 +761,7 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
             continue;
         }
         let shown = i == look.shown;
-        let hovered = matches!(look.hover, Some(Part::Tab(t) | Part::CloseTab(t)) if t == i);
+        let hovered = matches!(look.hover, Some(Part::Tab(t) | Part::CloseTab(t) | Part::TabSound(t)) if t == i);
         let alert = look.alerts.get(i).copied().unwrap_or(false);
         let tab_ink = if alert {
             Color::rgb(255, 255, 255)
@@ -758,6 +824,14 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
             } else {
                 text_to = close.x - 4.0;
             }
+        }
+        if let Some(s) = layout.sounds.get(i).copied().flatten() {
+            if look.hover == Some(Part::TabSound(i)) {
+                scene.fill_rounded(s, RADIUS, Color::rgba(tab_ink.r, tab_ink.g, tab_ink.b, 46));
+            }
+            let muted = look.sounds.get(i).copied().flatten().unwrap_or(false);
+            speaker(scene, &s, muted, tab_ink);
+            text_from = text_from.max(s.x + s.w + 4.0);
         }
         if let (Some(face), Some(title)) = (look.font, look.titles.get(i))
             && text_to - text_from > 10.0
@@ -1206,6 +1280,7 @@ mod tests {
                     titles: &[],
                     alerts: &[],
                     edited: &[],
+                    sounds: &[],
                     grants: &[],
                     title: "sudo",
                     shown: 0,

@@ -613,6 +613,11 @@ impl Program for Navigate {
                     closable: true,
                     alert: false,
                     edited: false,
+                    // A speaker while its page plays sound (or is muted mid-play).
+                    sound: {
+                        let f = t.web.facts();
+                        f.playing.then_some(f.muted)
+                    },
                 })
                 .collect(),
             front: self.front,
@@ -624,6 +629,13 @@ impl Program for Navigate {
 
     fn tab(&mut self, event: TabEvent, window: &mut Window) {
         match event {
+            // Its speaker: muted, or heard again.
+            TabEvent::Mute(id) => {
+                if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
+                    let muted = t.web.facts().muted;
+                    t.web.mute(!muted);
+                }
+            }
             TabEvent::Chosen(id) => {
                 self.front = id;
                 self.panel = false;

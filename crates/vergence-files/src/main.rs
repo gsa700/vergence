@@ -654,7 +654,7 @@ impl Program for Viewer {
         let tabs = self
             .tabs
             .iter()
-            .map(|t| BarTab { id: t.id, title: t.name(), closable: true, alert: false, edited: false })
+            .map(|t| BarTab { id: t.id, title: t.name(), closable: true, alert: false, edited: false, sound: None })
             .collect();
         Some(Bar::Tabs {
             tabs,

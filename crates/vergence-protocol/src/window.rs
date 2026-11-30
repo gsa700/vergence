@@ -177,6 +177,10 @@ pub struct Tab {
     /// It has edits not saved (bus v14): the server marks it in the desktop's
     /// color for that, the same in every app (editor milestone 1).
     pub edited: bool,
+    /// What runs in it plays sound (bus v54): Some(false) playing, Some(true)
+    /// muted. The server draws a speaker before its title (struck through
+    /// while muted); clicked, it sends [`WinEvent::TabMute`].
+    pub sound: Option<bool>,
 }
 
 /// An entry of a tab's menu that the program adds: an id it chose and a label.
@@ -960,6 +964,12 @@ pub enum WinEvent {
         window: u32,
         tab: u32,
     },
+    /// The speaker on a tab playing sound was clicked (bus v54): the program
+    /// mutes it, or lets it be heard again.
+    TabMute {
+        window: u32,
+        tab: u32,
+    },
     /// The + was pressed.
     TabNew {
         window: u32,
@@ -1219,6 +1229,7 @@ pub(crate) mod op {
     pub const SEEN: u16 = 141;
     pub const EMBED_TOKEN: u16 = 142;
     pub const EMBED_STATE: u16 = 143;
+    pub const TAB_MUTE: u16 = 144;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -1372,7 +1383,12 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
         Bar::Tabs { tabs, front, plus, accent, menu } => {
             e.u8(1).count(tabs.len());
             for t in tabs {
-                e.u32(t.id).str(&t.title).bool(t.closable).bool(t.alert).bool(t.edited);
+                let sound = match t.sound {
+                    None => 0,
+                    Some(false) => 1,
+                    Some(true) => 2,
+                };
+                e.u32(t.id).str(&t.title).bool(t.closable).bool(t.alert).bool(t.edited).u8(sound);
             }
             e.u32(*front).bool(*plus);
             match accent {
@@ -1439,10 +1455,16 @@ fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
             let mut tabs: Vec<Tab> = Vec::with_capacity(n);
             for _ in 0..n {
                 let (id, t, closable, alert, edited) = (d.u32()?, title(d)?, d.bool()?, d.bool()?, d.bool()?);
+                let sound = match d.u8()? {
+                    0 => None,
+                    1 => Some(false),
+                    2 => Some(true),
+                    _ => return Err(WireError::BadValue("tab sound")),
+                };
                 if id == 0 || tabs.iter().any(|x| x.id == id) {
                     return Err(WireError::BadValue("tab id"));
                 }
-                tabs.push(Tab { id, title: t, closable, alert, edited });
+                tabs.push(Tab { id, title: t, closable, alert, edited, sound });
             }
             let (front, plus) = (d.u32()?, d.bool()?);
             if (tabs.is_empty() && front != 0) || (!tabs.is_empty() && !tabs.iter().any(|t| t.id == front)) {
@@ -2139,6 +2161,11 @@ impl WinEvent {
                 e.u32(*window).u32(*tab);
                 e
             }
+            WinEvent::TabMute { window, tab } => {
+                let mut e = Encoder::frame(op::TAB_MUTE);
+                e.u32(*window).u32(*tab);
+                e
+            }
             WinEvent::TabNew { window } => {
                 let mut e = Encoder::frame(op::TAB_NEW);
                 e.u32(*window);
@@ -2360,6 +2387,7 @@ impl WinEvent {
             op::TAB_CHOSEN => WinEvent::TabChosen { window: d.u32()?, tab: d.u32()? },
             op::TAB_CLOSE => WinEvent::TabClose { window: d.u32()?, tab: d.u32()? },
             op::TAB_CLOSE_OTHERS => WinEvent::TabCloseOthers { window: d.u32()?, tab: d.u32()? },
+            op::TAB_MUTE => WinEvent::TabMute { window: d.u32()?, tab: d.u32()? },
             op::TAB_NEW => WinEvent::TabNew { window: d.u32()? },
             op::TAB_MOVED => WinEvent::TabMoved { window: d.u32()?, tab: d.u32()?, to: d.u32()? },
             op::TAB_OUT => WinEvent::TabOut { window: d.u32()?, tab: d.u32()?, place: get_place(&mut d)? },
@@ -2522,7 +2550,7 @@ mod tests {
             bar: Bar::Tabs {
                 tabs: ids
                     .iter()
-                    .map(|&id| Tab { id, title: "t".into(), closable: true, alert: false, edited: false })
+                    .map(|&id| Tab { id, title: "t".into(), closable: true, alert: false, edited: false, sound: None })
                     .collect(),
                 front,
                 plus: true,
@@ -2551,6 +2579,7 @@ mod tests {
                     closable: true,
                     alert: false,
                     edited: false,
+                    sound: Some(false),
                 }],
                 front: 1,
                 plus: false,
@@ -2779,8 +2808,15 @@ mod tests {
                 window: 1,
                 bar: Bar::Tabs {
                     tabs: vec![
-                        Tab { id: 4, title: "~/src".into(), closable: true, alert: false, edited: true },
-                        Tab { id: 9, title: "htop".into(), closable: false, alert: true, edited: false },
+                        Tab { id: 4, title: "~/src".into(), closable: true, alert: false, edited: true, sound: None },
+                        Tab {
+                            id: 9,
+                            title: "htop".into(),
+                            closable: false,
+                            alert: true,
+                            edited: false,
+                            sound: Some(true),
+                        },
                     ],
                     front: 9,
                     plus: true,
@@ -2848,6 +2884,7 @@ mod tests {
             WinEvent::TabChosen { window: 1, tab: 4 },
             WinEvent::TabClose { window: 1, tab: 4 },
             WinEvent::TabCloseOthers { window: 1, tab: 4 },
+            WinEvent::TabMute { window: 1, tab: 4 },
             WinEvent::TabNew { window: 1 },
             WinEvent::TabMoved { window: 1, tab: 4, to: 2 },
             WinEvent::TabOut { window: 1, tab: 4, place: Place::Monitor { id: "8ec9".into(), x: 300.0, y: 200.0 } },

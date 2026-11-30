@@ -539,6 +539,7 @@ impl App for Terminal {
                     closable: true,
                     alert: *root,
                     edited: false,
+                    sound: None,
                 })
                 .collect(),
             front,

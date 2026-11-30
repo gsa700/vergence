@@ -282,6 +282,7 @@ impl Server {
             | Hit::Edge(w, _)
             | Hit::Tab(w, _)
             | Hit::CloseTab(w, _)
+            | Hit::TabSound(w, _)
             | Hit::Plus(w)
             | Hit::Tool(w, _)
             | Hit::AppMenu(w) => Some(w),
@@ -312,6 +313,7 @@ impl Server {
             Hit::Edge(w, e) => Target::Server(Part::Edge(self.win_id(&w), e.into())),
             Hit::Tab(w, i) => Target::Server(Part::Tab(self.win_id(&w), i as u32)),
             Hit::CloseTab(w, i) => Target::Server(Part::CloseTab(self.win_id(&w), i as u32)),
+            Hit::TabSound(w, i) => Target::Server(Part::TabSound(self.win_id(&w), i as u32)),
             Hit::Plus(w) => Target::Server(Part::Plus(self.win_id(&w))),
             Hit::Tool(w, i) => Target::Server(Part::Tool(self.win_id(&w), i as u32)),
             Hit::AppMenu(w) => Target::Server(Part::AppMenu(self.win_id(&w))),
@@ -615,6 +617,7 @@ impl Server {
                     | Part::Edge(id, _)
                     | Part::Tab(id, _)
                     | Part::CloseTab(id, _)
+                    | Part::TabSound(id, _)
                     | Part::Plus(id)
                     | Part::Tool(id, _)
                     | Part::AppMenu(id),
@@ -765,6 +768,9 @@ impl Server {
             }
             Target::Server(Part::CloseTab(id, i)) if pressed && button == vergence_seat::BTN_LEFT => {
                 self.tab_event(id, i, |window, tab| WinEvent::TabClose { window, tab })
+            }
+            Target::Server(Part::TabSound(id, i)) if pressed && button == vergence_seat::BTN_LEFT => {
+                self.tab_event(id, i, |window, tab| WinEvent::TabMute { window, tab })
             }
             Target::Server(Part::Plus(id)) if pressed && button == vergence_seat::BTN_LEFT => {
                 if let Some(Win::Native(n)) = self.input.wins.get(&id).cloned() {

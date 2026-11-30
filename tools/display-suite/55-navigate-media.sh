@@ -90,6 +90,27 @@ print(1 if light_top < 100 and lit > 2000 else 0, light_top, lit)")
     i=0; while [ "$(geo)" != "$before" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if '[ "$(geo)" = "$before" ]')" "the window where it was ($(geo))"
 
+    # The tab plays sound: a speaker before its title (the server's), muted
+    # with a click. Its place: the tab's close button sits 4 points in from
+    # the tab's start (after the window's buttons), the speaker right after
+    # it, in the bar above the window's top.
+    sleep 0.5
+    a=$(shot MEM-1 tab-sound)
+    sx=$((x + 147)) sy=$((y - 17))
+    vctl pointer "$sx" "$sy" >/dev/null; sleep 0.2
+    vctl press left >/dev/null; vctl release left >/dev/null
+    sleep 0.5
+    vctl pointer $((x + 600)) $((y + 600)) >/dev/null; sleep 0.3
+    b=$(shot MEM-1 tab-muted)
+    changed=$(python3 -c "
+import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
+pa = region.region(region.read('$a'), $sx - 9, $sy - 9, 18, 18)
+pb = region.region(region.read('$b'), $sx - 9, $sy - 9, 18, 18)
+ink = sum(1 for p in pa if max(p[:3]) < 110)
+diff = sum(1 for p, q in zip(pa, pb) if abs(p[0] - q[0]) + abs(p[1] - q[1]) + abs(p[2] - q[2]) > 60)
+print(1 if ink > 12 and diff > 8 else 0, ink, diff)")
+    check "${changed%% *}" "a speaker on the sounding tab, struck through when clicked (ink, changed: ${changed#* })"
+
     # Allowed to play sound by itself, from the shield's panel.
     vctl act "$w" "$(node 'button "Protection"')" press >/dev/null
     check "$(yes_if 'has "switch \"Play sound by itself\".*off"')" "the panel offers Play sound by itself, off"

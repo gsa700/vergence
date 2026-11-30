@@ -402,7 +402,8 @@ impl Terminal {
                 }
             }
             // The terminal adds no entries of its own to a tab's menu yet.
-            TabEvent::Menu { .. } => {}
+            // No sound plays in its tabs.
+            TabEvent::Menu { .. } | TabEvent::Mute(_) => {}
         }
     }
 }

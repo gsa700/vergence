@@ -232,7 +232,14 @@ impl Program for EditWindow {
         let tabs = self
             .tabs
             .iter()
-            .map(|t| BarTab { id: t.id, title: t.name(), closable: true, alert: false, edited: t.modified() })
+            .map(|t| BarTab {
+                id: t.id,
+                title: t.name(),
+                closable: true,
+                alert: false,
+                edited: t.modified(),
+                sound: None,
+            })
             .collect();
         // The tab in front is the page's color, as the terminal's: joined to
         // the text, and the server knows the page's style, so text scrolled

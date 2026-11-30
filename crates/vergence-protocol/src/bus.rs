@@ -118,11 +118,14 @@
 //! Version 53: `OutputInfo::vrr`, whether the screen can change its refresh
 //! to meet the frames (variable refresh: FreeSync, Adaptive-Sync), so the
 //! settings app offers the choice only where it does something.
+//! Version 54: a tab's sound (`Tab::sound`: playing, or muted), which the
+//! server marks with a speaker before its title, and `WinEvent::TabMute`
+//! when that speaker is clicked.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks.
-pub const VERSION: u32 = 53;
+pub const VERSION: u32 = 54;
 
 /// Something a client can subscribe to. Values are fixed on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

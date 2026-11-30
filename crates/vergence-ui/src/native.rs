@@ -949,6 +949,7 @@ impl<'a> Native<'a> {
             WinEvent::TabCloseOthers { window, tab } => {
                 self.with_window(window, |app, w| app.tab(TabEvent::CloseOthers(tab), w))?
             }
+            WinEvent::TabMute { window, tab } => self.with_window(window, |app, w| app.tab(TabEvent::Mute(tab), w))?,
             WinEvent::TabNew { window } => self.with_window(window, |app, w| app.tab(TabEvent::New, w))?,
             WinEvent::TabMoved { window, tab, to } => {
                 self.with_window(window, |app, w| app.tab(TabEvent::Moved { tab, to }, w))?

@@ -143,6 +143,7 @@ impl Terminal {
                     titles: &titles,
                     alerts: &alerts,
                     edited: &[],
+                    sounds: &[],
                     grants: &[],
                     title: "",
                     shown: self.shown,

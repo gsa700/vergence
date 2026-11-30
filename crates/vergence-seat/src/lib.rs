@@ -76,6 +76,8 @@ pub enum Part {
     /// program hears what was done.
     Tab(WinId, u32),
     CloseTab(WinId, u32),
+    /// A tab's speaker, while it plays sound: clicked, the program mutes it.
+    TabSound(WinId, u32),
     Plus(WinId),
     /// One of a window's own bar buttons (window styles milestone 1), by its place.
     Tool(WinId, u32),
@@ -145,6 +147,7 @@ impl Target {
                 | Part::Minimize(w)
                 | Part::Tab(w, _)
                 | Part::CloseTab(w, _)
+                | Part::TabSound(w, _)
                 | Part::Plus(w)
                 | Part::Blocked(w)
                 | Part::Tool(w, _)

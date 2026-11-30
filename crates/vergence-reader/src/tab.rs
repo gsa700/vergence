@@ -334,7 +334,8 @@ impl Viewer {
                     }
                 }
             }
-            TabEvent::Menu { .. } => {}
+            // No sound plays in its tabs.
+            TabEvent::Menu { .. } | TabEvent::Mute(_) => {}
         }
         self.keep();
         window.redraw();

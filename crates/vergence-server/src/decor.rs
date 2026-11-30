@@ -88,6 +88,8 @@ pub enum Hit {
     /// row), a tab's close button, the + (bar milestone 1).
     Tab(Win, usize),
     CloseTab(Win, usize),
+    /// A tab's speaker (bus v54).
+    TabSound(Win, usize),
     Plus(Win),
     /// One of a native window's own bar buttons, by its place.
     Tool(Win, usize),
@@ -162,6 +164,8 @@ struct Tabs {
     alerts: Vec<bool>,
     /// Which tabs have edits not saved (bus v14).
     edited: Vec<bool>,
+    /// Which tabs play sound: Some(false) playing, Some(true) muted (bus v54).
+    sounds: Vec<Option<bool>>,
     /// Which tabs an agent holds a grant for (the server's own record, never
     /// the program's word: terminal agent milestone 1).
     grants: Vec<Option<vergence_bar::TabGrant>>,
@@ -215,7 +219,16 @@ impl Frame {
         let title = Rectangle::new((content.loc.x, content.loc.y - h).into(), (content.size.w, h).into());
         let layout = match (&tabs, tools) {
             (Some(t), _) => {
-                vergence_bar::Layout::sized(content.size.w as f32, t.titles.len(), t.shown, &buttons.0, &buttons.1, z)
+                let mut l = vergence_bar::Layout::sized(
+                    content.size.w as f32,
+                    t.titles.len(),
+                    t.shown,
+                    &buttons.0,
+                    &buttons.1,
+                    z,
+                );
+                l.mark_sounds(&t.sounds.iter().map(Option::is_some).collect::<Vec<_>>());
+                l
             }
             (None, Some((from, widths))) => {
                 vergence_bar::Layout::tools_sized(content.size.w as f32, &buttons.0, &buttons.1, z, from, &widths)
@@ -1026,6 +1039,7 @@ impl Server {
                     Some(Part::Button(WinButton::AppMenu)) => return Hit::AppMenu(w.clone()),
                     Some(Part::Tab(i)) => return Hit::Tab(w.clone(), i),
                     Some(Part::CloseTab(i)) => return Hit::CloseTab(w.clone(), i),
+                    Some(Part::TabSound(i)) => return Hit::TabSound(w.clone(), i),
                     Some(Part::Plus) => return Hit::Plus(w.clone()),
                     Some(Part::Tool(i)) => return Hit::Tool(w.clone(), i),
                     Some(_) => return Hit::Title(w.clone()),
@@ -1095,6 +1109,7 @@ impl Server {
                 Hit::Minimize(w) => Some((w, Part::Button(WinButton::Minimize))),
                 Hit::Tab(w, i) => Some((w, Part::Tab(i))),
                 Hit::CloseTab(w, i) => Some((w, Part::CloseTab(i))),
+                Hit::TabSound(w, i) => Some((w, Part::TabSound(i))),
                 Hit::Plus(w) => Some((w, Part::Plus)),
                 Hit::Tool(w, i) => Some((w, Part::Tool(i))),
                 Hit::AppMenu(w) => Some((w, Part::Button(WinButton::AppMenu))),
@@ -1421,6 +1436,7 @@ impl Server {
                         f.tabs.as_ref().map(|t| (t.titles.clone(), t.shown, t.accent)).unwrap_or_default();
                     let alerts = f.tabs.as_ref().map(|t| t.alerts.clone()).unwrap_or_default();
                     let edited = f.tabs.as_ref().map(|t| t.edited.clone()).unwrap_or_default();
+                    let sounds = f.tabs.as_ref().map(|t| t.sounds.clone()).unwrap_or_default();
                     let grants = f.tabs.as_ref().map(|t| t.grants.clone()).unwrap_or_default();
                     // A tab being dragged (dispatch.rs): left in its place, faint; its
                     // ghost follows the pointer and a line shows where it would land
@@ -1501,6 +1517,7 @@ impl Server {
                             titles: &titles,
                             alerts: &alerts,
                             edited: &edited,
+                            sounds: &sounds,
                             grants: &grants,
                             // A program's lettering in place of its title (the title is still what is read).
                             title: brand.as_ref().map(|l| l.mark.as_str()).filter(|m| !m.is_empty()).unwrap_or(&title),
@@ -2228,6 +2245,7 @@ fn tabs_of(w: &Win) -> Option<Tabs> {
             titles: tabs.iter().map(|t| t.title.clone()).collect(),
             alerts: tabs.iter().map(|t| t.alert).collect(),
             edited: tabs.iter().map(|t| t.edited).collect(),
+            sounds: tabs.iter().map(|t| t.sound).collect(),
             grants: vec![None; tabs.len()],
             ids: tabs.iter().map(|t| t.id).collect(),
             accent,

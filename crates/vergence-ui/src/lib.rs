@@ -167,6 +167,8 @@ pub enum TabEvent {
     Chosen(u32),
     Close(u32),
     CloseOthers(u32),
+    /// The speaker on a tab playing sound was clicked: mute it, or unmute.
+    Mute(u32),
     /// The + was pressed.
     New,
     /// Dragged to another place in the row (counted with it taken out first).
@@ -2121,6 +2123,7 @@ impl<'a> Runner<'a> {
             titles: &[],
             alerts: &[],
             edited: &[],
+            sounds: &[],
             grants: &[],
             title,
             shown: 0,
