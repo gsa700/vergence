@@ -31,7 +31,7 @@ use vergence_widgets::{
     web_view,
 };
 
-use vergence_browser::{download_path, downloads_dir, parse_session, session_text, thousands, to_uri};
+use vergence_browser::{Hints, download_path, downloads_dir, parse_session, session_text, thousands, to_uri};
 
 mod dialog;
 mod settings;
@@ -137,6 +137,8 @@ struct Navigate {
     /// was turned on since a start page was last opened.
     sites_open: bool,
     just_on: bool,
+    /// How far the start page's hints have done their work.
+    hints: Hints,
 }
 
 impl Navigate {
@@ -160,6 +162,10 @@ impl Navigate {
             link: settings::Link::new(),
             sites_open: false,
             just_on: false,
+            hints: hints_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| Hints::parse(&t))
+                .unwrap_or_default(),
         };
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -314,6 +320,21 @@ impl Navigate {
                 w.wake();
             }
         }
+    }
+
+    /// A hint's count goes up, kept for every window and the next start
+    /// (read again first: another window may have counted meanwhile). Kept
+    /// no further once both hints are gone.
+    fn count_hint(&mut self, count: impl Fn(&mut Hints)) {
+        let Some(path) = hints_path() else { return };
+        let mut h = std::fs::read_to_string(&path).map_or(self.hints, |t| Hints::parse(&t));
+        if !h.search_hint() && !h.shield_arrow() {
+            self.hints = h;
+            return;
+        }
+        count(&mut h);
+        self.hints = h;
+        let _ = vergence_widgets::session::write_private(&path, &h.text());
     }
 
     fn show_front_address(&mut self) {
@@ -593,6 +614,11 @@ fn nav_toolbar(items: Vec<Element<Msg>>, t: &Theme) -> Element<Msg> {
     .width(Length::FILL)
 }
 
+/// Where Navigate keeps how far the start page's hints have done their work.
+fn hints_path() -> Option<std::path::PathBuf> {
+    vergence_widgets::session::state_dir().map(|d| d.join("navigate-hints"))
+}
+
 /// Where Navigate keeps its tabs for the next start.
 fn session_path() -> Option<std::path::PathBuf> {
     vergence_widgets::session::state_dir().map(|d| d.join("navigate-tabs"))
@@ -851,7 +877,7 @@ impl Program for Navigate {
                     sites_open: self.sites_open,
                     just_on: self.just_on,
                 };
-                start::start_page(&report, t.top, t)
+                start::start_page(&report, self.hints, t.top, t)
             }
             None => space().height(Length::Fixed(0.0)),
         };
@@ -882,6 +908,9 @@ impl Program for Navigate {
                 self.typing = true;
             }
             Msg::Go => {
+                if !self.address.trim().is_empty() {
+                    self.count_hint(|h| h.searches = h.searches.saturating_add(1));
+                }
                 let uri = to_uri(&self.address);
                 let front = self.front;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
@@ -901,6 +930,9 @@ impl Program for Navigate {
             Msg::Menu => window.context_menu(self.size.0 - 2.0 * TOOL, BAR_H),
             Msg::Shield => {
                 self.panel = !self.panel;
+                if self.panel {
+                    self.count_hint(|h| h.shield = h.shield.saturating_add(1));
+                }
                 // The keyboard to the window while the panel is open (Escape
                 // closes it), whether the shield was clicked or pressed by an agent.
                 if self.panel

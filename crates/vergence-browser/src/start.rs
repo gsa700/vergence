@@ -9,6 +9,8 @@
 //! field (there is no search box of the page's own: one would only hand its
 //! typing to the field), and the Privacy Report card under the shield, an
 //! arrow pointing up at it so the person learns where Protection lives.
+//! The hint and the arrow go once they have done their work (vergence_browser::Hints):
+//! after a few uses of the address field, and a few openings of the shield.
 
 use vergence_scene::{Color, Point};
 use vergence_widgets::{Align, Element, Length, Padding, Theme, column, drawing, label, panel, row, space};
@@ -144,28 +146,30 @@ fn privacy_card(report: &Report, t: &Theme) -> Element<Msg> {
 
 /// The card with an arrow from it up at the shield, the arrow under the
 /// shield's middle.
-fn report_column(report: &Report, t: &Theme) -> Element<Msg> {
-    column(vec![
-        row(vec![
-            space().width(Length::FILL),
-            arrow_up(28.0, t.dim),
-            space().width(Length::Fixed(SHIELD_FROM_RIGHT - TOOL / 2.0 - 10.0)),
-        ])
-        .width(Length::Fixed(CARD_W)),
-        privacy_card(report, t),
-    ])
-    .spacing(4.0)
-    .align(Align::End)
+fn report_column(report: &Report, arrow: bool, t: &Theme) -> Element<Msg> {
+    let mut items = Vec::new();
+    if arrow {
+        items.push(
+            row(vec![
+                space().width(Length::FILL),
+                arrow_up(28.0, t.dim).name("Protection's settings are under the shield"),
+                space().width(Length::Fixed(SHIELD_FROM_RIGHT - TOOL / 2.0 - 10.0)),
+            ])
+            .width(Length::Fixed(CARD_W)),
+        );
+    }
+    items.push(privacy_card(report, t));
+    column(items).spacing(4.0).align(Align::End)
 }
 
 /// The start page over the window, its top under the glass (`top`: the
 /// bar's height; the toolbar's follows).
-pub fn start_page(report: &Report, top: f32, t: &Theme) -> Element<Msg> {
+pub fn start_page(report: &Report, hints: vergence_browser::Hints, top: f32, t: &Theme) -> Element<Msg> {
     let content = column(vec![
         row(vec![
-            search_hint(t),
+            if hints.search_hint() { search_hint(t) } else { space().width(Length::Fixed(0.0)) },
             space().width(Length::FILL),
-            report_column(report, t),
+            report_column(report, hints.shield_arrow(), t),
             space().width(Length::Fixed(10.0)),
         ])
         .width(Length::FILL),

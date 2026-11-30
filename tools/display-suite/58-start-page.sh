@@ -2,7 +2,9 @@
 # drawn by Navigate in the page's place: the search hint pointing at the
 # address field, the Privacy Report card under the shield saying Protection
 # is off, the keyboard in the address field. Opening an address leaves it;
-# a new tab shows it again. Skipped where WebKit is not installed.
+# a new tab shows it again. Step 3: the hint and the shield's arrow go after
+# five uses of the address field and three openings of the shield's panel,
+# counted across starts. Skipped where WebKit is not installed.
 scenario() {
     if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -16,7 +18,8 @@ scenario() {
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     # No tabs kept by an earlier scenario: a fresh start.
-    rm -f "$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-tabs"
+    state=$HOME/.cache/vergence-headless/home/.local/state/vergence
+    rm -f "$state/navigate-tabs" "$state/navigate-hints"
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" >/dev/null
     check "$(yes_if 'titled "Navigate"')" "Navigate opens with no address ($(nav_title))"
     check "$(yes_if 'in_tree "in the field above"')" "a new tab shows the start page"
@@ -45,4 +48,28 @@ scenario() {
     vctl key ctrl+w >/dev/null
     check "$(yes_if 'titled "web suite — Navigate"')" "Ctrl+W: the page again ($(nav_title))"
     check "$(yes_if '! vctl tree | grep -q "in the field above"')" "and no start page over it"
+
+    # The hints, one use short of going each (as a past start left them).
+    vctl key ctrl+w >/dev/null
+    i=0; while [ -n "$(nav_line)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    printf 'searches 4\nshield 2\n' > "$state/navigate-hints"
+    vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" >/dev/null
+    check "$(yes_if 'in_tree "in the field above"')" "four uses of the address field: its hint still shown"
+    check "$(yes_if 'in_tree "settings are under the shield"')" "two openings of the shield: its arrow still shown"
+    w=$(nav_line | cut -d' ' -f1)
+    node() { vctl tree | grep -E "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
+    vctl act "$w" "$(node 'field "Address"')" set "file://$page" >/dev/null
+    vctl act "$w" "$(node 'field "Address"')" press >/dev/null
+    check "$(yes_if 'titled "web suite — Navigate"')" "the fifth use opens the page ($(nav_title))"
+    vctl act "$w" "$(node 'button "Protection"')" press >/dev/null
+    in_tree 'Forget this site' >/dev/null
+    vctl focus "$w" >/dev/null; sleep 0.3
+    vctl key Escape >/dev/null; sleep 0.3
+    vctl key ctrl+t >/dev/null
+    check "$(yes_if 'in_tree "Privacy Report"')" "a new tab: the start page"
+    check "$(yes_if '! vctl tree | grep -q "in the field above"')" "without the address field's hint"
+    check "$(yes_if '! vctl tree | grep -q "settings are under the shield"')" "or the shield's arrow"
+    check "$(yes_if "grep -q 'searches 5' '$state/navigate-hints' && grep -q 'shield 3' '$state/navigate-hints'")" "the counts kept for the next start"
+    sleep 0.6
+    shot MEM-1 hints-gone >/dev/null
 }

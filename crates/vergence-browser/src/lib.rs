@@ -93,6 +93,50 @@ pub fn parse_session(text: &str) -> (Vec<String>, usize) {
     (tabs, front)
 }
 
+/// The start page's hints: how many times the address field was used (a
+/// search or an address) and the shield's panel opened. Each hint goes once
+/// its count reaches its limit: by then the person knows where those are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hints {
+    pub searches: u32,
+    pub shield: u32,
+}
+
+impl Hints {
+    /// Uses of the address field after which its hint is no longer shown.
+    pub const SEARCHES: u32 = 5;
+    /// Openings of the shield's panel after which its arrow is not shown.
+    pub const SHIELD: u32 = 3;
+
+    pub fn search_hint(&self) -> bool {
+        self.searches < Hints::SEARCHES
+    }
+
+    pub fn shield_arrow(&self) -> bool {
+        self.shield < Hints::SHIELD
+    }
+
+    /// As the state file keeps them: "searches N", "shield N".
+    pub fn text(&self) -> String {
+        format!("searches {}\nshield {}\n", self.searches, self.shield)
+    }
+
+    /// Read from the file's text; what makes no sense counts as none.
+    pub fn parse(text: &str) -> Hints {
+        let mut h = Hints::default();
+        for line in text.lines() {
+            let Some((key, n)) = line.split_once(' ') else { continue };
+            let Ok(n) = n.trim().parse::<u32>() else { continue };
+            match key {
+                "searches" => h.searches = n,
+                "shield" => h.shield = n,
+                _ => {}
+            }
+        }
+        h
+    }
+}
+
 /// A count with commas between its thousands: 138,678.
 pub fn thousands(n: u32) -> String {
     let s = n.to_string();
@@ -159,6 +203,19 @@ pub fn codec_of(kind: &str, src: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hints_fade_after_their_counts() {
+        let mut h = Hints::default();
+        assert!(h.search_hint() && h.shield_arrow());
+        h.searches = Hints::SEARCHES - 1;
+        h.shield = Hints::SHIELD;
+        assert!(h.search_hint() && !h.shield_arrow());
+        h.searches += 1;
+        assert!(!h.search_hint());
+        assert_eq!(Hints::parse(&h.text()), h);
+        assert_eq!(Hints::parse("searches x\nshield 2\nnonsense\n"), Hints { searches: 0, shield: 2 });
+    }
 
     #[test]
     fn codecs_named() {
