@@ -61,6 +61,13 @@ EOF
     echo "reload" >&9
     check "$(yes_if 'titled "init=gone fetch=gone xhr=gone"')" "on: the first data's set, the fetch pruned, the XHR rewritten ($(last_title))"
 
+    # From a blank page straight to the site (a page process of its own,
+    # as a first visit is): its first load has the scriptlets already.
+    echo "load about:blank" >&9
+    sleep 0.5
+    echo "load $url" >&9
+    check "$(yes_if 'titled "init=gone fetch=gone xhr=gone"')" "the first load after a blank page has them ($(last_title))"
+
     echo "site 127.0.0.1 off" >&9
     echo "reload" >&9
     check "$(yes_if 'titled "init=ad fetch=ad xhr=ad"')" "off for the site: no scriptlet runs there ($(last_title))"
@@ -68,6 +75,25 @@ EOF
     echo "reload" >&9
     check "$(yes_if 'titled "init=gone fetch=gone xhr=gone"')" "on again ($(last_title))"
 
+    echo "close" >&9
+    said '^closed' >/dev/null
+    exec 9>&-
+
+    # Started afresh straight at the site (the service gone, as when a
+    # browser opens with the site in its first tab): the first load has them,
+    # from the scriptlets kept on disk, before the lists are read again.
+    sleep 5
+    log=$OUT/vweb2.log
+    fifo=$OUT/vweb2.in
+    rm -f "$fifo" "$log"
+    mkfifo "$fifo"
+    exec 9<>"$fifo"
+    cat >"$OUT/fill2.sh" <<EOF
+#!/bin/sh
+exec env VERGENCE_WEB_LINGER=3 VERGENCE_PROTECTION_LISTS="uBlock suite=file://$OUT/list.txt" $TARGET/vweb open "\$1" $url <"$fifo" >"$log" 2>>"$OUT/vweb.err"
+EOF
+    vctl spawn "$TARGET/vnative --title scriptlets2 --size 800x600 --region 20,20,760,560 --embed-run 'sh $OUT/fill2.sh {token}'" >/dev/null
+    check "$(yes_if 'titled "init=gone fetch=gone xhr=gone"')" "started afresh at the site: the first load has them ($(last_title))"
     echo "close" >&9
     said '^closed' >/dev/null
     exec 9>&-

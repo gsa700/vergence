@@ -398,12 +398,16 @@ unsafe extern "C" fn on_load_failed(
 }
 
 unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) {
-    // Started or redirected (WEBKIT_LOAD_STARTED, _REDIRECTED): the page's
-    // scriptlets chosen for where it is going, before its document begins.
-    if event == 0 || event == 1 {
+    // Redirected (WEBKIT_LOAD_REDIRECTED): the new site's scriptlets added at
+    // once; loaded (WEBKIT_LOAD_FINISHED): trimmed to the page's own site.
+    if event == 1 || event == 3 {
         // SAFETY: the view WebKit passes; its address read at once.
         let uri = unsafe { c_string((lib().webkit_web_view_get_uri)(web)) };
-        crate::scriptlets::for_page(web as usize, &uri);
+        if event == 1 {
+            crate::scriptlets::ahead_of(web as usize, &uri);
+        } else {
+            crate::scriptlets::loaded(web as usize, &uri);
+        }
     }
     if event == 0 {
         push_change(Change::LoadStarted(web as usize));
@@ -455,7 +459,7 @@ pub(crate) fn autoplay_policies(uri: &str) -> GPointer {
     }
 }
 
-unsafe extern "C" fn on_decide_policy(_web: GPointer, decision: GPointer, kind: c_uint, _: GPointer) -> Gboolean {
+unsafe extern "C" fn on_decide_policy(web: GPointer, decision: GPointer, kind: c_uint, _: GPointer) -> Gboolean {
     // Only a page's own loads carry autoplay rules; the rest as WebKit would.
     if kind != ffi::POLICY_DECISION_NAVIGATION {
         return 0;
@@ -467,6 +471,8 @@ unsafe extern "C" fn on_decide_policy(_web: GPointer, decision: GPointer, kind: 
         let action = (lib.webkit_navigation_policy_decision_get_navigation_action)(decision);
         let request = if action.is_null() { action } else { (lib.webkit_navigation_action_get_request)(action) };
         let uri = if request.is_null() { String::new() } else { c_string((lib.webkit_uri_request_get_uri)(request)) };
+        // The site's scriptlets in place before a page process is chosen.
+        crate::scriptlets::ahead_of(web as usize, &uri);
         let policies = autoplay_policies(&uri);
         if policies.is_null() {
             return 0;

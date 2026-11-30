@@ -6,9 +6,10 @@
 //! scriptlets its calls need, from scriptlets.js (our own; see its head).
 //!
 //! All the lists' scripts together are about 15 MB, too much for every web
-//! process to hold: as each page starts loading ([`for_page`]), its view's
-//! content manager is given only the groups for the page's site and those
-//! for every site, so a frame from another site gets those, not its own.
+//! process to hold: a view's content manager is given the groups for a site
+//! when WebKit asks whether it may go there ([`ahead_of`], for the page and
+//! each frame), and trimmed to the page's own site once it has loaded
+//! ([`loaded`]).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -142,6 +143,9 @@ struct Table {
     watcher: Option<Script>,
     /// The media watcher (every page of a view of ours), once made.
     media: Option<Script>,
+    /// What each view's content manager holds now: group indices, and the
+    /// watchers (usize::MAX - 1, - 2).
+    added: HashMap<usize, std::collections::HashSet<usize>>,
 }
 
 /// The world our media watcher runs in: it sees the page's elements, the
@@ -190,15 +194,33 @@ pub fn set_groups(groups: Vec<Group>) {
         let mut t = t.borrow_mut();
         t.groups = groups;
         t.made.clear();
+        // Indices into the old groups mean nothing now: every view's set is
+        // taken as empty (its scripts made again as it next loads).
+        for set in t.added.values_mut() {
+            set.retain(|&i| i >= usize::MAX - 2);
+        }
     });
 }
 
-/// Whether Protection is on, and the sites it is off for.
+/// Whether Protection is on, and the sites it is off for. Changed: every
+/// view's scriptlets taken out at once (the watchers kept), so a reload of a
+/// site just turned off runs none; the next pages get theirs ahead of them.
 pub fn set_policy(on: bool, sites_off: Vec<String>) {
     TABLE.with(|t| {
         let mut t = t.borrow_mut();
+        if t.on == on && t.sites_off == sites_off {
+            return;
+        }
         t.on = on;
         t.sites_off = sites_off;
+        let views: Vec<(usize, GPointer)> = t.views.iter().map(|(w, m)| (*w, *m)).collect();
+        for (web, manager) in views {
+            // SAFETY: a manager a live view holds.
+            unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
+            t.added.insert(web, Default::default());
+            // The watchers back, and no groups (an empty address names no site).
+            add(&mut t, web, "");
+        }
     });
 }
 
@@ -213,7 +235,10 @@ pub fn manage(web: usize, manager: Option<GPointer>) {
         let mut t = t.borrow_mut();
         match manager {
             Some(m) => t.views.insert(web, m),
-            None => t.views.remove(&web),
+            None => {
+                t.added.remove(&web);
+                t.views.remove(&web)
+            }
         };
     });
 }
@@ -223,41 +248,70 @@ fn under(host: &str, site: &str) -> bool {
     host == site || host.strip_suffix(site).is_some_and(|h| h.ends_with('.'))
 }
 
-/// A page of view `web` starts loading `uri`: its content manager given the
-/// scripts of the groups for the page's site and for every site; none when
-/// Protection is off, or off for the site.
-pub fn for_page(web: usize, uri: &str) {
+/// View `web` is about to go to `uri` (WebKit asks whether it may): the
+/// groups for that site added to its content manager now, before a page
+/// process is chosen for it (a new process takes the scripts there are when
+/// it starts; any added later can come after the page's own scripts ran).
+/// Extra groups are harmless: each runs only on its own sites.
+pub fn ahead_of(web: usize, uri: &str) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        add(&mut t, web, uri);
+    });
+}
+
+/// A page of view `web` has loaded `uri`: its content manager keeps only the
+/// watchers and the groups for its site (what the next page needs is added
+/// ahead of it). Taking scripts out after the page has started is harmless.
+pub fn loaded(web: usize, uri: &str) {
     TABLE.with(|t| {
         let mut t = t.borrow_mut();
         let Some(&manager) = t.views.get(&web) else { return };
         // SAFETY: a manager a live view holds (manage(web, None) at its close).
         unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
-        // The media watcher, in every page of ours, whatever Protection does.
+        t.added.insert(web, Default::default());
+        add(&mut t, web, uri);
+    });
+}
+
+/// The watchers and the groups for `uri`'s site, those not there yet, added
+/// to view `web`'s content manager; no groups while Protection is off, or
+/// off for the site.
+fn add(t: &mut Table, web: usize, uri: &str) {
+    let Some(&manager) = t.views.get(&web) else { return };
+    let put = |s: &Script| {
+        // SAFETY: both alive; WebKit keeps its own reference.
+        unsafe { (lib().webkit_user_content_manager_add_script)(manager, s.raw()) };
+    };
+    let added = t.added.entry(web).or_default().clone();
+    let mut now = added.clone();
+    // The media watcher, in every page of ours, whatever Protection does;
+    // when debugging, the debug watcher too (marked as usize::MAX - 1 and - 2).
+    if !added.contains(&(usize::MAX - 1)) {
         if t.media.is_none() {
             t.media = Script::for_world(MEDIA_WATCHER, MEDIA_WORLD);
         }
         if let Some(m) = &t.media {
-            // SAFETY: both alive; WebKit keeps its own reference.
-            unsafe { (lib().webkit_user_content_manager_add_script)(manager, m.raw()) };
+            put(m);
         }
-        // Debugging: a watcher in every page, whatever Protection does.
-        if crate::debugging() {
-            if t.watcher.is_none() {
-                t.watcher = Script::from_source(WATCHER, &[], &[]);
-            }
-            if let Some(w) = &t.watcher {
-                // SAFETY: both alive; WebKit keeps its own reference.
-                unsafe { (lib().webkit_user_content_manager_add_script)(manager, w.raw()) };
-            }
+        now.insert(usize::MAX - 1);
+    }
+    if crate::debugging() && !added.contains(&(usize::MAX - 2)) {
+        if t.watcher.is_none() {
+            t.watcher = Script::from_source(WATCHER, &[], &[]);
         }
-        let host = crate::protection::host_of(uri);
-        if !t.on || host.is_empty() || t.sites_off.iter().any(|s| under(&host, s)) {
-            return;
+        if let Some(w) = &t.watcher {
+            put(w);
         }
+        now.insert(usize::MAX - 2);
+    }
+    let host = crate::protection::host_of(uri);
+    if t.on && !host.is_empty() && !t.sites_off.iter().any(|s| under(&host, s)) {
         let picked: Vec<usize> = (0..t.groups.len())
             .filter(|&i| {
                 let g = &t.groups[i];
-                (g.allow.is_empty() || g.allow.iter().any(|a| under(&host, a)))
+                !added.contains(&i)
+                    && (g.allow.is_empty() || g.allow.iter().any(|a| under(&host, a)))
                     && !g.block.iter().any(|b| under(&host, b))
             })
             .collect();
@@ -267,11 +321,12 @@ pub fn for_page(web: usize, uri: &str) {
                 t.made.insert(i, s);
             }
             if let Some(s) = t.made.get(&i) {
-                // SAFETY: both alive; WebKit keeps its own reference.
-                unsafe { (lib().webkit_user_content_manager_add_script)(manager, s.raw()) };
+                put(s);
+                now.insert(i);
             }
         }
-    });
+    }
+    t.added.insert(web, now);
 }
 
 /// A WebKit user script (a reference of ours).
