@@ -12,6 +12,8 @@
 // @helpers
 const S = {};
 const W = window;
+// Debugging only (VERGENCE_WEB_DEBUG=1): a line on the page's console.
+const note = (...a) => { if (DEBUG) { try { console.log('[vergence scriptlet]', ...a); } catch (e) {} } };
 // A rule's text pattern: `/re/flags` a regular expression, `!x` the
 // opposite of x (where a scriptlet allows it), empty matching everything,
 // anything else matched as plain text anywhere in the subject.
@@ -135,6 +137,7 @@ const pruneJson = (o, paths, needles) => {
     if (ps.length === 0 || !ns.every((n) => has(o, n))) return false;
     let pruned = false;
     for (const p of ps) if (prune(o, p)) pruned = true;
+    if (pruned) note('pruned', paths);
     return pruned;
 };
 // Rewrites what a script's XMLHttpRequest reads for requests that `matches`
@@ -149,7 +152,11 @@ const editXhr = (matches, edit) => {
     const read = (xhr, raw) => {
         if (!texts.has(xhr) || xhr.readyState !== 4) return raw;
         let t = texts.get(xhr);
-        if (t === null) { try { t = edit(String(raw)); } catch (e) { t = raw; } texts.set(xhr, t); }
+        if (t === null) {
+            try { t = edit(String(raw)); } catch (e) { note('xhr edit failed', String(e)); t = raw; }
+            if (t !== raw) note('xhr edited', String(raw).length, '->', String(t).length);
+            texts.set(xhr, t);
+        }
         return t;
     };
     for (const prop of ['responseText', 'response']) {
@@ -183,8 +190,9 @@ const editFetch = (matches, edit) => {
         if (!matches({ url, method })) return p;
         return p.then((response) => response.clone().text().then((text) => {
             let out;
-            try { out = edit(text); } catch (e) { return response; }
+            try { out = edit(text); } catch (e) { note('fetch edit failed', url, String(e)); return response; }
             if (out === text) return response;
+            note('fetch edited', url, text.length, '->', out.length);
             const r = new Response(out, { status: response.status, statusText: response.statusText, headers: response.headers });
             for (const k of ['url', 'type', 'redirected']) {
                 try { Object.defineProperty(r, k, { value: response[k] }); } catch (e) {}

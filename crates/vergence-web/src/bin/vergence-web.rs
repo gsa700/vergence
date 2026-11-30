@@ -771,6 +771,11 @@ impl Service {
                 r.scriptlets.len(),
                 r.missing
             ));
+            // Kept, so the next start has them before its first page loads.
+            if let Some(paths) = &s.guard.paths {
+                let text = vergence_filter::scriptlet::to_text(&r.scriptlets);
+                let _ = protection::write_whole(&paths.lists.join("scriptlets"), text.as_bytes());
+            }
             vergence_web::scriptlets::set_groups(r.scriptlets);
             s.guard.scripts_from = from;
         }
@@ -1485,6 +1490,18 @@ fn main() {
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
     service.borrow().scriptlets_policy();
+    // The scriptlets as last made: in place before the first page loads (the
+    // lists take seconds to read again, and a page loaded meanwhile would
+    // have none: its ads shown).
+    {
+        let mut s = service.borrow_mut();
+        let kept = s.guard.paths.as_ref().and_then(|p| std::fs::read_to_string(p.lists.join("scriptlets")).ok());
+        if let Some(text) = kept {
+            let groups = vergence_filter::scriptlet::from_text(&text);
+            s.guard.scripts_from = scriptlets_digest(&groups);
+            vergence_web::scriptlets::set_groups(groups);
+        }
+    }
     // Cookies: tracking prevention with Protection; with no pages open yet,
     // what should not have outlived the last session (or this service) goes.
     {

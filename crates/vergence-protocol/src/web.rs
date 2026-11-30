@@ -1277,9 +1277,12 @@ impl Connection {
             Ok(s) => s,
             Err(_) => {
                 let program = service_program().ok_or_else(|| WebError::NoService("vergence-web not found".into()))?;
+                // Its stdout carries pages' console messages when debugging
+                // (VERGENCE_WEB_DEBUG=1); otherwise nowhere.
+                let debugging = std::env::var("VERGENCE_WEB_DEBUG").is_ok_and(|v| v == "1");
                 let mut child = std::process::Command::new(&program)
                     .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
+                    .stdout(if debugging { std::process::Stdio::inherit() } else { std::process::Stdio::null() })
                     .spawn()
                     .map_err(|e| WebError::NoService(format!("{}: {e}", program.display())))?;
                 // Reaped when it ends, whichever of us goes first.

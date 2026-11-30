@@ -198,10 +198,92 @@ pub fn groups(lists: &[&List]) -> Vec<Group> {
     by_sites.into_iter().map(|((allow, block), calls)| Group { allow, block, calls }).collect()
 }
 
+/// An argument as one field of a line: backslash, tab and line breaks escaped.
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r")
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(o) => out.push(o),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Groups kept as text (so an engine has them at once when it starts, before
+/// the lists are read again): a `G` line with its sites, then a `C` line per
+/// call, fields split by tabs.
+pub fn to_text(groups: &[Group]) -> String {
+    let mut out = String::new();
+    for g in groups {
+        out.push_str(&format!("G\t{}\t{}\n", g.allow.join(","), g.block.join(",")));
+        for (name, args) in &g.calls {
+            out.push_str("C\t");
+            out.push_str(&escape(name));
+            for a in args {
+                out.push('\t');
+                out.push_str(&escape(a));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Groups read back from [`to_text`] (a line it cannot read is skipped).
+pub fn from_text(text: &str) -> Vec<Group> {
+    let mut out: Vec<Group> = Vec::new();
+    let sites = |s: &str| s.split(',').filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
+    for line in text.lines() {
+        let mut fields = line.split('\t');
+        match fields.next() {
+            Some("G") => {
+                let (allow, block) = (fields.next().unwrap_or(""), fields.next().unwrap_or(""));
+                out.push(Group { allow: sites(allow), block: sites(block), calls: Vec::new() });
+            }
+            Some("C") => {
+                let (Some(g), Some(name)) = (out.last_mut(), fields.next()) else { continue };
+                g.calls.push((unescape(name), fields.map(unescape).collect()));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::parse::parse_with;
+
+    #[test]
+    fn groups_kept_as_text_come_back_the_same() {
+        let g = vec![
+            Group {
+                allow: vec!["a.example".into(), "b.example".into()],
+                block: vec!["x.a.example".into()],
+                calls: vec![("set-constant".into(), vec!["a.b".into(), "undefined".into()])],
+            },
+            Group {
+                allow: vec![],
+                block: vec![],
+                calls: vec![("trusted-replace-xhr-response".into(), vec!["a\tb\\n".into(), "".into(), "/x/".into()])],
+            },
+        ];
+        assert_eq!(from_text(&to_text(&g)), g);
+    }
 
     #[test]
     fn names_are_made_full() {

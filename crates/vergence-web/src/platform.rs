@@ -359,10 +359,15 @@ fn with_slot<R>(view: GPointer, f: impl FnOnce(&mut Slot) -> R) -> Option<R> {
     VIEWS.with(|v| v.borrow_mut().get_mut(&(view as usize)).map(f))
 }
 
+/// Whether VERGENCE_WEB_DEBUG=1.
+pub fn debugging() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VERGENCE_WEB_DEBUG").is_ok_and(|v| v == "1"))
+}
+
 /// VERGENCE_WEB_DEBUG=1: each frame's way through, on stderr, with times.
 pub fn debug(what: &str) {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if *ON.get_or_init(|| std::env::var("VERGENCE_WEB_DEBUG").is_ok_and(|v| v == "1")) {
+    if debugging() {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         eprintln!("vergence-web {:.3}: {what}", t.as_secs_f64());
     }
@@ -537,6 +542,33 @@ impl Platform {
         // rows). The rectangles that changed are still
         // told to the server.
         set_feature(web, "UseDamagingInformationForCompositing", false);
+        // Lab only: another user agent (VERGENCE_WEB_USER_AGENT), to see how a
+        // site treats it; and in debugging, WebKit's own one noted.
+        // SAFETY: the view's own settings object; WebKit copies the string.
+        unsafe {
+            let settings = (lib.webkit_web_view_get_settings)(web);
+            if let (Ok(ua), Some(set)) =
+                (std::env::var("VERGENCE_WEB_USER_AGENT"), lib.optional.webkit_settings_set_user_agent)
+                && let Ok(c) = CString::new(ua)
+            {
+                set(settings, c.as_ptr());
+            }
+            if debugging()
+                && let Some(get) = lib.optional.webkit_settings_get_user_agent
+            {
+                let ua = get(settings);
+                if !ua.is_null() {
+                    debug(&format!("user agent: {}", CStr::from_ptr(ua).to_string_lossy()));
+                }
+            }
+        }
+        // Debugging: the page's console (and the scriptlets' notes) on stdout.
+        if debugging()
+            && let Some(f) = lib.optional.webkit_settings_set_enable_write_console_messages_to_stdout
+        {
+            // SAFETY: the view's own settings object.
+            unsafe { f((lib.webkit_web_view_get_settings)(web), 1) };
+        }
         let view = crate::WebView::new(web);
         VIEWS.with(|v| {
             v.borrow_mut().insert(

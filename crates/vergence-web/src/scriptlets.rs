@@ -87,6 +87,7 @@ fn js(s: &str) -> String {
 pub fn source(group: &Group) -> String {
     let (helpers, all) = sections();
     let mut out = String::from("(function(){'use strict';\n");
+    out.push_str(if crate::debugging() { "const DEBUG=true;\n" } else { "const DEBUG=false;\n" });
     out.push_str(&helpers);
     let mut used: Vec<&str> = Vec::new();
     for (name, _) in &group.calls {
@@ -99,9 +100,19 @@ pub fn source(group: &Group) -> String {
             out.push_str(body);
         }
     }
+    // Lab only: VERGENCE_SCRIPTLETS_ONLY=a,b runs just those (`none`: none),
+    // to find which one a site's trouble comes from.
+    let only = std::env::var("VERGENCE_SCRIPTLETS_ONLY").ok();
     for (name, args) in &group.calls {
+        if only.as_ref().is_some_and(|o| !o.split(',').any(|n| n == name)) {
+            continue;
+        }
         let args: Vec<String> = args.iter().map(|a| js(a)).collect();
-        out.push_str(&format!("try{{if(S[{n}])S[{n}]({a});}}catch(e){{}}\n", n = js(name), a = args.join(",")));
+        out.push_str(&format!(
+            "try{{if(S[{n}]){{S[{n}]({a});note('ran',{n},location.hostname);}}}}catch(e){{note('failed',{n},String(e));}}\n",
+            n = js(name),
+            a = args.join(",")
+        ));
     }
     out.push_str("})();\n");
     out
@@ -127,7 +138,21 @@ struct Table {
     sites_off: Vec<String>,
     /// A web view (its id) and its content manager.
     views: HashMap<usize, GPointer>,
+    /// Debugging's watcher script, once made.
+    watcher: Option<Script>,
 }
+
+/// Debugging only (VERGENCE_WEB_DEBUG=1): every response not OK, and every
+/// media element's error, on the page's console.
+const WATCHER: &str = r#"(function(){
+const say=(...a)=>{try{console.log('[vergence watch]',...a)}catch(e){}};
+const f=window.fetch;window.fetch=function(r,i){const u=r instanceof Request?r.url:String(r);
+return f.apply(this,arguments).then(x=>{if(!x.ok)say('fetch',x.status,u.slice(0,160));return x},e=>{say('fetch failed',u.slice(0,160),String(e));throw e})};
+const o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){this.addEventListener('loadend',()=>{if(this.status<200||this.status>299)say('xhr',this.status,String(u).slice(0,160))});return o.apply(this,arguments)};
+document.addEventListener('error',e=>{const t=e.target;if(t&&t.error&&(t.tagName==='VIDEO'||t.tagName==='AUDIO'))say('media error',t.error.code,t.error.message)},true);
+document.addEventListener('stalled',e=>say('media stalled',e.target.tagName),true);
+document.addEventListener('waiting',e=>say('media waiting',e.target.tagName,e.target.currentTime),true);
+})();"#;
 
 thread_local! {
     static TABLE: RefCell<Table> = RefCell::new(Table::default());
@@ -176,6 +201,16 @@ pub fn for_page(web: usize, uri: &str) {
         let Some(&manager) = t.views.get(&web) else { return };
         // SAFETY: a manager a live view holds (manage(web, None) at its close).
         unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
+        // Debugging: a watcher in every page, whatever Protection does.
+        if crate::debugging() {
+            if t.watcher.is_none() {
+                t.watcher = Script::from_source(WATCHER, &[], &[]);
+            }
+            if let Some(w) = &t.watcher {
+                // SAFETY: both alive; WebKit keeps its own reference.
+                unsafe { (lib().webkit_user_content_manager_add_script)(manager, w.raw()) };
+            }
+        }
         let host = crate::protection::host_of(uri);
         if !t.on || host.is_empty() || t.sites_off.iter().any(|s| under(&host, s)) {
             return;
@@ -206,9 +241,15 @@ pub struct Script(GPointer);
 impl Script {
     /// The group's script, at document start in every frame on its sites.
     pub fn new(group: &Group) -> Option<Script> {
-        let src = CString::new(source(group)).ok()?;
-        let allow = patterns(&group.allow);
-        let block = patterns(&group.block);
+        Script::from_source(&source(group), &group.allow, &group.block)
+    }
+
+    /// A script of this source, at document start in every frame on the
+    /// `allow` sites (none: every site) but the `block` ones.
+    fn from_source(source: &str, allow: &[String], block: &[String]) -> Option<Script> {
+        let src = CString::new(source).ok()?;
+        let allow = patterns(allow);
+        let block = patterns(block);
         let list = |v: &[CString]| -> Vec<*const c_char> {
             v.iter().map(|c| c.as_ptr()).chain(std::iter::once(std::ptr::null())).collect()
         };

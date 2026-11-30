@@ -183,6 +183,11 @@ optional_calls! {
     webkit_feature_list_unref: unsafe extern "C" fn(GPointer);
     webkit_feature_get_identifier: unsafe extern "C" fn(GPointer) -> *const c_char;
     webkit_settings_set_feature_enabled: unsafe extern "C" fn(GPointer, GPointer, Gboolean);
+    // Pages' console messages on stdout (VERGENCE_WEB_DEBUG=1).
+    webkit_settings_set_enable_write_console_messages_to_stdout: unsafe extern "C" fn(GPointer, Gboolean);
+    // The user agent: WebKit's own unless a lab says (VERGENCE_WEB_USER_AGENT).
+    webkit_settings_set_user_agent: unsafe extern "C" fn(GPointer, *const c_char);
+    webkit_settings_get_user_agent: unsafe extern "C" fn(GPointer) -> *const c_char;
 }
 
 /// WebKitRectangle (WPE): a rectangle in the view's points.
