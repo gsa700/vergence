@@ -276,6 +276,10 @@ impl Service {
                 self.send(program, &WebEvent::Refused { view: number, reason: "that view is open".into() });
                 return true;
             }
+            // Its pages' players are this program's (the desktop's Now Playing).
+            if let Some(p) = self.programs.get(&program) {
+                vergence_web::nowplaying::set_app(&p.app_id);
+            }
             self.next_window = self.next_window.wrapping_add(1).max(1);
             let window = self.next_window;
             let manager = if policy.protection { Manager::new().ok() } else { None };

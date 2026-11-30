@@ -69,7 +69,7 @@ const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
 const NOTIFY_NAME: &str = "org.freedesktop.Notifications";
 const NOTIFY_PATH: &str = "/org/freedesktop/Notifications";
 /// Vergence's own Now Playing calls (nowplaying.rs): SetArt, a local copy of
-/// a player's network picture.
+/// a player's network picture; SetApp, the application a player is of.
 const NOWPLAYING_NAME: &str = "org.vergence.NowPlaying";
 const NOWPLAYING_PATH: &str = "/org/vergence/NowPlaying";
 const EDGE_UNIQUE: &str = ":1.0";
@@ -1065,6 +1065,10 @@ impl Server {
         let reply = match (m.interface.as_deref().unwrap_or(""), m.member.as_deref().unwrap_or("")) {
             ("org.freedesktop.DBus.Peer", "Ping") => ok(&[]),
             (NOWPLAYING_NAME, "SetArt") | ("", "SetArt") => match self.nowplaying_set_art(&s(0), &s(1), &s(2)) {
+                Ok(()) => ok(&[]),
+                Err(e) => err(E_INVALID_ARGS, &e),
+            },
+            (NOWPLAYING_NAME, "SetApp") | ("", "SetApp") => match self.nowplaying_set_app(&s(0), &s(1)) {
                 Ok(()) => ok(&[]),
                 Err(e) => err(E_INVALID_ARGS, &e),
             },

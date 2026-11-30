@@ -14,7 +14,9 @@
 // address on the network is not fetched. A program that fetched a player's
 // network picture itself (vergence-web, for the pages' players WebKit
 // announces) hands the server a local copy with org.vergence.NowPlaying's
-// SetArt: shown while the player still names that address.
+// SetArt: shown while the player still names that address. SetApp names
+// the application a player is really of (WebKit calls its players "WebKit"):
+// the card and the tile show that app's name and icon instead.
 //
 // A player gone with no other to show leaves the tile up a moment
 // (GONE_GRACE): WebKit gives up its player's name and takes a new one as a
@@ -254,6 +256,8 @@ pub struct NowPlaying {
     /// Local copies of players' network pictures (SetArt): player, the
     /// address it names, the local file:// copy.
     local_art: HashMap<String, (String, String)>,
+    /// The application a player is of (SetApp): player, desktop entry id.
+    apps: HashMap<String, String>,
     /// The tile is up; the last player went at this moment (the tile waits
     /// GONE_GRACE).
     shown: bool,
@@ -315,6 +319,7 @@ impl Server {
     pub fn nowplaying_owner(&mut self, name: &str, new: Option<u32>) {
         self.nowplaying.players.retain(|p| p.name != name);
         self.nowplaying.local_art.remove(name);
+        self.nowplaying.apps.remove(name);
         if let Some(owner) = new {
             self.nowplaying.order += 1;
             let order = self.nowplaying.order;
@@ -458,8 +463,40 @@ impl Server {
         Ok(())
     }
 
+    /// SetApp: player `name` is of the application whose desktop entry is
+    /// `entry` (one the dock knows).
+    pub fn nowplaying_set_app(&mut self, name: &str, entry: &str) -> Result<(), String> {
+        if !self.nowplaying.players.iter().any(|p| p.name == name) {
+            return Err(format!("no player {name}"));
+        }
+        if !self.shelf.apps.iter().any(|e| e.id == entry) {
+            return Err(format!("no application {entry}"));
+        }
+        self.nowplaying.apps.insert(name.to_string(), entry.to_string());
+        self.nowplaying_show();
+        Ok(())
+    }
+
+    /// The players as the tile shows them: each named and drawn as the
+    /// application SetApp said it is of.
+    fn nowplaying_players(&self) -> Vec<Player> {
+        let mut players = self.nowplaying.players.clone();
+        for p in &mut players {
+            if let Some(e) =
+                self.nowplaying.apps.get(&p.name).and_then(|id| self.shelf.apps.iter().find(|e| e.id == *id))
+            {
+                p.identity = e.name.clone();
+                if !e.icon.contains('/') && !e.icon.chars().any(char::is_control) {
+                    p.icon = e.icon.clone();
+                }
+            }
+        }
+        players
+    }
+
     fn nowplaying_show(&mut self) {
-        let url = current(&self.nowplaying.players)
+        let players = self.nowplaying_players();
+        let url = current(&players)
             .map(|p| match self.nowplaying.local_art.get(&p.name) {
                 Some((address, file)) if *address == p.art_url => file.clone(),
                 _ => p.art_url.clone(),
@@ -476,7 +513,7 @@ impl Server {
             }
         }
         let art = self.nowplaying.art.as_ref().filter(|(u, _)| *u == url).and_then(|(_, p)| p.as_ref());
-        match tile(&self.nowplaying.players, art, Instant::now()) {
+        match tile(&players, art, Instant::now()) {
             Some(t) => {
                 self.nowplaying.gone_at = None;
                 self.nowplaying.shown = true;

@@ -11,6 +11,10 @@
 //! player), and hands the server the local copy (org.vergence.NowPlaying
 //! SetArt), which shows it while the player still names that address.
 //!
+//! WebKit names its players "WebKit"; the server is told which application
+//! they are of (SetApp, the program whose page plays), so the card says
+//! Navigate with Navigate's icon.
+//!
 //! A thread of its own on the session bus, blocking calls only; only the
 //! players of this service's own page processes are served.
 
@@ -33,6 +37,33 @@ const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const NOWPLAYING: &str = "org.vergence.NowPlaying";
 const NOWPLAYING_PATH: &str = "/org/vergence/NowPlaying";
+
+/// The application (its desktop entry id, as its program said at hello)
+/// whose pages play: the one that last opened a view.
+static APP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The program `app_id` opened a view: its pages' players are its own.
+pub fn set_app(app_id: &str) {
+    if !app_id.is_empty() && app_id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        *APP.lock().unwrap_or_else(|e| e.into_inner()) = app_id.to_string();
+    }
+}
+
+/// The server told which application player `name` is of.
+fn tell_app(bus: &mut Client, name: &str) {
+    let app = APP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if app.is_empty() {
+        return;
+    }
+    let m = Message::method_call(
+        NOWPLAYING,
+        NOWPLAYING_PATH,
+        NOWPLAYING,
+        "SetApp",
+        &[Value::Str(name.into()), Value::Str(app)],
+    );
+    let _ = bus.call(m, Duration::from_secs(3));
+}
 
 /// The largest picture fetched.
 const MAX_ART: u64 = 8 << 20;
@@ -136,6 +167,7 @@ fn run() -> std::io::Result<()> {
                 && ours(&mut bus, &unique)
             {
                 players.insert(n.to_string(), (unique, None));
+                tell_app(&mut bus, n);
                 look(&mut bus, &dir, &mut players, n);
             }
         }
@@ -158,6 +190,7 @@ fn run() -> std::io::Result<()> {
                 }
                 if !new.is_empty() && ours(&mut bus, &new) {
                     players.insert(name.clone(), (new, None));
+                    tell_app(&mut bus, &name);
                     look(&mut bus, &dir, &mut players, &name);
                 }
             }

@@ -107,6 +107,12 @@ open('$OUT/copy.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.p
         org.vergence.NowPlaying.SetArt string:$dest string:https://elsewhere.example/a.jpg string:"file://$OUT/copy.png" >/dev/null 2>&1
     i=0; while ! np | grep -q 'picture 40x40'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
     check "$(yes_if "np | grep -q 'picture 40x40'")" "a copy for an address the player does not name is not shown"
+    # The application a player is of (SetApp, as vergence-web says for
+    # WebKit's players, all called "WebKit"): its icon on the tile.
+    dbus-send --session --print-reply --dest=org.vergence.NowPlaying /org/vergence/NowPlaying \
+        org.vergence.NowPlaying.SetApp string:$dest string:vergence-files >/dev/null 2>&1
+    i=0; while ! np | grep -q 'icon "vergence-files"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
+    check "$(yes_if "np | grep -q 'icon \"vergence-files\"'")" "SetApp: the player shown as the application it is of"
 
     vctl action media.play-pause >/dev/null; sleep 0.4
     s=$(status)
