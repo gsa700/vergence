@@ -331,6 +331,34 @@ mod tests {
     }
 
     #[test]
+    fn replace_filters_become_response_rewrites() {
+        let text = "||youtube.com/youtubei/v1/get_watch?$xhr,1p,replace=/\"adPlacements\"/\"no_ads\"/\n\
+                    ||www.youtube.com/s/_/js/$script,xhr,replace=/a/b/\n\
+                    ||a.example/x^*y$xhr,domain=b.example,replace=/\\/ad\\//\\/no\\//g\n";
+        let l = parse_with(text, true);
+        assert_eq!(l.scriptlets.len(), 4);
+        let s = &l.scriptlets[0];
+        assert_eq!(s.name, "trusted-replace-fetch-response");
+        assert_eq!(s.domains.include, vec!["youtube.com".to_string()]);
+        assert_eq!(
+            s.args,
+            vec!["/\"adPlacements\"/".to_string(), "\"no_ads\"".into(), "youtube.com/youtubei/v1/get_watch?".into()]
+        );
+        assert_eq!(l.scriptlets[1].name, "trusted-replace-xhr-response");
+        // A page resource (script) cannot be rewritten in the page: counted.
+        assert_eq!(l.not_carried.get("replaced content"), Some(&1));
+        // domain= names the site; wildcards make the address a regex; the
+        // replacement's escaped slashes taken off, the flags kept.
+        let w = &l.scriptlets[2];
+        assert_eq!(w.domains.include, vec!["b.example".to_string()]);
+        assert_eq!(w.args[0], "/\\/ad\\//g");
+        assert_eq!(w.args[1], "/no/");
+        assert!(w.args[2].starts_with('/') && w.args[2].contains(".*"));
+        // Not from a trusted list: none.
+        assert!(parse_with(text, false).scriptlets.is_empty());
+    }
+
+    #[test]
     fn groups_apply_exceptions() {
         let l = parse_with(
             "a.example,b.example##+js(set, x, 1)\n\

@@ -251,7 +251,7 @@ pub fn parse_with(text: &str, trusted: bool) -> List {
         }
         match cosmetic_split(line) {
             Some((domains, sep, body)) => cosmetic(&mut list, domains, sep, body, trusted),
-            None => network(&mut list, line),
+            None => network(&mut list, line, trusted),
         }
     }
     list
@@ -519,12 +519,28 @@ const NOT_CARRIED: [(&str, &str); 26] = [
     ("specifichide", "other option"),
 ];
 
-fn network(list: &mut List, line: &str) {
+fn network(list: &mut List, line: &str, trusted: bool) {
     let (exception, rest) = match line.strip_prefix("@@") {
         Some(r) => (true, r),
         None => (false, line),
     };
+    // `replace=` comes last in the lists and its value may hold `$` and
+    // escaped commas: everything after it is the value.
+    let (rest, replace) = match rest.find("replace=") {
+        Some(i) if rest[..i].contains('$') => {
+            (rest[..i].trim_end_matches([',', '$']), Some(&rest[i + "replace=".len()..]))
+        }
+        _ => (rest, None),
+    };
+    if replace.is_some() && !rest.contains('$') {
+        // Only `replace=` as an option: the filter is its pattern and it.
+        return replaced(list, rest, &[], replace.unwrap_or(""), exception, trusted);
+    }
     let (pattern_text, options) = split_options(rest);
+    if let Some(value) = replace {
+        let opts: Vec<&str> = options.map(|o| o.collect()).unwrap_or_default();
+        return replaced(list, pattern_text, &opts, value, exception, trusted);
+    }
     let mut n = Network {
         pattern: Pattern::Plain(String::new()),
         exception,
@@ -635,6 +651,99 @@ fn split_options(rest: &str) -> (&str, Option<std::str::Split<'_, char>>) {
         }
         None => (rest, None),
     }
+}
+
+/// A filter that rewrites a response's text (`$replace=/find/replacement/`,
+/// which only Firefox can do in its network): carried, from a trusted list,
+/// as scriptlets that rewrite the matching fetch and XMLHttpRequest
+/// responses in the page, for script requests (`$xhr`) on a site the filter
+/// names (`1p` with a host, or `domain=`). Anything else is counted.
+fn replaced(list: &mut List, pattern: &str, opts: &[&str], value: &str, exception: bool, trusted: bool) {
+    use crate::scriptlet::Scriptlet;
+    if exception || !trusted {
+        return list.skip("replaced content");
+    }
+    let mut xhr = false;
+    let mut first_party = false;
+    let mut domains = Domains::default();
+    for o in opts.iter().map(|o| o.trim()).filter(|o| !o.is_empty()) {
+        match o.split_once('=') {
+            Some(("domain" | "from", v)) => match split_domains(v, '|') {
+                Some(d) => domains = d,
+                None => return list.skip("site wildcard or address"),
+            },
+            _ => match o {
+                "xhr" | "xmlhttprequest" => xhr = true,
+                "1p" | "first-party" | "strict1p" => first_party = true,
+                _ => return list.skip("replaced content"),
+            },
+        }
+    }
+    // The page's site: the filter's own host for a first-party filter.
+    let host = pattern.strip_prefix("||").and_then(|h| site(h.split(['/', '^', '*', '?', '|']).next().unwrap_or("")));
+    if domains.include.is_empty()
+        && let (true, Some(h)) = (first_party, host)
+    {
+        domains.include.push(h);
+    }
+    let Some((find, replacement, flags)) = replace_parts(value) else { return list.skip("replaced content") };
+    if !xhr || domains.include.is_empty() {
+        return list.skip("replaced content");
+    }
+    // Which requests: the pattern as text (anchors taken off), or a regex
+    // where it has wildcards.
+    let p = pattern.trim_start_matches('|').trim_end_matches(['|', '^']);
+    let url = if p.contains(['*', '^']) {
+        let re: String = p
+            .chars()
+            .map(|c| match c {
+                '*' => ".*".to_string(),
+                '^' => "[^\\w.%-]".to_string(),
+                c if ".+?()[]{}|\\$/".contains(c) => format!("\\{c}"),
+                c => c.to_string(),
+            })
+            .collect();
+        format!("/{re}/")
+    } else {
+        p.to_string()
+    };
+    let find = format!("/{find}/{flags}");
+    for name in ["trusted-replace-fetch-response", "trusted-replace-xhr-response"] {
+        list.scriptlets.push(Scriptlet {
+            name: name.to_string(),
+            args: vec![find.clone(), replacement.clone(), url.clone()],
+            exception: false,
+            domains: domains.clone(),
+        });
+    }
+}
+
+/// `/find/replacement/flags` split at its unescaped slashes; the
+/// replacement's escapes (`\/`, `\,`) taken off.
+fn replace_parts(value: &str) -> Option<(String, String, String)> {
+    let v = value.strip_prefix('/')?;
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut chars = v.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    cur.push('\\');
+                    cur.push(n);
+                }
+            }
+            '/' if parts.len() < 2 => parts.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    parts.push(cur);
+    if parts.len() != 3 || parts[0].is_empty() {
+        return None;
+    }
+    let unescape = |s: &str| s.replace("\\/", "/").replace("\\,", ",").replace("\\$", "$");
+    let flags: String = parts[2].chars().filter(|c| "gimsuy".contains(*c)).collect();
+    Some((parts[0].replace("\\,", ","), unescape(&parts[1]), flags))
 }
 
 /// The site a page-wide exception names (`||example.com^`), lowercase.
