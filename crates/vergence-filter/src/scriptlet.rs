@@ -1,0 +1,314 @@
+//! Scriptlet rules (`example.com##+js(name, args...)`), Protection milestone 2.
+//!
+//! A scriptlet is a small script run in a page's own world before its
+//! scripts, named by a rule with its arguments: it defuses or rewrites what
+//! the page would use to show ads (a player response's ad fields pruned, a
+//! constant set, a timer defused). The rules are the lists' data; the
+//! scriptlets themselves are the engine's own (vergence-web's scriptlets.js),
+//! so only the names it has ([`canonical`]) are carried. The others are
+//! counted by name, so the settings page can say what is missing.
+//!
+//! [`groups`] turns the rules of every list into what an engine injects:
+//! for each set of sites, the calls to run there, exceptions applied.
+
+use std::collections::BTreeMap;
+
+use crate::parse::{Domains, List};
+
+/// A scriptlet rule as read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Scriptlet {
+    /// The scriptlet's full name ([`canonical`]); empty for an exception
+    /// that turns every scriptlet off on its sites (`#@#+js()`).
+    pub name: String,
+    pub args: Vec<String>,
+    /// `#@#+js(...)`: not run on these sites.
+    pub exception: bool,
+    pub domains: Domains,
+}
+
+/// The scriptlets the engine has, under every name the lists use for them:
+/// (name as written, full name). Trusted ones (`trusted-*`) can rewrite any
+/// response, so they are taken only from lists marked trusted.
+const NAMES: &[(&str, &str)] = &[
+    ("set-constant", "set-constant"),
+    ("set", "set-constant"),
+    ("abort-on-property-read", "abort-on-property-read"),
+    ("aopr", "abort-on-property-read"),
+    ("abort-on-property-write", "abort-on-property-write"),
+    ("aopw", "abort-on-property-write"),
+    ("abort-current-script", "abort-current-script"),
+    ("acs", "abort-current-script"),
+    ("abort-current-inline-script", "abort-current-script"),
+    ("acis", "abort-current-script"),
+    ("addEventListener-defuser", "addEventListener-defuser"),
+    ("aeld", "addEventListener-defuser"),
+    ("prevent-addEventListener", "addEventListener-defuser"),
+    ("no-setTimeout-if", "no-setTimeout-if"),
+    ("nostif", "no-setTimeout-if"),
+    ("prevent-setTimeout", "no-setTimeout-if"),
+    ("setTimeout-defuser", "no-setTimeout-if"),
+    ("no-setInterval-if", "no-setInterval-if"),
+    ("nosiif", "no-setInterval-if"),
+    ("prevent-setInterval", "no-setInterval-if"),
+    ("setInterval-defuser", "no-setInterval-if"),
+    ("no-window-open-if", "no-window-open-if"),
+    ("nowoif", "no-window-open-if"),
+    ("prevent-window-open", "no-window-open-if"),
+    ("window.open-defuser", "no-window-open-if"),
+    ("no-fetch-if", "no-fetch-if"),
+    ("prevent-fetch", "no-fetch-if"),
+    ("no-xhr-if", "no-xhr-if"),
+    ("prevent-xhr", "no-xhr-if"),
+    ("json-prune", "json-prune"),
+    ("json-prune-fetch-response", "json-prune-fetch-response"),
+    ("json-prune-xhr-response", "json-prune-xhr-response"),
+    ("trusted-replace-fetch-response", "trusted-replace-fetch-response"),
+    ("trusted-rpfr", "trusted-replace-fetch-response"),
+    ("trusted-replace-xhr-response", "trusted-replace-xhr-response"),
+    ("trusted-rpxr", "trusted-replace-xhr-response"),
+    ("trusted-prevent-dom-bypass", "trusted-prevent-dom-bypass"),
+    ("remove-node-text", "remove-node-text"),
+    ("rmnt", "remove-node-text"),
+    ("set-local-storage-item", "set-local-storage-item"),
+    ("remove-cookie", "remove-cookie"),
+    ("cookie-remover", "remove-cookie"),
+    ("href-sanitizer", "href-sanitizer"),
+    ("nano-setTimeout-booster", "nano-setTimeout-booster"),
+    ("nano-stb", "nano-setTimeout-booster"),
+    ("nano-setInterval-booster", "nano-setInterval-booster"),
+    ("nano-sib", "nano-setInterval-booster"),
+    ("nowebrtc", "nowebrtc"),
+    ("no-requestAnimationFrame-if", "no-requestAnimationFrame-if"),
+    ("norafif", "no-requestAnimationFrame-if"),
+    ("noeval", "noeval"),
+    ("remove-attr", "remove-attr"),
+    ("ra", "remove-attr"),
+    ("remove-class", "remove-class"),
+    ("rc", "remove-class"),
+];
+
+/// A scriptlet's full name, if the engine has it (`.js` taken off).
+pub fn canonical(name: &str) -> Option<&'static str> {
+    let name = name.trim();
+    let name = name.strip_suffix(".js").unwrap_or(name);
+    NAMES.iter().find(|(n, _)| *n == name).map(|(_, full)| *full)
+}
+
+/// Whether a scriptlet may only come from a trusted list.
+pub fn is_trusted(name: &str) -> bool {
+    name.starts_with("trusted-")
+}
+
+/// A rule's text between `+js(` and `)` split into the name and arguments:
+/// separated by commas, a comma inside quotes or escaped (`\,`) kept, an
+/// argument wholly in matching quotes unquoted. None for an unclosed rule.
+pub fn split(body: &str) -> Option<(String, Vec<String>)> {
+    let inner = body.strip_prefix("+js(")?.strip_suffix(')')?;
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&',') => {
+                cur.push(',');
+                chars.next();
+            }
+            '\'' | '"' if quote.is_none() && cur.trim().is_empty() => {
+                quote = Some(c);
+                cur.push(c);
+            }
+            c if Some(c) == quote => {
+                quote = None;
+                cur.push(c);
+            }
+            ',' if quote.is_none() => parts.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    parts.push(cur);
+    let mut parts = parts.into_iter().map(|p| {
+        let p = p.trim();
+        let q = p.chars().next().filter(|c| *c == '\'' || *c == '"');
+        match q {
+            Some(q) if p.len() >= 2 && p.ends_with(q) => p[1..p.len() - 1].to_string(),
+            _ => p.to_string(),
+        }
+    });
+    let name = parts.next().unwrap_or_default();
+    Some((name, parts.collect()))
+}
+
+/// What an engine injects for a set of sites: the calls to run there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// The sites (each with what is under it) where it runs; empty: every site.
+    pub allow: Vec<String>,
+    /// Sites where it never runs (each with what is under it).
+    pub block: Vec<String>,
+    /// Each call: the scriptlet's full name and its arguments.
+    pub calls: Vec<(String, Vec<String>)>,
+}
+
+/// Whether `host` is `domain` or under it.
+fn under(host: &str, domain: &str) -> bool {
+    host == domain || host.strip_suffix(domain).is_some_and(|h| h.ends_with('.'))
+}
+
+/// The rules of every list as groups of calls by the sites they run on.
+/// An exception for one scriptlet (same name and arguments) on a site keeps
+/// it off there; `#@#+js()` keeps every scriptlet off its sites; a generic
+/// exception (no sites) drops the rule everywhere. Identical calls for the
+/// same sites are run once.
+pub fn groups(lists: &[&List]) -> Vec<Group> {
+    let rules: Vec<&Scriptlet> = lists.iter().flat_map(|l| l.scriptlets.iter()).collect();
+    let exceptions: Vec<&Scriptlet> = rules.iter().copied().filter(|r| r.exception).collect();
+    let all_off: Vec<&str> = exceptions
+        .iter()
+        .filter(|e| e.name.is_empty())
+        .flat_map(|e| e.domains.include.iter().map(String::as_str))
+        .collect();
+    let mut by_sites: BTreeMap<(Vec<String>, Vec<String>), Vec<(String, Vec<String>)>> = BTreeMap::new();
+    for r in rules.iter().filter(|r| !r.exception) {
+        let same = |e: &&&Scriptlet| e.name == r.name && e.args == r.args;
+        if exceptions.iter().filter(same).any(|e| e.domains.include.is_empty()) {
+            continue;
+        }
+        let mut allow = r.domains.include.clone();
+        let mut block = r.domains.exclude.clone();
+        block.extend(exceptions.iter().filter(same).flat_map(|e| e.domains.include.iter().cloned()));
+        block.extend(all_off.iter().map(|s| s.to_string()));
+        // A site allowed but turned off for this call (or all calls): not allowed.
+        allow.retain(|a| !block.iter().any(|b| under(a, b)));
+        if !r.domains.include.is_empty() && allow.is_empty() {
+            continue;
+        }
+        allow.sort();
+        allow.dedup();
+        block.retain(|b| allow.is_empty() || allow.iter().any(|a| under(b, a)));
+        block.sort();
+        block.dedup();
+        let calls = by_sites.entry((allow, block)).or_default();
+        let call = (r.name.clone(), r.args.clone());
+        if !calls.contains(&call) {
+            calls.push(call);
+        }
+    }
+    by_sites.into_iter().map(|((allow, block), calls)| Group { allow, block, calls }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::parse_with;
+
+    #[test]
+    fn names_are_made_full() {
+        assert_eq!(canonical("aopr"), Some("abort-on-property-read"));
+        assert_eq!(canonical("set.js"), Some("set-constant"));
+        assert_eq!(canonical("trusted-rpfr"), Some("trusted-replace-fetch-response"));
+        assert_eq!(canonical("no-such-thing"), None);
+    }
+
+    #[test]
+    fn arguments_split_as_the_lists_write_them() {
+        assert_eq!(
+            split("+js(set, ytInitialPlayerResponse.adPlacements, undefined)"),
+            Some(("set".into(), vec!["ytInitialPlayerResponse.adPlacements".into(), "undefined".into()]))
+        );
+        assert_eq!(
+            split("+js(trusted-rpfr, '\"adPlacements\"', '\"no_ads\"', player?)"),
+            Some(("trusted-rpfr".into(), vec!["\"adPlacements\"".into(), "\"no_ads\"".into(), "player?".into()]))
+        );
+        // An escaped comma stays in its argument; an empty argument is kept.
+        assert_eq!(
+            split("+js(trusted-replace-xhr-response, /a{2\\,4}/, , /player/)"),
+            Some(("trusted-replace-xhr-response".into(), vec!["/a{2,4}/".into(), "".into(), "/player/".into()]))
+        );
+        assert_eq!(split("+js()"), Some((String::new(), vec![])));
+        assert_eq!(split("+js(unclosed"), None);
+    }
+
+    #[test]
+    fn trusted_scriptlets_only_from_trusted_lists() {
+        let text = "example.org##+js(trusted-rpfr, a, b)\nexample.org##+js(set, x, 1)\n";
+        let untrusted = parse_with(text, false);
+        assert_eq!(untrusted.scriptlets.len(), 1);
+        assert_eq!(untrusted.not_carried.get("trusted scriptlet from a list not trusted"), Some(&1));
+        let trusted = parse_with(text, true);
+        assert_eq!(trusted.scriptlets.len(), 2);
+        assert_eq!(trusted.scriptlets[0].name, "trusted-replace-fetch-response");
+    }
+
+    #[test]
+    fn scriptlets_we_lack_are_counted_by_name() {
+        let l = parse_with("example.org##+js(trusted-edit-inbound-object, JSON.stringify, 0, x)\n", true);
+        assert!(l.scriptlets.is_empty());
+        assert_eq!(l.missing_scriptlets.get("trusted-edit-inbound-object"), Some(&1));
+    }
+
+    #[test]
+    fn groups_apply_exceptions() {
+        let l = parse_with(
+            "a.example,b.example##+js(set, x, 1)\n\
+             b.example#@#+js(set, x, 1)\n\
+             c.example##+js(aopr, y)\n\
+             c.example#@#+js()\n\
+             ##+js(nowebrtc)\n\
+             d.example##+js(aopr, z)\n\
+             d.example##+js(set, w, 0)\n",
+            false,
+        );
+        let g = groups(&[&l]);
+        let find =
+            |allow: &[&str]| g.iter().find(|g| g.allow == allow.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        // b.example's exception takes it out of the rule's sites.
+        assert_eq!(find(&["a.example"]).unwrap().calls, vec![("set-constant".into(), vec!["x".into(), "1".into()])]);
+        // Every scriptlet off on c.example: its rule is gone, and the generic one skips it.
+        assert!(find(&["c.example"]).is_none());
+        let generic = find(&[]).unwrap();
+        assert_eq!(generic.block, vec!["c.example".to_string()]);
+        // Two calls on one site run together.
+        assert_eq!(find(&["d.example"]).unwrap().calls.len(), 2);
+    }
+}
+
+/// The real lists (a folder of them in `VERGENCE_REAL_LISTS`, as Protection
+/// keeps them): how many scriptlet rules are carried, the groups they make,
+/// and what is missing. Run by hand: `cargo test -p vergence-filter -- --ignored`.
+#[cfg(test)]
+mod real {
+    #[test]
+    #[ignore]
+    fn real_lists() {
+        let Ok(dir) = std::env::var("VERGENCE_REAL_LISTS") else { return };
+        let mut lists = Vec::new();
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".txt") {
+                continue;
+            }
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            lists.push(crate::parse::parse_with(&text, name.starts_with("ublock-")));
+        }
+        let refs: Vec<_> = lists.iter().collect();
+        let rules: usize = lists.iter().map(|l| l.scriptlets.len()).sum();
+        let groups = super::groups(&refs);
+        let mut missing: std::collections::BTreeMap<&str, u32> = Default::default();
+        for l in &lists {
+            for (n, c) in &l.missing_scriptlets {
+                *missing.entry(n).or_default() += c;
+            }
+        }
+        let mut missing: Vec<_> = missing.into_iter().collect();
+        missing.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+        let calls: usize = groups.iter().map(|g| g.calls.len()).sum();
+        println!("scriptlet rules carried: {rules}; groups: {}; calls: {calls}", groups.len());
+        println!("missing: {:?}", &missing[..missing.len().min(20)]);
+        let yt: Vec<_> = groups.iter().filter(|g| g.allow.iter().any(|a| a.contains("youtube"))).collect();
+        for g in yt {
+            println!("youtube group {:?}: {:?}", g.allow, g.calls.iter().map(|c| &c.0).collect::<Vec<_>>());
+        }
+    }
+}

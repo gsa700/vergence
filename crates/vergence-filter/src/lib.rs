@@ -3,7 +3,8 @@
 //! [`parse`] reads a list in uBlock Origin's and Adblock Plus's syntax (the
 //! EasyList family, uBlock's own lists, a person's own filters) or a hosts
 //! file into an engine-neutral model: network filters, element hiding, and
-//! page-wide exceptions. What the model cannot carry (scriptlets,
+//! page-wide exceptions, and scriptlet rules for the scriptlets the engine
+//! has ([`scriptlet`]). What the model cannot carry (other scriptlets,
 //! redirects, procedural selectors and the like) is counted by kind, never
 //! dropped silently, so the settings page can say how much of a list is in
 //! effect.
@@ -22,6 +23,7 @@ pub mod compile;
 mod json;
 pub mod parse;
 mod pattern;
+pub mod scriptlet;
 
 pub use compile::{Compiled, compile};
-pub use parse::{Cosmetic, Domains, List, Network, PageException, PageKind, Party, Pattern, Types, parse};
+pub use parse::{Cosmetic, Domains, List, Network, PageException, PageKind, Party, Pattern, Types, parse, parse_with};

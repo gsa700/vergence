@@ -81,6 +81,11 @@ pub const WEBSITE_DATA_ALL: c_uint = (1 << 12) - 1;
 /// WebKitAutoplayPolicy's ALLOW and ALLOW_WITHOUT_SOUND.
 pub const AUTOPLAY_ALLOW: c_uint = 0;
 pub const AUTOPLAY_ALLOW_WITHOUT_SOUND: c_uint = 1;
+/// WebKitUserContentInjectedFrames' ALL_FRAMES; WebKitUserScriptInjectionTime's
+/// AT_DOCUMENT_START.
+pub const USER_CONTENT_INJECT_ALL_FRAMES: c_uint = 0;
+pub const USER_SCRIPT_INJECT_AT_DOCUMENT_START: c_uint = 0;
+
 /// WebKitPolicyDecisionType's NAVIGATION_ACTION.
 pub const POLICY_DECISION_NAVIGATION: c_uint = 0;
 
@@ -380,6 +385,17 @@ calls! {
     webkit_web_view_set_is_muted: unsafe extern "C" fn(GPointer, Gboolean);
     webkit_web_view_get_is_muted: unsafe extern "C" fn(GPointer) -> Gboolean;
     g_list_free: unsafe extern "C" fn(*mut GList);
+    // Scriptlets (Protection milestone 2): user scripts in the page's world.
+    webkit_user_script_new: unsafe extern "C" fn(
+        *const c_char,
+        c_uint,
+        c_uint,
+        *const *const c_char,
+        *const *const c_char,
+    ) -> GPointer;
+    webkit_user_script_unref: unsafe extern "C" fn(GPointer);
+    webkit_user_content_manager_add_script: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_user_content_manager_remove_all_scripts: unsafe extern "C" fn(GPointer);
 }
 
 /// The library's name; `VERGENCE_WEBKIT_LIB` names another (a lab build).

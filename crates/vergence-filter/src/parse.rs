@@ -6,8 +6,10 @@
 //! for an exception, and `$` options (party, resource types, `domain=`,
 //! `important`, `match-case`, `badfilter`). Element hiding: `##` and `#@#`,
 //! generic or for some sites. Page-wide exceptions: `@@||host^$document`,
-//! `$elemhide`, `$generichide`. `!#if` blocks are kept or skipped as a
-//! WebKit-based browser would answer them; `! Title:` and `! Expires:` read.
+//! `$elemhide`, `$generichide`. Scriptlets: `##+js(...)` and `#@#+js(...)`
+//! for the scriptlets the engine has (crate::scriptlet). `!#if` blocks are
+//! kept or skipped as a WebKit-based browser would answer them; `! Title:`
+//! and `! Expires:` read.
 
 use std::collections::BTreeMap;
 
@@ -162,6 +164,11 @@ pub struct List {
     pub badfilters: Vec<String>,
     /// Filters not carried, by why (what they need that the model has not).
     pub not_carried: BTreeMap<&'static str, u32>,
+    /// Scriptlet rules for the scriptlets the engine has.
+    pub scriptlets: Vec<crate::scriptlet::Scriptlet>,
+    /// Scriptlet rules for scriptlets it lacks, by the scriptlet's name
+    /// (also counted in `not_carried`).
+    pub missing_scriptlets: BTreeMap<String, u32>,
     /// Filters read (comments and blank lines aside).
     pub filters: u32,
 }
@@ -177,8 +184,14 @@ impl List {
     }
 }
 
-/// Reads a list's text.
+/// Reads a list's text, not trusted with scriptlets that rewrite responses.
 pub fn parse(text: &str) -> List {
+    parse_with(text, false)
+}
+
+/// Reads a list's text; `trusted`: its `trusted-*` scriptlets are taken
+/// (uBlock Origin's own lists), else counted and left out.
+pub fn parse_with(text: &str, trusted: bool) -> List {
     let mut list = List::default();
     // `!#if` blocks: whether each open one is kept, innermost last.
     let mut kept: Vec<bool> = Vec::new();
@@ -237,7 +250,7 @@ pub fn parse(text: &str) -> List {
             continue;
         }
         match cosmetic_split(line) {
-            Some((domains, sep, body)) => cosmetic(&mut list, domains, sep, body),
+            Some((domains, sep, body)) => cosmetic(&mut list, domains, sep, body, trusted),
             None => network(&mut list, line),
         }
     }
@@ -387,7 +400,7 @@ const PROCEDURAL: [&str; 20] = [
     ":remove-attr(",
 ];
 
-fn cosmetic(list: &mut List, sites: &str, sep: &'static str, body: &str) {
+fn cosmetic(list: &mut List, sites: &str, sep: &'static str, body: &str, trusted: bool) {
     let exception = sep.starts_with("#@");
     match sep {
         "##" | "#@#" => {}
@@ -395,7 +408,7 @@ fn cosmetic(list: &mut List, sites: &str, sep: &'static str, body: &str) {
         _ => return list.skip("style injection"),
     }
     if body.starts_with("+js(") {
-        return list.skip("scriptlet");
+        return scriptlet(list, sites, body, exception, trusted);
     }
     if body.starts_with('^') {
         return list.skip("HTML filtering");
@@ -410,6 +423,32 @@ fn cosmetic(list: &mut List, sites: &str, sep: &'static str, body: &str) {
         return list.skip("site wildcard or address");
     };
     list.cosmetic.push(Cosmetic { selector: body.to_string(), exception, domains });
+}
+
+fn scriptlet(list: &mut List, sites: &str, body: &str, exception: bool, trusted: bool) {
+    use crate::scriptlet::{Scriptlet, canonical, is_trusted, split};
+    let Some((name, args)) = split(body) else { return list.skip("unreadable") };
+    let Some(domains) = cosmetic_domains(sites) else {
+        return list.skip("site wildcard or address");
+    };
+    // `#@#+js()`: every scriptlet off on its sites.
+    if name.is_empty() {
+        if exception && !domains.include.is_empty() {
+            list.scriptlets.push(Scriptlet { name, args, exception, domains });
+        } else {
+            list.skip("unreadable");
+        }
+        return;
+    }
+    let Some(full) = canonical(&name) else {
+        let bare = name.strip_suffix(".js").unwrap_or(&name).to_string();
+        *list.missing_scriptlets.entry(bare).or_default() += 1;
+        return list.skip("scriptlet");
+    };
+    if is_trusted(full) && !trusted && !exception {
+        return list.skip("trusted scriptlet from a list not trusted");
+    }
+    list.scriptlets.push(Scriptlet { name: full.to_string(), args, exception, domains });
 }
 
 /// One site as filters name it: lowercase ASCII, no wildcard; None for what
@@ -654,7 +693,7 @@ mod tests {
 
     #[test]
     fn what_is_not_carried_is_counted() {
-        let text = "example.com##+js(set-constant, x, 1)\n\
+        let text = "example.com##+js(json-edit-fetch-response, x, 1)\n\
                     example.com##.x:has-text(Ad)\n\
                     ||a.example^$redirect=noop.js\n\
                     ||b.example^$removeparam=utm\n\

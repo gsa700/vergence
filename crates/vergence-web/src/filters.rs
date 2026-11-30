@@ -146,7 +146,8 @@ impl Manager {
         Ok(Manager(unsafe { (lib.webkit_user_content_manager_new)() }))
     }
 
-    pub(crate) fn raw(&self) -> GPointer {
+    /// WebKit's content manager (for the scriptlets' table).
+    pub fn raw(&self) -> GPointer {
         self.0
     }
 
@@ -160,6 +161,8 @@ impl Manager {
         unsafe { (lib().webkit_user_content_manager_remove_filter)(self.0, f.raw()) };
     }
 
+    /// Every filter taken out (the scriptlets' scripts are scriptlets.rs's,
+    /// chosen as each page starts loading).
     pub fn clear(&self) {
         // SAFETY: alive.
         unsafe { (lib().webkit_user_content_manager_remove_all_filters)(self.0) };

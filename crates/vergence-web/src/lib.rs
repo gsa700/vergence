@@ -22,6 +22,7 @@ pub mod page;
 mod platform;
 pub mod protection;
 pub mod repeat;
+pub mod scriptlets;
 pub mod sitedata;
 
 use std::cell::RefCell;

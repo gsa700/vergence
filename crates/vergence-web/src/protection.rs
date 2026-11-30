@@ -106,8 +106,9 @@ fn default_sources() -> Vec<Source> {
             .split(';')
             .filter_map(|part| part.split_once('='))
             .enumerate()
+            // A test list named "uBlock ..." stands for uBlock's own (trusted scriptlets).
             .map(|(i, (name, address))| Source {
-                id: format!("list-{i}"),
+                id: if name.trim().starts_with("uBlock") { format!("ublock-test-{i}") } else { format!("list-{i}") },
                 name: name.trim().to_string(),
                 address: address.trim().to_string(),
             })
@@ -527,6 +528,17 @@ pub struct Refreshed {
     pub error: String,
     /// How many of the person's own filters are in effect.
     pub mine: u32,
+    /// The scriptlet rules of every list, by the sites they run on.
+    pub scriptlets: Vec<vergence_filter::scriptlet::Group>,
+    /// Scriptlets the lists call that are not ours yet, by name, with how
+    /// many rules call each.
+    pub missing: std::collections::BTreeMap<String, u32>,
+}
+
+/// Whether a list may carry trusted scriptlets (which can rewrite any
+/// response): uBlock Origin's own lists, as uBlock does.
+pub fn trusted(id: &str) -> bool {
+    id.starts_with("ublock-")
 }
 
 /// The largest list taken (EasyList is about 2 MB).
@@ -544,7 +556,8 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
         let meta_path = paths.lists.join(format!("{}.meta", src.id));
         let mut meta = Meta::load(&meta_path);
         let mut text = std::fs::read_to_string(&text_path).ok();
-        let mut list = text.as_deref().map(vergence_filter::parse);
+        let parse = |t: &str| vergence_filter::parse_with(t, trusted(&src.id));
+        let mut list = text.as_deref().map(parse);
         let good_for = if meta.expires == 0 { DEFAULT_EXPIRES } else { meta.expires };
         if force || text.is_none() || now >= meta.fetched.saturating_add(good_for) {
             let mut headers = Vec::new();
@@ -563,7 +576,7 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
                 }
                 Ok(f) if f.status == 200 => {
                     let new_text = String::from_utf8_lossy(&f.body).into_owned();
-                    let new_list = vergence_filter::parse(&new_text);
+                    let new_list = parse(&new_text);
                     let before = list.as_ref().map_or(0, |l| l.carried());
                     if f.body.len() > MAX_LIST {
                         meta.error = "The list was too large; the last copy is kept.".into();
@@ -621,6 +634,12 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
         parsed.push(own);
     }
     let refs: Vec<_> = parsed.iter().collect();
+    out.scriptlets = vergence_filter::scriptlet::groups(&refs);
+    for l in &parsed {
+        for (name, n) in &l.missing_scriptlets {
+            *out.missing.entry(name.clone()).or_default() += n;
+        }
+    }
     let compiled = vergence_filter::compile(&refs, vergence_filter::compile::MAX_RULES);
     let digest = digest(&compiled.filters);
     let digest_path = paths.lists.join("compiled");

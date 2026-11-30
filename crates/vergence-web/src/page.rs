@@ -398,6 +398,13 @@ unsafe extern "C" fn on_load_failed(
 }
 
 unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) {
+    // Started or redirected (WEBKIT_LOAD_STARTED, _REDIRECTED): the page's
+    // scriptlets chosen for where it is going, before its document begins.
+    if event == 0 || event == 1 {
+        // SAFETY: the view WebKit passes; its address read at once.
+        let uri = unsafe { c_string((lib().webkit_web_view_get_uri)(web)) };
+        crate::scriptlets::for_page(web as usize, &uri);
+    }
     if event == 0 {
         push_change(Change::LoadStarted(web as usize));
     }

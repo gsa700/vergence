@@ -132,6 +132,9 @@ struct Guard {
     mine: u32,
     store: Option<Store>,
     filters: Vec<Rc<Filter>>,
+    /// A fingerprint of the scriptlet groups last handed over (handed again
+    /// only when they change).
+    scripts_from: u64,
     /// A refresh is running (on its thread, or WebKit compiling).
     busy: bool,
     /// Another was asked for meanwhile (forced, if any asked so).
@@ -222,6 +225,7 @@ impl Service {
             let manager = if policy.protection { Manager::new().ok() } else { None };
             let web = self.platform.web_view(Box::new(ServerHost::new(self.server.clone(), window)), manager.as_ref());
             web.set_scripts(policy.scripts);
+            vergence_web::scriptlets::manage(web.id(), manager.as_ref().map(Manager::raw));
             self.views.insert(
                 window,
                 View {
@@ -651,11 +655,18 @@ impl Service {
     }
 
     fn save_settings(&self) {
+        self.scriptlets_policy();
         if let Some(paths) = &self.guard.paths
             && let Err(e) = self.guard.settings.save(&paths.settings)
         {
             eprintln!("vergence-web: Protection's settings could not be kept: {e}");
         }
+    }
+
+    /// Where the scriptlets run: whether Protection is on, the sites it is off for.
+    fn scriptlets_policy(&self) {
+        let s = &self.guard.settings;
+        vergence_web::scriptlets::set_policy(s.on, s.sites_off.iter().cloned().collect());
     }
 
     /// Protection's filters put in or taken out of a view's manager, as its
@@ -751,6 +762,18 @@ impl Service {
         if !compiled.not_carried.is_empty() {
             eprintln!("vergence-web: Protection: WebKit cannot take {:?}", compiled.not_carried);
         }
+        // The scriptlets: made again only when their rules changed, then put
+        // in every view where Protection applies.
+        let from = scriptlets_digest(&r.scriptlets);
+        if from != s.guard.scripts_from {
+            vergence_web::debug(&format!(
+                "Protection: {} scriptlet groups; not ours yet: {:?}",
+                r.scriptlets.len(),
+                r.missing
+            ));
+            vergence_web::scriptlets::set_groups(r.scriptlets);
+            s.guard.scripts_from = from;
+        }
         if r.unchanged && !s.guard.filters.is_empty() {
             s.finish_refresh(None);
             return;
@@ -838,6 +861,7 @@ impl Service {
     /// server already has). Its program is told.
     fn close(&mut self, window: u32, ours: bool) {
         let Some(v) = self.views.remove(&window) else { return };
+        vergence_web::scriptlets::manage(v.web.id(), None);
         self.repeat.leave(window);
         if ours && v.joined {
             let _ = self.server.borrow_mut().send(&ClientMsg::Window(WinRequest::Destroy { window }));
@@ -1351,6 +1375,30 @@ fn fail(e: String) -> ! {
     std::process::exit(1);
 }
 
+/// A fingerprint of the scriptlet groups (FNV-1a over their sites and calls):
+/// whether they changed, not a guard against anyone.
+fn scriptlets_digest(groups: &[vergence_filter::scriptlet::Group]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |s: &str| {
+        for b in s.bytes().chain(std::iter::once(0)) {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    for g in groups {
+        g.allow.iter().for_each(|s| eat(s));
+        eat("|");
+        g.block.iter().for_each(|s| eat(s));
+        eat("|");
+        for (n, args) in &g.calls {
+            eat(n);
+            args.iter().for_each(|a| eat(a));
+        }
+        eat("#");
+    }
+    h.max(1)
+}
+
 /// The records at `pick` (indices into `records`, ascending), the rest dropped.
 fn take(records: Vec<sitedata::Record>, pick: &[usize]) -> Vec<sitedata::Record> {
     records.into_iter().enumerate().filter(|(i, _)| pick.contains(i)).map(|(_, r)| r).collect()
@@ -1425,6 +1473,7 @@ fn main() {
                 mine: 0,
                 store,
                 filters: Vec::new(),
+                scripts_from: 0,
                 busy: false,
                 again: None,
             }
@@ -1435,6 +1484,7 @@ fn main() {
         leaving: Vec::new(),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
+    service.borrow().scriptlets_policy();
     // Cookies: tracking prevention with Protection; with no pages open yet,
     // what should not have outlived the last session (or this service) goes.
     {
