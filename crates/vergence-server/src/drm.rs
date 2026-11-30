@@ -1492,7 +1492,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     } else if crtc.0 == 0 {
         match s.drm() {
             Some(out) => out
-                .render_frame(&mut b.renderer, &elements, clear, FrameFlags::DEFAULT)
+                .render_frame(&mut b.renderer, &elements, clear, scanout_flags())
                 .map(|r| if r.is_empty { Relayed::Nothing } else { Relayed::Shown })
                 .map_err(|e| format!("{e:?}")),
             None => Err("not a monitor".to_string()),
@@ -3028,4 +3028,14 @@ fn read_region(
     let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).map_err(|e| e.to_string())?;
     let bytes = renderer.map_texture(&mapping).map_err(|e| e.to_string())?;
     Ok(bytes.to_vec())
+}
+
+/// What the display hardware may show by itself, without composing it:
+/// a window filling the screen (primary plane) and the pointer (cursor
+/// plane), but not overlay planes. A web page's video frames (GPU buffers)
+/// went to an overlay under a hole in the composed image, where the pointer
+/// once drawn into that image stayed as a still copy over the video until
+/// something else redrew the spot.
+fn scanout_flags() -> FrameFlags {
+    FrameFlags::DEFAULT & !FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT
 }
