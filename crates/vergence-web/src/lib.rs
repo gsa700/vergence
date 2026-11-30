@@ -26,6 +26,7 @@ pub mod report;
 pub mod scriptlets;
 pub mod sitedata;
 pub mod trails;
+pub mod watches;
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint};
@@ -133,6 +134,9 @@ pub enum Change {
     /// for it, its address, and whether the engine plays that type (so the
     /// file is at fault).
     MediaUnsupported(usize, String, String, bool),
+    /// Our watcher's words from a page (watches.rs): a selection's path and
+    /// text, or a watched page's text.
+    WatchText(usize, String),
     /// A download waiting for a destination.
     Download(page::Download),
     /// A download's progress, by [`page::Download::id`].

@@ -161,6 +161,8 @@ pub struct Paths {
     pub report: PathBuf,
     /// The trails (trails.rs).
     pub trails: PathBuf,
+    /// The watched pages (watches.rs).
+    pub watches: PathBuf,
 }
 
 impl Paths {
@@ -176,6 +178,7 @@ impl Paths {
             store: data.join("filters"),
             report: data.join("blocked"),
             trails: data.join("trails"),
+            watches: data.join("watches"),
         })
     }
 }
@@ -720,6 +723,7 @@ mod tests {
             mine: d.join("mine"),
             report: d.join("blocked"),
             trails: d.join("trails"),
+            watches: d.join("watches"),
         }
     }
 

@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vergence_protocol::web::{
-    Connection, EditCommand, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem, TrailInfo,
-    WebEvent, WebRequest,
+    Connection, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem,
+    TrailInfo, WatchInfo, WebEvent, WebRequest,
 };
 use vergence_ui::Waker;
 
@@ -90,6 +90,8 @@ pub struct Facts {
     /// asked); the closed ones last found, and the words they were found by.
     pub trails: Option<(Vec<TrailInfo>, u32)>,
     pub found_trails: Option<(String, Vec<TrailInfo>)>,
+    /// The watched pages as last told (none yet: not asked).
+    pub watches: Option<Vec<WatchInfo>>,
 }
 
 /// What Protection blocked over the last `days` days: in all, and by the
@@ -157,6 +159,8 @@ struct Inner {
     /// The keyboard to the page (true) or back to the window (false), asked
     /// and not yet told the server.
     keys_wanted: Option<bool>,
+    /// Its right-click menu offers Watch This Part.
+    offer_watch: bool,
 }
 
 /// A web view: a handle the program keeps, shown where `web_view(&handle)`
@@ -193,6 +197,7 @@ impl WebView {
             joined: false,
             waker: None,
             keys_wanted: None,
+            offer_watch: false,
         })))
     }
 
@@ -335,6 +340,45 @@ impl WebView {
 
     pub fn close_trail(&self, trail: u64) {
         self.ask(WebRequest::CloseTrail { trail });
+    }
+
+    /// The page watched, whole or the part selected; told with
+    /// WebEvent::Watching.
+    pub fn watch(&self, part: bool) {
+        self.ask(WebRequest::Watch { view: VIEW, part });
+    }
+
+    /// The page's right-click menu offers Watch This Part where text is
+    /// selected (a browser's tabs; not a message's view).
+    pub fn offer_watch(&self, on: bool) {
+        self.0.borrow_mut().offer_watch = on;
+    }
+
+    pub(crate) fn offers_watch(&self) -> bool {
+        self.0.borrow().offer_watch
+    }
+
+    /// Every watch, told as [`Facts::watches`] (and again whenever one changes).
+    pub fn watches(&self) {
+        self.ask(WebRequest::Watches);
+    }
+
+    pub fn set_watch(&self, watch: u64, every: Every, notify: bool) {
+        self.ask(WebRequest::SetWatch { watch, every, notify });
+    }
+
+    pub fn unwatch(&self, watch: u64) {
+        self.ask(WebRequest::Unwatch { watch });
+    }
+
+    /// Every watch read now, due or not.
+    pub fn check_watches(&self) {
+        self.ask(WebRequest::CheckWatches);
+    }
+
+    /// The changes shown were looked at.
+    pub fn seen_watches(&self) {
+        self.ask(WebRequest::SeenWatches);
     }
 
     pub fn site_data_status(&self) {
@@ -536,6 +580,7 @@ impl WebView {
                 WebEvent::Fullscreen { on, .. } => f.fullscreen = *on,
                 WebEvent::Playing { audio, muted, .. } => (f.playing, f.muted) = (*audio, *muted),
                 WebEvent::Blocked { count, .. } => f.blocked = *count,
+                WebEvent::Watches { watches } => f.watches = Some(watches.clone()),
                 WebEvent::Trails { query, trails, closed } => {
                     if query.is_empty() {
                         f.trails = Some((trails.clone(), *closed));

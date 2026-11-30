@@ -61,6 +61,16 @@ fn cursor_shape(name: &str) -> u16 {
     }
 }
 
+/// What a view nobody sees draws into: nothing (a watched page read in the
+/// background, watches.rs).
+pub struct NoHost;
+
+impl Host for NoHost {
+    fn frame(&mut self, _: Frame) {}
+    fn gpu_frame(&mut self, _: GpuFrame) {}
+    fn cursor(&mut self, _: &str) {}
+}
+
 impl ServerHost {
     pub fn new(client: Rc<RefCell<Client>>, window: u32) -> ServerHost {
         ServerHost { client, window, picture: None, cursor: 1 }

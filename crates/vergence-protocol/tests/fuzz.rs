@@ -379,14 +379,24 @@ fn window_messages_with_descriptors() {
 mod web {
     use super::{Rng, iters, mutate};
     use vergence_protocol::web::{
-        DialogKind, EditCommand, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem,
-        TrailInfo, WebEvent, WebRequest,
+        DialogKind, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem,
+        TrailInfo, WatchInfo, WebEvent, WebRequest,
     };
     use vergence_protocol::wire::FrameReader;
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(39) {
+        match rng.below(45) {
+            39 => WebRequest::Watch { view, part: rng.below(2) == 0 },
+            40 => WebRequest::Watches,
+            41 => WebRequest::SetWatch {
+                watch: rng.next(),
+                every: [Every::Hour, Every::Day, Every::Week][rng.below(3)],
+                notify: rng.below(2) == 0,
+            },
+            42 => WebRequest::Unwatch { watch: rng.next() },
+            43 => WebRequest::CheckWatches,
+            44 => WebRequest::SeenWatches,
             34 => WebRequest::BlockedReport,
             35 => WebRequest::Trails { query: rng.string(40) },
             36 => WebRequest::ResumeTrail { view, trail: rng.next() },
@@ -459,7 +469,26 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(32) {
+        match rng.below(34) {
+            32 => WebEvent::Watching { view, watch: rng.next(), part: rng.string(40), error: rng.string(20) },
+            33 => WebEvent::Watches {
+                watches: (0..rng.below(3))
+                    .map(|_| WatchInfo {
+                        id: rng.next(),
+                        uri: rng.string(80),
+                        title: rng.string(40),
+                        part: rng.string(40),
+                        every: [Every::Hour, Every::Day, Every::Week][rng.below(3)],
+                        notify: rng.below(2) == 0,
+                        checked: rng.next(),
+                        changed: rng.next(),
+                        before: rng.string(60),
+                        after: rng.string(60),
+                        seen: rng.below(2) == 0,
+                        error: rng.string(20),
+                    })
+                    .collect(),
+            },
             31 => WebEvent::Trails {
                 query: rng.string(20),
                 closed: rng.next() as u32,

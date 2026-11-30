@@ -23,7 +23,7 @@
 //! Start reading: `Navigate::view`, then `woken` (what pages said).
 
 use std::cell::Cell;
-use vergence_protocol::web::{Keep, Policy, ProtectionState, WebEvent};
+use vergence_protocol::web::{Every, Keep, Policy, ProtectionState, WebEvent};
 use vergence_ui::{AppCommand as C, Bar, BarTab, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
 
@@ -51,6 +51,7 @@ mod cmd {
     pub const ABOUT: u32 = 5;
     pub const ADDRESS: u32 = 6;
     pub const SETTINGS: u32 = 7;
+    pub const WATCH: u32 = 8;
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +91,16 @@ enum Msg {
     RenameText(String),
     RenameDone,
     FindTrails(String),
+    /// A watched page opened in the front tab; a watch read hourly, daily
+    /// or weekly and notified or not; unwatched; every watch read now; the
+    /// list of every watch opened or closed.
+    OpenWatched(String),
+    SetWatch(u64, Every, bool),
+    Unwatch(u64),
+    CheckNow,
+    WatchList,
+    /// The note under the toolbar (a page watched, or why not) closed, by tab.
+    CloseNote(u32),
 }
 
 struct Tab {
@@ -106,6 +117,9 @@ struct Tab {
     unplayable: Option<Unplayable>,
     /// The bar was closed: not shown again until the page changes.
     unplayable_closed: bool,
+    /// What was said of watching its page (watching now, or why not), shown
+    /// in a note under the toolbar until closed or the page changes.
+    note: Option<String>,
     /// It shows the start page: nothing has been opened in it yet (its view
     /// has loaded nothing, so no web process runs for it and nothing is
     /// fetched).
@@ -148,6 +162,8 @@ struct Navigate {
     just_on: bool,
     /// How far the start page's hints have done their work.
     hints: Hints,
+    /// The start page's list of every watch is open.
+    watch_list: bool,
     /// The trail being renamed and the name typed; the field takes the
     /// keyboard when it opens.
     renaming: Option<(u64, String)>,
@@ -181,6 +197,7 @@ impl Navigate {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| Hints::parse(&t))
                 .unwrap_or_default(),
+            watch_list: false,
             renaming: None,
             to_rename: false,
             trail_query: String::new(),
@@ -227,6 +244,7 @@ impl Navigate {
     fn open_tab(&mut self, uri: Option<&str>) {
         // A tab's pages gather into trails (a private window's would not).
         let web = WebView::new(Policy { trails: true, ..Policy::default() });
+        web.offer_watch(true);
         // Protection's state, for the shield's panel (told again when it changes).
         web.protection_status();
         web.site_data_status();
@@ -242,6 +260,7 @@ impl Navigate {
                 // with what Protection blocked lately.
                 web.blocked_report();
                 web.trails("");
+                web.watches();
                 self.sites_open = false;
                 self.just_on = false;
                 self.renaming = None;
@@ -261,6 +280,7 @@ impl Navigate {
             asks: Vec::new(),
             unplayable: None,
             unplayable_closed: false,
+            note: None,
             start: uri.is_none(),
         });
         self.front = id;
@@ -341,6 +361,16 @@ impl Navigate {
             if let Some(w) = &l.settings {
                 w.wake();
             }
+        }
+    }
+
+    /// The front tab leaves its start page: the changes it showed were
+    /// looked at.
+    fn leave_start(&self) {
+        if let Some(t) = self.front_tab().filter(|t| t.start)
+            && t.web.facts().watches.is_some_and(|w| w.iter().any(|w| !w.seen))
+        {
+            t.web.seen_watches();
         }
     }
 
@@ -510,6 +540,26 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
         .width(Length::Fixed(PANEL_W))
         .name("Protection panel")
         .over_pages()
+}
+
+/// The note under the toolbar: what was said of watching the page.
+fn note_bar(tab: u32, words: String, t: &Theme) -> Element<Msg> {
+    panel(
+        row(vec![
+            label(words).wrap().width(Length::FILL),
+            vergence_widgets::button(label("Close")).name("Close the watch note").on_press(Msg::CloseNote(tab)),
+        ])
+        .spacing(10.0)
+        .align(vergence_widgets::Align::Center)
+        .width(Length::FILL),
+    )
+    .color(t.card)
+    .edge(t.line, 1.0)
+    .radius(10.0)
+    .padding(Padding::hv(8.0, 14.0))
+    .width(Length::FILL)
+    .name("Watch note")
+    .over_pages()
 }
 
 /// What a page asks to do, as the permission bar says it.
@@ -778,6 +828,7 @@ impl Program for Navigate {
                     if start {
                         t.web.blocked_report();
                         t.web.trails("");
+                        t.web.watches();
                     }
                     self.to_address = start;
                 }
@@ -890,6 +941,13 @@ impl Program for Navigate {
             }
             None => space().height(Length::Fixed(0.0)),
         };
+        // What was said of watching the front page.
+        let watch_note = match self.front_tab().and_then(|tab| tab.note.clone().map(|n| (tab.id, n))) {
+            Some((id, n)) => {
+                panel(note_bar(id, n, t)).padding(Padding { top: 6.0, bottom: 0.0, left: 10.0, right: 10.0 })
+            }
+            None => space().height(Length::Fixed(0.0)),
+        };
         if self.fullscreen {
             return stack(pages).width(Length::FILL).height(Length::FILL);
         }
@@ -905,6 +963,7 @@ impl Program for Navigate {
                     just_on: self.just_on,
                 };
                 let found = facts.found_trails.as_ref().filter(|(q, _)| *q == self.trail_query.trim());
+                let watches = start::WatchesView { watches: facts.watches.as_deref(), list_open: self.watch_list };
                 let trails = start::TrailsView {
                     open: facts.trails.as_ref().map(|(open, _)| open.as_slice()),
                     closed: facts.trails.as_ref().map_or(0, |(_, closed)| *closed),
@@ -912,7 +971,7 @@ impl Program for Navigate {
                     found: found.map(|(_, f)| f.as_slice()),
                     renaming: self.renaming.as_ref().map(|(id, text)| (*id, text.as_str())),
                 };
-                start::start_page(&report, &trails, self.hints, t.top, t)
+                start::start_page(&report, &watches, &trails, self.hints, t.top, t)
             }
             None => space().height(Length::Fixed(0.0)),
         };
@@ -920,6 +979,7 @@ impl Program for Navigate {
             nav_toolbar(tools, t),
             asking,
             codec_note,
+            watch_note,
             shield_panel,
             space().height(Length::FILL),
             hovered,
@@ -943,6 +1003,7 @@ impl Program for Navigate {
                 self.typing = true;
             }
             Msg::Go => {
+                self.leave_start();
                 if !self.address.trim().is_empty() {
                     self.count_hint(|h| h.searches = h.searches.saturating_add(1));
                 }
@@ -981,6 +1042,7 @@ impl Program for Navigate {
                 self.just_on = on;
             }
             Msg::Resume(id) => {
+                self.leave_start();
                 let front = self.front;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
                     tab.start = false;
@@ -1027,6 +1089,27 @@ impl Program for Navigate {
                     && let Some(w) = web
                 {
                     w.trails(q);
+                }
+            }
+            Msg::OpenWatched(uri) => {
+                self.leave_start();
+                let front = self.front;
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
+                    tab.start = false;
+                    tab.web.load(&uri);
+                    tab.web.take_keys(true);
+                }
+                self.address = uri;
+                self.typing = false;
+                self.let_go = true;
+            }
+            Msg::SetWatch(id, every, notify) => web.iter().for_each(|w| w.set_watch(id, every, notify)),
+            Msg::Unwatch(id) => web.iter().for_each(|w| w.unwatch(id)),
+            Msg::CheckNow => web.iter().for_each(WebView::check_watches),
+            Msg::WatchList => self.watch_list = !self.watch_list,
+            Msg::CloseNote(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.note = None;
                 }
             }
             Msg::ReportSites => {
@@ -1103,8 +1186,10 @@ impl Program for Navigate {
                         // Gone to another site: what the last one asked is moot.
                         let host = vergence_browser::host_of(&uri);
                         tab.asks.retain(|(_, _, origin)| vergence_browser::host_of(origin) == host);
-                        // A new page: what the last could not play is moot.
+                        // A new page: what the last could not play is moot,
+                        // and what was said of watching it.
                         tab.unplayable = None;
+                        tab.note = None;
                         tab.unplayable_closed = false;
                         // Something opened in it (by Navigate or the page): no
                         // longer the start page.
@@ -1116,6 +1201,16 @@ impl Program for Navigate {
                         }
                     }
                     WebEvent::NewViewRequested { uri, .. } => open.push(uri),
+                    WebEvent::Watching { part, error, .. } => {
+                        tab.note = Some(if !error.is_empty() {
+                            format!("This could not be watched: {error}.")
+                        } else if part.is_empty() {
+                            "Watching this page: what changes on it shows on the start page.".to_string()
+                        } else {
+                            let part: String = part.lines().next().unwrap_or("").chars().take(60).collect();
+                            format!("Watching \u{201c}{part}\u{201d}: when it changes, it shows on the start page.")
+                        });
+                    }
                     // Said once a page: the first that cannot play, or a later
                     // one that names its codec where the first could not.
                     WebEvent::MediaUnsupported { src, kind, playable, .. } => {
@@ -1241,6 +1336,7 @@ impl Program for Navigate {
                 C::role(cmd::CLOSE_TAB, Role::CloseTab),
                 C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
                 C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
+                C::own(cmd::WATCH, "View", "Watch This Page", ""),
                 C::role(cmd::SETTINGS, Role::Settings),
                 C::role(cmd::ABOUT, Role::About),
             ],
@@ -1259,6 +1355,11 @@ impl Program for Navigate {
             cmd::RELOAD => {
                 if let Some(t) = self.front_tab() {
                     t.web.reload();
+                }
+            }
+            cmd::WATCH => {
+                if let Some(t) = self.front_tab().filter(|t| !t.start) {
+                    t.web.watch(false);
                 }
             }
             cmd::ADDRESS => {

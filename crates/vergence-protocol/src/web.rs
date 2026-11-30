@@ -52,6 +52,10 @@
 //! Version 10 (start page milestone 1, Trails): a view's policy says whether
 //! its pages make trails (pages gathered by task); trails asked for, open or
 //! closed ones found by words, resumed in a view, renamed and closed.
+//! Version 11 (start page milestone 1, What changed): a view's page, or the
+//! part of it selected, watched; the watches told with what changed since
+//! they were last looked at; one checked hourly, daily or weekly, with a
+//! notification or not; unwatched; all checked now; the changes marked seen.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -65,7 +69,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -114,6 +118,73 @@ pub struct TrailInfo {
     /// Closed: in the archive, found by words, not shown with the open ones.
     pub closed: bool,
 }
+
+/// How often a watched page is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Every {
+    Hour,
+    #[default]
+    Day,
+    Week,
+}
+
+impl Every {
+    pub fn to_wire(self) -> u8 {
+        match self {
+            Every::Hour => 0,
+            Every::Day => 1,
+            Every::Week => 2,
+        }
+    }
+
+    pub fn from_wire(v: u8) -> Result<Every, WireError> {
+        Ok(match v {
+            0 => Every::Hour,
+            1 => Every::Day,
+            2 => Every::Week,
+            _ => return Err(WireError::BadValue("every")),
+        })
+    }
+
+    /// Its length in seconds.
+    pub fn seconds(self) -> u64 {
+        match self {
+            Every::Hour => 3600,
+            Every::Day => 86_400,
+            Every::Week => 7 * 86_400,
+        }
+    }
+}
+
+/// A watched page, or part of one (version 11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchInfo {
+    pub id: u64,
+    pub uri: String,
+    /// The page's title when last seen.
+    pub title: String,
+    /// The part watched, as its text read when it was chosen (empty: the
+    /// whole page).
+    pub part: String,
+    pub every: Every,
+    /// A notification when it changes (else the start page only).
+    pub notify: bool,
+    /// When it was last checked, and last changed (seconds since 1970; 0: never).
+    pub checked: u64,
+    pub changed: u64,
+    /// What changed, as it was and as it is now (for a whole page, the
+    /// lines that went and came), shown until marked seen.
+    pub before: String,
+    pub after: String,
+    pub seen: bool,
+    /// Why the last check failed ("": it did not).
+    pub error: String,
+}
+
+/// The most watches one [`WebEvent::Watches`] carries, and the longest a
+/// change's text is told.
+pub const MAX_WATCHES: usize = 200;
+pub const MAX_CHANGE_TEXT: usize = 2000;
 
 /// The most trails one [`WebEvent::Trails`] carries, and pages a trail.
 pub const MAX_TRAILS: usize = 50;
@@ -486,6 +557,27 @@ pub enum WebRequest {
     CloseTrail {
         trail: u64,
     },
+    /// The view's page watched, whole (`part` false) or the part of it
+    /// selected now; told with [`WebEvent::Watching`] (version 11).
+    Watch {
+        view: u32,
+        part: bool,
+    },
+    /// Every watch, told with [`WebEvent::Watches`] (version 11).
+    Watches,
+    /// How often a watch is checked, and whether a change is notified.
+    SetWatch {
+        watch: u64,
+        every: Every,
+        notify: bool,
+    },
+    Unwatch {
+        watch: u64,
+    },
+    /// Every watch checked now, not waiting until it is due.
+    CheckWatches,
+    /// The changes shown were looked at: no longer new.
+    SeenWatches,
     /// The view's sound muted or not (version 7).
     Mute {
         view: u32,
@@ -630,6 +722,13 @@ pub enum WebEvent {
     /// ones (`query` empty) or the closed ones found; `closed`: how many
     /// closed trails there are in all.
     Trails { query: String, trails: Vec<TrailInfo>, closed: u32 },
+    /// A view's page, or part, is watched now (version 11): `watch` its
+    /// number, `part` the text of the part (empty: the whole page); or why
+    /// not (`error`: nothing selected, a page that cannot be watched).
+    Watching { view: u32, watch: u64, part: String, error: String },
+    /// Every watch, most recently changed first (version 11): as asked, and
+    /// to every program whenever a check finds a change.
+    Watches { watches: Vec<WatchInfo> },
 }
 
 /// The most sites a [`WebEvent::BlockedReport`] names.
@@ -674,6 +773,12 @@ mod op {
     pub const RESUME_TRAIL: u16 = 36;
     pub const RENAME_TRAIL: u16 = 37;
     pub const CLOSE_TRAIL: u16 = 38;
+    pub const WATCH: u16 = 39;
+    pub const WATCHES_ASK: u16 = 40;
+    pub const SET_WATCH: u16 = 41;
+    pub const UNWATCH: u16 = 42;
+    pub const CHECK_WATCHES: u16 = 43;
+    pub const SEEN_WATCHES: u16 = 44;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -707,6 +812,8 @@ mod op {
     pub const MEDIA_UNSUPPORTED: u16 = 129;
     pub const BLOCKED_REPORT: u16 = 130;
     pub const TRAILS: u16 = 131;
+    pub const WATCHING: u16 = 132;
+    pub const WATCHES: u16 = 133;
 }
 
 impl WebRequest {
@@ -848,6 +955,24 @@ impl WebRequest {
                 e.u64(*trail);
                 e
             }
+            WebRequest::Watch { view, part } => {
+                let mut e = Encoder::frame(op::WATCH);
+                e.u32(*view).bool(*part);
+                e
+            }
+            WebRequest::Watches => Encoder::frame(op::WATCHES_ASK),
+            WebRequest::SetWatch { watch, every, notify } => {
+                let mut e = Encoder::frame(op::SET_WATCH);
+                e.u64(*watch).u8(every.to_wire()).bool(*notify);
+                e
+            }
+            WebRequest::Unwatch { watch } => {
+                let mut e = Encoder::frame(op::UNWATCH);
+                e.u64(*watch);
+                e
+            }
+            WebRequest::CheckWatches => Encoder::frame(op::CHECK_WATCHES),
+            WebRequest::SeenWatches => Encoder::frame(op::SEEN_WATCHES),
             WebRequest::Mute { view, muted } => {
                 let mut e = Encoder::frame(op::MUTE);
                 e.u32(*view).bool(*muted);
@@ -919,6 +1044,14 @@ impl WebRequest {
             op::RESUME_TRAIL => WebRequest::ResumeTrail { view: d.u32()?, trail: d.u64()? },
             op::RENAME_TRAIL => WebRequest::RenameTrail { trail: d.u64()?, name: d.str()? },
             op::CLOSE_TRAIL => WebRequest::CloseTrail { trail: d.u64()? },
+            op::WATCH => WebRequest::Watch { view: d.u32()?, part: d.bool()? },
+            op::WATCHES_ASK => WebRequest::Watches,
+            op::SET_WATCH => {
+                WebRequest::SetWatch { watch: d.u64()?, every: Every::from_wire(d.u8()?)?, notify: d.bool()? }
+            }
+            op::UNWATCH => WebRequest::Unwatch { watch: d.u64()? },
+            op::CHECK_WATCHES => WebRequest::CheckWatches,
+            op::SEEN_WATCHES => WebRequest::SeenWatches,
             op::MUTE => WebRequest::Mute { view: d.u32()?, muted: d.bool()? },
             op::LEAVE_FULLSCREEN => WebRequest::LeaveFullscreen { view: d.u32()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
@@ -1063,6 +1196,22 @@ impl WebEvent {
             WebEvent::Playing { view, audio, muted } => {
                 let mut e = Encoder::frame(op::PLAYING);
                 e.u32(*view).bool(*audio).bool(*muted);
+                e
+            }
+            WebEvent::Watching { view, watch, part, error } => {
+                let mut e = Encoder::frame(op::WATCHING);
+                e.u32(*view).u64(*watch).str(part).str(error);
+                e
+            }
+            WebEvent::Watches { watches } => {
+                let mut e = Encoder::frame(op::WATCHES);
+                e.count(watches.len().min(MAX_WATCHES));
+                let cut = |s: &str| -> String { s.chars().take(MAX_CHANGE_TEXT).collect() };
+                for w in watches.iter().take(MAX_WATCHES) {
+                    e.u64(w.id).str(&w.uri).str(&w.title).str(&cut(&w.part)).u8(w.every.to_wire()).bool(w.notify);
+                    e.u64(w.checked).u64(w.changed).str(&cut(&w.before)).str(&cut(&w.after)).bool(w.seen);
+                    e.str(&w.error);
+                }
                 e
             }
             WebEvent::Trails { query, trails, closed } => {
@@ -1329,6 +1478,35 @@ impl WebEvent {
                 }
                 WebEvent::Trails { query, trails, closed }
             }
+            op::WATCHING => WebEvent::Watching { view: d.u32()?, watch: d.u64()?, part: d.str()?, error: d.str()? },
+            op::WATCHES => {
+                let n = d.count(46)?;
+                if n > MAX_WATCHES {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut watches = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let (id, uri, title, part) = (d.u64()?, d.str()?, d.str()?, d.str()?);
+                    let (every, notify) = (Every::from_wire(d.u8()?)?, d.bool()?);
+                    let (checked, changed, before, after, seen) = (d.u64()?, d.u64()?, d.str()?, d.str()?, d.bool()?);
+                    let error = d.str()?;
+                    watches.push(WatchInfo {
+                        id,
+                        uri,
+                        title,
+                        part,
+                        every,
+                        notify,
+                        checked,
+                        changed,
+                        before,
+                        after,
+                        seen,
+                        error,
+                    });
+                }
+                WebEvent::Watches { watches }
+            }
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -1343,7 +1521,9 @@ impl WebEvent {
             | WebEvent::SiteData { .. }
             | WebEvent::BlockedReport { .. }
             | WebEvent::Trails { .. }
+            | WebEvent::Watches { .. }
             | WebEvent::MyFilters { .. } => None,
+            WebEvent::Watching { view, .. } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -1581,6 +1761,13 @@ mod tests {
             WebRequest::ResumeTrail { view: 1, trail: u64::MAX },
             WebRequest::RenameTrail { trail: 7, name: "Power supplies".into() },
             WebRequest::CloseTrail { trail: 7 },
+            WebRequest::Watch { view: 1, part: true },
+            WebRequest::Watches,
+            WebRequest::SetWatch { watch: 4, every: Every::Hour, notify: true },
+            WebRequest::SetWatch { watch: 4, every: Every::Week, notify: false },
+            WebRequest::Unwatch { watch: 4 },
+            WebRequest::CheckWatches,
+            WebRequest::SeenWatches,
             WebRequest::Load { view: 1, uri: "https://example.org/a b?c=d#é".into() },
             WebRequest::LoadHtml { view: 2, html: "<p>Hi</p>".into(), base: "about:blank".into() },
             WebRequest::Back { view: 1 },
@@ -1754,6 +1941,24 @@ mod tests {
                     closed: false,
                 }],
                 closed: 12,
+            },
+            WebEvent::Watching { view: 1, watch: 4, part: "$1,099.99".into(), error: String::new() },
+            WebEvent::Watching { view: 1, watch: 0, part: String::new(), error: "nothing is selected".into() },
+            WebEvent::Watches {
+                watches: vec![WatchInfo {
+                    id: 4,
+                    uri: "https://shop.example/rm1000x".into(),
+                    title: "RM1000x".into(),
+                    part: "$199.99".into(),
+                    every: Every::Day,
+                    notify: false,
+                    checked: 1_800_000_000,
+                    changed: 1_799_990_000,
+                    before: "$199.99".into(),
+                    after: "$179.99".into(),
+                    seen: false,
+                    error: String::new(),
+                }],
             },
         ] {
             assert_eq!(WebEvent::decode(&frame(&m.encode().unwrap())).unwrap(), m);

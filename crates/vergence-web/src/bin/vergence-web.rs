@@ -45,13 +45,14 @@ use vergence_protocol::{
 use vergence_web::{
     Change, Platform, WebView,
     filters::{Filter, Manager, Store},
-    host::{ServerHost, handle_event},
+    host::{NoHost, ServerHost, handle_event},
     page::{Dialog, Download, OptionMenu, Permission},
     protection::{self, Paths, Settings},
     repeat::KeyRepeat,
     report::{self, Report},
     sitedata,
     trails::{self, Trails},
+    watches::{self, Watches},
 };
 
 /// How long after a site's last page goes before its data is forgotten, when
@@ -199,7 +200,32 @@ struct Service {
     /// Pages a trail's page asked to open in a new view (a link to a new
     /// tab), and when: the view the program opens for one joins the trail.
     children: Vec<(String, u64, Instant)>,
+    /// The watched pages, changed since last written, and when that was.
+    watches: Watches,
+    watches_changed: bool,
+    watches_saved: Instant,
+    /// Watches being read now, and those waiting their turn.
+    checks: Vec<Check>,
+    queue: Vec<u64>,
+    /// Selections asked for watching: the view's WebKit id, its program and
+    /// number, its page and title, when asked.
+    selecting: Vec<(usize, u64, u32, String, String, Instant)>,
 }
+
+/// A watched page being read, in a view nobody sees.
+struct Check {
+    watch: u64,
+    web: WebView,
+    /// Its content manager (Protection's filters and our watcher in it).
+    _manager: Option<Manager>,
+    started: Instant,
+    /// When it was seen loaded, and when it was asked for its text.
+    loaded: Option<Instant>,
+    asked: Option<Instant>,
+}
+
+/// Watches read at once at most (each a page process).
+const CHECKS_AT_ONCE: usize = 2;
 
 /// Seconds since 1970.
 fn now_secs() -> u64 {
@@ -498,6 +524,70 @@ impl Service {
                 }
                 return true;
             }
+            WebRequest::Watch { view, part } => {
+                let Some(v) = self.window_of(program, view).and_then(|w| self.views.get(&w)) else { return true };
+                let (uri, title) = (v.web.uri(), v.web.title().unwrap_or_default());
+                let refuse = |why: &str| WebEvent::Watching { view, watch: 0, part: String::new(), error: why.into() };
+                if !trails::kept(&uri) {
+                    self.send(program, &refuse("this page cannot be watched"));
+                } else if part && v.manager.is_none() {
+                    self.send(program, &refuse("a part of this page cannot be watched"));
+                } else if part {
+                    let id = v.web.id();
+                    v.web.run_isolated(&watches::selection_script(vergence_web::scriptlets::WATCH_HANDLER));
+                    self.selecting.retain(|s| s.5.elapsed() < Duration::from_secs(10));
+                    self.selecting.push((id, program, view, uri, title, Instant::now()));
+                } else {
+                    match self.watches.add(&uri, &title, "", "", "", now_secs()) {
+                        Some(watch) => {
+                            self.watches_changed = true;
+                            self.send(
+                                program,
+                                &WebEvent::Watching { view, watch, part: String::new(), error: String::new() },
+                            );
+                            self.tell_watches();
+                        }
+                        None => self.send(program, &refuse("too many pages are watched")),
+                    }
+                }
+                return true;
+            }
+            WebRequest::Watches => {
+                let e = self.watches_event();
+                self.send(program, &e);
+                return true;
+            }
+            WebRequest::SetWatch { watch, every, notify } => {
+                if self.watches.set(watch, every, notify) {
+                    self.watches_changed = true;
+                    self.tell_watches();
+                }
+                return true;
+            }
+            WebRequest::Unwatch { watch } => {
+                if self.watches.remove(watch) {
+                    self.watches_changed = true;
+                    self.queue.retain(|w| *w != watch);
+                    self.checks.retain(|c| c.watch != watch);
+                    self.tell_watches();
+                }
+                return true;
+            }
+            WebRequest::CheckWatches => {
+                for w in self.watches.due(now_secs(), true) {
+                    if !self.queue.contains(&w) && !self.checks.iter().any(|c| c.watch == w) {
+                        self.queue.push(w);
+                    }
+                }
+                return true;
+            }
+            WebRequest::SeenWatches => {
+                if self.watches.seen_all() {
+                    self.watches_changed = true;
+                    self.tell_watches();
+                }
+                return true;
+            }
             WebRequest::BlockedReport => {
                 let today = report::today();
                 self.guard.report_changed |= self.guard.report.prune(today);
@@ -576,6 +666,12 @@ impl Service {
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::CloseTrail { .. }
+            | WebRequest::Watch { .. }
+            | WebRequest::Watches
+            | WebRequest::SetWatch { .. }
+            | WebRequest::Unwatch { .. }
+            | WebRequest::CheckWatches
+            | WebRequest::SeenWatches
             | WebRequest::SetSiteAutoplay { .. } => unreachable!("handled above"),
         };
         let Some(window) = self.window_of(program, number) else {
@@ -668,6 +764,12 @@ impl Service {
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::CloseTrail { .. }
+            | WebRequest::Watch { .. }
+            | WebRequest::Watches
+            | WebRequest::SetWatch { .. }
+            | WebRequest::Unwatch { .. }
+            | WebRequest::CheckWatches
+            | WebRequest::SeenWatches
             | WebRequest::SetSiteAutoplay { .. } => {}
         }
         true
@@ -810,6 +912,186 @@ impl Service {
         {
             eprintln!("vergence-web: what Protection blocked could not be kept: {e}");
         }
+    }
+
+    fn watches_event(&self) -> WebEvent {
+        let watches = self
+            .watches
+            .all()
+            .into_iter()
+            .take(web::MAX_WATCHES)
+            .map(|w| web::WatchInfo {
+                id: w.id,
+                uri: w.uri.clone(),
+                title: w.title.clone(),
+                part: w.part.clone(),
+                every: w.every,
+                notify: w.notify,
+                checked: w.checked,
+                changed: w.changed,
+                before: w.before.clone(),
+                after: w.after.clone(),
+                seen: w.seen,
+                error: w.error.clone(),
+            })
+            .collect();
+        WebEvent::Watches { watches }
+    }
+
+    /// The watches to every program that said hello (one changed).
+    fn tell_watches(&mut self) {
+        let e = self.watches_event();
+        let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
+        for p in programs {
+            self.send(p, &e);
+        }
+    }
+
+    fn save_watches(&mut self, now: bool) {
+        if !self.watches_changed || !now && self.watches_saved.elapsed() < Duration::from_secs(60) {
+            return;
+        }
+        self.watches_changed = false;
+        self.watches_saved = Instant::now();
+        if let Some(paths) = &self.guard.paths
+            && let Err(e) = self.watches.save(&paths.watches)
+        {
+            eprintln!("vergence-web: the watched pages could not be kept: {e}");
+        }
+    }
+
+    /// The watches' turn (every second): those due waiting, a few read at
+    /// once while a program is about (the service is not kept for them);
+    /// each read once its page has loaded and its scripts had a moment, or
+    /// given up on.
+    fn run_checks(&mut self) {
+        if !self.programs.is_empty() {
+            for w in self.watches.due(now_secs(), false) {
+                if !self.queue.contains(&w) && !self.checks.iter().any(|c| c.watch == w) {
+                    self.queue.push(w);
+                }
+            }
+        }
+        while self.checks.len() < CHECKS_AT_ONCE && !self.queue.is_empty() {
+            let id = self.queue.remove(0);
+            let Some(uri) = self.watches.get(id).map(|w| w.uri.clone()) else { continue };
+            let manager = Manager::new().ok();
+            let mut web = self.platform.web_view(Box::new(NoHost), manager.as_ref());
+            web.set_scripts(true);
+            vergence_web::scriptlets::manage(web.id(), manager.as_ref().map(Manager::raw));
+            // Protection on for it, whether or not it is for the person's own
+            // browsing: a watch only reads.
+            if let Some(m) = &manager {
+                for f in &self.guard.filters {
+                    m.add(f);
+                }
+            }
+            web.configure(1280.0, 900.0, 1.0);
+            web.load(&uri);
+            self.checks.push(Check {
+                watch: id,
+                web,
+                _manager: manager,
+                started: Instant::now(),
+                loaded: None,
+                asked: None,
+            });
+        }
+        let now = now_secs();
+        let mut failed = Vec::new();
+        for c in &mut self.checks {
+            let (fraction, loading) = c.web.progress();
+            if c.loaded.is_none() && !loading && fraction > 0.0 && c.started.elapsed() > Duration::from_secs(1) {
+                c.loaded = Some(Instant::now());
+            }
+            if let Some(at) = c.loaded
+                && c.asked.is_none()
+                && at.elapsed() >= Duration::from_secs(3)
+            {
+                let path = self.watches.get(c.watch).map(|w| w.path.clone()).unwrap_or_default();
+                c.web.run_isolated(&watches::read_script(vergence_web::scriptlets::WATCH_HANDLER, &path));
+                c.asked = Some(Instant::now());
+            }
+            if c.asked.is_some_and(|at| at.elapsed() > Duration::from_secs(15)) {
+                failed.push((c.watch, "the page could not be read"));
+            } else if c.started.elapsed() > Duration::from_secs(60) {
+                failed.push((c.watch, "the page did not load in a minute"));
+            }
+        }
+        for (watch, why) in failed {
+            self.end_check(watch);
+            self.watches.failed(watch, now, why);
+            self.watches_changed = true;
+            self.tell_watches();
+        }
+    }
+
+    fn end_check(&mut self, watch: u64) {
+        if let Some(i) = self.checks.iter().position(|c| c.watch == watch) {
+            let c = self.checks.remove(i);
+            vergence_web::scriptlets::manage(c.web.id(), None);
+        }
+    }
+
+    /// Our watcher's words from view `id`: a watched page read, or a
+    /// selection chosen for watching.
+    fn watch_text(&mut self, id: usize, text: String) {
+        let now = now_secs();
+        let mut lines = text.splitn(3, '\n');
+        let (kind, a, b) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+        if let Some(watch) = self.checks.iter().find(|c| c.web.id() == id).map(|c| c.watch) {
+            self.end_check(watch);
+            let changed = match kind {
+                "read" => self.watches.read(watch, now, a, b),
+                _ => {
+                    self.watches.failed(watch, now, "the part watched is no longer on the page");
+                    false
+                }
+            };
+            self.watches_changed = true;
+            self.tell_watches();
+            if changed && let Some(w) = self.watches.get(watch).filter(|w| w.notify) {
+                let name = if w.title.is_empty() { protection::host_of(&w.uri) } else { w.title.clone() };
+                let body = if w.path.is_empty() {
+                    w.after.lines().next().unwrap_or("").to_string()
+                } else {
+                    format!("{} → {}", w.before, w.after)
+                };
+                let (summary, body) = (format!("{name} changed"), body.chars().take(300).collect::<String>());
+                let _ = self.server.borrow_mut().request(|serial| ClientMsg::Notify {
+                    serial,
+                    replaces: 0,
+                    summary,
+                    body,
+                    urgency: 1,
+                    timeout_ms: -1,
+                    actions: Vec::new(),
+                });
+            }
+            return;
+        }
+        self.selecting.retain(|s| s.5.elapsed() < Duration::from_secs(10));
+        let Some(i) = self.selecting.iter().position(|s| s.0 == id) else { return };
+        let (_, program, view, uri, title, _) = self.selecting.remove(i);
+        let e = match kind {
+            "sel" if !b.trim().is_empty() => match self.watches.add(&uri, &title, b, a, b, now) {
+                Some(watch) => {
+                    self.watches_changed = true;
+                    let part = self.watches.get(watch).map(|w| w.part.clone()).unwrap_or_default();
+                    WebEvent::Watching { view, watch, part, error: String::new() }
+                }
+                None => WebEvent::Watching {
+                    view,
+                    watch: 0,
+                    part: String::new(),
+                    error: "too many pages are watched".into(),
+                },
+            },
+            "err" => WebEvent::Watching { view, watch: 0, part: String::new(), error: a.into() },
+            _ => WebEvent::Watching { view, watch: 0, part: String::new(), error: "nothing is selected".into() },
+        };
+        self.send(program, &e);
+        self.tell_watches();
     }
 
     /// The trails written if they changed: now if `now`, else when a
@@ -1202,7 +1484,21 @@ impl Service {
         // Pages views reached, and titles told, for the trails.
         let mut reached: Vec<(usize, String)> = Vec::new();
         let mut titled: Vec<(u64, String, String)> = Vec::new();
+        // Our watcher's words, handled after the batch.
+        let mut watch_texts: Vec<(usize, String)> = Vec::new();
         for c in changes {
+            let c = match c {
+                Change::WatchText(id, text) => {
+                    watch_texts.push((id, text));
+                    continue;
+                }
+                // A watched page's own download: nobody asked for it.
+                Change::Download(d) if d.view().is_some_and(|v| self.checks.iter().any(|k| k.web.id() == v)) => {
+                    d.cancel();
+                    continue;
+                }
+                c => c,
+            };
             let id = match &c {
                 // Downloads are the programs', not a view's, once begun.
                 Change::Download(d) => {
@@ -1242,7 +1538,8 @@ impl Service {
                 | Change::Found(id, _)
                 | Change::Blocked(id, _)
                 | Change::Fullscreen(id, _)
-                | Change::MediaUnsupported(id, ..) => *id,
+                | Change::MediaUnsupported(id, ..)
+                | Change::WatchText(id, _) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -1400,13 +1697,16 @@ impl Service {
                     ));
                     self.downloads.insert(d.id(), Saving { number, program, download: d });
                 }
-                Change::DownloadProgress(..) | Change::DownloadDone(..) => {}
+                Change::DownloadProgress(..) | Change::DownloadDone(..) | Change::WatchText(..) => {}
             }
         }
         for (id, urls) in collapse {
             if let Some(v) = self.views.values().find(|v| v.web.id() == id) {
                 v.web.run_isolated(&protection::collapse_script(&urls));
             }
+        }
+        for (id, text) in watch_texts {
+            self.watch_text(id, text);
         }
         for (id, uri) in reached {
             if let Some(w) = self.views.iter().find(|(_, v)| v.web.id() == id).map(|(w, _)| *w) {
@@ -1749,6 +2049,12 @@ fn main() {
         trails_changed: false,
         trails_saved: Instant::now(),
         children: Vec::new(),
+        watches: Paths::home().map(|p| Watches::load(&p.watches)).unwrap_or_default(),
+        watches_changed: false,
+        watches_saved: Instant::now(),
+        checks: Vec::new(),
+        queue: Vec::new(),
+        selecting: Vec::new(),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
     service.borrow().scriptlets_policy();
@@ -1790,6 +2096,7 @@ fn main() {
                 s.forget_left();
                 s.save_report(false);
                 s.save_trails(false);
+                s.save_watches(false);
                 true
             }),
         );
@@ -1888,6 +2195,17 @@ fn main() {
         );
     }
 
+    // Watched pages read when due.
+    {
+        let service = service.clone();
+        vergence_web::every(
+            1000,
+            Box::new(move || {
+                service.borrow_mut().run_checks();
+                true
+            }),
+        );
+    }
     // Gone a while after the last view and program.
     {
         let service = service.clone();
@@ -1900,6 +2218,7 @@ fn main() {
                     || !s.downloads.is_empty()
                     || s.guard.busy
                     || !s.leaving.is_empty()
+                    || !s.checks.is_empty()
                 {
                     s.idle_since = None;
                     return true;
@@ -1917,6 +2236,7 @@ fn main() {
     vergence_web::run_loop();
     service.borrow_mut().save_report(true);
     service.borrow_mut().save_trails(true);
+    service.borrow_mut().save_watches(true);
     // Views first (WebKit's), then the socket; the lock goes with the process.
     service.borrow_mut().views.clear();
     if let Some(p) = &socket {

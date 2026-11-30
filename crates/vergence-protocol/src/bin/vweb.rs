@@ -19,6 +19,8 @@
 //   data <site> keep|quit|forget|none | datadefault keep|quit|forget
 //   forget <site> | forgetpermission <site> <kind> | sitedata | report
 //   trails [words] | resume <trail> | renametrail <trail> <name> | closetrail <trail>
+//   watch [part] | watches | setwatch <watch> hour|day|week on|off | unwatch <watch>
+//   checkwatches | seenwatches
 //   mute on|off | leavefullscreen | autoplay <site> on|off
 //
 // What the service says is printed, one line each: "opened", "refused
@@ -39,6 +41,9 @@
 // on|off", "playing sound|quiet [muted]", "unsupported damaged|codec <type>
 // <src>", "report <days> <total>" then "  blocked <site> <n>" lines,
 // "trails <closed> [words]" then "  trail <id> open|closed <last>/<pages> <name>",
+// "watching <watch> <part>" or "watching failed <why>", "watches <n>" then
+// "  watch <id> <every> notify|quiet new|seen <uri> [error=<why>]" lines, and
+// "    before <text>" and "    after <text>" for a change,
 // "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
@@ -47,7 +52,7 @@ use std::io::Write;
 
 use vergence_protocol::{
     sock::poll_readable,
-    web::{Connection, DialogKind, EditCommand, Keep, Policy, ProtectionState, Security, WebEvent, WebRequest},
+    web::{Connection, DialogKind, EditCommand, Every, Keep, Policy, ProtectionState, Security, WebEvent, WebRequest},
 };
 
 const VIEW: u32 = 1;
@@ -281,6 +286,38 @@ fn main() {
                         }
                         l
                     }
+                    WebEvent::Watching { watch, part, error, .. } => {
+                        if error.is_empty() {
+                            format!("watching {watch} {part}")
+                        } else {
+                            format!("watching failed {error}")
+                        }
+                    }
+                    WebEvent::Watches { watches } => {
+                        let mut l = format!("watches {}", watches.len());
+                        for w in watches {
+                            let every = match w.every {
+                                Every::Hour => "hour",
+                                Every::Day => "day",
+                                Every::Week => "week",
+                            };
+                            l.push_str(&format!(
+                                "\n  watch {} {every} {} {} {}",
+                                w.id,
+                                if w.notify { "notify" } else { "quiet" },
+                                if w.seen { "seen" } else { "new" },
+                                w.uri
+                            ));
+                            if !w.error.is_empty() {
+                                l.push_str(&format!(" error={}", w.error));
+                            }
+                            if w.changed > 0 {
+                                let one = |s: &str| s.replace('\n', " / ");
+                                l.push_str(&format!("\n    before {}\n    after {}", one(&w.before), one(&w.after)));
+                            }
+                        }
+                        l
+                    }
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
                         say("closed");
@@ -440,6 +477,35 @@ fn request(line: &str) -> Option<WebRequest> {
                 return None;
             }
         },
+        "watch" => WebRequest::Watch { view: VIEW, part: rest.trim() == "part" },
+        "watches" => WebRequest::Watches,
+        "checkwatches" => WebRequest::CheckWatches,
+        "seenwatches" => WebRequest::SeenWatches,
+        "unwatch" => match rest.trim().parse() {
+            Ok(watch) => WebRequest::Unwatch { watch },
+            Err(_) => {
+                say("unwatch <watch>");
+                return None;
+            }
+        },
+        "setwatch" => {
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            let every = match f.get(1) {
+                Some(&"hour") => Some(Every::Hour),
+                Some(&"day") => Some(Every::Day),
+                Some(&"week") => Some(Every::Week),
+                _ => None,
+            };
+            match (f.first().and_then(|w| w.parse().ok()), every, f.get(2)) {
+                (Some(watch), Some(every), Some(n @ (&"on" | &"off"))) => {
+                    WebRequest::SetWatch { watch, every, notify: *n == "on" }
+                }
+                _ => {
+                    say("setwatch <watch> hour|day|week on|off");
+                    return None;
+                }
+            }
+        }
         "closetrail" => match rest.trim().parse() {
             Ok(trail) => WebRequest::CloseTrail { trail },
             Err(_) => {

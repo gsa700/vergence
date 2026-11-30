@@ -1,0 +1,96 @@
+# Start page milestone 1, step 5: What changed. A part of a page selected and
+# watched from the page's right-click menu (Watch This Part), a note saying
+# so; the start page lists the watch. The part changed on the server, then
+# Check Now: the web service reads the page again in a view nobody sees, and
+# the start page shows the part as it was and as it is. Opened from there,
+# the change is looked at: the next start page has nothing new. Unwatched
+# from the list of watches. Skipped where WebKit is not installed.
+scenario() {
+    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+        echo "  skip WebKit is not installed (the wpewebkit package)"
+        return
+    fi
+    command -v python3 >/dev/null || { echo "  skip no python3"; return; }
+    home=$HOME/.cache/vergence-headless/home
+    rm -rf "$home/.local/share/vergence/web/watches" "$home/.local/share/vergence/web/trails" \
+        "$home/.local/state/vergence/navigate-tabs"
+    site=$OUT/site
+    mkdir -p "$site"
+    shop() { # shop <price>: the page, its price chosen on load (as a person would select it)
+        cat > "$site/shop.html" <<EOF
+<!doctype html><title>Suite Shop</title>
+<body style="margin:0;font:20px sans-serif">
+<div style="height:260px;background:#eef"><p id="price" style="margin:0;padding:80px 40px;font-size:48px">$1</p></div>
+<p>Free shipping on everything.</p>
+<script>window.getSelection().selectAllChildren(document.getElementById("price"));</script>
+</body>
+EOF
+    }
+    shop '$199.99'
+    rm -f "$OUT/port"
+    python3 -c "
+import functools, http.server
+class H(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header('Cache-Control', 'no-store')
+        super().end_headers()
+h = functools.partial(H, directory='$site')
+s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), h)
+open('$OUT/port', 'w').write(str(s.server_address[1]))
+s.serve_forever()" > "$OUT/http.log" 2>&1 &
+    srv=$!
+    i=0; while [ ! -s "$OUT/port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    url=http://127.0.0.1:$(cat "$OUT/port")/shop.html
+
+    nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
+    nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
+    titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
+    tree() { vctl tree | sed -n '/vergence-browser/,$p'; }
+    has() { i=0; while ! tree | grep -q "$1" && [ $i -lt ${2:-100} ]; do sleep 0.1; i=$((i + 1)); done; tree | grep -q "$1"; }
+    node() { tree | grep -E "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
+    w() { nav_line | cut -d' ' -f1; }
+
+    headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $srv 2>/dev/null; return; }
+    vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" >/dev/null
+    check "$(yes_if 'has "Watch a page from the menu"')" "nothing watched: the start page says how to watch"
+
+    vctl act "$(w)" "$(node 'field "Address"')" set "$url" >/dev/null
+    vctl act "$(w)" "$(node 'field "Address"')" press >/dev/null
+    check "$(yes_if 'titled "Suite Shop — Navigate"')" "the shop's page opened ($(nav_title))"
+    sleep 0.8
+    # A right click on the selected price: Copy, then Watch This Part.
+    set -- $(nav_line | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/') 0 0 0 0
+    x=$1 y=$2
+    vctl focus "$(w)" >/dev/null; sleep 0.3
+    vctl pointer $((x + 120)) $((y + 84 + 130)) >/dev/null; sleep 0.2
+    vctl press right >/dev/null; vctl release right >/dev/null; sleep 0.6
+    shot MEM-1 part-menu >/dev/null
+    vctl key Down >/dev/null; sleep 0.1
+    vctl key Down >/dev/null; sleep 0.1
+    vctl key Return >/dev/null
+    check "$(yes_if 'has "199.99.*when it changes"')" "Watch This Part: a note says the price is watched"
+
+    vctl focus "$(w)" >/dev/null; sleep 0.3
+    vctl key ctrl+t >/dev/null
+    check "$(yes_if 'has "Watching 1 page"')" "the start page lists the watch"
+    check "$(yes_if 'has "Nothing new since you last looked."')" "nothing changed yet"
+
+    shop '$179.99'
+    vctl act "$(w)" "$(node 'button "Check watched pages now"')" press >/dev/null
+    check "$(yes_if 'has "label \"\$179.99\"" 300')" "Check Now: the page read again, the new price shown"
+    check "$(yes_if 'has "label \"\$199.99\""')" "beside the old one"
+    sleep 0.5
+    shot MEM-1 changed >/dev/null
+
+    vctl act "$(w)" "$(node 'button "Open Suite Shop')" press >/dev/null
+    check "$(yes_if 'titled "Suite Shop — Navigate"')" "Open: the page in the tab ($(nav_title))"
+    vctl focus "$(w)" >/dev/null; sleep 0.3
+    vctl key ctrl+t >/dev/null
+    check "$(yes_if 'has "Nothing new since you last looked."')" "looked at: nothing new on the next start page"
+
+    vctl act "$(w)" "$(node 'button "Show watched pages"')" press >/dev/null
+    check "$(yes_if 'has "choice \"How often Suite Shop"')" "the list: how often each is read"
+    vctl act "$(w)" "$(node 'button "Unwatch Suite Shop')" press >/dev/null
+    check "$(yes_if 'has "Watch a page from the menu"')" "Unwatch: nothing watched again"
+    kill $srv 2>/dev/null
+}

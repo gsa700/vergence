@@ -153,6 +153,8 @@ struct Table {
 const MEDIA_WORLD: &str = "vergence";
 /// The handler it posts to.
 const MEDIA_HANDLER: &str = "vergenceMedia";
+/// The handler our watcher (watches.rs) posts to, in the same world.
+pub const WATCH_HANDLER: &str = "vergenceWatch";
 
 /// Posts `type\nplayable\nsrc` when a video or sound cannot play its source:
 /// the element's own error (MEDIA_ERR_SRC_NOT_SUPPORTED), or its last
@@ -230,6 +232,7 @@ pub fn set_policy(on: bool, sites_off: Vec<String>) {
 pub fn manage(web: usize, manager: Option<GPointer>) {
     if let Some(m) = manager {
         crate::page::watch_media(m, web, MEDIA_HANDLER, MEDIA_WORLD);
+        crate::page::watch_text(m, web, WATCH_HANDLER, MEDIA_WORLD);
     }
     TABLE.with(|t| {
         let mut t = t.borrow_mut();

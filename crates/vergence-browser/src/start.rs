@@ -9,13 +9,15 @@
 //! field (there is no search box of the page's own: one would only hand its
 //! typing to the field), and the Privacy Report card under the shield, an
 //! arrow pointing up at it so the person learns where Protection lives.
-//! Under the hint, the Trails: the person's browsing gathered by task, each
+//! Under the hint, What changed: the pages and parts the person watches,
+//! read in the background by the web service, their changes since they
+//! last looked. Then the Trails: the person's browsing gathered by task, each
 //! trail a card with its pages in order and Resume (the web service keeps
 //! them); the closed ones found by words.
 //! The hint and the arrow go once they have done their work (vergence_browser::Hints):
 //! after a few uses of the address field, and a few openings of the shield.
 
-use vergence_protocol::web::TrailInfo;
+use vergence_protocol::web::{Every, TrailInfo, WatchInfo};
 use vergence_scene::{Color, Point};
 use vergence_widgets::{Align, Element, Length, Padding, Theme, column, drawing, label, panel, row, scroll, space};
 
@@ -166,8 +168,6 @@ fn report_column(report: &Report, arrow: bool, t: &Theme) -> Element<Msg> {
     column(items).spacing(4.0).align(Align::End)
 }
 
-/// The start page over the window, its top under the glass (`top`: the
-/// bar's height; the toolbar's follows).
 /// The trails as the start page shows them.
 pub struct TrailsView<'a> {
     /// The open ones (none yet: not told), and how many are closed.
@@ -330,10 +330,179 @@ fn trails_section(v: &TrailsView, t: &Theme) -> Element<Msg> {
     column(items).spacing(10.0).width(Length::Fixed(TRAILS_W))
 }
 
+/// What the start page shows of the watched pages.
+pub struct WatchesView<'a> {
+    /// Every watch as last told (none yet: not told).
+    pub watches: Option<&'a [WatchInfo]>,
+    /// The list of every watch, with its settings, is open.
+    pub list_open: bool,
+}
+
+/// A watch's name: its page's title, else its host; a part's text after it.
+fn watch_name(w: &WatchInfo) -> String {
+    let page = if w.title.trim().is_empty() { vergence_browser::host_of(&w.uri) } else { w.title.trim().to_string() };
+    if w.part.is_empty() {
+        page
+    } else {
+        let part: String = w.part.lines().next().unwrap_or("").chars().take(40).collect();
+        format!("{page}: \u{201c}{part}\u{201d}")
+    }
+}
+
+/// What changed on one watch, as its card says it: a part as it was and is
+/// now, a page by the lines that came and went.
+fn change_card(w: &WatchInfo, t: &Theme) -> Element<Msg> {
+    let small = t.text_size - 1.0;
+    let mut lines = vec![
+        row(vec![
+            label(watch_name(w)).weight(600).elide().width(Length::FILL),
+            label(crate::settings::when_words(w.changed)).size(small).color(t.dim),
+        ])
+        .spacing(10.0)
+        .align(Align::Center)
+        .width(Length::FILL),
+    ];
+    let one = |s: &str| s.lines().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>();
+    if w.part.is_empty() {
+        for l in w.after.lines().take(4) {
+            lines.push(label(format!("+ {}", one(l))).size(small).elide().width(Length::FILL));
+        }
+        for l in w.before.lines().take(2) {
+            lines.push(label(format!("\u{2212} {}", one(l))).size(small).color(t.dim).elide().width(Length::FILL));
+        }
+    } else {
+        lines.push(
+            row(vec![
+                label(one(&w.before)).size(small).color(t.dim).elide(),
+                label("\u{2192}").size(small).color(t.dim),
+                label(one(&w.after)).size(small).weight(600).elide(),
+            ])
+            .spacing(6.0)
+            .width(Length::FILL),
+        );
+    }
+    lines.push(
+        row(vec![
+            space().width(Length::FILL),
+            vergence_widgets::button(label("Open"))
+                .look(vergence_widgets::ButtonLook::Accent)
+                .name(format!("Open {}", watch_name(w)))
+                .on_press(Msg::OpenWatched(w.uri.clone())),
+        ])
+        .width(Length::FILL),
+    );
+    panel(column(lines).spacing(6.0).width(Length::FILL))
+        .color(t.card)
+        .edge(t.accent, 1.0)
+        .radius(10.0)
+        .padding(Padding::all(12.0))
+        .width(Length::FILL)
+}
+
+/// One watch in the list of them all: how often it is read, whether a change
+/// is notified, Unwatch; when it was last read, or why it could not be.
+fn watch_row(w: &WatchInfo, t: &Theme) -> Element<Msg> {
+    let small = t.text_size - 1.0;
+    let id = w.id;
+    let every = ["Hourly", "Daily", "Weekly"].map(String::from).to_vec();
+    let at = match w.every {
+        Every::Hour => 0,
+        Every::Day => 1,
+        Every::Week => 2,
+    };
+    let notify = w.notify;
+    let state = if !w.error.is_empty() {
+        format!("Could not be read: {}.", w.error)
+    } else if w.checked == 0 {
+        "Not read yet.".to_string()
+    } else {
+        format!("Read {}.", crate::settings::when_words(w.checked))
+    };
+    column(vec![
+        row(vec![
+            label(watch_name(w)).elide().width(Length::FILL),
+            vergence_widgets::choice(every, Some(at), move |i| {
+                Msg::SetWatch(id, [Every::Hour, Every::Day, Every::Week][i.min(2)], notify)
+            })
+            .name(format!("How often {} is read", watch_name(w)))
+            .width(Length::Fixed(100.0)),
+            vergence_widgets::switch(w.notify, move |on| {
+                Msg::SetWatch(id, [Every::Hour, Every::Day, Every::Week][at], on)
+            })
+            .name(format!("Notify when {} changes", watch_name(w))),
+            vergence_widgets::button(label("Unwatch").size(small))
+                .name(format!("Unwatch {}", watch_name(w)))
+                .on_press(Msg::Unwatch(id)),
+        ])
+        .spacing(10.0)
+        .align(Align::Center)
+        .width(Length::FILL),
+        label(state).size(small).color(t.dim).elide().width(Length::FILL),
+    ])
+    .spacing(2.0)
+    .width(Length::FILL)
+}
+
+/// The What changed column: the changes not yet looked at, then the
+/// watches themselves (opened on asking).
+fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
+    let Some(watches) = v.watches else { return space().height(Length::Fixed(0.0)) };
+    let mut head = vec![label("What changed").weight(600).size(t.text_size + 3.0).width(Length::FILL)];
+    if !watches.is_empty() {
+        head.push(
+            vergence_widgets::button(label("Check Now").color(t.accent))
+                .look(vergence_widgets::ButtonLook::Plain)
+                .name("Check watched pages now")
+                .on_press(Msg::CheckNow),
+        );
+    }
+    let mut items = vec![row(head).spacing(10.0).align(Align::Center).width(Length::FILL)];
+    if watches.is_empty() {
+        items.push(
+            label(
+                "Watch a page from the menu (Watch This Page), or part of one: select it, right-click, Watch This \
+                 Part. What changes on it shows here; it is checked on this computer, daily unless you say otherwise.",
+            )
+            .color(t.dim)
+            .wrap()
+            .width(Length::FILL),
+        );
+        return column(items).spacing(10.0).width(Length::Fixed(TRAILS_W));
+    }
+    let new: Vec<&WatchInfo> = watches.iter().filter(|w| !w.seen && w.changed > 0).collect();
+    if new.is_empty() {
+        items.push(label("Nothing new since you last looked.").color(t.dim));
+    }
+    for w in new {
+        items.push(change_card(w, t));
+    }
+    let n = watches.len();
+    let count = if n == 1 { "Watching 1 page".to_string() } else { format!("Watching {n} pages") };
+    let toggle = if v.list_open { "Hide" } else { "Show" };
+    items.push(
+        row(vec![
+            label(count).color(t.dim).width(Length::FILL),
+            vergence_widgets::button(label(toggle).color(t.accent))
+                .look(vergence_widgets::ButtonLook::Plain)
+                .name(format!("{toggle} watched pages"))
+                .on_press(Msg::WatchList),
+        ])
+        .align(Align::Center)
+        .width(Length::FILL),
+    );
+    if v.list_open {
+        for w in watches {
+            items.push(watch_row(w, t));
+        }
+    }
+    column(items).spacing(10.0).width(Length::Fixed(TRAILS_W))
+}
+
 /// The start page over the window, its top under the glass (`top`: the
 /// bar's height; the toolbar's follows).
 pub fn start_page(
     report: &Report,
+    watches: &WatchesView,
     trails: &TrailsView,
     hints: vergence_browser::Hints,
     top: f32,
@@ -343,6 +512,7 @@ pub fn start_page(
     if hints.search_hint() {
         left.push(search_hint(t));
     }
+    left.push(row(vec![space().width(Length::Fixed(FIELD_X + 4.0)), changes_section(watches, t)]));
     left.push(row(vec![space().width(Length::Fixed(FIELD_X + 4.0)), trails_section(trails, t)]));
     left.push(space().height(Length::Fixed(24.0)));
     let content = row(vec![

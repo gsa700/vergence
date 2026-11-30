@@ -185,6 +185,8 @@ enum WebAct {
     /// Onto the clipboard (a link's or an image's address).
     CopyText(String),
     Edit(vergence_protocol::web::EditCommand),
+    /// The selected part of the page watched (a program that offers it).
+    WatchPart,
 }
 
 /// What a line of a field's right-click menu does.
@@ -517,6 +519,7 @@ impl<M: Clone> Ui<M> {
                 }
                 Some(WebAct::CopyText(t)) => r.copy = Some(t),
                 Some(WebAct::Edit(c)) => view.edit(c),
+                Some(WebAct::WatchPart) => view.watch(true),
                 None => {}
             },
             Some(ServerMenu::WebList(view)) => view.choose(k as i32),
@@ -640,6 +643,9 @@ impl<M: Clone> Ui<M> {
                         lines.push(MenuLine::Separator);
                     } else if selection {
                         item("Copy", true, WebAct::Edit(EditCommand::Copy), &mut lines);
+                        if view.offers_watch() {
+                            item("Watch This Part", true, WebAct::WatchPart, &mut lines);
+                        }
                         lines.push(MenuLine::Separator);
                     } else if link.is_empty() && image.is_empty() {
                         item("Back", facts.back, WebAct::Back, &mut lines);

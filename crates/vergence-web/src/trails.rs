@@ -145,8 +145,17 @@ impl Trails {
         self.get(id).is_some_and(|t| !t.closed)
     }
 
-    /// A new trail, its first page `uri`; its number.
+    /// A new trail, its first page `uri`; its number. An open trail that is
+    /// that page alone (the same address typed again) is taken up instead of
+    /// a second one like it.
     pub fn start(&mut self, now: u64, uri: &str, title: &str) -> u64 {
+        if let Some(t) = self.list.iter_mut().find(|t| !t.closed && t.pages.len() == 1 && t.pages[0].uri == uri) {
+            t.updated = now;
+            if !title.is_empty() {
+                t.pages[0].title = title.into();
+            }
+            return t.id;
+        }
         self.next = self.next.max(self.list.iter().map(|t| t.id).max().unwrap_or(0)) + 1;
         let id = self.next;
         self.list.push(Trail {
@@ -384,6 +393,16 @@ mod tests {
         let uris: Vec<&str> = t.get(a).unwrap().pages.iter().map(|p| p.uri.as_str()).collect();
         assert_eq!(uris, ["https://a.example/1", "https://a.example/4"]);
         assert_eq!(t.get(a).unwrap().last, 1);
+    }
+
+    #[test]
+    fn the_same_address_again_takes_up_its_trail() {
+        let mut t = Trails::default();
+        let a = t.start(10, "https://a.example/", "A");
+        assert_eq!(t.start(20, "https://a.example/", ""), a);
+        assert_eq!(t.get(a).unwrap().updated, 20);
+        t.visit(a, 21, "https://a.example/next", "");
+        assert_ne!(t.start(30, "https://a.example/", ""), a, "a trail that went on is a task of its own");
     }
 
     #[test]
