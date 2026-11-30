@@ -28,7 +28,7 @@
 # API left out), for the count on Navigate's shield.
 pkgname=wpewebkit
 version=2.54.3
-revision=5
+revision=6
 build_style=cmake
 configure_args="-DPORT=WPE -DCMAKE_SKIP_RPATH=ON
  -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF
