@@ -401,6 +401,20 @@ calls! {
     webkit_user_script_unref: unsafe extern "C" fn(GPointer);
     webkit_user_content_manager_add_script: unsafe extern "C" fn(GPointer, GPointer);
     webkit_user_content_manager_remove_all_scripts: unsafe extern "C" fn(GPointer);
+    // Media that cannot play (media milestone 1, step 6): our watcher, in a
+    // world of its own, posts to a handler there.
+    webkit_user_script_new_for_world: unsafe extern "C" fn(
+        *const c_char,
+        c_uint,
+        c_uint,
+        *const c_char,
+        *const *const c_char,
+        *const *const c_char,
+    ) -> GPointer;
+    webkit_user_content_manager_register_script_message_handler:
+        unsafe extern "C" fn(GPointer, *const c_char, *const c_char) -> Gboolean;
+    jsc_value_to_string: unsafe extern "C" fn(GPointer) -> *mut c_char;
+    g_free: unsafe extern "C" fn(GPointer);
 }
 
 /// The library's name; `VERGENCE_WEBKIT_LIB` names another (a lab build).

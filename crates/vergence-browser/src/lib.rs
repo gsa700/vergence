@@ -121,9 +121,53 @@ pub fn host_of(uri: &str) -> String {
     host.strip_prefix("www.").map(String::from).unwrap_or(host)
 }
 
+/// The codec a page's video or sound needs, named from the type it gave
+/// (`video/mp4; codecs="avc1.42E01E"`) or, with none, its file's ending;
+/// None when it cannot be told.
+pub fn codec_of(kind: &str, src: &str) -> Option<&'static str> {
+    let k = kind.to_ascii_lowercase();
+    let codecs = k.split_once("codecs=").map_or("", |(_, c)| c);
+    let has = |p: &str| codecs.split([',', ' ', '"', '\'']).any(|c| c.starts_with(p));
+    if has("avc1") || has("avc3") {
+        return Some("H.264");
+    }
+    if has("hev1") || has("hvc1") {
+        return Some("H.265");
+    }
+    if has("av01") {
+        return Some("AV1");
+    }
+    if has("vp09") || has("vp9") {
+        return Some("VP9");
+    }
+    if has("mp4a") {
+        return Some("AAC");
+    }
+    if has("ac-3") || has("ec-3") {
+        return Some("Dolby Digital");
+    }
+    let path = src.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    if k.starts_with("video/mp4") || path.ends_with(".mp4") || path.ends_with(".m4v") || path.ends_with(".mov") {
+        return Some("H.264");
+    }
+    if k.starts_with("audio/mp4") || k.starts_with("audio/aac") || path.ends_with(".m4a") || path.ends_with(".aac") {
+        return Some("AAC");
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codecs_named() {
+        assert_eq!(codec_of("video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"", ""), Some("H.264"));
+        assert_eq!(codec_of("video/mp4; codecs=\"hvc1.1.6.L93.B0\"", ""), Some("H.265"));
+        assert_eq!(codec_of("", "https://a.example/clip.mp4?x=1"), Some("H.264"));
+        assert_eq!(codec_of("audio/mp4", ""), Some("AAC"));
+        assert_eq!(codec_of("video/x-strange", "https://a.example/v.bin"), None);
+    }
 
     #[test]
     fn hosts_of_addresses() {

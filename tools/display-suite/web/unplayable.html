@@ -1,0 +1,11 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>unplayable</title></head>
+<body style="background:#fff">
+<!-- A file that is no video at all, a source of a codec nothing plays, and
+     one of H.265 (which the lab's machines have no decoder for). -->
+<video id="a" src="broken.mp4" controls width="320" height="180"></video>
+<video id="b" controls width="320" height="180"><source src="odd.webm" type='video/webm; codecs="zz99"'></video>
+<video id="c" controls width="320" height="180"><source src="hevc.mp4" type='video/mp4; codecs="hvc1.1.6.L93.B0"'></video>
+</body>
+</html>

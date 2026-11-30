@@ -113,6 +113,9 @@ pub struct Protection {
     pub mine: u32,
     /// The lists turned on by name ("cookie-notices").
     pub extras: Vec<String>,
+    /// Scriptlets the lists call that the web service lacks, with how many
+    /// rules call each, most first.
+    pub missing: Vec<(String, u32)>,
 }
 
 struct Inner {
@@ -492,7 +495,7 @@ impl WebView {
                 WebEvent::Fullscreen { on, .. } => f.fullscreen = *on,
                 WebEvent::Playing { audio, muted, .. } => (f.playing, f.muted) = (*audio, *muted),
                 WebEvent::Blocked { count, .. } => f.blocked = *count,
-                WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras } => {
+                WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras, missing } => {
                     f.protection = Some(Protection {
                         on: *on,
                         state: *state,
@@ -502,6 +505,7 @@ impl WebView {
                         own: own.clone(),
                         mine: *mine,
                         extras: extras.clone(),
+                        missing: missing.clone(),
                     })
                 }
                 _ => {}

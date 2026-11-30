@@ -35,7 +35,9 @@
 // "data <name> keep|quit|forget [<kind>=allow|deny ...] [autoplay]",
 // "sitedata default=<keep>" then "  data <site> <keep>", "  permission
 // <site> <kind> allow|deny" and "  autoplay <site>" lines, "fullscreen
-// on|off", "playing sound|quiet [muted]", "crashed", "closed". vweb
+// on|off", "playing sound|quiet [muted]", "unsupported damaged|codec <type>
+// <src>",
+// "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
 
@@ -169,7 +171,7 @@ fn main() {
                             format!("downloaded {download} canceled")
                         }
                     }
-                    WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras } => {
+                    WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras, missing } => {
                         let mut l = format!(
                             "protection {} {}{}",
                             if on { "on" } else { "off" },
@@ -200,6 +202,9 @@ fn main() {
                         for x in extras {
                             l.push_str(&format!("\n  extra {x}"));
                         }
+                        for (name, n) in missing {
+                            l.push_str(&format!("\n  missing {name} {n}"));
+                        }
                         l
                     }
                     WebEvent::Blocked { count, .. } => format!("blocked {count}"),
@@ -226,6 +231,9 @@ fn main() {
                         l
                     }
                     WebEvent::Fullscreen { on, .. } => format!("fullscreen {}", if on { "on" } else { "off" }),
+                    WebEvent::MediaUnsupported { src, kind, playable, .. } => {
+                        format!("unsupported {} {kind} {src}", if playable { "damaged" } else { "codec" })
+                    }
                     WebEvent::Playing { audio, muted, .. } => format!(
                         "playing {}{}",
                         if audio { "sound" } else { "quiet" },

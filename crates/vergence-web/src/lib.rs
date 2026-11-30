@@ -127,6 +127,10 @@ pub enum Change {
     Blocked(usize, String),
     /// The page went fullscreen, or left it.
     Fullscreen(usize, bool),
+    /// A video or sound could not play its source: the type the page gave
+    /// for it, its address, and whether the engine plays that type (so the
+    /// file is at fault).
+    MediaUnsupported(usize, String, String, bool),
     /// A download waiting for a destination.
     Download(page::Download),
     /// A download's progress, by [`page::Download::id`].

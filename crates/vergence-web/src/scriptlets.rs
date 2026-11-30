@@ -140,7 +140,33 @@ struct Table {
     views: HashMap<usize, GPointer>,
     /// Debugging's watcher script, once made.
     watcher: Option<Script>,
+    /// The media watcher (every page of a view of ours), once made.
+    media: Option<Script>,
 }
+
+/// The world our media watcher runs in: it sees the page's elements, the
+/// page cannot see it or post to its handler.
+const MEDIA_WORLD: &str = "vergence";
+/// The handler it posts to.
+const MEDIA_HANDLER: &str = "vergenceMedia";
+
+/// Posts `type\nplayable\nsrc` when a video or sound cannot play its source:
+/// the element's own error (MEDIA_ERR_SRC_NOT_SUPPORTED), or its last
+/// <source> failing with nothing left to try. `playable` (1 or 0): whether
+/// the engine says it plays that type, or the one the file's ending suggests.
+const MEDIA_WATCHER: &str = r#"(function(){
+const guess=(type,src)=>{if(type)return type;const p=String(src||'').split(/[?#]/)[0].toLowerCase();
+if(/\.(mp4|m4v|mov)$/.test(p))return 'video/mp4; codecs="avc1.42E01E"';
+if(/\.webm$/.test(p))return 'video/webm; codecs="vp9"';
+if(/\.(m4a|aac)$/.test(p))return 'audio/mp4; codecs="mp4a.40.2"';return ''};
+const post=(el,type,src)=>{const g=guess(type,src);let can='';try{can=g?el.canPlayType(g):''}catch(e){}
+try{window.webkit.messageHandlers.vergenceMedia.postMessage(String(type||'')+'\n'+(can?'1':'0')+'\n'+String(src||''))}catch(e){}};
+const seen=new WeakSet();
+document.addEventListener('error',e=>{const t=e.target;
+if(t instanceof HTMLMediaElement){if(t.error&&t.error.code===4&&!seen.has(t)){seen.add(t);post(t,t.getAttribute('type'),t.currentSrc||t.src)}return}
+if(t instanceof HTMLSourceElement){const m=t.parentElement;if(!(m instanceof HTMLMediaElement))return;
+setTimeout(()=>{if(m.networkState===3&&!seen.has(m)){seen.add(m);post(m,t.type,t.src)}},0)}},true);
+})();"#;
 
 /// Debugging only (VERGENCE_WEB_DEBUG=1): every response not OK, and every
 /// media element's error, on the page's console.
@@ -177,7 +203,12 @@ pub fn set_policy(on: bool, sites_off: Vec<String>) {
 }
 
 /// A view whose content manager is ours (`manager`), or no longer (None).
+/// Ours: the media watcher's handler registered there, its messages told
+/// as Change::MediaUnsupported for the view.
 pub fn manage(web: usize, manager: Option<GPointer>) {
+    if let Some(m) = manager {
+        crate::page::watch_media(m, web, MEDIA_HANDLER, MEDIA_WORLD);
+    }
     TABLE.with(|t| {
         let mut t = t.borrow_mut();
         match manager {
@@ -201,6 +232,14 @@ pub fn for_page(web: usize, uri: &str) {
         let Some(&manager) = t.views.get(&web) else { return };
         // SAFETY: a manager a live view holds (manage(web, None) at its close).
         unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
+        // The media watcher, in every page of ours, whatever Protection does.
+        if t.media.is_none() {
+            t.media = Script::for_world(MEDIA_WATCHER, MEDIA_WORLD);
+        }
+        if let Some(m) = &t.media {
+            // SAFETY: both alive; WebKit keeps its own reference.
+            unsafe { (lib().webkit_user_content_manager_add_script)(manager, m.raw()) };
+        }
         // Debugging: a watcher in every page, whatever Protection does.
         if crate::debugging() {
             if t.watcher.is_none() {
@@ -242,6 +281,24 @@ impl Script {
     /// The group's script, at document start in every frame on its sites.
     pub fn new(group: &Group) -> Option<Script> {
         Script::from_source(&source(group), &group.allow, &group.block)
+    }
+
+    /// A script of this source in a world of its own (`world`), at document
+    /// start in every frame of every site.
+    fn for_world(source: &str, world: &str) -> Option<Script> {
+        let (src, w) = (CString::new(source).ok()?, CString::new(world).ok()?);
+        // SAFETY: C strings alive for the call (WebKit copies them); NULL lists.
+        let s = unsafe {
+            (lib().webkit_user_script_new_for_world)(
+                src.as_ptr(),
+                ffi::USER_CONTENT_INJECT_ALL_FRAMES,
+                ffi::USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+                w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        (!s.is_null()).then_some(Script(s))
     }
 
     /// A script of this source, at document start in every frame on the

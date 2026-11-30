@@ -130,6 +130,8 @@ struct Guard {
     lists: Vec<ListStatus>,
     /// How many of the person's own filters are in effect.
     mine: u32,
+    /// Scriptlets the lists call that are not ours yet, most called first.
+    missing: Vec<(String, u32)>,
     store: Option<Store>,
     filters: Vec<Rc<Filter>>,
     /// A fingerprint of the scriptlet groups last handed over (handed again
@@ -632,6 +634,7 @@ impl Service {
             own: g.settings.own.iter().map(|(_, a)| a.clone()).collect(),
             mine: g.mine,
             extras: g.settings.extras.iter().cloned().collect(),
+            missing: g.missing.clone(),
         }
     }
 
@@ -755,6 +758,10 @@ impl Service {
         s.guard.lists = r.lists;
         s.guard.mine = r.mine;
         s.guard.error = r.error;
+        let mut missing: Vec<(String, u32)> = r.missing.iter().map(|(n, c)| (n.clone(), *c)).collect();
+        missing.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        missing.truncate(64);
+        s.guard.missing = missing;
         let (Some(compiled), true) = (r.compiled, s.guard.store.is_some()) else {
             s.finish_refresh(None);
             return;
@@ -1038,7 +1045,8 @@ impl Service {
                 | Change::Dialog(id, _)
                 | Change::Found(id, _)
                 | Change::Blocked(id, _)
-                | Change::Fullscreen(id, _) => *id,
+                | Change::Fullscreen(id, _)
+                | Change::MediaUnsupported(id, ..) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -1087,6 +1095,9 @@ impl Service {
                     }
                 }
                 Change::Fullscreen(_, on) => out.push((program, WebEvent::Fullscreen { view, on })),
+                Change::MediaUnsupported(_, kind, src, playable) => {
+                    out.push((program, WebEvent::MediaUnsupported { view, src, kind, playable }))
+                }
                 Change::LoadStarted(_) => {
                     v.mixed = false;
                     v.blocked_urls.clear();
@@ -1476,6 +1487,7 @@ fn main() {
                 error: String::new(),
                 lists: Vec::new(),
                 mine: 0,
+                missing: Vec::new(),
                 store,
                 filters: Vec::new(),
                 scripts_from: 0,

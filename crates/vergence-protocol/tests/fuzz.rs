@@ -454,7 +454,13 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(29) {
+        match rng.below(30) {
+            29 => WebEvent::MediaUnsupported {
+                view,
+                src: rng.string(200),
+                kind: rng.string(60),
+                playable: rng.below(2) == 0,
+            },
             27 => WebEvent::Fullscreen { view, on: rng.below(2) == 0 },
             28 => WebEvent::Playing { view, audio: rng.below(2) == 0, muted: rng.below(2) == 0 },
             26 => WebEvent::SiteData {
@@ -487,6 +493,7 @@ mod web {
                     own: (0..rng.below(3)).map(|_| rng.string(80)).collect(),
                     mine: rng.next() as u32,
                     extras: (0..rng.below(3)).map(|_| rng.string(20)).collect(),
+                    missing: (0..rng.below(3)).map(|_| (rng.string(20), rng.next() as u32)).collect(),
                 }
             }
             23 => WebEvent::Site {

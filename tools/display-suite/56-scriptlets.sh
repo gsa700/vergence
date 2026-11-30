@@ -24,6 +24,7 @@ scenario() {
 127.0.0.1##+js(set, ytInitialPlayerResponse.adPlacements, undefined)
 127.0.0.1##+js(json-prune-fetch-response, adPlacements playerAds, , propsToMatch, /player\.json/)
 127.0.0.1##+js(trusted-replace-xhr-response, '"adPlacements"', '"no_ads"', player2.json)
+127.0.0.1##+js(aost, somewhere)
 EOF
     rm -f "$OUT/port"
     python3 -c "
@@ -54,7 +55,8 @@ EOF
     check "$(yes_if 'titled "init=ad fetch=ad xhr=ad"')" "Protection off: every ad field reaches the page ($(last_title))"
 
     echo "protection on" >&9
-    check "$(yes_if 'said "^  list uBlock suite 3/3 updated=[1-9]"')" "the list read: three scriptlet rules, all carried"
+    check "$(yes_if 'said "^  list uBlock suite 3/4 updated=[1-9]"')" "the list read: three of its four scriptlet rules carried"
+    check "$(yes_if 'said "^  missing aost 1"')" "the one it lacks named in Protection's state"
     check "$(yes_if 'said "^protection on ready"')" "made ready"
     echo "reload" >&9
     check "$(yes_if 'titled "init=gone fetch=gone xhr=gone"')" "on: the first data's set, the fetch pruned, the XHR rewritten ($(last_title))"

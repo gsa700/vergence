@@ -75,6 +75,8 @@ enum Msg {
     Permit(u32, u32, bool),
     /// The front tab's site allowed to play sound by itself, or not.
     Autoplay(bool),
+    /// The bar saying a video cannot play, closed (by tab).
+    CloseUnplayable(u32),
 }
 
 struct Tab {
@@ -85,6 +87,12 @@ struct Tab {
     /// Permissions its page asked for, waiting for an answer: ask, kind,
     /// origin (the first is shown in the bar).
     asks: Vec<(u32, String, String)>,
+    /// Its page's media could not play: what it needs (a codec's name, or
+    /// none known: a damaged file, or a format nothing here plays), shown in
+    /// a bar until closed or the page changes.
+    unplayable: Option<Unplayable>,
+    /// The bar was closed: not shown again until the page changes.
+    unplayable_closed: bool,
 }
 
 struct Navigate {
@@ -201,7 +209,14 @@ impl Navigate {
         }
         self.typing = uri.is_none();
         self.panel = false;
-        self.tabs.push(Tab { id, web, inset: Cell::new(0.0), asks: Vec::new() });
+        self.tabs.push(Tab {
+            id,
+            web,
+            inset: Cell::new(0.0),
+            asks: Vec::new(),
+            unplayable: None,
+            unplayable_closed: false,
+        });
         self.front = id;
     }
 
@@ -477,6 +492,48 @@ fn permission_bar(tab: u32, ask: &(u32, String, String), t: &Theme) -> Element<M
     .over_pages()
 }
 
+/// Why a page's video or sound cannot play, as far as can be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unplayable {
+    /// It needs this codec, which the system lacks.
+    Codec(&'static str),
+    /// Its format plays here: the file itself is at fault.
+    Damaged,
+    /// Neither can be told.
+    Unknown,
+}
+
+/// The bar saying a page's video or sound cannot play, and what would let it.
+fn unplayable_bar(tab: u32, what: Unplayable, t: &Theme) -> Element<Msg> {
+    let words = match what {
+        Unplayable::Codec(c) => format!(
+            "This page's video or sound needs {c}, which this computer cannot play. Your system's codec package \
+             (gst-libav on Void) plays it."
+        ),
+        Unplayable::Damaged => {
+            "This page's video or sound could not be played: the file may be damaged, or not what it claims to be."
+                .to_string()
+        }
+        Unplayable::Unknown => "This page's video or sound is in a format this computer has no codec for.".to_string(),
+    };
+    panel(
+        row(vec![
+            label(words).wrap().width(Length::FILL),
+            vergence_widgets::button(label("Close")).name("Close the codec note").on_press(Msg::CloseUnplayable(tab)),
+        ])
+        .spacing(10.0)
+        .align(vergence_widgets::Align::Center)
+        .width(Length::FILL),
+    )
+    .color(t.card)
+    .edge(t.line, 1.0)
+    .radius(10.0)
+    .padding(Padding::hv(8.0, 14.0))
+    .width(Length::FILL)
+    .name("Codec note")
+    .over_pages()
+}
+
 /// Protection's shield, shaded while its panel is open, with how many loads
 /// it blocked on the page beside it (none shown at 0, or from a WebKit
 /// without our package's patch for counting).
@@ -743,12 +800,26 @@ impl Program for Navigate {
             }
             None => space().height(Length::Fixed(0.0)),
         };
+        // A video that cannot play, under any permission request.
+        let codec_note = match self.front_tab().and_then(|tab| tab.unplayable.map(|c| (tab.id, c))) {
+            Some((id, c)) => {
+                panel(unplayable_bar(id, c, t)).padding(Padding { top: 6.0, bottom: 0.0, left: 10.0, right: 10.0 })
+            }
+            None => space().height(Length::Fixed(0.0)),
+        };
         if self.fullscreen {
             return stack(pages).width(Length::FILL).height(Length::FILL);
         }
-        let over = column(vec![nav_toolbar(tools, t), asking, shield_panel, space().height(Length::FILL), hovered])
-            .width(Length::FILL)
-            .height(Length::FILL);
+        let over = column(vec![
+            nav_toolbar(tools, t),
+            asking,
+            codec_note,
+            shield_panel,
+            space().height(Length::FILL),
+            hovered,
+        ])
+        .width(Length::FILL)
+        .height(Length::FILL);
         stack(vec![stack(pages).width(Length::FILL).height(Length::FILL), over])
             .width(Length::FILL)
             .height(Length::FILL)
@@ -823,6 +894,12 @@ impl Program for Navigate {
                     }
                 }
             }
+            Msg::CloseUnplayable(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.unplayable = None;
+                    tab.unplayable_closed = true;
+                }
+            }
             Msg::Autoplay(allow) => {
                 if let Some(w) = web {
                     let site = w.facts().site;
@@ -853,11 +930,28 @@ impl Program for Navigate {
                         // Gone to another site: what the last one asked is moot.
                         let host = vergence_browser::host_of(&uri);
                         tab.asks.retain(|(_, _, origin)| vergence_browser::host_of(origin) == host);
+                        // A new page: what the last could not play is moot.
+                        tab.unplayable = None;
+                        tab.unplayable_closed = false;
                         if tab.id == front && !self.typing {
                             self.address = uri;
                         }
                     }
                     WebEvent::NewViewRequested { uri, .. } => open.push(uri),
+                    // Said once a page: the first that cannot play, or a later
+                    // one that names its codec where the first could not.
+                    WebEvent::MediaUnsupported { src, kind, playable, .. } => {
+                        let what = match vergence_browser::codec_of(&kind, &src) {
+                            _ if playable => Unplayable::Damaged,
+                            Some(c) => Unplayable::Codec(c),
+                            None => Unplayable::Unknown,
+                        };
+                        let first = tab.unplayable.is_none() && !tab.unplayable_closed;
+                        let better = tab.unplayable != Some(what) && matches!(what, Unplayable::Codec(_));
+                        if first || tab.unplayable.is_some() && better {
+                            tab.unplayable = Some(what);
+                        }
+                    }
                     WebEvent::Fullscreen { on, .. } if tab.id == front => fullscreen = Some(on),
                     WebEvent::CloseRequested { .. } => close.push(tab.id),
                     WebEvent::ScriptDialog { ask, kind, message, text, .. } => {

@@ -44,6 +44,9 @@
 //! Version 7 (media milestone 1): told when a page goes fullscreen and back,
 //! and when it plays sound; a view muted, its fullscreen ended; a site
 //! allowed to play sound by itself (told with its site and in SiteData).
+//! Version 8 (media milestone 1, step 6): told when a page's media cannot
+//! play its source (a codec the system lacks, or a file that is no media);
+//! Protection's state names the scriptlets its lists call that it lacks.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -57,7 +60,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -532,6 +535,9 @@ pub enum WebEvent {
         mine: u32,
         /// The lists turned on by name (version 5).
         extras: Vec<String>,
+        /// Scriptlets the lists call that the service lacks, each with how
+        /// many rules call it, most first (version 8).
+        missing: Vec<(String, u32)>,
     },
     /// The site a view shows and whether Protection applies to it (version 2):
     /// when the site changes, or its setting. `keep`: what is kept of its
@@ -556,6 +562,12 @@ pub enum WebEvent {
     /// The page started or stopped playing sound (version 7), and whether
     /// the view is muted.
     Playing { view: u32, audio: bool, muted: bool },
+    /// A video or sound on the page could not play its source (version 8):
+    /// its address and the type the page gave for it (`video/mp4;
+    /// codecs="avc1..."`; empty if none), for the program to name what is
+    /// missing; `playable`: the engine can play that type (or the one its
+    /// file's ending suggests), so the file itself is at fault.
+    MediaUnsupported { view: u32, src: String, kind: String, playable: bool },
 }
 
 mod op {
@@ -622,6 +634,7 @@ mod op {
     pub const SITE_DATA: u16 = 126;
     pub const FULLSCREEN: u16 = 127;
     pub const PLAYING: u16 = 128;
+    pub const MEDIA_UNSUPPORTED: u16 = 129;
 }
 
 impl WebRequest {
@@ -899,7 +912,7 @@ impl WebEvent {
                 e.u32(*download).str(path).str(error);
                 e
             }
-            WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras } => {
+            WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras, missing } => {
                 let mut e = Encoder::frame(op::PROTECTION);
                 e.bool(*on).u8(state.to_wire()).str(error).count(lists.len());
                 for l in lists {
@@ -917,6 +930,10 @@ impl WebEvent {
                 e.count(extras.len());
                 for x in extras {
                     e.str(x);
+                }
+                e.count(missing.len());
+                for (name, n) in missing {
+                    e.str(name).u32(*n);
                 }
                 e
             }
@@ -947,6 +964,11 @@ impl WebEvent {
             WebEvent::Playing { view, audio, muted } => {
                 let mut e = Encoder::frame(op::PLAYING);
                 e.u32(*view).bool(*audio).bool(*muted);
+                e
+            }
+            WebEvent::MediaUnsupported { view, src, kind, playable } => {
+                let mut e = Encoder::frame(op::MEDIA_UNSUPPORTED);
+                e.u32(*view).str(src).str(kind).bool(*playable);
                 e
             }
             WebEvent::SiteData { default, sites, permissions, autoplay } => {
@@ -1086,7 +1108,18 @@ impl WebEvent {
                         extras.push(d.str()?);
                     }
                 }
-                WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras }
+                // Version 8's missing scriptlets.
+                let mut missing = Vec::new();
+                if !d.at_end() {
+                    let n = d.count(8)?;
+                    if n > MAX_LISTS {
+                        return Err(WireError::TooLong(n));
+                    }
+                    for _ in 0..n {
+                        missing.push((d.str()?, d.u32()?));
+                    }
+                }
+                WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras, missing }
             }
             op::SITE => {
                 let (view, site, protection) = (d.u32()?, d.str()?, d.bool()?);
@@ -1109,6 +1142,9 @@ impl WebEvent {
             }
             op::FULLSCREEN => WebEvent::Fullscreen { view: d.u32()?, on: d.bool()? },
             op::PLAYING => WebEvent::Playing { view: d.u32()?, audio: d.bool()?, muted: d.bool()? },
+            op::MEDIA_UNSUPPORTED => {
+                WebEvent::MediaUnsupported { view: d.u32()?, src: d.str()?, kind: d.str()?, playable: d.bool()? }
+            }
             op::SITE_DATA => {
                 let default = Keep::from_wire(d.u8()?)?;
                 let n = d.count(5)?;
@@ -1176,6 +1212,7 @@ impl WebEvent {
             | WebEvent::Site { view, .. }
             | WebEvent::Fullscreen { view, .. }
             | WebEvent::Playing { view, .. }
+            | WebEvent::MediaUnsupported { view, .. }
             | WebEvent::Blocked { view, .. } => Some(*view),
         }
     }
@@ -1506,6 +1543,7 @@ mod tests {
                 own: vec!["https://lists.example/mine.txt".into()],
                 mine: 3,
                 extras: vec!["cookie-notices".into()],
+                missing: vec![("aost".into(), 32)],
             },
             WebEvent::MyFilters { text: "||ads.example^\nexample.org##.banner\n".into() },
             WebEvent::Blocked { view: 1, count: 42 },
@@ -1519,6 +1557,12 @@ mod tests {
             },
             WebEvent::Fullscreen { view: 1, on: true },
             WebEvent::Playing { view: 1, audio: true, muted: false },
+            WebEvent::MediaUnsupported {
+                view: 1,
+                src: "https://a.example/v.mp4".into(),
+                kind: "video/mp4".into(),
+                playable: true,
+            },
             WebEvent::SiteData {
                 default: Keep::Forget,
                 sites: vec![("example.org".into(), Keep::Keep)],

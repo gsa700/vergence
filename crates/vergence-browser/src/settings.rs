@@ -321,6 +321,17 @@ impl Settings {
                         .width(Length::FILL),
                 );
             }
+            if !p.missing.is_empty() {
+                let rules: u32 = p.missing.iter().map(|(_, n)| n).sum();
+                let names: Vec<String> = p.missing.iter().take(8).map(|(name, n)| format!("{name} ({n})")).collect();
+                let more =
+                    if p.missing.len() > 8 { format!(", and {} more", p.missing.len() - 8) } else { String::new() };
+                lines.push(note(format!(
+                    "{} rules call page scripts Navigate does not have yet, left out: {}{more}.",
+                    thousands(rules),
+                    names.join(", ")
+                )));
+            }
             let busy = p.state != ProtectionState::Ready;
             let b = button(label("Update Now")).name("Update Now");
             lines.push(
