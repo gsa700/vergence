@@ -386,7 +386,8 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(34) {
+        match rng.below(35) {
+            34 => WebRequest::BlockedReport,
             31 => WebRequest::Mute { view, muted: rng.below(2) == 0 },
             32 => WebRequest::LeaveFullscreen { view },
             33 => WebRequest::SetSiteAutoplay { site: rng.string(60), allow: rng.below(2) == 0 },
@@ -454,7 +455,12 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(30) {
+        match rng.below(31) {
+            30 => WebEvent::BlockedReport {
+                days: rng.next() as u32,
+                total: rng.next() as u32,
+                sites: (0..rng.below(5)).map(|_| (rng.string(40), rng.next() as u32)).collect(),
+            },
             29 => WebEvent::MediaUnsupported {
                 view,
                 src: rng.string(200),

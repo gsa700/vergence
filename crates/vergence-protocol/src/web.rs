@@ -47,6 +47,8 @@
 //! Version 8 (media milestone 1, step 6): told when a page's media cannot
 //! play its source (a codec the system lacks, or a file that is no media);
 //! Protection's state names the scriptlets its lists call that it lacks.
+//! Version 9 (start page milestone 1): what Protection blocked over the last
+//! days, in all and by site, asked and told (the start page's Privacy Report).
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -60,7 +62,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -433,6 +435,9 @@ pub enum WebRequest {
     /// Site data's settings and remembered permissions, answered by
     /// [`WebEvent::SiteData`] (version 6).
     SiteDataStatus,
+    /// What Protection blocked over the last days, answered by
+    /// [`WebEvent::BlockedReport`] (version 9).
+    BlockedReport,
     /// The view's sound muted or not (version 7).
     Mute {
         view: u32,
@@ -568,7 +573,15 @@ pub enum WebEvent {
     /// missing; `playable`: the engine can play that type (or the one its
     /// file's ending suggests), so the file itself is at fault.
     MediaUnsupported { view: u32, src: String, kind: String, playable: bool },
+    /// What Protection blocked over the last `days` days (today among them),
+    /// as asked (version 9): in all, and the sites whose pages it was blocked
+    /// on, most first (at most [`MAX_REPORT_SITES`]). Kept by the service on
+    /// this computer only; a site's forgotten with its data.
+    BlockedReport { days: u32, total: u32, sites: Vec<(String, u32)> },
 }
+
+/// The most sites a [`WebEvent::BlockedReport`] names.
+pub const MAX_REPORT_SITES: usize = 50;
 
 mod op {
     pub const HELLO: u16 = 1;
@@ -604,6 +617,7 @@ mod op {
     pub const MUTE: u16 = 31;
     pub const LEAVE_FULLSCREEN: u16 = 32;
     pub const SET_SITE_AUTOPLAY: u16 = 33;
+    pub const BLOCKED_REPORT_ASK: u16 = 34;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -635,6 +649,7 @@ mod op {
     pub const FULLSCREEN: u16 = 127;
     pub const PLAYING: u16 = 128;
     pub const MEDIA_UNSUPPORTED: u16 = 129;
+    pub const BLOCKED_REPORT: u16 = 130;
 }
 
 impl WebRequest {
@@ -755,6 +770,7 @@ impl WebRequest {
                 e
             }
             WebRequest::SiteDataStatus => Encoder::frame(op::SITE_DATA_STATUS),
+            WebRequest::BlockedReport => Encoder::frame(op::BLOCKED_REPORT_ASK),
             WebRequest::Mute { view, muted } => {
                 let mut e = Encoder::frame(op::MUTE);
                 e.u32(*view).bool(*muted);
@@ -820,6 +836,7 @@ impl WebRequest {
             op::FORGET_SITE => WebRequest::ForgetSite { site: d.str()? },
             op::FORGET_PERMISSION => WebRequest::ForgetPermission { site: d.str()?, kind: d.str()? },
             op::SITE_DATA_STATUS => WebRequest::SiteDataStatus,
+            op::BLOCKED_REPORT_ASK => WebRequest::BlockedReport,
             op::MUTE => WebRequest::Mute { view: d.u32()?, muted: d.bool()? },
             op::LEAVE_FULLSCREEN => WebRequest::LeaveFullscreen { view: d.u32()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
@@ -964,6 +981,14 @@ impl WebEvent {
             WebEvent::Playing { view, audio, muted } => {
                 let mut e = Encoder::frame(op::PLAYING);
                 e.u32(*view).bool(*audio).bool(*muted);
+                e
+            }
+            WebEvent::BlockedReport { days, total, sites } => {
+                let mut e = Encoder::frame(op::BLOCKED_REPORT);
+                e.u32(*days).u32(*total).count(sites.len().min(MAX_REPORT_SITES));
+                for (site, n) in sites.iter().take(MAX_REPORT_SITES) {
+                    e.str(site).u32(*n);
+                }
                 e
             }
             WebEvent::MediaUnsupported { view, src, kind, playable } => {
@@ -1177,6 +1202,18 @@ impl WebEvent {
             }
             op::MY_FILTERS => WebEvent::MyFilters { text: d.str()? },
             op::BLOCKED => WebEvent::Blocked { view: d.u32()?, count: d.u32()? },
+            op::BLOCKED_REPORT => {
+                let (days, total) = (d.u32()?, d.u32()?);
+                let n = d.count(8)?;
+                if n > MAX_REPORT_SITES {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut sites = Vec::with_capacity(n);
+                for _ in 0..n {
+                    sites.push((d.str()?, d.u32()?));
+                }
+                WebEvent::BlockedReport { days, total, sites }
+            }
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -1189,6 +1226,7 @@ impl WebEvent {
             | WebEvent::DownloadDone { .. }
             | WebEvent::Protection { .. }
             | WebEvent::SiteData { .. }
+            | WebEvent::BlockedReport { .. }
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
@@ -1437,6 +1475,7 @@ mod tests {
             WebRequest::ForgetSite { site: "example.org".into() },
             WebRequest::ForgetPermission { site: "example.org".into(), kind: "geolocation".into() },
             WebRequest::SiteDataStatus,
+            WebRequest::BlockedReport,
             WebRequest::Mute { view: 1, muted: true },
             WebRequest::LeaveFullscreen { view: 1 },
             WebRequest::SetSiteAutoplay { site: "video.example".into(), allow: true },
@@ -1569,6 +1608,12 @@ mod tests {
                 permissions: vec![Remembered { site: "example.org".into(), kind: "camera".into(), allow: false }],
                 autoplay: vec!["video.example".into()],
             },
+            WebEvent::BlockedReport {
+                days: 7,
+                total: 412,
+                sites: vec![("news.example".into(), 300), ("a.example".into(), 112)],
+            },
+            WebEvent::BlockedReport { days: 7, total: 0, sites: vec![] },
         ] {
             assert_eq!(WebEvent::decode(&frame(&m.encode().unwrap())).unwrap(), m);
         }

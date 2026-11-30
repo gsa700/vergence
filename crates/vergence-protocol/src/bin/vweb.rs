@@ -17,7 +17,7 @@
 //   protection on|off|status|update | site <name> on|off
 //   remember <ask> yes|no (a permission's answer kept for its site)
 //   data <site> keep|quit|forget|none | datadefault keep|quit|forget
-//   forget <site> | forgetpermission <site> <kind> | sitedata
+//   forget <site> | forgetpermission <site> <kind> | sitedata | report
 //   mute on|off | leavefullscreen | autoplay <site> on|off
 //
 // What the service says is printed, one line each: "opened", "refused
@@ -36,7 +36,7 @@
 // "sitedata default=<keep>" then "  data <site> <keep>", "  permission
 // <site> <kind> allow|deny" and "  autoplay <site>" lines, "fullscreen
 // on|off", "playing sound|quiet [muted]", "unsupported damaged|codec <type>
-// <src>",
+// <src>", "report <days> <total>" then "  blocked <site> <n>" lines,
 // "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
@@ -257,6 +257,13 @@ fn main() {
                         }
                         l
                     }
+                    WebEvent::BlockedReport { days, total, sites } => {
+                        let mut l = format!("report {days} {total}");
+                        for (site, n) in sites {
+                            l.push_str(&format!("\n  blocked {site} {n}"));
+                        }
+                        l
+                    }
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
                         say("closed");
@@ -407,6 +414,7 @@ fn request(line: &str) -> Option<WebRequest> {
             }
         },
         "sitedata" => WebRequest::SiteDataStatus,
+        "report" => WebRequest::BlockedReport,
         "mute" => WebRequest::Mute { view: VIEW, muted: rest.trim() == "on" },
         "leavefullscreen" => WebRequest::LeaveFullscreen { view: VIEW },
         "autoplay" => match rest.trim().split_once(' ') {

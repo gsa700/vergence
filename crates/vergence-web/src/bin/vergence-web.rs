@@ -49,6 +49,7 @@ use vergence_web::{
     page::{Dialog, Download, OptionMenu, Permission},
     protection::{self, Paths, Settings},
     repeat::KeyRepeat,
+    report::{self, Report},
     sitedata,
 };
 
@@ -141,6 +142,12 @@ struct Guard {
     busy: bool,
     /// Another was asked for meanwhile (forced, if any asked so).
     again: Option<bool>,
+    /// What it blocked, by day and site, for the start page's report; changed
+    /// since last written; when it was last written (written at most a
+    /// minute apart while pages block, and as the service ends).
+    report: Report,
+    report_changed: bool,
+    report_saved: Instant,
 }
 
 /// A download, told to the program whose view it came from.
@@ -387,6 +394,11 @@ impl Service {
             }
             WebRequest::ForgetSite { site } => {
                 if let Some(site) = protection::site_name(&site) {
+                    // Where the person was goes with the site's data.
+                    if self.guard.report.forget(&site) {
+                        self.guard.report_changed = true;
+                        self.save_report(true);
+                    }
                     sitedata::fetch(move |records| {
                         let names: Vec<String> = records.iter().map(|r| r.name.clone()).collect();
                         let pick = protection::records_of(&names, &site);
@@ -404,6 +416,14 @@ impl Service {
             WebRequest::SiteDataStatus => {
                 let e = self.site_data_event();
                 self.send(program, &e);
+                return true;
+            }
+            WebRequest::BlockedReport => {
+                let today = report::today();
+                self.guard.report_changed |= self.guard.report.prune(today);
+                let (total, mut sites) = self.guard.report.summary(today);
+                sites.truncate(vergence_protocol::web::MAX_REPORT_SITES);
+                self.send(program, &WebEvent::BlockedReport { days: report::DAYS, total, sites });
                 return true;
             }
             WebRequest::SetSiteAutoplay { site, allow } => {
@@ -471,6 +491,7 @@ impl Service {
             | WebRequest::ForgetSite { .. }
             | WebRequest::ForgetPermission { .. }
             | WebRequest::SiteDataStatus
+            | WebRequest::BlockedReport
             | WebRequest::SetSiteAutoplay { .. } => unreachable!("handled above"),
         };
         let Some(window) = self.window_of(program, number) else {
@@ -541,6 +562,7 @@ impl Service {
             | WebRequest::ForgetSite { .. }
             | WebRequest::ForgetPermission { .. }
             | WebRequest::SiteDataStatus
+            | WebRequest::BlockedReport
             | WebRequest::SetSiteAutoplay { .. } => {}
         }
         true
@@ -612,6 +634,19 @@ impl Service {
         if !leaving.iter().any(|h| self.guard.settings.keep_for(h) == Keep::Forget) {
             return;
         }
+        // Forgotten on close and no page of the site open: its place in the
+        // report goes too.
+        let open: Vec<String> = self.views.values().map(|v| self.site_for(&v.host)).collect();
+        for h in &leaving {
+            let site = self.site_for(h);
+            if self.guard.settings.keep_for(h) == Keep::Forget
+                && !open.contains(&site)
+                && self.guard.report.forget(&site)
+            {
+                self.guard.report_changed = true;
+            }
+        }
+        self.save_report(true);
         let me = self.me.clone();
         sitedata::fetch(move |records| {
             let Some(s) = me.upgrade() else { return };
@@ -655,6 +690,22 @@ impl Service {
             self.start_refresh(false);
         }
         self.tell_protection();
+    }
+
+    /// The report written if it changed: now if `now`, else when a minute
+    /// has passed since it was last.
+    fn save_report(&mut self, now: bool) {
+        let g = &mut self.guard;
+        if !g.report_changed || !now && g.report_saved.elapsed() < Duration::from_secs(60) {
+            return;
+        }
+        g.report_changed = false;
+        g.report_saved = Instant::now();
+        if let Some(paths) = &g.paths
+            && let Err(e) = g.report.save(&paths.report)
+        {
+            eprintln!("vergence-web: what Protection blocked could not be kept: {e}");
+        }
     }
 
     fn save_settings(&self) {
@@ -1007,6 +1058,8 @@ impl Service {
         // addresses blocked in this batch, collapsed after it.
         let mut counted = Vec::new();
         let mut collapse: Vec<(usize, Vec<String>)> = Vec::new();
+        // The hosts of the pages loads were blocked on, one for each, for the report.
+        let mut blocked_on: Vec<String> = Vec::new();
         for c in changes {
             let id = match &c {
                 // Downloads are the programs', not a view's, once begun.
@@ -1110,6 +1163,7 @@ impl Service {
                 }
                 Change::Blocked(_, uri) => {
                     v.blocked = v.blocked.saturating_add(1);
+                    blocked_on.push(protection::host_of(&v.web.uri()));
                     if v.blocked_urls.len() < protection::MAX_COLLAPSE && !uri.is_empty() {
                         v.blocked_urls.push(uri.clone());
                         match collapse.iter_mut().find(|(i, _)| *i == id) {
@@ -1199,6 +1253,14 @@ impl Service {
             if let Some(v) = self.views.values().find(|v| v.web.id() == id) {
                 v.web.run_isolated(&protection::collapse_script(&urls));
             }
+        }
+        if !blocked_on.is_empty() {
+            let today = report::today();
+            for host in blocked_on {
+                let site = self.site_for(&host);
+                self.guard.report.add(today, &site, 1);
+            }
+            self.guard.report_changed = true;
         }
         for (program, view) in counted {
             if let Some(v) = self.views.values().find(|v| v.program == program && v.number == view) {
@@ -1497,6 +1559,8 @@ fn main() {
                     None
                 }
             });
+            let mut report = paths.as_ref().map(|p| Report::load(&p.report)).unwrap_or_default();
+            report.prune(report::today());
             Guard {
                 paths,
                 settings,
@@ -1510,6 +1574,9 @@ fn main() {
                 scripts_from: 0,
                 busy: false,
                 again: None,
+                report,
+                report_changed: false,
+                report_saved: Instant::now(),
             }
         },
         me: Weak::new(),
@@ -1553,7 +1620,9 @@ fn main() {
         vergence_web::every(
             5000,
             Box::new(move || {
-                service.borrow_mut().forget_left();
+                let mut s = service.borrow_mut();
+                s.forget_left();
+                s.save_report(false);
                 true
             }),
         );
@@ -1679,6 +1748,7 @@ fn main() {
     }
 
     vergence_web::run_loop();
+    service.borrow_mut().save_report(true);
     // Views first (WebKit's), then the socket; the lock goes with the process.
     service.borrow_mut().views.clear();
     if let Some(p) = &socket {

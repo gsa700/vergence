@@ -22,6 +22,7 @@ pub mod page;
 mod platform;
 pub mod protection;
 pub mod repeat;
+pub mod report;
 pub mod scriptlets;
 pub mod sitedata;
 

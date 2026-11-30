@@ -157,6 +157,8 @@ pub struct Paths {
     pub store: PathBuf,
     /// The person's own filters ("My Filters").
     pub mine: PathBuf,
+    /// What was blocked, by day and site (report.rs).
+    pub report: PathBuf,
 }
 
 impl Paths {
@@ -170,6 +172,7 @@ impl Paths {
             mine: home.join(".config/vergence/protection-filters"),
             lists: data.join("lists"),
             store: data.join("filters"),
+            report: data.join("blocked"),
         })
     }
 }
@@ -707,7 +710,13 @@ mod tests {
     fn tmp(name: &str) -> Paths {
         let d = std::env::temp_dir().join(format!("vergence-protection-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        Paths { settings: d.join("settings"), lists: d.join("lists"), store: d.join("filters"), mine: d.join("mine") }
+        Paths {
+            settings: d.join("settings"),
+            lists: d.join("lists"),
+            store: d.join("filters"),
+            mine: d.join("mine"),
+            report: d.join("blocked"),
+        }
     }
 
     fn src() -> Vec<Source> {

@@ -26,9 +26,28 @@ const SHIELD_FROM_RIGHT: f32 = 10.0 + TOOL + 10.0 + TOOL + 10.0 + TOOL / 2.0;
 /// The card's width (as Protection's panel).
 const CARD_W: f32 = 320.0;
 
+/// The most sites the opened card lists.
+const SITES_SHOWN: usize = 8;
+
 /// What the start page shows of Protection, as the web service last told it.
 pub struct Report<'a> {
     pub protection: Option<&'a vergence_widgets::Protection>,
+    /// What it blocked over the last days (none yet: not told).
+    pub blocked: Option<&'a vergence_widgets::BlockedReport>,
+    /// The card is opened to the sites.
+    pub sites_open: bool,
+    /// Turned on from this card since the start page was opened: the
+    /// filters' line is shown once they are ready.
+    pub just_on: bool,
+}
+
+/// "412 ads and trackers blocked this week".
+pub fn blocked_words(total: u32) -> String {
+    match total {
+        0 => "Nothing blocked this week yet.".into(),
+        1 => "1 ad or tracker blocked this week.".into(),
+        n => format!("{} ads and trackers blocked this week.", crate::thousands(n)),
+    }
 }
 
 /// An arrow pointing up, `h` tall, its tip at the middle of its width.
@@ -77,8 +96,42 @@ fn privacy_card(report: &Report, t: &Theme) -> Element<Msg> {
             ])
             .width(Length::FILL),
         );
-    } else {
+    } else if p.is_some_and(|p| p.state != vergence_protocol::web::ProtectionState::Ready) {
+        // Turned on just now: the lists being fetched and made.
         lines.push(label(crate::settings::protection_words(p)).color(t.dim).wrap().width(Length::FILL));
+    } else {
+        if report.just_on {
+            lines.push(label(crate::settings::protection_words(p)).color(t.dim).wrap().width(Length::FILL));
+        }
+        let total = report.blocked.map_or(0, |b| b.total);
+        let sites = report.blocked.map(|b| b.sites.as_slice()).unwrap_or_default();
+        let mut quiet = vec![label(blocked_words(total)).wrap().width(Length::FILL)];
+        if !sites.is_empty() {
+            let words = if report.sites_open { "Hide Sites" } else { "Show Sites" };
+            quiet.push(
+                vergence_widgets::button(label(words).color(t.accent))
+                    .look(vergence_widgets::ButtonLook::Plain)
+                    .name(words)
+                    .on_press(Msg::ReportSites),
+            );
+        }
+        lines.push(row(quiet).spacing(10.0).align(Align::Center).width(Length::FILL));
+        if report.sites_open {
+            for (site, n) in sites.iter().take(SITES_SHOWN) {
+                lines.push(
+                    row(vec![
+                        label(site.clone()).elide().width(Length::FILL),
+                        label(crate::thousands(*n)).color(t.dim),
+                    ])
+                    .spacing(10.0)
+                    .width(Length::FILL),
+                );
+            }
+            if sites.len() > SITES_SHOWN {
+                let more = sites.len() - SITES_SHOWN;
+                lines.push(label(format!("and {more} more")).color(t.dim));
+            }
+        }
     }
     panel(column(lines).spacing(10.0).width(Length::FILL))
         .color(t.card)

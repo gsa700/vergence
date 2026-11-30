@@ -79,6 +79,8 @@ enum Msg {
     Autoplay(bool),
     /// The bar saying a video cannot play, closed (by tab).
     CloseUnplayable(u32),
+    /// The start page's Privacy Report opened to its sites, or closed.
+    ReportSites,
 }
 
 struct Tab {
@@ -131,6 +133,10 @@ struct Navigate {
     fullscreen: bool,
     /// What the settings window and this one share.
     link: settings::Shared,
+    /// The start page's Privacy Report is opened to its sites; Protection
+    /// was turned on since a start page was last opened.
+    sites_open: bool,
+    just_on: bool,
 }
 
 impl Navigate {
@@ -152,6 +158,8 @@ impl Navigate {
             panel: false,
             fullscreen: false,
             link: settings::Link::new(),
+            sites_open: false,
+            just_on: false,
         };
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -205,7 +213,11 @@ impl Navigate {
                 self.address = u.to_string();
             }
             None => {
-                // Nothing loaded: the start page is drawn in the page's place.
+                // Nothing loaded: the start page is drawn in the page's place,
+                // with what Protection blocked lately.
+                web.blocked_report();
+                self.sites_open = false;
+                self.just_on = false;
                 self.address.clear();
                 // The keyboard to the address field, for what to open.
                 web.take_keys(false);
@@ -709,8 +721,12 @@ impl Program for Navigate {
                 // The chosen tab's page takes the keyboard (not one hidden
                 // behind it); its address field does on the start page.
                 if let Some(t) = self.front_tab() {
-                    t.web.take_keys(!t.start);
-                    self.to_address = t.start;
+                    let start = t.start;
+                    t.web.take_keys(!start);
+                    if start {
+                        t.web.blocked_report();
+                    }
+                    self.to_address = start;
                 }
             }
             TabEvent::Close(id) => self.close_tab(id, window),
@@ -748,7 +764,7 @@ impl Program for Navigate {
                 },
             ]),
             field(self.address.clone(), Msg::Address)
-                .placeholder("Search or enter an address")
+                .placeholder("Search or type an address")
                 .on_submit(Msg::Go)
                 .name("Address")
                 .height(Length::Fixed(FIELD_H)),
@@ -828,7 +844,14 @@ impl Program for Navigate {
         let start = match self.front_tab().filter(|tab| tab.start) {
             Some(_) => {
                 let protection = self.tabs.iter().find_map(|tab| tab.web.facts().protection);
-                start::start_page(&start::Report { protection: protection.as_ref() }, t.top, t)
+                let blocked = facts.report.clone().or_else(|| self.tabs.iter().find_map(|tab| tab.web.facts().report));
+                let report = start::Report {
+                    protection: protection.as_ref(),
+                    blocked: blocked.as_ref(),
+                    sites_open: self.sites_open,
+                    just_on: self.just_on,
+                };
+                start::start_page(&report, t.top, t)
             }
             None => space().height(Length::Fixed(0.0)),
         };
@@ -886,7 +909,15 @@ impl Program for Navigate {
                     w.take_keys(false);
                 }
             }
-            Msg::Protect(on) => web.iter().for_each(|w| w.set_protection(on)),
+            Msg::Protect(on) => {
+                web.iter().for_each(|w| w.set_protection(on));
+                self.just_on = on;
+            }
+            Msg::ReportSites => {
+                self.sites_open = !self.sites_open;
+                // Counted again as it opens.
+                web.iter().for_each(WebView::blocked_report);
+            }
             Msg::ProtectSite(on) => {
                 if let Some(w) = web {
                     let site = w.facts().site;

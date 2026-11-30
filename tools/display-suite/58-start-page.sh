@@ -19,7 +19,7 @@ scenario() {
     rm -f "$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-tabs"
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" >/dev/null
     check "$(yes_if 'titled "Navigate"')" "Navigate opens with no address ($(nav_title))"
-    check "$(yes_if 'in_tree "Search or type an address"')" "a new tab shows the start page"
+    check "$(yes_if 'in_tree "in the field above"')" "a new tab shows the start page"
     check "$(yes_if 'in_tree "Privacy Report"')" "and the Privacy Report card"
     check "$(yes_if 'in_tree "Turn Protection on"')" "saying Protection is off, a Turn On button on it"
     sleep 0.6
@@ -36,13 +36,13 @@ scenario() {
     # that tab shows the page again.
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser $page" >/dev/null
     check "$(yes_if 'titled "web suite — Navigate"')" "a page opened ($(nav_title))"
-    check "$(yes_if '! vctl tree | grep -q "Search or type an address"')" "its tab shows the page, not the start page"
+    check "$(yes_if '! vctl tree | grep -q "in the field above"')" "its tab shows the page, not the start page"
     vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null; sleep 0.3
     vctl key ctrl+t >/dev/null
-    check "$(yes_if 'in_tree "Search or type an address"')" "Ctrl+T: the new tab shows the start page"
+    check "$(yes_if 'in_tree "in the field above"')" "Ctrl+T: the new tab shows the start page"
     sleep 0.6
     shot MEM-1 start-page-second >/dev/null
     vctl key ctrl+w >/dev/null
     check "$(yes_if 'titled "web suite — Navigate"')" "Ctrl+W: the page again ($(nav_title))"
-    check "$(yes_if '! vctl tree | grep -q "Search or type an address"')" "and no start page over it"
+    check "$(yes_if '! vctl tree | grep -q "in the field above"')" "and no start page over it"
 }

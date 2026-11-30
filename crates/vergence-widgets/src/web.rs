@@ -83,6 +83,18 @@ pub struct Facts {
     /// The page plays sound now, and whether the view is muted.
     pub playing: bool,
     pub muted: bool,
+    /// What Protection blocked over the last days, as last told (none yet:
+    /// not asked).
+    pub report: Option<BlockedReport>,
+}
+
+/// What Protection blocked over the last `days` days: in all, and by the
+/// site whose page it was on, most first.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BlockedReport {
+    pub days: u32,
+    pub total: u32,
+    pub sites: Vec<(String, u32)>,
 }
 
 /// What is kept of sites' cookies and data, and the remembered permissions.
@@ -296,6 +308,12 @@ impl WebView {
     }
 
     /// Asks for site data's settings: they come as [`Facts::site_data`].
+    /// What Protection blocked over the last days, told as
+    /// [`Facts::report`] (a web service before version 9 never answers).
+    pub fn blocked_report(&self) {
+        self.ask(WebRequest::BlockedReport);
+    }
+
     pub fn site_data_status(&self) {
         self.ask(WebRequest::SiteDataStatus);
     }
@@ -495,6 +513,9 @@ impl WebView {
                 WebEvent::Fullscreen { on, .. } => f.fullscreen = *on,
                 WebEvent::Playing { audio, muted, .. } => (f.playing, f.muted) = (*audio, *muted),
                 WebEvent::Blocked { count, .. } => f.blocked = *count,
+                WebEvent::BlockedReport { days, total, sites } => {
+                    f.report = Some(BlockedReport { days: *days, total: *total, sites: sites.clone() })
+                }
                 WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras, missing } => {
                     f.protection = Some(Protection {
                         on: *on,
