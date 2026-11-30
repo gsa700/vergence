@@ -8,7 +8,8 @@
 //! bookmarks or history yet (web milestone 4); a page's own dialogs are
 //! dialogs of the window (dialog.rs), a permission a page asks for is asked
 //! in a bar under the toolbar (`permission_bar`, remembered for the site),
-//! downloads go to ~/Downloads.
+//! downloads go to ~/Downloads. A new tab shows the start page (start.rs),
+//! drawn here in place of its page until something is opened in it.
 //!
 //! The shield opens Protection's panel over the page (`protection_panel`):
 //! Protection on or off for every site, and for the site the front tab is
@@ -34,6 +35,7 @@ use vergence_browser::{download_path, downloads_dir, parse_session, session_text
 
 mod dialog;
 mod settings;
+mod start;
 mod throbber;
 use throbber::{State as Throb, throbber};
 
@@ -93,6 +95,10 @@ struct Tab {
     unplayable: Option<Unplayable>,
     /// The bar was closed: not shown again until the page changes.
     unplayable_closed: bool,
+    /// It shows the start page: nothing has been opened in it yet (its view
+    /// has loaded nothing, so no web process runs for it and nothing is
+    /// fetched).
+    start: bool,
 }
 
 struct Navigate {
@@ -157,8 +163,9 @@ impl Navigate {
         if urls.is_empty() {
             n.open_tab(None);
         }
+        // A tab kept while it showed the start page shows it again.
         for u in &urls {
-            n.open_tab(Some(u));
+            n.open_tab(Some(u.as_str()).filter(|u| *u != "about:blank"));
         }
         if let Some(t) = n.tabs.get(front) {
             n.front = t.id;
@@ -183,7 +190,7 @@ impl Navigate {
         }
     }
 
-    /// A new tab in front, loading `uri` (none: a blank one, its address
+    /// A new tab in front, loading `uri` (none: the start page, its address
     /// field ready for typing).
     fn open_tab(&mut self, uri: Option<&str>) {
         let web = WebView::new(Policy::default());
@@ -198,9 +205,7 @@ impl Navigate {
                 self.address = u.to_string();
             }
             None => {
-                // A page even when blank: under the glass the window keeps no
-                // ground of its own, so a view with nothing loaded is see-through.
-                web.load("about:blank");
+                // Nothing loaded: the start page is drawn in the page's place.
                 self.address.clear();
                 // The keyboard to the address field, for what to open.
                 web.take_keys(false);
@@ -216,6 +221,7 @@ impl Navigate {
             asks: Vec::new(),
             unplayable: None,
             unplayable_closed: false,
+            start: uri.is_none(),
         });
         self.front = id;
     }
@@ -622,9 +628,11 @@ impl Program for Navigate {
         // Escape closes Protection's panel.
         if *sym == 0xff1b && self.panel && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
             self.panel = false;
-            // The keyboard back to the page the panel took it from.
+            // The keyboard back to the page the panel took it from (the
+            // address field on the start page).
             if let Some(t) = self.front_tab() {
-                t.web.take_keys(true);
+                t.web.take_keys(!t.start);
+                self.to_address = t.start;
             }
             return Some(true);
         }
@@ -698,9 +706,11 @@ impl Program for Navigate {
                 self.panel = false;
                 self.show_front_address();
                 self.throb = Throb::Still;
-                // The chosen tab's page takes the keyboard (not one hidden behind it).
+                // The chosen tab's page takes the keyboard (not one hidden
+                // behind it); its address field does on the start page.
                 if let Some(t) = self.front_tab() {
-                    t.web.take_keys(true);
+                    t.web.take_keys(!t.start);
+                    self.to_address = t.start;
                 }
             }
             TabEvent::Close(id) => self.close_tab(id, window),
@@ -764,7 +774,11 @@ impl Program for Navigate {
                     tab.inset.set(glass);
                 }
                 let v = web_view(&tab.web);
-                if tab.id == self.front { v } else { v.width(Length::Fixed(0.0)).height(Length::Fixed(0.0)) }
+                if tab.id == self.front && !tab.start {
+                    v
+                } else {
+                    v.width(Length::Fixed(0.0)).height(Length::Fixed(0.0))
+                }
             })
             .collect();
         // The link under the pointer, in a small card at the page's bottom
@@ -810,6 +824,14 @@ impl Program for Navigate {
         if self.fullscreen {
             return stack(pages).width(Length::FILL).height(Length::FILL);
         }
+        // The front tab's start page, in its page's place under the glass.
+        let start = match self.front_tab().filter(|tab| tab.start) {
+            Some(_) => {
+                let protection = self.tabs.iter().find_map(|tab| tab.web.facts().protection);
+                start::start_page(&start::Report { protection: protection.as_ref() }, t.top, t)
+            }
+            None => space().height(Length::Fixed(0.0)),
+        };
         let over = column(vec![
             nav_toolbar(tools, t),
             asking,
@@ -820,7 +842,7 @@ impl Program for Navigate {
         ])
         .width(Length::FILL)
         .height(Length::FILL);
-        stack(vec![stack(pages).width(Length::FILL).height(Length::FILL), over])
+        stack(vec![stack(pages).width(Length::FILL).height(Length::FILL), start, over])
             .width(Length::FILL)
             .height(Length::FILL)
     }
@@ -838,6 +860,10 @@ impl Program for Navigate {
             }
             Msg::Go => {
                 let uri = to_uri(&self.address);
+                let front = self.front;
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
+                    tab.start = false;
+                }
                 if let Some(w) = web {
                     w.load(&uri);
                     // Typing goes to the page from now on.
@@ -933,6 +959,11 @@ impl Program for Navigate {
                         // A new page: what the last could not play is moot.
                         tab.unplayable = None;
                         tab.unplayable_closed = false;
+                        // Something opened in it (by Navigate or the page): no
+                        // longer the start page.
+                        if !uri.is_empty() && uri != "about:blank" {
+                            tab.start = false;
+                        }
                         if tab.id == front && !self.typing {
                             self.address = uri;
                         }
