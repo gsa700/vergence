@@ -1,0 +1,257 @@
+//! The pictures of the pages' players on the desktop's Now Playing.
+//!
+//! WebKit announces a page that plays as an MPRIS player of its own
+//! (org.mpris.MediaPlayer2.webkit.instance<pid>-<n>), its picture the page's
+//! artwork as a network address. The server's Now Playing fetches nothing
+//! from the network, by design, so the card had no picture. The web service
+//! fetched the page; it fetches the picture too: once, over HTTPS, into a
+//! private file under the runtime directory (gone at logout, and with the
+//! player), and hands the server the local copy (org.vergence.NowPlaying
+//! SetArt), which shows it while the player still names that address.
+//!
+//! A thread of its own on the session bus, blocking calls only; only the
+//! players of this service's own page processes are served.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use vergence_dbus::client::{Client, lookup};
+use vergence_dbus::{Message, Value};
+
+const PREFIX: &str = "org.mpris.MediaPlayer2.webkit.instance";
+const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const NOWPLAYING: &str = "org.vergence.NowPlaying";
+const NOWPLAYING_PATH: &str = "/org/vergence/NowPlaying";
+
+/// The largest picture fetched.
+const MAX_ART: u64 = 8 << 20;
+
+/// Starts the thread (once); quietly nothing where there is no session bus.
+pub fn start() {
+    let _ = std::thread::Builder::new().name("nowplaying-art".into()).spawn(|| {
+        if let Err(e) = run() {
+            eprintln!("vergence-web: Now Playing's pictures: {e}");
+        }
+    });
+}
+
+/// Where the copies are kept: the runtime directory's, owner-only.
+fn art_dir() -> Option<PathBuf> {
+    let d = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("vergence-web-art");
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).ok()?;
+    Some(d)
+}
+
+/// The page process `pid` in a player's name is this service's own (a child
+/// of it); where that cannot be read (no /proc), taken as ours.
+fn ours(name: &str) -> bool {
+    let Some(pid) = name.strip_prefix(PREFIX).and_then(|r| r.split('-').next()).and_then(|p| p.parse::<u32>().ok())
+    else {
+        return false;
+    };
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // "pid (comm) state ppid ...": the comm may hold spaces, so after the last ')'.
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+            .and_then(|ppid| ppid.parse::<u32>().ok())
+            .is_some_and(|ppid| ppid == std::process::id()),
+        Err(_) => true,
+    }
+}
+
+/// The local copy's name for an address (FNV-1a: the same address, the same file).
+fn file_for(dir: &std::path::Path, address: &str) -> PathBuf {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in address.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    dir.join(format!("{h:016x}"))
+}
+
+/// The address a player's metadata names as its picture.
+fn art_of(metadata: &Value) -> Option<String> {
+    let v = lookup(metadata, "mpris:artUrl")?;
+    let v = match v {
+        Value::Variant(inner) => inner.as_ref(),
+        v => v,
+    };
+    v.as_str().map(str::to_string)
+}
+
+struct Seen {
+    /// The address last given a copy, and the copy.
+    address: String,
+    file: PathBuf,
+}
+
+fn run() -> std::io::Result<()> {
+    let Some(dir) = art_dir() else { return Ok(()) };
+    // Copies a crashed service left.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let mut bus = Client::session()?;
+    bus.add_match("type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged'")?;
+    bus.add_match(&format!("type='signal',interface='{PROPERTIES}',member='PropertiesChanged',path='{MPRIS_PATH}'"))?;
+    // Players by their connection's unique name: their well-known name, and what was given.
+    let mut players: HashMap<String, (String, Option<Seen>)> = HashMap::new();
+    let names = bus
+        .call(
+            Message::method_call(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "ListNames",
+                &[],
+            ),
+            Duration::from_secs(5),
+        )?
+        .args()
+        .ok()
+        .and_then(|a| a.into_iter().next());
+    if let Some(Value::Array(_, names)) = names {
+        for n in names.iter().filter_map(Value::as_str).filter(|n| n.starts_with(PREFIX) && ours(n)) {
+            if let Some(unique) = owner_of(&mut bus, n) {
+                players.insert(unique.clone(), (n.to_string(), None));
+                look(&mut bus, &dir, &mut players, &unique);
+            }
+        }
+    }
+    loop {
+        let Some(m) = bus.next_signal(Duration::from_secs(3600))? else { continue };
+        let args = m.args().unwrap_or_default();
+        match m.member.as_deref() {
+            Some("NameOwnerChanged") => {
+                let s = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_string();
+                let (name, old, new) = (s(0), s(1), s(2));
+                if !name.starts_with(PREFIX) {
+                    continue;
+                }
+                if !old.is_empty()
+                    && let Some((_, Some(seen))) = players.remove(&old)
+                {
+                    let _ = std::fs::remove_file(&seen.file);
+                }
+                if !new.is_empty() && ours(&name) {
+                    players.insert(new.clone(), (name, None));
+                    look(&mut bus, &dir, &mut players, &new);
+                }
+            }
+            Some("PropertiesChanged") => {
+                let sender = m.sender.clone().unwrap_or_default();
+                if players.contains_key(&sender)
+                    && args.get(1).is_some_and(|changed| lookup(changed, "Metadata").is_some())
+                {
+                    look(&mut bus, &dir, &mut players, &sender);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The unique name owning `name`.
+fn owner_of(bus: &mut Client, name: &str) -> Option<String> {
+    let m = Message::method_call(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        &[Value::Str(name.into())],
+    );
+    bus.call(m, Duration::from_secs(5)).ok()?.args().ok()?.first()?.as_str().map(str::to_string)
+}
+
+/// A player's picture now: a network one fetched (once) and its copy handed
+/// to the server.
+fn look(bus: &mut Client, dir: &std::path::Path, players: &mut HashMap<String, (String, Option<Seen>)>, unique: &str) {
+    let Some((name, seen)) = players.get_mut(unique) else { return };
+    let ask = Message::method_call(
+        name,
+        MPRIS_PATH,
+        PROPERTIES,
+        "Get",
+        &[Value::Str(PLAYER.into()), Value::Str("Metadata".into())],
+    );
+    let Some(metadata) = bus.call(ask, Duration::from_secs(3)).ok().and_then(|r| r.args().ok()?.into_iter().next())
+    else {
+        return;
+    };
+    let metadata = match metadata {
+        Value::Variant(inner) => *inner,
+        v => v,
+    };
+    let Some(address) = art_of(&metadata).filter(|a| a.starts_with("https://")) else { return };
+    if seen.as_ref().is_some_and(|s| s.address == address) {
+        return;
+    }
+    let file = file_for(dir, &address);
+    if !file.exists() {
+        match crate::protection::fetch(&address, &[]) {
+            Ok(f) if f.status == 200 && !f.body.is_empty() && (f.body.len() as u64) <= MAX_ART => {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let written = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&file)
+                    .and_then(|mut out| out.write_all(&f.body));
+                if written.is_err() {
+                    return;
+                }
+            }
+            _ => return,
+        }
+    }
+    if let Some(old) = seen.take().filter(|s| s.file != file) {
+        let _ = std::fs::remove_file(old.file);
+    }
+    *seen = Some(Seen { address: address.clone(), file: file.clone() });
+    let tell = Message::method_call(
+        NOWPLAYING,
+        NOWPLAYING_PATH,
+        NOWPLAYING,
+        "SetArt",
+        &[Value::Str(name.clone()), Value::Str(address), Value::Str(format!("file://{}", file.display()))],
+    );
+    let _ = bus.call(tell, Duration::from_secs(3));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_not_webkits_is_not_ours() {
+        assert!(!ours("org.mpris.MediaPlayer2.albumwall"));
+        assert!(!ours("org.mpris.MediaPlayer2.webkit.instancex-1"));
+    }
+
+    #[test]
+    fn one_file_an_address() {
+        let d = std::path::Path::new("/run/x");
+        assert_eq!(file_for(d, "https://a.example/a.jpg"), file_for(d, "https://a.example/a.jpg"));
+        assert_ne!(file_for(d, "https://a.example/a.jpg"), file_for(d, "https://a.example/b.jpg"));
+    }
+
+    #[test]
+    fn the_picture_read_from_metadata() {
+        let md = Value::Array(
+            "{sv}".into(),
+            vec![Value::Entry(
+                Box::new(Value::Str("mpris:artUrl".into())),
+                Box::new(Value::Variant(Box::new(Value::Str("https://i.example/t.jpg".into())))),
+            )],
+        );
+        assert_eq!(art_of(&md).as_deref(), Some("https://i.example/t.jpg"));
+    }
+}

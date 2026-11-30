@@ -89,6 +89,24 @@ PY
     shot MEM-1 dock-playing >/dev/null
     i=0; while ! np | grep -q 'picture 40x40'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
     check "$(yes_if "np | grep -q 'picture 40x40'")" "the album's cover on its card"
+    # A local copy handed for a player's picture (org.vergence.NowPlaying
+    # SetArt, as vergence-web does for a page's network picture): shown in its
+    # place while the player names that address.
+    art=$(dbus-send --session --print-reply --dest=$dest /org/mpris/MediaPlayer2 org.freedesktop.DBus.Properties.Get \
+        string:org.mpris.MediaPlayer2.Player string:Metadata 2>&1 | grep -A1 'mpris:artUrl' | grep -oE '"file://[^"]*"' | tr -d '"')
+    python3 -c "
+import struct, zlib
+def chunk(t, b): return struct.pack('>I', len(b)) + t + b + struct.pack('>I', zlib.crc32(t + b) & 0xffffffff)
+row = b'\x00' + b'\x20\x60\xc0' * 20
+open('$OUT/copy.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 20, 20, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(row * 20)) + chunk(b'IEND', b''))"
+    dbus-send --session --print-reply --dest=org.vergence.NowPlaying /org/vergence/NowPlaying \
+        org.vergence.NowPlaying.SetArt string:$dest string:"$art" string:"file://$OUT/copy.png" >/dev/null 2>&1
+    i=0; while ! np | grep -q 'picture 20x20'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
+    check "$(yes_if "[ -n '$art' ] && np | grep -q 'picture 20x20'")" "SetArt: a local copy of the player's picture shown in its place"
+    dbus-send --session --print-reply --dest=org.vergence.NowPlaying /org/vergence/NowPlaying \
+        org.vergence.NowPlaying.SetArt string:$dest string:https://elsewhere.example/a.jpg string:"file://$OUT/copy.png" >/dev/null 2>&1
+    i=0; while ! np | grep -q 'picture 40x40'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
+    check "$(yes_if "np | grep -q 'picture 40x40'")" "a copy for an address the player does not name is not shown"
 
     vctl action media.play-pause >/dev/null; sleep 0.4
     s=$(status)

@@ -11,7 +11,14 @@
 // hears PropertiesChanged and Seeked as they are broadcast (no match rule of
 // its own). Its picture: the player's mpris:artUrl when it is a local file,
 // decoded in vergence-decode's confined helper on a thread, never here; an
-// address on the network is not fetched.
+// address on the network is not fetched. A program that fetched a player's
+// network picture itself (vergence-web, for the pages' players WebKit
+// announces) hands the server a local copy with org.vergence.NowPlaying's
+// SetArt: shown while the player still names that address.
+//
+// A player gone with no other to show leaves the tile up a moment
+// (GONE_GRACE): WebKit gives up its player's name and takes a new one as a
+// page's media changes, and the tile would flicker off and on.
 //
 // Costs nothing while nobody looks (Dockworkers principle 7): the position is
 // asked for once a second only while the card is open and something plays.
@@ -41,6 +48,9 @@ const ROOT: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 pub const TILE: &str = "nowplaying";
+/// How long the tile stays after the last player went, for one to come back.
+const GONE_GRACE: Duration = Duration::from_millis(1500);
+
 /// The picture's largest side, in pixels (a card's picture may be up to 256).
 const ART: u32 = 256;
 
@@ -241,6 +251,13 @@ pub struct NowPlaying {
     /// The picture for an artUrl (None while it decodes, or when it cannot be).
     art: Option<(String, Option<Picture>)>,
     art_tx: Option<channel::Sender<(String, Option<Picture>)>>,
+    /// Local copies of players' network pictures (SetArt): player, the
+    /// address it names, the local file:// copy.
+    local_art: HashMap<String, (String, String)>,
+    /// The tile is up; the last player went at this moment (the tile waits
+    /// GONE_GRACE).
+    shown: bool,
+    gone_at: Option<Instant>,
 }
 
 /// A local file named by an artUrl, decoded in the confined helper and fitted
@@ -297,6 +314,7 @@ impl Server {
     /// An org.mpris.MediaPlayer2.* name changed hands (dbus.rs): a player came or went.
     pub fn nowplaying_owner(&mut self, name: &str, new: Option<u32>) {
         self.nowplaying.players.retain(|p| p.name != name);
+        self.nowplaying.local_art.remove(name);
         if let Some(owner) = new {
             self.nowplaying.order += 1;
             let order = self.nowplaying.order;
@@ -426,8 +444,27 @@ impl Server {
     }
 
     /// The tile as it is now, and the picture for it.
+    /// SetArt: `file` (a local file:// copy) is the picture of player `name`
+    /// while it names `address`.
+    pub fn nowplaying_set_art(&mut self, name: &str, address: &str, file: &str) -> Result<(), String> {
+        if !file.starts_with("file:///") || address.is_empty() || !name.starts_with(PREFIX) {
+            return Err("SetArt(player, address, file:///local copy)".into());
+        }
+        if !self.nowplaying.players.iter().any(|p| p.name == name) {
+            return Err(format!("no player {name}"));
+        }
+        self.nowplaying.local_art.insert(name.to_string(), (address.to_string(), file.to_string()));
+        self.nowplaying_show();
+        Ok(())
+    }
+
     fn nowplaying_show(&mut self) {
-        let url = current(&self.nowplaying.players).map(|p| p.art_url.clone()).unwrap_or_default();
+        let url = current(&self.nowplaying.players)
+            .map(|p| match self.nowplaying.local_art.get(&p.name) {
+                Some((address, file)) if *address == p.art_url => file.clone(),
+                _ => p.art_url.clone(),
+            })
+            .unwrap_or_default();
         if !url.is_empty() && self.nowplaying.art.as_ref().map(|(u, _)| u.as_str()) != Some(url.as_str()) {
             self.nowplaying.art = Some((url.clone(), None));
             if let Some(tx) = self.nowplaying.art_tx.clone() {
@@ -440,16 +477,31 @@ impl Server {
         }
         let art = self.nowplaying.art.as_ref().filter(|(u, _)| *u == url).and_then(|(_, p)| p.as_ref());
         match tile(&self.nowplaying.players, art, Instant::now()) {
-            Some(t) => self.tile_set(Owner::Desktop, t),
-            None => {
+            Some(t) => {
+                self.nowplaying.gone_at = None;
+                self.nowplaying.shown = true;
+                self.tile_set(Owner::Desktop, t);
+            }
+            // Gone: left up a moment while another may come (the tick ends it).
+            None if self.nowplaying.shown => {
+                let at = *self.nowplaying.gone_at.get_or_insert_with(Instant::now);
+                if at.elapsed() < GONE_GRACE {
+                    return;
+                }
+                self.nowplaying.gone_at = None;
+                self.nowplaying.shown = false;
                 self.tile_remove(Owner::Desktop, TILE);
             }
+            None => {}
         }
     }
 
     /// Once a second: while its card is open and something plays, the position
     /// asked for and the bar moved on.
     fn nowplaying_tick(&mut self) {
+        if self.nowplaying.gone_at.is_some() {
+            self.nowplaying_show();
+        }
         let open = self.tiles.open_card() == Some(TILE);
         let Some(p) = current(&self.nowplaying.players).filter(|p| open && p.playing()).map(|p| p.name.clone()) else {
             return;

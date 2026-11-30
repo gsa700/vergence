@@ -68,6 +68,10 @@ const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
 const NOTIFY_NAME: &str = "org.freedesktop.Notifications";
 const NOTIFY_PATH: &str = "/org/freedesktop/Notifications";
+/// Vergence's own Now Playing calls (nowplaying.rs): SetArt, a local copy of
+/// a player's network picture.
+const NOWPLAYING_NAME: &str = "org.vergence.NowPlaying";
+const NOWPLAYING_PATH: &str = "/org/vergence/NowPlaying";
 const EDGE_UNIQUE: &str = ":1.0";
 const EDGE: u32 = 0;
 
@@ -444,6 +448,8 @@ impl Server {
                     if m.kind == METHOD_CALL {
                         if m.path.as_deref() == Some(NOTIFY_PATH) {
                             self.dbus_notifications(id, &m);
+                        } else if m.path.as_deref() == Some(NOWPLAYING_PATH) {
+                            self.dbus_nowplaying(id, &m);
                         } else {
                             self.dbus_portal(id, &m);
                         }
@@ -527,7 +533,7 @@ impl Server {
     /// The connection that owns `name` (unique or well-known); EDGE for the
     /// services the edge provides itself.
     fn dbus_owner(&self, name: &str) -> Option<u32> {
-        if name == PORTAL_NAME || name == NOTIFY_NAME || name == EDGE_UNIQUE {
+        if name == PORTAL_NAME || name == NOTIFY_NAME || name == NOWPLAYING_NAME || name == EDGE_UNIQUE {
             return Some(EDGE);
         }
         if let Some(n) = name.strip_prefix(":1.") {
@@ -547,7 +553,7 @@ impl Server {
     /// Every name connection `id` owns, its unique name first.
     fn dbus_names_of(&self, id: u32) -> Vec<String> {
         if id == EDGE {
-            return vec![EDGE_UNIQUE.into(), PORTAL_NAME.into(), NOTIFY_NAME.into()];
+            return vec![EDGE_UNIQUE.into(), PORTAL_NAME.into(), NOTIFY_NAME.into(), NOWPLAYING_NAME.into()];
         }
         let mut out = vec![self.dbus_unique(id)];
         out.extend(
@@ -673,6 +679,7 @@ impl Server {
                     EDGE_UNIQUE.to_string(),
                     PORTAL_NAME.to_string(),
                     NOTIFY_NAME.to_string(),
+                    NOWPLAYING_NAME.to_string(),
                 ];
                 names.extend(self.dbus.conns.values().filter_map(|c| c.unique.clone()));
                 names.extend(self.dbus.names.keys().cloned());
@@ -773,6 +780,7 @@ impl Server {
             || name == BUS_NAME
             || name == PORTAL_NAME
             || name == NOTIFY_NAME
+            || name == NOWPLAYING_NAME
             || !vergence_dbus::valid_bus_name(name)
         {
             return Err(format!("{name} can't be requested"));
@@ -1041,6 +1049,26 @@ impl Server {
                 _ => err(E_INVALID_ARGS, "no such interface"),
             },
             _ => err(E_UNKNOWN_METHOD, &format!("{iface}.{member} is not provided (yet) by Vergence")),
+        };
+        if m.flags & NO_REPLY_EXPECTED == 0 {
+            self.dbus_reply(id, reply);
+        }
+    }
+
+    /// org.vergence.NowPlaying: SetArt(player, address, file) gives a local
+    /// copy of a player's network picture (the server fetches nothing).
+    fn dbus_nowplaying(&mut self, id: u32, m: &Message) {
+        let args = m.args().unwrap_or_default();
+        let ok = |vals: &[Value]| Message::method_return(m, EDGE_UNIQUE, vals);
+        let err = |name: &str, text: &str| Message::error(m, EDGE_UNIQUE, name, text);
+        let s = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_string();
+        let reply = match (m.interface.as_deref().unwrap_or(""), m.member.as_deref().unwrap_or("")) {
+            ("org.freedesktop.DBus.Peer", "Ping") => ok(&[]),
+            (NOWPLAYING_NAME, "SetArt") | ("", "SetArt") => match self.nowplaying_set_art(&s(0), &s(1), &s(2)) {
+                Ok(()) => ok(&[]),
+                Err(e) => err(E_INVALID_ARGS, &e),
+            },
+            (iface, member) => err(E_UNKNOWN_METHOD, &format!("{iface}.{member} is not provided by Vergence")),
         };
         if m.flags & NO_REPLY_EXPECTED == 0 {
             self.dbus_reply(id, reply);

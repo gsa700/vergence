@@ -2067,6 +2067,8 @@ fn main() {
         selecting: Vec::new(),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
+    // The pages' players' pictures for the desktop's Now Playing.
+    vergence_web::nowplaying::start();
     service.borrow().scriptlets_policy();
     // The scriptlets as last made: in place before the first page loads (the
     // lists take seconds to read again, and a page loaded meanwhile would

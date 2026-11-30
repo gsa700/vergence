@@ -18,6 +18,7 @@ pub mod clipboard;
 mod ffi;
 pub mod filters;
 pub mod host;
+pub mod nowplaying;
 pub mod page;
 mod platform;
 pub mod protection;
