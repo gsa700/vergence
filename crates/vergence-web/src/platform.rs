@@ -56,6 +56,12 @@ const VIEW_SET_CURSOR_FROM_NAME: usize = 4;
 const TOPLEVEL_SET_TITLE: usize = 0;
 const TOPLEVEL_RESIZE: usize = 2;
 const TOPLEVEL_SET_FULLSCREEN: usize = 3;
+const TOPLEVEL_GET_SCREEN: usize = 1;
+const DISPLAY_GET_N_SCREENS: usize = 6;
+const DISPLAY_GET_SCREEN: usize = 7;
+/// WPEScreen's virtual functions (invalidate, get_sync_observer), then 8
+/// pointers of padding (its own, not the 32 of the others).
+const SCREEN_CLASS_SIZE: usize = GOBJECT_CLASS_SIZE + (2 + 8) * PTR;
 
 /// A finished frame from WebKit, in its pixels (premultiplied ARGB, the
 /// native protocol's SHM_ARGB8888), and the rectangles that changed.
@@ -169,7 +175,75 @@ unsafe extern "C" fn display_class_init(class: GPointer, _: GPointer) {
         set_vfunc(class, DISPLAY_GET_EGL_DISPLAY, display_get_egl_display as *const ());
         set_vfunc(class, DISPLAY_GET_DRM_DEVICE, display_get_drm_device as *const ());
         set_vfunc(class, DISPLAY_CREATE_TOPLEVEL, display_create_toplevel as *const ());
+        set_vfunc(class, DISPLAY_GET_N_SCREENS, display_get_n_screens as *const ());
+        set_vfunc(class, DISPLAY_GET_SCREEN, display_get_screen as *const ());
     }
+}
+
+thread_local! {
+    /// The screen pages are told they are on (none until the server says).
+    static SCREEN: std::cell::Cell<GPointer> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+unsafe extern "C" fn screen_class_init(_: GPointer, _: GPointer) {}
+
+/// The screen pages are told they are on: its place and size in points, its
+/// scale, its refresh (millihertz) and physical size (millimeters, 0:
+/// unknown). Without one, a page saw a screen the size of its window, as an
+/// automated browser shows, and some sites' checks for real people treat
+/// that as a robot.
+pub fn set_screen(x: i32, y: i32, width: i32, height: i32, scale: f64, refresh_mhz: i32, mm: (i32, i32)) {
+    let lib = lib();
+    let o = &lib.optional;
+    let (Some(get_type), Some(size), Some(position), Some(set_scale), Some(refresh)) = (
+        o.wpe_screen_get_type,
+        o.wpe_screen_set_size,
+        o.wpe_screen_set_position,
+        o.wpe_screen_set_scale,
+        o.wpe_screen_set_refresh_rate,
+    ) else {
+        return;
+    };
+    let mut screen = SCREEN.with(|s| s.get());
+    if screen.is_null() {
+        static TYPE: OnceLock<Option<GType>> = OnceLock::new();
+        // SAFETY: WPE's get_type takes nothing.
+        let parent = unsafe { get_type() };
+        let t =
+            *TYPE.get_or_init(|| register(lib, parent, "VergenceWebScreen", SCREEN_CLASS_SIZE, screen_class_init).ok());
+        let Some(t) = t else { return };
+        let id = cstr("id");
+        // SAFETY: our screen type with its id property (a guint), NULL-terminated.
+        screen = unsafe { (lib.g_object_new)(t, id.as_ptr(), 1 as c_uint, std::ptr::null::<c_char>()) };
+        if screen.is_null() {
+            return;
+        }
+        SCREEN.with(|s| s.set(screen));
+    }
+    // SAFETY: our screen, alive for the process.
+    unsafe {
+        position(screen, x, y);
+        size(screen, width.max(1), height.max(1));
+        set_scale(screen, if scale > 0.0 { scale } else { 1.0 });
+        if refresh_mhz > 0 {
+            refresh(screen, refresh_mhz);
+        }
+        if let (Some(physical), true) = (o.wpe_screen_set_physical_size, mm.0 > 0 && mm.1 > 0) {
+            physical(screen, mm.0, mm.1);
+        }
+    }
+}
+
+unsafe extern "C" fn display_get_n_screens(_: GPointer) -> c_uint {
+    SCREEN.with(|s| !s.get().is_null()) as c_uint
+}
+
+unsafe extern "C" fn display_get_screen(_: GPointer, index: c_uint) -> GPointer {
+    if index == 0 { SCREEN.with(|s| s.get()) } else { std::ptr::null_mut() }
+}
+
+unsafe extern "C" fn toplevel_get_screen(_: GPointer) -> GPointer {
+    SCREEN.with(|s| s.get())
 }
 
 unsafe extern "C" fn view_class_init(class: GPointer, _: GPointer) {
@@ -186,6 +260,7 @@ unsafe extern "C" fn toplevel_class_init(class: GPointer, _: GPointer) {
         set_vfunc(class, TOPLEVEL_SET_TITLE, toplevel_set_title as *const ());
         set_vfunc(class, TOPLEVEL_RESIZE, toplevel_resize as *const ());
         set_vfunc(class, TOPLEVEL_SET_FULLSCREEN, toplevel_set_fullscreen as *const ());
+        set_vfunc(class, TOPLEVEL_GET_SCREEN, toplevel_get_screen as *const ());
     }
 }
 
@@ -503,6 +578,13 @@ impl Platform {
         // WebKit's pasteboard reads the primary display's clipboard: ours.
         // SAFETY: a display just connected; WPE keeps its own reference.
         unsafe { (lib.wpe_display_set_primary)(display) };
+        // A mouse and a keyboard: with none told, pages saw (pointer: fine)
+        // and (hover: hover) false, as on a machine nobody sits at, and some
+        // sites' checks for real people treat that as a robot.
+        if let Some(set) = lib.optional.wpe_display_set_available_input_devices {
+            // SAFETY: our display, just connected.
+            unsafe { set(display, wpe_enum::AVAILABLE_INPUT_DEVICE_MOUSE | wpe_enum::AVAILABLE_INPUT_DEVICE_KEYBOARD) };
+        }
         crate::page::watch_downloads();
         Ok(Platform { display })
     }

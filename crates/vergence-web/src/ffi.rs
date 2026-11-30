@@ -72,6 +72,8 @@ pub mod wpe_enum {
     pub const MODIFIER_META: u32 = 1 << 3;
     pub const MODIFIER_CAPS_LOCK: u32 = 1 << 4;
     pub const MODIFIER_BUTTON1: u32 = 1 << 8;
+    pub const AVAILABLE_INPUT_DEVICE_MOUSE: u32 = 1 << 0;
+    pub const AVAILABLE_INPUT_DEVICE_KEYBOARD: u32 = 1 << 1;
     pub const TOPLEVEL_STATE_FULLSCREEN: u32 = 1 << 0;
     pub const TOPLEVEL_STATE_ACTIVE: u32 = 1 << 2;
 }
@@ -188,6 +190,16 @@ optional_calls! {
     // The user agent: WebKit's own unless a lab says (VERGENCE_WEB_USER_AGENT).
     webkit_settings_set_user_agent: unsafe extern "C" fn(GPointer, *const c_char);
     webkit_settings_get_user_agent: unsafe extern "C" fn(GPointer) -> *const c_char;
+    // What a person can point and type with (WPE 2.46 and later): told to
+    // pages through (pointer: fine), (hover: hover) and the like.
+    wpe_display_set_available_input_devices: unsafe extern "C" fn(GPointer, c_uint);
+    // The screen a page is on (window.screen, and media queries on it).
+    wpe_screen_get_type: unsafe extern "C" fn() -> GType;
+    wpe_screen_set_size: unsafe extern "C" fn(GPointer, c_int, c_int);
+    wpe_screen_set_position: unsafe extern "C" fn(GPointer, c_int, c_int);
+    wpe_screen_set_scale: unsafe extern "C" fn(GPointer, f64);
+    wpe_screen_set_refresh_rate: unsafe extern "C" fn(GPointer, c_int);
+    wpe_screen_set_physical_size: unsafe extern "C" fn(GPointer, c_int, c_int);
 }
 
 /// WebKitRectangle (WPE): a rectangle in the view's points.

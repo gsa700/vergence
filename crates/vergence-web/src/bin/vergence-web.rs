@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use vergence_protocol::{
     Client,
-    bus::{ClientMsg, ServerMsg},
+    bus::{ClientMsg, OutputInfo, ServerMsg, Topic},
     sock,
     web::{self, Keep, ListStatus, ProtectionState, Remembered, Security, WebEvent, WebRequest},
     window::{WinEvent, WinRequest},
@@ -943,6 +943,7 @@ impl Service {
                 }
             }
             ServerMsg::Window(WinEvent::Repeat { rate, delay }) => self.repeat.set(rate, delay),
+            ServerMsg::Outputs { outputs, .. } => tell_screen(&outputs),
             ServerMsg::Window(ev) => {
                 let Some(window) = window_of_event(&ev) else { return };
                 match ev {
@@ -1415,6 +1416,15 @@ fn scriptlets_digest(groups: &[vergence_filter::scriptlet::Group]) -> u64 {
     h.max(1)
 }
 
+/// The screen pages are told they are on: the monitors' first at the
+/// desktop's origin (where windows open first), else the first; its size in
+/// points, its scale, the running mode's refresh.
+fn tell_screen(outputs: &[OutputInfo]) {
+    let Some(o) = outputs.iter().find(|o| o.x == 0 && o.y == 0).or_else(|| outputs.first()) else { return };
+    let refresh = o.modes.get(o.mode as usize).map_or(0, |m| m.refresh_mhz as i32);
+    vergence_web::set_screen(o.x, o.y, o.width, o.height, o.scale, refresh, (0, 0));
+}
+
 /// The records at `pick` (indices into `records`, ascending), the rest dropped.
 fn take(records: Vec<sitedata::Record>, pick: &[usize]) -> Vec<sitedata::Record> {
     records.into_iter().enumerate().filter(|(i, _)| pick.contains(i)).map(|(_, r)| r).collect()
@@ -1452,6 +1462,13 @@ fn main() {
         Ok(p) => p,
         Err(e) => fail(e),
     };
+    // The monitors, now and as they change: the screen pages are told.
+    if let Ok(ServerMsg::Outputs { outputs, .. }) =
+        server.borrow_mut().request(|serial| ClientMsg::GetOutputs { serial })
+    {
+        tell_screen(&outputs);
+    }
+    let _ = server.borrow_mut().request(|serial| ClientMsg::Subscribe { serial, topic: Topic::Outputs });
     eprintln!(
         "vergence-web: serving, drawing on the {}",
         if vergence_web::on_gpu() { "GPU (dmabuf)" } else { "processor (shared memory)" }
