@@ -431,7 +431,7 @@ of its entry file saying what it is for and where to start.
 | vergence-wl | Our own Wayland client code, for the toolkit's Wayland road | `src/lib.rs` |
 | vergence-ui | A window, its input and its frames, on the native or the Wayland road | `src/lib.rs`, `src/native.rs` |
 | vergence-widgets | Widgets, layout and meaning; text areas, the Open/Save dialog, file views, app settings windows, web views (`web_view`) | `src/lib.rs`, `src/ui.rs` |
-| vergence-web | The web service (`vergence-web`, libexec): WPE WebKit, loaded at run time, behind a WPE platform of our own; web views filling programs' regions | `src/bin/vergence-web.rs`, `src/platform.rs` |
+| vergence-web | The web service (`vergence-web`, libexec): WPE WebKit, loaded at run time, behind a WPE platform of our own; web views filling programs' regions; what Protection blocked, trails (history by task) and watched pages, kept on this computer | `src/bin/vergence-web.rs`, `src/platform.rs`, `src/report.rs`, `src/trails.rs`, `src/watches.rs` |
 | vergence-filter | Filter lists (uBlock Origin, EasyList, hosts files) read into an engine-neutral model, what cannot be carried counted; compiled into WebKit's content blockers, which vergence-web keeps in WebKit's store (`src/filters.rs`) | `src/parse.rs`, `src/compile.rs` |
 | vergence-bar | The window bar: buttons, title or tabs; laid out, hit-tested and drawn for server and toolkit alike | `src/lib.rs` |
 | vergence-look | The shared look: radii, sizes, colors, light and dark | `src/lib.rs` |
@@ -446,6 +446,7 @@ of its entry file saying what it is for and where to start.
 | vergence-files | FileView, the file manager; also the desktop's icons and Space preview | `src/main.rs` |
 | vergence-closeup | Close-Up, the picture and text viewer | `src/main.rs` |
 | vergence-reader | Reader, for PDF documents | `src/main.rs` |
+| vergence-browser | Navigate, the web browser: tabs of web views shown by vergence-web, Protection's shield and settings, the start page (What changed, Trails, the Privacy Report) drawn with the toolkit | `src/main.rs`, `src/start.rs`, `src/settings.rs` |
 | vergence-calc | Calculator with exact decimal arithmetic | `src/main.rs`, `src/lib.rs` |
 | vergence-quit | Force Quit | `src/main.rs` |
 | vergence-hw | Hardware: what the machine is and is doing | `src/main.rs` |
