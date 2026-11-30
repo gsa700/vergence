@@ -1979,7 +1979,20 @@ fn new_session(paths: &Paths) -> bool {
     true
 }
 
+/// What WebKit's TLS (glib-networking over GnuTLS) offers a server: forward
+/// secret key exchange and TLS 1.2 and 1.3 only, as browsers have offered for
+/// years. GnuTLS's own default still offers TLS 1.0 and 1.1 and RSA key
+/// exchange, a handshake no mainstream browser makes, and sites behind bot
+/// screening (eBay) refuse it as a robot's.
+const TLS_PRIORITY: &str = "PFS:-VERS-TLS1.0:-VERS-TLS1.1:-VERS-DTLS-ALL";
+
 fn main() {
+    // Before GLib's TLS is first used (WebKit's network process inherits it);
+    // a person's own setting is left alone.
+    if std::env::var_os("G_TLS_GNUTLS_PRIORITY").is_none() {
+        // SAFETY: at the very start, before any thread is made.
+        unsafe { std::env::set_var("G_TLS_GNUTLS_PRIORITY", TLS_PRIORITY) };
+    }
     let (listener, _lock) = match listen() {
         Ok(l) => l,
         Err(e) => {
