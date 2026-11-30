@@ -1,7 +1,9 @@
 //! The pictures of the pages' players on the desktop's Now Playing.
 //!
 //! WebKit announces a page that plays as an MPRIS player of its own
-//! (org.mpris.MediaPlayer2.webkit.instance<pid>-<n>), its picture the page's
+//! (org.mpris.MediaPlayer2.webkit.instance<pid>-<n>, or with an application
+//! id, org.mpris.MediaPlayer2.org.webkit.app-<id>.Sandboxed.instance-<n>),
+//! its picture the page's
 //! artwork as a network address. The server's Now Playing fetches nothing
 //! from the network, by design, so the card had no picture. The web service
 //! fetched the page; it fetches the picture too: once, over HTTPS, into a
@@ -19,7 +21,13 @@ use std::time::Duration;
 use vergence_dbus::client::{Client, lookup};
 use vergence_dbus::{Message, Value};
 
-const PREFIX: &str = "org.mpris.MediaPlayer2.webkit.instance";
+/// WebKit's players' names: without an application id, and with WebKit's
+/// own (the web service gives none).
+const PREFIXES: [&str; 2] = ["org.mpris.MediaPlayer2.webkit.instance", "org.mpris.MediaPlayer2.org.webkit.app-"];
+
+fn webkits(name: &str) -> bool {
+    PREFIXES.iter().any(|p| name.starts_with(p))
+}
 const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -46,22 +54,28 @@ fn art_dir() -> Option<PathBuf> {
     Some(d)
 }
 
-/// The page process `pid` in a player's name is this service's own (a child
-/// of it); where that cannot be read (no /proc), taken as ours.
-fn ours(name: &str) -> bool {
-    let Some(pid) = name.strip_prefix(PREFIX).and_then(|r| r.split('-').next()).and_then(|p| p.parse::<u32>().ok())
-    else {
+/// The connection `unique` is one of this service's own page processes (a
+/// child of it), by the process the bus says it is; where its parent cannot
+/// be read (no /proc), taken as ours.
+fn ours(bus: &mut Client, unique: &str) -> bool {
+    let ask = Message::method_call(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetConnectionUnixProcessID",
+        &[Value::Str(unique.into())],
+    );
+    let Some(pid) = bus.call(ask, Duration::from_secs(3)).ok().and_then(|r| r.args().ok()?.first()?.as_u32()) else {
         return false;
     };
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        // "pid (comm) state ppid ...": the comm may hold spaces, so after the last ')'.
-        Ok(stat) => stat
-            .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
-            .and_then(|ppid| ppid.parse::<u32>().ok())
-            .is_some_and(|ppid| ppid == std::process::id()),
-        Err(_) => true,
-    }
+    parent_of(pid).is_none_or(|ppid| ppid == std::process::id())
+}
+
+/// A process's parent, from /proc ("pid (comm) state ppid ...": the comm may
+/// hold spaces, so read after the last ')').
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// The local copy's name for an address (FNV-1a: the same address, the same file).
@@ -100,7 +114,7 @@ fn run() -> std::io::Result<()> {
     let mut bus = Client::session()?;
     bus.add_match("type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged'")?;
     bus.add_match(&format!("type='signal',interface='{PROPERTIES}',member='PropertiesChanged',path='{MPRIS_PATH}'"))?;
-    // Players by their connection's unique name: their well-known name, and what was given.
+    // Players by their well-known name: the connection owning it, and what was given.
     let mut players: HashMap<String, (String, Option<Seen>)> = HashMap::new();
     let names = bus
         .call(
@@ -117,10 +131,12 @@ fn run() -> std::io::Result<()> {
         .ok()
         .and_then(|a| a.into_iter().next());
     if let Some(Value::Array(_, names)) = names {
-        for n in names.iter().filter_map(Value::as_str).filter(|n| n.starts_with(PREFIX) && ours(n)) {
-            if let Some(unique) = owner_of(&mut bus, n) {
-                players.insert(unique.clone(), (n.to_string(), None));
-                look(&mut bus, &dir, &mut players, &unique);
+        for n in names.iter().filter_map(Value::as_str).filter(|n| webkits(n)) {
+            if let Some(unique) = owner_of(&mut bus, n)
+                && ours(&mut bus, &unique)
+            {
+                players.insert(n.to_string(), (unique, None));
+                look(&mut bus, &dir, &mut players, n);
             }
         }
     }
@@ -131,25 +147,28 @@ fn run() -> std::io::Result<()> {
             Some("NameOwnerChanged") => {
                 let s = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_string();
                 let (name, old, new) = (s(0), s(1), s(2));
-                if !name.starts_with(PREFIX) {
+                if !webkits(&name) {
                     continue;
                 }
                 if !old.is_empty()
-                    && let Some((_, Some(seen))) = players.remove(&old)
+                    && let Some((_, Some(seen))) = players.remove(&name)
+                    && !players.values().any(|(_, s)| s.as_ref().is_some_and(|s| s.file == seen.file))
                 {
                     let _ = std::fs::remove_file(&seen.file);
                 }
-                if !new.is_empty() && ours(&name) {
-                    players.insert(new.clone(), (name, None));
-                    look(&mut bus, &dir, &mut players, &new);
+                if !new.is_empty() && ours(&mut bus, &new) {
+                    players.insert(name.clone(), (new, None));
+                    look(&mut bus, &dir, &mut players, &name);
                 }
             }
             Some("PropertiesChanged") => {
                 let sender = m.sender.clone().unwrap_or_default();
-                if players.contains_key(&sender)
-                    && args.get(1).is_some_and(|changed| lookup(changed, "Metadata").is_some())
-                {
-                    look(&mut bus, &dir, &mut players, &sender);
+                if args.get(1).is_some_and(|changed| lookup(changed, "Metadata").is_some()) {
+                    let names: Vec<String> =
+                        players.iter().filter(|(_, (owner, _))| *owner == sender).map(|(n, _)| n.clone()).collect();
+                    for n in names {
+                        look(&mut bus, &dir, &mut players, &n);
+                    }
                 }
             }
             _ => {}
@@ -171,10 +190,11 @@ fn owner_of(bus: &mut Client, name: &str) -> Option<String> {
 
 /// A player's picture now: a network one fetched (once) and its copy handed
 /// to the server.
-fn look(bus: &mut Client, dir: &std::path::Path, players: &mut HashMap<String, (String, Option<Seen>)>, unique: &str) {
-    let Some((name, seen)) = players.get_mut(unique) else { return };
+fn look(bus: &mut Client, dir: &std::path::Path, players: &mut HashMap<String, (String, Option<Seen>)>, name: &str) {
+    let Some((_, seen)) = players.get_mut(name) else { return };
+    let name = name.to_string();
     let ask = Message::method_call(
-        name,
+        &name,
         MPRIS_PATH,
         PROPERTIES,
         "Get",
@@ -221,7 +241,7 @@ fn look(bus: &mut Client, dir: &std::path::Path, players: &mut HashMap<String, (
         NOWPLAYING_PATH,
         NOWPLAYING,
         "SetArt",
-        &[Value::Str(name.clone()), Value::Str(address), Value::Str(format!("file://{}", file.display()))],
+        &[Value::Str(name), Value::Str(address), Value::Str(format!("file://{}", file.display()))],
     );
     let _ = bus.call(tell, Duration::from_secs(3));
 }
@@ -231,9 +251,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_not_webkits_is_not_ours() {
-        assert!(!ours("org.mpris.MediaPlayer2.albumwall"));
-        assert!(!ours("org.mpris.MediaPlayer2.webkit.instancex-1"));
+    fn webkits_players_known_by_either_name() {
+        assert!(webkits("org.mpris.MediaPlayer2.webkit.instance123-4"));
+        assert!(webkits("org.mpris.MediaPlayer2.org.webkit.app-cc40.Sandboxed.instance-44"));
+        assert!(!webkits("org.mpris.MediaPlayer2.albumwall"));
+        assert!(!webkits("org.mpris.MediaPlayer2.firefox.instance_1_2"));
+    }
+
+    #[test]
+    fn a_process_parent_read() {
+        assert_eq!(parent_of(std::process::id()).is_some(), std::path::Path::new("/proc/self/stat").exists());
     }
 
     #[test]
