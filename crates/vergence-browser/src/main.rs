@@ -4,8 +4,9 @@
 //! them one toolbar Navigate draws (Back, Forward, Reload, the address field,
 //! the Protection shield, the menu). Each tab is a web view
 //! (vergence_widgets::WebView) whose page vergence-web shows in a region of
-//! the window; a tab in back keeps its page in a region of no size. No
-//! bookmarks or history yet (web milestone 4); a page's own dialogs are
+//! the window; a tab in back keeps its page in a region of no size. Its
+//! history is the trails the web service keeps (shown on the start page); no
+//! bookmarks yet. A page's own dialogs are
 //! dialogs of the window (dialog.rs), a permission a page asks for is asked
 //! in a bar under the toolbar (`permission_bar`, remembered for the site),
 //! downloads go to ~/Downloads. A new tab shows the start page (start.rs),
@@ -81,6 +82,14 @@ enum Msg {
     CloseUnplayable(u32),
     /// The start page's Privacy Report opened to its sites, or closed.
     ReportSites,
+    /// A trail resumed in the front tab, closed, renamed (begun, typed,
+    /// done); the words closed trails are found by.
+    Resume(u64),
+    CloseTrail(u64),
+    Rename(u64),
+    RenameText(String),
+    RenameDone,
+    FindTrails(String),
 }
 
 struct Tab {
@@ -139,6 +148,12 @@ struct Navigate {
     just_on: bool,
     /// How far the start page's hints have done their work.
     hints: Hints,
+    /// The trail being renamed and the name typed; the field takes the
+    /// keyboard when it opens.
+    renaming: Option<(u64, String)>,
+    to_rename: bool,
+    /// The words closed trails are found by.
+    trail_query: String,
 }
 
 impl Navigate {
@@ -166,6 +181,9 @@ impl Navigate {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| Hints::parse(&t))
                 .unwrap_or_default(),
+            renaming: None,
+            to_rename: false,
+            trail_query: String::new(),
         };
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -207,7 +225,8 @@ impl Navigate {
     /// A new tab in front, loading `uri` (none: the start page, its address
     /// field ready for typing).
     fn open_tab(&mut self, uri: Option<&str>) {
-        let web = WebView::new(Policy::default());
+        // A tab's pages gather into trails (a private window's would not).
+        let web = WebView::new(Policy { trails: true, ..Policy::default() });
         // Protection's state, for the shield's panel (told again when it changes).
         web.protection_status();
         web.site_data_status();
@@ -222,8 +241,11 @@ impl Navigate {
                 // Nothing loaded: the start page is drawn in the page's place,
                 // with what Protection blocked lately.
                 web.blocked_report();
+                web.trails("");
                 self.sites_open = false;
                 self.just_on = false;
+                self.renaming = None;
+                self.trail_query.clear();
                 self.address.clear();
                 // The keyboard to the address field, for what to open.
                 web.take_keys(false);
@@ -644,6 +666,10 @@ impl Program for Navigate {
     }
 
     fn focus_to(&mut self) -> Option<Option<String>> {
+        if std::mem::take(&mut self.to_rename) {
+            self.to_address = false;
+            return Some(Some("Trail name".into()));
+        }
         if std::mem::take(&mut self.to_address) {
             self.let_go = false;
             return Some(Some("Address".into()));
@@ -751,6 +777,7 @@ impl Program for Navigate {
                     t.web.take_keys(!start);
                     if start {
                         t.web.blocked_report();
+                        t.web.trails("");
                     }
                     self.to_address = start;
                 }
@@ -877,7 +904,15 @@ impl Program for Navigate {
                     sites_open: self.sites_open,
                     just_on: self.just_on,
                 };
-                start::start_page(&report, self.hints, t.top, t)
+                let found = facts.found_trails.as_ref().filter(|(q, _)| *q == self.trail_query.trim());
+                let trails = start::TrailsView {
+                    open: facts.trails.as_ref().map(|(open, _)| open.as_slice()),
+                    closed: facts.trails.as_ref().map_or(0, |(_, closed)| *closed),
+                    query: &self.trail_query,
+                    found: found.map(|(_, f)| f.as_slice()),
+                    renaming: self.renaming.as_ref().map(|(id, text)| (*id, text.as_str())),
+                };
+                start::start_page(&report, &trails, self.hints, t.top, t)
             }
             None => space().height(Length::Fixed(0.0)),
         };
@@ -944,6 +979,55 @@ impl Program for Navigate {
             Msg::Protect(on) => {
                 web.iter().for_each(|w| w.set_protection(on));
                 self.just_on = on;
+            }
+            Msg::Resume(id) => {
+                let front = self.front;
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
+                    tab.start = false;
+                    tab.web.resume_trail(id);
+                    tab.web.take_keys(true);
+                }
+                self.typing = false;
+                self.let_go = true;
+                self.renaming = None;
+            }
+            Msg::CloseTrail(id) => {
+                if let Some(w) = web {
+                    w.close_trail(id);
+                    w.trails("");
+                    if !self.trail_query.trim().is_empty() {
+                        w.trails(self.trail_query.trim());
+                    }
+                }
+                if self.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
+                    self.renaming = None;
+                }
+            }
+            Msg::Rename(id) => {
+                self.renaming = Some((id, String::new()));
+                self.to_rename = true;
+            }
+            Msg::RenameText(text) => {
+                if let Some((_, t)) = &mut self.renaming {
+                    *t = text;
+                }
+            }
+            // An empty name: named from its pages again.
+            Msg::RenameDone => {
+                if let (Some((id, name)), Some(w)) = (self.renaming.take(), web) {
+                    w.rename_trail(id, name.trim());
+                    w.trails("");
+                }
+                self.to_address = true;
+            }
+            Msg::FindTrails(words) => {
+                self.trail_query = words;
+                let q = self.trail_query.trim();
+                if !q.is_empty()
+                    && let Some(w) = web
+                {
+                    w.trails(q);
+                }
             }
             Msg::ReportSites => {
                 self.sites_open = !self.sites_open;

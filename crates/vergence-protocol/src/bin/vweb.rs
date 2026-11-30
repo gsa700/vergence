@@ -2,7 +2,7 @@
 // and for the checks: the program side of the web protocol, no window of
 // its own. It fills another program's region with a page.
 //
-//   vweb open <token> [url] [--no-scripts]
+//   vweb open <token> [url] [--no-scripts] [--trails] (its pages make trails)
 //
 // The token is a region's (`vnative --region X,Y,W,H --embed-run
 // 'vweb open {token} https://example.org'`). vweb connects to the session's
@@ -18,6 +18,7 @@
 //   remember <ask> yes|no (a permission's answer kept for its site)
 //   data <site> keep|quit|forget|none | datadefault keep|quit|forget
 //   forget <site> | forgetpermission <site> <kind> | sitedata | report
+//   trails [words] | resume <trail> | renametrail <trail> <name> | closetrail <trail>
 //   mute on|off | leavefullscreen | autoplay <site> on|off
 //
 // What the service says is printed, one line each: "opened", "refused
@@ -37,6 +38,7 @@
 // <site> <kind> allow|deny" and "  autoplay <site>" lines, "fullscreen
 // on|off", "playing sound|quiet [muted]", "unsupported damaged|codec <type>
 // <src>", "report <days> <total>" then "  blocked <site> <n>" lines,
+// "trails <closed> [words]" then "  trail <id> open|closed <last>/<pages> <name>",
 // "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
@@ -59,11 +61,12 @@ fn say(line: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) != Some("open") || args.len() < 2 {
-        eprintln!("usage: vweb open <token> [url] [--no-scripts]");
+        eprintln!("usage: vweb open <token> [url] [--no-scripts] [--trails]");
         std::process::exit(2);
     }
     let token = args[1].clone();
     let scripts = !args.iter().any(|a| a == "--no-scripts");
+    let trails = args.iter().any(|a| a == "--trails");
     let url = args.iter().skip(2).find(|a| !a.starts_with("--")).cloned();
 
     let mut c = match Connection::open("vweb") {
@@ -80,7 +83,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    send(&mut c, WebRequest::Open { view: VIEW, token, policy: Policy { scripts, ..Policy::default() } });
+    send(&mut c, WebRequest::Open { view: VIEW, token, policy: Policy { scripts, trails, ..Policy::default() } });
     if let Some(uri) = url {
         send(&mut c, WebRequest::Load { view: VIEW, uri });
     }
@@ -264,6 +267,20 @@ fn main() {
                         }
                         l
                     }
+                    WebEvent::Trails { query, trails, closed } => {
+                        let mut l = format!("trails {closed}{}{query}", if query.is_empty() { "" } else { " " });
+                        for t in trails {
+                            l.push_str(&format!(
+                                "\n  trail {} {} {}/{} {}",
+                                t.id,
+                                if t.closed { "closed" } else { "open" },
+                                t.last,
+                                t.pages.len(),
+                                t.name
+                            ));
+                        }
+                        l
+                    }
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
                         say("closed");
@@ -415,6 +432,28 @@ fn request(line: &str) -> Option<WebRequest> {
         },
         "sitedata" => WebRequest::SiteDataStatus,
         "report" => WebRequest::BlockedReport,
+        "trails" => WebRequest::Trails { query: rest.trim().into() },
+        "resume" => match rest.trim().parse() {
+            Ok(trail) => WebRequest::ResumeTrail { view: VIEW, trail },
+            Err(_) => {
+                say("resume <trail>");
+                return None;
+            }
+        },
+        "closetrail" => match rest.trim().parse() {
+            Ok(trail) => WebRequest::CloseTrail { trail },
+            Err(_) => {
+                say("closetrail <trail>");
+                return None;
+            }
+        },
+        "renametrail" => match rest.trim().split_once(' ').map(|(t, n)| (t.parse(), n)) {
+            Some((Ok(trail), name)) => WebRequest::RenameTrail { trail, name: name.trim().into() },
+            _ => {
+                say("renametrail <trail> <name>");
+                return None;
+            }
+        },
         "mute" => WebRequest::Mute { view: VIEW, muted: rest.trim() == "on" },
         "leavefullscreen" => WebRequest::LeaveFullscreen { view: VIEW },
         "autoplay" => match rest.trim().split_once(' ') {

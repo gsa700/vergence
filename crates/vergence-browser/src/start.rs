@@ -9,11 +9,15 @@
 //! field (there is no search box of the page's own: one would only hand its
 //! typing to the field), and the Privacy Report card under the shield, an
 //! arrow pointing up at it so the person learns where Protection lives.
+//! Under the hint, the Trails: the person's browsing gathered by task, each
+//! trail a card with its pages in order and Resume (the web service keeps
+//! them); the closed ones found by words.
 //! The hint and the arrow go once they have done their work (vergence_browser::Hints):
 //! after a few uses of the address field, and a few openings of the shield.
 
+use vergence_protocol::web::TrailInfo;
 use vergence_scene::{Color, Point};
-use vergence_widgets::{Align, Element, Length, Padding, Theme, column, drawing, label, panel, row, space};
+use vergence_widgets::{Align, Element, Length, Padding, Theme, column, drawing, label, panel, row, scroll, space};
 
 use crate::{BAR_H, Msg, TOOL};
 
@@ -164,17 +168,189 @@ fn report_column(report: &Report, arrow: bool, t: &Theme) -> Element<Msg> {
 
 /// The start page over the window, its top under the glass (`top`: the
 /// bar's height; the toolbar's follows).
-pub fn start_page(report: &Report, hints: vergence_browser::Hints, top: f32, t: &Theme) -> Element<Msg> {
-    let content = column(vec![
+/// The trails as the start page shows them.
+pub struct TrailsView<'a> {
+    /// The open ones (none yet: not told), and how many are closed.
+    pub open: Option<&'a [TrailInfo]>,
+    pub closed: u32,
+    /// The words typed to find closed ones, and what they found (none yet).
+    pub query: &'a str,
+    pub found: Option<&'a [TrailInfo]>,
+    /// The trail being renamed, and the name typed so far.
+    pub renaming: Option<(u64, &'a str)>,
+}
+
+/// The most open trails shown, and pages of one.
+const TRAILS_SHOWN: usize = 12;
+const PAGES_SHOWN: usize = 5;
+
+/// The width of the trails' column.
+const TRAILS_W: f32 = 560.0;
+
+/// A page as a trail's card names it: its title, else its address's host.
+fn page_name(uri: &str, title: &str) -> String {
+    if title.trim().is_empty() {
+        let h = vergence_browser::host_of(uri);
+        if h.is_empty() { uri.to_string() } else { h }
+    } else {
+        title.trim().to_string()
+    }
+}
+
+/// "3 pages · Nov 30, 2:41 PM".
+fn trail_line(tr: &TrailInfo) -> String {
+    let n = tr.pages.len();
+    let pages = if n == 1 { "1 page".to_string() } else { format!("{n} pages") };
+    format!("{pages} · {}", crate::settings::when_words(tr.updated))
+}
+
+/// One open trail: its name (or the field renaming it), its pages in order
+/// up to where it was left, and Resume.
+fn trail_card(tr: &TrailInfo, renaming: Option<&str>, t: &Theme) -> Element<Msg> {
+    let small = t.text_size - 1.0;
+    let id = tr.id;
+    let name: Element<Msg> = match renaming {
+        Some(text) => vergence_widgets::field(text.to_string(), Msg::RenameText)
+            .placeholder(tr.name.clone())
+            .on_submit(Msg::RenameDone)
+            .name("Trail name")
+            .width(Length::FILL),
+        None => label(tr.name.clone()).weight(600).elide().width(Length::FILL),
+    };
+    let plain = |words: &str, name: String, m: Msg| {
+        vergence_widgets::button(label(words.to_string()).color(t.accent).size(small))
+            .look(vergence_widgets::ButtonLook::Plain)
+            .name(name)
+            .on_press(m)
+    };
+    let mut lines = vec![
         row(vec![
-            if hints.search_hint() { search_hint(t) } else { space().width(Length::Fixed(0.0)) },
-            space().width(Length::FILL),
-            report_column(report, hints.shield_arrow(), t),
-            space().width(Length::Fixed(10.0)),
+            name,
+            if renaming.is_some() {
+                plain("Done", "Done renaming".into(), Msg::RenameDone)
+            } else {
+                plain("Rename", format!("Rename {}", tr.name), Msg::Rename(id))
+            },
+            plain("Close", format!("Close {}", tr.name), Msg::CloseTrail(id)),
         ])
+        .spacing(8.0)
+        .align(Align::Center)
         .width(Length::FILL),
-        space().height(Length::FILL),
+    ];
+    // The pages up to where it was left, the last few: earlier ones counted.
+    let last = (tr.last as usize).min(tr.pages.len().saturating_sub(1));
+    let from = (last + 1).saturating_sub(PAGES_SHOWN);
+    if from > 0 {
+        let more = if from == 1 { "1 earlier page".to_string() } else { format!("{from} earlier pages") };
+        lines.push(label(more).size(small).color(t.dim));
+    }
+    for (i, (uri, title)) in tr.pages.iter().enumerate().take(last + 1).skip(from) {
+        let here = i == last;
+        let words = page_name(uri, title);
+        let l = label(if here { format!("{words}  ← left here") } else { words }).size(small).elide();
+        lines.push(if here { l.weight(600) } else { l.color(t.dim) }.width(Length::FILL));
+    }
+    lines.push(
+        row(vec![
+            label(trail_line(tr)).size(small).color(t.dim).width(Length::FILL),
+            vergence_widgets::button(label("Resume"))
+                .look(vergence_widgets::ButtonLook::Accent)
+                .name(format!("Resume {}", tr.name))
+                .on_press(Msg::Resume(id)),
+        ])
+        .spacing(10.0)
+        .align(Align::Center)
+        .width(Length::FILL),
+    );
+    panel(column(lines).spacing(6.0).width(Length::FILL))
+        .color(t.card)
+        .edge(t.line, 1.0)
+        .radius(10.0)
+        .padding(Padding::all(12.0))
+        .width(Length::FILL)
+}
+
+/// The Trails column: the open trails, then the closed ones found by words.
+fn trails_section(v: &TrailsView, t: &Theme) -> Element<Msg> {
+    let mut items = vec![label("Trails").weight(600).size(t.text_size + 3.0)];
+    match v.open {
+        None => {}
+        Some([]) => items.push(
+            label(
+                "The pages you go through for one thing gather here as a trail, in order, so you can pick up \
+                 where you left off. They stay on this computer.",
+            )
+            .color(t.dim)
+            .wrap()
+            .width(Length::FILL),
+        ),
+        Some(open) => {
+            for tr in open.iter().take(TRAILS_SHOWN) {
+                let renaming = v.renaming.filter(|(id, _)| *id == tr.id).map(|(_, text)| text);
+                items.push(trail_card(tr, renaming, t));
+            }
+        }
+    }
+    if v.closed > 0 || !v.query.is_empty() {
+        let closed = if v.closed == 1 { "1 closed trail".to_string() } else { format!("{} closed trails", v.closed) };
+        items.push(
+            row(vec![
+                label(closed).color(t.dim).width(Length::FILL),
+                vergence_widgets::field(v.query.to_string(), Msg::FindTrails)
+                    .placeholder("Search closed trails")
+                    .name("Search closed trails")
+                    .width(Length::Fixed(240.0)),
+            ])
+            .spacing(10.0)
+            .align(Align::Center)
+            .width(Length::FILL),
+        );
+        if !v.query.trim().is_empty()
+            && let Some(found) = v.found
+        {
+            if found.is_empty() {
+                items.push(label("No closed trail has those words.").color(t.dim));
+            }
+            for tr in found {
+                items.push(
+                    row(vec![
+                        label(tr.name.clone()).elide().width(Length::FILL),
+                        label(trail_line(tr)).size(t.text_size - 1.0).color(t.dim),
+                        vergence_widgets::button(label("Resume"))
+                            .name(format!("Resume {}", tr.name))
+                            .on_press(Msg::Resume(tr.id)),
+                    ])
+                    .spacing(10.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                );
+            }
+        }
+    }
+    column(items).spacing(10.0).width(Length::Fixed(TRAILS_W))
+}
+
+/// The start page over the window, its top under the glass (`top`: the
+/// bar's height; the toolbar's follows).
+pub fn start_page(
+    report: &Report,
+    trails: &TrailsView,
+    hints: vergence_browser::Hints,
+    top: f32,
+    t: &Theme,
+) -> Element<Msg> {
+    let mut left = Vec::new();
+    if hints.search_hint() {
+        left.push(search_hint(t));
+    }
+    left.push(row(vec![space().width(Length::Fixed(FIELD_X + 4.0)), trails_section(trails, t)]));
+    left.push(space().height(Length::Fixed(24.0)));
+    let content = row(vec![
+        scroll(column(left).spacing(20.0).width(Length::FILL)),
+        column(vec![report_column(report, hints.shield_arrow(), t)]).height(Length::FILL),
+        space().width(Length::Fixed(10.0)),
     ])
+    .spacing(16.0)
     .width(Length::FILL)
     .height(Length::FILL);
     panel(content)

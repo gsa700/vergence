@@ -51,6 +51,7 @@ use vergence_web::{
     repeat::KeyRepeat,
     report::{self, Report},
     sitedata,
+    trails::{self, Trails},
 };
 
 /// How long after a site's last page goes before its data is forgotten, when
@@ -119,6 +120,13 @@ struct View {
     /// The host of the page it shows (for forgetting a site's data once its
     /// last page is gone).
     host: String,
+    /// Its pages make trails (its policy); the trail they join; the program
+    /// asked for the page loading now (an address or search of the person's:
+    /// a new trail); when it last reached a page (seconds since 1970).
+    trails: bool,
+    trail: Option<u64>,
+    asked: bool,
+    reached: u64,
 }
 
 /// Protection: the person's settings, its lists' state, and the filters
@@ -183,6 +191,19 @@ struct Service {
     /// Hosts whose pages went away (closed, or moved to another site), and
     /// when: their data is forgotten after FORGET_GRACE if so set.
     leaving: Vec<(String, Instant)>,
+    /// The trails, changed since last written, and when that was (at most a
+    /// minute apart, and as the service ends).
+    trails: Trails,
+    trails_changed: bool,
+    trails_saved: Instant,
+    /// Pages a trail's page asked to open in a new view (a link to a new
+    /// tab), and when: the view the program opens for one joins the trail.
+    children: Vec<(String, u64, Instant)>,
+}
+
+/// Seconds since 1970.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 impl Service {
@@ -253,6 +274,10 @@ impl Service {
                     blocked_urls: Vec::new(),
                     collapsed_at_load: false,
                     host: String::new(),
+                    trails: policy.trails,
+                    trail: None,
+                    asked: false,
+                    reached: 0,
                 },
             );
             let serial = {
@@ -399,6 +424,10 @@ impl Service {
                         self.guard.report_changed = true;
                         self.save_report(true);
                     }
+                    if self.trails.forget_site(&site) {
+                        self.trails_changed = true;
+                        self.save_trails(true);
+                    }
                     sitedata::fetch(move |records| {
                         let names: Vec<String> = records.iter().map(|r| r.name.clone()).collect();
                         let pick = protection::records_of(&names, &site);
@@ -416,6 +445,57 @@ impl Service {
             WebRequest::SiteDataStatus => {
                 let e = self.site_data_event();
                 self.send(program, &e);
+                return true;
+            }
+            WebRequest::Trails { query } => {
+                let found = self.trails.find(&query, web::MAX_TRAILS);
+                let trails = found
+                    .into_iter()
+                    .map(|t| web::TrailInfo {
+                        id: t.id,
+                        name: t.name(),
+                        pages: t
+                            .pages
+                            .iter()
+                            .take(web::MAX_TRAIL_PAGES)
+                            .map(|p| (p.uri.clone(), p.title.clone()))
+                            .collect(),
+                        last: t.last as u32,
+                        updated: t.updated,
+                        closed: t.closed,
+                    })
+                    .collect();
+                let closed = self.trails.closed() as u32;
+                self.send(program, &WebEvent::Trails { query, trails, closed });
+                return true;
+            }
+            WebRequest::RenameTrail { trail, name } => {
+                self.trails_changed |= self.trails.rename(trail, &name);
+                return true;
+            }
+            WebRequest::CloseTrail { trail } => {
+                self.trails_changed |= self.trails.set_closed(trail, true, now_secs());
+                // Its tabs' next pages start trails of their own.
+                for v in self.views.values_mut().filter(|v| v.trail == Some(trail)) {
+                    v.trail = None;
+                }
+                return true;
+            }
+            WebRequest::ResumeTrail { view, trail } => {
+                let now = now_secs();
+                let at = self.trails.get(trail).and_then(|t| t.pages.get(t.last)).map(|p| p.uri.clone());
+                let window = self.window_of(program, view);
+                if let (Some(uri), Some(w)) = (at, window) {
+                    self.trails_changed |= self.trails.set_closed(trail, false, now);
+                    if let Some(v) = self.views.get_mut(&w) {
+                        if v.trails {
+                            v.trail = Some(trail);
+                            v.reached = now;
+                        }
+                        v.asked = false;
+                        v.web.load(&uri);
+                    }
+                }
                 return true;
             }
             WebRequest::BlockedReport => {
@@ -492,6 +572,10 @@ impl Service {
             | WebRequest::ForgetPermission { .. }
             | WebRequest::SiteDataStatus
             | WebRequest::BlockedReport
+            | WebRequest::Trails { .. }
+            | WebRequest::ResumeTrail { .. }
+            | WebRequest::RenameTrail { .. }
+            | WebRequest::CloseTrail { .. }
             | WebRequest::SetSiteAutoplay { .. } => unreachable!("handled above"),
         };
         let Some(window) = self.window_of(program, number) else {
@@ -504,8 +588,25 @@ impl Service {
         }
         let Some(v) = self.views.get_mut(&window) else { return true };
         match r {
-            WebRequest::Load { uri, .. } => v.web.load(&uri),
-            WebRequest::LoadHtml { html, base, .. } => v.web.load_html(&html, &base),
+            WebRequest::Load { uri, .. } => {
+                // A page a trail's page opened in a new view: the trail goes
+                // on there. Anything else the program asks for is the
+                // person's own address or search: a new trail.
+                self.children.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(30));
+                match self.children.iter().position(|(u, _, _)| *u == uri) {
+                    Some(i) if v.trail.is_none() => {
+                        v.trail = Some(self.children.remove(i).1);
+                        v.reached = now_secs();
+                        v.asked = false;
+                    }
+                    _ => v.asked = true,
+                }
+                v.web.load(&uri)
+            }
+            WebRequest::LoadHtml { html, base, .. } => {
+                v.asked = true;
+                v.web.load_html(&html, &base)
+            }
             WebRequest::Back { .. } => v.web.back(),
             WebRequest::Forward { .. } => v.web.forward(),
             WebRequest::Reload { .. } => v.web.reload(),
@@ -563,6 +664,10 @@ impl Service {
             | WebRequest::ForgetPermission { .. }
             | WebRequest::SiteDataStatus
             | WebRequest::BlockedReport
+            | WebRequest::Trails { .. }
+            | WebRequest::ResumeTrail { .. }
+            | WebRequest::RenameTrail { .. }
+            | WebRequest::CloseTrail { .. }
             | WebRequest::SetSiteAutoplay { .. } => {}
         }
         true
@@ -639,14 +744,13 @@ impl Service {
         let open: Vec<String> = self.views.values().map(|v| self.site_for(&v.host)).collect();
         for h in &leaving {
             let site = self.site_for(h);
-            if self.guard.settings.keep_for(h) == Keep::Forget
-                && !open.contains(&site)
-                && self.guard.report.forget(&site)
-            {
-                self.guard.report_changed = true;
+            if self.guard.settings.keep_for(h) == Keep::Forget && !open.contains(&site) {
+                self.guard.report_changed |= self.guard.report.forget(&site);
+                self.trails_changed |= self.trails.forget_site(&site);
             }
         }
         self.save_report(true);
+        self.save_trails(true);
         let me = self.me.clone();
         sitedata::fetch(move |records| {
             let Some(s) = me.upgrade() else { return };
@@ -706,6 +810,41 @@ impl Service {
         {
             eprintln!("vergence-web: what Protection blocked could not be kept: {e}");
         }
+    }
+
+    /// The trails written if they changed: now if `now`, else when a
+    /// minute has passed since they were last.
+    fn save_trails(&mut self, now: bool) {
+        if !self.trails_changed || !now && self.trails_saved.elapsed() < Duration::from_secs(60) {
+            return;
+        }
+        self.trails_changed = false;
+        self.trails_saved = Instant::now();
+        if let Some(paths) = &self.guard.paths
+            && let Err(e) = self.trails.save(&paths.trails)
+        {
+            eprintln!("vergence-web: the trails could not be kept: {e}");
+        }
+    }
+
+    /// View `window` reached `uri`: on its trail if a link of the trail's
+    /// led there, else on a new one.
+    fn reached(&mut self, window: u32, uri: &str) {
+        let Some(v) = self.views.get_mut(&window) else { return };
+        if !v.trails || !trails::kept(uri) {
+            return;
+        }
+        let now = now_secs();
+        let title = v.web.title().unwrap_or_default();
+        let go_on =
+            v.trail.filter(|t| self.trails.open(*t) && !v.asked && now.saturating_sub(v.reached) < trails::PAUSE);
+        match go_on {
+            Some(t) => self.trails.visit(t, now, uri, &title),
+            None => v.trail = Some(self.trails.start(now, uri, &title)),
+        }
+        v.asked = false;
+        v.reached = now;
+        self.trails_changed = true;
     }
 
     fn save_settings(&self) {
@@ -1060,6 +1199,9 @@ impl Service {
         let mut collapse: Vec<(usize, Vec<String>)> = Vec::new();
         // The hosts of the pages loads were blocked on, one for each, for the report.
         let mut blocked_on: Vec<String> = Vec::new();
+        // Pages views reached, and titles told, for the trails.
+        let mut reached: Vec<(usize, String)> = Vec::new();
+        let mut titled: Vec<(u64, String, String)> = Vec::new();
         for c in changes {
             let id = match &c {
                 // Downloads are the programs', not a view's, once begun.
@@ -1112,13 +1254,17 @@ impl Service {
                     let title = v.web.title().unwrap_or_default();
                     if title != v.told.title {
                         out.push((program, WebEvent::Title { view, title: title.clone() }));
+                        if let Some(t) = v.trail {
+                            titled.push((t, v.web.uri(), title.clone()));
+                        }
                         v.told.title = title;
                     }
                     let uri = v.web.uri();
                     if uri != v.told.uri {
                         out.push((program, WebEvent::Address { view, uri: uri.clone() }));
-                        v.told.uri = uri;
+                        v.told.uri = uri.clone();
                         moved.push(v.web.id());
+                        reached.push((v.web.id(), uri));
                     }
                     let progress = v.web.progress();
                     // Loaded: what was blocked collapsed once more, for the
@@ -1183,7 +1329,15 @@ impl Service {
                 }
                 Change::Crashed(_) => out.push((program, WebEvent::Crashed { view })),
                 Change::LoadFailed(_, uri, message) => out.push((program, WebEvent::LoadFailed { view, uri, message })),
-                Change::NewView(_, uri, user) => out.push((program, WebEvent::NewViewRequested { view, uri, user })),
+                Change::NewView(_, uri, user) => {
+                    if let Some(t) = v.trail.filter(|_| v.trails) {
+                        self.children.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(30));
+                        if self.children.len() < 32 {
+                            self.children.push((uri.clone(), t, Instant::now()));
+                        }
+                    }
+                    out.push((program, WebEvent::NewViewRequested { view, uri, user }))
+                }
                 Change::CloseRequested(_) => out.push((program, WebEvent::CloseRequested { view })),
                 Change::ContextMenu(_, hit) => {
                     let (x, y) = v.web.pointer();
@@ -1253,6 +1407,14 @@ impl Service {
             if let Some(v) = self.views.values().find(|v| v.web.id() == id) {
                 v.web.run_isolated(&protection::collapse_script(&urls));
             }
+        }
+        for (id, uri) in reached {
+            if let Some(w) = self.views.iter().find(|(_, v)| v.web.id() == id).map(|(w, _)| *w) {
+                self.reached(w, &uri);
+            }
+        }
+        for (t, uri, title) in titled {
+            self.trails_changed |= self.trails.title(t, &uri, &title);
         }
         if !blocked_on.is_empty() {
             let today = report::today();
@@ -1583,6 +1745,10 @@ fn main() {
         repeat: KeyRepeat::default(),
         pressed_at: (0, Instant::now()),
         leaving: Vec::new(),
+        trails: Paths::home().map(|p| Trails::load(&p.trails)).unwrap_or_default(),
+        trails_changed: false,
+        trails_saved: Instant::now(),
+        children: Vec::new(),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
     service.borrow().scriptlets_policy();
@@ -1623,6 +1789,7 @@ fn main() {
                 let mut s = service.borrow_mut();
                 s.forget_left();
                 s.save_report(false);
+                s.save_trails(false);
                 true
             }),
         );
@@ -1749,6 +1916,7 @@ fn main() {
 
     vergence_web::run_loop();
     service.borrow_mut().save_report(true);
+    service.borrow_mut().save_trails(true);
     // Views first (WebKit's), then the socket; the lock goes with the process.
     service.borrow_mut().views.clear();
     if let Some(p) = &socket {

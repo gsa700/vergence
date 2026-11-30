@@ -159,6 +159,8 @@ pub struct Paths {
     pub mine: PathBuf,
     /// What was blocked, by day and site (report.rs).
     pub report: PathBuf,
+    /// The trails (trails.rs).
+    pub trails: PathBuf,
 }
 
 impl Paths {
@@ -173,6 +175,7 @@ impl Paths {
             lists: data.join("lists"),
             store: data.join("filters"),
             report: data.join("blocked"),
+            trails: data.join("trails"),
         })
     }
 }
@@ -716,6 +719,7 @@ mod tests {
             store: d.join("filters"),
             mine: d.join("mine"),
             report: d.join("blocked"),
+            trails: d.join("trails"),
         }
     }
 

@@ -157,7 +157,7 @@ pub fn protection_words(p: Option<&Protection>) -> String {
 }
 
 /// Seconds since 1970 as "Nov 28, 9:47 PM", local time.
-fn when_words(secs: u64) -> String {
+pub(crate) fn when_words(secs: u64) -> String {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let Some(l) = vergence_widgets::files::local(secs as i64) else { return "a while ago".into() };
     let (h, half) = match l.hour {

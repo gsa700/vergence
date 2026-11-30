@@ -25,6 +25,7 @@ pub mod repeat;
 pub mod report;
 pub mod scriptlets;
 pub mod sitedata;
+pub mod trails;
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint};

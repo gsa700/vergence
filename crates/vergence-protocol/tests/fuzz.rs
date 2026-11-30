@@ -379,15 +379,19 @@ fn window_messages_with_descriptors() {
 mod web {
     use super::{Rng, iters, mutate};
     use vergence_protocol::web::{
-        DialogKind, EditCommand, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem, WebEvent,
-        WebRequest,
+        DialogKind, EditCommand, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem,
+        TrailInfo, WebEvent, WebRequest,
     };
     use vergence_protocol::wire::FrameReader;
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(35) {
+        match rng.below(39) {
             34 => WebRequest::BlockedReport,
+            35 => WebRequest::Trails { query: rng.string(40) },
+            36 => WebRequest::ResumeTrail { view, trail: rng.next() },
+            37 => WebRequest::RenameTrail { trail: rng.next(), name: rng.string(60) },
+            38 => WebRequest::CloseTrail { trail: rng.next() },
             31 => WebRequest::Mute { view, muted: rng.below(2) == 0 },
             32 => WebRequest::LeaveFullscreen { view },
             33 => WebRequest::SetSiteAutoplay { site: rng.string(60), allow: rng.below(2) == 0 },
@@ -439,7 +443,7 @@ mod web {
             1 => WebRequest::Open {
                 view,
                 token: rng.string(40),
-                policy: Policy { scripts: rng.below(2) == 0, protection: rng.below(2) == 0 },
+                policy: Policy { scripts: rng.below(2) == 0, protection: rng.below(2) == 0, trails: rng.below(2) == 0 },
             },
             2 => WebRequest::Load { view, uri: rng.string(300) },
             3 => WebRequest::LoadHtml { view, html: rng.string(2000), base: rng.string(80) },
@@ -455,7 +459,21 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(31) {
+        match rng.below(32) {
+            31 => WebEvent::Trails {
+                query: rng.string(20),
+                closed: rng.next() as u32,
+                trails: (0..rng.below(3))
+                    .map(|_| TrailInfo {
+                        id: rng.next(),
+                        name: rng.string(40),
+                        pages: (0..rng.below(4)).map(|_| (rng.string(80), rng.string(40))).collect(),
+                        last: rng.next() as u32,
+                        updated: rng.next(),
+                        closed: rng.below(2) == 0,
+                    })
+                    .collect(),
+            },
             30 => WebEvent::BlockedReport {
                 days: rng.next() as u32,
                 total: rng.next() as u32,

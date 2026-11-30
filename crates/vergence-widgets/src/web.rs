@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vergence_protocol::web::{
-    Connection, EditCommand, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem, WebEvent,
-    WebRequest,
+    Connection, EditCommand, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem, TrailInfo,
+    WebEvent, WebRequest,
 };
 use vergence_ui::Waker;
 
@@ -86,6 +86,10 @@ pub struct Facts {
     /// What Protection blocked over the last days, as last told (none yet:
     /// not asked).
     pub report: Option<BlockedReport>,
+    /// The open trails as last told, and how many are closed (none yet: not
+    /// asked); the closed ones last found, and the words they were found by.
+    pub trails: Option<(Vec<TrailInfo>, u32)>,
+    pub found_trails: Option<(String, Vec<TrailInfo>)>,
 }
 
 /// What Protection blocked over the last `days` days: in all, and by the
@@ -314,6 +318,25 @@ impl WebView {
         self.ask(WebRequest::BlockedReport);
     }
 
+    /// The open trails (`query` empty), told as [`Facts::trails`], or the
+    /// closed ones its words are in, told as [`Facts::found_trails`].
+    pub fn trails(&self, query: &str) {
+        self.ask(WebRequest::Trails { query: query.into() });
+    }
+
+    /// The page goes back to where `trail` was left, and goes on with it.
+    pub fn resume_trail(&self, trail: u64) {
+        self.ask(WebRequest::ResumeTrail { view: VIEW, trail });
+    }
+
+    pub fn rename_trail(&self, trail: u64, name: &str) {
+        self.ask(WebRequest::RenameTrail { trail, name: name.into() });
+    }
+
+    pub fn close_trail(&self, trail: u64) {
+        self.ask(WebRequest::CloseTrail { trail });
+    }
+
     pub fn site_data_status(&self) {
         self.ask(WebRequest::SiteDataStatus);
     }
@@ -513,6 +536,13 @@ impl WebView {
                 WebEvent::Fullscreen { on, .. } => f.fullscreen = *on,
                 WebEvent::Playing { audio, muted, .. } => (f.playing, f.muted) = (*audio, *muted),
                 WebEvent::Blocked { count, .. } => f.blocked = *count,
+                WebEvent::Trails { query, trails, closed } => {
+                    if query.is_empty() {
+                        f.trails = Some((trails.clone(), *closed));
+                    } else {
+                        f.found_trails = Some((query.clone(), trails.clone()));
+                    }
+                }
                 WebEvent::BlockedReport { days, total, sites } => {
                     f.report = Some(BlockedReport { days: *days, total: *total, sites: sites.clone() })
                 }

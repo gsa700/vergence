@@ -49,6 +49,9 @@
 //! Protection's state names the scriptlets its lists call that it lacks.
 //! Version 9 (start page milestone 1): what Protection blocked over the last
 //! days, in all and by site, asked and told (the start page's Privacy Report).
+//! Version 10 (start page milestone 1, Trails): a view's policy says whether
+//! its pages make trails (pages gathered by task); trails asked for, open or
+//! closed ones found by words, resumed in a view, renamed and closed.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -62,7 +65,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -84,13 +87,37 @@ pub struct Policy {
     /// Protection applies when it is on (version 2; a program's own local
     /// page may say no). Missing from a version 1 program's: yes.
     pub protection: bool,
+    /// Its pages are gathered into trails (version 10: a browser's tabs say
+    /// yes; a message's or a help page's view, and a private window, no).
+    /// Missing from an older program's: no.
+    pub trails: bool,
 }
 
 impl Default for Policy {
     fn default() -> Policy {
-        Policy { scripts: true, protection: true }
+        Policy { scripts: true, protection: true, trails: false }
     }
 }
+
+/// A trail: pages a person went through for one task, in order (version 10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrailInfo {
+    pub id: u64,
+    /// Its name: the person's, or from its first search or page title.
+    pub name: String,
+    /// Its pages in order: address, title.
+    pub pages: Vec<(String, String)>,
+    /// The page it was left at (an index into `pages`).
+    pub last: u32,
+    /// When it last changed (seconds since 1970).
+    pub updated: u64,
+    /// Closed: in the archive, found by words, not shown with the open ones.
+    pub closed: bool,
+}
+
+/// The most trails one [`WebEvent::Trails`] carries, and pages a trail.
+pub const MAX_TRAILS: usize = 50;
+pub const MAX_TRAIL_PAGES: usize = 100;
 
 /// One filter list of Protection's, as the settings page shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,6 +465,27 @@ pub enum WebRequest {
     /// What Protection blocked over the last days, answered by
     /// [`WebEvent::BlockedReport`] (version 9).
     BlockedReport,
+    /// The open trails (`query` empty), or the closed ones its words are in
+    /// (their names, pages' titles or addresses), answered by
+    /// [`WebEvent::Trails`] (version 10).
+    Trails {
+        query: String,
+    },
+    /// The view goes back to where `trail` was left, its later pages joining
+    /// it (version 10); a closed trail is opened again.
+    ResumeTrail {
+        view: u32,
+        trail: u64,
+    },
+    /// A trail named by the person (empty: named from its pages again).
+    RenameTrail {
+        trail: u64,
+        name: String,
+    },
+    /// A trail closed: kept in the archive, found by words.
+    CloseTrail {
+        trail: u64,
+    },
     /// The view's sound muted or not (version 7).
     Mute {
         view: u32,
@@ -578,6 +626,10 @@ pub enum WebEvent {
     /// on, most first (at most [`MAX_REPORT_SITES`]). Kept by the service on
     /// this computer only; a site's forgotten with its data.
     BlockedReport { days: u32, total: u32, sites: Vec<(String, u32)> },
+    /// Trails as asked (version 10), most recently changed first: the open
+    /// ones (`query` empty) or the closed ones found; `closed`: how many
+    /// closed trails there are in all.
+    Trails { query: String, trails: Vec<TrailInfo>, closed: u32 },
 }
 
 /// The most sites a [`WebEvent::BlockedReport`] names.
@@ -618,6 +670,10 @@ mod op {
     pub const LEAVE_FULLSCREEN: u16 = 32;
     pub const SET_SITE_AUTOPLAY: u16 = 33;
     pub const BLOCKED_REPORT_ASK: u16 = 34;
+    pub const TRAILS_ASK: u16 = 35;
+    pub const RESUME_TRAIL: u16 = 36;
+    pub const RENAME_TRAIL: u16 = 37;
+    pub const CLOSE_TRAIL: u16 = 38;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -650,6 +706,7 @@ mod op {
     pub const PLAYING: u16 = 128;
     pub const MEDIA_UNSUPPORTED: u16 = 129;
     pub const BLOCKED_REPORT: u16 = 130;
+    pub const TRAILS: u16 = 131;
 }
 
 impl WebRequest {
@@ -662,7 +719,7 @@ impl WebRequest {
             }
             WebRequest::Open { view, token, policy } => {
                 let mut e = Encoder::frame(op::OPEN);
-                e.u32(*view).str(token).bool(policy.scripts).bool(policy.protection);
+                e.u32(*view).str(token).bool(policy.scripts).bool(policy.protection).bool(policy.trails);
                 e
             }
             WebRequest::Load { view, uri } => {
@@ -771,6 +828,26 @@ impl WebRequest {
             }
             WebRequest::SiteDataStatus => Encoder::frame(op::SITE_DATA_STATUS),
             WebRequest::BlockedReport => Encoder::frame(op::BLOCKED_REPORT_ASK),
+            WebRequest::Trails { query } => {
+                let mut e = Encoder::frame(op::TRAILS_ASK);
+                e.str(query);
+                e
+            }
+            WebRequest::ResumeTrail { view, trail } => {
+                let mut e = Encoder::frame(op::RESUME_TRAIL);
+                e.u32(*view).u64(*trail);
+                e
+            }
+            WebRequest::RenameTrail { trail, name } => {
+                let mut e = Encoder::frame(op::RENAME_TRAIL);
+                e.u64(*trail).str(name);
+                e
+            }
+            WebRequest::CloseTrail { trail } => {
+                let mut e = Encoder::frame(op::CLOSE_TRAIL);
+                e.u64(*trail);
+                e
+            }
             WebRequest::Mute { view, muted } => {
                 let mut e = Encoder::frame(op::MUTE);
                 e.u32(*view).bool(*muted);
@@ -793,7 +870,8 @@ impl WebRequest {
             op::OPEN => {
                 let (view, token, scripts) = (d.u32()?, d.str()?, d.bool()?);
                 let protection = if d.at_end() { true } else { d.bool()? };
-                WebRequest::Open { view, token, policy: Policy { scripts, protection } }
+                let trails = if d.at_end() { false } else { d.bool()? };
+                WebRequest::Open { view, token, policy: Policy { scripts, protection, trails } }
             }
             op::LOAD => WebRequest::Load { view: d.u32()?, uri: d.str()? },
             op::LOAD_HTML => WebRequest::LoadHtml { view: d.u32()?, html: d.str()?, base: d.str()? },
@@ -837,6 +915,10 @@ impl WebRequest {
             op::FORGET_PERMISSION => WebRequest::ForgetPermission { site: d.str()?, kind: d.str()? },
             op::SITE_DATA_STATUS => WebRequest::SiteDataStatus,
             op::BLOCKED_REPORT_ASK => WebRequest::BlockedReport,
+            op::TRAILS_ASK => WebRequest::Trails { query: d.str()? },
+            op::RESUME_TRAIL => WebRequest::ResumeTrail { view: d.u32()?, trail: d.u64()? },
+            op::RENAME_TRAIL => WebRequest::RenameTrail { trail: d.u64()?, name: d.str()? },
+            op::CLOSE_TRAIL => WebRequest::CloseTrail { trail: d.u64()? },
             op::MUTE => WebRequest::Mute { view: d.u32()?, muted: d.bool()? },
             op::LEAVE_FULLSCREEN => WebRequest::LeaveFullscreen { view: d.u32()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
@@ -981,6 +1063,18 @@ impl WebEvent {
             WebEvent::Playing { view, audio, muted } => {
                 let mut e = Encoder::frame(op::PLAYING);
                 e.u32(*view).bool(*audio).bool(*muted);
+                e
+            }
+            WebEvent::Trails { query, trails, closed } => {
+                let mut e = Encoder::frame(op::TRAILS);
+                e.str(query).u32(*closed).count(trails.len().min(MAX_TRAILS));
+                for t in trails.iter().take(MAX_TRAILS) {
+                    e.u64(t.id).str(&t.name).u32(t.last).u64(t.updated).bool(t.closed);
+                    e.count(t.pages.len().min(MAX_TRAIL_PAGES));
+                    for (uri, title) in t.pages.iter().take(MAX_TRAIL_PAGES) {
+                        e.str(uri).str(title);
+                    }
+                }
                 e
             }
             WebEvent::BlockedReport { days, total, sites } => {
@@ -1214,6 +1308,27 @@ impl WebEvent {
                 }
                 WebEvent::BlockedReport { days, total, sites }
             }
+            op::TRAILS => {
+                let (query, closed) = (d.str()?, d.u32()?);
+                let n = d.count(29)?;
+                if n > MAX_TRAILS {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut trails = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let (id, name, last, updated, closed) = (d.u64()?, d.str()?, d.u32()?, d.u64()?, d.bool()?);
+                    let m = d.count(8)?;
+                    if m > MAX_TRAIL_PAGES {
+                        return Err(WireError::TooLong(m));
+                    }
+                    let mut pages = Vec::with_capacity(m);
+                    for _ in 0..m {
+                        pages.push((d.str()?, d.str()?));
+                    }
+                    trails.push(TrailInfo { id, name, pages, last, updated, closed });
+                }
+                WebEvent::Trails { query, trails, closed }
+            }
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -1227,6 +1342,7 @@ impl WebEvent {
             | WebEvent::Protection { .. }
             | WebEvent::SiteData { .. }
             | WebEvent::BlockedReport { .. }
+            | WebEvent::Trails { .. }
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
@@ -1454,7 +1570,17 @@ mod tests {
         vec![
             WebRequest::Hello { min: 1, max: 1, app_id: "vergence-browser".into() },
             WebRequest::Open { view: 1, token: "0123456789abcdef0123456789abcdef".into(), policy: Policy::default() },
-            WebRequest::Open { view: 2, token: String::new(), policy: Policy { scripts: false, protection: false } },
+            WebRequest::Open {
+                view: 2,
+                token: String::new(),
+                policy: Policy { scripts: false, protection: false, trails: false },
+            },
+            WebRequest::Open { view: 3, token: String::new(), policy: Policy { trails: true, ..Policy::default() } },
+            WebRequest::Trails { query: String::new() },
+            WebRequest::Trails { query: "power supply".into() },
+            WebRequest::ResumeTrail { view: 1, trail: u64::MAX },
+            WebRequest::RenameTrail { trail: 7, name: "Power supplies".into() },
+            WebRequest::CloseTrail { trail: 7 },
             WebRequest::Load { view: 1, uri: "https://example.org/a b?c=d#é".into() },
             WebRequest::LoadHtml { view: 2, html: "<p>Hi</p>".into(), base: "about:blank".into() },
             WebRequest::Back { view: 1 },
@@ -1614,6 +1740,21 @@ mod tests {
                 sites: vec![("news.example".into(), 300), ("a.example".into(), 112)],
             },
             WebEvent::BlockedReport { days: 7, total: 0, sites: vec![] },
+            WebEvent::Trails {
+                query: String::new(),
+                trails: vec![TrailInfo {
+                    id: 3,
+                    name: "rm1000x review".into(),
+                    pages: vec![
+                        ("https://a.example/".into(), "A".into()),
+                        ("https://b.example/x".into(), String::new()),
+                    ],
+                    last: 1,
+                    updated: 1_800_000_000,
+                    closed: false,
+                }],
+                closed: 12,
+            },
         ] {
             assert_eq!(WebEvent::decode(&frame(&m.encode().unwrap())).unwrap(), m);
         }
@@ -1622,10 +1763,11 @@ mod tests {
     #[test]
     fn versions_meet_or_not() {
         assert_eq!(agree(1, 1), Some(1));
-        assert_eq!(agree(1, 9), Some(VERSION));
+        // A newer program's window reaches past ours: ours is the newest both speak.
+        assert_eq!(agree(1, 99), Some(VERSION));
         assert_eq!(agree(2, 2), Some(2));
-        assert_eq!(agree(2, 9), Some(VERSION));
-        assert_eq!(agree(VERSION + 1, 9), None);
+        assert_eq!(agree(2, 99), Some(VERSION));
+        assert_eq!(agree(VERSION + 1, 99), None);
         assert_eq!(agree(0, 0), None);
         assert_eq!(agree(3, 1), None);
     }
