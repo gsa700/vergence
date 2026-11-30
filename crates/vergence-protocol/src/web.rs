@@ -56,6 +56,9 @@
 //! part of it selected, watched; the watches told with what changed since
 //! they were last looked at; one checked hourly, daily or weekly, with a
 //! notification or not; unwatched; all checked now; the changes marked seen.
+//! Version 12: a link clicked with Ctrl or Shift held, or with the middle
+//! button, asked for as a new view, in front or behind; a zoom of the text
+//! only.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -69,7 +72,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -420,9 +423,12 @@ pub enum WebRequest {
         view: u32,
     },
     /// The page's zoom, 1.0 its own size.
+    /// The page's zoom; `text_only` (version 12): the text alone grows,
+    /// the pictures and layout as they are.
     Zoom {
         view: u32,
         level: f64,
+        text_only: bool,
     },
     /// The view is done with; answered `Closed`.
     Close {
@@ -628,7 +634,9 @@ pub enum WebEvent {
     LoadFailed { view: u32, uri: String, message: String },
     /// The page asks for a new window or tab (a link with a target, or
     /// window.open): the program opens one, or not. `user`: a click asked.
-    NewViewRequested { view: u32, uri: String, user: bool },
+    /// `behind` (version 12): a link clicked with Ctrl held or the middle
+    /// button, to open where it does not take the person away from this page.
+    NewViewRequested { view: u32, uri: String, user: bool, behind: bool },
     /// The page asks to be closed (window.close()).
     CloseRequested { view: u32 },
     /// A right click on the page at `x`, `y` (in the view's points): what is
@@ -843,9 +851,9 @@ impl WebRequest {
             WebRequest::Forward { view } => view_only(op::FORWARD, *view),
             WebRequest::Reload { view } => view_only(op::RELOAD, *view),
             WebRequest::Stop { view } => view_only(op::STOP, *view),
-            WebRequest::Zoom { view, level } => {
+            WebRequest::Zoom { view, level, text_only } => {
                 let mut e = Encoder::frame(op::ZOOM);
-                e.u32(*view).f64(*level);
+                e.u32(*view).f64(*level).bool(*text_only);
                 e
             }
             WebRequest::Close { view } => view_only(op::CLOSE, *view),
@@ -1004,7 +1012,11 @@ impl WebRequest {
             op::FORWARD => WebRequest::Forward { view: d.u32()? },
             op::RELOAD => WebRequest::Reload { view: d.u32()? },
             op::STOP => WebRequest::Stop { view: d.u32()? },
-            op::ZOOM => WebRequest::Zoom { view: d.u32()?, level: finite(d.f64()?, "zoom")? },
+            op::ZOOM => {
+                let (view, level) = (d.u32()?, finite(d.f64()?, "zoom")?);
+                let text_only = if d.at_end() { false } else { d.bool()? };
+                WebRequest::Zoom { view, level, text_only }
+            }
             op::CLOSE => WebRequest::Close { view: d.u32()? },
             op::TOP_INSET => WebRequest::TopInset { view: d.u32()?, points: finite(d.f64()?, "inset")? },
             op::EDIT => WebRequest::Edit { view: d.u32()?, command: EditCommand::from_wire(d.u8()?)? },
@@ -1095,9 +1107,9 @@ impl WebEvent {
                 e.u32(*view).str(uri).str(message);
                 e
             }
-            WebEvent::NewViewRequested { view, uri, user } => {
+            WebEvent::NewViewRequested { view, uri, user, behind } => {
                 let mut e = Encoder::frame(op::NEW_VIEW_REQUESTED);
-                e.u32(*view).str(uri).bool(*user);
+                e.u32(*view).str(uri).bool(*user).bool(*behind);
                 e
             }
             WebEvent::CloseRequested { view } => view_only(op::CLOSE_REQUESTED, *view),
@@ -1276,7 +1288,11 @@ impl WebEvent {
             op::CLOSED => WebEvent::Closed { view: d.u32()? },
             op::SECURITY => WebEvent::Security { view: d.u32()?, level: Security::from_wire(d.u8()?)? },
             op::LOAD_FAILED => WebEvent::LoadFailed { view: d.u32()?, uri: d.str()?, message: d.str()? },
-            op::NEW_VIEW_REQUESTED => WebEvent::NewViewRequested { view: d.u32()?, uri: d.str()?, user: d.bool()? },
+            op::NEW_VIEW_REQUESTED => {
+                let (view, uri, user) = (d.u32()?, d.str()?, d.bool()?);
+                let behind = if d.at_end() { false } else { d.bool()? };
+                WebEvent::NewViewRequested { view, uri, user, behind }
+            }
             op::CLOSE_REQUESTED => WebEvent::CloseRequested { view: d.u32()? },
             op::CONTEXT_MENU => WebEvent::ContextMenu {
                 view: d.u32()?,
@@ -1774,7 +1790,8 @@ mod tests {
             WebRequest::Forward { view: 1 },
             WebRequest::Reload { view: 1 },
             WebRequest::Stop { view: 1 },
-            WebRequest::Zoom { view: 1, level: 1.25 },
+            WebRequest::Zoom { view: 1, level: 1.25, text_only: false },
+            WebRequest::Zoom { view: 1, level: 0.9, text_only: true },
             WebRequest::Close { view: 2 },
             WebRequest::TopInset { view: 1, points: 84.0 },
             WebRequest::Edit { view: 1, command: EditCommand::SelectAll },
@@ -1827,7 +1844,8 @@ mod tests {
             WebEvent::Closed { view: 1 },
             WebEvent::Security { view: 1, level: Security::Broken },
             WebEvent::LoadFailed { view: 1, uri: "https://nowhere.invalid/".into(), message: "not found".into() },
-            WebEvent::NewViewRequested { view: 1, uri: "https://example.org/b".into(), user: true },
+            WebEvent::NewViewRequested { view: 1, uri: "https://example.org/b".into(), user: true, behind: false },
+            WebEvent::NewViewRequested { view: 1, uri: "https://example.org/c".into(), user: true, behind: true },
             WebEvent::CloseRequested { view: 1 },
             WebEvent::ContextMenu {
                 view: 1,
@@ -2024,7 +2042,7 @@ mod tests {
 
     #[test]
     fn a_zoom_that_is_not_a_number_is_refused() {
-        let bytes = WebRequest::Zoom { view: 1, level: f64::NAN }.encode().unwrap();
+        let bytes = WebRequest::Zoom { view: 1, level: f64::NAN, text_only: false }.encode().unwrap();
         assert!(WebRequest::decode(&frame(&bytes)).is_err());
     }
 }

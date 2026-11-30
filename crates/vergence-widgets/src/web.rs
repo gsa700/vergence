@@ -251,8 +251,9 @@ impl WebView {
         self.ask(WebRequest::Stop { view: VIEW });
     }
 
-    pub fn zoom(&self, level: f64) {
-        self.ask(WebRequest::Zoom { view: VIEW, level });
+    /// The page's zoom (1 its own size); `text_only`: the text alone.
+    pub fn zoom(&self, level: f64, text_only: bool) {
+        self.ask(WebRequest::Zoom { view: VIEW, level, text_only });
     }
 
     /// The top `points` of the view lie under the window's glass.

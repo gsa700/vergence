@@ -32,7 +32,7 @@ use vergence_widgets::{
     web_view,
 };
 
-use vergence_browser::{Hints, download_path, downloads_dir, parse_session, session_text, thousands, to_uri};
+use vergence_browser::{Hints, Zooms, download_path, downloads_dir, parse_session, session_text, thousands, to_uri};
 
 mod dialog;
 mod settings;
@@ -52,6 +52,9 @@ mod cmd {
     pub const ADDRESS: u32 = 6;
     pub const SETTINGS: u32 = 7;
     pub const WATCH: u32 = 8;
+    pub const ZOOM_IN: u32 = 9;
+    pub const ZOOM_OUT: u32 = 10;
+    pub const ZOOM_RESET: u32 = 11;
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +104,8 @@ enum Msg {
     WatchList,
     /// The note under the toolbar (a page watched, or why not) closed, by tab.
     CloseNote(u32),
+    /// The front page back at its own size (the zoom's badge).
+    ZoomReset,
 }
 
 struct Tab {
@@ -120,6 +125,8 @@ struct Tab {
     /// What was said of watching its page (watching now, or why not), shown
     /// in a note under the toolbar until closed or the page changes.
     note: Option<String>,
+    /// The zoom its page was last given, and whether of the text only.
+    zoomed: Cell<(f64, bool)>,
     /// It shows the start page: nothing has been opened in it yet (its view
     /// has loaded nothing, so no web process runs for it and nothing is
     /// fetched).
@@ -150,8 +157,10 @@ struct Navigate {
     kept: String,
     /// The session told us it is ending (the window's close is not the person's).
     ending: Option<std::time::Instant>,
-    /// Protection's panel is open, under the shield.
+    /// Protection's panel is open, under the shield; closed by a click
+    /// elsewhere just now (the view made again for it).
     panel: bool,
+    panel_closed: bool,
     /// The front page is fullscreen: the window is, showing the page alone.
     fullscreen: bool,
     /// What the settings window and this one share.
@@ -162,6 +171,8 @@ struct Navigate {
     just_on: bool,
     /// How far the start page's hints have done their work.
     hints: Hints,
+    /// Each site's zoom, and whether zooming grows the text alone.
+    zooms: Zooms,
     /// The start page's list of every watch is open.
     watch_list: bool,
     /// The trail being renamed and the name typed; the field takes the
@@ -189,6 +200,7 @@ impl Navigate {
             kept: String::new(),
             ending: None,
             panel: false,
+            panel_closed: false,
             fullscreen: false,
             link: settings::Link::new(),
             sites_open: false,
@@ -198,10 +210,18 @@ impl Navigate {
                 .map(|t| Hints::parse(&t))
                 .unwrap_or_default(),
             watch_list: false,
+            zooms: zoom_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| Zooms::parse(&t))
+                .unwrap_or_default(),
             renaming: None,
             to_rename: false,
             trail_query: String::new(),
         };
+        {
+            let mut l = n.link.borrow_mut();
+            (l.zoom_text_only, l.zoomed_sites) = (n.zooms.text_only, n.zooms.sites.len());
+        }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
         let (urls, front) = if urls.is_empty() && vergence_widgets::session::restore() {
@@ -242,6 +262,12 @@ impl Navigate {
     /// A new tab in front, loading `uri` (none: the start page, its address
     /// field ready for typing).
     fn open_tab(&mut self, uri: Option<&str>) {
+        self.open_tab_at(uri, true);
+    }
+
+    /// A new tab, in front or behind the one in front (a link opened with
+    /// Ctrl held or the middle button: the page stays where it is).
+    fn open_tab_at(&mut self, uri: Option<&str>, front: bool) {
         // A tab's pages gather into trails (a private window's would not).
         let web = WebView::new(Policy { trails: true, ..Policy::default() });
         web.offer_watch(true);
@@ -253,7 +279,9 @@ impl Navigate {
         match uri {
             Some(u) => {
                 web.load(u);
-                self.address = u.to_string();
+                if front {
+                    self.address = u.to_string();
+                }
             }
             None => {
                 // Nothing loaded: the start page is drawn in the page's place,
@@ -271,8 +299,10 @@ impl Navigate {
                 self.to_address = true;
             }
         }
-        self.typing = uri.is_none();
-        self.panel = false;
+        if front {
+            self.typing = uri.is_none();
+            self.panel = false;
+        }
         self.tabs.push(Tab {
             id,
             web,
@@ -282,8 +312,11 @@ impl Navigate {
             unplayable_closed: false,
             note: None,
             start: uri.is_none(),
+            zoomed: Cell::new((1.0, false)),
         });
-        self.front = id;
+        if front {
+            self.front = id;
+        }
     }
 
     /// The window fullscreen for the front page, the page alone in it; or back.
@@ -319,7 +352,25 @@ impl Navigate {
     /// What the settings window asked, sent on the front tab's view; what
     /// the web service told, shown in the settings window.
     fn settings_link(&mut self) {
-        let asks = std::mem::take(&mut self.link.borrow_mut().asks);
+        let mut asks = std::mem::take(&mut self.link.borrow_mut().asks);
+        // Zoom's are Navigate's own.
+        let mut zooms_changed = false;
+        asks.retain(|a| match a {
+            settings::Ask::ZoomTextOnly(on) => {
+                self.zooms.text_only = *on;
+                zooms_changed = true;
+                false
+            }
+            settings::Ask::ResetZooms => {
+                self.zooms.sites.clear();
+                zooms_changed = true;
+                false
+            }
+            _ => true,
+        });
+        if zooms_changed {
+            self.keep_zooms();
+        }
         if let Some(t) = self.front_tab() {
             for a in asks {
                 match a {
@@ -335,6 +386,7 @@ impl Navigate {
                     settings::Ask::DataDefault(keep) => t.web.set_data_default(keep),
                     settings::Ask::ForgetPermission(site, kind) => t.web.forget_permission(&site, &kind),
                     settings::Ask::Autoplay(site, allow) => t.web.set_site_autoplay(&site, allow),
+                    settings::Ask::ZoomTextOnly(_) | settings::Ask::ResetZooms => {}
                 }
             }
         }
@@ -362,6 +414,48 @@ impl Navigate {
                 w.wake();
             }
         }
+    }
+
+    /// Each tab's page at its site's zoom (told only when it differs from
+    /// what the page was last given).
+    fn apply_zooms(&self) {
+        for t in &self.tabs {
+            let want = (self.zooms.of(&zoom_key(&t.web.facts())), self.zooms.text_only);
+            if t.zoomed.get() != want {
+                t.zoomed.set(want);
+                t.web.zoom(want.0, want.1);
+            }
+        }
+    }
+
+    /// The zooms kept for the next start, the pages following them, the
+    /// settings window told.
+    fn keep_zooms(&mut self) {
+        if let Some(p) = zoom_path() {
+            let _ = vergence_widgets::session::write_private(&p, &self.zooms.text());
+        }
+        self.apply_zooms();
+        let mut l = self.link.borrow_mut();
+        (l.zoom_text_only, l.zoomed_sites) = (self.zooms.text_only, self.zooms.sites.len());
+        if let Some(w) = &l.settings {
+            w.wake();
+        }
+    }
+
+    /// The front page zoomed a step in or out, or (None) back to its size;
+    /// kept for its site.
+    fn zoom_front(&mut self, up: Option<bool>) {
+        let Some(t) = self.front_tab().filter(|t| !t.start) else { return };
+        let key = zoom_key(&t.web.facts());
+        let now = t.zoomed.get().0;
+        let level = up.map_or(1.0, |up| vergence_browser::zoom_step(now, up));
+        if key.is_empty() {
+            t.zoomed.set((level, self.zooms.text_only));
+            t.web.zoom(level, self.zooms.text_only);
+            return;
+        }
+        self.zooms.set(&key, level);
+        self.keep_zooms();
     }
 
     /// The front tab leaves its start page: the changes it showed were
@@ -686,6 +780,22 @@ fn nav_toolbar(items: Vec<Element<Msg>>, t: &Theme) -> Element<Msg> {
     .width(Length::FILL)
 }
 
+/// Where Navigate keeps each site's zoom.
+fn zoom_path() -> Option<std::path::PathBuf> {
+    vergence_widgets::session::state_dir().map(|d| d.join("navigate-zoom"))
+}
+
+/// What a tab's zoom is kept under: its site, or "file:" for a file's page.
+fn zoom_key(facts: &vergence_widgets::Facts) -> String {
+    if !facts.site.is_empty() {
+        facts.site.clone()
+    } else if facts.uri.starts_with("file://") {
+        "file:".into()
+    } else {
+        String::new()
+    }
+}
+
 /// Where Navigate keeps how far the start page's hints have done their work.
 fn hints_path() -> Option<std::path::PathBuf> {
     vergence_widgets::session::state_dir().map(|d| d.join("navigate-hints"))
@@ -872,6 +982,15 @@ impl Program for Navigate {
                 .on_submit(Msg::Go)
                 .name("Address")
                 .height(Length::Fixed(FIELD_H)),
+            // The page's zoom when not its own size: clicked, back to it.
+            match self.front_tab().map(|t| t.zoomed.get().0).filter(|z| (z - 1.0).abs() > 0.001) {
+                Some(z) => vergence_widgets::button(label(format!("{}%", (z * 100.0).round())).size(12.0).weight(600))
+                    .look(vergence_widgets::ButtonLook::Plain)
+                    .height(Length::Fixed(TOOL))
+                    .name(format!("Zoom {}%: back to the page's own size", (z * 100.0).round()))
+                    .on_press(Msg::ZoomReset),
+                None => space().width(Length::Fixed(0.0)),
+            },
             // Protection's shield: its panel, shaded while open.
             shield(facts.blocked, self.panel),
             tool(Icon::More, "Menu", Some(Msg::Menu)),
@@ -1106,6 +1225,7 @@ impl Program for Navigate {
             Msg::SetWatch(id, every, notify) => web.iter().for_each(|w| w.set_watch(id, every, notify)),
             Msg::Unwatch(id) => web.iter().for_each(|w| w.unwatch(id)),
             Msg::CheckNow => web.iter().for_each(WebView::check_watches),
+            Msg::ZoomReset => self.zoom_front(None),
             Msg::WatchList => self.watch_list = !self.watch_list,
             Msg::CloseNote(id) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -1200,7 +1320,7 @@ impl Program for Navigate {
                             self.address = uri;
                         }
                     }
-                    WebEvent::NewViewRequested { uri, .. } => open.push(uri),
+                    WebEvent::NewViewRequested { uri, behind, .. } => open.push((uri, behind)),
                     WebEvent::Watching { part, error, .. } => {
                         tab.note = Some(if !error.is_empty() {
                             format!("This could not be watched: {error}.")
@@ -1261,8 +1381,8 @@ impl Program for Navigate {
         if let Some(on) = fullscreen {
             self.set_fullscreen(on, window);
         }
-        for uri in open {
-            self.open_tab(Some(&uri));
+        for (uri, behind) in open {
+            self.open_tab_at(Some(&uri), !behind);
         }
         // A page's dialogs, each a dialog of this window.
         for (web, ask, kind, message, text) in dialogs {
@@ -1282,6 +1402,8 @@ impl Program for Navigate {
             (t, false) => t,
         };
         self.keep();
+        // A page on another site: that site's zoom.
+        self.apply_zooms();
         self.settings_link();
         // The title, the tabs' names and the toolbar follow the pages.
         window.redraw();
@@ -1289,11 +1411,32 @@ impl Program for Navigate {
     }
 
     /// Protection's panel closes when the window lets go of the keyboard
-    /// (a click in the page, another window), as a menu would.
+    /// (a click in the page, another window), as a menu would, and at a
+    /// click anywhere in the window but the panel and the shield.
     fn saw(&mut self, input: &Input) {
-        if matches!(input, Input::Focus(false)) {
-            self.panel = false;
+        match input {
+            // Closed in the state alone, the panel stayed drawn until something
+            // else made the view again: it is made again now.
+            Input::Focus(false) if self.panel => {
+                self.panel = false;
+                self.panel_closed = true;
+            }
+            Input::Button { pressed: true, x, y, .. } if self.panel => {
+                let (w, bar) = (self.size.0, self.top.get() + BAR_H);
+                let shield_x = w - start::SHIELD_FROM_RIGHT;
+                let on_shield = *y < bar && (*x - shield_x).abs() <= TOOL / 2.0;
+                let under = *y >= bar && *x >= w - 10.0 - PANEL_W && *x <= w - 10.0;
+                if !on_shield && !under {
+                    self.panel = false;
+                    self.panel_closed = true;
+                }
+            }
+            _ => {}
         }
+    }
+
+    fn saw_changed(&mut self) -> bool {
+        std::mem::take(&mut self.panel_closed)
     }
 
     fn waker(&mut self, waker: vergence_widgets::Waker) {
@@ -1337,6 +1480,9 @@ impl Program for Navigate {
                 C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
                 C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
                 C::own(cmd::WATCH, "View", "Watch This Page", ""),
+                C::role(cmd::ZOOM_IN, Role::ZoomIn),
+                C::role(cmd::ZOOM_OUT, Role::ZoomOut),
+                C::role(cmd::ZOOM_RESET, Role::ZoomReset),
                 C::role(cmd::SETTINGS, Role::Settings),
                 C::role(cmd::ABOUT, Role::About),
             ],
@@ -1357,6 +1503,9 @@ impl Program for Navigate {
                     t.web.reload();
                 }
             }
+            cmd::ZOOM_IN => self.zoom_front(Some(true)),
+            cmd::ZOOM_OUT => self.zoom_front(Some(false)),
+            cmd::ZOOM_RESET => self.zoom_front(None),
             cmd::WATCH => {
                 if let Some(t) = self.front_tab().filter(|t| !t.start) {
                     t.web.watch(false);

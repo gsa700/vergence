@@ -90,6 +90,8 @@ pub const USER_SCRIPT_INJECT_AT_DOCUMENT_START: c_uint = 0;
 
 /// WebKitPolicyDecisionType's NAVIGATION_ACTION.
 pub const POLICY_DECISION_NAVIGATION: c_uint = 0;
+/// WebKitNavigationType: a link clicked.
+pub const NAVIGATION_TYPE_LINK_CLICKED: c_uint = 0;
 
 /// WebKitCookieAcceptPolicy's ACCEPT_NO_THIRD_PARTY.
 pub const COOKIE_POLICY_NO_THIRD_PARTY: c_uint = 2;
@@ -311,6 +313,11 @@ calls! {
     webkit_hit_test_result_get_media_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
     webkit_navigation_action_get_request: unsafe extern "C" fn(GPointer) -> GPointer;
     webkit_navigation_action_is_user_gesture: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_navigation_action_get_navigation_type: unsafe extern "C" fn(GPointer) -> c_uint;
+    webkit_navigation_action_get_modifiers: unsafe extern "C" fn(GPointer) -> c_uint;
+    webkit_navigation_action_get_mouse_button: unsafe extern "C" fn(GPointer) -> c_uint;
+    webkit_policy_decision_ignore: unsafe extern "C" fn(GPointer);
+    webkit_settings_set_zoom_text_only: unsafe extern "C" fn(GPointer, Gboolean);
     webkit_uri_request_get_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
     webkit_web_view_execute_editing_command: unsafe extern "C" fn(GPointer, *const c_char);
     webkit_web_view_get_tls_info: unsafe extern "C" fn(GPointer, *mut GPointer, *mut c_uint) -> Gboolean;

@@ -137,6 +137,70 @@ impl Hints {
     }
 }
 
+/// Zoom levels, as Ctrl+plus and Ctrl+minus step through them.
+pub const ZOOM_STEPS: [f64; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
+/// The zoom one step in (`up`) or out from `level`: the next level past it.
+pub fn zoom_step(level: f64, up: bool) -> f64 {
+    let next = if up {
+        ZOOM_STEPS.iter().copied().find(|z| *z > level + 0.001)
+    } else {
+        ZOOM_STEPS.iter().rev().copied().find(|z| *z < level - 0.001)
+    };
+    next.unwrap_or(level)
+}
+
+/// Each site's zoom, and whether zooming grows the text alone: kept for the
+/// next start, a site at its own size not kept.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Zooms {
+    pub text_only: bool,
+    pub sites: std::collections::BTreeMap<String, f64>,
+}
+
+impl Zooms {
+    /// A site's zoom (its own size when none was chosen).
+    pub fn of(&self, site: &str) -> f64 {
+        self.sites.get(site).copied().unwrap_or(1.0)
+    }
+
+    pub fn set(&mut self, site: &str, level: f64) {
+        if site.is_empty() {
+            return;
+        }
+        if (level - 1.0).abs() < 0.001 {
+            self.sites.remove(site);
+        } else {
+            self.sites.insert(site.to_string(), level);
+        }
+    }
+
+    /// As the state file keeps them: "text-only 0|1", then "<site> <level>".
+    pub fn text(&self) -> String {
+        let mut t = format!("text-only {}\n", self.text_only as u8);
+        for (site, z) in &self.sites {
+            t.push_str(&format!("{site} {z}\n"));
+        }
+        t
+    }
+
+    pub fn parse(text: &str) -> Zooms {
+        let mut z = Zooms::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once(' ') else { continue };
+            if key == "text-only" {
+                z.text_only = value.trim() == "1";
+            } else if let Ok(level) = value.trim().parse::<f64>()
+                && level.is_finite()
+                && (0.25..=5.0).contains(&level)
+            {
+                z.set(key, level);
+            }
+        }
+        z
+    }
+}
+
 /// A count with commas between its thousands: 138,678.
 pub fn thousands(n: u32) -> String {
     let s = n.to_string();
@@ -203,6 +267,22 @@ pub fn codec_of(kind: &str, src: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_steps_and_sites_kept() {
+        assert_eq!(zoom_step(1.0, true), 1.1);
+        assert_eq!(zoom_step(1.0, false), 0.9);
+        assert_eq!(zoom_step(3.0, true), 3.0);
+        assert_eq!(zoom_step(1.2, true), 1.25, "between steps: the next one past it");
+        let mut z = Zooms { text_only: true, ..Zooms::default() };
+        z.set("news.example", 1.25);
+        z.set("a.example", 1.0);
+        z.set("", 2.0);
+        assert_eq!(z.of("news.example"), 1.25);
+        assert_eq!(z.of("a.example"), 1.0);
+        assert_eq!(z.sites.len(), 1, "a site at its own size is not kept");
+        assert_eq!(Zooms::parse(&(z.text() + "bad nan\nx 99\n")), z);
+    }
 
     #[test]
     fn hints_fade_after_their_counts() {

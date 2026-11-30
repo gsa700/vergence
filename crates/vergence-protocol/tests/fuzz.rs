@@ -461,7 +461,7 @@ mod web {
             5 => WebRequest::Forward { view },
             6 => WebRequest::Reload { view },
             7 => WebRequest::Stop { view },
-            8 => WebRequest::Zoom { view, level: rng.f64() },
+            8 => WebRequest::Zoom { view, level: rng.f64(), text_only: rng.below(2) == 0 },
             9 => WebRequest::Close { view },
             _ => WebRequest::Load { view, uri: String::new() },
         }
@@ -565,7 +565,12 @@ mod web {
                     [rng.below(5)],
             },
             11 => WebEvent::LoadFailed { view, uri: rng.string(200), message: rng.string(100) },
-            12 => WebEvent::NewViewRequested { view, uri: rng.string(200), user: rng.below(2) == 0 },
+            12 => WebEvent::NewViewRequested {
+                view,
+                uri: rng.string(200),
+                user: rng.below(2) == 0,
+                behind: rng.below(2) == 0,
+            },
             13 => WebEvent::CloseRequested { view },
             14 => WebEvent::ContextMenu {
                 view,

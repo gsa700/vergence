@@ -114,6 +114,9 @@ pub enum Change {
     LoadFailed(usize, String, String),
     /// The page asks for a new window: the address, whether a click asked.
     NewView(usize, String, bool),
+    /// A link clicked with Ctrl or Shift held, or the middle button: its
+    /// address, to open in a new view; whether behind (not Shift).
+    OpenLink(usize, String, bool),
     /// The page asks to be closed.
     CloseRequested(usize),
     /// A right click, and what it is on.
@@ -368,9 +371,14 @@ impl WebView {
     }
 
     /// The page's zoom, 1.0 its own size (kept within what WebKit takes).
-    pub fn set_zoom(&self, level: f64) {
-        // SAFETY: our view.
-        unsafe { (lib().webkit_web_view_set_zoom_level)(self.web, level.clamp(0.25, 5.0)) }
+    /// The page's zoom; `text_only`: the text alone grows.
+    pub fn set_zoom(&self, level: f64, text_only: bool) {
+        let lib = lib();
+        // SAFETY: our view and its settings.
+        unsafe {
+            (lib.webkit_settings_set_zoom_text_only)((lib.webkit_web_view_get_settings)(self.web), text_only as c_int);
+            (lib.webkit_web_view_set_zoom_level)(self.web, level.clamp(0.25, 5.0))
+        }
     }
 
     /// Whether the page plays sound now, and whether the view is muted.

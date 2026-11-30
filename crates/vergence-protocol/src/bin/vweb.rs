@@ -131,8 +131,12 @@ fn main() {
                         }
                     ),
                     WebEvent::LoadFailed { uri, message, .. } => format!("failed {uri} {message}"),
-                    WebEvent::NewViewRequested { uri, user, .. } => {
-                        format!("newview {uri} {}", if user { "user" } else { "script" })
+                    WebEvent::NewViewRequested { uri, user, behind, .. } => {
+                        format!(
+                            "newview {uri} {}{}",
+                            if user { "user" } else { "script" },
+                            if behind { " behind" } else { "" }
+                        )
                     }
                     WebEvent::CloseRequested { .. } => "closerequested".into(),
                     WebEvent::ContextMenu { x, y, link, image, media, editable, selection, .. } => format!(
@@ -357,7 +361,7 @@ fn request(line: &str) -> Option<WebRequest> {
         "reload" => WebRequest::Reload { view: VIEW },
         "stop" => WebRequest::Stop { view: VIEW },
         "zoom" => match rest.parse() {
-            Ok(level) => WebRequest::Zoom { view: VIEW, level },
+            Ok(level) => WebRequest::Zoom { view: VIEW, level, text_only: false },
             Err(_) => {
                 say("zoom needs a number");
                 return None;

@@ -471,6 +471,22 @@ unsafe extern "C" fn on_decide_policy(web: GPointer, decision: GPointer, kind: c
         let action = (lib.webkit_navigation_policy_decision_get_navigation_action)(decision);
         let request = if action.is_null() { action } else { (lib.webkit_navigation_action_get_request)(action) };
         let uri = if request.is_null() { String::new() } else { c_string((lib.webkit_uri_request_get_uri)(request)) };
+        // A link clicked with Ctrl or Shift held, or the middle button: not
+        // followed here, but asked of the program as a new view (a new tab),
+        // behind unless Shift was held.
+        if !action.is_null()
+            && !uri.is_empty()
+            && (lib.webkit_navigation_action_get_navigation_type)(action) == ffi::NAVIGATION_TYPE_LINK_CLICKED
+        {
+            let keys = (lib.webkit_navigation_action_get_modifiers)(action);
+            let middle = (lib.webkit_navigation_action_get_mouse_button)(action) == 2;
+            let shift = keys & ffi::wpe_enum::MODIFIER_SHIFT != 0;
+            if middle || shift || keys & ffi::wpe_enum::MODIFIER_CONTROL != 0 {
+                (lib.webkit_policy_decision_ignore)(decision);
+                push_change(Change::OpenLink(web as usize, uri, !shift));
+                return 1;
+            }
+        }
         // The site's scriptlets in place before a page process is chosen.
         crate::scriptlets::ahead_of(web as usize, &uri);
         let policies = autoplay_policies(&uri);

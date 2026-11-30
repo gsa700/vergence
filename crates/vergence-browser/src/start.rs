@@ -29,7 +29,7 @@ const FIELD_X: f32 = 10.0 + 3.0 * TOOL + 2.0 * 2.0 + 10.0;
 
 /// From the window's right to the shield's middle: the toolbar's padding,
 /// the throbber, the menu, the spacing between them, half the shield.
-const SHIELD_FROM_RIGHT: f32 = 10.0 + TOOL + 10.0 + TOOL + 10.0 + TOOL / 2.0;
+pub(crate) const SHIELD_FROM_RIGHT: f32 = 10.0 + TOOL + 10.0 + TOOL + 10.0 + TOOL / 2.0;
 
 /// The card's width (as Protection's panel).
 const CARD_W: f32 = 320.0;

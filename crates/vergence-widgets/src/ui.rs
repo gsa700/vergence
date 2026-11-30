@@ -514,7 +514,12 @@ impl<M: Clone> Ui<M> {
                 Some(WebAct::Forward) => view.forward(),
                 Some(WebAct::Reload) => view.reload(),
                 Some(WebAct::OpenLink(uri)) => {
-                    view.tell_program(vergence_protocol::web::WebEvent::NewViewRequested { view: 1, uri, user: true });
+                    view.tell_program(vergence_protocol::web::WebEvent::NewViewRequested {
+                        view: 1,
+                        uri,
+                        user: true,
+                        behind: false,
+                    });
                     r.redraw = true;
                 }
                 Some(WebAct::CopyText(t)) => r.copy = Some(t),

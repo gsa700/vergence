@@ -98,6 +98,13 @@ pub trait Program {
     /// of the press that clicked a row). Nothing is taken.
     fn saw(&mut self, _input: &Input) {}
 
+    /// After an input is handled: whether what `saw` saw changed what the
+    /// view shows (a popover closed by a click elsewhere, a click that is
+    /// otherwise a field's), so the view is made again. Asked once an input.
+    fn saw_changed(&mut self) -> bool {
+        false
+    }
+
     /// A key before any widget sees it (a calculator's keys, which must not
     /// press the button last clicked): Some(changed) if the program took it.
     fn key_first(&mut self, _input: &Input, _window: &mut Window) -> Option<bool> {
@@ -686,6 +693,9 @@ impl<P: Program> vergence_ui::App for Host<P> {
         let used = r.used;
         self.respond(r, window);
         if !used && self.program.input(input, window) {
+            self.changed(window);
+        }
+        if self.program.saw_changed() {
             self.changed(window);
         }
         self.tell_focus();

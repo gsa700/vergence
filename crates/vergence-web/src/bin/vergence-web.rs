@@ -707,7 +707,7 @@ impl Service {
             WebRequest::Forward { .. } => v.web.forward(),
             WebRequest::Reload { .. } => v.web.reload(),
             WebRequest::Stop { .. } => v.web.stop(),
-            WebRequest::Zoom { level, .. } => v.web.set_zoom(level),
+            WebRequest::Zoom { level, text_only, .. } => v.web.set_zoom(level, text_only),
             WebRequest::Mute { muted, .. } => v.web.set_muted(muted),
             WebRequest::LeaveFullscreen { .. } => v.web.leave_fullscreen(),
             WebRequest::TopInset { points, .. } => {
@@ -1530,6 +1530,7 @@ impl Service {
                 | Change::Mixed(id)
                 | Change::LoadFailed(id, ..)
                 | Change::NewView(id, ..)
+                | Change::OpenLink(id, ..)
                 | Change::CloseRequested(id)
                 | Change::ContextMenu(id, _)
                 | Change::SelectList(id, ..)
@@ -1626,6 +1627,15 @@ impl Service {
                 }
                 Change::Crashed(_) => out.push((program, WebEvent::Crashed { view })),
                 Change::LoadFailed(_, uri, message) => out.push((program, WebEvent::LoadFailed { view, uri, message })),
+                Change::OpenLink(_, uri, behind) => {
+                    if let Some(t) = v.trail.filter(|_| v.trails) {
+                        self.children.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(30));
+                        if self.children.len() < 32 {
+                            self.children.push((uri.clone(), t, Instant::now()));
+                        }
+                    }
+                    out.push((program, WebEvent::NewViewRequested { view, uri, user: true, behind }))
+                }
                 Change::NewView(_, uri, user) => {
                     if let Some(t) = v.trail.filter(|_| v.trails) {
                         self.children.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(30));
@@ -1633,7 +1643,7 @@ impl Service {
                             self.children.push((uri.clone(), t, Instant::now()));
                         }
                     }
-                    out.push((program, WebEvent::NewViewRequested { view, uri, user }))
+                    out.push((program, WebEvent::NewViewRequested { view, uri, user, behind: false }))
                 }
                 Change::CloseRequested(_) => out.push((program, WebEvent::CloseRequested { view })),
                 Change::ContextMenu(_, hit) => {
