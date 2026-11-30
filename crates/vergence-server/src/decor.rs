@@ -1969,6 +1969,10 @@ impl Server {
                         let d = self.decor.entry(w.clone()).or_insert_with(Decor::new);
                         match (frost.clone(), bar_look) {
                             (Some(program), Some(look)) => {
+                                // The bar's frost, but square: the band starts under the
+                                // bar, where the window has no corners (with the bar's
+                                // radius it showed a notch at each end of the seam).
+                                let look = crate::backdrop::Look { corner: 0.0, bottom: false, ..look };
                                 if let Some(e) = crate::backdrop::element(renderer, &mut d.band, band, program, &look) {
                                     elements.push(SceneElement::Backdrop(e));
                                 }
