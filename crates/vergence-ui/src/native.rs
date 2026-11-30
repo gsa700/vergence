@@ -1225,8 +1225,15 @@ impl<'a> Native<'a> {
         }
         // The bar, when the server draws it and it has changed (bar milestone 1).
         if w.app.get().tabs_by_server()
-            && let Some(bar) = w.app.get().bar()
+            && let Some(mut bar) = w.app.get().bar()
         {
+            // A title longer than the bus takes (a web page's can be any
+            // length) would make the server drop the connection: cut to fit.
+            if let vergence_protocol::window::Bar::Tabs { tabs, .. } = &mut bar {
+                for t in tabs.iter_mut() {
+                    fit_title(&mut t.title);
+                }
+            }
             self.send(WinRequest::Bar { window: id, bar })?;
         }
         // The window's meaning, when it has changed (Contract 3).
@@ -1497,5 +1504,34 @@ mod tests {
             MeaningTree { focus: 2, caret: Some((1.0, 2.0, 1.0, 14.0)), nodes: (0..40).map(|i| node(i, 12)).collect() };
         let WinRequest::Meaning { focus, caret, nodes, .. } = meaning_request(1, &tree) else { panic!() };
         assert_eq!((focus, nodes.len(), caret), (2, 40, Some((1.0, 2.0, 1.0, 14.0))));
+    }
+}
+
+/// A tab title cut to what the bus takes (MAX_TAB_TITLE bytes), at a
+/// character's edge, with an ellipsis where it was cut.
+fn fit_title(title: &mut String) {
+    let max = vergence_protocol::window::MAX_TAB_TITLE;
+    if title.len() <= max {
+        return;
+    }
+    let mut end = max - '…'.len_utf8();
+    while !title.is_char_boundary(end) {
+        end -= 1;
+    }
+    title.truncate(end);
+    title.push('…');
+}
+
+#[cfg(test)]
+mod fit_tests {
+    #[test]
+    fn long_titles_fit_the_bus() {
+        let max = vergence_protocol::window::MAX_TAB_TITLE;
+        let mut t = "é".repeat(max);
+        super::fit_title(&mut t);
+        assert!(t.len() <= max && t.ends_with('…'));
+        let mut short = "a page".to_string();
+        super::fit_title(&mut short);
+        assert_eq!(short, "a page");
     }
 }
