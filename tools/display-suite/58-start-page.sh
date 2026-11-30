@@ -4,7 +4,8 @@
 # is off, the keyboard in the address field. Opening an address leaves it;
 # a new tab shows it again. Step 3: the hint and the shield's arrow go after
 # five uses of the address field and three openings of the shield's panel,
-# counted across starts. Skipped where WebKit is not installed.
+# counted across starts. Step 6: a fresh start page starts no page process,
+# so nothing is fetched. Skipped where WebKit is not installed.
 scenario() {
     if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -20,6 +21,8 @@ scenario() {
     # No tabs kept by an earlier scenario: a fresh start.
     state=$HOME/.cache/vergence-headless/home/.local/state/vergence
     rm -f "$state/navigate-tabs" "$state/navigate-hints"
+    # Nothing watched: a watch would be read in a page process of its own.
+    rm -f "$HOME/.cache/vergence-headless/home/.local/share/vergence/web/watches"
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" >/dev/null
     check "$(yes_if 'titled "Navigate"')" "Navigate opens with no address ($(nav_title))"
     check "$(yes_if 'in_tree "in the field above"')" "a new tab shows the start page"
@@ -27,6 +30,11 @@ scenario() {
     check "$(yes_if 'in_tree "Turn Protection on"')" "saying Protection is off, a Turn On button on it"
     sleep 0.6
     shot MEM-1 start-page >/dev/null
+    # Nothing is loaded for it: the web service has started no page process
+    # (no page, so nothing fetched).
+    svc=$(pgrep -n -x vergence-web)
+    pages=$(pgrep -P "${svc:-0}" -f WebProcess | wc -l | tr -d ' ')
+    check "$(yes_if "[ -n '$svc' ] && [ '$pages' = 0 ]")" "a fresh start page starts no page process (service ${svc:-none}, $pages)"
 
     # The keyboard is in the address field.
     vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null; sleep 0.3
@@ -39,6 +47,9 @@ scenario() {
     # that tab shows the page again.
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser $page" >/dev/null
     check "$(yes_if 'titled "web suite — Navigate"')" "a page opened ($(nav_title))"
+    svc=$(pgrep -n -x vergence-web)
+    pages=$(pgrep -P "${svc:-0}" -f WebProcess | wc -l | tr -d ' ')
+    check "$(yes_if "[ '$pages' -gt 0 ]")" "a page's process found where the start page had none ($pages)"
     check "$(yes_if '! vctl tree | grep -q "in the field above"')" "its tab shows the page, not the start page"
     vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null; sleep 0.3
     vctl key ctrl+t >/dev/null
