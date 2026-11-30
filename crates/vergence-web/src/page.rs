@@ -424,6 +424,62 @@ unsafe extern "C" fn on_blocked(web: GPointer, uri: *const c_char, _: GPointer) 
     push_change(Change::Blocked(web as usize, uri));
 }
 
+thread_local! {
+    /// The sites allowed to play sound by themselves, as the service's
+    /// settings say (a copy: WebKit asks while the service may be busy
+    /// calling into it).
+    static AUTOPLAY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The sites allowed to play sound by themselves, from now on.
+pub fn set_autoplay_sites(sites: Vec<String>) {
+    AUTOPLAY.with(|a| *a.borrow_mut() = sites);
+}
+
+/// WebKit's autoplay rules for a page at `uri`: sound by itself only where
+/// allowed, muted media always. A new reference, for use_with_policies.
+pub(crate) fn autoplay_policies(uri: &str) -> GPointer {
+    let host = crate::protection::host_of(uri);
+    let allow = AUTOPLAY.with(|a| a.borrow().iter().any(|s| crate::protection::under(&host, s)));
+    let policy = if allow { ffi::AUTOPLAY_ALLOW } else { ffi::AUTOPLAY_ALLOW_WITHOUT_SOUND };
+    // SAFETY: the variadic constructor with one name and value, NULL-terminated.
+    unsafe {
+        (lib().webkit_website_policies_new_with_policies)(c"autoplay".as_ptr(), policy, std::ptr::null::<c_char>())
+    }
+}
+
+unsafe extern "C" fn on_decide_policy(_web: GPointer, decision: GPointer, kind: c_uint, _: GPointer) -> Gboolean {
+    // Only a page's own loads carry autoplay rules; the rest as WebKit would.
+    if kind != ffi::POLICY_DECISION_NAVIGATION {
+        return 0;
+    }
+    let lib = lib();
+    // SAFETY: the decision WebKit passes, alive for this call; the policies
+    // made here are let go after the decision takes its own reference.
+    unsafe {
+        let action = (lib.webkit_navigation_policy_decision_get_navigation_action)(decision);
+        let request = if action.is_null() { action } else { (lib.webkit_navigation_action_get_request)(action) };
+        let uri = if request.is_null() { String::new() } else { c_string((lib.webkit_uri_request_get_uri)(request)) };
+        let policies = autoplay_policies(&uri);
+        if policies.is_null() {
+            return 0;
+        }
+        (lib.webkit_policy_decision_use_with_policies)(decision, policies);
+        (lib.g_object_unref)(policies);
+    }
+    1
+}
+
+unsafe extern "C" fn on_enter_fullscreen(web: GPointer, _: GPointer) -> Gboolean {
+    push_change(Change::Fullscreen(web as usize, true));
+    0
+}
+
+unsafe extern "C" fn on_leave_fullscreen(web: GPointer, _: GPointer) -> Gboolean {
+    push_change(Change::Fullscreen(web as usize, false));
+    0
+}
+
 /// The page's signals for `web` (called once, when the view is made).
 ///
 /// # Safety
@@ -434,6 +490,26 @@ pub(crate) unsafe fn connect_page(web: GPointer) {
     let null = std::ptr::null_mut();
     // SAFETY: per the contract.
     unsafe {
+        connect(
+            web,
+            "decide-policy",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, c_uint, GPointer) -> Gboolean, C>(
+                on_decide_policy,
+            ),
+            null,
+        );
+        connect(
+            web,
+            "enter-fullscreen",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer) -> Gboolean, C>(on_enter_fullscreen),
+            null,
+        );
+        connect(
+            web,
+            "leave-fullscreen",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer) -> Gboolean, C>(on_leave_fullscreen),
+            null,
+        );
         connect(
             web,
             "create",

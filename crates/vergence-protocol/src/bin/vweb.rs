@@ -18,6 +18,7 @@
 //   remember <ask> yes|no (a permission's answer kept for its site)
 //   data <site> keep|quit|forget|none | datadefault keep|quit|forget
 //   forget <site> | forgetpermission <site> <kind> | sitedata
+//   mute on|off | leavefullscreen | autoplay <site> on|off
 //
 // What the service says is printed, one line each: "opened", "refused
 // <why>", "title <t>", "address <uri>", "progress <0-1> loading|done",
@@ -31,10 +32,10 @@
 // "downloaded <n> <path>|failed <why>|canceled", "protection on|off
 // ready|fetching|compiling [error]" then a line per list ("  list <name>
 // <carried>/<filters> updated=<secs> [error]"), "site <name> on|off" then
-// "data <name> keep|quit|forget [<kind>=allow|deny ...]", "sitedata
-// default=<keep>" then
-// "  data <site> <keep>" and "  permission <site> <kind> allow|deny" lines,
-// "crashed", "closed". vweb
+// "data <name> keep|quit|forget [<kind>=allow|deny ...] [autoplay]",
+// "sitedata default=<keep>" then "  data <site> <keep>", "  permission
+// <site> <kind> allow|deny" and "  autoplay <site>" lines, "fullscreen
+// on|off", "playing sound|quiet [muted]", "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
 
@@ -209,7 +210,7 @@ fn main() {
                         }
                         l
                     }
-                    WebEvent::Site { site, protection, keep, permissions, .. } => {
+                    WebEvent::Site { site, protection, keep, permissions, autoplay, .. } => {
                         let site = if site.is_empty() { "-".to_string() } else { site };
                         let mut l = format!(
                             "site {site} {}\ndata {site} {}",
@@ -219,9 +220,18 @@ fn main() {
                         for (kind, allow) in permissions {
                             l.push_str(&format!(" {kind}={}", if allow { "allow" } else { "deny" }));
                         }
+                        if autoplay {
+                            l.push_str(" autoplay");
+                        }
                         l
                     }
-                    WebEvent::SiteData { default, sites, permissions } => {
+                    WebEvent::Fullscreen { on, .. } => format!("fullscreen {}", if on { "on" } else { "off" }),
+                    WebEvent::Playing { audio, muted, .. } => format!(
+                        "playing {}{}",
+                        if audio { "sound" } else { "quiet" },
+                        if muted { " muted" } else { "" }
+                    ),
+                    WebEvent::SiteData { default, sites, permissions, autoplay } => {
                         let mut l = format!("sitedata default={}", keep_word(default));
                         for (site, keep) in sites {
                             l.push_str(&format!("\n  data {site} {}", keep_word(keep)));
@@ -233,6 +243,9 @@ fn main() {
                                 p.kind,
                                 if p.allow { "allow" } else { "deny" }
                             ));
+                        }
+                        for site in autoplay {
+                            l.push_str(&format!("\n  autoplay {site}"));
                         }
                         l
                     }
@@ -386,6 +399,15 @@ fn request(line: &str) -> Option<WebRequest> {
             }
         },
         "sitedata" => WebRequest::SiteDataStatus,
+        "mute" => WebRequest::Mute { view: VIEW, muted: rest.trim() == "on" },
+        "leavefullscreen" => WebRequest::LeaveFullscreen { view: VIEW },
+        "autoplay" => match rest.trim().split_once(' ') {
+            Some((site, on @ ("on" | "off"))) => WebRequest::SetSiteAutoplay { site: site.into(), allow: on == "on" },
+            _ => {
+                say("autoplay <site> on|off");
+                return None;
+            }
+        },
         "save" => {
             let (n, path) = rest.split_once(' ').unwrap_or((rest, ""));
             WebRequest::SaveDownload { download: n.parse().unwrap_or(0), path: path.into() }

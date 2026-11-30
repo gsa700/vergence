@@ -55,6 +55,7 @@ const VIEW_RENDER_BUFFER: usize = 1;
 const VIEW_SET_CURSOR_FROM_NAME: usize = 4;
 const TOPLEVEL_SET_TITLE: usize = 0;
 const TOPLEVEL_RESIZE: usize = 2;
+const TOPLEVEL_SET_FULLSCREEN: usize = 3;
 
 /// A finished frame from WebKit, in its pixels (premultiplied ARGB, the
 /// native protocol's SHM_ARGB8888), and the rectangles that changed.
@@ -184,6 +185,7 @@ unsafe extern "C" fn toplevel_class_init(class: GPointer, _: GPointer) {
     unsafe {
         set_vfunc(class, TOPLEVEL_SET_TITLE, toplevel_set_title as *const ());
         set_vfunc(class, TOPLEVEL_RESIZE, toplevel_resize as *const ());
+        set_vfunc(class, TOPLEVEL_SET_FULLSCREEN, toplevel_set_fullscreen as *const ());
     }
 }
 
@@ -457,6 +459,16 @@ unsafe extern "C" fn view_set_cursor_from_name(view: GPointer, name: *const c_ch
 }
 
 unsafe extern "C" fn toplevel_set_title(_: GPointer, _: *const c_char) {}
+
+/// A page going fullscreen (or back): granted at once. The view's program
+/// is told (the view's enter-fullscreen signal) and shows the view alone;
+/// the size follows from its window.
+unsafe extern "C" fn toplevel_set_fullscreen(top: GPointer, fullscreen: Gboolean) -> Gboolean {
+    let state = wpe_enum::TOPLEVEL_STATE_ACTIVE | if fullscreen != 0 { wpe_enum::TOPLEVEL_STATE_FULLSCREEN } else { 0 };
+    // SAFETY: our toplevel, which WebKit called this on.
+    unsafe { (lib().wpe_toplevel_state_changed)(top, state) };
+    1
+}
 
 unsafe extern "C" fn toplevel_resize(_: GPointer, _: c_int, _: c_int) -> Gboolean {
     // A page asking to resize its window: Vergence's server decides sizes.

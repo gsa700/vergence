@@ -73,6 +73,8 @@ enum Msg {
     ForgetPermission(String),
     /// The answer to the front tab's first permission request: tab, ask, allowed.
     Permit(u32, u32, bool),
+    /// The front tab's site allowed to play sound by itself, or not.
+    Autoplay(bool),
 }
 
 struct Tab {
@@ -111,6 +113,8 @@ struct Navigate {
     ending: Option<std::time::Instant>,
     /// Protection's panel is open, under the shield.
     panel: bool,
+    /// The front page is fullscreen: the window is, showing the page alone.
+    fullscreen: bool,
     /// What the settings window and this one share.
     link: settings::Shared,
 }
@@ -132,6 +136,7 @@ impl Navigate {
             kept: String::new(),
             ending: None,
             panel: false,
+            fullscreen: false,
             link: settings::Link::new(),
         };
         // Nothing asked: the tabs of the last session, if it ended from
@@ -200,6 +205,15 @@ impl Navigate {
         self.front = id;
     }
 
+    /// The window fullscreen for the front page, the page alone in it; or back.
+    fn set_fullscreen(&mut self, on: bool, window: &mut Window) {
+        if self.fullscreen != on {
+            self.fullscreen = on;
+            self.panel = false;
+            window.set_fullscreen(on);
+        }
+    }
+
     fn front_tab(&self) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == self.front)
     }
@@ -239,6 +253,7 @@ impl Navigate {
                     settings::Ask::SiteData(site, keep) => t.web.set_site_data(&site, keep),
                     settings::Ask::DataDefault(keep) => t.web.set_data_default(keep),
                     settings::Ask::ForgetPermission(site, kind) => t.web.forget_permission(&site, &kind),
+                    settings::Ask::Autoplay(site, allow) => t.web.set_site_autoplay(&site, allow),
                 }
             }
         }
@@ -369,6 +384,15 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
                 vergence_widgets::button(label("Forget Now"))
                     .name("Forget this site's data now")
                     .on_press(Msg::ForgetSite),
+            ])
+            .spacing(10.0)
+            .align(vergence_widgets::Align::Center)
+            .width(Length::FILL),
+        );
+        lines.push(
+            row(vec![
+                label("Play sound by itself").width(Length::FILL),
+                vergence_widgets::switch(facts.autoplay, Msg::Autoplay).name("Play sound by itself"),
             ])
             .spacing(10.0)
             .align(vergence_widgets::Align::Center)
@@ -530,6 +554,14 @@ impl Program for Navigate {
     /// a button): while a page has it, the server sends them as commands.
     fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
         let Input::Key { sym, pressed: true, modifiers, .. } = input else { return None };
+        // Escape leaves a page's fullscreen (when the page did not take it).
+        if *sym == 0xff1b && self.fullscreen && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+            if let Some(t) = self.front_tab() {
+                t.web.leave_fullscreen();
+            }
+            self.set_fullscreen(false, window);
+            return Some(true);
+        }
         // Escape closes Protection's panel.
         if *sym == 0xff1b && self.panel && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
             self.panel = false;
@@ -650,7 +682,8 @@ impl Program for Navigate {
         // The glass: the bar and the toolbar, frosted by the server over the
         // page, which scrolls up under them (its top inset the same height).
         self.top.set(t.top);
-        let glass = t.top + BAR_H;
+        // Fullscreen: the page alone, nothing over it and nothing under glass.
+        let glass = if self.fullscreen { 0.0 } else { t.top + BAR_H };
         // Every tab's page is laid out over the whole window, under the
         // glass; those in back at no size, so they keep their pages hidden.
         let pages: Vec<Element<Msg>> = self
@@ -698,6 +731,9 @@ impl Program for Navigate {
             }
             None => space().height(Length::Fixed(0.0)),
         };
+        if self.fullscreen {
+            return stack(pages).width(Length::FILL).height(Length::FILL);
+        }
         let over = column(vec![nav_toolbar(tools, t), asking, shield_panel, space().height(Length::FILL), hovered])
             .width(Length::FILL)
             .height(Length::FILL);
@@ -775,6 +811,14 @@ impl Program for Navigate {
                     }
                 }
             }
+            Msg::Autoplay(allow) => {
+                if let Some(w) = web {
+                    let site = w.facts().site;
+                    if !site.is_empty() {
+                        w.set_site_autoplay(&site, allow);
+                    }
+                }
+            }
             Msg::Permit(id, ask, yes) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                     tab.asks.retain(|a| a.0 != ask);
@@ -788,6 +832,7 @@ impl Program for Navigate {
         let mut close = Vec::new();
         let mut open = Vec::new();
         let mut dialogs = Vec::new();
+        let mut fullscreen = None;
         let front = self.front;
         for tab in &mut self.tabs {
             for e in tab.web.take_events() {
@@ -801,6 +846,7 @@ impl Program for Navigate {
                         }
                     }
                     WebEvent::NewViewRequested { uri, .. } => open.push(uri),
+                    WebEvent::Fullscreen { on, .. } if tab.id == front => fullscreen = Some(on),
                     WebEvent::CloseRequested { .. } => close.push(tab.id),
                     WebEvent::ScriptDialog { ask, kind, message, text, .. } => {
                         dialogs.push((tab.web.clone(), ask, kind, message, text));
@@ -832,6 +878,9 @@ impl Program for Navigate {
                     _ => {}
                 }
             }
+        }
+        if let Some(on) = fullscreen {
+            self.set_fullscreen(on, window);
         }
         for uri in open {
             self.open_tab(Some(&uri));
@@ -960,8 +1009,9 @@ impl Program for Navigate {
         let top = self.top.get();
         vergence_ui::Style {
             min: (480.0, 360.0),
-            // Known once the view has been built for the bar's height.
-            glass: if top > 0.0 { (top + BAR_H) as f64 } else { 0.0 },
+            // Known once the view has been built for the bar's height; none
+            // while a page is fullscreen (nothing over it to frost).
+            glass: if top > 0.0 && !self.fullscreen { (top + BAR_H) as f64 } else { 0.0 },
             ..Default::default()
         }
     }

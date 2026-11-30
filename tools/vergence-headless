@@ -12,7 +12,10 @@
 # lock, screens off and sleep never happen), its own Wayland socket, bus and
 # control socket. `env` sets VCTL_SOCKET and VERGENCE_BUS, so vctl and bus
 # clients (vtile, vagent) talk to it and to nothing else (a test must never
-# fall through to the session on the monitors).
+# fall through to the session on the monitors). Its own runtime directory
+# keeps PipeWire and Pulse out of reach, and GStreamer's real audio sinks are
+# ranked out (GST_PLUGIN_FEATURE_RANK), so a page's media plays into a
+# silent sink: never a sound at the desk.
 # The server: $VERGENCE_SERVER, else the checkout's target-check build
 # (tools/display-check.sh builds it there), else target/release.
 # With no --screen: one 1920x1080 screen of 531x299 mm (a 24").
@@ -80,6 +83,7 @@ EOF
         VERGENCE_DEFAULTS="${VERGENCE_DEFAULTS:-none}" \
         LANG="${LANG:-C.UTF-8}" \
         RUST_LOG="${RUST_LOG:-info}" \
+        GST_PLUGIN_FEATURE_RANK="${GST_PLUGIN_FEATURE_RANK:-pulsesink:NONE,pipewiresink:NONE,alsasink:NONE,osssink:NONE,oss4sink:NONE,jackaudiosink:NONE}" \
         "$bin" --headless "$@" >"$base/server.log" 2>&1 &
     echo $! >"$pidfile"
     i=0

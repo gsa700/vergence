@@ -4,8 +4,12 @@
 # wpewebkit, so we build it: the settings are the first build spike's,
 # with WPE's Wayland and DRM platforms off (vergence-web brings
 # a platform of its own on Vergence's protocol; they would pull in libinput,
-# udev, Wacom and Lua) and the headless platform kept for tests. No video or
-# audio (no GStreamer in the first version). ATK is off:
+# udev, Wacom and Lua) and the headless platform kept for tests. Video, Web
+# Audio, Media Source and WebCodecs through the system's GStreamer (media
+# milestone 1); camera, microphone and WebRTC (media streams) and encrypted
+# media stay off. Codecs are the system's: the free ones come with the
+# plugin packages below, H.264 and H.265 only if the person installs a
+# decoder (gst-libav and the like), never by this package. ATK is off:
 # page accessibility comes from the web process over AT-SPI (always built),
 # read on vergence-web's own bus, never through the host's ATK.
 #
@@ -24,7 +28,7 @@
 # API left out), for the count on Navigate's shield.
 pkgname=wpewebkit
 version=2.54.3
-revision=4
+revision=5
 build_style=cmake
 configure_args="-DPORT=WPE -DCMAKE_SKIP_RPATH=ON
  -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF
@@ -35,8 +39,9 @@ configure_args="-DPORT=WPE -DCMAKE_SKIP_RPATH=ON
  -DUSE_ATK=OFF -DUSE_FLITE=OFF -DUSE_LIBHYPHEN=OFF -DUSE_LIBBACKTRACE=OFF
  -DUSE_SYSPROF_CAPTURE=OFF
  -DENABLE_BUBBLEWRAP_SANDBOX=OFF -DENABLE_SPEECH_SYNTHESIS=OFF
- -DENABLE_VIDEO=OFF -DENABLE_WEB_AUDIO=OFF -DENABLE_MEDIA_STREAM=OFF
- -DENABLE_WEB_CODECS=OFF -DUSE_GSTREAMER=OFF
+ -DENABLE_VIDEO=ON -DENABLE_WEB_AUDIO=ON -DENABLE_WEB_CODECS=ON
+ -DENABLE_MEDIA_SOURCE=ON -DENABLE_MEDIA_STREAM=OFF -DENABLE_MEDIA_RECORDER=OFF
+ -DENABLE_ENCRYPTED_MEDIA=OFF -DUSE_GSTREAMER_WEBRTC=OFF
  -DENABLE_MINIBROWSER=OFF -DENABLE_SPELLCHECK=OFF -DENABLE_GAMEPAD=OFF
  -DENABLE_WEBDRIVER=ON"
 # which: keeps WebKit's ccache detection from wrapping the compiler (as in
@@ -47,9 +52,12 @@ makedepends="glib-devel harfbuzz-devel icu-devel libjpeg-turbo-devel
  libepoxy-devel libgcrypt-devel libsoup3-devel libtasn1-devel
  libxkbcommon-devel libxml2-devel libxslt-devel libpng-devel sqlite-devel
  libwebp-devel zlib-devel freetype-devel fontconfig-devel woff2-devel
- libavif-devel libjxl-devel lcms2-devel MesaLib-devel libdrm-devel"
-# TLS for libsoup at run time.
-depends="glib-networking"
+ libavif-devel libjxl-devel lcms2-devel MesaLib-devel libdrm-devel
+ gstreamer1-devel gst-plugins-base1-devel gst-plugins-bad1-devel"
+# TLS for libsoup at run time; GStreamer's free codecs and its sinks
+# (good: VP8/VP9, WebM, PulseAudio/PipeWire sinks; bad: AV1 through dav1d,
+# fMP4 for Media Source).
+depends="glib-networking gst-plugins-base1 gst-plugins-good1 gst-plugins-bad1"
 short_desc="WPE port of the WebKit browser engine (for vergence-web)"
 maintainer="Vergence <298062495+gsa700@users.noreply.github.com>"
 license="LGPL-2.1-or-later, BSD-2-Clause"

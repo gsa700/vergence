@@ -72,11 +72,18 @@ pub mod wpe_enum {
     pub const MODIFIER_META: u32 = 1 << 3;
     pub const MODIFIER_CAPS_LOCK: u32 = 1 << 4;
     pub const MODIFIER_BUTTON1: u32 = 1 << 8;
+    pub const TOPLEVEL_STATE_FULLSCREEN: u32 = 1 << 0;
     pub const TOPLEVEL_STATE_ACTIVE: u32 = 1 << 2;
 }
 
 /// WebKit's WebKitWebsiteDataTypes: every kind (WEBKIT_WEBSITE_DATA_ALL).
 pub const WEBSITE_DATA_ALL: c_uint = (1 << 12) - 1;
+/// WebKitAutoplayPolicy's ALLOW and ALLOW_WITHOUT_SOUND.
+pub const AUTOPLAY_ALLOW: c_uint = 0;
+pub const AUTOPLAY_ALLOW_WITHOUT_SOUND: c_uint = 1;
+/// WebKitPolicyDecisionType's NAVIGATION_ACTION.
+pub const POLICY_DECISION_NAVIGATION: c_uint = 0;
+
 /// WebKitCookieAcceptPolicy's ACCEPT_NO_THIRD_PARTY.
 pub const COOKIE_POLICY_NO_THIRD_PARTY: c_uint = 2;
 
@@ -365,6 +372,13 @@ calls! {
     webkit_website_data_get_name: unsafe extern "C" fn(GPointer) -> *const c_char;
     webkit_website_data_unref: unsafe extern "C" fn(GPointer);
     g_list_prepend: unsafe extern "C" fn(*mut GList, GPointer) -> *mut GList;
+    // Media (media milestone 1): autoplay per page load, sound and mute.
+    webkit_website_policies_new_with_policies: unsafe extern "C" fn(*const c_char, ...) -> GPointer;
+    webkit_policy_decision_use_with_policies: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_navigation_policy_decision_get_navigation_action: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_is_playing_audio: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_web_view_set_is_muted: unsafe extern "C" fn(GPointer, Gboolean);
+    webkit_web_view_get_is_muted: unsafe extern "C" fn(GPointer) -> Gboolean;
     g_list_free: unsafe extern "C" fn(*mut GList);
 }
 

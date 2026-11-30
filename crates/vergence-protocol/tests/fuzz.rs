@@ -386,7 +386,10 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(31) {
+        match rng.below(34) {
+            31 => WebRequest::Mute { view, muted: rng.below(2) == 0 },
+            32 => WebRequest::LeaveFullscreen { view },
+            33 => WebRequest::SetSiteAutoplay { site: rng.string(60), allow: rng.below(2) == 0 },
             26 => WebRequest::SetSiteData {
                 site: rng.string(60),
                 keep: [None, Some(Keep::Keep), Some(Keep::UntilQuit), Some(Keep::Forget)][rng.below(4)],
@@ -451,13 +454,16 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(27) {
+        match rng.below(29) {
+            27 => WebEvent::Fullscreen { view, on: rng.below(2) == 0 },
+            28 => WebEvent::Playing { view, audio: rng.below(2) == 0, muted: rng.below(2) == 0 },
             26 => WebEvent::SiteData {
                 default: [Keep::Keep, Keep::UntilQuit, Keep::Forget][rng.below(3)],
                 sites: (0..rng.below(4)).map(|_| (rng.string(40), Keep::Forget)).collect(),
                 permissions: (0..rng.below(4))
                     .map(|_| Remembered { site: rng.string(40), kind: rng.string(12), allow: rng.below(2) == 0 })
                     .collect(),
+                autoplay: (0..rng.below(3)).map(|_| rng.string(40)).collect(),
             },
             22 => {
                 let n = rng.below(6);
@@ -489,6 +495,7 @@ mod web {
                 protection: rng.below(2) == 0,
                 keep: [Keep::Keep, Keep::UntilQuit, Keep::Forget][rng.below(3)],
                 permissions: (0..rng.below(3)).map(|_| (rng.string(12), rng.below(2) == 0)).collect(),
+                autoplay: rng.below(2) == 0,
             },
             24 => WebEvent::MyFilters { text: rng.string(400) },
             25 => WebEvent::Blocked { view, count: rng.next() as u32 },

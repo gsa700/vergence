@@ -74,8 +74,15 @@ pub struct Facts {
     /// permissions (kind, allowed).
     pub keep: Keep,
     pub permissions: Vec<(String, bool)>,
+    /// The site may play sound by itself.
+    pub autoplay: bool,
     /// Site data's settings for every site, as last told (none yet: not asked).
     pub site_data: Option<SiteData>,
+    /// The page is fullscreen now.
+    pub fullscreen: bool,
+    /// The page plays sound now, and whether the view is muted.
+    pub playing: bool,
+    pub muted: bool,
 }
 
 /// What is kept of sites' cookies and data, and the remembered permissions.
@@ -86,6 +93,8 @@ pub struct SiteData {
     /// Sites with a setting of their own.
     pub sites: Vec<(String, Keep)>,
     pub permissions: Vec<Remembered>,
+    /// Sites allowed to play sound by themselves.
+    pub autoplay: Vec<String>,
 }
 
 /// Protection's state as the web service last told it.
@@ -266,6 +275,21 @@ impl WebView {
     /// A remembered permission taken back: `site` asks again next time.
     pub fn forget_permission(&self, site: &str, kind: &str) {
         self.ask(WebRequest::ForgetPermission { site: site.into(), kind: kind.into() });
+    }
+
+    /// The view's sound muted, or not.
+    pub fn mute(&self, muted: bool) {
+        self.ask(WebRequest::Mute { view: VIEW, muted });
+    }
+
+    /// The page's fullscreen ended (Escape).
+    pub fn leave_fullscreen(&self) {
+        self.ask(WebRequest::LeaveFullscreen { view: VIEW });
+    }
+
+    /// `site` allowed to play sound by itself, or not.
+    pub fn set_site_autoplay(&self, site: &str, allow: bool) {
+        self.ask(WebRequest::SetSiteAutoplay { site: site.into(), allow });
     }
 
     /// Asks for site data's settings: they come as [`Facts::site_data`].
@@ -453,14 +477,20 @@ impl WebView {
                 WebEvent::History { back, forward, .. } => (f.back, f.forward) = (*back, *forward),
                 WebEvent::Security { level, .. } => f.security = Some(*level),
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
-                WebEvent::Site { site, protection, keep, permissions, .. } => {
-                    (f.site, f.protected, f.keep, f.permissions) =
-                        (site.clone(), *protection, *keep, permissions.clone())
+                WebEvent::Site { site, protection, keep, permissions, autoplay, .. } => {
+                    (f.site, f.protected, f.keep, f.permissions, f.autoplay) =
+                        (site.clone(), *protection, *keep, permissions.clone(), *autoplay)
                 }
-                WebEvent::SiteData { default, sites, permissions } => {
-                    f.site_data =
-                        Some(SiteData { default: *default, sites: sites.clone(), permissions: permissions.clone() })
+                WebEvent::SiteData { default, sites, permissions, autoplay } => {
+                    f.site_data = Some(SiteData {
+                        default: *default,
+                        sites: sites.clone(),
+                        permissions: permissions.clone(),
+                        autoplay: autoplay.clone(),
+                    })
                 }
+                WebEvent::Fullscreen { on, .. } => f.fullscreen = *on,
+                WebEvent::Playing { audio, muted, .. } => (f.playing, f.muted) = (*audio, *muted),
                 WebEvent::Blocked { count, .. } => f.blocked = *count,
                 WebEvent::Protection { on, state, error, lists, sites_off, own, mine, extras } => {
                     f.protection = Some(Protection {

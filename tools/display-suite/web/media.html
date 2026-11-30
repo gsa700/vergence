@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  video { position: absolute; left: 0; top: 0; width: 640px; height: 360px; background: #000; }
+  #play { position: absolute; left: 0; top: 380px; width: 200px; height: 60px; }
+  #full { position: absolute; left: 220px; top: 380px; width: 200px; height: 60px; }
+</style>
+</head>
+<body>
+<video id="v" src="clip.webm" loop></video>
+<button id="play">play</button>
+<button id="full">fullscreen</button>
+<script>
+  // What the page reports in its title: whether its video started by
+  // itself (with sound, which waits for a click unless the site is
+  // allowed), then whether it is playing after a click, and fullscreen.
+  const v = document.getElementById('v');
+  const say = (s) => { document.title = s; };
+  v.play().then(() => say('autoplay:played'), (e) => say('autoplay:' + e.name));
+  document.getElementById('play').addEventListener('click', () => {
+    v.play().then(() => say('playing'), (e) => say('play:' + e.name));
+  });
+  document.getElementById('full').addEventListener('click', () => {
+    v.requestFullscreen().then(() => {}, (e) => say('fullscreen:' + e.name));
+  });
+  document.addEventListener('fullscreenchange', () => {
+    say(document.fullscreenElement ? 'fullscreen:on' : 'fullscreen:off');
+  });
+</script>
+</body>
+</html>

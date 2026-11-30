@@ -124,6 +124,8 @@ pub enum Change {
     Found(usize, u32),
     /// A content blocker blocked a load, at this address (our package's patch).
     Blocked(usize, String),
+    /// The page went fullscreen, or left it.
+    Fullscreen(usize, bool),
     /// A download waiting for a destination.
     Download(page::Download),
     /// A download's progress, by [`page::Download::id`].
@@ -358,6 +360,33 @@ impl WebView {
     pub fn set_zoom(&self, level: f64) {
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_set_zoom_level)(self.web, level.clamp(0.25, 5.0)) }
+    }
+
+    /// Whether the page plays sound now, and whether the view is muted.
+    pub fn playing(&self) -> (bool, bool) {
+        let lib = lib();
+        // SAFETY: our view.
+        unsafe {
+            ((lib.webkit_web_view_is_playing_audio)(self.web) != 0, (lib.webkit_web_view_get_is_muted)(self.web) != 0)
+        }
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        // SAFETY: our view.
+        unsafe { (lib().webkit_web_view_set_is_muted)(self.web, muted as c_int) }
+    }
+
+    /// The page's fullscreen ended from outside (the program's Escape): its
+    /// toplevel no longer fullscreen, which WebKit follows.
+    pub fn leave_fullscreen(&self) {
+        let lib = lib();
+        // SAFETY: our view and its toplevel, when it has one.
+        unsafe {
+            let top = (lib.wpe_view_get_toplevel)(self.view);
+            if !top.is_null() {
+                (lib.wpe_toplevel_state_changed)(top, wpe_enum::TOPLEVEL_STATE_ACTIVE);
+            }
+        }
     }
 
     /// Whether the page's scripts run.

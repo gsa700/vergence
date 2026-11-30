@@ -3,7 +3,8 @@
 //! AlbumWall's. Protection's page: the switch, its lists with their counts
 //! and when each was fetched, Update Now, and the sites it is turned off for.
 //! Sites: what is kept of a new site's cookies and data, the sites with a
-//! setting of their own, and the permissions remembered for sites.
+//! setting of their own, the permissions remembered for sites, and the sites
+//! allowed to play sound by themselves.
 //!
 //! The window holds no connection of its own to the web service: it asks
 //! through the browser window (`Link::asks`), which sends on a tab's view,
@@ -36,6 +37,8 @@ pub enum Ask {
     DataDefault(Keep),
     /// A remembered permission taken back: site, kind.
     ForgetPermission(String, String),
+    /// A site allowed to play sound by itself, or not.
+    Autoplay(String, bool),
 }
 
 /// A page of the window.
@@ -181,6 +184,7 @@ pub enum Msg {
     DataDefault(usize),
     SiteDefault(String),
     ForgetPermission(String, String),
+    AutoplayOff(String),
 }
 
 pub struct Settings {
@@ -466,6 +470,23 @@ impl Settings {
                 Msg::ForgetPermission(p.site.clone(), p.kind.clone()),
             ));
         }
+        lines.push(heading("Play sound by itself"));
+        if d.autoplay.is_empty() {
+            lines.push(note(
+                "None. Video and sound with it wait for a click; muted video may start by itself. Allow a \
+                 site from the shield in the toolbar, while on it."
+                    .into(),
+            ));
+        }
+        for site in &d.autoplay {
+            lines.push(line(
+                site.clone(),
+                "Allowed".to_string(),
+                "Remove",
+                format!("Stop {site} playing sound by itself"),
+                Msg::AutoplayOff(site.clone()),
+            ));
+        }
         column(lines).spacing(10.0).width(Length::FILL)
     }
 
@@ -567,6 +588,7 @@ impl Program for Settings {
             }
             Msg::SiteDefault(site) => Link::ask(&self.link, Ask::SiteData(site, None)),
             Msg::ForgetPermission(site, kind) => Link::ask(&self.link, Ask::ForgetPermission(site, kind)),
+            Msg::AutoplayOff(site) => Link::ask(&self.link, Ask::Autoplay(site, false)),
             Msg::SaveMine => {
                 let text = self.mine.borrow().text();
                 self.mine_saved = Some(text.clone());

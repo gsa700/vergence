@@ -75,11 +75,13 @@ struct Told {
     hover: String,
     security: Option<Security>,
     site: Option<SiteTold>,
+    /// Whether the page plays sound, and whether the view is muted.
+    playing: Option<(bool, bool)>,
 }
 
 /// The site shown, whether Protection applies to it, what is kept of its
 /// data and its remembered permissions (kind, allowed).
-type SiteTold = (String, bool, Keep, Vec<(String, bool)>);
+type SiteTold = (String, bool, Keep, Vec<(String, bool)>, bool);
 
 /// A question the page asked that waits for the program's answer.
 enum Ask {
@@ -398,6 +400,20 @@ impl Service {
                 self.send(program, &e);
                 return true;
             }
+            WebRequest::SetSiteAutoplay { site, allow } => {
+                if let Some(site) = protection::site_name(&site) {
+                    let set = &mut self.guard.settings.autoplay;
+                    let changed = if allow {
+                        set.len() < protection::MAX_SITE_SETTINGS && set.insert(site)
+                    } else {
+                        set.remove(&site)
+                    };
+                    if changed {
+                        self.site_data_changed();
+                    }
+                }
+                return true;
+            }
             WebRequest::SetSiteProtection { site, on } => {
                 if let Some(site) = protection::site_name(&site) {
                     let changed = if on {
@@ -421,7 +437,9 @@ impl Service {
             | WebRequest::Edit { view, .. }
             | WebRequest::Find { view, .. }
             | WebRequest::Choose { view, .. }
-            | WebRequest::Answer { view, .. } => *view,
+            | WebRequest::Answer { view, .. }
+            | WebRequest::Mute { view, .. }
+            | WebRequest::LeaveFullscreen { view } => *view,
             WebRequest::Load { view, .. }
             | WebRequest::LoadHtml { view, .. }
             | WebRequest::Back { view }
@@ -446,7 +464,8 @@ impl Service {
             | WebRequest::SetDataDefault { .. }
             | WebRequest::ForgetSite { .. }
             | WebRequest::ForgetPermission { .. }
-            | WebRequest::SiteDataStatus => unreachable!("handled above"),
+            | WebRequest::SiteDataStatus
+            | WebRequest::SetSiteAutoplay { .. } => unreachable!("handled above"),
         };
         let Some(window) = self.window_of(program, number) else {
             self.send(program, &WebEvent::Refused { view: number, reason: "no such view".into() });
@@ -465,6 +484,8 @@ impl Service {
             WebRequest::Reload { .. } => v.web.reload(),
             WebRequest::Stop { .. } => v.web.stop(),
             WebRequest::Zoom { level, .. } => v.web.set_zoom(level),
+            WebRequest::Mute { muted, .. } => v.web.set_muted(muted),
+            WebRequest::LeaveFullscreen { .. } => v.web.leave_fullscreen(),
             WebRequest::TopInset { points, .. } => {
                 if !v.web.set_top_inset(points) && !self.no_inset_said {
                     eprintln!(
@@ -513,7 +534,8 @@ impl Service {
             | WebRequest::SetDataDefault { .. }
             | WebRequest::ForgetSite { .. }
             | WebRequest::ForgetPermission { .. }
-            | WebRequest::SiteDataStatus => {}
+            | WebRequest::SiteDataStatus
+            | WebRequest::SetSiteAutoplay { .. } => {}
         }
         true
     }
@@ -528,6 +550,7 @@ impl Service {
                 .iter()
                 .map(|((site, kind), allow)| Remembered { site: site.clone(), kind: kind.clone(), allow: *allow })
                 .collect(),
+            autoplay: s.autoplay.iter().cloned().collect(),
         }
     }
 
@@ -535,6 +558,7 @@ impl Service {
     /// to every program, and each view's site told again.
     fn site_data_changed(&mut self) {
         self.save_settings();
+        vergence_web::page::set_autoplay_sites(self.guard.settings.autoplay.iter().cloned().collect());
         let e = self.site_data_event();
         let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
         for p in programs {
@@ -655,12 +679,13 @@ impl Service {
         let site = self.site_for(&host);
         let keep = self.guard.settings.keep_for(&host);
         let permissions = self.guard.settings.permissions_of(&site);
+        let autoplay = self.guard.settings.autoplay_for(&host);
         let Some(v) = self.views.get_mut(&window) else { return };
-        let told = (site.clone(), applies, keep, permissions.clone());
+        let told = (site.clone(), applies, keep, permissions.clone(), autoplay);
         if v.told.site.as_ref() != Some(&told) {
             v.told.site = Some(told);
             let (program, view) = (v.program, v.number);
-            self.send(program, &WebEvent::Site { view, site, protection: applies, keep, permissions });
+            self.send(program, &WebEvent::Site { view, site, protection: applies, keep, permissions, autoplay });
         }
     }
 
@@ -983,7 +1008,8 @@ impl Service {
                 | Change::Permission(id, ..)
                 | Change::Dialog(id, _)
                 | Change::Found(id, _)
-                | Change::Blocked(id, _) => *id,
+                | Change::Blocked(id, _)
+                | Change::Fullscreen(id, _) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -1025,7 +1051,13 @@ impl Service {
                         out.push((program, WebEvent::Security { view, level }));
                         v.told.security = Some(level);
                     }
+                    let playing = v.web.playing();
+                    if v.told.playing.unwrap_or((false, false)) != playing {
+                        out.push((program, WebEvent::Playing { view, audio: playing.0, muted: playing.1 }));
+                        v.told.playing = Some(playing);
+                    }
                 }
+                Change::Fullscreen(_, on) => out.push((program, WebEvent::Fullscreen { view, on })),
                 Change::LoadStarted(_) => {
                     v.mixed = false;
                     v.blocked_urls.clear();
@@ -1417,6 +1449,8 @@ fn main() {
             sitedata::remove(take(records, &pick));
         });
     }
+    // Autoplay with sound only where the person allowed it, asked as each page loads.
+    vergence_web::page::set_autoplay_sites(service.borrow().guard.settings.autoplay.iter().cloned().collect());
     // Sites whose last page went away: forgotten after the grace, if so set.
     {
         let service = service.clone();

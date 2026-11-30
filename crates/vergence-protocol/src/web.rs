@@ -41,6 +41,9 @@
 //! last view closes), per site and for new sites, and a site's data forgotten
 //! now; a permission's answer remembered for its site, and taken back; told
 //! with a view's site, and all of them together for the settings window.
+//! Version 7 (media milestone 1): told when a page goes fullscreen and back,
+//! and when it plays sound; a view muted, its fullscreen ended; a site
+//! allowed to play sound by itself (told with its site and in SiteData).
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -54,7 +57,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -427,6 +430,22 @@ pub enum WebRequest {
     /// Site data's settings and remembered permissions, answered by
     /// [`WebEvent::SiteData`] (version 6).
     SiteDataStatus,
+    /// The view's sound muted or not (version 7).
+    Mute {
+        view: u32,
+        muted: bool,
+    },
+    /// The page's fullscreen ended by the program (Escape, its window no
+    /// longer fullscreen) (version 7).
+    LeaveFullscreen {
+        view: u32,
+    },
+    /// `site` allowed to play sound by itself, or not (version 7): media
+    /// with sound otherwise waits for a click; muted media may always start.
+    SetSiteAutoplay {
+        site: String,
+        allow: bool,
+    },
 }
 
 /// The most of a person's own filters kept (well inside a frame).
@@ -518,7 +537,8 @@ pub enum WebEvent {
     /// when the site changes, or its setting. `keep`: what is kept of its
     /// cookies and data, and `permissions`: its remembered answers, kind and
     /// allowed (version 6; Keep and none from an older service).
-    Site { view: u32, site: String, protection: bool, keep: Keep, permissions: Vec<(String, bool)> },
+    /// `autoplay` (version 7): the site may play sound by itself.
+    Site { view: u32, site: String, protection: bool, keep: Keep, permissions: Vec<(String, bool)>, autoplay: bool },
     /// The person's own filters, as asked (version 4).
     MyFilters { text: String },
     /// How many loads Protection has blocked on the view's page so far
@@ -528,7 +548,14 @@ pub enum WebEvent {
     /// What is kept of new sites' cookies and data, the sites with a setting
     /// of their own, and every remembered permission (version 6): to every
     /// program when they change, and to one that asked.
-    SiteData { default: Keep, sites: Vec<(String, Keep)>, permissions: Vec<Remembered> },
+    /// `autoplay`: the sites allowed to play sound by themselves (version 7).
+    SiteData { default: Keep, sites: Vec<(String, Keep)>, permissions: Vec<Remembered>, autoplay: Vec<String> },
+    /// The page went fullscreen (a video's button, requestFullscreen), or
+    /// left it (version 7): the program shows the view alone, or as before.
+    Fullscreen { view: u32, on: bool },
+    /// The page started or stopped playing sound (version 7), and whether
+    /// the view is muted.
+    Playing { view: u32, audio: bool, muted: bool },
 }
 
 mod op {
@@ -562,6 +589,9 @@ mod op {
     pub const FORGET_SITE: u16 = 28;
     pub const FORGET_PERMISSION: u16 = 29;
     pub const SITE_DATA_STATUS: u16 = 30;
+    pub const MUTE: u16 = 31;
+    pub const LEAVE_FULLSCREEN: u16 = 32;
+    pub const SET_SITE_AUTOPLAY: u16 = 33;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -590,6 +620,8 @@ mod op {
     pub const MY_FILTERS: u16 = 124;
     pub const BLOCKED: u16 = 125;
     pub const SITE_DATA: u16 = 126;
+    pub const FULLSCREEN: u16 = 127;
+    pub const PLAYING: u16 = 128;
 }
 
 impl WebRequest {
@@ -710,6 +742,17 @@ impl WebRequest {
                 e
             }
             WebRequest::SiteDataStatus => Encoder::frame(op::SITE_DATA_STATUS),
+            WebRequest::Mute { view, muted } => {
+                let mut e = Encoder::frame(op::MUTE);
+                e.u32(*view).bool(*muted);
+                e
+            }
+            WebRequest::LeaveFullscreen { view } => view_only(op::LEAVE_FULLSCREEN, *view),
+            WebRequest::SetSiteAutoplay { site, allow } => {
+                let mut e = Encoder::frame(op::SET_SITE_AUTOPLAY);
+                e.str(site).bool(*allow);
+                e
+            }
         };
         e.finish()
     }
@@ -764,6 +807,9 @@ impl WebRequest {
             op::FORGET_SITE => WebRequest::ForgetSite { site: d.str()? },
             op::FORGET_PERMISSION => WebRequest::ForgetPermission { site: d.str()?, kind: d.str()? },
             op::SITE_DATA_STATUS => WebRequest::SiteDataStatus,
+            op::MUTE => WebRequest::Mute { view: d.u32()?, muted: d.bool()? },
+            op::LEAVE_FULLSCREEN => WebRequest::LeaveFullscreen { view: d.u32()? },
+            op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
     }
@@ -884,15 +930,26 @@ impl WebEvent {
                 e.u32(*view).u32(*count);
                 e
             }
-            WebEvent::Site { view, site, protection, keep, permissions } => {
+            WebEvent::Site { view, site, protection, keep, permissions, autoplay } => {
                 let mut e = Encoder::frame(op::SITE);
                 e.u32(*view).str(site).bool(*protection).u8(keep.to_wire()).count(permissions.len());
                 for (kind, allow) in permissions {
                     e.str(kind).bool(*allow);
                 }
+                e.bool(*autoplay);
                 e
             }
-            WebEvent::SiteData { default, sites, permissions } => {
+            WebEvent::Fullscreen { view, on } => {
+                let mut e = Encoder::frame(op::FULLSCREEN);
+                e.u32(*view).bool(*on);
+                e
+            }
+            WebEvent::Playing { view, audio, muted } => {
+                let mut e = Encoder::frame(op::PLAYING);
+                e.u32(*view).bool(*audio).bool(*muted);
+                e
+            }
+            WebEvent::SiteData { default, sites, permissions, autoplay } => {
                 let mut e = Encoder::frame(op::SITE_DATA);
                 e.u8(default.to_wire()).count(sites.len());
                 for (site, keep) in sites {
@@ -901,6 +958,10 @@ impl WebEvent {
                 e.count(permissions.len());
                 for p in permissions {
                     e.str(&p.site).str(&p.kind).bool(p.allow);
+                }
+                e.count(autoplay.len());
+                for site in autoplay {
+                    e.str(site);
                 }
                 e
             }
@@ -1042,8 +1103,12 @@ impl WebEvent {
                         permissions.push((d.str()?, d.bool()?));
                     }
                 }
-                WebEvent::Site { view, site, protection, keep, permissions }
+                // Version 7's autoplay, at the end.
+                let autoplay = if d.at_end() { false } else { d.bool()? };
+                WebEvent::Site { view, site, protection, keep, permissions, autoplay }
             }
+            op::FULLSCREEN => WebEvent::Fullscreen { view: d.u32()?, on: d.bool()? },
+            op::PLAYING => WebEvent::Playing { view: d.u32()?, audio: d.bool()?, muted: d.bool()? },
             op::SITE_DATA => {
                 let default = Keep::from_wire(d.u8()?)?;
                 let n = d.count(5)?;
@@ -1062,7 +1127,17 @@ impl WebEvent {
                 for _ in 0..n {
                     permissions.push(Remembered { site: d.str()?, kind: d.str()?, allow: d.bool()? });
                 }
-                WebEvent::SiteData { default, sites, permissions }
+                let mut autoplay = Vec::new();
+                if !d.at_end() {
+                    let n = d.count(4)?;
+                    if n > MAX_SITE_DATA {
+                        return Err(WireError::TooLong(n));
+                    }
+                    for _ in 0..n {
+                        autoplay.push(d.str()?);
+                    }
+                }
+                WebEvent::SiteData { default, sites, permissions, autoplay }
             }
             op::MY_FILTERS => WebEvent::MyFilters { text: d.str()? },
             op::BLOCKED => WebEvent::Blocked { view: d.u32()?, count: d.u32()? },
@@ -1099,6 +1174,8 @@ impl WebEvent {
             | WebEvent::Found { view, .. }
             | WebEvent::Download { view, .. }
             | WebEvent::Site { view, .. }
+            | WebEvent::Fullscreen { view, .. }
+            | WebEvent::Playing { view, .. }
             | WebEvent::Blocked { view, .. } => Some(*view),
         }
     }
@@ -1320,6 +1397,9 @@ mod tests {
             WebRequest::ForgetSite { site: "example.org".into() },
             WebRequest::ForgetPermission { site: "example.org".into(), kind: "geolocation".into() },
             WebRequest::SiteDataStatus,
+            WebRequest::Mute { view: 1, muted: true },
+            WebRequest::LeaveFullscreen { view: 1 },
+            WebRequest::SetSiteAutoplay { site: "video.example".into(), allow: true },
             WebRequest::SaveDownload { download: 3, path: "/home/u/Downloads/a b.zip".into() },
             WebRequest::ProtectionStatus,
             WebRequest::SetProtection { on: true },
@@ -1432,11 +1512,15 @@ mod tests {
                 protection: false,
                 keep: Keep::UntilQuit,
                 permissions: vec![("geolocation".into(), true), ("notifications".into(), false)],
+                autoplay: true,
             },
+            WebEvent::Fullscreen { view: 1, on: true },
+            WebEvent::Playing { view: 1, audio: true, muted: false },
             WebEvent::SiteData {
                 default: Keep::Forget,
                 sites: vec![("example.org".into(), Keep::Keep)],
                 permissions: vec![Remembered { site: "example.org".into(), kind: "camera".into(), allow: false }],
+                autoplay: vec!["video.example".into()],
             },
         ] {
             assert_eq!(WebEvent::decode(&frame(&m.encode().unwrap())).unwrap(), m);
@@ -1476,7 +1560,8 @@ mod tests {
                 site: "example.org".into(),
                 protection: true,
                 keep: Keep::Keep,
-                permissions: vec![]
+                permissions: vec![],
+                autoplay: false
             }
         );
         let mut e = Encoder::frame(op::ANSWER);

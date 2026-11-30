@@ -190,6 +190,8 @@ pub struct Settings {
     pub data_sites: BTreeMap<String, Keep>,
     /// Permissions' remembered answers: site and kind, allowed or not.
     pub permissions: BTreeMap<(String, String), bool>,
+    /// Sites allowed to play sound by themselves (each with what is under it).
+    pub autoplay: BTreeSet<String>,
 }
 
 /// The most sites with a data setting of their own, and remembered answers.
@@ -248,6 +250,11 @@ impl Settings {
                         s.data_sites.insert(site, k);
                     }
                 }
+                (Some("autoplay"), Some(site)) if s.autoplay.len() < MAX_SITE_SETTINGS => {
+                    if let Some(site) = site_name(site) {
+                        s.autoplay.insert(site);
+                    }
+                }
                 // "permission <site> <kind> allow|deny"
                 (Some("permission"), Some(site)) if s.permissions.len() < MAX_SITE_SETTINGS => {
                     let (kind, answer) = (words.next(), words.next());
@@ -293,6 +300,9 @@ impl Settings {
         for ((site, kind), allow) in &self.permissions {
             text.push_str(&format!("permission {site} {kind} {}\n", if *allow { "allow" } else { "deny" }));
         }
+        for site in &self.autoplay {
+            text.push_str(&format!("autoplay {site}\n"));
+        }
         write_whole(path, text.as_bytes())
     }
 
@@ -306,6 +316,12 @@ impl Settings {
     /// What is kept of the cookies and data of a page on `host`.
     pub fn keep_for(&self, host: &str) -> Keep {
         self.data_site_of(host).map_or(self.data_default, |s| self.data_sites[s])
+    }
+
+    /// Whether a page on `host` may play sound by itself.
+    pub fn autoplay_for(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.autoplay.iter().any(|s| under(&host, s))
     }
 
     /// `site`'s remembered answers: kind and allowed.
@@ -847,6 +863,7 @@ mod tests {
         s.data_sites.insert("news.example".into(), Keep::UntilQuit);
         s.permissions.insert(("maps.example".into(), "geolocation".into()), true);
         s.permissions.insert(("spam.example".into(), "notifications".into()), false);
+        s.autoplay.insert("video.example".into());
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_dir_all(dir);
@@ -866,6 +883,15 @@ mod tests {
         assert!(s.permissions.is_empty());
         assert!(s.data_sites.is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn autoplay_is_by_site_and_below() {
+        let mut s = Settings::default();
+        s.autoplay.insert("video.example".into());
+        assert!(s.autoplay_for("www.video.example"));
+        assert!(!s.autoplay_for("news.example"));
+        assert!(!s.autoplay_for("badvideo.example"));
     }
 
     #[test]
