@@ -2,7 +2,8 @@
 # menu button (the title bar's app button is the menu); a right click on a
 # page offers Bookmark This Page, Save Page As, Take Screenshot and View
 # Page Source beside Back, Forward and Reload. Super+Shift+4 with Space
-# picks a window under a camera, not the arrow; Super+Shift+5 with Window
+# picks a window under a camera, not the arrow; Copy Link works while the
+# page holds the keys; Super+Shift+5 with Window
 # last chosen is ready at once and one click takes the window. Skipped
 # where WebKit is not installed.
 scenario() {
@@ -33,6 +34,23 @@ scenario() {
     shot MEM-1 page-menu >/dev/null; sleep 2
     vctl key Escape >/dev/null; sleep 0.3
     check "$(yes_if '[ -n "$(nav_line)" ]')" "the page's menu opened and closed, Navigate still there"
+
+    # Copy Link while the page has the keys: on the clipboard all the same
+    # (the window's own program may copy), pasted into the address field.
+    vctl pointer $((x + 300)) $((y + 600)) >/dev/null; vctl press left >/dev/null; vctl release left >/dev/null
+    sleep 0.3
+    vctl pointer $((x + 480)) $((y + 236)) >/dev/null; sleep 0.2
+    vctl press right >/dev/null; vctl release right >/dev/null
+    sleep 1
+    shot MEM-1 link-menu >/dev/null; sleep 2
+    # Its third line: Open Link in New Tab, Open Link in New Window, Copy Link.
+    vctl pointer $((x + 560)) $((y + 236 + 76)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; vctl release left >/dev/null
+    sleep 0.5
+    vctl key ctrl+l >/dev/null; sleep 0.3
+    vctl key ctrl+v >/dev/null
+    check "$(yes_if 'has "field \"Address\".*asks.html"')" "Copy Link with the page holding the keys: pasted into the address field"
+    vctl key Escape >/dev/null
 
     # Super+Shift+4, Space: choosing a window, the pointer a camera.
     vctl pointer $((x + 500)) $((y + 400)) >/dev/null
