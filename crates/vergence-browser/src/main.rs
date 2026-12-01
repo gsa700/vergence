@@ -23,7 +23,7 @@
 //! Start reading: `Navigate::view`, then `woken` (what pages said).
 
 use std::cell::Cell;
-use vergence_protocol::web::{Every, Keep, Policy, ProtectionState, WebEvent};
+use vergence_protocol::web::{BOOKMARKS_TOOLBAR, Every, Keep, Policy, ProtectionState, WebEvent};
 use vergence_ui::{AppCommand as C, Bar, BarTab, MenuLine, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
 
@@ -32,7 +32,9 @@ use vergence_widgets::{
     web_view,
 };
 
-use vergence_browser::{Hints, Zooms, download_path, downloads_dir, parse_session, session_text, thousands, to_uri};
+use vergence_browser::{
+    Hints, Prefs, Zooms, download_path, downloads_dir, parse_session, session_text, thousands, to_uri,
+};
 
 mod dialog;
 mod settings;
@@ -65,6 +67,13 @@ mod cmd {
     pub const REMOVE_BRANCH: u32 = 17;
     /// The star: the front page bookmarked, or its bookmark edited (Ctrl+D).
     pub const BOOKMARK: u32 = 18;
+    /// A bookmarks toolbar item's menu: in a new tab, edited, removed.
+    pub const MARK_OPEN_TAB: u32 = 19;
+    pub const MARK_EDIT: u32 = 20;
+    pub const MARK_REMOVE: u32 = 21;
+    /// The lines of a bookmarks toolbar folder's menu, from here up (an
+    /// index into the menu's choices).
+    pub const MARK_LINES: u32 = 1000;
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +136,20 @@ enum Msg {
     BookmarkFolder(usize),
     BookmarkRemove,
     BookmarkDone,
+    /// The bookmarks toolbar: a bookmark opened here, a folder's menu, the
+    /// menu of those that don't fit, an item's right-click menu.
+    MarkOpen(String),
+    MarkFolder(u64),
+    MarkMore,
+    MarkMenu(u64),
+}
+
+/// What a line of a bookmarks toolbar menu does: a page opened, or a
+/// folder's own menu opened in its place (menus go one level deep).
+#[derive(Debug, Clone)]
+enum MarkChoice {
+    Open(String),
+    Folder(u64),
 }
 
 /// The star's editor: the bookmark, its name as typed, the folder chosen,
@@ -136,6 +159,8 @@ struct Editing {
     name: String,
     folder: u64,
     folders: Vec<(u64, String)>,
+    /// Remove is offered (a folder with bookmarks in it is emptied first).
+    removable: bool,
 }
 
 struct Tab {
@@ -237,6 +262,13 @@ struct Navigate {
     /// open it again).
     editing: Option<Editing>,
     editing_closed_at: Option<std::time::Instant>,
+    /// Navigate's own choices (the bookmarks toolbar).
+    prefs: Prefs,
+    /// The open bookmarks toolbar menu's choices; the item whose
+    /// right-click menu is open; where the last press was.
+    mark_lines: Vec<MarkChoice>,
+    mark_item: Option<u64>,
+    press_at: (f32, f32),
     /// The front page is fullscreen: the window is, showing the page alone.
     fullscreen: bool,
     /// The tab whose page is fullscreen, and when it went so (a notice naming
@@ -294,6 +326,13 @@ impl Navigate {
             panel_closed: false,
             editing: None,
             editing_closed_at: None,
+            prefs: prefs_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| Prefs::parse(&t))
+                .unwrap_or_default(),
+            mark_lines: Vec::new(),
+            mark_item: None,
+            press_at: (0.0, 0.0),
             fullscreen: false,
             fullscreen_tab: 0,
             fullscreen_at: None,
@@ -321,6 +360,7 @@ impl Navigate {
         {
             let mut l = n.link.borrow_mut();
             (l.zoom_text_only, l.zoomed_sites) = (n.zooms.text_only, n.zooms.sites.len());
+            l.bookmarks_bar = n.prefs.bookmarks_bar;
         }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -523,6 +563,18 @@ impl Navigate {
                 zooms_changed = true;
                 false
             }
+            settings::Ask::BookmarksBar(on) => {
+                self.prefs.bookmarks_bar = *on;
+                if let Some(p) = prefs_path() {
+                    let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
+                }
+                let mut l = self.link.borrow_mut();
+                l.bookmarks_bar = *on;
+                if let Some(w) = &l.settings {
+                    w.wake();
+                }
+                false
+            }
             _ => true,
         });
         if zooms_changed {
@@ -543,7 +595,7 @@ impl Navigate {
                     settings::Ask::DataDefault(keep) => t.web.set_data_default(keep),
                     settings::Ask::ForgetPermission(site, kind) => t.web.forget_permission(&site, &kind),
                     settings::Ask::Autoplay(site, allow) => t.web.set_site_autoplay(&site, allow),
-                    settings::Ask::ZoomTextOnly(_) | settings::Ask::ResetZooms => {}
+                    settings::Ask::ZoomTextOnly(_) | settings::Ask::ResetZooms | settings::Ask::BookmarksBar(_) => {}
                 }
             }
         }
@@ -959,7 +1011,11 @@ fn bookmark_editor(e: &Editing, t: &Theme) -> Element<Msg> {
             caption("Folder"),
             vergence_widgets::choice(names, selected, Msg::BookmarkFolder).name("Folder").width(Length::FILL),
             row(vec![
-                vergence_widgets::button(label("Remove")).name("Remove").on_press(Msg::BookmarkRemove),
+                if e.removable {
+                    vergence_widgets::button(label("Remove")).name("Remove").on_press(Msg::BookmarkRemove)
+                } else {
+                    vergence_widgets::button(label("Remove")).name("Remove")
+                },
                 space().width(Length::FILL),
                 vergence_widgets::button(label("Done"))
                     .look(vergence_widgets::ButtonLook::Accent)
@@ -1001,21 +1057,156 @@ fn shield(blocked: u32, open: bool) -> Element<Msg> {
     if blocked == 0 { b } else { b.value(format!("{blocked} blocked")) }
 }
 
+/// The bookmarks toolbar's height, and the most an item of it takes.
+const MARKS_H: f32 = 30.0;
+const MARK_W: f32 = 168.0;
+
+/// A bookmark's name as the bookmarks toolbar shows it: its own, else its
+/// page's host.
+fn mark_name(b: &vergence_protocol::web::BookmarkInfo) -> String {
+    if b.name.is_empty() { vergence_browser::host_of(&b.uri) } else { b.name.clone() }
+}
+
+/// About how wide an item of the bookmarks toolbar is drawn (its name at the
+/// bar's text size, a folder's mark, the button's edges), within MARK_W.
+fn mark_width(b: &vergence_protocol::web::BookmarkInfo) -> f32 {
+    let chars = mark_name(b).chars().count() as f32 + if b.folder { 2.0 } else { 0.0 };
+    (chars * 6.6 + 20.0).min(MARK_W)
+}
+
+/// How many of the Toolbar folder's items fit a window `width` wide, the
+/// "»" for the rest kept room for when not all do.
+fn marks_fitting(list: &vergence_widgets::Bookmarks, width: f32) -> usize {
+    let items: Vec<f32> = list.in_folder(BOOKMARKS_TOOLBAR).map(mark_width).collect();
+    let room = width - 20.0;
+    if items.iter().sum::<f32>() + 4.0 * items.len() as f32 <= room {
+        return items.len();
+    }
+    let mut used = 34.0;
+    items
+        .iter()
+        .take_while(|w| {
+            used += *w + 4.0;
+            used <= room
+        })
+        .count()
+}
+
+/// About where the bookmarks toolbar's item `id` starts (as laid out by
+/// marks_bar; the window's left edge if it isn't on the bar).
+fn mark_x(list: &vergence_widgets::Bookmarks, id: u64) -> f32 {
+    let mut x = 10.0;
+    for b in list.in_folder(BOOKMARKS_TOOLBAR) {
+        if b.id == id {
+            return x;
+        }
+        x += mark_width(b) + 4.0;
+    }
+    0.0
+}
+
+/// The bookmarks toolbar: the Toolbar folder's items in a row, a folder's
+/// opening as a menu, "»" for those that don't fit.
+fn marks_bar(list: &vergence_widgets::Bookmarks, width: f32, t: &Theme) -> Element<Msg> {
+    let fits = marks_fitting(list, width);
+    let all = list.in_folder(BOOKMARKS_TOOLBAR).count();
+    let mut items: Vec<Element<Msg>> = list
+        .in_folder(BOOKMARKS_TOOLBAR)
+        .take(fits)
+        .map(|b| {
+            let name = mark_name(b);
+            let words = if b.folder { format!("{name} ▾") } else { name.clone() };
+            let press = if b.folder { Msg::MarkFolder(b.id) } else { Msg::MarkOpen(b.uri.clone()) };
+            vergence_widgets::button(label(words).size(t.text_size - 1.0).elide())
+                .look(vergence_widgets::ButtonLook::Plain)
+                .padding(Padding::hv(2.0, 8.0))
+                .max_width(MARK_W)
+                .height(Length::Fixed(MARKS_H - 6.0))
+                .name(if b.folder { format!("folder {name}") } else { format!("bookmark {name}") })
+                .on_press(press)
+                .on_menu(Msg::MarkMenu(b.id))
+        })
+        .collect();
+    if all == 0 {
+        items.push(label("Bookmarks you put in the Toolbar folder show here.").size(t.text_size - 1.0).color(t.dim));
+    }
+    items.push(space().width(Length::FILL));
+    if fits < all {
+        items.push(
+            vergence_widgets::button(label("»").size(t.text_size).weight(600))
+                .look(vergence_widgets::ButtonLook::Plain)
+                .padding(Padding::hv(2.0, 8.0))
+                .height(Length::Fixed(MARKS_H - 6.0))
+                .name("More bookmarks")
+                .on_press(Msg::MarkMore),
+        );
+    }
+    row(items)
+        .spacing(4.0)
+        .align(vergence_widgets::Align::Center)
+        .width(Length::FILL)
+        .height(Length::Fixed(MARKS_H))
+        .name("Bookmarks toolbar")
+}
+
+/// A bookmarks toolbar menu's line for `b`: a page to open; a folder as a
+/// submenu of its items when `sub` may go a level deeper, else a line that
+/// opens the folder's own menu.
+fn mark_line(
+    list: &vergence_widgets::Bookmarks,
+    b: &vergence_protocol::web::BookmarkInfo,
+    sub: bool,
+    choices: &mut Vec<MarkChoice>,
+) -> MenuLine {
+    let name = mark_name(b);
+    if b.folder {
+        if sub {
+            return MenuLine::Sub { label: name, lines: mark_lines(list, b.id, false, choices) };
+        }
+        choices.push(MarkChoice::Folder(b.id));
+        return MenuLine::item(cmd::MARK_LINES + choices.len() as u32 - 1, &format!("{name} ▸"), "");
+    }
+    choices.push(MarkChoice::Open(b.uri.clone()));
+    MenuLine::item(cmd::MARK_LINES + choices.len() as u32 - 1, &name, "")
+}
+
+/// The most lines a bookmarks menu shows (a folder of thousands would not
+/// fit any screen; the Bookmarks window lists them all).
+const MAX_MARK_LINES: usize = 200;
+
+/// A folder's items as menu lines.
+fn mark_lines(
+    list: &vergence_widgets::Bookmarks,
+    folder: u64,
+    sub: bool,
+    choices: &mut Vec<MarkChoice>,
+) -> Vec<MenuLine> {
+    let mut lines: Vec<MenuLine> =
+        list.in_folder(folder).take(MAX_MARK_LINES).map(|b| mark_line(list, b, sub, choices)).collect();
+    if lines.is_empty() {
+        lines.push(MenuLine::item(0, "(Empty)", "").enabled(false));
+    }
+    lines
+}
+
 /// The strip under the bar (toolbar::toolbar, taller): reaching up under the
 /// bar by `t.top`, so it and the bar are one band of glass.
-fn nav_toolbar(items: Vec<Element<Msg>>, t: &Theme) -> Element<Msg> {
+fn nav_toolbar(items: Vec<Element<Msg>>, marks: Option<Element<Msg>>, t: &Theme) -> Element<Msg> {
     let shade = vergence_scene::Color { a: if t.dark { 26 } else { 16 }, ..t.text };
-    panel(
-        row(items)
-            .spacing(10.0)
-            .align(vergence_widgets::Align::Center)
-            .width(Length::FILL)
-            .height(Length::Fixed(BAR_H)),
-    )
-    .color(shade)
-    .radius(0.0)
-    .padding(Padding { top: t.top, bottom: 0.0, left: 10.0, right: 10.0 })
-    .width(Length::FILL)
+    let tools = row(items)
+        .spacing(10.0)
+        .align(vergence_widgets::Align::Center)
+        .width(Length::FILL)
+        .height(Length::Fixed(BAR_H));
+    let strip = match marks {
+        Some(m) => column(vec![tools, m]).width(Length::FILL),
+        None => tools,
+    };
+    panel(strip)
+        .color(shade)
+        .radius(0.0)
+        .padding(Padding { top: t.top, bottom: 0.0, left: 10.0, right: 10.0 })
+        .width(Length::FILL)
 }
 
 /// Navigate's timers: a permission bar's Allow coming alive, the fullscreen
@@ -1117,6 +1308,11 @@ fn zoom_key(facts: &vergence_widgets::Facts) -> String {
     }
 }
 
+/// Where Navigate keeps its own choices.
+fn prefs_path() -> Option<std::path::PathBuf> {
+    vergence_widgets::session::state_dir().map(|d| d.join("navigate-prefs"))
+}
+
 /// Where Navigate keeps how far the start page's hints have done their work.
 fn hints_path() -> Option<std::path::PathBuf> {
     vergence_widgets::session::state_dir().map(|d| d.join("navigate-hints"))
@@ -1207,25 +1403,69 @@ impl Navigate {
         if !bookmarkable(&facts.uri) {
             return;
         }
-        let web = t.web.clone();
-        let found = facts.bookmarks.as_ref().and_then(|list| {
-            let b = list.of_uri(&facts.uri).next()?;
-            let folders = list
-                .folders()
-                .into_iter()
-                .map(|(f, level)| (f.id, format!("{}{}", "    ".repeat(level), f.name)))
-                .collect();
-            Some(Editing { id: b.id, name: b.name.clone(), folder: b.parent, folders })
-        });
+        let found = facts.bookmarks.as_ref().and_then(|list| list.of_uri(&facts.uri).next().map(|b| b.id));
         match found {
-            Some(e) => {
-                self.editing = Some(e);
-                self.panel = false;
-                // Typing goes to the editor's name.
-                web.take_keys(false);
-            }
-            None => web.add_bookmark(0, &facts.title, &facts.uri),
+            Some(id) => self.open_editor(id),
+            None => t.web.add_bookmark(0, &facts.title, &facts.uri),
         }
+    }
+
+    /// The editor opened on bookmark or folder `id`.
+    fn open_editor(&mut self, id: u64) {
+        let Some(t) = self.front_tab() else { return };
+        let facts = t.web.facts();
+        let Some(list) = facts.bookmarks.as_ref() else { return };
+        let Some(b) = list.get(id) else { return };
+        // The two fixed folders are not edited.
+        if b.parent == 0 {
+            return;
+        }
+        let folders = list
+            .folders()
+            .into_iter()
+            .map(|(f, level)| (f.id, format!("{}{}", "    ".repeat(level), f.name)))
+            .collect();
+        let removable = !b.folder || list.in_folder(id).next().is_none();
+        let web = t.web.clone();
+        self.editing = Some(Editing { id, name: b.name.clone(), folder: b.parent, folders, removable });
+        self.panel = false;
+        // Typing goes to the editor's name.
+        web.take_keys(false);
+    }
+
+    /// Open `uri` in the front tab (a bookmark chosen).
+    fn open_here(&mut self, uri: &str) {
+        let front = self.front;
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
+            tab.leave_start();
+            tab.web.load(uri);
+            tab.web.take_keys(true);
+        }
+        self.typing = false;
+        self.show_front_address();
+    }
+
+    /// A bookmarks toolbar menu for `folder`, at the last press, under the bar.
+    fn mark_menu(&mut self, folder: u64, window: &mut Window) {
+        let Some(list) = self.front_tab().and_then(|t| t.web.facts().bookmarks) else { return };
+        self.mark_lines.clear();
+        let lines = mark_lines(&list, folder, true, &mut self.mark_lines);
+        let x = self.mark_menu_x(mark_x(&list, folder));
+        window.menu(x, self.top.get() + BAR_H + MARKS_H, lines);
+    }
+
+    /// Where a bookmarks toolbar menu opens: at the press that opened it
+    /// when that was on the bar, else (an agent's or a key's) at `item_x`.
+    fn mark_menu_x(&self, item_x: f32) -> f32 {
+        let bar = self.top.get() + BAR_H;
+        let (x, y) = self.press_at;
+        if y >= bar && y <= bar + MARKS_H { x } else { item_x }
+    }
+
+    /// The glass over the pages: the toolbar, and the bookmarks toolbar
+    /// when it is shown.
+    fn glass_h(&self) -> f32 {
+        BAR_H + if self.prefs.bookmarks_bar { MARKS_H } else { 0.0 }
     }
 
     /// The star's editor closed: its name and folder kept if `save`.
@@ -1405,6 +1645,37 @@ impl Navigate {
                 self.close_editor(false);
             }
             Msg::BookmarkDone => self.close_editor(true),
+            Msg::MarkOpen(uri) => self.open_here(&uri),
+            Msg::MarkFolder(id) => self.mark_menu(id, window),
+            Msg::MarkMore => {
+                // Those that didn't fit, as a menu of the Toolbar folder's
+                // items from the first one left out.
+                let Some(list) = self.front_tab().and_then(|t| t.web.facts().bookmarks) else { return };
+                let shown = marks_fitting(&list, self.size.0);
+                self.mark_lines.clear();
+                let mut lines = Vec::new();
+                for b in list.in_folder(BOOKMARKS_TOOLBAR).skip(shown) {
+                    lines.push(mark_line(&list, b, true, &mut self.mark_lines));
+                }
+                let x = self.mark_menu_x(self.size.0 - 40.0);
+                window.menu(x, self.top.get() + BAR_H + MARKS_H, lines);
+            }
+            Msg::MarkMenu(id) => {
+                let Some(list) = self.front_tab().and_then(|t| t.web.facts().bookmarks) else { return };
+                let Some(b) = list.get(id) else { return };
+                let removable = !b.folder || list.in_folder(id).next().is_none();
+                self.mark_item = Some(id);
+                let (x, y) = self.right_at;
+                window.menu(
+                    x,
+                    y,
+                    vec![
+                        MenuLine::item(cmd::MARK_OPEN_TAB, "Open in New Tab", "").enabled(!b.folder),
+                        MenuLine::item(cmd::MARK_EDIT, "Edit…", ""),
+                        MenuLine::item(cmd::MARK_REMOVE, "Remove", "").enabled(removable),
+                    ],
+                );
+            }
             Msg::Shield => {
                 self.close_editor(true);
                 self.panel = !self.panel;
@@ -1770,7 +2041,7 @@ impl Program for Navigate {
         // page, which scrolls up under them (its top inset the same height).
         self.top.set(t.top);
         // Fullscreen: the page alone, nothing over it and nothing under glass.
-        let glass = if self.fullscreen { 0.0 } else { t.top + BAR_H };
+        let glass = if self.fullscreen { 0.0 } else { t.top + self.glass_h() };
         // Every tab's page is laid out over the whole window, under the
         // glass; those in back at no size, so they keep their pages hidden.
         let pages: Vec<Element<Msg>> = self
@@ -1873,12 +2144,17 @@ impl Program for Navigate {
                     found: found.map(|(_, f)| f.as_slice()),
                     renaming: self.renaming.as_ref().map(|(id, text)| (*id, text.as_str())),
                 };
-                start::start_page(&report, &watches, &trails, self.hints, t.top, t)
+                start::start_page(&report, &watches, &trails, self.hints, t.top + self.glass_h() - BAR_H, t)
             }
             None => space().height(Length::Fixed(0.0)),
         };
+        let marks = match facts.bookmarks.as_ref().filter(|_| self.prefs.bookmarks_bar) {
+            Some(list) => Some(marks_bar(list, self.size.0, t)),
+            None if self.prefs.bookmarks_bar => Some(space().height(Length::Fixed(MARKS_H))),
+            None => None,
+        };
         let over = column(vec![
-            nav_toolbar(tools, t),
+            nav_toolbar(tools, marks, t),
             asking,
             codec_note,
             watch_note,
@@ -2129,6 +2405,10 @@ impl Program for Navigate {
     /// (a click in the page, another window), as a menu would, and at a
     /// click anywhere in the window but the panel and the shield.
     fn saw(&mut self, input: &Input) {
+        // Where the last press was: a bookmarks toolbar folder's menu opens there.
+        if let Input::Button { pressed: true, x, y, .. } = input {
+            self.press_at = (*x, *y);
+        }
         match input {
             // Closed in the state alone, the panel stayed drawn until something
             // else made the view again: it is made again now.
@@ -2148,7 +2428,7 @@ impl Program for Navigate {
                 self.panel_closed = true;
             }
             Input::Button { pressed: true, x, y, .. } if self.editing.is_some() => {
-                let (w, bar) = (self.size.0, self.top.get() + BAR_H);
+                let (w, bar) = (self.size.0, self.top.get() + self.glass_h());
                 let under = *y >= bar && *x >= w - 10.0 - PANEL_W && *x <= w - 10.0;
                 if !under {
                     self.close_editor(true);
@@ -2284,6 +2564,31 @@ impl Program for Navigate {
                 }
             }
             cmd::BOOKMARK => self.star(),
+            cmd::MARK_OPEN_TAB => {
+                let uri = self.mark_item.take().and_then(|id| {
+                    self.front_tab().and_then(|t| t.web.facts().bookmarks?.get(id).map(|b| b.uri.clone()))
+                });
+                if let Some(uri) = uri {
+                    self.open_tab(Some(&uri));
+                }
+            }
+            cmd::MARK_EDIT => {
+                if let Some(id) = self.mark_item.take() {
+                    self.open_editor(id);
+                }
+            }
+            cmd::MARK_REMOVE => {
+                if let Some(id) = self.mark_item.take()
+                    && let Some(t) = self.front_tab()
+                {
+                    t.web.remove_bookmark(id);
+                }
+            }
+            id if id >= cmd::MARK_LINES => match self.mark_lines.get((id - cmd::MARK_LINES) as usize).cloned() {
+                Some(MarkChoice::Open(uri)) => self.open_here(&uri),
+                Some(MarkChoice::Folder(folder)) => self.mark_menu(folder, window),
+                None => {}
+            },
             cmd::NEXT_TAB => self.step_tab(1),
             cmd::PREVIOUS_TAB => self.step_tab(-1),
             cmd::NEW_WINDOW => {
@@ -2356,7 +2661,7 @@ impl Program for Navigate {
             glass: if self.fullscreen {
                 if self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE) { 1.0 } else { 0.0 }
             } else if top > 0.0 {
-                (top + BAR_H) as f64
+                (top + self.glass_h()) as f64
             } else {
                 0.0
             },

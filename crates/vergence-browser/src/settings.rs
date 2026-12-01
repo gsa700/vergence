@@ -43,6 +43,8 @@ pub enum Ask {
     ZoomTextOnly(bool),
     /// Every site back at its own size.
     ResetZooms,
+    /// The bookmarks toolbar shown or not.
+    BookmarksBar(bool),
 }
 
 /// A page of the window.
@@ -52,6 +54,8 @@ pub enum Page {
     Sites,
     /// How pages are shown (zoom).
     Pages,
+    /// Bookmarks and history.
+    Bookmarks,
     About,
 }
 
@@ -81,13 +85,14 @@ pub fn permission_name(kind: &str) -> &'static str {
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Protection, Page::Sites, Page::Pages, Page::About];
+    const ALL: [Page; 5] = [Page::Protection, Page::Sites, Page::Pages, Page::Bookmarks, Page::About];
 
     fn name(self) -> &'static str {
         match self {
             Page::Protection => "Protection",
             Page::Sites => "Sites",
             Page::Pages => "Pages",
+            Page::Bookmarks => "Bookmarks & History",
             Page::About => "About",
         }
     }
@@ -106,6 +111,8 @@ pub struct Link {
     /// Zooming grows the text alone; how many sites have a zoom of their own.
     pub zoom_text_only: bool,
     pub zoomed_sites: usize,
+    /// The bookmarks toolbar is shown.
+    pub bookmarks_bar: bool,
     /// The settings window is open (one at a time), on this page.
     pub open: bool,
     pub page: Page,
@@ -126,6 +133,7 @@ impl Link {
             site_data: None,
             zoom_text_only: false,
             zoomed_sites: 0,
+            bookmarks_bar: false,
             open: false,
             page: Page::Protection,
             browser: None,
@@ -199,6 +207,7 @@ pub enum Msg {
     AutoplayOff(String),
     ZoomTextOnly(bool),
     ResetZooms,
+    BookmarksBar(bool),
 }
 
 pub struct Settings {
@@ -556,6 +565,29 @@ impl Settings {
         column(lines).spacing(10.0).width(Length::FILL)
     }
 
+    fn bookmarks_page(&self, t: &Theme) -> Element<Msg> {
+        let bar = self.link.borrow().bookmarks_bar;
+        let lines = vec![
+            label("Bookmarks").weight(600),
+            row(vec![
+                label("Show the bookmarks toolbar").width(Length::FILL),
+                vergence_widgets::switch(bar, Msg::BookmarksBar).name("Show the bookmarks toolbar"),
+            ])
+            .spacing(10.0)
+            .align(vergence_widgets::Align::Center)
+            .width(Length::FILL),
+            label(
+                "A row under the address field with the bookmarks in the Toolbar folder: a folder opens as a \
+                 menu, and a right click opens one in a new tab, edits it or removes it.",
+            )
+            .size(t.text_size - 1.0)
+            .color(t.dim)
+            .wrap()
+            .width(Length::FILL),
+        ];
+        column(lines).spacing(10.0).width(Length::FILL)
+    }
+
     fn about_page(&self, t: &Theme) -> Element<Msg> {
         column(vec![
             label("Navigate").size(t.text_size + 5.0).weight(600),
@@ -602,6 +634,7 @@ impl Program for Settings {
             Page::Protection => self.protection_page(t),
             Page::Sites => self.sites_page(t),
             Page::Pages => self.pages_page(t),
+            Page::Bookmarks => self.bookmarks_page(t),
             Page::About => self.about_page(t),
         };
         panel(
@@ -638,6 +671,7 @@ impl Program for Settings {
             Msg::UpdateLists => Link::ask(&self.link, Ask::UpdateLists),
             Msg::ZoomTextOnly(on) => Link::ask(&self.link, Ask::ZoomTextOnly(on)),
             Msg::ResetZooms => Link::ask(&self.link, Ask::ResetZooms),
+            Msg::BookmarksBar(on) => Link::ask(&self.link, Ask::BookmarksBar(on)),
             Msg::SiteOn(site) => Link::ask(&self.link, Ask::Site(site, true)),
             Msg::NewList(s) => self.new_list = s,
             Msg::AddList => {

@@ -1,0 +1,67 @@
+# Navigate's bookmarks toolbar: off until turned on; on, a row under the
+# address field with the Toolbar folder's bookmarks, a folder's as a menu,
+# "»" for those that don't fit; a bookmark pressed opens in the tab; the
+# page's glass reaches under the row. Skipped where WebKit is not installed.
+scenario() {
+    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+        echo "  skip WebKit is not installed (the wpewebkit package)"
+        return
+    fi
+    home=$HOME/.cache/vergence-headless/home
+    marks=$home/.local/share/vergence/web/bookmarks
+    prefs=$home/.local/state/vergence/navigate-prefs
+    rm -f "$home/.local/state/vergence/navigate-tabs" "$prefs"
+    page=$ROOT/tools/display-suite/web/page.html
+    other=$ROOT/tools/display-suite/web/asks.html
+    mkdir -p "$(dirname "$marks")" "$(dirname "$prefs")"
+    {
+        echo "vergence-bookmarks 1"
+        echo "last 2"
+        echo "mark 3 1 0 file://$page Suite page"
+        echo "folder 4 1 0 Radio"
+        echo "mark 5 4 0 file://$other Inside the folder"
+        i=10
+        while [ $i -lt 24 ]; do
+            echo "mark $i 1 0 file://$page A bookmark with a long name, number $i"
+            i=$((i + 1))
+        done
+    } >"$marks"
+    nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
+    w() { nav_line | cut -d' ' -f1; }
+    tree() { vctl tree | sed -n '/vergence-browser/,$p'; }
+    has() { i=0; while ! tree | grep -q "$1" && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done; tree | grep -q "$1"; }
+    node() { tree | grep -F "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
+    press() { vctl act "$(w)" "$(node "$1")" press >/dev/null; }
+    # The window this scenario started, by its pid.
+    close_nav() {
+        pid=$(nav_line | sed -E 's/.* pid ([0-9]+).*/\1/')
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null
+        i=0; while [ -n "$(nav_line)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    }
+
+    headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
+    vctl spawn "env VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser file://$other" >/dev/null
+    has 'button "Bookmark This Page"' >/dev/null
+    check "$(yes_if '! tree | grep -q "bookmark Suite page"')" "off until turned on"
+    close_nav
+
+    echo "bookmarks-bar on" >"$prefs"
+    vctl spawn "env VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser file://$other" >/dev/null
+    check "$(yes_if 'has "button \"bookmark Suite page\""')" "turned on: the bookmarks toolbar"
+    check "$(yes_if 'has "button \"folder Radio\""')" "its folder in it"
+    check "$(yes_if 'has "button \"More bookmarks\""')" "» for those that don't fit"
+    shot MEM-1 bookmarks-bar >/dev/null; sleep 2
+    press 'button "bookmark Suite page"'
+    check "$(yes_if 'has "field \"Address\".*page.html"')" "a bookmark pressed: its page in the tab"
+    sleep 1
+    shot MEM-1 bookmarks-bar-page >/dev/null; sleep 2
+    # A folder: its menu, at the folder.
+    press 'button "folder Radio"'
+    sleep 1
+    shot MEM-1 bookmarks-folder-menu >/dev/null; sleep 2
+    vctl key Escape >/dev/null
+    # The test session's home outlives the scenario: the toolbar off again
+    # and the bookmarks gone, as the other scenarios expect.
+    close_nav
+    rm -f "$prefs" "$marks"
+}

@@ -128,6 +128,31 @@ pub fn parse_session(text: &str) -> (Vec<String>, usize) {
 
 /// The start page's hints: how many times the address field was used (a
 /// search or an address) and the shield's panel opened. Each hint goes once
+/// Navigate's own choices that are not the web service's: kept in its state
+/// folder, one "<name> on|off" a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Prefs {
+    /// The bookmarks toolbar under the address field (off until turned on).
+    pub bookmarks_bar: bool,
+}
+
+impl Prefs {
+    pub fn text(&self) -> String {
+        format!("bookmarks-bar {}\n", if self.bookmarks_bar { "on" } else { "off" })
+    }
+
+    /// Read from the file's text; a line it doesn't know is skipped.
+    pub fn parse(text: &str) -> Prefs {
+        let mut p = Prefs::default();
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix("bookmarks-bar ") {
+                p.bookmarks_bar = v.trim() == "on";
+            }
+        }
+        p
+    }
+}
+
 /// its count reaches its limit: by then the person knows where those are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Hints {
@@ -328,6 +353,14 @@ mod tests {
         assert!(!h.search_hint());
         assert_eq!(Hints::parse(&h.text()), h);
         assert_eq!(Hints::parse("searches x\nshield 2\nnonsense\n"), Hints { searches: 0, shield: 2 });
+    }
+
+    #[test]
+    fn prefs_kept_and_read() {
+        assert!(!Prefs::default().bookmarks_bar, "the bookmarks toolbar starts off");
+        let p = Prefs { bookmarks_bar: true };
+        assert_eq!(Prefs::parse(&p.text()), p);
+        assert_eq!(Prefs::parse("nonsense\nbookmarks-bar maybe\n"), Prefs::default());
     }
 
     #[test]
