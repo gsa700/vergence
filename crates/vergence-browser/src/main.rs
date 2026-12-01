@@ -37,6 +37,7 @@ use vergence_browser::{
 };
 
 mod dialog;
+mod library;
 mod settings;
 mod start;
 mod throbber;
@@ -74,6 +75,9 @@ mod cmd {
     /// A bookmarks menu's line that only says something (an empty folder,
     /// how many more there are): faint, never chosen.
     pub const MARK_NOTE: u32 = 22;
+    /// The Bookmarks & History window, on the bookmarks or on history.
+    pub const LIBRARY: u32 = 23;
+    pub const HISTORY: u32 = 24;
     /// The lines of a bookmarks toolbar folder's menu, from here up (an
     /// index into the menu's choices).
     pub const MARK_LINES: u32 = 1000;
@@ -291,6 +295,8 @@ struct Navigate {
     page_menu: Option<(u64, String)>,
     /// What the settings window and this one share.
     link: settings::Shared,
+    /// What the Bookmarks & History window and this one share.
+    library: library::Shared,
     /// The start page's Privacy Report is opened to its sites; Protection
     /// was turned on since a start page was last opened.
     sites_open: bool,
@@ -345,6 +351,7 @@ impl Navigate {
             right_at: (0.0, 0.0),
             page_menu: None,
             link: settings::Link::new(),
+            library: library::Link::new(),
             sites_open: false,
             just_on: false,
             hints: hints_path()
@@ -546,6 +553,55 @@ impl Navigate {
             next.web.take_keys(true);
             self.front = next.id;
             self.show_front_address();
+        }
+    }
+
+    /// What the Bookmarks & History window asked, done or sent on the front
+    /// tab's view; what the web service told, shown in that window.
+    fn library_link(&mut self) {
+        let asks = std::mem::take(&mut self.library.borrow_mut().asks);
+        for a in asks {
+            match a {
+                library::Ask::Open(uri) => self.open_here(&uri),
+                library::Ask::OpenTab(uri) => self.open_tab(Some(&uri)),
+                a => {
+                    let Some(t) = self.front_tab() else { continue };
+                    match a {
+                        library::Ask::Edit(id, name, uri) => t.web.edit_bookmark(id, &name, &uri),
+                        library::Ask::Move(id, folder) => t.web.move_bookmark(id, folder, u32::MAX),
+                        library::Ask::Remove(id) => t.web.remove_bookmark(id),
+                        library::Ask::NewFolder(parent, name) => t.web.new_folder(parent, &name),
+                        library::Ask::Bookmark(name, uri) => t.web.add_bookmark(0, &name, &uri),
+                        library::Ask::Import(path) => t.web.import_bookmarks(&path),
+                        library::Ask::History(q) => t.web.history(&q),
+                        library::Ask::MoreHistory => t.web.more_history(),
+                        library::Ask::Bookmarks => t.web.bookmarks(),
+                        library::Ask::Open(_) | library::Ask::OpenTab(_) => {}
+                    }
+                }
+            }
+        }
+        if !self.library.borrow().open {
+            return;
+        }
+        let facts = self.front_tab().map(|t| t.web.facts());
+        let Some(f) = facts else { return };
+        let mut l = self.library.borrow_mut();
+        let mut told = false;
+        if f.bookmarks.is_some() && f.bookmarks != l.bookmarks {
+            l.bookmarks = f.bookmarks;
+            told = true;
+        }
+        if f.history.is_some() && f.history != l.history {
+            l.history = f.history;
+            told = true;
+        }
+        if f.imported.is_some() && f.imported != l.imported {
+            l.imported = f.imported;
+            told = true;
+        }
+        if told && let Some(w) = &l.library {
+            w.wake();
         }
     }
 
@@ -1919,10 +1975,18 @@ impl Program for Navigate {
                 return Some(true);
             }
         }
+        // The app menu's keys while the window has the keyboard (a page that
+        // has it gets them from the server, by the same menu).
+        if modifiers.ctrl && modifiers.shift && !modifiers.alt && !modifiers.logo && matches!(*sym, 0x4f | 0x6f) {
+            self.command(cmd::LIBRARY, window); // O
+            return Some(true);
+        }
         if !modifiers.ctrl || modifiers.alt || modifiers.logo || modifiers.shift {
             return None;
         }
         let id = match *sym {
+            0x64 => cmd::BOOKMARK,   // d
+            0x68 => cmd::HISTORY,    // h
             0x74 => cmd::NEW_TAB,    // t
             0x77 => cmd::CLOSE_TAB,  // w
             0x6c => cmd::ADDRESS,    // l
@@ -2405,6 +2469,7 @@ impl Program for Navigate {
         // A page on another site: that site's zoom.
         self.apply_zooms();
         self.settings_link();
+        self.library_link();
         // Tabs opened or closed by pages (and those opened at start): only the
         // front one in sight.
         self.show_front();
@@ -2488,6 +2553,7 @@ impl Program for Navigate {
     }
 
     fn waker(&mut self, waker: vergence_widgets::Waker) {
+        self.library.borrow_mut().browser = Some(waker.clone());
         self.link.borrow_mut().browser = Some(waker);
     }
 
@@ -2537,6 +2603,8 @@ impl Program for Navigate {
                 C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
                 C::own(cmd::WATCH, "View", "Watch This Page", ""),
                 C::own(cmd::BOOKMARK, "View", "Bookmark This Page", "Ctrl+D"),
+                C::own(cmd::LIBRARY, "View", "Bookmarks", "Ctrl+Shift+O"),
+                C::own(cmd::HISTORY, "View", "History", "Ctrl+H"),
                 C::role(cmd::ZOOM_IN, Role::ZoomIn),
                 C::role(cmd::ZOOM_OUT, Role::ZoomOut),
                 C::role(cmd::ZOOM_RESET, Role::ZoomReset),
@@ -2638,6 +2706,13 @@ impl Program for Navigate {
                 self.to_address = true;
             }
             // One settings window: asked again while open, nothing more opens.
+            cmd::LIBRARY | cmd::HISTORY => {
+                if !self.library.borrow().open {
+                    self.library.borrow_mut().start_on_history = id == cmd::HISTORY;
+                    let l = library::Library::new(self.library.clone(), self.theme());
+                    window.open_window(vergence_widgets::window(l));
+                }
+            }
             cmd::SETTINGS => {
                 if !self.link.borrow().open {
                     let s = settings::Settings::new(self.link.clone(), self.theme());

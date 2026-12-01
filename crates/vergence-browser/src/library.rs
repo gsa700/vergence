@@ -1,0 +1,657 @@
+//! Navigate's Bookmarks & History window, opened from the app menu: the
+//! folders at the left with History as the last of them, what is in the
+//! one chosen at the right, and one search field over both. A bookmark or
+//! a page of history chosen opens in the browser window's front tab (or a
+//! new one); a bookmark is edited in place, moved to another folder, or
+//! removed; a folder made; bookmarks imported from another browser's export.
+//!
+//! Like the settings window it holds no connection of its own to the web
+//! service: it asks through the browser window (`Link::asks`), which sends
+//! on a tab's view, and shows what the browser window was last told.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use vergence_protocol::web::{BOOKMARKS_OTHER, BOOKMARKS_TOOLBAR, BookmarkInfo, VisitInfo};
+use vergence_widgets::{
+    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, choice, column, field, label,
+    panel, row, scroll, space,
+};
+
+/// What the window asks the browser window to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    /// A page opened in the front tab, or in a new one.
+    Open(String),
+    OpenTab(String),
+    /// A bookmark's name and address (a folder's name), its folder and place
+    /// in it, removed; a folder made in a folder.
+    Edit(u64, String, String),
+    Move(u64, u64),
+    Remove(u64),
+    NewFolder(u64, String),
+    /// A page of history kept as a bookmark.
+    Bookmark(String, String),
+    /// Bookmarks imported from another browser's export.
+    Import(String),
+    /// History read from its newest (found by these words), and on.
+    History(String),
+    MoreHistory,
+    /// The bookmarks read (the window just opened).
+    Bookmarks,
+}
+
+/// What the browser window and this one share.
+pub struct Link {
+    /// The bookmarks, history and the last import, as last told.
+    pub bookmarks: Option<vergence_widgets::Bookmarks>,
+    pub history: Option<vergence_widgets::History>,
+    pub imported: Option<vergence_widgets::Imported>,
+    pub asks: Vec<Ask>,
+    /// The window is open (one at a time), and the place it opens on.
+    pub open: bool,
+    pub start_on_history: bool,
+    pub browser: Option<Waker>,
+    pub library: Option<Waker>,
+}
+
+pub type Shared = Rc<RefCell<Link>>;
+
+impl Link {
+    pub fn new() -> Shared {
+        Rc::new(RefCell::new(Link {
+            bookmarks: None,
+            history: None,
+            imported: None,
+            asks: Vec::new(),
+            open: false,
+            start_on_history: false,
+            browser: None,
+            library: None,
+        }))
+    }
+
+    fn ask(link: &Shared, a: Ask) {
+        let mut l = link.borrow_mut();
+        l.asks.push(a);
+        if let Some(w) = &l.browser {
+            w.wake();
+        }
+    }
+}
+
+/// Where the window is: a folder, or History.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Folder(u64),
+    History,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Place(Place),
+    Search(String),
+    /// A bookmark or folder chosen in the list (a folder chosen twice opens it).
+    Choose(u64),
+    /// A page of history chosen.
+    ChooseVisit(String),
+    Open,
+    OpenTab,
+    Edit,
+    EditName(String),
+    EditAddress(String),
+    EditDone,
+    EditCancel,
+    /// The chosen item moved to the folder at this index of the folder list.
+    MoveTo(usize),
+    Remove,
+    NewFolder,
+    BookmarkVisit,
+    Import,
+    MoreHistory,
+}
+
+pub struct Library {
+    link: Shared,
+    theme: Theme,
+    place: Place,
+    query: String,
+    /// The bookmark or folder chosen, or the page of history.
+    chosen: Option<u64>,
+    chosen_visit: Option<String>,
+    /// A bookmark being edited: its id, name and address as typed.
+    editing: Option<(u64, String, String)>,
+    /// A folder just made, chosen and edited once it is told.
+    named_folder: Option<String>,
+    /// Paths an Open dialog chose (handed back when it closes).
+    picked: Arc<Mutex<Vec<PathBuf>>>,
+    waker: Option<Waker>,
+}
+
+/// Words of a search all in a bookmark's name or address (any case).
+fn matches(words: &[String], name: &str, uri: &str) -> bool {
+    let text = format!("{}\n{}", name.to_lowercase(), uri.to_lowercase());
+    words.iter().all(|w| text.contains(w.as_str()))
+}
+
+/// A bookmark's name as shown: its own, else its address.
+fn shown_name(b: &BookmarkInfo) -> String {
+    if b.name.is_empty() { b.uri.clone() } else { b.name.clone() }
+}
+
+/// History's groups, by local day: the visits' heading for `at` seconds.
+fn day_heading(at: u64, now: u64) -> &'static str {
+    let day = |secs: u64| vergence_widgets::files::local(secs as i64).map(|l| (l.year, l.yday));
+    let at_day = day(at);
+    if at_day.is_none() {
+        return "Earlier";
+    }
+    for (k, words) in [(0u64, "Today"), (1, "Yesterday")] {
+        if day(now.saturating_sub(k * 86_400)) == at_day {
+            return words;
+        }
+    }
+    if (2..7).any(|k| day(now.saturating_sub(k * 86_400)) == at_day) {
+        return "Earlier This Week";
+    }
+    "Earlier"
+}
+
+/// The time of day of `at` seconds, as "2:03 PM".
+fn time_of_day(at: u64) -> String {
+    match vergence_widgets::files::local(at as i64) {
+        Some(l) => {
+            let h = if l.hour % 12 == 0 { 12 } else { l.hour % 12 };
+            format!("{h}:{:02} {}", l.min, if l.hour < 12 { "AM" } else { "PM" })
+        }
+        None => String::new(),
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl Library {
+    pub fn new(link: Shared, theme: Theme) -> Library {
+        let on_history = {
+            let mut l = link.borrow_mut();
+            l.open = true;
+            std::mem::take(&mut l.start_on_history)
+        };
+        Link::ask(&link, Ask::Bookmarks);
+        Link::ask(&link, Ask::History(String::new()));
+        Library {
+            link,
+            theme,
+            place: if on_history { Place::History } else { Place::Folder(BOOKMARKS_TOOLBAR) },
+            query: String::new(),
+            chosen: None,
+            chosen_visit: None,
+            editing: None,
+            named_folder: None,
+            picked: Arc::new(Mutex::new(Vec::new())),
+            waker: None,
+        }
+    }
+
+    fn bookmarks(&self) -> Option<vergence_widgets::Bookmarks> {
+        self.link.borrow().bookmarks.clone()
+    }
+
+    /// The folders, each with its level, the fixed two first (the list at
+    /// the left and the Move To choice alike).
+    fn folders(list: &vergence_widgets::Bookmarks) -> Vec<(u64, String, usize)> {
+        list.folders().into_iter().map(|(f, level)| (f.id, f.name.clone(), level)).collect()
+    }
+
+    fn sidebar(&self, list: Option<&vergence_widgets::Bookmarks>, t: &Theme) -> Element<Msg> {
+        let mut items: Vec<Element<Msg>> = Vec::new();
+        let item = |words: String, level: usize, picked: bool, place: Place, name: String| {
+            let words = label(words).weight(if picked { 600 } else { 400 }).elide();
+            button(
+                row(vec![space().width(Length::Fixed(14.0 * level as f32)), words, space().width(Length::FILL)])
+                    .width(Length::FILL),
+            )
+            .look(if picked { ButtonLook::Chosen } else { ButtonLook::Plain })
+            .padding(Padding::hv(5.0, 10.0))
+            .width(Length::FILL)
+            .on_press(Msg::Place(place))
+            .name(name)
+        };
+        if let Some(list) = list {
+            for (id, name, level) in Library::folders(list) {
+                let place = Place::Folder(id);
+                items.push(item(name.clone(), level, self.place == place, place, format!("folder: {name}")));
+            }
+        }
+        items.push(space().height(Length::Fixed(10.0)));
+        items.push(item("History".into(), 0, self.place == Place::History, Place::History, "History".into()));
+        panel(scroll(column(items).spacing(1.0).width(Length::FILL)))
+            .color(t.card)
+            .edge(t.line, 1.0)
+            .radius(6.0)
+            .padding(6.0)
+            .width(Length::Fixed(230.0))
+            .height(Length::FILL)
+            .name("Folders")
+    }
+
+    /// A bookmark's or folder's line in the list.
+    fn mark_row(&self, b: &BookmarkInfo, t: &Theme) -> Element<Msg> {
+        let picked = self.chosen == Some(b.id);
+        let words = if b.folder {
+            row(vec![label(format!("▸ {}", b.name)).weight(600).elide().width(Length::FILL)])
+        } else {
+            row(vec![
+                label(shown_name(b)).elide().width(Length::Fill(3)),
+                label(b.uri.clone()).size(t.text_size - 1.0).color(t.dim).elide().width(Length::Fill(2)),
+            ])
+            .spacing(12.0)
+        };
+        button(words.width(Length::FILL))
+            .look(if picked { ButtonLook::Chosen } else { ButtonLook::Plain })
+            .padding(Padding::hv(5.0, 10.0))
+            .width(Length::FILL)
+            .on_press(Msg::Choose(b.id))
+            .name(if b.folder { format!("folder {}", b.name) } else { format!("bookmark {}", shown_name(b)) })
+    }
+
+    fn visit_row(&self, v: &VisitInfo, t: &Theme) -> Element<Msg> {
+        let picked = self.chosen_visit.as_deref() == Some(v.uri.as_str());
+        let title = if v.title.is_empty() { v.uri.clone() } else { v.title.clone() };
+        button(
+            row(vec![
+                label(time_of_day(v.at)).size(t.text_size - 1.0).color(t.dim).width(Length::Fixed(72.0)),
+                label(title.clone()).elide().width(Length::Fill(3)),
+                label(vergence_browser::host_of(&v.uri))
+                    .size(t.text_size - 1.0)
+                    .color(t.dim)
+                    .elide()
+                    .width(Length::Fill(1)),
+            ])
+            .spacing(12.0)
+            .width(Length::FILL),
+        )
+        .look(if picked { ButtonLook::Chosen } else { ButtonLook::Plain })
+        .padding(Padding::hv(5.0, 10.0))
+        .width(Length::FILL)
+        .on_press(Msg::ChooseVisit(v.uri.clone()))
+        .name(format!("page {title}"))
+    }
+
+    fn heading(words: &str) -> Element<Msg> {
+        panel(label(words.to_string()).weight(600)).padding(Padding { top: 10.0, bottom: 4.0, left: 10.0, right: 0.0 })
+    }
+
+    /// The list at the right: the place's items, or what a search found.
+    fn list(&self, list: Option<&vergence_widgets::Bookmarks>, t: &Theme) -> Element<Msg> {
+        let mut lines: Vec<Element<Msg>> = Vec::new();
+        let words: Vec<String> = self.query.split_whitespace().map(str::to_lowercase).collect();
+        let note = |s: &str| {
+            panel(label(s.to_string()).color(t.dim).wrap().width(Length::FILL)).padding(Padding::hv(8.0, 10.0))
+        };
+        let history = self.link.borrow().history.clone();
+        if !words.is_empty() {
+            // A search: the bookmarks found, then the history found.
+            let found: Vec<&BookmarkInfo> = list
+                .map(|l| l.items.iter().filter(|b| !b.folder && matches(&words, &b.name, &b.uri)).take(200).collect())
+                .unwrap_or_default();
+            lines.push(Library::heading("Bookmarks"));
+            if found.is_empty() {
+                lines.push(note("No bookmarks have those words."));
+            }
+            lines.extend(found.into_iter().map(|b| self.mark_row(b, t)));
+            lines.push(Library::heading("History"));
+            match history.as_ref().filter(|h| h.query == self.query.trim()) {
+                Some(h) if !h.visits.is_empty() => lines.extend(h.visits.iter().map(|v| self.visit_row(v, t))),
+                Some(_) => lines.push(note("No pages in history have those words.")),
+                None => lines.push(note("Looking…")),
+            }
+        } else {
+            match self.place {
+                Place::Folder(id) => match list {
+                    None => lines.push(note("Asking the web service…")),
+                    Some(list) => {
+                        let items: Vec<&BookmarkInfo> = list.in_folder(id).collect();
+                        if items.is_empty() {
+                            lines.push(note(if id == BOOKMARKS_TOOLBAR {
+                                "Nothing here yet. Bookmarks in this folder show on the bookmarks toolbar and on \
+                                 the start page as Pinned."
+                            } else {
+                                "Nothing in this folder yet."
+                            }));
+                        }
+                        lines.extend(items.into_iter().map(|b| self.mark_row(b, t)));
+                    }
+                },
+                Place::History => match &history {
+                    None => lines.push(note("Asking the web service…")),
+                    Some(h) if h.visits.is_empty() => {
+                        lines.push(note("No history yet: the pages you visit are listed here by day."))
+                    }
+                    Some(h) => {
+                        let now = now_secs();
+                        let mut last = "";
+                        for v in &h.visits {
+                            let heading = day_heading(v.at, now);
+                            if heading != last {
+                                lines.push(Library::heading(heading));
+                                last = heading;
+                            }
+                            lines.push(self.visit_row(v, t));
+                        }
+                        if h.more {
+                            lines.push(
+                                panel(button(label("Show More")).name("Show more history").on_press(Msg::MoreHistory))
+                                    .padding(Padding::hv(8.0, 10.0)),
+                            );
+                        }
+                    }
+                },
+            }
+        }
+        panel(scroll(column(lines).spacing(1.0).width(Length::FILL)))
+            .color(t.card)
+            .edge(t.line, 1.0)
+            .radius(6.0)
+            .padding(6.0)
+            .width(Length::FILL)
+            .height(Length::FILL)
+            .name("List")
+    }
+
+    /// The row of what can be done with what is chosen.
+    fn actions(&self, list: Option<&vergence_widgets::Bookmarks>, t: &Theme) -> Element<Msg> {
+        let b = |words: &str, m: Option<Msg>| {
+            let e = button(label(words.to_string())).name(words.to_string());
+            match m {
+                Some(m) => e.on_press(m),
+                None => e,
+            }
+        };
+        if let Some((_, name, uri)) = &self.editing {
+            let folder = list.and_then(|l| self.chosen.and_then(|id| l.get(id))).is_some_and(|i| i.folder);
+            let mut items = vec![
+                label("Name").color(t.dim),
+                field(name.clone(), Msg::EditName).on_submit(Msg::EditDone).name("Name").autofocus(),
+            ];
+            if !folder {
+                items.push(label("Address").color(t.dim));
+                items.push(field(uri.clone(), Msg::EditAddress).on_submit(Msg::EditDone).name("Address"));
+            }
+            items.push(b("Cancel", Some(Msg::EditCancel)));
+            items.push(button(label("Save")).look(ButtonLook::Accent).name("Save").on_press(Msg::EditDone));
+            return row(items).spacing(8.0).align(Align::Center).width(Length::FILL);
+        }
+        let chosen = list.and_then(|l| self.chosen.and_then(|id| l.get(id)));
+        let mut items: Vec<Element<Msg>> = Vec::new();
+        if self.place == Place::History || self.chosen_visit.is_some() {
+            let some = self.chosen_visit.is_some();
+            items.push(b("Open", some.then_some(Msg::Open)));
+            items.push(b("Open in New Tab", some.then_some(Msg::OpenTab)));
+            items.push(b("Bookmark", some.then_some(Msg::BookmarkVisit)));
+        } else {
+            let page = chosen.filter(|c| !c.folder).is_some();
+            let fixed = chosen.is_some_and(|c| c.parent == 0);
+            let removable = chosen.is_some_and(|c| {
+                c.parent != 0 && (!c.folder || list.is_some_and(|l| l.in_folder(c.id).next().is_none()))
+            });
+            items.push(b("Open", page.then_some(Msg::Open)));
+            items.push(b("Open in New Tab", page.then_some(Msg::OpenTab)));
+            items.push(b("Edit", (chosen.is_some() && !fixed).then_some(Msg::Edit)));
+            items.push(b("Remove", removable.then_some(Msg::Remove)));
+            if let (Some(c), Some(list)) = (chosen.filter(|c| c.parent != 0), list) {
+                let folders = Library::folders(list);
+                let names = folders.iter().map(|(_, n, level)| format!("{}{n}", "    ".repeat(*level))).collect();
+                let at = folders.iter().position(|(id, _, _)| *id == c.parent);
+                items.push(label("Move to").color(t.dim));
+                items.push(choice(names, at, Msg::MoveTo).name("Move to"));
+            }
+        }
+        items.push(space().width(Length::FILL));
+        if self.place != Place::History {
+            items.push(b("New Folder", Some(Msg::NewFolder)));
+        }
+        row(items).spacing(8.0).align(Align::Center).width(Length::FILL)
+    }
+
+    /// The folder the window is in (a new folder goes there).
+    fn folder(&self) -> u64 {
+        match self.place {
+            Place::Folder(id) => id,
+            Place::History => BOOKMARKS_OTHER,
+        }
+    }
+}
+
+impl Program for Library {
+    type Message = Msg;
+
+    fn title(&self) -> String {
+        "Bookmarks & History".into()
+    }
+
+    fn app_id(&self) -> String {
+        crate::APP_ID.into()
+    }
+
+    fn role(&self) -> String {
+        "library".into()
+    }
+
+    fn theme(&self) -> Theme {
+        self.theme.clone()
+    }
+
+    fn view(&self, t: &Theme) -> Element<Msg> {
+        let list = self.bookmarks();
+        let imported = self.link.borrow().imported.clone();
+        let mut top = vec![
+            field(self.query.clone(), Msg::Search)
+                .placeholder("Search bookmarks and history")
+                .name("Search bookmarks and history")
+                .width(Length::FILL),
+            button(label("Import from Firefox…")).name("Import from Firefox").on_press(Msg::Import),
+        ];
+        if let Some(i) = imported {
+            let words = if !i.error.is_empty() {
+                format!("Could not import: {}", i.error)
+            } else {
+                let mut w = format!("Imported {} bookmarks in {} folders", i.bookmarks, i.folders);
+                if i.already > 0 {
+                    w.push_str(&format!("; {} already here", i.already));
+                }
+                if i.skipped > 0 {
+                    w.push_str(&format!("; {} left out (not pages on the web)", i.skipped));
+                }
+                w + "."
+            };
+            top.insert(1, label(words).size(t.text_size - 1.0).color(t.dim).elide().max_width(380.0));
+        }
+        panel(
+            column(vec![
+                row(top).spacing(10.0).align(Align::Center).width(Length::FILL),
+                row(vec![self.sidebar(list.as_ref(), t), self.list(list.as_ref(), t)])
+                    .spacing(10.0)
+                    .width(Length::FILL)
+                    .height(Length::FILL),
+                self.actions(list.as_ref(), t),
+            ])
+            .spacing(10.0)
+            .width(Length::FILL)
+            .height(Length::FILL),
+        )
+        .color(t.page)
+        .radius(0.0)
+        .padding(12.0)
+        .width(Length::FILL)
+        .height(Length::FILL)
+    }
+
+    fn update(&mut self, m: Msg, window: &mut Window) {
+        let list = self.bookmarks();
+        let chosen = list.as_ref().and_then(|l| self.chosen.and_then(|id| l.get(id).cloned()));
+        match m {
+            Msg::Place(p) => {
+                self.place = p;
+                self.query.clear();
+                self.chosen = None;
+                self.chosen_visit = None;
+                self.editing = None;
+                if p == Place::History {
+                    Link::ask(&self.link, Ask::History(String::new()));
+                }
+            }
+            Msg::Search(q) => {
+                if q.trim() != self.query.trim() && !q.trim().is_empty() {
+                    Link::ask(&self.link, Ask::History(q.trim().to_string()));
+                } else if q.trim().is_empty() && !self.query.trim().is_empty() {
+                    Link::ask(&self.link, Ask::History(String::new()));
+                }
+                self.query = q;
+                self.editing = None;
+            }
+            Msg::Choose(id) => {
+                self.editing = None;
+                self.chosen_visit = None;
+                let folder = list.as_ref().and_then(|l| l.get(id)).is_some_and(|b| b.folder);
+                // A folder chosen again opens; a bookmark chosen again opens its page.
+                if self.chosen == Some(id) {
+                    if folder {
+                        self.place = Place::Folder(id);
+                        self.query.clear();
+                        self.chosen = None;
+                    } else if let Some(b) = list.as_ref().and_then(|l| l.get(id)) {
+                        Link::ask(&self.link, Ask::Open(b.uri.clone()));
+                    }
+                } else {
+                    self.chosen = Some(id);
+                }
+            }
+            Msg::ChooseVisit(uri) => {
+                self.editing = None;
+                self.chosen = None;
+                if self.chosen_visit.as_deref() == Some(uri.as_str()) {
+                    Link::ask(&self.link, Ask::Open(uri));
+                } else {
+                    self.chosen_visit = Some(uri);
+                }
+            }
+            Msg::Open | Msg::OpenTab => {
+                let uri = self.chosen_visit.clone().or(chosen.filter(|c| !c.folder).map(|c| c.uri));
+                if let Some(uri) = uri {
+                    let tab = matches!(m, Msg::OpenTab);
+                    Link::ask(&self.link, if tab { Ask::OpenTab(uri) } else { Ask::Open(uri) });
+                }
+            }
+            Msg::Edit => {
+                if let Some(c) = chosen.filter(|c| c.parent != 0) {
+                    self.editing = Some((c.id, c.name, c.uri));
+                }
+            }
+            Msg::EditName(s) => {
+                if let Some(e) = &mut self.editing {
+                    e.1 = s;
+                }
+            }
+            Msg::EditAddress(s) => {
+                if let Some(e) = &mut self.editing {
+                    e.2 = s;
+                }
+            }
+            Msg::EditDone => {
+                if let Some((id, name, uri)) = self.editing.take() {
+                    Link::ask(&self.link, Ask::Edit(id, name, uri.trim().to_string()));
+                }
+            }
+            Msg::EditCancel => self.editing = None,
+            Msg::MoveTo(i) => {
+                if let (Some(c), Some(list)) = (chosen, list.as_ref())
+                    && let Some((folder, _, _)) = Library::folders(list).get(i)
+                    && *folder != c.parent
+                {
+                    Link::ask(&self.link, Ask::Move(c.id, *folder));
+                }
+            }
+            Msg::Remove => {
+                if let Some(c) = chosen {
+                    Link::ask(&self.link, Ask::Remove(c.id));
+                    self.chosen = None;
+                }
+            }
+            Msg::NewFolder => {
+                self.named_folder = Some("New Folder".into());
+                Link::ask(&self.link, Ask::NewFolder(self.folder(), "New Folder".into()));
+            }
+            Msg::BookmarkVisit => {
+                let history = self.link.borrow().history.clone();
+                if let Some(v) = self
+                    .chosen_visit
+                    .as_ref()
+                    .and_then(|u| history.as_ref().and_then(|h| h.visits.iter().find(|v| v.uri == *u).cloned()))
+                {
+                    Link::ask(&self.link, Ask::Bookmark(v.title, v.uri));
+                }
+            }
+            Msg::Import => {
+                let picked = self.picked.clone();
+                let waker = self.waker.clone();
+                let d = vergence_widgets::filedialog::FileDialog::open(
+                    crate::APP_ID,
+                    "Import from Firefox",
+                    self.theme.clone(),
+                    move |paths| {
+                        if !paths.is_empty() {
+                            picked.lock().unwrap_or_else(|e| e.into_inner()).extend(paths);
+                            if let Some(w) = &waker {
+                                w.wake();
+                            }
+                        }
+                    },
+                )
+                .filters(vec![
+                    vergence_widgets::filedialog::Filter::new("Bookmark exports (HTML)", &["*.html", "*.htm"]),
+                    vergence_widgets::filedialog::Filter::new("All files", &[]),
+                ]);
+                window.open_window(vergence_widgets::window(d));
+            }
+            Msg::MoreHistory => Link::ask(&self.link, Ask::MoreHistory),
+        }
+    }
+
+    fn waker(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
+        self.link.borrow_mut().library = Some(waker);
+    }
+
+    /// The browser window was told something new, or a file was chosen to
+    /// import; a folder just made is chosen and named.
+    fn woken(&mut self, _window: &mut Window) -> bool {
+        let picked: Vec<PathBuf> = std::mem::take(&mut *self.picked.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(p) = picked.first() {
+            Link::ask(&self.link, Ask::Import(p.to_string_lossy().into_owned()));
+        }
+        if let Some(name) = self.named_folder.clone()
+            && let Some(list) = self.bookmarks()
+            && let Some(f) = list.in_folder(self.folder()).filter(|b| b.folder && b.name == name).last()
+        {
+            self.named_folder = None;
+            self.chosen = Some(f.id);
+            self.editing = Some((f.id, f.name.clone(), String::new()));
+        }
+        true
+    }
+
+    fn closed(&mut self) {
+        let mut l = self.link.borrow_mut();
+        l.open = false;
+        l.library = None;
+    }
+
+    fn opening_size(&self) -> Option<(u32, u32)> {
+        Some((900, 620))
+    }
+}
