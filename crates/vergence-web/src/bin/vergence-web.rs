@@ -227,6 +227,107 @@ struct Check {
 /// Watches read at once at most (each a page process).
 const CHECKS_AT_ONCE: usize = 2;
 
+/// What one frame may carry of a list event (the rest of MAX_FRAME is room
+/// for the frame's own fields).
+const LIST_BUDGET: usize = 56 * 1024;
+
+/// An event cut to fit one frame: text from pages (titles, addresses, a
+/// dialog's message, a download's name) bounded, and lists filled up to a
+/// budget. A frame too large is never sent: a dialog the program never
+/// heard of would leave its page waiting forever, a list never shown.
+fn fit(e: WebEvent) -> WebEvent {
+    use vergence_web::cut;
+    match e {
+        WebEvent::Title { view, title } => WebEvent::Title { view, title: cut(&title, 1024) },
+        WebEvent::Address { view, uri } => WebEvent::Address { view, uri: cut(&uri, 8192) },
+        WebEvent::HoveredLink { view, uri } => WebEvent::HoveredLink { view, uri: cut(&uri, 4096) },
+        WebEvent::LoadFailed { view, uri, message } => {
+            WebEvent::LoadFailed { view, uri: cut(&uri, 8192), message: cut(&message, 1024) }
+        }
+        WebEvent::NewViewRequested { view, uri, user, behind } => {
+            WebEvent::NewViewRequested { view, uri: cut(&uri, 8192), user, behind }
+        }
+        WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection } => WebEvent::ContextMenu {
+            view,
+            x,
+            y,
+            link: cut(&link, 8192),
+            image: cut(&image, 8192),
+            media: cut(&media, 8192),
+            editable,
+            selection,
+        },
+        WebEvent::ScriptDialog { view, ask, kind, message, text } => {
+            WebEvent::ScriptDialog { view, ask, kind, message: cut(&message, 4000), text: cut(&text, 1000) }
+        }
+        WebEvent::PermissionRequested { view, ask, kind, origin } => {
+            WebEvent::PermissionRequested { view, ask, kind: cut(&kind, 64), origin: cut(&origin, 1024) }
+        }
+        WebEvent::Download { view, download, uri, name } => {
+            WebEvent::Download { view, download, uri: cut(&uri, 4096), name: cut(&name, 255) }
+        }
+        WebEvent::SelectList { view, x, y, width, height, mut items } => {
+            let mut used = 0;
+            let mut keep = 0;
+            for i in items.iter_mut() {
+                i.label = cut(&i.label, 200);
+                used += i.label.len() + 8;
+                if used > LIST_BUDGET {
+                    break;
+                }
+                keep += 1;
+            }
+            items.truncate(keep);
+            WebEvent::SelectList { view, x, y, width, height, items }
+        }
+        WebEvent::Trails { query, trails, closed } => {
+            let mut used = 0;
+            let mut kept = Vec::new();
+            for mut t in trails {
+                // The pages up to where it was left, the last few (a card shows
+                // five; Resume goes by the trail, not by these).
+                let last = (t.last as usize).min(t.pages.len().saturating_sub(1));
+                let from = (last + 1).saturating_sub(20);
+                t.pages = t
+                    .pages
+                    .drain(..)
+                    .skip(from)
+                    .take(last + 1 - from)
+                    .map(|(u, ti)| (cut(&u, 512), cut(&ti, 200)))
+                    .collect();
+                t.last = (last - from) as u32;
+                t.name = cut(&t.name, 200);
+                used += t.name.len() + t.pages.iter().map(|(u, ti)| u.len() + ti.len() + 8).sum::<usize>() + 40;
+                if used > LIST_BUDGET {
+                    break;
+                }
+                kept.push(t);
+            }
+            WebEvent::Trails { query, trails: kept, closed }
+        }
+        WebEvent::Watches { watches } => {
+            let mut used = 0;
+            let mut kept = Vec::new();
+            for mut w in watches {
+                w.uri = cut(&w.uri, 1024);
+                w.title = cut(&w.title, 200);
+                w.part = cut(&w.part, 300);
+                w.before = cut(&w.before, 800);
+                w.after = cut(&w.after, 800);
+                w.error = cut(&w.error, 200);
+                used +=
+                    w.uri.len() + w.title.len() + w.part.len() + w.before.len() + w.after.len() + w.error.len() + 60;
+                if used > LIST_BUDGET {
+                    break;
+                }
+                kept.push(w);
+            }
+            WebEvent::Watches { watches: kept }
+        }
+        e => e,
+    }
+}
+
 /// Seconds since 1970.
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -235,7 +336,11 @@ fn now_secs() -> u64 {
 impl Service {
     fn send(&mut self, program: u64, e: &WebEvent) {
         let Some(p) = self.programs.get(&program) else { return };
-        let Ok(bytes) = e.encode() else { return };
+        let e = fit(e.clone());
+        let Ok(bytes) = e.encode() else {
+            eprintln!("vergence-web: an event too large to tell was not told");
+            return;
+        };
         if sock::send_all(&p.stream, &bytes, &[]).is_err() {
             // Gone or stuck: dropped with its views (on the next read it hangs up).
             let _ = p.stream.shutdown(std::net::Shutdown::Both);
@@ -572,7 +677,8 @@ impl Service {
                 if self.watches.remove(watch) {
                     self.watches_changed = true;
                     self.queue.retain(|w| *w != watch);
-                    self.checks.retain(|c| c.watch != watch);
+                    // Ended as every check is (its manager out of the scriptlets' table).
+                    self.end_check(watch);
                     self.tell_watches();
                 }
                 return true;
@@ -1394,6 +1500,8 @@ impl Service {
                     && let Some(v) = self.views.remove(&window)
                 {
                     let (program, number) = (v.program, v.number);
+                    // Out of the scriptlets' table before its manager goes.
+                    vergence_web::scriptlets::manage(v.web.id(), None);
                     drop(v);
                     self.send(program, &WebEvent::Refused { view: number, reason: message });
                 } else {

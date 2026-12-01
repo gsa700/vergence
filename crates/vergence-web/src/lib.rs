@@ -52,6 +52,19 @@ pub struct WebView {
 
 /// A pointer button in Vergence's terms (evdev's BTN_LEFT, BTN_RIGHT,
 /// BTN_MIDDLE) as WPE numbers them (GDK's: 1 primary, 2 middle, 3 secondary).
+/// `s` cut to at most `max` bytes, on a character's edge (text from pages
+/// kept or told: titles, addresses, a dialog's message).
+pub fn cut(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 pub fn wpe_button(evdev: u32) -> Option<u32> {
     match evdev {
         0x110 => Some(1),

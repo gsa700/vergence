@@ -258,6 +258,10 @@ pub struct NowPlaying {
     local_art: HashMap<String, (String, String)>,
     /// The application a player is of (SetApp): player, desktop entry id.
     apps: HashMap<String, String>,
+    /// A picture is being decoded (one at a time), and the address last
+    /// handed to the decoder (not tried again, decoded or not).
+    decoding: bool,
+    tried: String,
     /// The tile is up; the last player went at this moment (the tile waits
     /// GONE_GRACE).
     shown: bool,
@@ -272,7 +276,9 @@ fn decode_art(url: &str) -> Option<Picture> {
     if !path.is_absolute() || std::fs::metadata(&path).ok()?.len() > 32 << 20 {
         return None;
     }
-    let p = vergence_decode::decode_file(&path, Some((ART, ART))).ok()?;
+    // Within the box, first frame only: the file may be a page's (a strip of
+    // 256 x 500000 would otherwise come back whole into the server).
+    let p = vergence_decode::decode_file_within(&path, ART, ART).ok()?;
     let img = image::RgbaImage::from_raw(p.width, p.height, p.frames.into_iter().next()?.rgba)?;
     let k = (ART as f32 / img.width().max(img.height()) as f32).min(1.0);
     let (w, h) = (((img.width() as f32 * k).round() as u32).max(1), ((img.height() as f32 * k).round() as u32).max(1));
@@ -301,10 +307,12 @@ impl Server {
     pub fn nowplaying_start(&mut self) {
         let (tx, rx) = channel::channel::<(String, Option<Picture>)>();
         let _ = self.loop_handle.insert_marked(rx, |e, _, st| {
-            if let channel::Event::Msg((url, pic)) = e
-                && st.nowplaying.art.as_ref().is_some_and(|(u, _)| *u == url)
-            {
-                st.nowplaying.art = Some((url, pic));
+            if let channel::Event::Msg((url, pic)) = e {
+                st.nowplaying.decoding = false;
+                if st.nowplaying.art.as_ref().is_some_and(|(u, _)| *u == url) {
+                    st.nowplaying.art = Some((url, pic));
+                }
+                // Shown, or another picture wanted meanwhile (decoded now).
                 st.nowplaying_show();
             }
         });
@@ -504,7 +512,13 @@ impl Server {
             .unwrap_or_default();
         if !url.is_empty() && self.nowplaying.art.as_ref().map(|(u, _)| u.as_str()) != Some(url.as_str()) {
             self.nowplaying.art = Some((url.clone(), None));
+        }
+        // One picture decoded at a time: the one wanted now, once the last is
+        // done (a page changing its artwork every moment gets no pile of them).
+        if !url.is_empty() && url != self.nowplaying.tried && !self.nowplaying.decoding {
             if let Some(tx) = self.nowplaying.art_tx.clone() {
+                self.nowplaying.decoding = true;
+                self.nowplaying.tried = url.clone();
                 let url = url.clone();
                 let _ = std::thread::Builder::new().name("nowplaying-art".into()).spawn(move || {
                     let pic = decode_art(&url);

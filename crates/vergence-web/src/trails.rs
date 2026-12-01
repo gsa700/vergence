@@ -21,6 +21,11 @@ pub const MAX_PAGES: usize = 100;
 pub const MAX_CLOSED: usize = 1000;
 pub const MAX_OPEN: usize = 200;
 
+/// The longest title and address a trail keeps (a page's own title can be
+/// megabytes; a trail is a list to read).
+pub const MAX_TITLE: usize = 512;
+pub const MAX_URI: usize = 4096;
+
 /// A pause after which a tab's next page starts a new trail (seconds).
 pub const PAUSE: u64 = 30 * 60;
 
@@ -122,6 +127,7 @@ pub fn kept(uri: &str) -> bool {
     let l = uri.to_ascii_lowercase();
     (l.starts_with("https://") || l.starts_with("http://") || l.starts_with("file://"))
         && !uri.contains(char::is_whitespace)
+        && uri.len() <= MAX_URI
 }
 
 /// Every trail.
@@ -149,6 +155,7 @@ impl Trails {
     /// that page alone (the same address typed again) is taken up instead of
     /// a second one like it.
     pub fn start(&mut self, now: u64, uri: &str, title: &str) -> u64 {
+        let title = &crate::cut(title, MAX_TITLE);
         if let Some(t) = self.list.iter_mut().find(|t| !t.closed && t.pages.len() == 1 && t.pages[0].uri == uri) {
             t.updated = now;
             if !title.is_empty() {
@@ -175,6 +182,7 @@ impl Trails {
     /// left at, the pages that came after that (gone back from) giving way,
     /// as a tab's history does.
     pub fn visit(&mut self, id: u64, now: u64, uri: &str, title: &str) {
+        let title = &crate::cut(title, MAX_TITLE);
         let Some(t) = self.get_mut(id) else { return };
         t.updated = now;
         if let Some(i) = t.pages.iter().position(|p| p.uri == uri) {
@@ -194,8 +202,9 @@ impl Trails {
 
     /// A page's title, known after it was reached.
     pub fn title(&mut self, id: u64, uri: &str, title: &str) -> bool {
+        let title = &crate::cut(title, MAX_TITLE);
         let Some(p) = self.get_mut(id).and_then(|t| t.pages.iter_mut().find(|p| p.uri == uri)) else { return false };
-        if p.title == title {
+        if p.title == *title {
             return false;
         }
         p.title = title.into();

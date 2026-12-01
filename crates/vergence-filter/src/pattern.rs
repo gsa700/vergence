@@ -53,8 +53,13 @@ pub fn plain(p: &str) -> Result<String, &'static str> {
 }
 
 /// A `/regex/` filter as a `url-filter`, if it fits WebKit's subset: `\d`
-/// and `\w` become their classes; anything else outside it is refused.
+/// and `\w` become their classes; anything else outside it is refused. Its
+/// syntax is checked too (parentheses that pair, a repeat with something to
+/// repeat, ranges that go upward, no empty class or group): WebKit refuses a
+/// whole filter for one rule it cannot compile, so one bad rule would sink
+/// every list's blocking.
 pub fn regex(re: &str) -> Result<String, &'static str> {
+    const NO: &str = "regex WebKit cannot compile";
     if !re.is_ascii() {
         return Err("non-ASCII pattern");
     }
@@ -62,44 +67,112 @@ pub fn regex(re: &str) -> Result<String, &'static str> {
     let mut out = String::with_capacity(re.len() + 8);
     let mut i = 0;
     let mut in_class = false;
+    // Open groups; whether what came last can be repeated; in a class, the
+    // last plain character (for a range's start) and whether a range is open.
+    let mut depth = 0usize;
+    let mut can_repeat = false;
+    let mut class_last: Option<u8> = None;
+    let mut class_len = 0usize;
+    let mut range_from: Option<u8> = None;
     while i < b.len() {
         let c = b[i] as char;
         match c {
             '\\' => {
-                let Some(&n) = b.get(i + 1) else { return Err("regex WebKit cannot compile") };
+                let Some(&n) = b.get(i + 1) else { return Err(NO) };
                 match n {
                     b'd' if !in_class => out.push_str("[0-9]"),
                     b'w' if !in_class => out.push_str("[a-zA-Z0-9_]"),
                     b'd' => out.push_str("0-9"),
                     b'w' => out.push_str("a-zA-Z0-9_"),
                     b'D' | b'W' | b's' | b'S' | b'b' | b'B' | b'0'..=b'9' | b'u' | b'x' | b'c' | b'k' => {
-                        return Err("regex WebKit cannot compile");
+                        return Err(NO);
                     }
                     other => {
                         out.push('\\');
                         out.push(other as char);
                     }
                 }
+                if in_class {
+                    // An escape ends a range as a plain character would.
+                    if let Some(from) = range_from.take()
+                        && (matches!(n, b'd' | b'w') || n < from)
+                    {
+                        return Err(NO);
+                    }
+                    class_last = if matches!(n, b'd' | b'w') { None } else { Some(n) };
+                    class_len += 1;
+                } else {
+                    can_repeat = true;
+                }
                 i += 2;
                 continue;
             }
-            '[' if !in_class => in_class = true,
-            ']' if in_class => in_class = false,
-            '|' | '{' if !in_class => return Err("regex WebKit cannot compile"),
-            '(' if !in_class && b.get(i + 1) == Some(&b'?') => return Err("regex WebKit cannot compile"),
-            '^' if !in_class && i != 0 => return Err("regex WebKit cannot compile"),
-            '$' if !in_class && i + 1 != b.len() => return Err("regex WebKit cannot compile"),
-            // A lazy repeat (`*?`, `+?`, `??`).
-            '?' if !in_class && i > 0 && matches!(b[i - 1], b'*' | b'+' | b'?') && (i < 2 || b[i - 2] != b'\\') => {
-                return Err("regex WebKit cannot compile");
+            '[' if !in_class => {
+                in_class = true;
+                class_last = None;
+                class_len = 0;
+                range_from = None;
+                out.push(c);
+                // A leading `^` negates; it is not a member.
+                if b.get(i + 1) == Some(&b'^') {
+                    out.push('^');
+                    i += 1;
+                }
+                i += 1;
+                continue;
             }
-            _ => {}
+            ']' if in_class => {
+                if class_len == 0 || range_from.is_some() {
+                    return Err(NO);
+                }
+                in_class = false;
+                can_repeat = true;
+            }
+            '-' if in_class && class_last.is_some() && b.get(i + 1).is_some_and(|n| *n != b']') => {
+                range_from = class_last.take();
+            }
+            _ if in_class => {
+                if let Some(from) = range_from.take()
+                    && (c as u8) < from
+                {
+                    return Err(NO);
+                }
+                class_last = Some(c as u8);
+                class_len += 1;
+            }
+            '|' | '{' => return Err(NO),
+            '(' => {
+                if b.get(i + 1) == Some(&b'?') || b.get(i + 1) == Some(&b')') {
+                    return Err(NO);
+                }
+                depth += 1;
+                can_repeat = false;
+            }
+            ')' => {
+                if depth == 0 {
+                    return Err(NO);
+                }
+                depth -= 1;
+                can_repeat = true;
+            }
+            '^' if i != 0 => return Err(NO),
+            '^' => can_repeat = false,
+            '$' if i + 1 != b.len() => return Err(NO),
+            '*' | '+' | '?' => {
+                // Nothing before it to repeat (`*a`, `(+`, `^?`), or a repeat
+                // repeated (`a**`, and the lazy `*?`).
+                if !can_repeat {
+                    return Err(NO);
+                }
+                can_repeat = false;
+            }
+            _ => can_repeat = true,
         }
         out.push(c);
         i += 1;
     }
-    if in_class || out.is_empty() {
-        return Err("regex WebKit cannot compile");
+    if in_class || depth != 0 || out.is_empty() {
+        return Err(NO);
     }
     Ok(out)
 }
@@ -107,6 +180,49 @@ pub fn regex(re: &str) -> Result<String, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The real lists' regex rules: those refused by the syntax check, to
+    /// look at (VERGENCE_REAL_LISTS=<folder of .txt lists>).
+    #[test]
+    #[ignore]
+    fn real_regexes() {
+        let Ok(dir) = std::env::var("VERGENCE_REAL_LISTS") else { return };
+        let (mut seen, mut refused) = (0, Vec::new());
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+            for line in text.lines() {
+                let rule = line.split('$').next().unwrap_or("");
+                if rule.len() > 2 && rule.starts_with('/') && rule.ends_with('/') && !rule.contains("##") {
+                    seen += 1;
+                    let re = &rule[1..rule.len() - 1];
+                    if regex(re).is_err() && regex_old_subset(re) {
+                        refused.push(re.to_string());
+                    }
+                }
+            }
+        }
+        println!("regex rules {seen}; newly refused {}", refused.len());
+        for r in refused.iter().take(40) {
+            println!("  {r}");
+        }
+    }
+
+    /// The features refused before the syntax check (for real_regexes).
+    fn regex_old_subset(re: &str) -> bool {
+        re.is_ascii() && !re.contains('|') && !re.contains('{') && !re.contains("(?")
+    }
+
+    #[test]
+    fn a_regex_webkit_would_refuse_is_refused_here() {
+        for bad in ["(ads", "ads)", "*banner", "(*a)", "^*x", "a**", "a+*", "[z-a]", "[]", "()", "a*?", "[a-]x[b"] {
+            assert!(regex(bad).is_err(), "{bad} should be refused");
+        }
+        for good in
+            ["ads[0-9]+", "^https?://x\\.com/", "a(b)*c", "[a-z-]x", "[-a]", "x$", "[^a-c]d", "a\\*b", "(a)(b)?"]
+        {
+            assert!(regex(good).is_ok(), "{good} should be carried");
+        }
+    }
 
     #[test]
     fn plain_patterns() {

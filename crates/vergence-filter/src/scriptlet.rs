@@ -162,22 +162,36 @@ fn under(host: &str, domain: &str) -> bool {
 /// exception (no sites) drops the rule everywhere. Identical calls for the
 /// same sites are run once.
 pub fn groups(lists: &[&List]) -> Vec<Group> {
-    let rules: Vec<&Scriptlet> = lists.iter().flat_map(|l| l.scriptlets.iter()).collect();
-    let exceptions: Vec<&Scriptlet> = rules.iter().copied().filter(|r| r.exception).collect();
-    let all_off: Vec<&str> = exceptions
-        .iter()
-        .filter(|e| e.name.is_empty())
-        .flat_map(|e| e.domains.include.iter().map(String::as_str))
-        .collect();
-    let mut by_sites: BTreeMap<(Vec<String>, Vec<String>), Vec<(String, Vec<String>)>> = BTreeMap::new();
+    use std::collections::HashMap;
+    let rules: Vec<&Scriptlet> = lists.iter().flat_map(|l| l.scriptlets.iter()).take(MAX_RULES).collect();
+    // Exceptions by the call they are for (looked up, not scanned for each
+    // rule: a crafted list's work grew with the square of its size), the
+    // sites every call is kept off, at most MAX_SITES of each.
+    let mut except: HashMap<(&str, &[String]), Off> = HashMap::new();
+    let mut all_off: Vec<&str> = Vec::new();
+    for e in rules.iter().filter(|r| r.exception) {
+        if e.name.is_empty() {
+            all_off.extend(e.domains.include.iter().map(String::as_str).take(MAX_SITES - all_off.len().min(MAX_SITES)));
+            continue;
+        }
+        let x = except.entry((e.name.as_str(), e.args.as_slice())).or_default();
+        if e.domains.include.is_empty() {
+            x.0 = true;
+        }
+        let room = MAX_SITES - x.1.len().min(MAX_SITES);
+        x.1.extend(e.domains.include.iter().map(String::as_str).take(room));
+    }
+    all_off.sort_unstable();
+    all_off.dedup();
+    let mut by_sites: BTreeMap<(Vec<String>, Vec<String>), Calls> = BTreeMap::new();
     for r in rules.iter().filter(|r| !r.exception) {
-        let same = |e: &&&Scriptlet| e.name == r.name && e.args == r.args;
-        if exceptions.iter().filter(same).any(|e| e.domains.include.is_empty()) {
+        let off = except.get(&(r.name.as_str(), r.args.as_slice()));
+        if off.is_some_and(|(everywhere, _)| *everywhere) {
             continue;
         }
         let mut allow = r.domains.include.clone();
         let mut block = r.domains.exclude.clone();
-        block.extend(exceptions.iter().filter(same).flat_map(|e| e.domains.include.iter().cloned()));
+        block.extend(off.into_iter().flat_map(|(_, sites)| sites.iter().map(|s| s.to_string())));
         block.extend(all_off.iter().map(|s| s.to_string()));
         // A site allowed but turned off for this call (or all calls): not allowed.
         allow.retain(|a| !block.iter().any(|b| under(a, b)));
@@ -189,14 +203,26 @@ pub fn groups(lists: &[&List]) -> Vec<Group> {
         block.retain(|b| allow.is_empty() || allow.iter().any(|a| under(b, a)));
         block.sort();
         block.dedup();
-        let calls = by_sites.entry((allow, block)).or_default();
+        let (calls, seen) = by_sites.entry((allow, block)).or_default();
         let call = (r.name.clone(), r.args.clone());
-        if !calls.contains(&call) {
+        if seen.insert(call.clone()) {
             calls.push(call);
         }
     }
-    by_sites.into_iter().map(|((allow, block), calls)| Group { allow, block, calls }).collect()
+    by_sites.into_iter().map(|((allow, block), (calls, _))| Group { allow, block, calls }).collect()
 }
+
+/// An exception's reach: everywhere, or these sites.
+type Off<'a> = (bool, Vec<&'a str>);
+/// A group's calls in order, and the same calls as a set (each run once).
+type Calls = (Vec<(String, Vec<String>)>, std::collections::HashSet<(String, Vec<String>)>);
+
+/// The most scriptlet rules read from every list together, and the sites one
+/// exception (or `#@#+js()`) may keep its calls off: uBlock's own lists hold
+/// a few thousand rules and a handful of such sites; past these a list is
+/// not one to follow (its work would grow with each rule).
+const MAX_RULES: usize = 50_000;
+const MAX_SITES: usize = 2_000;
 
 /// An argument as one field of a line: backslash, tab and line breaks escaped.
 fn escape(s: &str) -> String {

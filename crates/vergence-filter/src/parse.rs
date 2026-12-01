@@ -257,12 +257,36 @@ pub fn parse_with(text: &str, trusted: bool) -> List {
     list
 }
 
+/// The longest `!#if` condition read, and the deepest nesting: real lists'
+/// are a few words; past these a line is false (a crafted line of thousands
+/// of parentheses would otherwise recurse until the stack overflows and the
+/// whole service ends, at every start while the list holds it).
+const MAX_CONDITION: usize = 1024;
+const MAX_DEPTH: usize = 32;
+
 /// How a WebKit-based browser answers a list's `!#if`: the conditions it
 /// meets (Safari's, uBlock's own syntax read) true, the rest false.
 fn condition(expr: &str) -> bool {
+    if expr.len() > MAX_CONDITION {
+        return false;
+    }
     let tokens = tokenize(expr);
+    // Nested past MAX_DEPTH (parentheses, or `!` upon `!`): false as a whole.
+    let (mut open, mut deepest, mut nots) = (0usize, 0usize, 0usize);
+    for t in &tokens {
+        match t.as_str() {
+            "(" => open += 1,
+            ")" => open = open.saturating_sub(1),
+            _ => {}
+        }
+        nots = if t == "!" { nots + 1 } else { 0 };
+        deepest = deepest.max(open + nots);
+    }
+    if deepest > MAX_DEPTH {
+        return false;
+    }
     let mut at = 0;
-    or(&tokens, &mut at)
+    or(&tokens, &mut at, 0)
 }
 
 fn tokenize(expr: &str) -> Vec<String> {
@@ -293,33 +317,38 @@ fn tokenize(expr: &str) -> Vec<String> {
     out
 }
 
-fn or(t: &[String], at: &mut usize) -> bool {
-    let mut v = and(t, at);
+fn or(t: &[String], at: &mut usize, depth: usize) -> bool {
+    let mut v = and(t, at, depth);
     while t.get(*at).is_some_and(|x| x == "||") {
         *at += 1;
-        v |= and(t, at);
+        v |= and(t, at, depth);
     }
     v
 }
 
-fn and(t: &[String], at: &mut usize) -> bool {
-    let mut v = not(t, at);
+fn and(t: &[String], at: &mut usize, depth: usize) -> bool {
+    let mut v = not(t, at, depth);
     while t.get(*at).is_some_and(|x| x == "&&") {
         *at += 1;
-        v &= not(t, at);
+        v &= not(t, at, depth);
     }
     v
 }
 
-fn not(t: &[String], at: &mut usize) -> bool {
+fn not(t: &[String], at: &mut usize, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        // Too deep to be a list's own: false, and nothing more read.
+        *at = t.len();
+        return false;
+    }
     match t.get(*at).map(String::as_str) {
         Some("!") => {
             *at += 1;
-            !not(t, at)
+            !not(t, at, depth + 1)
         }
         Some("(") => {
             *at += 1;
-            let v = or(t, at);
+            let v = or(t, at, depth + 1);
             if t.get(*at).is_some_and(|x| x == ")") {
                 *at += 1;
             }
@@ -758,6 +787,18 @@ fn page_host(pattern: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_condition_too_deep_or_long_is_false_not_a_crash() {
+        let deep = format!("{}env_safari", "(".repeat(200_000));
+        assert!(!condition(&deep));
+        let nots = format!("{}env_safari", "! ".repeat(100));
+        assert!(!condition(&nots));
+        let nested = format!("{}env_safari{}", "(".repeat(20), ")".repeat(20));
+        assert!(condition(&nested), "real nesting still read");
+        let list = format!("!#if {}\n||ads.example^\n!#endif\n", "(".repeat(300_000));
+        let _ = parse(&list);
+    }
 
     fn one(line: &str) -> List {
         parse(line)

@@ -278,13 +278,17 @@ fn cosmetics<'a>(s: &mut Sections, all: impl Iterator<Item = &'a Cosmetic>) {
         e.1.extend(c.domains.include.iter().map(String::as_str));
     }
     for c in all.iter().filter(|c| !c.exception) {
-        let (everywhere, sites) = except.get(c.selector.as_str()).cloned().unwrap_or_default();
+        // Looked at, not copied: a selector's exceptions may name many sites,
+        // and copying them for each of its rules made a crafted list's work grow
+        // with the square of its size.
+        let none = BTreeSet::new();
+        let (everywhere, sites) = except.get(c.selector.as_str()).map_or((false, &none), |(e, s)| (*e, s));
         if everywhere {
             continue;
         }
         if c.domains.include.is_empty() {
             let mut unless: BTreeSet<&str> = c.domains.exclude.iter().map(String::as_str).collect();
-            unless.extend(sites);
+            unless.extend(sites.iter().copied());
             let t = Trigger {
                 url: ".*".into(),
                 unless_domain: unless.into_iter().map(String::from).collect(),

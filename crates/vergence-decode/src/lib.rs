@@ -110,11 +110,55 @@ fn helper() -> Option<PathBuf> {
 /// enlarge) so that it is still at least this wide and this tall (what a
 /// preview filling that box needs); None for every pixel.
 pub fn decode_file(path: &Path, at_least: Option<(u32, u32)>) -> Result<Picture, Error> {
+    decode_file_sized(path, at_least.map_or(Size::All, |(w, h)| Size::AtLeast(w, h)))
+}
+
+/// Decodes a picture file in the helper, its first frame shrunk (never
+/// enlarged) to fit within `w` x `h`: a small picture from a file anyone may
+/// have made (a page's artwork). Whatever its shape, no more than w x h
+/// pixels come back, where "at least" would keep a 256 x 500000 strip whole.
+pub fn decode_file_within(path: &Path, w: u32, h: u32) -> Result<Picture, Error> {
+    decode_file_sized(path, Size::Within(w, h))
+}
+
+/// How large a picture is decoded.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Size {
+    /// Every pixel.
+    All,
+    /// Shrunk so that it is still at least this wide and tall (a preview
+    /// filling the box).
+    AtLeast(u32, u32),
+    /// Its first frame alone, shrunk to fit within the box.
+    Within(u32, u32),
+}
+
+impl Size {
+    /// The size `w` x `h` is shrunk to (never enlarged).
+    fn of(self, w: u32, h: u32) -> (u32, u32) {
+        match self {
+            Size::All => (w, h),
+            Size::AtLeast(mw, mh) => shrunk(w, h, (mw, mh)),
+            Size::Within(mw, mh) => {
+                let s = (mw as f64 / w as f64).min(mh as f64 / h as f64).min(1.0);
+                (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1))
+            }
+        }
+    }
+}
+
+fn decode_file_sized(path: &Path, size: Size) -> Result<Picture, Error> {
     let file = vergence_types::open_regular(path).map_err(Error::Io)?;
     let helper = helper().ok_or(Error::NoHelper)?;
     let mut cmd = std::process::Command::new(helper);
-    if let Some((w, h)) = at_least {
-        cmd.arg(format!("--at-least={w}x{h}"));
+    match size {
+        Size::All => {}
+        Size::AtLeast(w, h) => {
+            cmd.arg(format!("--at-least={w}x{h}"));
+        }
+        Size::Within(w, h) => {
+            cmd.arg(format!("--within={w}x{h}"));
+        }
     }
     let mut child = cmd
         .stdin(file)
@@ -316,21 +360,27 @@ pub fn own_fonts() -> Vec<Vec<u8>> {
 /// the desktop's own (defaults milestone 1: every <text> vanished, the font
 /// database being empty).
 pub fn decode_bytes_with(data: &[u8], at_least: Option<(u32, u32)>, fonts: &[Vec<u8>]) -> Result<Picture, String> {
+    decode_bytes_sized(data, at_least.map_or(Size::All, |(w, h)| Size::AtLeast(w, h)), fonts)
+}
+
+/// As [`decode_bytes_with`], sized as `size` says.
+pub fn decode_bytes_sized(data: &[u8], size: Size, fonts: &[Vec<u8>]) -> Result<Picture, String> {
     use image::{AnimationDecoder, ImageDecoder};
+    let first_only = matches!(size, Size::Within(..));
     let mime = vergence_types::of_bytes(data).unwrap_or(vergence_types::BINARY);
     let still = |w: u32, h: u32, rgba: Vec<u8>| -> Picture {
-        let to = at_least.map_or((w, h), |m| shrunk(w, h, m));
+        let to = size.of(w, h);
         Picture { width: to.0, height: to.1, frames: vec![Frame { delay_ms: 0, rgba: resized(w, h, rgba, to) }] }
     };
     let animated = |frames: Vec<image::Frame>| -> Result<Picture, String> {
         let mut out: Option<Picture> = None;
         let mut bytes = 0usize;
-        for f in frames.into_iter().take(MAX_FRAMES) {
+        for f in frames.into_iter().take(if first_only { 1 } else { MAX_FRAMES }) {
             let (num, den) = f.delay().numer_denom_ms();
             let delay_ms = if den == 0 { 100 } else { (num / den).max(20) };
             let buf = f.into_buffer();
             let (w, h) = buf.dimensions();
-            let to = at_least.map_or((w, h), |m| shrunk(w, h, m));
+            let to = size.of(w, h);
             bytes += to.0 as usize * to.1 as usize * 4;
             if bytes > MAX_PIXEL_BYTES {
                 break;
@@ -396,7 +446,12 @@ pub fn decode_bytes_with(data: &[u8], at_least: Option<(u32, u32)>, fonts: &[Vec
             let tree = resvg::usvg::Tree::from_data(data, &opt).map_err(|e| e.to_string())?;
             let (sw, sh) = (tree.size().width(), tree.size().height());
             // A drawing has no pixels of its own: drawn at its size, or as large as asked.
-            let s = at_least.map_or(1.0, |(mw, mh)| (mw as f32 / sw).max(mh as f32 / sh)).clamp(0.01, 64.0);
+            let s = match size {
+                Size::All => 1.0,
+                Size::AtLeast(mw, mh) => (mw as f32 / sw).max(mh as f32 / sh),
+                Size::Within(mw, mh) => (mw as f32 / sw).min(mh as f32 / sh),
+            }
+            .clamp(0.01, 64.0);
             let (w, h) = (((sw * s).ceil() as u32).clamp(1, 16384), ((sh * s).ceil() as u32).clamp(1, 16384));
             let mut canvas = resvg::tiny_skia::Pixmap::new(w, h).ok_or("SVG: no canvas")?;
             resvg::render(
@@ -629,17 +684,25 @@ fn check_confined() -> std::process::ExitCode {
 /// picture to standard output. Exit 0 with an answer; 1 with why on
 /// standard error; 2 for bad arguments.
 pub fn helper_main() -> std::process::ExitCode {
-    let mut at_least = None;
+    let mut size = Size::All;
     for a in std::env::args().skip(1) {
         if a == "--check-confined" {
             return check_confined();
         }
-        let Some((w, h)) = a.strip_prefix("--at-least=").and_then(|s| s.split_once('x')) else {
-            eprintln!("usage: vergence-decode [--at-least=WxH] < picture | --check-confined");
-            return std::process::ExitCode::from(2);
+        let (within, box_) = match (a.strip_prefix("--at-least="), a.strip_prefix("--within=")) {
+            (Some(b), _) => (false, b),
+            (_, Some(b)) => (true, b),
+            _ => {
+                eprintln!("usage: vergence-decode [--at-least=WxH | --within=WxH] < picture | --check-confined");
+                return std::process::ExitCode::from(2);
+            }
         };
+        let Some((w, h)) = box_.split_once('x') else { return std::process::ExitCode::from(2) };
         match (w.parse::<u32>(), h.parse::<u32>()) {
-            (Ok(w), Ok(h)) if w > 0 && h > 0 => at_least = Some((w.min(16384), h.min(16384))),
+            (Ok(w), Ok(h)) if w > 0 && h > 0 => {
+                let (w, h) = (w.min(16384), h.min(16384));
+                size = if within { Size::Within(w, h) } else { Size::AtLeast(w, h) };
+            }
             _ => return std::process::ExitCode::from(2),
         }
     }
@@ -660,7 +723,7 @@ pub fn helper_main() -> std::process::ExitCode {
         Vec::new()
     };
     limit_self();
-    match decode_bytes_with(&data, at_least, &fonts) {
+    match decode_bytes_sized(&data, size, &fonts) {
         Ok(p) => {
             let mut out = std::io::stdout().lock();
             if out.write_all(&encode(&p)).and_then(|_| out.flush()).is_err() {
@@ -686,6 +749,14 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    #[test]
+    fn a_strip_fits_within_the_box() {
+        assert_eq!(Size::Within(256, 256).of(256, 500_000), (1, 256));
+        assert_eq!(Size::Within(256, 256).of(1024, 512), (256, 128));
+        assert_eq!(Size::Within(256, 256).of(100, 50), (100, 50), "never enlarged");
+        assert_eq!(Size::AtLeast(256, 256).of(256, 500_000), (256, 500_000), "at least keeps a strip whole");
     }
 
     #[test]

@@ -140,7 +140,7 @@ impl Watches {
         self.list.push(Watch {
             id,
             uri: uri.into(),
-            title: title.into(),
+            title: crate::cut(title, crate::trails::MAX_TITLE),
             part: tidy(part),
             path: path.into(),
             checked: if text.is_empty() { 0 } else { now },
@@ -177,7 +177,7 @@ impl Watches {
         w.checked = now;
         w.error.clear();
         if !title.trim().is_empty() {
-            w.title = title.trim().into();
+            w.title = crate::cut(title.trim(), crate::trails::MAX_TITLE);
         }
         if w.text.is_empty() || text == w.text {
             if w.text.is_empty() {
