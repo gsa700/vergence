@@ -56,8 +56,12 @@ PY
     rm -f "$home/.config/vergence/albumwall/session"
     kept=$(cat "$cfg" 2>/dev/null)
     awk '/^\[/ { skip = ($0 == "[albumwall]") } !skip' "$cfg" > "$cfg.new" 2>/dev/null && mv "$cfg.new" "$cfg"
-    aw="env VERGENCE_SOUND_OFF=pace $TARGET/vergence-albumwall"
+    # Started by a stand-in that speaks for it as the web service does for
+    # WebKit's players (np-parent.py: SetArt and SetApp from its parent).
+    rm -f "$OUT/np.fifo" "$OUT/np.out"; mkfifo "$OUT/np.fifo"
+    aw="env VERGENCE_SOUND_OFF=pace python3 $ROOT/tools/display-suite/np-parent.py $OUT/np.fifo $OUT/np.out $TARGET/vergence-albumwall"
     vctl spawn "$aw" >/dev/null
+    say() { n=$(cat "$OUT/np.out" 2>/dev/null | wc -l); echo "$*" > "$OUT/np.fifo"; i=0; while [ "$(cat "$OUT/np.out" 2>/dev/null | wc -l)" -le $n ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done; tail -1 "$OUT/np.out"; }
     i=0; while ! vctl windows | grep -q '"AlbumWall" "vergence-albumwall"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
     w=$(win_index AlbumWall)
     i=0; while ! vctl tree "$w" | grep -q '3 albums · 6 tracks'; do sleep 0.3; i=$((i + 1)); [ $i -gt 60 ] && break; done
@@ -99,24 +103,25 @@ import struct, zlib
 def chunk(t, b): return struct.pack('>I', len(b)) + t + b + struct.pack('>I', zlib.crc32(t + b) & 0xffffffff)
 row = b'\x00' + b'\x20\x60\xc0' * 20
 open('$OUT/copy.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 20, 20, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(row * 20)) + chunk(b'IEND', b''))"
-    # Only the player itself or the web service may say it: another program's
-    # call refused; the same call from a program named vergence-web taken.
+    # Only the player or the program that started it may say it: another
+    # program's call refused, one named as the web service too (a name is
+    # anyone's); the player's parent's taken.
     dbus-send --session --print-reply --dest=org.vergence.NowPlaying /org/vergence/NowPlaying \
         org.vergence.NowPlaying.SetArt string:$dest string:"$art" string:"file://$OUT/copy.png" >"$OUT/refused.txt" 2>&1
-    check "$(yes_if "grep -q 'only the player' '$OUT/refused.txt' && np | grep -q 'picture 40x40'")" "SetArt from another program refused"
     cp "$(command -v dbus-send)" "$OUT/vergence-web"
     "$OUT/vergence-web" --session --print-reply --dest=org.vergence.NowPlaying /org/vergence/NowPlaying \
-        org.vergence.NowPlaying.SetArt string:$dest string:"$art" string:"file://$OUT/copy.png" >/dev/null 2>&1
+        org.vergence.NowPlaying.SetArt string:$dest string:"$art" string:"file://$OUT/copy.png" >>"$OUT/refused.txt" 2>&1
+    check "$(yes_if "[ \"\$(grep -c 'only the player' '$OUT/refused.txt')\" = 2 ] && np | grep -q 'picture 40x40'")" "SetArt from another program refused, whatever its name"
+    r=$(say SetArt $dest "$art" "file://$OUT/copy.png")
+    check "$(yes_if "[ '$r' = ok ]")" "the player's parent may ($r)"
     i=0; while ! np | grep -q 'picture 20x20'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
     check "$(yes_if "[ -n '$art' ] && np | grep -q 'picture 20x20'")" "SetArt: a local copy of the player's picture shown in its place"
-    "$OUT/vergence-web" --session --print-reply --dest=org.vergence.NowPlaying /org/vergence/NowPlaying \
-        org.vergence.NowPlaying.SetArt string:$dest string:https://elsewhere.example/a.jpg string:"file://$OUT/copy.png" >/dev/null 2>&1
+    say SetArt $dest https://elsewhere.example/a.jpg "file://$OUT/copy.png" >/dev/null
     i=0; while ! np | grep -q 'picture 40x40'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
     check "$(yes_if "np | grep -q 'picture 40x40'")" "a copy for an address the player does not name is not shown"
     # The application a player is of (SetApp, as vergence-web says for
     # WebKit's players, all called "WebKit"): its icon on the tile.
-    "$OUT/vergence-web" --session --print-reply --dest=org.vergence.NowPlaying /org/vergence/NowPlaying \
-        org.vergence.NowPlaying.SetApp string:$dest string:vergence-files >/dev/null 2>&1
+    say SetApp $dest vergence-files >/dev/null
     i=0; while ! np | grep -q 'icon "vergence-files"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
     check "$(yes_if "np | grep -q 'icon \"vergence-files\"'")" "SetApp: the player shown as the application it is of"
 
@@ -139,7 +144,7 @@ open('$OUT/copy.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.p
     n=$(title)
     check "$(yes_if "[ '$n' = 'Track 2' ]")" "the card's Next: the next track ($n)"
 
-    $aw --quit >/dev/null 2>&1
+    env VERGENCE_SOUND_OFF=pace $TARGET/vergence-albumwall --quit >/dev/null 2>&1
     i=0; while [ -n "$(np)" ]; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
     check "$(yes_if "[ -z \"\$(np)\" ]")" "AlbumWall gone: the tile goes"
     printf '%s\n' "$kept" > "$cfg"

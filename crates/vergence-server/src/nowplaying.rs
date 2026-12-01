@@ -486,16 +486,19 @@ impl Server {
     }
 
     /// Whether connection `caller` may say a player's picture or app: the
-    /// player itself, or the web service (which speaks for the players of its
-    /// pages); not any program for any player.
+    /// player's own process, or the process that started it (the web service
+    /// for WebKit's players, as it checks itself). By the kernel's process
+    /// ids, never a program's name (any program can take one).
     fn nowplaying_may_set(&self, caller: u32, name: &str) -> Result<(), String> {
         let Some(owner) = self.nowplaying.players.iter().find(|p| p.name == name).map(|p| p.owner) else {
             return Err(format!("no player {name}"));
         };
-        if caller == owner || self.dbus_conn_program(caller) == "vergence-web" {
-            Ok(())
-        } else {
-            Err("only the player, or the web service for its pages".into())
+        if caller == owner {
+            return Ok(());
+        }
+        match (self.dbus_conn_pid(caller), self.dbus_conn_pid(owner)) {
+            (Some(c), Some(o)) if c == o || parent_of(o) == Some(c) => Ok(()),
+            _ => Err("only the player, or the program that started it".into()),
         }
     }
 
@@ -534,14 +537,17 @@ impl Server {
             && !self.nowplaying.decoding
             && let Some(tx) = self.nowplaying.art_tx.clone()
         {
-            {
-                self.nowplaying.decoding = true;
-                self.nowplaying.tried = url.clone();
-                let url = url.clone();
-                let _ = std::thread::Builder::new().name("nowplaying-art".into()).spawn(move || {
-                    let pic = decode_art(&url);
-                    let _ = tx.send((url, pic));
-                });
+            self.nowplaying.decoding = true;
+            self.nowplaying.tried = url.clone();
+            let url = url.clone();
+            let spawned = std::thread::Builder::new().name("nowplaying-art".into()).spawn(move || {
+                let pic = decode_art(&url);
+                let _ = tx.send((url, pic));
+            });
+            // No thread: tried again at the next change, not never.
+            if spawned.is_err() {
+                self.nowplaying.decoding = false;
+                self.nowplaying.tried.clear();
             }
         }
         let art = self.nowplaying.art.as_ref().filter(|(u, _)| *u == url).and_then(|(_, p)| p.as_ref());
@@ -622,6 +628,20 @@ impl Server {
             }
             _ => {}
         }
+    }
+}
+
+/// A process's parent: /proc on Linux; on FreeBSD (no /proc as a rule) ps.
+fn parent_of(pid: u32) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new("ps").args(["-o", "ppid=", "-p", &pid.to_string()]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
     }
 }
 

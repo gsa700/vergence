@@ -1124,11 +1124,6 @@ impl Server {
         }
     }
 
-    /// A connection's program, as its process showed it ("" when unknown).
-    pub fn dbus_conn_program(&self, conn: u32) -> &str {
-        self.dbus.conns.get(&conn).map_or("", |c| c.program.as_str())
-    }
-
     /// A connection's process, if its credentials gave one.
     pub fn dbus_conn_pid(&self, conn: u32) -> Option<u32> {
         self.dbus.conns.get(&conn).and_then(|c| c.pid)

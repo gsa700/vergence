@@ -17,8 +17,12 @@ pub fn to_uri(typed: &str) -> String {
     }
     let lower = t.to_ascii_lowercase();
     // A script typed or pasted would run in the page shown (with its site's
-    // cookies): searched for instead, as words.
-    if lower.trim_start().starts_with("javascript:") {
+    // cookies): searched for instead, as words. Checked as WebKit reads an
+    // address: control characters and spaces at the start, and tabs and line
+    // breaks anywhere, left out ("java\tscript:" is javascript: to it).
+    let scheme: String =
+        lower.trim_start_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    if scheme.starts_with("javascript:") {
         return format!("{SEARCH}{}", encode_query(t));
     }
     if lower.contains("://") || ["about:", "data:", "file:", "mailto:"].iter().any(|s| lower.starts_with(s)) {
@@ -365,6 +369,9 @@ mod tests {
     fn addresses_hosts_and_words() {
         assert_eq!(to_uri("https://example.org/a"), "https://example.org/a");
         assert!(to_uri("javascript://%0aalert(1)").starts_with(SEARCH), "a script typed is searched for");
+        assert!(to_uri("\x01javascript://%0aalert(1)").starts_with(SEARCH), "behind a control character");
+        assert!(to_uri("java\tscript://%0aalert(1)").starts_with(SEARCH), "with a tab inside");
+        assert!(to_uri("JaVa\nScRiPt:alert(1)").starts_with(SEARCH), "with a line break inside");
         assert!(to_uri("JavaScript:alert(1)").starts_with(SEARCH));
         assert_eq!(to_uri("  example.org  "), "https://example.org");
         assert_eq!(to_uri("example.org/path?q=1"), "https://example.org/path?q=1");

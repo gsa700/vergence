@@ -368,13 +368,15 @@ impl Settings {
             Keep::UntilQuit => 1,
             Keep::Forget => 0,
         };
-        let mut best = self.keep_for(record);
-        for (site, k) in &self.data_sites {
-            if under(site, record) && rank(*k) > rank(best) {
-                best = *k;
-            }
-        }
-        best
+        // The settings that name the record, a parent of it, or a host under
+        // it; the default only when none does (it would otherwise outrank
+        // every Forget under the record, Keep being the default).
+        self.data_sites
+            .iter()
+            .filter(|(site, _)| under(site, record) || under(record, site))
+            .map(|(_, k)| *k)
+            .max_by_key(|k| rank(*k))
+            .unwrap_or(self.data_default)
     }
 
     /// Which records to forget when the service starts with no pages open:
@@ -811,6 +813,11 @@ mod tests {
         assert_eq!(s.forget_on_leave(&records, &["mail.example.org".into()], &[]), Vec::<usize>::new());
         assert_eq!(s.forget_on_leave(&records, &["tracker.example".into()], &[]), vec![1]);
         assert_eq!(s.forget_at_start(&records, false), vec![1]);
+        // One host set to Forget, the default Keep: its domain's data goes.
+        let mut s = Settings { data_default: Keep::Keep, ..Default::default() };
+        s.data_sites.insert("mail.example.org".into(), Keep::Forget);
+        assert_eq!(s.keep_for_record("example.org"), Keep::Forget);
+        assert_eq!(s.forget_on_leave(&records, &["mail.example.org".into()], &[]), vec![0]);
     }
     use std::cell::RefCell;
 

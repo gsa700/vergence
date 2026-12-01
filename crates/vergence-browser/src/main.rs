@@ -875,9 +875,11 @@ const FULLSCREEN_NOTICE: std::time::Duration = std::time::Duration::from_secs(4)
 const KEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 const WARNING_FOR: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// What a page may do in a while before Navigate stops it: tabs opened in
-/// 10 s, files downloaded in 30 s; a second dialog in 10 s offers to stop them.
-const TABS_A_WHILE: (usize, std::time::Duration) = (3, std::time::Duration::from_secs(10));
+/// What a page may do in a while before Navigate stops it: tabs opened in a
+/// second (a page's burst from one click; a person's own Ctrl-clicks come
+/// seconds apart), files downloaded in 30 s; a second dialog in 10 s offers
+/// to stop them.
+const TABS_A_WHILE: (usize, std::time::Duration) = (3, std::time::Duration::from_secs(1));
 const DOWNLOADS_A_WHILE: (usize, std::time::Duration) = (5, std::time::Duration::from_secs(30));
 const DIALOGS_WHILE: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -906,11 +908,16 @@ fn fullscreen_notice(uri: &str, top: f32, t: &Theme) -> Element<Msg> {
 }
 
 /// Whether a page at `from` may have `uri` opened in a new tab: a web
-/// address (or a blank page); a file only from a file's own page. A data:
-/// page, or a file a web page names, is not opened for it.
+/// address (or a blank page), a blob: the page made itself (a PDF or picture
+/// it generated); a file only from a file's own page. A data: page, or a
+/// file a web page names, is not opened for it.
 fn page_may_open(uri: &str, from: &str) -> bool {
     let l = uri.trim_start().to_ascii_lowercase();
-    let web = l.starts_with("https://") || l.starts_with("http://") || l == "about:blank";
+    let web = l.starts_with("https://")
+        || l.starts_with("http://")
+        || l == "about:blank"
+        || l.starts_with("blob:https://")
+        || l.starts_with("blob:http://");
     web || l.starts_with("file://") && from.to_ascii_lowercase().starts_with("file://")
 }
 
@@ -1517,7 +1524,10 @@ impl Program for Navigate {
                     // showing them in a loop would hold the whole window).
                     WebEvent::ScriptDialog { ask, kind, message, text, .. } => {
                         if tab.dialogs_stopped.get() {
-                            tab.web.answer(ask, false, "");
+                            // Leaving a page whose dialogs were stopped is allowed
+                            // (answering "stay" would trap the tab on it, unseen).
+                            let leave = kind == vergence_protocol::web::DialogKind::BeforeUnload;
+                            tab.web.answer(ask, leave, "");
                             continue;
                         }
                         let now = std::time::Instant::now();

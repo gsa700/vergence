@@ -1699,6 +1699,18 @@ impl Service {
                     continue;
                 }
                 Change::DownloadDone(d, path, error) => {
+                    // A download is the person's file, not Navigate's data: the
+                    // modes their session would give it (the service's own
+                    // umask is owner-only).
+                    if error.is_empty() && !path.is_empty() {
+                        use std::os::unix::fs::PermissionsExt;
+                        let mode = 0o666 & !SESSION_UMASK.load(std::sync::atomic::Ordering::Relaxed);
+                        if let Ok(m) = std::fs::symlink_metadata(path)
+                            && m.is_file()
+                        {
+                            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+                        }
+                    }
                     if let Some(s) = self.downloads.remove(d) {
                         out.push((
                             s.program,
@@ -2165,6 +2177,9 @@ fn new_session(paths: &Paths) -> bool {
 /// screening (eBay) refuse it as a robot's.
 const TLS_PRIORITY: &str = "PFS:-VERS-TLS1.0:-VERS-TLS1.1:-VERS-DTLS-ALL:-DHE-RSA:-DHE-DSS";
 
+/// The umask the service was started with (downloads get its modes).
+static SESSION_UMASK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0o022);
+
 unsafe extern "C" {
     fn umask(mask: u32) -> u32;
     fn getuid() -> u32;
@@ -2193,7 +2208,8 @@ fn main() {
     // Everything this service and WebKit make is the person's alone (the
     // socket from the moment it is bound, site data, cookies).
     // SAFETY: umask takes a mask and cannot fail.
-    unsafe { umask(0o077) };
+    let session = unsafe { umask(0o077) };
+    SESSION_UMASK.store(session, std::sync::atomic::Ordering::Relaxed);
     if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
         tighten(&[home.join(".local/share/wpe"), home.join(".cache/wpe"), home.join(".local/share/vergence/web")]);
     }
