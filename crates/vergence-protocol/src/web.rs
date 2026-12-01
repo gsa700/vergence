@@ -72,7 +72,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -600,6 +600,23 @@ pub enum WebRequest {
         site: String,
         allow: bool,
     },
+    /// The view in sight, or not (a tab in back) (version 13): a page out of
+    /// sight is hidden to WebKit, its animations stopped and its timers slowed.
+    Shown {
+        view: u32,
+        shown: bool,
+    },
+}
+
+impl WebRequest {
+    /// The oldest version of the service that understands this request
+    /// (sent to an older one, it would end the connection).
+    pub fn since(&self) -> u32 {
+        match self {
+            WebRequest::Shown { .. } => 13,
+            _ => OLDEST,
+        }
+    }
 }
 
 /// The most of a person's own filters kept (well inside a frame).
@@ -787,6 +804,7 @@ mod op {
     pub const UNWATCH: u16 = 42;
     pub const CHECK_WATCHES: u16 = 43;
     pub const SEEN_WATCHES: u16 = 44;
+    pub const SHOWN: u16 = 45;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -987,6 +1005,11 @@ impl WebRequest {
                 e
             }
             WebRequest::LeaveFullscreen { view } => view_only(op::LEAVE_FULLSCREEN, *view),
+            WebRequest::Shown { view, shown } => {
+                let mut e = Encoder::frame(op::SHOWN);
+                e.u32(*view).bool(*shown);
+                e
+            }
             WebRequest::SetSiteAutoplay { site, allow } => {
                 let mut e = Encoder::frame(op::SET_SITE_AUTOPLAY);
                 e.str(site).bool(*allow);
@@ -1066,6 +1089,7 @@ impl WebRequest {
             op::SEEN_WATCHES => WebRequest::SeenWatches,
             op::MUTE => WebRequest::Mute { view: d.u32()?, muted: d.bool()? },
             op::LEAVE_FULLSCREEN => WebRequest::LeaveFullscreen { view: d.u32()? },
+            op::SHOWN => WebRequest::Shown { view: d.u32()?, shown: d.bool()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1807,6 +1831,7 @@ mod tests {
             WebRequest::SiteDataStatus,
             WebRequest::BlockedReport,
             WebRequest::Mute { view: 1, muted: true },
+            WebRequest::Shown { view: 1, shown: false },
             WebRequest::LeaveFullscreen { view: 1 },
             WebRequest::SetSiteAutoplay { site: "video.example".into(), allow: true },
             WebRequest::SaveDownload { download: 3, path: "/home/u/Downloads/a b.zip".into() },

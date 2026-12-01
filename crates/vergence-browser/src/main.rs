@@ -56,6 +56,8 @@ mod cmd {
     pub const ZOOM_OUT: u32 = 10;
     pub const ZOOM_RESET: u32 = 11;
     pub const FULLSCREEN: u32 = 12;
+    pub const NEXT_TAB: u32 = 13;
+    pub const PREVIOUS_TAB: u32 = 14;
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +146,8 @@ struct Tab {
     /// has loaded nothing, so no web process runs for it and nothing is
     /// fetched).
     start: bool,
+    /// Whether its page was last told it is in sight (None: not yet told).
+    shown: Cell<Option<bool>>,
 }
 
 struct Navigate {
@@ -298,6 +302,17 @@ impl Navigate {
     /// A new tab, in front or behind the one in front (a link opened with
     /// Ctrl held or the middle button: the page stays where it is).
     fn open_tab_at(&mut self, uri: Option<&str>, front: bool) {
+        // A full window says so (the server keeps a region for each tab, up
+        // to 256 a window), rather than a tab that never shows its page.
+        if self.tabs.len() >= MAX_TABS {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == self.front) {
+                t.warning = Some((
+                    format!("This window holds {MAX_TABS} tabs. Close some, or open a new window."),
+                    std::time::Instant::now(),
+                ));
+            }
+            return;
+        }
         // A tab's pages gather into trails (a private window's would not).
         let web = WebView::new(Policy { trails: true, ..Policy::default() });
         web.offer_watch(true);
@@ -349,6 +364,7 @@ impl Navigate {
             dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
             downloads: Vec::new(),
             page_host: String::new(),
+            shown: Cell::new(None),
         });
         if front {
             self.front = id;
@@ -879,6 +895,8 @@ const WARNING_FOR: std::time::Duration = std::time::Duration::from_secs(15);
 /// second (a page's burst from one click; a person's own Ctrl-clicks come
 /// seconds apart), files downloaded in 30 s; a second dialog in 10 s offers
 /// to stop them.
+/// The most tabs a window holds (inside the server's 256 regions a window).
+const MAX_TABS: usize = 250;
 const TABS_A_WHILE: (usize, std::time::Duration) = (3, std::time::Duration::from_secs(1));
 const DOWNLOADS_A_WHILE: (usize, std::time::Duration) = (5, std::time::Duration::from_secs(30));
 const DIALOGS_WHILE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -955,6 +973,221 @@ fn desktop_text() -> String {
     dir.and_then(|d| std::fs::read_to_string(d.join("vergence/desktop.toml")).ok()).unwrap_or_default()
 }
 
+impl Navigate {
+    /// The front tab's page in sight, every other tab's hidden (WebKit stops a
+    /// hidden page's animation frames and slows its timers: a hundred tabs in
+    /// back cost next to nothing); told only when it changes.
+    fn show_front(&self) {
+        for t in &self.tabs {
+            let shown = t.id == self.front;
+            if t.shown.get() != Some(shown) {
+                t.shown.set(Some(shown));
+                t.web.set_shown(shown);
+            }
+        }
+    }
+
+    /// Tab `id` brought to the front.
+    fn choose_tab(&mut self, id: u32) {
+        self.front = id;
+        self.panel = false;
+        self.show_front_address();
+        self.throb = Throb::Still;
+        // The chosen tab's page takes the keyboard (not one hidden
+        // behind it); its address field does on the start page.
+        if let Some(t) = self.front_tab() {
+            let start = t.start;
+            t.web.take_keys(!start);
+            if start {
+                t.web.blocked_report();
+                t.web.trails("");
+                t.web.watches();
+            }
+            self.to_address = start;
+        }
+        self.show_front();
+    }
+
+    /// The tab `step` places along from the front one, round the ends.
+    fn step_tab(&mut self, step: isize) {
+        let n = self.tabs.len() as isize;
+        let Some(i) = self.tabs.iter().position(|t| t.id == self.front) else { return };
+        if n > 1 {
+            let id = self.tabs[(i as isize + step).rem_euclid(n) as usize].id;
+            self.choose_tab(id);
+        }
+    }
+
+    fn update_for(&mut self, message: Msg, window: &mut Window) {
+        let web = self.front_tab().map(|t| t.web.clone());
+        match message {
+            Msg::Back => web.iter().for_each(WebView::back),
+            Msg::Forward => web.iter().for_each(WebView::forward),
+            Msg::Reload => web.iter().for_each(WebView::reload),
+            Msg::Stop => web.iter().for_each(WebView::stop),
+            Msg::Address(a) => {
+                self.address = a;
+                self.typing = true;
+            }
+            Msg::Go => {
+                self.leave_start();
+                if !self.address.trim().is_empty() {
+                    self.count_hint(|h| h.searches = h.searches.saturating_add(1));
+                }
+                let uri = to_uri(&self.address);
+                let front = self.front;
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
+                    tab.start = false;
+                }
+                if let Some(w) = web {
+                    w.load(&uri);
+                    // Typing goes to the page from now on.
+                    w.take_keys(true);
+                }
+                self.address = uri;
+                self.typing = false;
+                self.let_go = true;
+                self.panel = false;
+            }
+            // The menu: the server's, with Navigate's commands, at the button.
+            Msg::Menu => window.context_menu(self.size.0 - 2.0 * TOOL, BAR_H),
+            Msg::Shield => {
+                self.panel = !self.panel;
+                if self.panel {
+                    self.count_hint(|h| h.shield = h.shield.saturating_add(1));
+                }
+                // The keyboard to the window while the panel is open (Escape
+                // closes it), whether the shield was clicked or pressed by an agent.
+                if self.panel
+                    && let Some(w) = web
+                {
+                    w.take_keys(false);
+                }
+            }
+            Msg::Protect(on) => {
+                web.iter().for_each(|w| w.set_protection(on));
+                self.just_on = on;
+            }
+            Msg::Resume(id) => {
+                self.leave_start();
+                let front = self.front;
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
+                    tab.start = false;
+                    tab.web.resume_trail(id);
+                    tab.web.take_keys(true);
+                }
+                self.typing = false;
+                self.let_go = true;
+                self.renaming = None;
+            }
+            Msg::CloseTrail(id) => {
+                if let Some(w) = web {
+                    w.close_trail(id);
+                    w.trails("");
+                    if !self.trail_query.trim().is_empty() {
+                        w.trails(self.trail_query.trim());
+                    }
+                }
+                if self.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
+                    self.renaming = None;
+                }
+            }
+            Msg::Rename(id) => {
+                self.renaming = Some((id, String::new()));
+                self.to_rename = true;
+            }
+            Msg::RenameText(text) => {
+                if let Some((_, t)) = &mut self.renaming {
+                    *t = text;
+                }
+            }
+            // An empty name: named from its pages again.
+            Msg::RenameDone => {
+                if let (Some((id, name)), Some(w)) = (self.renaming.take(), web) {
+                    w.rename_trail(id, name.trim());
+                    w.trails("");
+                }
+                self.to_address = true;
+            }
+            Msg::FindTrails(words) => {
+                self.trail_query = words;
+                let q = self.trail_query.trim();
+                if !q.is_empty()
+                    && let Some(w) = web
+                {
+                    w.trails(q);
+                }
+            }
+            Msg::OpenWatched(uri) => {
+                self.leave_start();
+                let front = self.front;
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
+                    tab.start = false;
+                    tab.web.load(&uri);
+                    tab.web.take_keys(true);
+                }
+                self.address = uri;
+                self.typing = false;
+                self.let_go = true;
+            }
+            Msg::SetWatch(id, every, notify) => web.iter().for_each(|w| w.set_watch(id, every, notify)),
+            Msg::Unwatch(id) => web.iter().for_each(|w| w.unwatch(id)),
+            Msg::CheckNow => web.iter().for_each(WebView::check_watches),
+            Msg::ZoomReset => self.zoom_front(None),
+            Msg::WatchList => self.watch_list = !self.watch_list,
+            Msg::CloseNote(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.note = None;
+                    tab.warning = None;
+                }
+            }
+            Msg::ReportSites => {
+                self.sites_open = !self.sites_open;
+                // Counted again as it opens.
+                web.iter().for_each(WebView::blocked_report);
+            }
+            Msg::ProtectSite(site, on) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.set_site_protection(&site, on);
+                }
+            }
+            Msg::UpdateLists => web.iter().for_each(WebView::update_lists),
+            Msg::KeepData(site, keep) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.set_site_data(&site, Some(keep));
+                }
+            }
+            Msg::ForgetSite(site) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.forget_site(&site);
+                }
+            }
+            Msg::ForgetPermission(site, kind) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.forget_permission(&site, &kind);
+                }
+            }
+            Msg::CloseUnplayable(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.unplayable = None;
+                    tab.unplayable_closed = true;
+                }
+            }
+            Msg::Autoplay(site, allow) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.set_site_autoplay(&site, allow);
+                }
+            }
+            Msg::Permit(id, ask, yes) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.asks.retain(|a| a.id != ask);
+                    tab.web.answer_and_remember(ask, yes);
+                }
+            }
+        }
+    }
+}
+
 impl Program for Navigate {
     type Message = Msg;
 
@@ -1005,6 +1238,20 @@ impl Program for Navigate {
                 self.to_address = t.start;
             }
             return Some(true);
+        }
+        // Tabs by keys: Ctrl+Tab and Ctrl+Page Down on, with Shift or Page Up back.
+        if modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+            let id = match *sym {
+                0xff09 | 0xfe20 if modifiers.shift || *sym == 0xfe20 => Some(cmd::PREVIOUS_TAB),
+                0xff09 => Some(cmd::NEXT_TAB),
+                0xff56 if !modifiers.shift => Some(cmd::NEXT_TAB),
+                0xff55 if !modifiers.shift => Some(cmd::PREVIOUS_TAB),
+                _ => None,
+            };
+            if let Some(id) = id {
+                self.command(id, window);
+                return Some(true);
+            }
         }
         if !modifiers.ctrl || modifiers.alt || modifiers.logo || modifiers.shift {
             return None;
@@ -1071,24 +1318,7 @@ impl Program for Navigate {
                     t.web.mute(!muted);
                 }
             }
-            TabEvent::Chosen(id) => {
-                self.front = id;
-                self.panel = false;
-                self.show_front_address();
-                self.throb = Throb::Still;
-                // The chosen tab's page takes the keyboard (not one hidden
-                // behind it); its address field does on the start page.
-                if let Some(t) = self.front_tab() {
-                    let start = t.start;
-                    t.web.take_keys(!start);
-                    if start {
-                        t.web.blocked_report();
-                        t.web.trails("");
-                        t.web.watches();
-                    }
-                    self.to_address = start;
-                }
-            }
+            TabEvent::Chosen(id) => self.choose_tab(id),
             TabEvent::Close(id) => self.close_tab(id, window),
             TabEvent::CloseOthers(id) => {
                 self.tabs.retain(|t| t.id == id);
@@ -1265,172 +1495,8 @@ impl Program for Navigate {
     }
 
     fn update(&mut self, message: Msg, window: &mut Window) {
-        let web = self.front_tab().map(|t| t.web.clone());
-        match message {
-            Msg::Back => web.iter().for_each(WebView::back),
-            Msg::Forward => web.iter().for_each(WebView::forward),
-            Msg::Reload => web.iter().for_each(WebView::reload),
-            Msg::Stop => web.iter().for_each(WebView::stop),
-            Msg::Address(a) => {
-                self.address = a;
-                self.typing = true;
-            }
-            Msg::Go => {
-                self.leave_start();
-                if !self.address.trim().is_empty() {
-                    self.count_hint(|h| h.searches = h.searches.saturating_add(1));
-                }
-                let uri = to_uri(&self.address);
-                let front = self.front;
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
-                    tab.start = false;
-                }
-                if let Some(w) = web {
-                    w.load(&uri);
-                    // Typing goes to the page from now on.
-                    w.take_keys(true);
-                }
-                self.address = uri;
-                self.typing = false;
-                self.let_go = true;
-                self.panel = false;
-            }
-            // The menu: the server's, with Navigate's commands, at the button.
-            Msg::Menu => window.context_menu(self.size.0 - 2.0 * TOOL, BAR_H),
-            Msg::Shield => {
-                self.panel = !self.panel;
-                if self.panel {
-                    self.count_hint(|h| h.shield = h.shield.saturating_add(1));
-                }
-                // The keyboard to the window while the panel is open (Escape
-                // closes it), whether the shield was clicked or pressed by an agent.
-                if self.panel
-                    && let Some(w) = web
-                {
-                    w.take_keys(false);
-                }
-            }
-            Msg::Protect(on) => {
-                web.iter().for_each(|w| w.set_protection(on));
-                self.just_on = on;
-            }
-            Msg::Resume(id) => {
-                self.leave_start();
-                let front = self.front;
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
-                    tab.start = false;
-                    tab.web.resume_trail(id);
-                    tab.web.take_keys(true);
-                }
-                self.typing = false;
-                self.let_go = true;
-                self.renaming = None;
-            }
-            Msg::CloseTrail(id) => {
-                if let Some(w) = web {
-                    w.close_trail(id);
-                    w.trails("");
-                    if !self.trail_query.trim().is_empty() {
-                        w.trails(self.trail_query.trim());
-                    }
-                }
-                if self.renaming.as_ref().is_some_and(|(r, _)| *r == id) {
-                    self.renaming = None;
-                }
-            }
-            Msg::Rename(id) => {
-                self.renaming = Some((id, String::new()));
-                self.to_rename = true;
-            }
-            Msg::RenameText(text) => {
-                if let Some((_, t)) = &mut self.renaming {
-                    *t = text;
-                }
-            }
-            // An empty name: named from its pages again.
-            Msg::RenameDone => {
-                if let (Some((id, name)), Some(w)) = (self.renaming.take(), web) {
-                    w.rename_trail(id, name.trim());
-                    w.trails("");
-                }
-                self.to_address = true;
-            }
-            Msg::FindTrails(words) => {
-                self.trail_query = words;
-                let q = self.trail_query.trim();
-                if !q.is_empty()
-                    && let Some(w) = web
-                {
-                    w.trails(q);
-                }
-            }
-            Msg::OpenWatched(uri) => {
-                self.leave_start();
-                let front = self.front;
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
-                    tab.start = false;
-                    tab.web.load(&uri);
-                    tab.web.take_keys(true);
-                }
-                self.address = uri;
-                self.typing = false;
-                self.let_go = true;
-            }
-            Msg::SetWatch(id, every, notify) => web.iter().for_each(|w| w.set_watch(id, every, notify)),
-            Msg::Unwatch(id) => web.iter().for_each(|w| w.unwatch(id)),
-            Msg::CheckNow => web.iter().for_each(WebView::check_watches),
-            Msg::ZoomReset => self.zoom_front(None),
-            Msg::WatchList => self.watch_list = !self.watch_list,
-            Msg::CloseNote(id) => {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.note = None;
-                    tab.warning = None;
-                }
-            }
-            Msg::ReportSites => {
-                self.sites_open = !self.sites_open;
-                // Counted again as it opens.
-                web.iter().for_each(WebView::blocked_report);
-            }
-            Msg::ProtectSite(site, on) => {
-                if let Some(w) = web.filter(|_| !site.is_empty()) {
-                    w.set_site_protection(&site, on);
-                }
-            }
-            Msg::UpdateLists => web.iter().for_each(WebView::update_lists),
-            Msg::KeepData(site, keep) => {
-                if let Some(w) = web.filter(|_| !site.is_empty()) {
-                    w.set_site_data(&site, Some(keep));
-                }
-            }
-            Msg::ForgetSite(site) => {
-                if let Some(w) = web.filter(|_| !site.is_empty()) {
-                    w.forget_site(&site);
-                }
-            }
-            Msg::ForgetPermission(site, kind) => {
-                if let Some(w) = web.filter(|_| !site.is_empty()) {
-                    w.forget_permission(&site, &kind);
-                }
-            }
-            Msg::CloseUnplayable(id) => {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.unplayable = None;
-                    tab.unplayable_closed = true;
-                }
-            }
-            Msg::Autoplay(site, allow) => {
-                if let Some(w) = web.filter(|_| !site.is_empty()) {
-                    w.set_site_autoplay(&site, allow);
-                }
-            }
-            Msg::Permit(id, ask, yes) => {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.asks.retain(|a| a.id != ask);
-                    tab.web.answer_and_remember(ask, yes);
-                }
-            }
-        }
+        self.update_for(message, window);
+        self.show_front();
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
@@ -1630,6 +1696,9 @@ impl Program for Navigate {
         // A page on another site: that site's zoom.
         self.apply_zooms();
         self.settings_link();
+        // Tabs opened or closed by pages (and those opened at start): only the
+        // front one in sight.
+        self.show_front();
         // The title, the tabs' names and the toolbar follow the pages.
         window.redraw();
         true
@@ -1715,6 +1784,10 @@ impl Program for Navigate {
                 C::role(cmd::NEW_TAB, Role::NewTab).featured(),
                 C::role(cmd::NEW_WINDOW, Role::NewWindow),
                 C::role(cmd::CLOSE_TAB, Role::CloseTab),
+                // Both of the usual keys, where Navigate has the keyboard or a
+                // page does.
+                C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab) },
+                C { keys: "Ctrl+Page Up, Ctrl+Shift+Tab".into(), ..C::role(cmd::PREVIOUS_TAB, Role::PreviousTab) },
                 C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
                 C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
                 C::own(cmd::WATCH, "View", "Watch This Page", ""),
@@ -1732,6 +1805,8 @@ impl Program for Navigate {
         match id {
             cmd::NEW_TAB => self.open_tab(None),
             cmd::CLOSE_TAB => self.close_tab(self.front, window),
+            cmd::NEXT_TAB => self.step_tab(1),
+            cmd::PREVIOUS_TAB => self.step_tab(-1),
             cmd::NEW_WINDOW => {
                 if let Ok(me) = std::env::current_exe() {
                     let _ = std::process::Command::new(me).spawn();
@@ -1786,6 +1861,7 @@ impl Program for Navigate {
             _ => {}
         }
         self.check_fullscreen(window);
+        self.show_front();
         window.redraw();
     }
 

@@ -38,7 +38,8 @@ pub fn key_name(sym: u32) -> Option<String> {
         0xff1b => "Escape".into(),
         0xffff => "Delete".into(),
         0xff0d => "Return".into(),
-        0xff09 => "Tab".into(),
+        // Shift+Tab arrives as ISO_Left_Tab: the same key.
+        0xff09 | 0xfe20 => "Tab".into(),
         0xff08 => "BackSpace".into(),
         0xff50 => "Home".into(),
         0xff57 => "End".into(),
@@ -52,12 +53,17 @@ pub fn key_name(sym: u32) -> Option<String> {
     })
 }
 
-/// Whether keys written as a menu writes them ("Ctrl+Shift+S", "Ctrl++") are
-/// this key with these modifiers.
+/// Whether keys written as a menu writes them ("Ctrl+Shift+S", "Ctrl++";
+/// several, "Ctrl+Page Down, Ctrl+Tab") are this key with these modifiers.
+/// A key's name may be written with a space or an underscore ("Page Down").
 fn matches(keys: &str, key: &str, mods: Mods) -> bool {
+    if keys.contains(", ") {
+        return keys.split(", ").any(|k| matches(k, key, mods));
+    }
     if keys.is_empty() {
         return false;
     }
+    let key = &key.replace('_', " ");
     // "Ctrl++": the key is "+" itself.
     let (head, last) = match keys.strip_suffix("++") {
         Some(h) => (h, "+"),
@@ -76,7 +82,8 @@ fn matches(keys: &str, key: &str, mods: Mods) -> bool {
             _ => return false,
         }
     }
-    (ctrl, alt, shift, logo) == (mods.ctrl, mods.alt, mods.shift, mods.logo) && last.eq_ignore_ascii_case(key)
+    (ctrl, alt, shift, logo) == (mods.ctrl, mods.alt, mods.shift, mods.logo)
+        && last.replace('_', " ").eq_ignore_ascii_case(key)
 }
 
 #[cfg(test)]
@@ -106,6 +113,16 @@ mod tests {
         assert_eq!(command_for_key(&c, false, 0x72, mods(true, false)), Some(3)); // Ctrl+R
         assert_eq!(command_for_key(&c, false, 0x6c, mods(true, false)), Some(4)); // Ctrl+L
         assert_eq!(command_for_key(&c, false, 0xffc8, mods(false, false)), Some(6)); // F11
+    }
+
+    #[test]
+    fn tabs_by_either_key() {
+        let mut next = Command::role(7, Role::NextTab);
+        next.keys = "Ctrl+Page Down, Ctrl+Tab".into();
+        let c = vec![next, Command::role(8, Role::PreviousTab)];
+        assert_eq!(command_for_key(&c, false, 0xff56, mods(true, false)), Some(7)); // Ctrl+Page Down
+        assert_eq!(command_for_key(&c, false, 0xff09, mods(true, false)), Some(7)); // Ctrl+Tab
+        assert_eq!(command_for_key(&c, false, 0xff55, mods(true, false)), Some(8)); // the role's own Ctrl+Page Up
     }
 
     #[test]

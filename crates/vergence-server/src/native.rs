@@ -78,8 +78,9 @@ use vergence_seat::keyboard::Mods;
 
 /// Most windows one client may have open.
 const MAX_WINDOWS: usize = 64;
-/// The most regions one window may have for others to fill.
-const MAX_REGIONS: usize = 16;
+/// The most regions one window may have for others to fill (a browser's
+/// tabs each keep one; a tab in back's is of no size and costs nothing drawn).
+const MAX_REGIONS: usize = 256;
 
 /// A region of a native window another program fills (web milestone 2).
 #[derive(Clone)]

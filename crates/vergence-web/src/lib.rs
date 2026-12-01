@@ -424,6 +424,14 @@ impl WebView {
         }
     }
 
+    /// In sight or not (a tab in back): WebKit takes a page that is not
+    /// visible as hidden (document.hidden, no animation frames, timers slowed,
+    /// nothing drawn); its sound plays on.
+    pub fn set_shown(&self, shown: bool) {
+        // SAFETY: our view.
+        unsafe { (lib().wpe_view_set_visible)(self.view, shown as ffi::Gboolean) }
+    }
+
     pub fn set_muted(&self, muted: bool) {
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_set_is_muted)(self.web, muted as c_int) }

@@ -360,6 +360,12 @@ unsafe extern "C" fn view_toplevel_changed(view: GPointer, _: GPointer, _: GPoin
             (lib.wpe_view_resized)(view, w, h);
         }
         (lib.wpe_view_map)(view);
+        // Hidden before it was mapped (a tab opened in back): WebKit was not
+        // yet listening, so it is said again now that it is.
+        if (lib.wpe_view_get_visible)(view) == 0 {
+            (lib.wpe_view_set_visible)(view, 1);
+            (lib.wpe_view_set_visible)(view, 0);
+        }
     }
 }
 

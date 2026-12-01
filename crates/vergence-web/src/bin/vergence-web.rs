@@ -799,6 +799,7 @@ impl Service {
             | WebRequest::Choose { view, .. }
             | WebRequest::Answer { view, .. }
             | WebRequest::Mute { view, .. }
+            | WebRequest::Shown { view, .. }
             | WebRequest::LeaveFullscreen { view } => *view,
             WebRequest::Load { view, .. }
             | WebRequest::LoadHtml { view, .. }
@@ -873,6 +874,7 @@ impl Service {
             WebRequest::Stop { .. } => v.web.stop(),
             WebRequest::Zoom { level, text_only, .. } => v.web.set_zoom(level, text_only),
             WebRequest::Mute { muted, .. } => v.web.set_muted(muted),
+            WebRequest::Shown { shown, .. } => v.web.set_shown(shown),
             WebRequest::LeaveFullscreen { .. } => v.web.leave_fullscreen(),
             WebRequest::TopInset { points, .. } => {
                 if !v.web.set_top_inset(points) && !self.no_inset_said {

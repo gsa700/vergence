@@ -254,6 +254,8 @@ calls! {
     wpe_view_get_toplevel: unsafe extern "C" fn(GPointer) -> GPointer;
     wpe_view_resized: unsafe extern "C" fn(GPointer, c_int, c_int);
     wpe_view_map: unsafe extern "C" fn(GPointer);
+    wpe_view_set_visible: unsafe extern "C" fn(GPointer, Gboolean);
+    wpe_view_get_visible: unsafe extern "C" fn(GPointer) -> Gboolean;
     wpe_view_focus_in: unsafe extern "C" fn(GPointer);
     wpe_view_focus_out: unsafe extern "C" fn(GPointer);
     wpe_view_buffer_rendered: unsafe extern "C" fn(GPointer, GPointer);

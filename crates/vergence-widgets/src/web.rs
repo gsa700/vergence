@@ -219,6 +219,10 @@ impl WebView {
         let shared = inner.shared.clone();
         drop(inner);
         let mut conn = shared.conn.lock().unwrap_or_else(|e| e.into_inner());
+        // A request an older service would not understand is not sent to it.
+        if conn.as_ref().is_some_and(|c| c.version < r.since()) {
+            return;
+        }
         if let Some(c) = conn.as_mut()
             && c.send(&r).is_err()
         {
@@ -300,6 +304,11 @@ impl WebView {
     /// A remembered permission taken back: `site` asks again next time.
     pub fn forget_permission(&self, site: &str, kind: &str) {
         self.ask(WebRequest::ForgetPermission { site: site.into(), kind: kind.into() });
+    }
+
+    /// The view in sight, or not (a tab in back): its page hidden to WebKit.
+    pub fn set_shown(&self, shown: bool) {
+        self.ask(WebRequest::Shown { view: VIEW, shown });
     }
 
     /// The view's sound muted, or not.
@@ -536,7 +545,9 @@ impl WebView {
         let Some(c) = conn.as_mut() else { return };
         let mut ok = c.send(&WebRequest::Open { view: VIEW, token, policy: inner.policy.clone() }).is_ok();
         for r in std::mem::take(&mut inner.queued) {
-            ok = ok && c.send(&r).is_ok();
+            if c.version >= r.since() {
+                ok = ok && c.send(&r).is_ok();
+            }
         }
         if !ok {
             *conn = None;

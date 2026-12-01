@@ -386,8 +386,9 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(45) {
+        match rng.below(46) {
             39 => WebRequest::Watch { view, part: rng.below(2) == 0 },
+            45 => WebRequest::Shown { view, shown: rng.below(2) == 0 },
             40 => WebRequest::Watches,
             41 => WebRequest::SetWatch {
                 watch: rng.next(),
