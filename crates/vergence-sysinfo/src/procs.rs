@@ -8,8 +8,9 @@
 //! [`Processes::sample`] is meant to run about once a second, off a
 //! window's thread: it keeps the last reading to turn totals into rates.
 
+use crate::drm::{self, GpuUse};
 use crate::{CoreKind, Topology};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Instant;
 
 /// What a process is doing, in the letters ps and htop use.
@@ -133,6 +134,9 @@ pub struct Process {
     pub performance_ms: u64,
     pub efficiency_ms: u64,
     pub plain_ms: u64,
+    /// Its GPU use (Linux, a driver that keeps statistics, a process the
+    /// reader may look into); None otherwise.
+    pub gpu: Option<GpuUse>,
 }
 
 impl Process {
@@ -456,6 +460,31 @@ struct Kept {
     plain_ms: u64,
     name: String,
     command: String,
+    gpu: drm::Meter,
+    /// Its GPU device file descriptors, looked for every few readings.
+    gpu_fds: Option<Vec<u32>>,
+    gpu_look: u32,
+}
+
+/// How many readings apart a process's file descriptors are looked through
+/// for GPU devices (a program opens its GPU once, near its start).
+const GPU_LOOK_EVERY: u32 = 5;
+
+#[cfg(target_os = "linux")]
+fn gpu_clients(pid: u32, k: &mut Kept) -> Vec<drm::Client> {
+    if k.gpu_look == 0 {
+        k.gpu_fds = drm::gpu_fds(&pid.to_string());
+    }
+    k.gpu_look = (k.gpu_look + 1) % GPU_LOOK_EVERY;
+    match &k.gpu_fds {
+        Some(fds) if !fds.is_empty() => drm::clients(&pid.to_string(), fds),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn gpu_clients(_pid: u32, _k: &mut Kept) -> Vec<drm::Client> {
+    Vec::new()
 }
 
 /// A thread's processor time since the last reading, split by the kind of
@@ -535,23 +564,23 @@ impl Processes {
         if raws.iter().any(|r| !self.users.contains_key(&r.uid)) {
             self.users = parse_passwd(&std::fs::read_to_string("/etc/passwd").unwrap_or_default());
         }
-        let mut seen = HashSet::new();
         let mut out = Vec::with_capacity(raws.len());
+        let mut kept = HashMap::with_capacity(raws.len());
         for r in raws {
-            seen.insert(r.pid);
-            let prev = self.kept.get(&r.pid).filter(|k| k.started == r.started);
-            let new_here = prev.is_none() && !first;
-            let mut k = prev.cloned().unwrap_or_default();
-            if prev.is_none() {
+            // Taken out and put back: what is not put back has ended.
+            let prev = self.kept.remove(&r.pid).filter(|k| k.started == r.started);
+            let known = prev.is_some();
+            let new_here = !known && !first;
+            let mut k = prev.unwrap_or_else(|| {
                 let args = os::args(r.pid);
-                k = Kept {
+                Kept {
                     started: r.started,
                     name: display_name(&r.comm, &args),
                     command: args.join(" "),
                     ..Default::default()
-                };
-            }
-            let d_cpu = if prev.is_some() || new_here { r.cpu_ms.saturating_sub(k.cpu_ms) } else { 0 };
+                }
+            });
+            let d_cpu = if known || new_here { r.cpu_ms.saturating_sub(k.cpu_ms) } else { 0 };
             let (mut np, mut ne) = (0, 0);
             if let Some(tc) = &r.thread_cpus {
                 let (p, e, n) = split_by_kind(&k.threads, tc, &self.kinds, first);
@@ -574,6 +603,8 @@ impl Processes {
             let (dr, dw) = if disk_now.is_some() && first { (Some(0), Some(0)) } else { (dr, dw) };
             k.disk = disk_now;
             k.cpu_ms = r.cpu_ms;
+            let clients = gpu_clients(r.pid, &mut k);
+            let gpu = k.gpu.update(&clients, secs);
             out.push(Process {
                 pid: r.pid,
                 ppid: r.ppid,
@@ -599,10 +630,11 @@ impl Processes {
                 performance_ms: k.performance_ms,
                 efficiency_ms: k.efficiency_ms,
                 plain_ms: k.plain_ms,
+                gpu,
             });
-            self.kept.insert(r.pid, k);
+            kept.insert(r.pid, k);
         }
-        self.kept.retain(|pid, _| seen.contains(pid));
+        self.kept = kept;
         out
     }
 
@@ -995,6 +1027,7 @@ mod tests {
             performance_ms: 30,
             efficiency_ms: 10,
             plain_ms: 0,
+            gpu: None,
         };
         assert_eq!(p.kind_now(), "P");
         assert_eq!(p.kind_overall(), "P+E");

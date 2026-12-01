@@ -1,5 +1,5 @@
 //! Prints the busiest processes twice a second apart, as the process list
-//! will read them: `cargo run -p vergence-sysinfo --example procs [count]`.
+//! will read them, with GPU use where the system keeps it: `cargo run -p vergence-sysinfo --example procs [count]`.
 
 use vergence_sysinfo::{bytes_text, procs::Processes, topology};
 
@@ -18,7 +18,7 @@ fn main() {
     );
     for p in list.iter().take(n) {
         println!(
-            "{:>7} {:<10.10} {:>3} {:>3} {:>2} {:>6.1} {:>9} {:>4} {:>4} {:>9}  {}{}",
+            "{:>7} {:<10.10} {:>3} {:>3} {:>2} {:>6.1} {:>9} {:>4} {:>4} {:>9} {:>5} {:>8} {:>9}  {}{}",
             p.pid,
             p.user,
             p.priority,
@@ -29,6 +29,9 @@ fn main() {
             p.threads,
             p.kind_now(),
             p.performance_share().map_or("-".into(), |s| format!("{:.0}%", s * 100.0)),
+            p.gpu.as_ref().map_or("-".into(), |g| format!("{:.1}", g.percent)),
+            p.gpu.as_ref().map_or("-".into(), |g| format!("{:.1}s", g.ms as f64 / 1000.0)),
+            p.gpu.as_ref().map_or("-".into(), |g| bytes_text(g.memory)),
             if p.kernel { "[" } else { "" },
             if p.kernel { format!("{}]", p.name) } else { p.name.clone() },
         );
@@ -36,4 +39,10 @@ fn main() {
     let kernel = list.iter().filter(|p| p.kernel).count();
     let threads: u32 = list.iter().map(|p| p.threads).sum();
     println!("{} processes ({kernel} kernel), {threads} threads; read in {took:?}", list.len());
+    for p in list.iter().filter(|p| p.gpu.is_some()) {
+        let g = p.gpu.as_ref().unwrap();
+        let engines: Vec<String> =
+            g.engines.iter().map(|e| format!("{} {:.1}% {:.1}s", e.word, e.percent, e.ms as f64 / 1000.0)).collect();
+        println!("  GPU {} {} ({}): {}", p.pid, p.name, g.driver, engines.join(", "));
+    }
 }

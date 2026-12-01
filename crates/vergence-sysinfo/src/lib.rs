@@ -14,6 +14,7 @@
 
 use std::path::Path;
 
+pub mod drm;
 pub mod procs;
 
 /// One processor's time so far: busy and in all (in the system's ticks).
