@@ -587,7 +587,10 @@ impl Server {
     }
 
     pub fn capture_pick_press(&mut self, pos: smithay::utils::Point<f64, Logical>) {
-        if self.bar_is_open() {
+        // The bar's own presses are the bar's; elsewhere, its mode's picker
+        // takes them (armed as the bar opens: the Mac's way), else a press
+        // off the bar closes it.
+        if self.bar_is_open() && (self.on_bar(pos) || self.capture_pick.is_none()) {
             return self.bar_press(pos);
         }
         let Some(p) = self.capture_pick.as_mut() else { return };
@@ -611,6 +614,7 @@ impl Server {
         let alt = self.seat.get_keyboard().is_some_and(|k| k.modifier_state().alt);
         let w = self.capture_pick_window();
         self.capture_pick = None;
+        self.bar_done();
         self.redraw_all();
         if let Some(w) = w {
             let dest = self.pick_dest(clip);
@@ -633,6 +637,7 @@ impl Server {
         let Some(start) = p.start else { return };
         let clip = p.clip;
         self.capture_pick = None;
+        self.bar_done();
         self.redraw_all();
         let r = drag_rect(start, pos);
         // A click without a drag takes nothing (as the Mac); a program that
@@ -660,6 +665,10 @@ impl Server {
             memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
         };
         let p = self.capture_pick.as_ref()?;
+        // On the bar: nothing under it lit (its buttons are what is pointed at).
+        if p.window && self.on_bar(p.now) {
+            return None;
+        }
         let (r, label) = if p.window {
             let w = self.capture_pick_window()?;
             // Its bar too (drawn above its geometry by the server).
@@ -765,7 +774,7 @@ impl Server {
             memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
         };
         let p = self.capture_pick.as_ref().filter(|p| p.window && !p.color)?;
-        if !out.to_f64().contains(p.now) {
+        if !out.to_f64().contains(p.now) || self.on_bar(p.now) {
             return None;
         }
         let (w, h) = (CAMERA.0 as f32, CAMERA.1 as f32);
@@ -1337,11 +1346,14 @@ impl Server {
             kept_mode: None,
         });
         self.bar_layout();
+        self.bar_arm();
         self.redraw_all();
     }
 
-    /// An app's Take Screenshot (bus v55): the bar, Window chosen and the
-    /// app's window `w` the one Capture takes; the other modes a click away.
+    /// An app's Take Screenshot (bus v55): the bar, Window chosen and its
+    /// picker armed at once (the window under the pointer lit, the pointer
+    /// a camera: a click takes it); Capture or Enter take the app's own
+    /// window `w`; the other modes a click away.
     pub fn bar_open_for(&mut self, w: Win) {
         self.bar_open(false);
         if let Some(b) = self.capture_bar.as_mut() {
@@ -1351,7 +1363,39 @@ impl Server {
             b.picture = None;
         }
         self.bar_layout();
+        self.bar_arm();
         self.redraw_all();
+    }
+
+    /// The bar's mode ready to use, as the Mac's: Window's picker (a click
+    /// on a window takes it) or Area's (a drag), armed beside the bar; the
+    /// screen modes wait for Capture.
+    fn bar_arm(&mut self) {
+        let Some(b) = self.capture_bar.as_ref() else { return };
+        let c = b.choices;
+        self.capture_pick = match c.mode {
+            Mode::Window | Mode::Area => Some(Pick {
+                clip: c.clip,
+                window: c.mode == Mode::Window,
+                color: false,
+                start: None,
+                now: self.pointer_location(),
+                picture: None,
+            }),
+            Mode::Screen | Mode::Screens => None,
+        };
+    }
+
+    /// The bar's pick taken: the bar goes, its choices kept.
+    fn bar_done(&mut self) {
+        if let Some(b) = self.capture_bar.take() {
+            write_choices(&kept(&b));
+        }
+    }
+
+    /// Whether `pos` is on the bar (its presses and pointer are its own).
+    pub fn on_bar(&self, pos: smithay::utils::Point<f64, Logical>) -> bool {
+        self.capture_bar.as_ref().is_some_and(|b| b.countdown.is_none() && b.rect.to_f64().contains(pos))
     }
 
     fn bar_layout(&mut self) {
@@ -1460,6 +1504,8 @@ impl Server {
     fn bar_close(&mut self) {
         if let Some(b) = self.capture_bar.take() {
             write_choices(&kept(&b));
+            // Its armed picker goes with it.
+            self.capture_pick = None;
         }
         self.redraw_all();
     }
@@ -1519,6 +1565,7 @@ impl Server {
         }
         b.picture = None;
         self.bar_layout();
+        self.bar_arm();
         self.redraw_all();
     }
 
@@ -1545,6 +1592,7 @@ impl Server {
             _ => return,
         }
         b.picture = None;
+        self.bar_arm();
         self.redraw_all();
     }
 
@@ -1567,19 +1615,23 @@ impl Server {
             return;
         }
         match c.mode {
-            Mode::Window | Mode::Area => {
-                self.capture_bar = None;
-                let now = self.pointer_location();
-                self.capture_pick = Some(Pick {
-                    clip: c.clip,
-                    window: c.mode == Mode::Window,
-                    color: false,
-                    start: None,
-                    now,
-                    picture: None,
-                });
+            // Capture (or Enter) in Window mode: the window the pointer is
+            // on, as a click there would; Area waits for its drag.
+            Mode::Window => {
+                let w = self.capture_pick_window();
+                self.capture_pick = None;
+                self.bar_done();
                 self.redraw_all();
+                if let Some(w) = w {
+                    let dest = if c.clip { Dest::Clipboard } else { Dest::Folder };
+                    if let Err(e) =
+                        self.capture_ask(Request { what: What::Window(w), dest, pointer: c.pointer, shadow: true })
+                    {
+                        tracing::info!("screenshot: {e}");
+                    }
+                }
             }
+            Mode::Area => self.bar_arm(),
             Mode::Screen | Mode::Screens if c.timer > 0 => {
                 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
                 let at = std::time::Instant::now() + std::time::Duration::from_secs(c.timer as u64);

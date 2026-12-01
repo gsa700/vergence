@@ -2,8 +2,9 @@
 # menu button (the title bar's app button is the menu); a right click on a
 # page offers Bookmark This Page, Save Page As, Take Screenshot and View
 # Page Source beside Back, Forward and Reload. Super+Shift+4 with Space
-# picks a window under a camera, not the arrow. Skipped where WebKit is not
-# installed.
+# picks a window under a camera, not the arrow; Super+Shift+5 with Window
+# last chosen is ready at once and one click takes the window. Skipped
+# where WebKit is not installed.
 scenario() {
     if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -39,5 +40,23 @@ scenario() {
     vctl key space >/dev/null; sleep 0.3
     vctl pointer $((x + 520)) $((y + 420)) >/dev/null; sleep 0.6
     shot MEM-1 camera >/dev/null; sleep 2
-    vctl key Escape >/dev/null
+    vctl key Escape >/dev/null; sleep 0.3
+
+    # Super+Shift+5 with Window last chosen: ready at once, as the Mac's:
+    # the window under the pointer lit, the camera, one click takes it.
+    state=$home/.local/state/vergence
+    mkdir -p "$state"
+    keep=$(cat "$state/screenshots" 2>/dev/null)
+    printf 'mode=window\n' >"$state/screenshots"
+    pics=$home/Pictures/Screenshots
+    before=$(find "$pics" -name '*.png' 2>/dev/null | wc -l)
+    vctl pointer $((x + 520)) $((y + 420)) >/dev/null
+    vctl key super+shift+5 >/dev/null; sleep 0.8
+    vctl pointer $((x + 530)) $((y + 430)) >/dev/null; sleep 0.4
+    shot MEM-1 bar-window >/dev/null; sleep 2
+    vctl press left >/dev/null; vctl release left >/dev/null
+    i=0; while [ "$(find "$pics" -name '*.png' 2>/dev/null | wc -l)" -le "$before" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if '[ "$(find "$pics" -name "*.png" 2>/dev/null | wc -l)" -gt "$before" ]')" "Super+Shift+5 in Window mode: one click on the window takes it"
+    # The test session's choices as they were.
+    if [ -n "$keep" ]; then printf '%s\n' "$keep" >"$state/screenshots"; else rm -f "$state/screenshots"; fi
 }

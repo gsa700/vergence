@@ -341,10 +341,14 @@ impl Server {
             Some(Target::Server(Part::Edge(_, e))) => crate::decor::edge_icon(e.into()),
             // Super+Shift+4: a crosshair for an area; for a window, a camera
             // the picker draws itself (capture.rs), the pointer hidden.
-            Some(Target::Server(Part::Capture)) if self.capture_pick.as_ref().is_some_and(|p| !p.window) => {
+            Some(Target::Server(Part::Capture))
+                if self.capture_pick.as_ref().is_some_and(|p| !p.window) && !self.on_bar(pos) =>
+            {
                 CursorIcon::Crosshair
             }
-            Some(Target::Server(Part::Capture)) if self.capture_pick.as_ref().is_some_and(|p| p.window && !p.color) => {
+            Some(Target::Server(Part::Capture))
+                if self.capture_pick.as_ref().is_some_and(|p| p.window && !p.color) && !self.on_bar(pos) =>
+            {
                 self.pointer_image.status = CursorImageStatus::Hidden;
                 return;
             }
