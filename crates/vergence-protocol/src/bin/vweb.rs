@@ -21,6 +21,9 @@
 //   trails [words] | resume <trail> | renametrail <trail> <name> | closetrail <trail>
 //   watch [part] | watches | setwatch <watch> hour|day|week on|off | unwatch <watch>
 //   checkwatches | seenwatches
+//   bookmarks [from] | bookmark <folder> <uri> [name] (folder 0: where the star saves)
+//   editbookmark <id> <uri> [name] | movebookmark <id> <folder> <index>
+//   rmbookmark <id> | newfolder <parent> <name>
 //   mute on|off | leavefullscreen | autoplay <site> on|off
 //
 // What the service says is printed, one line each: "opened", "refused
@@ -43,7 +46,9 @@
 // "trails <closed> [words]" then "  trail <id> open|closed <last>/<pages> <name>",
 // "watching <watch> <part>" or "watching failed <why>", "watches <n>" then
 // "  watch <id> <every> notify|quiet new|seen <uri> [error=<why>]" lines, and
-// "    before <text>" and "    after <text>" for a change,
+// "    before <text>" and "    after <text>" for a change, "bookmarks
+// <revision> <from>/<total> last=<folder>" then "  folder|mark <id> in
+// <parent> <uri> <name>" lines, "bookmarkschanged <revision>",
 // "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
@@ -324,6 +329,15 @@ fn main() {
                         }
                         l
                     }
+                    WebEvent::Bookmarks { revision, total, from, last_folder, items } => {
+                        let mut l = format!("bookmarks {revision} {from}/{total} last={last_folder}");
+                        for b in items {
+                            let kind = if b.folder { "folder" } else { "mark" };
+                            l.push_str(&format!("\n  {kind} {} in {} {} {}", b.id, b.parent, b.uri, b.name));
+                        }
+                        l
+                    }
+                    WebEvent::BookmarksChanged { revision } => format!("bookmarkschanged {revision}"),
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
                         say("closed");
@@ -483,6 +497,36 @@ fn request(line: &str) -> Option<WebRequest> {
                 return None;
             }
         },
+        "bookmarks" => WebRequest::Bookmarks { from: rest.trim().parse().unwrap_or(0) },
+        "bookmark" | "editbookmark" | "movebookmark" | "rmbookmark" | "newfolder" => {
+            let mut f = rest.trim().splitn(3, ' ');
+            let (a, b, c) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
+            let n = a.parse::<u64>();
+            match (word, n) {
+                ("bookmark", Ok(folder)) if !b.is_empty() => {
+                    WebRequest::AddBookmark { folder, uri: b.into(), name: c.into() }
+                }
+                ("editbookmark", Ok(id)) => WebRequest::EditBookmark { id, uri: b.into(), name: c.into() },
+                ("movebookmark", Ok(id)) => match (b.parse(), c.parse()) {
+                    (Ok(folder), Ok(index)) => WebRequest::MoveBookmark { id, folder, index },
+                    _ => {
+                        say("movebookmark <id> <folder> <index>");
+                        return None;
+                    }
+                },
+                ("rmbookmark", Ok(id)) => WebRequest::RemoveBookmark { id },
+                ("newfolder", Ok(parent)) => {
+                    let name = if c.is_empty() { b.to_string() } else { format!("{b} {c}") };
+                    WebRequest::NewFolder { parent, name }
+                }
+                _ => {
+                    say(
+                        "bookmark <folder> <uri> [name] | editbookmark <id> <uri> [name] | rmbookmark <id> | newfolder <parent> <name>",
+                    );
+                    return None;
+                }
+            }
+        }
         "watch" => WebRequest::Watch { view: VIEW, part: rest.trim() == "part" },
         "watches" => WebRequest::Watches,
         "checkwatches" => WebRequest::CheckWatches,

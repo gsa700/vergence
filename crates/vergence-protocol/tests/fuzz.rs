@@ -379,14 +379,20 @@ fn window_messages_with_descriptors() {
 mod web {
     use super::{Rng, iters, mutate};
     use vergence_protocol::web::{
-        DialogKind, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem,
-        TrailInfo, WatchInfo, WebEvent, WebRequest,
+        BookmarkInfo, DialogKind, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState, Remembered, Security,
+        SelectItem, TrailInfo, WatchInfo, WebEvent, WebRequest,
     };
     use vergence_protocol::wire::FrameReader;
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(48) {
+        match rng.below(54) {
+            48 => WebRequest::Bookmarks { from: rng.next() as u32 },
+            49 => WebRequest::AddBookmark { folder: rng.next(), name: rng.string(40), uri: rng.string(80) },
+            50 => WebRequest::EditBookmark { id: rng.next(), name: rng.string(40), uri: rng.string(80) },
+            51 => WebRequest::MoveBookmark { id: rng.next(), folder: rng.next(), index: rng.next() as u32 },
+            52 => WebRequest::RemoveBookmark { id: rng.next() },
+            53 => WebRequest::NewFolder { parent: rng.next(), name: rng.string(40) },
             39 => WebRequest::Watch { view, part: rng.below(2) == 0 },
             45 => WebRequest::Shown { view, shown: rng.below(2) == 0 },
             46 => WebRequest::MayUnload { view },
@@ -472,7 +478,24 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(36) {
+        match rng.below(38) {
+            36 => WebEvent::Bookmarks {
+                revision: rng.next(),
+                total: rng.next() as u32,
+                from: rng.next() as u32,
+                last_folder: rng.next(),
+                items: (0..rng.below(4))
+                    .map(|_| BookmarkInfo {
+                        id: rng.next(),
+                        parent: rng.next(),
+                        folder: rng.below(2) == 0,
+                        name: rng.string(40),
+                        uri: rng.string(80),
+                        added: rng.next(),
+                    })
+                    .collect(),
+            },
+            37 => WebEvent::BookmarksChanged { revision: rng.next() },
             32 => WebEvent::Watching { view, watch: rng.next(), part: rng.string(40), error: rng.string(20) },
             34 => WebEvent::MayUnload { view, ok: rng.below(2) == 0 },
             35 => WebEvent::NoHistory { view, back: rng.below(2) == 0 },

@@ -165,6 +165,8 @@ pub struct Paths {
     pub cookies: PathBuf,
     /// The watched pages (watches.rs).
     pub watches: PathBuf,
+    /// The bookmarks (bookmarks.rs).
+    pub bookmarks: PathBuf,
 }
 
 impl Paths {
@@ -181,6 +183,7 @@ impl Paths {
             report: data.join("blocked"),
             trails: data.join("trails"),
             watches: data.join("watches"),
+            bookmarks: data.join("bookmarks"),
             cookies: data.join("cookies.sqlite"),
         })
     }
@@ -832,6 +835,7 @@ mod tests {
             report: d.join("blocked"),
             trails: d.join("trails"),
             watches: d.join("watches"),
+            bookmarks: d.join("bookmarks"),
             cookies: d.join("cookies.sqlite"),
         }
     }

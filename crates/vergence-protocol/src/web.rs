@@ -58,7 +58,11 @@
 //! notification or not; unwatched; all checked now; the changes marked seen.
 //! Version 12: a link clicked with Ctrl or Shift held, or with the middle
 //! button, asked for as a new view, in front or behind; a zoom of the text
-//! only.
+//! only. Version 13: a view in sight or not, and whether its page may be
+//! unloaded. Version 14: a trail's branch removed; told when Back or
+//! Forward goes past the page's own history. Version 15 (bookmarks): the
+//! bookmarks read in pages, added, edited, moved and removed, folders made;
+//! every program told when they change.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -72,7 +76,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -124,6 +128,31 @@ pub struct TrailInfo {
     /// Closed: in the archive, found by words, not shown with the open ones.
     pub closed: bool,
 }
+
+/// A bookmark or a folder (version 15). [`WebEvent::Bookmarks`] lists them
+/// each folder before what is in it, in order, so a program rebuilds the tree
+/// from the list as it comes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookmarkInfo {
+    pub id: u64,
+    /// The folder it is in (0: the top, for the Toolbar and Other Bookmarks).
+    pub parent: u64,
+    pub folder: bool,
+    pub name: String,
+    /// The page's address (empty for a folder).
+    pub uri: String,
+    /// When it was added (seconds since 1970).
+    pub added: u64,
+}
+
+/// The two folders always there (version 15): the Toolbar (the bookmarks
+/// toolbar, the start page's Pinned) and Other Bookmarks.
+pub const BOOKMARKS_TOOLBAR: u64 = 1;
+pub const BOOKMARKS_OTHER: u64 = 2;
+
+/// The most bookmarks one [`WebEvent::Bookmarks`] carries (the service sends
+/// fewer when their text would not fit a frame).
+pub const MAX_BOOKMARKS: usize = 2000;
 
 /// How often a watched page is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -620,6 +649,40 @@ pub enum WebRequest {
     MayUnload {
         view: u32,
     },
+    /// The bookmarks from the `from`th on, answered by
+    /// [`WebEvent::Bookmarks`] (version 15).
+    Bookmarks {
+        from: u32,
+    },
+    /// A page kept in `folder` (0: where the star saves: the folder last
+    /// saved or moved to, at first Other Bookmarks), at its end.
+    AddBookmark {
+        folder: u64,
+        name: String,
+        uri: String,
+    },
+    /// A bookmark's name and address, or a folder's name (`uri` not read).
+    EditBookmark {
+        id: u64,
+        name: String,
+        uri: String,
+    },
+    /// A bookmark or folder moved into `folder` at `index` among its items
+    /// (past the end: last).
+    MoveBookmark {
+        id: u64,
+        folder: u64,
+        index: u32,
+    },
+    /// A bookmark, or a folder with all in it.
+    RemoveBookmark {
+        id: u64,
+    },
+    /// A new folder at the end of `parent`.
+    NewFolder {
+        parent: u64,
+        name: String,
+    },
 }
 
 impl WebRequest {
@@ -629,6 +692,12 @@ impl WebRequest {
         match self {
             WebRequest::Shown { .. } | WebRequest::MayUnload { .. } => 13,
             WebRequest::RemoveBranch { .. } => 14,
+            WebRequest::Bookmarks { .. }
+            | WebRequest::AddBookmark { .. }
+            | WebRequest::EditBookmark { .. }
+            | WebRequest::MoveBookmark { .. }
+            | WebRequest::RemoveBookmark { .. }
+            | WebRequest::NewFolder { .. } => 15,
             _ => OLDEST,
         }
     }
@@ -775,6 +844,13 @@ pub enum WebEvent {
     /// goes no further (the mouse's side button in the page) (version 14):
     /// the program may have somewhere of its own (a browser's start page).
     NoHistory { view: u32, back: bool },
+    /// Bookmarks from the `from`th of `total` on, as asked (version 15), at
+    /// `revision`: a program reading them in pages starts over when a later
+    /// page's revision differs. `last_folder`: where the star saves.
+    Bookmarks { revision: u64, total: u32, from: u32, last_folder: u64, items: Vec<BookmarkInfo> },
+    /// The bookmarks changed (version 15), told to every program: those
+    /// showing them ask again.
+    BookmarksChanged { revision: u64 },
 }
 
 impl WebEvent {
@@ -783,6 +859,7 @@ impl WebEvent {
     pub fn since(&self) -> u32 {
         match self {
             WebEvent::NoHistory { .. } => 14,
+            WebEvent::Bookmarks { .. } | WebEvent::BookmarksChanged { .. } => 15,
             _ => OLDEST,
         }
     }
@@ -839,6 +916,12 @@ mod op {
     pub const SHOWN: u16 = 45;
     pub const MAY_UNLOAD: u16 = 46;
     pub const REMOVE_BRANCH: u16 = 47;
+    pub const BOOKMARKS_ASK: u16 = 48;
+    pub const ADD_BOOKMARK: u16 = 49;
+    pub const EDIT_BOOKMARK: u16 = 50;
+    pub const MOVE_BOOKMARK: u16 = 51;
+    pub const REMOVE_BOOKMARK: u16 = 52;
+    pub const NEW_FOLDER: u16 = 53;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -876,6 +959,8 @@ mod op {
     pub const WATCHES: u16 = 133;
     pub const MAY_UNLOAD_ANSWER: u16 = 134;
     pub const NO_HISTORY: u16 = 135;
+    pub const BOOKMARKS: u16 = 136;
+    pub const BOOKMARKS_CHANGED: u16 = 137;
 }
 
 impl WebRequest {
@@ -1022,6 +1107,36 @@ impl WebRequest {
                 e.u64(*trail).str(uri);
                 e
             }
+            WebRequest::Bookmarks { from } => {
+                let mut e = Encoder::frame(op::BOOKMARKS_ASK);
+                e.u32(*from);
+                e
+            }
+            WebRequest::AddBookmark { folder, name, uri } => {
+                let mut e = Encoder::frame(op::ADD_BOOKMARK);
+                e.u64(*folder).str(name).str(uri);
+                e
+            }
+            WebRequest::EditBookmark { id, name, uri } => {
+                let mut e = Encoder::frame(op::EDIT_BOOKMARK);
+                e.u64(*id).str(name).str(uri);
+                e
+            }
+            WebRequest::MoveBookmark { id, folder, index } => {
+                let mut e = Encoder::frame(op::MOVE_BOOKMARK);
+                e.u64(*id).u64(*folder).u32(*index);
+                e
+            }
+            WebRequest::RemoveBookmark { id } => {
+                let mut e = Encoder::frame(op::REMOVE_BOOKMARK);
+                e.u64(*id);
+                e
+            }
+            WebRequest::NewFolder { parent, name } => {
+                let mut e = Encoder::frame(op::NEW_FOLDER);
+                e.u64(*parent).str(name);
+                e
+            }
             WebRequest::Watch { view, part } => {
                 let mut e = Encoder::frame(op::WATCH);
                 e.u32(*view).bool(*part);
@@ -1134,6 +1249,12 @@ impl WebRequest {
             op::SHOWN => WebRequest::Shown { view: d.u32()?, shown: d.bool()? },
             op::MAY_UNLOAD => WebRequest::MayUnload { view: d.u32()? },
             op::REMOVE_BRANCH => WebRequest::RemoveBranch { trail: d.u64()?, uri: d.str()? },
+            op::BOOKMARKS_ASK => WebRequest::Bookmarks { from: d.u32()? },
+            op::ADD_BOOKMARK => WebRequest::AddBookmark { folder: d.u64()?, name: d.str()?, uri: d.str()? },
+            op::EDIT_BOOKMARK => WebRequest::EditBookmark { id: d.u64()?, name: d.str()?, uri: d.str()? },
+            op::MOVE_BOOKMARK => WebRequest::MoveBookmark { id: d.u64()?, folder: d.u64()?, index: d.u32()? },
+            op::REMOVE_BOOKMARK => WebRequest::RemoveBookmark { id: d.u64()? },
+            op::NEW_FOLDER => WebRequest::NewFolder { parent: d.u64()?, name: d.str()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1291,6 +1412,20 @@ impl WebEvent {
             WebEvent::NoHistory { view, back } => {
                 let mut e = Encoder::frame(op::NO_HISTORY);
                 e.u32(*view).bool(*back);
+                e
+            }
+            WebEvent::Bookmarks { revision, total, from, last_folder, items } => {
+                let mut e = Encoder::frame(op::BOOKMARKS);
+                e.u64(*revision).u32(*total).u32(*from).u64(*last_folder);
+                e.count(items.len().min(MAX_BOOKMARKS));
+                for b in items.iter().take(MAX_BOOKMARKS) {
+                    e.u64(b.id).u64(b.parent).bool(b.folder).str(&b.name).str(&b.uri).u64(b.added);
+                }
+                e
+            }
+            WebEvent::BookmarksChanged { revision } => {
+                let mut e = Encoder::frame(op::BOOKMARKS_CHANGED);
+                e.u64(*revision);
                 e
             }
             WebEvent::Watches { watches } => {
@@ -1593,6 +1728,20 @@ impl WebEvent {
             op::WATCHING => WebEvent::Watching { view: d.u32()?, watch: d.u64()?, part: d.str()?, error: d.str()? },
             op::MAY_UNLOAD_ANSWER => WebEvent::MayUnload { view: d.u32()?, ok: d.bool()? },
             op::NO_HISTORY => WebEvent::NoHistory { view: d.u32()?, back: d.bool()? },
+            op::BOOKMARKS => {
+                let (revision, total, from, last_folder) = (d.u64()?, d.u32()?, d.u32()?, d.u64()?);
+                let n = d.count(33)?;
+                if n > MAX_BOOKMARKS {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let (id, parent, folder) = (d.u64()?, d.u64()?, d.bool()?);
+                    items.push(BookmarkInfo { id, parent, folder, name: d.str()?, uri: d.str()?, added: d.u64()? });
+                }
+                WebEvent::Bookmarks { revision, total, from, last_folder, items }
+            }
+            op::BOOKMARKS_CHANGED => WebEvent::BookmarksChanged { revision: d.u64()? },
             op::WATCHES => {
                 let n = d.count(46)?;
                 if n > MAX_WATCHES {
@@ -1636,6 +1785,8 @@ impl WebEvent {
             | WebEvent::BlockedReport { .. }
             | WebEvent::Trails { .. }
             | WebEvent::Watches { .. }
+            | WebEvent::Bookmarks { .. }
+            | WebEvent::BookmarksChanged { .. }
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Watching { view, .. } | WebEvent::MayUnload { view, .. } | WebEvent::NoHistory { view, .. } => {
                 Some(*view)
@@ -1922,6 +2073,12 @@ mod tests {
             WebRequest::MyFilters,
             WebRequest::SetMyFilters { text: "||ads.example^\n".into() },
             WebRequest::SetExtra { name: "cookie-notices".into(), on: true },
+            WebRequest::Bookmarks { from: 2000 },
+            WebRequest::AddBookmark { folder: 0, name: "Mail".into(), uri: "https://mail.example/".into() },
+            WebRequest::EditBookmark { id: 3, name: "Inbox".into(), uri: "https://mail.example/inbox".into() },
+            WebRequest::MoveBookmark { id: 3, folder: BOOKMARKS_TOOLBAR, index: u32::MAX },
+            WebRequest::RemoveBookmark { id: 3 },
+            WebRequest::NewFolder { parent: BOOKMARKS_OTHER, name: "Work".into() },
         ]
     }
 
@@ -2068,6 +2225,31 @@ mod tests {
             WebEvent::Watching { view: 1, watch: 0, part: String::new(), error: "nothing is selected".into() },
             WebEvent::MayUnload { view: 1, ok: true },
             WebEvent::NoHistory { view: 1, back: true },
+            WebEvent::Bookmarks {
+                revision: 7,
+                total: 3,
+                from: 0,
+                last_folder: BOOKMARKS_OTHER,
+                items: vec![
+                    BookmarkInfo {
+                        id: BOOKMARKS_TOOLBAR,
+                        parent: 0,
+                        folder: true,
+                        name: "Toolbar".into(),
+                        uri: String::new(),
+                        added: 0,
+                    },
+                    BookmarkInfo {
+                        id: 3,
+                        parent: BOOKMARKS_TOOLBAR,
+                        folder: false,
+                        name: "Mail".into(),
+                        uri: "https://mail.example/".into(),
+                        added: 1_800_000_000,
+                    },
+                ],
+            },
+            WebEvent::BookmarksChanged { revision: 8 },
             WebEvent::Watches {
                 watches: vec![WatchInfo {
                     id: 4,

@@ -14,6 +14,7 @@
 //! Rule: WebKit is loaded at run time, never linked (ffi.rs); every call
 //! into it happens on the thread that runs GLib's main loop.
 
+pub mod bookmarks;
 pub mod clipboard;
 mod ffi;
 pub mod filters;

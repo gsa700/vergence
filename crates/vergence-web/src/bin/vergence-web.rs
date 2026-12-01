@@ -44,6 +44,7 @@ use vergence_protocol::{
 };
 use vergence_web::{
     Change, Platform, WebView,
+    bookmarks::Bookmarks,
     filters::{Filter, Manager, Store},
     host::{NoHost, ServerHost, handle_event},
     page::{Dialog, Download, OptionMenu, Permission},
@@ -202,6 +203,9 @@ struct Service {
     /// Pages a trail's page asked to open in a new view (a link to a new
     /// tab), and when: the view the program opens for one joins the trail.
     children: Vec<(String, u64, Instant)>,
+    /// The bookmarks: written whole at each change (a person's edits come
+    /// one at a time, and a bookmark is worth more than a minute's trail).
+    bookmarks: Bookmarks,
     /// The watched pages, changed since last written, and when that was.
     watches: Watches,
     watches_changed: bool,
@@ -650,6 +654,37 @@ impl Service {
                 self.send(program, &e);
                 return true;
             }
+            WebRequest::Bookmarks { from } => {
+                let e = self.bookmarks_event(from as usize);
+                self.send(program, &e);
+                return true;
+            }
+            WebRequest::AddBookmark { folder, name, uri } => {
+                let now = now_secs();
+                let done = self.bookmarks.add((folder != 0).then_some(folder), &name, &uri, now).is_some();
+                self.bookmarks_changed(done);
+                return true;
+            }
+            WebRequest::EditBookmark { id, name, uri } => {
+                let done = self.bookmarks.edit(id, &name, &uri);
+                self.bookmarks_changed(done);
+                return true;
+            }
+            WebRequest::MoveBookmark { id, folder, index } => {
+                let done = self.bookmarks.move_to(id, folder, index as usize);
+                self.bookmarks_changed(done);
+                return true;
+            }
+            WebRequest::RemoveBookmark { id } => {
+                let done = self.bookmarks.remove(id);
+                self.bookmarks_changed(done);
+                return true;
+            }
+            WebRequest::NewFolder { parent, name } => {
+                let done = self.bookmarks.new_folder(parent, &name, now_secs()).is_some();
+                self.bookmarks_changed(done);
+                return true;
+            }
             WebRequest::Trails { query } => {
                 let found = self.trails.find(&query, web::MAX_TRAILS);
                 let trails = found
@@ -848,6 +883,12 @@ impl Service {
             | WebRequest::SiteDataStatus
             | WebRequest::BlockedReport
             | WebRequest::Trails { .. }
+            | WebRequest::Bookmarks { .. }
+            | WebRequest::AddBookmark { .. }
+            | WebRequest::EditBookmark { .. }
+            | WebRequest::MoveBookmark { .. }
+            | WebRequest::RemoveBookmark { .. }
+            | WebRequest::NewFolder { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }
@@ -962,6 +1003,12 @@ impl Service {
             | WebRequest::SiteDataStatus
             | WebRequest::BlockedReport
             | WebRequest::Trails { .. }
+            | WebRequest::Bookmarks { .. }
+            | WebRequest::AddBookmark { .. }
+            | WebRequest::EditBookmark { .. }
+            | WebRequest::MoveBookmark { .. }
+            | WebRequest::RemoveBookmark { .. }
+            | WebRequest::NewFolder { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }
@@ -1143,6 +1190,54 @@ impl Service {
     /// The watches to every program that said hello (one changed).
     fn tell_watches(&mut self) {
         let e = self.watches_event();
+        let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
+        for p in programs {
+            self.send(p, &e);
+        }
+    }
+
+    /// The bookmarks from the `from`th on, as many as fit one frame.
+    fn bookmarks_event(&self, from: usize) -> WebEvent {
+        let all = self.bookmarks.in_order();
+        let mut used = 0;
+        let items = all
+            .iter()
+            .skip(from)
+            .take(web::MAX_BOOKMARKS)
+            .take_while(|b| {
+                used += b.name.len() + b.uri.len() + 48;
+                used <= LIST_BUDGET
+            })
+            .map(|b| web::BookmarkInfo {
+                id: b.id,
+                parent: b.parent,
+                folder: b.folder,
+                name: b.name.clone(),
+                uri: b.uri.clone(),
+                added: b.added,
+            })
+            .collect();
+        WebEvent::Bookmarks {
+            revision: self.bookmarks.revision(),
+            total: all.len() as u32,
+            from: from.min(all.len()) as u32,
+            last_folder: self.bookmarks.last_folder(),
+            items,
+        }
+    }
+
+    /// After a bookmark request: if it changed anything, written and told
+    /// to every program (a request that changed nothing tells nothing).
+    fn bookmarks_changed(&mut self, done: bool) {
+        if !done {
+            return;
+        }
+        if let Some(paths) = &self.guard.paths
+            && let Err(e) = self.bookmarks.save(&paths.bookmarks)
+        {
+            eprintln!("vergence-web: the bookmarks could not be kept: {e}");
+        }
+        let e = WebEvent::BookmarksChanged { revision: self.bookmarks.revision() };
         let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
         for p in programs {
             self.send(p, &e);
@@ -2345,6 +2440,7 @@ fn main() {
         trails_changed: false,
         trails_saved: Instant::now(),
         children: Vec::new(),
+        bookmarks: Paths::home().map(|p| Bookmarks::load(&p.bookmarks)).unwrap_or_default(),
         watches: Paths::home().map(|p| Watches::load(&p.watches)).unwrap_or_default(),
         watches_changed: false,
         watches_saved: Instant::now(),
