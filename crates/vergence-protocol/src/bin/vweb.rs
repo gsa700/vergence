@@ -24,6 +24,7 @@
 //   bookmarks [from] | bookmark <folder> <uri> [name] (folder 0: where the star saves)
 //   editbookmark <id> <uri> [name] | movebookmark <id> <folder> <index>
 //   rmbookmark <id> | newfolder <parent> <name> | import <bookmarks.html>
+//   acceptcert (the certificate the page was last refused for) | forgetcert <host>
 //   history [from] [words] | historydays <days> | clearhistory <since> [keepnamed]
 //   mute on|off | leavefullscreen | autoplay <site> on|off
 //
@@ -52,7 +53,8 @@
 // <parent> <uri> <name>" lines, "bookmarkschanged <revision>", "imported
 // <bookmarks> <folders> already=<n> skipped=<n> [error]", "visits <from>
 // <n> more|end days=<days>" then "  visit <at> <trail> <uri> <title>" lines,
-// "historycleared",
+// "historycleared", "certificate refused <problems> <uri> <fingerprint>
+// <subject>", "  certificate <host> <fingerprint>" in sitedata,
 // "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
@@ -260,7 +262,7 @@ fn main() {
                         if audio { "sound" } else { "quiet" },
                         if muted { " muted" } else { "" }
                     ),
-                    WebEvent::SiteData { default, sites, permissions, autoplay } => {
+                    WebEvent::SiteData { default, sites, permissions, autoplay, certificates } => {
                         let mut l = format!("sitedata default={}", keep_word(default));
                         for (site, keep) in sites {
                             l.push_str(&format!("\n  data {site} {}", keep_word(keep)));
@@ -276,7 +278,13 @@ fn main() {
                         for site in autoplay {
                             l.push_str(&format!("\n  autoplay {site}"));
                         }
+                        for c in certificates {
+                            l.push_str(&format!("\n  certificate {} {}", c.host, c.fingerprint));
+                        }
                         l
+                    }
+                    WebEvent::CertificateError { uri, problems, fingerprint, subject, .. } => {
+                        format!("certificate refused {problems} {uri} {fingerprint} {subject}")
                     }
                     WebEvent::BlockedReport { days, total, sites } => {
                         let mut l = format!("report {days} {total}");
@@ -514,6 +522,8 @@ fn request(line: &str) -> Option<WebRequest> {
             }
         },
         "import" => WebRequest::ImportBookmarks { path: rest.trim().into() },
+        "acceptcert" => WebRequest::AcceptCertificate { view: VIEW },
+        "forgetcert" => WebRequest::ForgetCertificate { host: rest.trim().into() },
         "history" => {
             let rest = rest.trim();
             let (from, words) = match rest.split_once(' ') {

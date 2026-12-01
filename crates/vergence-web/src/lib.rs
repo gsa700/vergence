@@ -15,6 +15,7 @@
 //! into it happens on the thread that runs GLib's main loop.
 
 pub mod bookmarks;
+pub mod certs;
 pub mod clipboard;
 mod ffi;
 pub mod filters;
@@ -156,6 +157,9 @@ pub enum Change {
     CloseRequested(usize),
     /// A right click, and what it is on.
     ContextMenu(usize, page::Hit),
+    /// A page refused for its certificate: the address, the certificate,
+    /// what is wrong with it (certs.rs's flags).
+    TlsError(usize, String, certs::Cert, u32),
     /// A select list at a rectangle of the view, with its lines.
     SelectList(usize, page::OptionMenu, (f64, f64, f64, f64), Vec<vergence_protocol::web::SelectItem>),
     /// A permission asked for, and of what kind.

@@ -195,6 +195,13 @@ optional_calls! {
     // What a person can point and type with (WPE 2.46 and later): told to
     // pages through (pointer: fine), (hover: hover) and the like.
     wpe_display_set_available_input_devices: unsafe extern "C" fn(GPointer, c_uint);
+    // A certificate's names and end (GLib 2.70 and later): shown on the
+    // warning page, else left out.
+    g_tls_certificate_get_subject_name: unsafe extern "C" fn(GPointer) -> *mut c_char;
+    g_tls_certificate_get_issuer_name: unsafe extern "C" fn(GPointer) -> *mut c_char;
+    g_tls_certificate_get_not_valid_after: unsafe extern "C" fn(GPointer) -> GPointer;
+    g_date_time_to_unix: unsafe extern "C" fn(GPointer) -> i64;
+    g_date_time_unref: unsafe extern "C" fn(GPointer);
     // The screen a page is on (window.screen, and media queries on it).
     wpe_screen_get_type: unsafe extern "C" fn() -> GType;
     wpe_screen_set_size: unsafe extern "C" fn(GPointer, c_int, c_int);
@@ -284,6 +291,14 @@ calls! {
     webkit_settings_set_enable_smooth_scrolling: unsafe extern "C" fn(GPointer, Gboolean);
     webkit_settings_set_enable_javascript: unsafe extern "C" fn(GPointer, Gboolean);
     webkit_web_view_get_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
+    // Certificates a person accepted (certs.rs): read, kept as PEM, made
+    // again from it, compared, allowed for their host.
+    g_object_get: unsafe extern "C" fn(GPointer, *const c_char, ...);
+    g_tls_certificate_new_from_pem: unsafe extern "C" fn(*const c_char, isize, *mut *mut GError) -> GPointer;
+    g_tls_certificate_is_same: unsafe extern "C" fn(GPointer, GPointer) -> Gboolean;
+    g_base64_decode: unsafe extern "C" fn(*const c_char, *mut usize) -> *mut u8;
+    g_compute_checksum_for_data: unsafe extern "C" fn(c_uint, *const u8, usize) -> *mut c_char;
+    webkit_network_session_allow_tls_certificate_for_host: unsafe extern "C" fn(GPointer, GPointer, *const c_char);
     webkit_web_view_get_back_forward_list: unsafe extern "C" fn(GPointer) -> GPointer;
     webkit_web_view_get_estimated_load_progress: unsafe extern "C" fn(GPointer) -> f64;
     webkit_web_view_is_loading: unsafe extern "C" fn(GPointer) -> Gboolean;

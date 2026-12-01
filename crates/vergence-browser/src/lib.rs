@@ -128,6 +128,34 @@ pub fn parse_session(text: &str) -> (Vec<String>, usize) {
 
 /// The start page's hints: how many times the address field was used (a
 /// search or an address) and the shield's panel opened. Each hint goes once
+/// What is wrong with a certificate a page was refused for, in words (the
+/// warning page's lines), from GTlsCertificateFlags as the service tells them.
+pub fn certificate_problems(flags: u32) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if flags & 1 != 0 {
+        out.push("No authority vouches for it: the site made it itself, or its maker is not one this computer knows.");
+    }
+    if flags & 2 != 0 {
+        out.push("It names another site than this one.");
+    }
+    if flags & 8 != 0 {
+        out.push("It has run out.");
+    }
+    if flags & 4 != 0 {
+        out.push("It is not good yet (or this computer's clock is wrong).");
+    }
+    if flags & 16 != 0 {
+        out.push("Its maker has taken it back.");
+    }
+    if flags & 32 != 0 {
+        out.push("It is made with a method no longer safe.");
+    }
+    if out.is_empty() {
+        out.push("It could not be checked.");
+    }
+    out
+}
+
 /// Navigate's own choices that are not the web service's: kept in its state
 /// folder, one "<name> on|off" a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -353,6 +381,13 @@ mod tests {
         assert!(!h.search_hint());
         assert_eq!(Hints::parse(&h.text()), h);
         assert_eq!(Hints::parse("searches x\nshield 2\nnonsense\n"), Hints { searches: 0, shield: 2 });
+    }
+
+    #[test]
+    fn certificate_problems_in_words() {
+        assert_eq!(certificate_problems(1).len(), 1);
+        assert_eq!(certificate_problems(1 | 2 | 8).len(), 3);
+        assert_eq!(certificate_problems(0), ["It could not be checked."]);
     }
 
     #[test]

@@ -45,6 +45,8 @@ pub enum Ask {
     ResetZooms,
     /// The bookmarks toolbar shown or not.
     BookmarksBar(bool),
+    /// A certificate the person accepted taken back.
+    ForgetCertificate(String),
 }
 
 /// A page of the window.
@@ -208,6 +210,7 @@ pub enum Msg {
     ZoomTextOnly(bool),
     ResetZooms,
     BookmarksBar(bool),
+    ForgetCertificate(String),
 }
 
 pub struct Settings {
@@ -521,6 +524,30 @@ impl Settings {
                 Msg::AutoplayOff(site.clone()),
             ));
         }
+        lines.push(heading("Certificates you accepted"));
+        if d.certificates.is_empty() {
+            lines.push(note(
+                "None. When a site's certificate isn't trusted (a router's or a server's own, for one), \
+                 Navigate warns you; accepted from there, it is remembered here."
+                    .into(),
+            ));
+        } else {
+            lines.push(note(
+                "Each is that very certificate: if the site's changes, you're warned again. A removed one is \
+                 refused again the next time Navigate starts."
+                    .into(),
+            ));
+        }
+        for c in &d.certificates {
+            let short: String = c.fingerprint.chars().take(23).collect();
+            lines.push(line(
+                c.host.clone(),
+                format!("SHA-256 {short}…"),
+                "Remove",
+                format!("Remove the certificate accepted for {}", c.host),
+                Msg::ForgetCertificate(c.host.clone()),
+            ));
+        }
         column(lines).spacing(10.0).width(Length::FILL)
     }
 
@@ -672,6 +699,7 @@ impl Program for Settings {
             Msg::ZoomTextOnly(on) => Link::ask(&self.link, Ask::ZoomTextOnly(on)),
             Msg::ResetZooms => Link::ask(&self.link, Ask::ResetZooms),
             Msg::BookmarksBar(on) => Link::ask(&self.link, Ask::BookmarksBar(on)),
+            Msg::ForgetCertificate(host) => Link::ask(&self.link, Ask::ForgetCertificate(host)),
             Msg::SiteOn(site) => Link::ask(&self.link, Ask::Site(site, true)),
             Msg::NewList(s) => self.new_list = s,
             Msg::AddList => {

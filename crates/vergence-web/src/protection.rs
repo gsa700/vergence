@@ -167,6 +167,8 @@ pub struct Paths {
     pub watches: PathBuf,
     /// The bookmarks (bookmarks.rs).
     pub bookmarks: PathBuf,
+    /// The certificates the person accepted (certs.rs).
+    pub certificates: PathBuf,
 }
 
 impl Paths {
@@ -184,6 +186,7 @@ impl Paths {
             trails: data.join("trails"),
             watches: data.join("watches"),
             bookmarks: data.join("bookmarks"),
+            certificates: data.join("certificates"),
             cookies: data.join("cookies.sqlite"),
         })
     }
@@ -842,6 +845,7 @@ mod tests {
             trails: d.join("trails"),
             watches: d.join("watches"),
             bookmarks: d.join("bookmarks"),
+            certificates: d.join("certificates"),
             cookies: d.join("cookies.sqlite"),
         }
     }

@@ -149,6 +149,23 @@ enum Msg {
     MarkFolder(u64),
     MarkMore,
     MarkMenu(u64),
+    /// A refused certificate's warning: back, its words shown, accepted.
+    CertBack,
+    CertAdvanced,
+    CertAccept,
+}
+
+/// A page refused for its certificate, as its warning shows it.
+struct Refused {
+    uri: String,
+    host: String,
+    problems: u32,
+    subject: String,
+    issuer: String,
+    not_after: u64,
+    fingerprint: String,
+    /// Advanced: the certificate's words and Accept shown.
+    advanced: bool,
 }
 
 /// What a line of a bookmarks toolbar menu does: a page opened, or a
@@ -201,6 +218,9 @@ struct Tab {
     dialog_times: Vec<std::time::Instant>,
     dialogs_stopped: std::rc::Rc<Cell<bool>>,
     downloads: Vec<std::time::Instant>,
+    /// The page it was going to, refused for its certificate: a warning
+    /// shows in its place until the person goes back or accepts it.
+    refused: Option<Refused>,
     page_host: String,
     /// It shows the start page: nothing has been opened in it yet (its view
     /// has loaded nothing, so no web process runs for it and nothing is
@@ -495,6 +515,7 @@ impl Navigate {
             dialog_times: Vec::new(),
             dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
             downloads: Vec::new(),
+            refused: None,
             page_host: String::new(),
             shown: Cell::new(None),
             back_since: Cell::new(None),
@@ -654,6 +675,7 @@ impl Navigate {
                     settings::Ask::DataDefault(keep) => t.web.set_data_default(keep),
                     settings::Ask::ForgetPermission(site, kind) => t.web.forget_permission(&site, &kind),
                     settings::Ask::Autoplay(site, allow) => t.web.set_site_autoplay(&site, allow),
+                    settings::Ask::ForgetCertificate(host) => t.web.forget_certificate(&host),
                     settings::Ask::ZoomTextOnly(_) | settings::Ask::ResetZooms | settings::Ask::BookmarksBar(_) => {}
                 }
             }
@@ -1038,6 +1060,86 @@ fn unplayable_bar(tab: u32, what: Unplayable, t: &Theme) -> Element<Msg> {
 /// Protection's shield, shaded while its panel is open, with how many loads
 /// it blocked on the page beside it (none shown at 0, or from a WebKit
 /// without our package's patch for counting).
+/// The warning shown in place of a page refused for its certificate: what
+/// is wrong, Go Back first; Advanced shows the certificate and lets the
+/// person accept it for its host.
+fn cert_warning(r: &Refused, top: f32, t: &Theme) -> Element<Msg> {
+    let dim = |s: String| label(s).color(t.dim).wrap().width(Length::FILL);
+    let mut lines = vec![
+        label("This site's certificate isn't trusted").size(t.text_size + 7.0).weight(700),
+        label(format!("Navigate stopped before showing {}, because its certificate:", r.host))
+            .wrap()
+            .width(Length::FILL),
+    ];
+    for p in vergence_browser::certificate_problems(r.problems) {
+        lines.push(label(format!("•  {p}")).wrap().width(Length::FILL));
+    }
+    lines.push(dim("Someone could be pretending to be this site, to read what you send it. A device of your own, \
+         such as a router or a server on your network, often has a certificate it made itself."
+        .into()));
+    lines.push(
+        row(vec![
+            vergence_widgets::button(label("Go Back"))
+                .look(vergence_widgets::ButtonLook::Accent)
+                .name("Go Back")
+                .on_press(Msg::CertBack),
+            vergence_widgets::button(label(if r.advanced { "Hide Details" } else { "Advanced…" }))
+                .name("Advanced")
+                .on_press(Msg::CertAdvanced),
+        ])
+        .spacing(10.0),
+    );
+    if r.advanced {
+        lines.push(vergence_widgets::rule());
+        let field = |name: &str, value: &str| {
+            row(vec![
+                label(name.to_string()).color(t.dim).width(Length::Fixed(150.0)),
+                label(if value.is_empty() { "\u{2014}".to_string() } else { value.to_string() })
+                    .wrap()
+                    .width(Length::FILL),
+            ])
+            .spacing(10.0)
+            .width(Length::FILL)
+        };
+        lines.push(field("Issued to", &r.subject));
+        lines.push(field("Issued by", &r.issuer));
+        let until = if r.not_after == 0 { String::new() } else { settings::when_words(r.not_after) };
+        lines.push(field("Good until", &until));
+        // Thirty-two pairs with nowhere to wrap: two lines of sixteen.
+        let pairs: Vec<&str> = r.fingerprint.split(':').collect();
+        let fp = if pairs.len() > 16 {
+            format!("{}\n{}", pairs[..16].join(":"), pairs[16..].join(":"))
+        } else {
+            r.fingerprint.clone()
+        };
+        lines.push(field("Fingerprint (SHA-256)", &fp));
+        lines.push(dim(format!(
+            "Accepting it, Navigate remembers this certificate for {} and shows the site. If the site's \
+             certificate ever changes, you're warned again. Accepted certificates are listed in Settings, \
+             under Sites.",
+            r.host
+        )));
+        lines.push(
+            vergence_widgets::button(label("Accept the Risk and Continue"))
+                .name("Accept the Risk and Continue")
+                .on_press(Msg::CertAccept),
+        );
+    }
+    let card = panel(column(lines).spacing(14.0).width(Length::FILL))
+        .color(t.card)
+        .edge(t.line, 1.0)
+        .radius(10.0)
+        .padding(Padding::all(28.0))
+        .max_width(680.0)
+        .name("Certificate warning");
+    panel(row(vec![space().width(Length::FILL), card, space().width(Length::FILL)]).width(Length::FILL))
+        .color(t.page)
+        .radius(0.0)
+        .padding(Padding { top: top + 40.0, bottom: 0.0, left: 20.0, right: 20.0 })
+        .width(Length::FILL)
+        .height(Length::FILL)
+}
+
 /// A page the star can keep: on the web or a file (as the service keeps
 /// only those).
 fn bookmarkable(uri: &str) -> bool {
@@ -1711,6 +1813,29 @@ impl Navigate {
             }
             Msg::BookmarkDone => self.close_editor(true),
             Msg::MarkOpen(uri) => self.open_here(&uri),
+            Msg::CertAdvanced => {
+                let front = self.front;
+                if let Some(r) = self.tabs.iter_mut().find(|t| t.id == front).and_then(|t| t.refused.as_mut()) {
+                    r.advanced = !r.advanced;
+                }
+            }
+            Msg::CertAccept => {
+                let front = self.front;
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == front)
+                    && t.refused.take().is_some()
+                {
+                    t.web.accept_certificate();
+                    t.web.take_keys(true);
+                }
+            }
+            Msg::CertBack => {
+                let front = self.front;
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) {
+                    t.refused = None;
+                }
+                self.go_back();
+                self.show_front_address();
+            }
             Msg::MarkFolder(id) => self.mark_menu(id, window),
             Msg::MarkMore => {
                 // Those that didn't fit, as a menu of the Toolbar folder's
@@ -2126,7 +2251,7 @@ impl Program for Navigate {
                     tab.inset.set(glass);
                 }
                 let v = web_view(&tab.web);
-                if tab.id == self.front && !tab.start {
+                if tab.id == self.front && !tab.start && tab.refused.is_none() {
                     v
                 } else {
                     v.width(Length::Fixed(0.0)).height(Length::Fixed(0.0))
@@ -2197,8 +2322,11 @@ impl Program for Navigate {
             }
             return stack(layers).width(Length::FILL).height(Length::FILL);
         }
-        // The front tab's start page, in its page's place under the glass.
+        // The front tab's start page, or a refused page's warning, in its
+        // page's place under the glass.
+        let refused = self.front_tab().filter(|tab| !tab.start).and_then(|tab| tab.refused.as_ref());
         let start = match self.front_tab().filter(|tab| tab.start) {
+            None if refused.is_some() => cert_warning(refused.expect("checked"), t.top + self.glass_h(), t),
             Some(_) => {
                 let protection = self.tabs.iter().find_map(|tab| tab.web.facts().protection);
                 let blocked = facts.report.clone().or_else(|| self.tabs.iter().find_map(|tab| tab.web.facts().report));
@@ -2262,13 +2390,36 @@ impl Program for Navigate {
         let mut unload = Vec::new();
         let mut to_start = Vec::new();
         let front = self.front;
+        // The front tab's page refused for its certificate: its address shown.
+        let mut refused_address = None;
         for tab in &mut self.tabs {
             for e in tab.web.take_events() {
                 match e {
+                    WebEvent::CertificateError {
+                        uri, host, problems, subject, issuer, not_after, fingerprint, ..
+                    } => {
+                        if tab.id == front {
+                            refused_address = Some(uri.clone());
+                        }
+                        tab.refused = Some(Refused {
+                            uri,
+                            host,
+                            problems,
+                            subject,
+                            issuer,
+                            not_after,
+                            fingerprint,
+                            advanced: false,
+                        });
+                    }
                     // History cleared (here or by another window): a start
                     // page shows its trails as they are now.
                     WebEvent::HistoryCleared if tab.start => tab.web.trails(""),
                     WebEvent::Address { uri, .. } => {
+                        // Gone elsewhere: a refused page's warning goes.
+                        if tab.refused.as_ref().is_some_and(|r| r.uri != uri) {
+                            tab.refused = None;
+                        }
                         // Gone to another site: what the last one asked is moot.
                         let host = vergence_browser::host_of(&uri);
                         tab.asks.retain(|a| vergence_browser::host_of(&a.origin) == host);
@@ -2414,6 +2565,10 @@ impl Program for Navigate {
                     _ => {}
                 }
             }
+        }
+        if let Some(uri) = refused_address {
+            self.address = uri;
+            self.typing = false;
         }
         if let Some(on) = fullscreen {
             self.set_fullscreen(on, window);

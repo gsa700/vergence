@@ -379,14 +379,16 @@ fn window_messages_with_descriptors() {
 mod web {
     use super::{Rng, iters, mutate};
     use vergence_protocol::web::{
-        BookmarkInfo, DialogKind, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState, Remembered, Security,
-        SelectItem, TrailInfo, VisitInfo, WatchInfo, WebEvent, WebRequest,
+        AcceptedCert, BookmarkInfo, DialogKind, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState,
+        Remembered, Security, SelectItem, TrailInfo, VisitInfo, WatchInfo, WebEvent, WebRequest,
     };
     use vergence_protocol::wire::FrameReader;
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(58) {
+        match rng.below(60) {
+            58 => WebRequest::AcceptCertificate { view },
+            59 => WebRequest::ForgetCertificate { host: rng.string(40) },
             55 => WebRequest::Visits { query: rng.string(40), from: rng.next() as u32 },
             56 => WebRequest::SetHistoryDays { days: rng.next() as u32 },
             57 => WebRequest::ClearHistory { since: rng.next(), keep_named: rng.below(2) == 0 },
@@ -482,7 +484,17 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(41) {
+        match rng.below(42) {
+            41 => WebEvent::CertificateError {
+                view,
+                uri: rng.string(60),
+                host: rng.string(30),
+                problems: rng.next() as u32,
+                subject: rng.string(40),
+                issuer: rng.string(40),
+                not_after: rng.next(),
+                fingerprint: rng.string(40),
+            },
             39 => WebEvent::Visits {
                 query: rng.string(20),
                 from: rng.next() as u32,
@@ -582,6 +594,9 @@ mod web {
                     .map(|_| Remembered { site: rng.string(40), kind: rng.string(12), allow: rng.below(2) == 0 })
                     .collect(),
                 autoplay: (0..rng.below(3)).map(|_| rng.string(40)).collect(),
+                certificates: (0..rng.below(3))
+                    .map(|_| AcceptedCert { host: rng.string(30), fingerprint: rng.string(40), not_after: rng.next() })
+                    .collect(),
             },
             22 => {
                 let n = rng.below(6);

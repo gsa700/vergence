@@ -183,6 +183,8 @@ pub struct SiteData {
     pub permissions: Vec<Remembered>,
     /// Sites allowed to play sound by themselves.
     pub autoplay: Vec<String>,
+    /// The certificates the person accepted.
+    pub certificates: Vec<vergence_protocol::web::AcceptedCert>,
 }
 
 /// Protection's state as the web service last told it.
@@ -434,6 +436,17 @@ impl WebView {
 
     pub fn new_folder(&self, parent: u64, name: &str) {
         self.ask(WebRequest::NewFolder { parent, name: name.into() });
+    }
+
+    /// The certificate the page was refused for accepted for its host, and
+    /// the page loaded again.
+    pub fn accept_certificate(&self) {
+        self.ask(WebRequest::AcceptCertificate { view: VIEW });
+    }
+
+    /// The certificate accepted for `host` taken back.
+    pub fn forget_certificate(&self, host: &str) {
+        self.ask(WebRequest::ForgetCertificate { host: host.into() });
     }
 
     /// Bookmarks imported from another browser's export (an HTML file).
@@ -812,12 +825,13 @@ impl WebView {
                     (f.site, f.protected, f.keep, f.permissions, f.autoplay) =
                         (site.clone(), *protection, *keep, permissions.clone(), *autoplay)
                 }
-                WebEvent::SiteData { default, sites, permissions, autoplay } => {
+                WebEvent::SiteData { default, sites, permissions, autoplay, certificates } => {
                     f.site_data = Some(SiteData {
                         default: *default,
                         sites: sites.clone(),
                         permissions: permissions.clone(),
                         autoplay: autoplay.clone(),
+                        certificates: certificates.clone(),
                     })
                 }
                 WebEvent::Fullscreen { on, .. } => f.fullscreen = *on,

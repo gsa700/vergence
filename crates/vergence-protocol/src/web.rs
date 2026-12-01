@@ -65,6 +65,9 @@
 //! every program told when they change. Version 16 (history): the pages
 //! visited, newest first, found by words and read in pages; how long they
 //! are kept; history cleared from a time on, named trails kept or not.
+//! Version 17 (certificates): a page refused for its certificate told with
+//! why and the certificate's words; that certificate accepted for its host,
+//! kept; the accepted ones listed with site data, and taken back.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -78,7 +81,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -170,6 +173,19 @@ pub struct VisitInfo {
 /// The most visits one [`WebEvent::Visits`] carries (fewer when their text
 /// would not fit a frame).
 pub const MAX_VISITS: usize = 500;
+
+/// A certificate the person accepted (version 17), as site data lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedCert {
+    pub host: String,
+    /// SHA-256 of the certificate, hex pairs with colons.
+    pub fingerprint: String,
+    /// When it runs out (seconds since 1970; 0: not known).
+    pub not_after: u64,
+}
+
+/// The most accepted certificates told.
+pub const MAX_CERTS: usize = 500;
 
 /// How often a watched page is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -715,6 +731,16 @@ pub enum WebRequest {
     SetHistoryDays {
         days: u32,
     },
+    /// The certificate the view's page was last refused for accepted for its
+    /// host, kept, and the page loaded again (version 17).
+    AcceptCertificate {
+        view: u32,
+    },
+    /// The certificate accepted for `host` taken back (version 17): refused
+    /// again once the service next starts.
+    ForgetCertificate {
+        host: String,
+    },
     /// History cleared from `since` on (seconds since 1970; 0: all of it),
     /// with the trails' pages of that time; trails the person named kept
     /// whole if `keep_named`.
@@ -739,6 +765,7 @@ impl WebRequest {
             | WebRequest::NewFolder { .. }
             | WebRequest::ImportBookmarks { .. } => 15,
             WebRequest::Visits { .. } | WebRequest::SetHistoryDays { .. } | WebRequest::ClearHistory { .. } => 16,
+            WebRequest::AcceptCertificate { .. } | WebRequest::ForgetCertificate { .. } => 17,
             _ => OLDEST,
         }
     }
@@ -850,7 +877,15 @@ pub enum WebEvent {
     /// of their own, and every remembered permission (version 6): to every
     /// program when they change, and to one that asked.
     /// `autoplay`: the sites allowed to play sound by themselves (version 7).
-    SiteData { default: Keep, sites: Vec<(String, Keep)>, permissions: Vec<Remembered>, autoplay: Vec<String> },
+    SiteData {
+        default: Keep,
+        sites: Vec<(String, Keep)>,
+        permissions: Vec<Remembered>,
+        autoplay: Vec<String>,
+        /// The certificates the person accepted (version 17; empty from an
+        /// older service).
+        certificates: Vec<AcceptedCert>,
+    },
     /// The page went fullscreen (a video's button, requestFullscreen), or
     /// left it (version 7): the program shows the view alone, or as before.
     Fullscreen { view: u32, on: bool },
@@ -902,6 +937,21 @@ pub enum WebEvent {
     /// History was cleared (version 16), told to every program: lists of it,
     /// and of trails, are asked for again.
     HistoryCleared,
+    /// The view's page at `uri` was refused for its certificate (version
+    /// 17): what is wrong with it (GTlsCertificateFlags: 1 no authority
+    /// vouches for it, 2 another site's, 4 not yet good, 8 run out, 16 taken
+    /// back, 32 made unsafely), and its words. The view shows nothing new;
+    /// the program says why, and may ask to accept it.
+    CertificateError {
+        view: u32,
+        uri: String,
+        host: String,
+        problems: u32,
+        subject: String,
+        issuer: String,
+        not_after: u64,
+        fingerprint: String,
+    },
 }
 
 impl WebEvent {
@@ -912,6 +962,7 @@ impl WebEvent {
             WebEvent::NoHistory { .. } => 14,
             WebEvent::Bookmarks { .. } | WebEvent::BookmarksChanged { .. } | WebEvent::Imported { .. } => 15,
             WebEvent::Visits { .. } | WebEvent::HistoryCleared => 16,
+            WebEvent::CertificateError { .. } => 17,
             _ => OLDEST,
         }
     }
@@ -978,6 +1029,8 @@ mod op {
     pub const VISITS_ASK: u16 = 55;
     pub const SET_HISTORY_DAYS: u16 = 56;
     pub const CLEAR_HISTORY: u16 = 57;
+    pub const ACCEPT_CERTIFICATE: u16 = 58;
+    pub const FORGET_CERTIFICATE: u16 = 59;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1020,6 +1073,7 @@ mod op {
     pub const IMPORTED: u16 = 138;
     pub const VISITS: u16 = 139;
     pub const HISTORY_CLEARED: u16 = 140;
+    pub const CERTIFICATE_ERROR: u16 = 141;
 }
 
 impl WebRequest {
@@ -1216,6 +1270,16 @@ impl WebRequest {
                 e.u64(*since).bool(*keep_named);
                 e
             }
+            WebRequest::AcceptCertificate { view } => {
+                let mut e = Encoder::frame(op::ACCEPT_CERTIFICATE);
+                e.u32(*view);
+                e
+            }
+            WebRequest::ForgetCertificate { host } => {
+                let mut e = Encoder::frame(op::FORGET_CERTIFICATE);
+                e.str(host);
+                e
+            }
             WebRequest::Watch { view, part } => {
                 let mut e = Encoder::frame(op::WATCH);
                 e.u32(*view).bool(*part);
@@ -1338,6 +1402,8 @@ impl WebRequest {
             op::VISITS_ASK => WebRequest::Visits { query: d.str()?, from: d.u32()? },
             op::SET_HISTORY_DAYS => WebRequest::SetHistoryDays { days: d.u32()? },
             op::CLEAR_HISTORY => WebRequest::ClearHistory { since: d.u64()?, keep_named: d.bool()? },
+            op::ACCEPT_CERTIFICATE => WebRequest::AcceptCertificate { view: d.u32()? },
+            op::FORGET_CERTIFICATE => WebRequest::ForgetCertificate { host: d.str()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1525,6 +1591,12 @@ impl WebEvent {
                 e
             }
             WebEvent::HistoryCleared => Encoder::frame(op::HISTORY_CLEARED),
+            WebEvent::CertificateError { view, uri, host, problems, subject, issuer, not_after, fingerprint } => {
+                let mut e = Encoder::frame(op::CERTIFICATE_ERROR);
+                e.u32(*view).str(uri).str(host).u32(*problems).str(subject).str(issuer).u64(*not_after);
+                e.str(fingerprint);
+                e
+            }
             WebEvent::Watches { watches } => {
                 let mut e = Encoder::frame(op::WATCHES);
                 e.count(watches.len().min(MAX_WATCHES));
@@ -1570,7 +1642,7 @@ impl WebEvent {
                 e.u32(*view).str(src).str(kind).bool(*playable);
                 e
             }
-            WebEvent::SiteData { default, sites, permissions, autoplay } => {
+            WebEvent::SiteData { default, sites, permissions, autoplay, certificates } => {
                 let mut e = Encoder::frame(op::SITE_DATA);
                 e.u8(default.to_wire()).count(sites.len());
                 for (site, keep) in sites {
@@ -1583,6 +1655,11 @@ impl WebEvent {
                 e.count(autoplay.len());
                 for site in autoplay {
                     e.str(site);
+                }
+                // Version 17's certificates at the end.
+                e.count(certificates.len().min(MAX_CERTS));
+                for c in certificates.iter().take(MAX_CERTS) {
+                    e.str(&c.host).str(&c.fingerprint).u64(c.not_after);
                 }
                 e
             }
@@ -1776,7 +1853,17 @@ impl WebEvent {
                         autoplay.push(d.str()?);
                     }
                 }
-                WebEvent::SiteData { default, sites, permissions, autoplay }
+                let mut certificates = Vec::new();
+                if !d.at_end() {
+                    let n = d.count(16)?;
+                    if n > MAX_CERTS {
+                        return Err(WireError::TooLong(n));
+                    }
+                    for _ in 0..n {
+                        certificates.push(AcceptedCert { host: d.str()?, fingerprint: d.str()?, not_after: d.u64()? });
+                    }
+                }
+                WebEvent::SiteData { default, sites, permissions, autoplay, certificates }
             }
             op::MY_FILTERS => WebEvent::MyFilters { text: d.str()? },
             op::BLOCKED => WebEvent::Blocked { view: d.u32()?, count: d.u32()? },
@@ -1852,6 +1939,16 @@ impl WebEvent {
                 WebEvent::Visits { query, from, visits, more, days }
             }
             op::HISTORY_CLEARED => WebEvent::HistoryCleared,
+            op::CERTIFICATE_ERROR => WebEvent::CertificateError {
+                view: d.u32()?,
+                uri: d.str()?,
+                host: d.str()?,
+                problems: d.u32()?,
+                subject: d.str()?,
+                issuer: d.str()?,
+                not_after: d.u64()?,
+                fingerprint: d.str()?,
+            },
             op::IMPORTED => WebEvent::Imported {
                 bookmarks: d.u32()?,
                 folders: d.u32()?,
@@ -1908,9 +2005,10 @@ impl WebEvent {
             | WebEvent::Visits { .. }
             | WebEvent::HistoryCleared
             | WebEvent::MyFilters { .. } => None,
-            WebEvent::Watching { view, .. } | WebEvent::MayUnload { view, .. } | WebEvent::NoHistory { view, .. } => {
-                Some(*view)
-            }
+            WebEvent::Watching { view, .. }
+            | WebEvent::MayUnload { view, .. }
+            | WebEvent::NoHistory { view, .. }
+            | WebEvent::CertificateError { view, .. } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -2203,6 +2301,8 @@ mod tests {
             WebRequest::Visits { query: "radio".into(), from: 500 },
             WebRequest::SetHistoryDays { days: 30 },
             WebRequest::ClearHistory { since: 1_800_000_000, keep_named: true },
+            WebRequest::AcceptCertificate { view: 1 },
+            WebRequest::ForgetCertificate { host: "10.0.1.6".into() },
         ]
     }
 
@@ -2322,6 +2422,21 @@ mod tests {
                 sites: vec![("example.org".into(), Keep::Keep)],
                 permissions: vec![Remembered { site: "example.org".into(), kind: "camera".into(), allow: false }],
                 autoplay: vec!["video.example".into()],
+                certificates: vec![AcceptedCert {
+                    host: "10.0.1.6".into(),
+                    fingerprint: "AB:CD".into(),
+                    not_after: 1_900_000_000,
+                }],
+            },
+            WebEvent::CertificateError {
+                view: 1,
+                uri: "https://10.0.1.6:8006/".into(),
+                host: "10.0.1.6".into(),
+                problems: 3,
+                subject: "CN=pve".into(),
+                issuer: "CN=pve CA".into(),
+                not_after: 1_900_000_000,
+                fingerprint: "AB:CD".into(),
             },
             WebEvent::BlockedReport {
                 days: 7,

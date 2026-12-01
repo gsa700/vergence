@@ -397,6 +397,26 @@ unsafe extern "C" fn on_load_failed(
     0
 }
 
+/// A page refused for its certificate: the program shows why, and the
+/// person may accept that certificate (certs.rs). Handled here, so WebKit
+/// shows no page of its own and tells no load-failed.
+unsafe extern "C" fn on_tls_errors(
+    web: GPointer,
+    uri: *const c_char,
+    certificate: GPointer,
+    errors: c_uint,
+    _: GPointer,
+) -> Gboolean {
+    if certificate.is_null() {
+        return 0;
+    }
+    // SAFETY: WebKit's address and certificate, alive for this call; the
+    // certificate gets a reference of ours.
+    let (uri, cert) = unsafe { (c_string(uri), crate::certs::Cert::hold(certificate)) };
+    push_change(Change::TlsError(web as usize, uri, cert, errors));
+    1
+}
+
 unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) {
     // Redirected (WEBKIT_LOAD_REDIRECTED): the new site's scriptlets added at
     // once; loaded (WEBKIT_LOAD_FINISHED): trimmed to the page's own site.
@@ -671,6 +691,15 @@ pub(crate) unsafe fn connect_page(web: GPointer) {
                 unsafe extern "C" fn(GPointer, c_uint, *const c_char, *const GError, GPointer) -> Gboolean,
                 C,
             >(on_load_failed),
+            null,
+        );
+        connect(
+            web,
+            "load-failed-with-tls-errors",
+            std::mem::transmute::<
+                unsafe extern "C" fn(GPointer, *const c_char, GPointer, c_uint, GPointer) -> Gboolean,
+                C,
+            >(on_tls_errors),
             null,
         );
         connect(

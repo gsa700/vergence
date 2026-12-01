@@ -45,6 +45,7 @@ use vergence_protocol::{
 use vergence_web::{
     Change, Platform, WebView,
     bookmarks::Bookmarks,
+    certs::{self, Accepteds},
     filters::{Filter, Manager, Store},
     host::{NoHost, ServerHost, handle_event},
     page::{Dialog, Download, OptionMenu, Permission},
@@ -131,6 +132,9 @@ struct View {
     trail: Option<u64>,
     asked: bool,
     reached: u64,
+    /// The certificate its page was last refused for, with the address and
+    /// host: the person may accept it.
+    refused: Option<(String, String, certs::Cert)>,
 }
 
 /// Protection: the person's settings, its lists' state, and the filters
@@ -206,6 +210,8 @@ struct Service {
     /// The bookmarks: written whole at each change (a person's edits come
     /// one at a time, and a bookmark is worth more than a minute's trail).
     bookmarks: Bookmarks,
+    /// The certificates the person accepted, kept (certs.rs).
+    certificates: Accepteds,
     /// The watched pages, changed since last written, and when that was.
     watches: Watches,
     watches_changed: bool,
@@ -490,6 +496,7 @@ impl Service {
                     trail: None,
                     asked: false,
                     reached: 0,
+                    refused: None,
                 },
             );
             let serial = {
@@ -640,6 +647,10 @@ impl Service {
                         self.trails_changed = true;
                         self.save_trails(true);
                     }
+                    if self.certificates.forget_site(&site) {
+                        self.save_certificates();
+                        self.site_data_changed();
+                    }
                     sitedata::fetch(move |records| {
                         let names: Vec<String> = records.iter().map(|r| r.name.clone()).collect();
                         let pick = protection::records_of(&names, &site);
@@ -719,6 +730,13 @@ impl Service {
                     Err(error) => WebEvent::Imported { bookmarks: 0, folders: 0, already: 0, skipped: 0, error },
                 };
                 self.send(program, &e);
+                return true;
+            }
+            WebRequest::ForgetCertificate { host } => {
+                if self.certificates.forget(&host) {
+                    self.save_certificates();
+                    self.site_data_changed();
+                }
                 return true;
             }
             WebRequest::Visits { query, from } => {
@@ -925,6 +943,7 @@ impl Service {
             | WebRequest::Reload { view }
             | WebRequest::Stop { view }
             | WebRequest::Zoom { view, .. }
+            | WebRequest::AcceptCertificate { view }
             | WebRequest::Close { view } => *view,
             WebRequest::Hello { .. }
             | WebRequest::Open { .. }
@@ -952,6 +971,7 @@ impl Service {
             | WebRequest::RemoveBookmark { .. }
             | WebRequest::NewFolder { .. }
             | WebRequest::ImportBookmarks { .. }
+            | WebRequest::ForgetCertificate { .. }
             | WebRequest::Visits { .. }
             | WebRequest::SetHistoryDays { .. }
             | WebRequest::ClearHistory { .. }
@@ -973,6 +993,23 @@ impl Service {
         };
         if let WebRequest::Close { .. } = r {
             self.close(window, true);
+            return true;
+        }
+        // The certificate the page was refused for, accepted for its host
+        // (that one only: another on the same host is refused again), kept,
+        // and the page loaded again.
+        if let WebRequest::AcceptCertificate { .. } = r {
+            let refused = self.views.get_mut(&window).and_then(|v| v.refused.take());
+            if let Some((uri, host, cert)) = refused {
+                cert.allow(&host);
+                if let Some(v) = self.views.get(&window) {
+                    v.web.load(&uri);
+                }
+                if self.certificates.accept(&host, &cert) {
+                    self.save_certificates();
+                    self.site_data_changed();
+                }
+            }
             return true;
         }
         let Some(v) = self.views.get_mut(&window) else { return true };
@@ -999,6 +1036,7 @@ impl Service {
             WebRequest::Back { .. } => v.web.back(),
             WebRequest::Forward { .. } => v.web.forward(),
             WebRequest::Reload { .. } => v.web.reload(),
+            WebRequest::AcceptCertificate { .. } => {}
             WebRequest::Stop { .. } => v.web.stop(),
             WebRequest::Zoom { level, text_only, .. } => v.web.set_zoom(level, text_only),
             WebRequest::Mute { muted, .. } => v.web.set_muted(muted),
@@ -1076,6 +1114,7 @@ impl Service {
             | WebRequest::RemoveBookmark { .. }
             | WebRequest::NewFolder { .. }
             | WebRequest::ImportBookmarks { .. }
+            | WebRequest::ForgetCertificate { .. }
             | WebRequest::Visits { .. }
             | WebRequest::SetHistoryDays { .. }
             | WebRequest::ClearHistory { .. }
@@ -1105,6 +1144,16 @@ impl Service {
                 .map(|((site, kind), allow)| Remembered { site: site.clone(), kind: kind.clone(), allow: *allow })
                 .collect(),
             autoplay: s.autoplay.iter().cloned().collect(),
+            certificates: self
+                .certificates
+                .list
+                .iter()
+                .map(|a| web::AcceptedCert {
+                    host: a.host.clone(),
+                    fingerprint: a.fingerprint.clone(),
+                    not_after: a.not_after,
+                })
+                .collect(),
         }
     }
 
@@ -1293,6 +1342,14 @@ impl Service {
             from: from.min(all.len()) as u32,
             last_folder: self.bookmarks.last_folder(),
             items,
+        }
+    }
+
+    fn save_certificates(&self) {
+        if let Some(paths) = &self.guard.paths
+            && let Err(e) = self.certificates.save(&paths.certificates)
+        {
+            eprintln!("vergence-web: the accepted certificates could not be kept: {e}");
         }
     }
 
@@ -1982,6 +2039,7 @@ impl Service {
                 | Change::OpenLink(id, ..)
                 | Change::CloseRequested(id)
                 | Change::ContextMenu(id, _)
+                | Change::TlsError(id, ..)
                 | Change::SelectList(id, ..)
                 | Change::Permission(id, ..)
                 | Change::Dialog(id, _)
@@ -2097,6 +2155,24 @@ impl Service {
                     out.push((program, WebEvent::NewViewRequested { view, uri, user, behind: false }))
                 }
                 Change::CloseRequested(_) => out.push((program, WebEvent::CloseRequested { view })),
+                Change::TlsError(_, uri, cert, problems) => {
+                    let host = protection::host_of(&uri);
+                    let info = cert.info();
+                    v.refused = Some((uri.clone(), host.clone(), cert));
+                    out.push((
+                        program,
+                        WebEvent::CertificateError {
+                            view,
+                            uri,
+                            host,
+                            problems,
+                            subject: info.subject,
+                            issuer: info.issuer,
+                            not_after: info.not_after,
+                            fingerprint: info.fingerprint,
+                        },
+                    ));
+                }
                 Change::ContextMenu(_, hit) => {
                     let (x, y) = v.web.pointer();
                     out.push((
@@ -2554,6 +2630,7 @@ fn main() {
         trails_saved: Instant::now(),
         children: Vec::new(),
         bookmarks: Paths::home().map(|p| Bookmarks::load(&p.bookmarks)).unwrap_or_default(),
+        certificates: Paths::home().map(|p| Accepteds::load(&p.certificates)).unwrap_or_default(),
         watches: Paths::home().map(|p| Watches::load(&p.watches)).unwrap_or_default(),
         watches_changed: false,
         watches_saved: Instant::now(),
@@ -2568,6 +2645,8 @@ fn main() {
     service.borrow().scriptlets_policy();
     // History older than it is kept for, gone before anyone asks for it.
     service.borrow_mut().forget_old_history();
+    // The certificates accepted before, allowed again before any page loads.
+    service.borrow().certificates.allow_all();
     // The scriptlets as last made: in place before the first page loads (the
     // lists take seconds to read again, and a page loaded meanwhile would
     // have none: its ads shown).
