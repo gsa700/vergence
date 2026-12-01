@@ -16,6 +16,11 @@ pub fn to_uri(typed: &str) -> String {
         return "about:blank".into();
     }
     let lower = t.to_ascii_lowercase();
+    // A script typed or pasted would run in the page shown (with its site's
+    // cookies): searched for instead, as words.
+    if lower.trim_start().starts_with("javascript:") {
+        return format!("{SEARCH}{}", encode_query(t));
+    }
     if lower.contains("://") || ["about:", "data:", "file:", "mailto:"].iter().any(|s| lower.starts_with(s)) {
         return t.to_string();
     }
@@ -48,8 +53,13 @@ pub fn encode_query(s: &str) -> String {
 /// Where a download named `name` is saved in `dir`: the name made safe (no
 /// folders, nothing hidden), and a number added before its extension while
 /// that name is taken ("report.pdf", "report (2).pdf").
-pub fn download_path(dir: &Path, name: &str) -> PathBuf {
-    let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim().trim_start_matches('.');
+pub fn download_path(dir: &Path, name: &str, taken: &[PathBuf]) -> PathBuf {
+    // No control or invisible format characters (a right-to-left override
+    // makes "fdp.exe" read as "exe.pdf"), and no longer than a file system
+    // takes.
+    let clean: String = name.chars().filter(|c| !c.is_control() && !invisible(*c)).collect();
+    let base = clean.rsplit(['/', '\\']).next().unwrap_or("").trim().trim_start_matches('.');
+    let base = cut_bytes(base, 200);
     let base = if base.is_empty() { "download" } else { base };
     let (stem, ext) = match base.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
@@ -57,11 +67,30 @@ pub fn download_path(dir: &Path, name: &str) -> PathBuf {
     };
     let mut p = dir.join(base);
     let mut n = 2;
-    while p.exists() {
+    while p.exists() || taken.contains(&p) {
         p = dir.join(format!("{stem} ({n}){ext}"));
         n += 1;
     }
     p
+}
+
+/// A character that draws nothing and changes how text around it reads
+/// (Unicode's format characters: direction marks and overrides, zero-width
+/// spaces and joiners, the soft hyphen, the byte-order mark).
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}')
+}
+
+/// `s` at most `max` bytes, cut on a character's edge.
+fn cut_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// The person's Downloads folder (`XDG_DOWNLOAD_DIR` is not read: the
@@ -335,6 +364,8 @@ mod tests {
     #[test]
     fn addresses_hosts_and_words() {
         assert_eq!(to_uri("https://example.org/a"), "https://example.org/a");
+        assert!(to_uri("javascript://%0aalert(1)").starts_with(SEARCH), "a script typed is searched for");
+        assert!(to_uri("JavaScript:alert(1)").starts_with(SEARCH));
         assert_eq!(to_uri("  example.org  "), "https://example.org");
         assert_eq!(to_uri("example.org/path?q=1"), "https://example.org/path?q=1");
         assert_eq!(to_uri("localhost:8080"), "https://localhost:8080");
@@ -350,12 +381,25 @@ mod tests {
     fn download_names() {
         let dir = std::env::temp_dir().join(format!("navigate-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(download_path(&dir, "report.pdf"), dir.join("report.pdf"));
+        assert_eq!(download_path(&dir, "report.pdf", &[]), dir.join("report.pdf"));
         std::fs::write(dir.join("report.pdf"), b"x").unwrap();
-        assert_eq!(download_path(&dir, "report.pdf"), dir.join("report (2).pdf"));
-        assert_eq!(download_path(&dir, "../../etc/passwd"), dir.join("passwd"));
-        assert_eq!(download_path(&dir, ".bashrc"), dir.join("bashrc"));
-        assert_eq!(download_path(&dir, ""), dir.join("download"));
+        assert_eq!(download_path(&dir, "report.pdf", &[]), dir.join("report (2).pdf"));
+        assert_eq!(download_path(&dir, "../../etc/passwd", &[]), dir.join("passwd"));
+        assert_eq!(download_path(&dir, ".bashrc", &[]), dir.join("bashrc"));
+        assert_eq!(download_path(&dir, "", &[]), dir.join("download"));
+        assert_eq!(
+            download_path(&dir, "invoice\u{202E}fdp.exe", &[]),
+            dir.join("invoicefdp.exe"),
+            "no direction override"
+        );
+        assert_eq!(download_path(&dir, "a\nb.txt", &[]), dir.join("ab.txt"));
+        assert!(download_path(&dir, &"x".repeat(400), &[]).file_name().unwrap().len() <= 200);
+        let first = download_path(&dir, "same.zip", &[]);
+        assert_eq!(
+            download_path(&dir, "same.zip", std::slice::from_ref(&first)),
+            dir.join("same (2).zip"),
+            "a name taken in the same moment"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

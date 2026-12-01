@@ -31,7 +31,9 @@ scenario() {
     # The tabs as Navigate keeps them: how many, and which is in front.
     tabs() { tail -n +2 "$state/navigate-tabs" 2>/dev/null | grep -c .; }
     front() { head -1 "$state/navigate-tabs" 2>/dev/null | sed 's/front //'; }
-    tabs_are() { i=0; while [ "$(tabs)" != "$1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(tabs)" = "$1" ]; }
+    # The file is written at most every 5 s (a page changing its address in
+    # a loop would sync the disk each time): up to 8 s for it.
+    tabs_are() { i=0; while [ "$(tabs)" != "$1" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(tabs)" = "$1" ]; }
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser file://$site/links.html" >/dev/null

@@ -473,10 +473,15 @@ unsafe extern "C" fn on_decide_policy(web: GPointer, decision: GPointer, kind: c
         let uri = if request.is_null() { String::new() } else { c_string((lib.webkit_uri_request_get_uri)(request)) };
         // A link clicked with Ctrl or Shift held, or the middle button: not
         // followed here, but asked of the program as a new view (a new tab),
-        // behind unless Shift was held.
+        // behind unless Shift was held. Only a person's click (WebKit's gesture,
+        // or a button a person pressed in this view a moment ago: WebKit marks
+        // a middle click as none): a page's script making such clicks would
+        // otherwise open tabs without end, past WebKit's own popup blocker (it
+        // is followed here, as a plain click).
         if !action.is_null()
             && !uri.is_empty()
             && (lib.webkit_navigation_action_get_navigation_type)(action) == ffi::NAVIGATION_TYPE_LINK_CLICKED
+            && ((lib.webkit_navigation_action_is_user_gesture)(action) != 0 || crate::pressed_lately(web as usize))
         {
             let keys = (lib.webkit_navigation_action_get_modifiers)(action);
             let middle = (lib.webkit_navigation_action_get_mouse_button)(action) == 2;

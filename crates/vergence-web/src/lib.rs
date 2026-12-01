@@ -50,8 +50,26 @@ pub struct WebView {
     size: (f64, f64, f64),
 }
 
-/// A pointer button in Vergence's terms (evdev's BTN_LEFT, BTN_RIGHT,
-/// BTN_MIDDLE) as WPE numbers them (GDK's: 1 primary, 2 middle, 3 secondary).
+thread_local! {
+    /// When a person last pressed a button in each view (by its id): what a
+    /// page's script cannot make (WebKit marks a middle click as no gesture).
+    static PRESSED: std::cell::RefCell<std::collections::HashMap<usize, std::time::Instant>> =
+        Default::default();
+}
+
+fn pressed_now(web: usize) {
+    PRESSED.with(|p| {
+        let mut p = p.borrow_mut();
+        p.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(5));
+        p.insert(web, std::time::Instant::now());
+    });
+}
+
+/// A person pressed a pointer button in view `web` within the last second.
+pub(crate) fn pressed_lately(web: usize) -> bool {
+    PRESSED.with(|p| p.borrow().get(&web).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)))
+}
+
 /// `s` cut to at most `max` bytes, on a character's edge (text from pages
 /// kept or told: titles, addresses, a dialog's message).
 pub fn cut(s: &str, max: usize) -> String {
@@ -65,6 +83,8 @@ pub fn cut(s: &str, max: usize) -> String {
     s[..end].to_string()
 }
 
+/// A pointer button in Vergence's terms (evdev's BTN_LEFT, BTN_RIGHT,
+/// BTN_MIDDLE) as WPE numbers them (GDK's: 1 primary, 2 middle, 3 secondary).
 pub fn wpe_button(evdev: u32) -> Option<u32> {
     match evdev {
         0x110 => Some(1),
@@ -546,6 +566,9 @@ impl WebView {
     }
 
     pub fn pointer_button(&mut self, time: u32, evdev: u32, pressed: bool) {
+        if pressed {
+            pressed_now(self.web as usize);
+        }
         // The mouse's side buttons (BTN_SIDE, BTN_EXTRA) go back and forward
         // in the page's history, as in every browser; WebKit leaves them to us.
         match evdev {

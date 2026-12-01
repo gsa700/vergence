@@ -47,9 +47,15 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     # A click in the page asks to show notifications: a bar under the toolbar.
     vctl pointer $((x + wd / 2)) $((y + ht / 2)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
-    check "$(yes_if 'has "127.0.0.1 wants to show notifications"')" "the request asked in a bar, naming the site"
+    check "$(yes_if 'has "Allow notifications?"')" "the request asked in a bar, what is asked first"
+    check "$(yes_if 'has "label \"127.0.0.1\""')" "and the site on its own"
+    # Allow takes a press only after a moment (a click the page asked for
+    # must not land on it): pressed at once, nothing; then it does.
+    vctl act "$w" "$(node 'button "Allow"')" press >/dev/null
+    sleep 0.1
+    check "$(yes_if '! titled "notify:granted"')" "Allow does nothing the moment the bar appears"
     check "$(yes_if 'has "button \"Don.t Allow\""')" "with Don't Allow"
-    sleep 0.5
+    sleep 0.8
     shot MEM-1 asking >/dev/null
     vctl act "$w" "$(node 'button "Allow"')" press >/dev/null
     check "$(yes_if 'titled "notify:granted"')" "Allow: the page is allowed ($(nav_title))"

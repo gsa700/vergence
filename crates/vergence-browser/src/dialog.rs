@@ -2,6 +2,8 @@
 //! a page that asks first), as dialogs of Navigate's window: modal over it,
 //! with the site that asks named at the top so a page cannot pass itself off
 //! as Navigate or the desktop. Closing one is Cancel (for an alert, seen).
+//! A page that shows them one after another is offered to be stopped: they
+//! are modal over the window, and a loop of them would hold every tab.
 
 use vergence_protocol::web::DialogKind;
 use vergence_widgets::{
@@ -14,6 +16,8 @@ pub enum Msg {
     Text(String),
     Ok,
     Cancel,
+    /// No more dialogs from this page: this one cancelled.
+    Stop,
 }
 
 pub struct PageDialog {
@@ -26,12 +30,23 @@ pub struct PageDialog {
     site: String,
     theme: Theme,
     answered: bool,
+    /// Its page showed another dialog a moment ago: the person may stop them
+    /// (set, the page's next dialogs are answered no unseen).
+    stop: Option<std::rc::Rc<std::cell::Cell<bool>>>,
 }
 
 impl PageDialog {
-    pub fn new(web: WebView, ask: u32, kind: DialogKind, message: String, text: String, theme: Theme) -> PageDialog {
+    pub fn new(
+        web: WebView,
+        ask: u32,
+        kind: DialogKind,
+        message: String,
+        text: String,
+        stop: Option<std::rc::Rc<std::cell::Cell<bool>>>,
+        theme: Theme,
+    ) -> PageDialog {
         let site = site_of(&web.facts().uri);
-        PageDialog { web, ask, kind, message, text, site, theme, answered: false }
+        PageDialog { web, ask, kind, message, text, site, theme, answered: false, stop }
     }
 
     fn answer(&mut self, yes: bool, window: &mut Window) {
@@ -92,7 +107,13 @@ impl Program for PageDialog {
             DialogKind::BeforeUnload => "Leave",
             _ => "OK",
         };
-        let mut buttons = vec![space().width(Length::FILL)];
+        let mut buttons = Vec::new();
+        if self.stop.is_some() {
+            buttons.push(
+                button(label("Stop Dialogs from This Page")).on_press(Msg::Stop).name("Stop dialogs from this page"),
+            );
+        }
+        buttons.push(space().width(Length::FILL));
         if self.kind != DialogKind::Alert {
             buttons.push(button(label("Cancel")).on_press(Msg::Cancel).name("Cancel"));
         }
@@ -109,6 +130,12 @@ impl Program for PageDialog {
             Msg::Text(t) => self.text = t,
             Msg::Ok => self.answer(true, window),
             Msg::Cancel => self.answer(false, window),
+            Msg::Stop => {
+                if let Some(s) = &self.stop {
+                    s.set(true);
+                }
+                self.answer(false, window);
+            }
         }
     }
 

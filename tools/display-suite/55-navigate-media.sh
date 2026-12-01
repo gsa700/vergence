@@ -73,12 +73,14 @@ print(0)")
     check "$(yes_if 'titled "fullscreen:on"')" "the video's fullscreen granted ($(nav_title))"
     check "$(yes_if whole)" "the window covers the screen ($(geo))"
     check "$(yes_if 'gone "field \"Address\""')" "with the page alone, no toolbar"
+    check "$(yes_if 'has "is full screen. Press Esc or F11 to leave"')" "a notice names the site and the way out"
     sleep 1
     f=$(shot MEM-1 fullscreen)
     look=$(python3 -c "
 import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
 img = region.read('$f')
-top = region.region(img, 200, 0, 1520, 40)
+# The top band either side of the notice (in the middle while it shows).
+top = region.region(img, 200, 0, 500, 40) + region.region(img, 1220, 0, 500, 40)
 mid = region.region(img, 0, 100, 1920, 880)
 light_top = sum(1 for p in top if min(p[:3]) > 150)
 lit = sum(1 for p in mid if max(p[:3]) > 40)

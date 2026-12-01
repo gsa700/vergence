@@ -55,6 +55,7 @@ mod cmd {
     pub const ZOOM_IN: u32 = 9;
     pub const ZOOM_OUT: u32 = 10;
     pub const ZOOM_RESET: u32 = 11;
+    pub const FULLSCREEN: u32 = 12;
 }
 
 #[derive(Debug, Clone)]
@@ -70,18 +71,17 @@ enum Msg {
     Shield,
     /// Protection on or off for every site, and for the front tab's site.
     Protect(bool),
-    ProtectSite(bool),
+    /// The panel's own site (the one it showed when clicked, not whatever
+    /// the page has gone to since): Protection, what is kept, Forget Now, a
+    /// remembered permission taken back by kind, sound by itself.
+    ProtectSite(String, bool),
     UpdateLists,
-    /// What is kept of the front tab's site's cookies and data.
-    KeepData(Keep),
-    /// The front tab's site's cookies and data removed now.
-    ForgetSite,
-    /// A remembered permission of the front tab's site taken back, by kind.
-    ForgetPermission(String),
+    KeepData(String, Keep),
+    ForgetSite(String),
+    ForgetPermission(String, String),
     /// The answer to the front tab's first permission request: tab, ask, allowed.
     Permit(u32, u32, bool),
-    /// The front tab's site allowed to play sound by itself, or not.
-    Autoplay(bool),
+    Autoplay(String, bool),
     /// The bar saying a video cannot play, closed (by tab).
     CloseUnplayable(u32),
     /// The start page's Privacy Report opened to its sites, or closed.
@@ -115,7 +115,7 @@ struct Tab {
     inset: Cell<f32>,
     /// Permissions its page asked for, waiting for an answer: ask, kind,
     /// origin (the first is shown in the bar).
-    asks: Vec<(u32, String, String)>,
+    asks: Vec<Ask>,
     /// Its page's media could not play: what it needs (a codec's name, or
     /// none known: a damaged file, or a format nothing here plays), shown in
     /// a bar until closed or the page changes.
@@ -125,8 +125,21 @@ struct Tab {
     /// What was said of watching its page (watching now, or why not), shown
     /// in a note under the toolbar until closed or the page changes.
     note: Option<String>,
+    /// A warning of Navigate's about its page (a flood stopped), shown in the
+    /// same bar until closed or WARNING_FOR has passed: not cleared by the
+    /// page's own next address as the note is.
+    warning: Option<(String, std::time::Instant)>,
     /// The zoom its page was last given, and whether of the text only.
     zoomed: Cell<(f64, bool)>,
+    /// What its page did lately, to keep a page from flooding the person:
+    /// tabs it opened, dialogs it showed, files it downloaded (when); the
+    /// person's word that its page shows no more dialogs (kept until it goes
+    /// to another site), and that site.
+    opened: Vec<std::time::Instant>,
+    dialog_times: Vec<std::time::Instant>,
+    dialogs_stopped: std::rc::Rc<Cell<bool>>,
+    downloads: Vec<std::time::Instant>,
+    page_host: String,
     /// It shows the start page: nothing has been opened in it yet (its view
     /// has loaded nothing, so no web process runs for it and nothing is
     /// fetched).
@@ -163,6 +176,13 @@ struct Navigate {
     panel_closed: bool,
     /// The front page is fullscreen: the window is, showing the page alone.
     fullscreen: bool,
+    /// The tab whose page is fullscreen, and when it went so (a notice naming
+    /// the site shows a few seconds: a page could draw a toolbar of its own).
+    fullscreen_tab: u32,
+    fullscreen_at: Option<std::time::Instant>,
+    /// When the session file was last written (at most every few seconds: a
+    /// page changing its address in a loop would sync the disk each time).
+    kept_at: Option<std::time::Instant>,
     /// What the settings window and this one share.
     link: settings::Shared,
     /// The start page's Privacy Report is opened to its sites; Protection
@@ -202,6 +222,9 @@ impl Navigate {
             panel: false,
             panel_closed: false,
             fullscreen: false,
+            fullscreen_tab: 0,
+            fullscreen_at: None,
+            kept_at: None,
             link: settings::Link::new(),
             sites_open: false,
             just_on: false,
@@ -244,8 +267,13 @@ impl Navigate {
     }
 
     /// The tabs as the session file keeps them, written when they changed.
-    fn keep(&mut self) {
-        let Some(path) = session_path() else { return };
+    /// The tabs kept now (`now`), or when KEEP_EVERY has passed since the last
+    /// time; false when a change waits for that (a timer finishes it).
+    fn keep(&mut self, now: bool) -> bool {
+        if !now && self.kept_at.is_some_and(|at| at.elapsed() < KEEP_EVERY) {
+            return false;
+        }
+        let Some(path) = session_path() else { return true };
         let tabs: Vec<String> = self
             .tabs
             .iter()
@@ -256,7 +284,9 @@ impl Navigate {
         let text = session_text(&tabs, front);
         if text != self.kept && vergence_widgets::session::write_private(&path, &text).is_ok() {
             self.kept = text;
+            self.kept_at = Some(std::time::Instant::now());
         }
+        true
     }
 
     /// A new tab in front, loading `uri` (none: the start page, its address
@@ -311,8 +341,14 @@ impl Navigate {
             unplayable: None,
             unplayable_closed: false,
             note: None,
+            warning: None,
             start: uri.is_none(),
             zoomed: Cell::new((1.0, false)),
+            opened: Vec::new(),
+            dialog_times: Vec::new(),
+            dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
+            downloads: Vec::new(),
+            page_host: String::new(),
         });
         if front {
             self.front = id;
@@ -324,7 +360,24 @@ impl Navigate {
         if self.fullscreen != on {
             self.fullscreen = on;
             self.panel = false;
+            if on {
+                self.fullscreen_tab = self.front;
+                self.fullscreen_at = Some(std::time::Instant::now());
+                window.wake_after(timer::NOTICE, FULLSCREEN_NOTICE);
+            }
             window.set_fullscreen(on);
+        }
+    }
+
+    /// Fullscreen is the front page's alone: left when that tab goes or
+    /// another takes the front (the window would otherwise stay fullscreen,
+    /// with no toolbar, over another page).
+    fn check_fullscreen(&mut self, window: &mut Window) {
+        if self.fullscreen && self.front != self.fullscreen_tab {
+            if let Some(t) = self.tabs.iter().find(|t| t.id == self.fullscreen_tab) {
+                t.web.leave_fullscreen();
+            }
+            self.set_fullscreen(false, window);
         }
     }
 
@@ -551,7 +604,11 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
         lines.push(
             row(vec![
                 label(facts.site.clone()).weight(600).elide().width(Length::FILL),
-                vergence_widgets::switch(facts.protected, Msg::ProtectSite).name("Protection on this site"),
+                vergence_widgets::switch(facts.protected, {
+                    let site = facts.site.clone();
+                    move |on| Msg::ProtectSite(site.clone(), on)
+                })
+                .name("Protection on this site"),
             ])
             .spacing(10.0)
             .align(vergence_widgets::Align::Center)
@@ -576,14 +633,18 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
         lines.push(label("Cookies and site data").weight(600));
         for keep in [Keep::Keep, Keep::UntilQuit, Keep::Forget] {
             let words = settings::keep_words(keep);
-            lines.push(vergence_widgets::radio(facts.keep == keep, words).name(words).on_press(Msg::KeepData(keep)));
+            lines.push(
+                vergence_widgets::radio(facts.keep == keep, words)
+                    .name(words)
+                    .on_press(Msg::KeepData(facts.site.clone(), keep)),
+            );
         }
         lines.push(
             row(vec![
                 note("Sign-ins and preferences go with them.".into()),
                 vergence_widgets::button(label("Forget Now"))
                     .name("Forget this site's data now")
-                    .on_press(Msg::ForgetSite),
+                    .on_press(Msg::ForgetSite(facts.site.clone())),
             ])
             .spacing(10.0)
             .align(vergence_widgets::Align::Center)
@@ -592,7 +653,11 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
         lines.push(
             row(vec![
                 label("Play sound by itself").width(Length::FILL),
-                vergence_widgets::switch(facts.autoplay, Msg::Autoplay).name("Play sound by itself"),
+                vergence_widgets::switch(facts.autoplay, {
+                    let site = facts.site.clone();
+                    move |on| Msg::Autoplay(site.clone(), on)
+                })
+                .name("Play sound by itself"),
             ])
             .spacing(10.0)
             .align(vergence_widgets::Align::Center)
@@ -609,7 +674,7 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
                             .width(Length::FILL),
                         vergence_widgets::button(label("Forget"))
                             .name(format!("Forget the {} answer", name.to_lowercase()))
-                            .on_press(Msg::ForgetPermission(kind.clone())),
+                            .on_press(Msg::ForgetPermission(facts.site.clone(), kind.clone())),
                     ])
                     .spacing(10.0)
                     .align(vergence_widgets::Align::Center)
@@ -656,33 +721,46 @@ fn note_bar(tab: u32, words: String, t: &Theme) -> Element<Msg> {
     .over_pages()
 }
 
-/// What a page asks to do, as the permission bar says it.
-fn permission_words(kind: &str) -> &'static str {
+/// What a page asks for, as the permission bar's question names it.
+fn permission_noun(kind: &str) -> &'static str {
     match kind {
-        "geolocation" => "wants to know your location",
-        "notifications" => "wants to show notifications",
-        "camera" => "wants to use your camera",
-        "microphone" => "wants to use your microphone",
-        "screen" => "wants to see your screen",
-        "clipboard" => "wants to read your clipboard",
-        _ => "wants to use a part of this computer",
+        "geolocation" => "your location",
+        "notifications" => "notifications",
+        "camera" => "your camera",
+        "microphone" => "your microphone",
+        "screen" => "seeing your screen",
+        "clipboard" => "reading your clipboard",
+        _ => "a part of this computer",
     }
+}
+
+/// A permission a page asked for, waiting: its number, kind, origin, when.
+struct Ask {
+    id: u32,
+    kind: String,
+    origin: String,
+    at: std::time::Instant,
 }
 
 /// The bar under the toolbar for a tab's first permission request: who asks,
 /// for what, and the two answers (remembered for the site).
-fn permission_bar(tab: u32, ask: &(u32, String, String), t: &Theme) -> Element<Msg> {
-    let (ask, kind, origin) = ask;
+/// How long a permission bar waits before Allow takes a click: a page can
+/// raise the bar under a click it asked for (a double-click on a button).
+const ALLOW_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
+
+fn permission_bar(tab: u32, ask: &Ask, t: &Theme) -> Element<Msg> {
+    let Ask { id: ask, kind, origin, at } = ask;
     let who = vergence_browser::host_of(origin);
     let who = if who.is_empty() { "This page".to_string() } else { who };
+    // What is asked first, then the site whole on its own (a long host cut at
+    // its end hid both the real domain and the request).
+    let allow = vergence_widgets::button(label("Allow")).look(vergence_widgets::ButtonLook::Accent).name("Allow");
     panel(
         row(vec![
-            label(format!("{who} {}.", permission_words(kind))).elide().width(Length::FILL),
+            label(format!("Allow {}?", permission_noun(kind))).weight(600),
+            label(who).elide().width(Length::FILL),
             vergence_widgets::button(label("Don't Allow")).name("Don't Allow").on_press(Msg::Permit(tab, *ask, false)),
-            vergence_widgets::button(label("Allow"))
-                .look(vergence_widgets::ButtonLook::Accent)
-                .name("Allow")
-                .on_press(Msg::Permit(tab, *ask, true)),
+            if at.elapsed() >= ALLOW_AFTER { allow.on_press(Msg::Permit(tab, *ask, true)) } else { allow },
         ])
         .spacing(10.0)
         .align(vergence_widgets::Align::Center)
@@ -780,6 +858,62 @@ fn nav_toolbar(items: Vec<Element<Msg>>, t: &Theme) -> Element<Msg> {
     .width(Length::FILL)
 }
 
+/// Navigate's timers: a permission bar's Allow coming alive, the fullscreen
+/// notice going (the view made again at each).
+mod timer {
+    pub const ALLOW: u64 = 1;
+    pub const NOTICE: u64 = 2;
+    /// The tabs kept, a change having waited for KEEP_EVERY.
+    pub const KEEP: u64 = 3;
+    /// A warning's time over.
+    pub const WARNING: u64 = 4;
+}
+
+/// How long the fullscreen notice shows, and how often the session file is
+/// written at most.
+const FULLSCREEN_NOTICE: std::time::Duration = std::time::Duration::from_secs(4);
+const KEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+const WARNING_FOR: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// What a page may do in a while before Navigate stops it: tabs opened in
+/// 10 s, files downloaded in 30 s; a second dialog in 10 s offers to stop them.
+const TABS_A_WHILE: (usize, std::time::Duration) = (3, std::time::Duration::from_secs(10));
+const DOWNLOADS_A_WHILE: (usize, std::time::Duration) = (5, std::time::Duration::from_secs(30));
+const DIALOGS_WHILE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Over the page while it goes fullscreen: which site it is, and the way out.
+/// `top`: how far above the screen the window's picture starts (it draws
+/// under its bar, fullscreen or not).
+fn fullscreen_notice(uri: &str, top: f32, t: &Theme) -> Element<Msg> {
+    let site = vergence_browser::host_of(uri);
+    let site = if site.is_empty() { "This page".to_string() } else { site };
+    column(vec![
+        space().height(Length::Fixed(top + 24.0)),
+        row(vec![
+            space().width(Length::FILL),
+            panel(label(format!("{site} is full screen. Press Esc or F11 to leave.")).weight(600))
+                .color(t.card)
+                .edge(t.line, 1.0)
+                .radius(10.0)
+                .padding(Padding::hv(10.0, 16.0))
+                .name("Full screen notice")
+                .over_pages(),
+            space().width(Length::FILL),
+        ])
+        .width(Length::FILL),
+    ])
+    .width(Length::FILL)
+}
+
+/// Whether a page at `from` may have `uri` opened in a new tab: a web
+/// address (or a blank page); a file only from a file's own page. A data:
+/// page, or a file a web page names, is not opened for it.
+fn page_may_open(uri: &str, from: &str) -> bool {
+    let l = uri.trim_start().to_ascii_lowercase();
+    let web = l.starts_with("https://") || l.starts_with("http://") || l == "about:blank";
+    web || l.starts_with("file://") && from.to_ascii_lowercase().starts_with("file://")
+}
+
 /// Where Navigate keeps each site's zoom.
 fn zoom_path() -> Option<std::path::PathBuf> {
     vergence_widgets::session::state_dir().map(|d| d.join("navigate-zoom"))
@@ -847,6 +981,11 @@ impl Program for Navigate {
                 t.web.leave_fullscreen();
             }
             self.set_fullscreen(false, window);
+            return Some(true);
+        }
+        // Escape while typing an address: the page's own back in the field.
+        if *sym == 0xff1b && self.typing && !self.panel && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+            self.show_front_address();
             return Some(true);
         }
         // Escape closes Protection's panel.
@@ -961,6 +1100,7 @@ impl Program for Navigate {
             // region belongs to one window).
             TabEvent::Out { .. } | TabEvent::Join { .. } | TabEvent::Menu { .. } => {}
         }
+        self.check_fullscreen(window);
         window.redraw();
     }
 
@@ -1061,14 +1201,21 @@ impl Program for Navigate {
             None => space().height(Length::Fixed(0.0)),
         };
         // What was said of watching the front page.
-        let watch_note = match self.front_tab().and_then(|tab| tab.note.clone().map(|n| (tab.id, n))) {
+        let watch_note = match self.front_tab().and_then(|tab| {
+            let warning = tab.warning.as_ref().filter(|(_, at)| at.elapsed() < WARNING_FOR).map(|(w, _)| w.clone());
+            warning.or_else(|| tab.note.clone()).map(|n| (tab.id, n))
+        }) {
             Some((id, n)) => {
                 panel(note_bar(id, n, t)).padding(Padding { top: 6.0, bottom: 0.0, left: 10.0, right: 10.0 })
             }
             None => space().height(Length::Fixed(0.0)),
         };
         if self.fullscreen {
-            return stack(pages).width(Length::FILL).height(Length::FILL);
+            let mut layers = vec![stack(pages).width(Length::FILL).height(Length::FILL)];
+            if self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE) {
+                layers.push(fullscreen_notice(&facts.uri, t.top, t));
+            }
+            return stack(layers).width(Length::FILL).height(Length::FILL);
         }
         // The front tab's start page, in its page's place under the glass.
         let start = match self.front_tab().filter(|tab| tab.start) {
@@ -1230,6 +1377,7 @@ impl Program for Navigate {
             Msg::CloseNote(id) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                     tab.note = None;
+                    tab.warning = None;
                 }
             }
             Msg::ReportSites => {
@@ -1237,37 +1385,25 @@ impl Program for Navigate {
                 // Counted again as it opens.
                 web.iter().for_each(WebView::blocked_report);
             }
-            Msg::ProtectSite(on) => {
-                if let Some(w) = web {
-                    let site = w.facts().site;
-                    if !site.is_empty() {
-                        w.set_site_protection(&site, on);
-                    }
+            Msg::ProtectSite(site, on) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.set_site_protection(&site, on);
                 }
             }
             Msg::UpdateLists => web.iter().for_each(WebView::update_lists),
-            Msg::KeepData(keep) => {
-                if let Some(w) = web {
-                    let site = w.facts().site;
-                    if !site.is_empty() {
-                        w.set_site_data(&site, Some(keep));
-                    }
+            Msg::KeepData(site, keep) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.set_site_data(&site, Some(keep));
                 }
             }
-            Msg::ForgetSite => {
-                if let Some(w) = web {
-                    let site = w.facts().site;
-                    if !site.is_empty() {
-                        w.forget_site(&site);
-                    }
+            Msg::ForgetSite(site) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.forget_site(&site);
                 }
             }
-            Msg::ForgetPermission(kind) => {
-                if let Some(w) = web {
-                    let site = w.facts().site;
-                    if !site.is_empty() {
-                        w.forget_permission(&site, &kind);
-                    }
+            Msg::ForgetPermission(site, kind) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.forget_permission(&site, &kind);
                 }
             }
             Msg::CloseUnplayable(id) => {
@@ -1276,17 +1412,14 @@ impl Program for Navigate {
                     tab.unplayable_closed = true;
                 }
             }
-            Msg::Autoplay(allow) => {
-                if let Some(w) = web {
-                    let site = w.facts().site;
-                    if !site.is_empty() {
-                        w.set_site_autoplay(&site, allow);
-                    }
+            Msg::Autoplay(site, allow) => {
+                if let Some(w) = web.filter(|_| !site.is_empty()) {
+                    w.set_site_autoplay(&site, allow);
                 }
             }
             Msg::Permit(id, ask, yes) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.asks.retain(|a| a.0 != ask);
+                    tab.asks.retain(|a| a.id != ask);
                     tab.web.answer_and_remember(ask, yes);
                 }
             }
@@ -1298,6 +1431,13 @@ impl Program for Navigate {
         let mut open = Vec::new();
         let mut dialogs = Vec::new();
         let mut fullscreen = None;
+        // Downloads named in this pass (two of the same name at once); a
+        // permission asked (its Allow comes alive in a moment).
+        let mut saving: Vec<std::path::PathBuf> = Vec::new();
+        let mut asked = false;
+        // A page asked for more tabs, or downloads, than it may at once.
+        let mut flooded = false;
+        let mut flooded_downloads = false;
         let front = self.front;
         for tab in &mut self.tabs {
             for e in tab.web.take_events() {
@@ -1305,7 +1445,16 @@ impl Program for Navigate {
                     WebEvent::Address { uri, .. } => {
                         // Gone to another site: what the last one asked is moot.
                         let host = vergence_browser::host_of(&uri);
-                        tab.asks.retain(|(_, _, origin)| vergence_browser::host_of(origin) == host);
+                        tab.asks.retain(|a| vergence_browser::host_of(&a.origin) == host);
+                        // Another site: the last one's floods and its stopped
+                        // dialogs are not this one's.
+                        if host != tab.page_host {
+                            tab.page_host = host.clone();
+                            tab.dialogs_stopped.set(false);
+                            tab.dialog_times.clear();
+                            tab.opened.clear();
+                            tab.downloads.clear();
+                        }
                         // A new page: what the last could not play is moot,
                         // and what was said of watching it.
                         tab.unplayable = None;
@@ -1320,7 +1469,23 @@ impl Program for Navigate {
                             self.address = uri;
                         }
                     }
-                    WebEvent::NewViewRequested { uri, behind, .. } => open.push((uri, behind)),
+                    // A tab a person asked for (a click on a link with a target,
+                    // Ctrl or the middle button, the menu's Open Link), at most a
+                    // few a while from one page, web addresses only; behind
+                    // when its page is not the one in front.
+                    WebEvent::NewViewRequested { uri, user, behind, .. } => {
+                        let now = std::time::Instant::now();
+                        tab.opened.retain(|at| now.duration_since(*at) < TABS_A_WHILE.1);
+                        if !user || !page_may_open(&uri, &tab.web.facts().uri) {
+                            continue;
+                        }
+                        if tab.opened.len() >= TABS_A_WHILE.0 {
+                            flooded = true;
+                            continue;
+                        }
+                        tab.opened.push(now);
+                        open.push((uri, behind || tab.id != front));
+                    }
                     WebEvent::Watching { part, error, .. } => {
                         tab.note = Some(if !error.is_empty() {
                             format!("This could not be watched: {error}.")
@@ -1347,14 +1512,26 @@ impl Program for Navigate {
                     }
                     WebEvent::Fullscreen { on, .. } if tab.id == front => fullscreen = Some(on),
                     WebEvent::CloseRequested { .. } => close.push(tab.id),
+                    // A page's dialog, unless the person stopped its dialogs; a
+                    // second one in a short while offers to stop them (a page
+                    // showing them in a loop would hold the whole window).
                     WebEvent::ScriptDialog { ask, kind, message, text, .. } => {
-                        dialogs.push((tab.web.clone(), ask, kind, message, text));
+                        if tab.dialogs_stopped.get() {
+                            tab.web.answer(ask, false, "");
+                            continue;
+                        }
+                        let now = std::time::Instant::now();
+                        tab.dialog_times.retain(|at| now.duration_since(*at) < DIALOGS_WHILE);
+                        let stop = (!tab.dialog_times.is_empty()).then(|| tab.dialogs_stopped.clone());
+                        tab.dialog_times.push(now);
+                        dialogs.push((tab.web.clone(), ask, kind, message, text, stop));
                     }
                     // Asked in the bar; at most a few waiting (a page that
                     // asks again and again is answered no for the rest).
                     WebEvent::PermissionRequested { ask, kind, origin, .. } => {
                         if tab.asks.len() < 4 {
-                            tab.asks.push((ask, kind, origin));
+                            tab.asks.push(Ask { id: ask, kind, origin, at: std::time::Instant::now() });
+                            asked = true;
                         } else {
                             tab.web.answer(ask, false, "");
                         }
@@ -1367,11 +1544,31 @@ impl Program for Navigate {
                             w.wake();
                         }
                     }
+                    // Saved to Downloads, said in the tab's note; a page that
+                    // downloads file after file is stopped after a few (an
+                    // empty path cancels).
                     WebEvent::Download { download, name, .. } => {
+                        let now = std::time::Instant::now();
+                        tab.downloads.retain(|at| now.duration_since(*at) < DOWNLOADS_A_WHILE.1);
+                        if tab.downloads.len() >= DOWNLOADS_A_WHILE.0 {
+                            tab.web.save_download(download, "");
+                            tab.warning = Some((
+                                "This page tried to download many files; the rest were stopped.".into(),
+                                std::time::Instant::now(),
+                            ));
+                            flooded_downloads = true;
+                            continue;
+                        }
+                        tab.downloads.push(now);
                         let path = downloads_dir()
                             .filter(|d| std::fs::create_dir_all(d).is_ok())
-                            .map(|d| download_path(&d, &name).to_string_lossy().into_owned())
-                            .unwrap_or_default();
+                            .map(|d| download_path(&d, &name, &saving));
+                        if let Some(p) = &path {
+                            saving.push(p.clone());
+                            let shown = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            tab.note = Some(format!("Saving \u{201c}{shown}\u{201d} to Downloads."));
+                        }
+                        let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                         tab.web.save_download(download, &path);
                     }
                     _ => {}
@@ -1384,13 +1581,29 @@ impl Program for Navigate {
         for (uri, behind) in open {
             self.open_tab_at(Some(&uri), !behind);
         }
+        // Said where it is seen: on the tab in front (maybe one just opened).
+        if flooded {
+            let front = self.front;
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) {
+                t.warning =
+                    Some(("A page tried to open more tabs; they were not opened.".into(), std::time::Instant::now()));
+            }
+        }
         // A page's dialogs, each a dialog of this window.
-        for (web, ask, kind, message, text) in dialogs {
-            let d = dialog::PageDialog::new(web, ask, kind, message, text, self.theme());
+        for (web, ask, kind, message, text, stop) in dialogs {
+            let d = dialog::PageDialog::new(web, ask, kind, message, text, stop, self.theme());
             window.open_window(vergence_widgets::window(d));
         }
         for id in close {
             self.close_tab(id, window);
+        }
+        self.check_fullscreen(window);
+        if asked {
+            window.wake_after(timer::ALLOW, ALLOW_AFTER + std::time::Duration::from_millis(30));
+        }
+        // A warning goes by itself after a while (the view made again then).
+        if flooded || flooded_downloads {
+            window.wake_after(timer::WARNING, WARNING_FOR + std::time::Duration::from_millis(30));
         }
         // The throbber follows the front tab: sweeping while it loads, a
         // glint when it has come.
@@ -1401,7 +1614,9 @@ impl Program for Navigate {
             (Throb::Sweeping(_), false) => Throb::Glinting(std::time::Instant::now()),
             (t, false) => t,
         };
-        self.keep();
+        if !self.keep(false) {
+            window.wake_after(timer::KEEP, KEEP_EVERY);
+        }
         // A page on another site: that site's zoom.
         self.apply_zooms();
         self.settings_link();
@@ -1435,6 +1650,15 @@ impl Program for Navigate {
         }
     }
 
+    /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
+    fn timer(&mut self, id: u64, _window: &mut Window) -> bool {
+        if id == timer::KEEP {
+            let _ = self.keep(false);
+            return false;
+        }
+        matches!(id, timer::ALLOW | timer::NOTICE | timer::WARNING)
+    }
+
     fn saw_changed(&mut self) -> bool {
         std::mem::take(&mut self.panel_closed)
     }
@@ -1445,7 +1669,7 @@ impl Program for Navigate {
 
     fn session_ending(&mut self) {
         self.ending = Some(std::time::Instant::now());
-        self.keep();
+        let _ = self.keep(true);
     }
 
     /// Closed by the person: the next start is a new tab, not these.
@@ -1463,7 +1687,11 @@ impl Program for Navigate {
     }
 
     fn animating(&self) -> bool {
+        // The throbber; the fullscreen notice's time; a permission bar's Allow
+        // coming alive.
         self.throb.moving()
+            || self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE)
+            || self.front_tab().and_then(|t| t.asks.first()).is_some_and(|a| a.at.elapsed() < ALLOW_AFTER)
     }
 
     fn resized(&mut self, width: f32, height: f32) {
@@ -1484,6 +1712,7 @@ impl Program for Navigate {
                 C::role(cmd::ZOOM_OUT, Role::ZoomOut),
                 C::role(cmd::ZOOM_RESET, Role::ZoomReset),
                 C::role(cmd::SETTINGS, Role::Settings),
+                C::role(cmd::FULLSCREEN, Role::FullScreen),
                 C::role(cmd::ABOUT, Role::About),
             ],
         ))
@@ -1501,6 +1730,16 @@ impl Program for Navigate {
             cmd::RELOAD => {
                 if let Some(t) = self.front_tab() {
                     t.web.reload();
+                }
+            }
+            // F11 (and Escape's command while a page holds the keyboard): out
+            // of a page's fullscreen.
+            cmd::FULLSCREEN => {
+                if self.fullscreen {
+                    if let Some(t) = self.front_tab() {
+                        t.web.leave_fullscreen();
+                    }
+                    self.set_fullscreen(false, window);
                 }
             }
             cmd::ZOOM_IN => self.zoom_front(Some(true)),
@@ -1536,6 +1775,7 @@ impl Program for Navigate {
             }
             _ => {}
         }
+        self.check_fullscreen(window);
         window.redraw();
     }
 
@@ -1545,7 +1785,16 @@ impl Program for Navigate {
             min: (480.0, 360.0),
             // Known once the view has been built for the bar's height; none
             // while a page is fullscreen (nothing over it to frost).
-            glass: if top > 0.0 && !self.fullscreen { (top + BAR_H) as f64 } else { 0.0 },
+            // While the fullscreen notice shows, one point: with any glass the
+            // server draws the window's pages behind its picture (else in
+            // front, and the notice would be hidden under the page).
+            glass: if self.fullscreen {
+                if self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE) { 1.0 } else { 0.0 }
+            } else if top > 0.0 {
+                (top + BAR_H) as f64
+            } else {
+                0.0
+            },
             ..Default::default()
         }
     }
