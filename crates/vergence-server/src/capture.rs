@@ -405,10 +405,12 @@ mod tests {
     #[test]
     fn the_bars_choices_are_read_back() {
         let c = parse_choices("mode = area\ntimer = 10\nto = clipboard\npointer = true\n");
-        assert_eq!(c, Choices { mode: Mode::Area, timer: 10, clip: true, pointer: true, place: None });
+        assert_eq!(c, Choices { mode: Mode::Area, timer: 10, clip: true, pointer: true, shadow: true, place: None });
         assert_eq!(parse_choices("place = 120, 640\n").place, Some((120, 640)));
         assert_eq!(parse_choices("place = -5,x\n").place, None);
         assert_eq!(parse_choices("timer = 7\nmode = nonsense\n"), Choices::default());
+        assert!(Choices::default().shadow, "a window with its shadow, as the Mac's");
+        assert!(!parse_choices("shadow = false\n").shadow);
     }
 
     #[test]
@@ -613,12 +615,14 @@ impl Server {
         let clip = p.clip;
         let alt = self.seat.get_keyboard().is_some_and(|k| k.modifier_state().alt);
         let w = self.capture_pick_window();
+        // The bar's choice (else the one kept), Alt the other way.
+        let shadow = self.capture_bar.as_ref().map_or_else(|| saved_choices().shadow, |b| b.choices.shadow) != alt;
         self.capture_pick = None;
         self.bar_done();
         self.redraw_all();
         if let Some(w) = w {
             let dest = self.pick_dest(clip);
-            let req = Request { what: What::Window(w), dest, pointer: false, shadow: !alt };
+            let req = Request { what: What::Window(w), dest, pointer: false, shadow };
             if let Err(e) = self.capture_ask(req) {
                 tracing::info!("screenshot: {e}");
             }
@@ -1163,6 +1167,7 @@ enum Btn {
     Timer,
     Dest,
     Pointer,
+    Shadow,
     Capture,
     Close,
 }
@@ -1175,6 +1180,9 @@ pub struct Choices {
     pub timer: u8,
     pub clip: bool,
     pub pointer: bool,
+    /// A window taken with its soft shadow around it (Alt+click: the other
+    /// way, for that one).
+    pub shadow: bool,
     /// Where the bar was dragged to, from its screen's corner (points);
     /// None: centered above the dock. The bar moves by dragging, like a
     /// window (screenshots milestone 1).
@@ -1183,8 +1191,13 @@ pub struct Choices {
 
 impl Default for Choices {
     fn default() -> Self {
-        Choices { mode: Mode::Screen, timer: 0, clip: false, pointer: false, place: None }
+        Choices { mode: Mode::Screen, timer: 0, clip: false, pointer: false, shadow: true, place: None }
     }
+}
+
+/// The bar's choices as last kept (Super+Shift+4 follows their shadow).
+fn saved_choices() -> Choices {
+    choices_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_choices(&t)).unwrap_or_default()
 }
 
 fn choices_path() -> Option<PathBuf> {
@@ -1213,6 +1226,7 @@ pub fn parse_choices(text: &str) -> Choices {
             }
             ("to", t) => c.clip = t == "clipboard",
             ("pointer", t) => c.pointer = t == "true",
+            ("shadow", t) => c.shadow = t != "false",
             ("place", t) => {
                 c.place = t.split_once(',').and_then(|(x, y)| {
                     Some((
@@ -1240,10 +1254,11 @@ fn write_choices(c: &Choices) {
         Mode::Area => "area",
     };
     let mut text = format!(
-        "mode = {mode}\ntimer = {}\nto = {}\npointer = {}\n",
+        "mode = {mode}\ntimer = {}\nto = {}\npointer = {}\nshadow = {}\n",
         c.timer,
         if c.clip { "clipboard" } else { "file" },
-        c.pointer
+        c.pointer,
+        c.shadow
     );
     if let Some((x, y)) = c.place {
         text.push_str(&format!("place = {x},{y}\n"));
@@ -1311,6 +1326,13 @@ fn label(b: Btn, c: &Choices, secs_left: Option<u64>) -> String {
                 "With pointer".into()
             } else {
                 "No pointer".into()
+            }
+        }
+        Btn::Shadow => {
+            if c.shadow {
+                "Shadow".into()
+            } else {
+                "No shadow".into()
             }
         }
         Btn::Capture => match secs_left {
@@ -1415,6 +1437,8 @@ impl Server {
                 "To clipboard",
                 "No pointer",
                 "With pointer",
+                "Shadow",
+                "No shadow",
                 "Capture",
                 "10\u{2026}",
                 "\u{2715}",
@@ -1435,6 +1459,7 @@ impl Server {
             Btn::Timer,
             Btn::Dest,
             Btn::Pointer,
+            Btn::Shadow,
             Btn::Capture,
         ];
         // The widest each button's labels get, so it doesn't jump as they change.
@@ -1443,6 +1468,7 @@ impl Server {
                 Btn::Timer => [0u8, 5, 10].iter().map(|&t| Choices { timer: t, ..c }).collect(),
                 Btn::Dest => [false, true].iter().map(|&k| Choices { clip: k, ..c }).collect(),
                 Btn::Pointer => [false, true].iter().map(|&k| Choices { pointer: k, ..c }).collect(),
+                Btn::Shadow => [false, true].iter().map(|&k| Choices { shadow: k, ..c }).collect(),
                 _ => vec![c],
             };
             all.iter().map(|x| width(&label(b, x, None)).ceil() as i32).max().unwrap_or(20) + 24
@@ -1560,6 +1586,7 @@ impl Server {
             }
             Btn::Dest => c.clip = !c.clip,
             Btn::Pointer => c.pointer = !c.pointer,
+            Btn::Shadow => c.shadow = !c.shadow,
             Btn::Capture => return self.bar_capture(),
             Btn::Close => return self.bar_close(),
         }
@@ -1608,7 +1635,8 @@ impl Server {
             self.capture_bar = None;
             self.redraw_all();
             let dest = if c.clip { Dest::Clipboard } else { Dest::Folder };
-            if let Err(e) = self.capture_ask(Request { what: What::Window(w), dest, pointer: c.pointer, shadow: true })
+            if let Err(e) =
+                self.capture_ask(Request { what: What::Window(w), dest, pointer: c.pointer, shadow: c.shadow })
             {
                 tracing::info!("screenshot: {e}");
             }
@@ -1625,7 +1653,7 @@ impl Server {
                 if let Some(w) = w {
                     let dest = if c.clip { Dest::Clipboard } else { Dest::Folder };
                     if let Err(e) =
-                        self.capture_ask(Request { what: What::Window(w), dest, pointer: c.pointer, shadow: true })
+                        self.capture_ask(Request { what: What::Window(w), dest, pointer: c.pointer, shadow: c.shadow })
                     {
                         tracing::info!("screenshot: {e}");
                     }
