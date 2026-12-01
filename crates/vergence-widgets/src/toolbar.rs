@@ -67,6 +67,10 @@ pub enum Icon {
     Shield,
     /// More: three dots in a row (a menu).
     More,
+    /// A star's outline (a page that can be bookmarked).
+    Star,
+    /// A star filled in the accent color (a page that is bookmarked).
+    StarFilled,
 }
 
 /// An icon at `size` points, in the theme's text color (dim when `dim`).
@@ -185,6 +189,31 @@ pub fn icon<M: 'static>(which: Icon, size: f32, dim: bool) -> Element<M> {
                 line!((8.0, 14.5), (3.0, 8.5));
                 line!((3.0, 8.5), (2.5, 3.5));
                 line!((2.5, 3.5), (8.0, 1.5));
+            }
+            Icon::Star | Icon::StarFilled => {
+                // Five points round (8, 8.4), the inner corners between them.
+                let corner = |i: usize| {
+                    let a = (-90.0 + 36.0 * i as f32).to_radians();
+                    let r = if i.is_multiple_of(2) { 6.8 } else { 2.9 };
+                    (8.0 + r * a.cos(), 8.4 + r * a.sin())
+                };
+                let ink = if which == Icon::StarFilled && !dim { t.accent } else { ink };
+                if which == Icon::StarFilled {
+                    // Filled by strokes from the middle to every edge, close
+                    // enough together to leave no gap at any size.
+                    for i in 0..10 {
+                        let (a, b) = (corner(i), corner(i + 1));
+                        for s in 0..=6 {
+                            let f = s as f32 / 6.0;
+                            let q = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+                            scene.line(p(8.0, 8.4), p(q.0, q.1), w, ink);
+                        }
+                    }
+                }
+                for i in 0..10 {
+                    let (a, b) = (corner(i), corner(i + 1));
+                    scene.line(p(a.0, a.1), p(b.0, b.1), w, ink);
+                }
             }
             Icon::More => {
                 for x in [3.0, 8.0, 13.0] {

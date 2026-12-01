@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vergence_protocol::web::{
-    Connection, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState, Remembered, Security, SelectItem,
-    TrailInfo, WatchInfo, WebEvent, WebRequest,
+    BookmarkInfo, Connection, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState, Remembered, Security,
+    SelectItem, TrailInfo, WatchInfo, WebEvent, WebRequest,
 };
 use vergence_ui::Waker;
 
@@ -92,6 +92,62 @@ pub struct Facts {
     pub found_trails: Option<(String, Vec<TrailInfo>)>,
     /// The watched pages as last told (none yet: not asked).
     pub watches: Option<Vec<WatchInfo>>,
+    /// The bookmarks, whole, as last read (none yet: not asked, or still
+    /// coming in pages).
+    pub bookmarks: Option<Bookmarks>,
+    /// What the last import brought in (none: none made).
+    pub imported: Option<Imported>,
+}
+
+/// The bookmarks as the web service keeps them: each folder before what is
+/// in it, in order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Bookmarks {
+    pub revision: u64,
+    /// Where the star saves.
+    pub last_folder: u64,
+    pub items: Vec<BookmarkInfo>,
+}
+
+impl Bookmarks {
+    /// The bookmarks of the page at `uri`, first kept first.
+    pub fn of_uri<'a>(&'a self, uri: &'a str) -> impl Iterator<Item = &'a BookmarkInfo> + 'a {
+        self.items.iter().filter(move |b| !b.folder && !uri.is_empty() && b.uri == uri)
+    }
+
+    pub fn get(&self, id: u64) -> Option<&BookmarkInfo> {
+        self.items.iter().find(|b| b.id == id)
+    }
+
+    /// The items in `folder`, in order.
+    pub fn in_folder(&self, folder: u64) -> impl Iterator<Item = &BookmarkInfo> + '_ {
+        self.items.iter().filter(move |b| b.parent == folder)
+    }
+
+    /// Every folder with its level (the Toolbar and Other Bookmarks: 0), in
+    /// the order a list of them shows.
+    pub fn folders(&self) -> Vec<(&BookmarkInfo, usize)> {
+        let mut out: Vec<(&BookmarkInfo, usize)> = Vec::new();
+        // The list comes each folder before what is in it: a folder's
+        // level is its folder's plus one.
+        let mut level: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+        for b in self.items.iter().filter(|b| b.folder) {
+            let l = if b.parent == 0 { 0 } else { level.get(&b.parent).map_or(0, |l| l + 1) };
+            level.insert(b.id, l);
+            out.push((b, l));
+        }
+        out
+    }
+}
+
+/// What an import brought in, or why it could not.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Imported {
+    pub bookmarks: u32,
+    pub folders: u32,
+    pub already: u32,
+    pub skipped: u32,
+    pub error: String,
 }
 
 /// What Protection blocked over the last `days` days: in all, and by the
@@ -161,6 +217,13 @@ struct Inner {
     keys_wanted: Option<bool>,
     /// Its right-click menu offers Watch This Part.
     offer_watch: bool,
+    /// The bookmarks were asked for: kept up to date as they change (read
+    /// again at once while the view is shown, else when it next is).
+    wants_bookmarks: bool,
+    shown: bool,
+    bookmarks_stale: bool,
+    /// The bookmarks coming in pages: their revision, those so far.
+    bookmarks_coming: Option<(u64, Vec<BookmarkInfo>)>,
 }
 
 /// A web view: a handle the program keeps, shown where `web_view(&handle)`
@@ -198,6 +261,10 @@ impl WebView {
             waker: None,
             keys_wanted: None,
             offer_watch: false,
+            wants_bookmarks: false,
+            shown: true,
+            bookmarks_stale: false,
+            bookmarks_coming: None,
         })))
     }
 
@@ -314,7 +381,50 @@ impl WebView {
 
     /// The view in sight, or not (a tab in back): its page hidden to WebKit.
     pub fn set_shown(&self, shown: bool) {
+        let stale = {
+            let mut inner = self.0.borrow_mut();
+            inner.shown = shown;
+            shown && std::mem::take(&mut inner.bookmarks_stale)
+        };
         self.ask(WebRequest::Shown { view: VIEW, shown });
+        if stale {
+            self.ask(WebRequest::Bookmarks { from: 0 });
+        }
+    }
+
+    /// The bookmarks read (into [`Facts::bookmarks`]), and read again
+    /// whenever they change from now on.
+    pub fn bookmarks(&self) {
+        self.0.borrow_mut().wants_bookmarks = true;
+        self.ask(WebRequest::Bookmarks { from: 0 });
+    }
+
+    /// A page kept in `folder` (0: where the star saves).
+    pub fn add_bookmark(&self, folder: u64, name: &str, uri: &str) {
+        self.ask(WebRequest::AddBookmark { folder, name: name.into(), uri: uri.into() });
+    }
+
+    /// A bookmark's name and address, or a folder's name.
+    pub fn edit_bookmark(&self, id: u64, name: &str, uri: &str) {
+        self.ask(WebRequest::EditBookmark { id, name: name.into(), uri: uri.into() });
+    }
+
+    /// Moved into `folder` at `index` (u32::MAX: last).
+    pub fn move_bookmark(&self, id: u64, folder: u64, index: u32) {
+        self.ask(WebRequest::MoveBookmark { id, folder, index });
+    }
+
+    pub fn remove_bookmark(&self, id: u64) {
+        self.ask(WebRequest::RemoveBookmark { id });
+    }
+
+    pub fn new_folder(&self, parent: u64, name: &str) {
+        self.ask(WebRequest::NewFolder { parent, name: name.into() });
+    }
+
+    /// Bookmarks imported from another browser's export (an HTML file).
+    pub fn import_bookmarks(&self, path: &str) {
+        self.ask(WebRequest::ImportBookmarks { path: path.into() });
     }
 
     /// The view's sound muted, or not.
@@ -578,8 +688,56 @@ impl WebView {
             std::mem::take(&mut *shared.incoming.lock().unwrap_or_else(|e| e.into_inner()))
         };
         let mut shown = None;
+        // Pages of bookmarks to ask for once the view is let go of.
+        let mut ask_from: Option<u32> = None;
         let mut inner = self.0.borrow_mut();
         for e in incoming {
+            match &e {
+                WebEvent::Bookmarks { revision, total, from, last_folder, items } => {
+                    let coming = inner.bookmarks_coming.take();
+                    let mut have = match coming {
+                        Some((r, have)) if r == *revision && have.len() == *from as usize => have,
+                        _ if *from == 0 => Vec::new(),
+                        // A page of another revision, or not the next: start over.
+                        _ => {
+                            ask_from = Some(0);
+                            Vec::new()
+                        }
+                    };
+                    if *from as usize == have.len() {
+                        have.extend(items.iter().cloned());
+                    }
+                    if have.len() >= *total as usize {
+                        inner.facts.bookmarks =
+                            Some(Bookmarks { revision: *revision, last_folder: *last_folder, items: have });
+                    } else if !items.is_empty() && ask_from.is_none() {
+                        // More to come (an empty page short of the total
+                        // would ask forever: let go).
+                        ask_from = Some(have.len() as u32);
+                        inner.bookmarks_coming = Some((*revision, have));
+                    }
+                }
+                WebEvent::BookmarksChanged { revision } => {
+                    let had = inner.facts.bookmarks.as_ref().map(|b| b.revision);
+                    if inner.wants_bookmarks && had != Some(*revision) {
+                        if inner.shown {
+                            ask_from = Some(0);
+                        } else {
+                            inner.bookmarks_stale = true;
+                        }
+                    }
+                }
+                WebEvent::Imported { bookmarks, folders, already, skipped, error } => {
+                    inner.facts.imported = Some(Imported {
+                        bookmarks: *bookmarks,
+                        folders: *folders,
+                        already: *already,
+                        skipped: *skipped,
+                        error: error.clone(),
+                    });
+                }
+                _ => {}
+            }
             let f = &mut inner.facts;
             match &e {
                 WebEvent::Title { title, .. } => f.title = title.clone(),
@@ -634,6 +792,10 @@ impl WebView {
                 WebEvent::SelectList { .. } => shown = Some(e),
                 e => inner.for_program.push(e),
             }
+        }
+        drop(inner);
+        if let Some(from) = ask_from {
+            self.ask(WebRequest::Bookmarks { from });
         }
         shown
     }

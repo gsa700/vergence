@@ -63,6 +63,8 @@ mod cmd {
     pub const OPEN_PAGE: u32 = 15;
     pub const OPEN_PAGE_TAB: u32 = 16;
     pub const REMOVE_BRANCH: u32 = 17;
+    /// The star: the front page bookmarked, or its bookmark edited (Ctrl+D).
+    pub const BOOKMARK: u32 = 18;
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +118,24 @@ enum Msg {
     CloseNote(u32),
     /// The front page back at its own size (the zoom's badge).
     ZoomReset,
+    /// The star: the front page bookmarked, or its bookmark's editor opened
+    /// or closed.
+    Star,
+    /// The editor's name typed, folder chosen (an index into the folders
+    /// it lists), Remove, Done.
+    BookmarkName(String),
+    BookmarkFolder(usize),
+    BookmarkRemove,
+    BookmarkDone,
+}
+
+/// The star's editor: the bookmark, its name as typed, the folder chosen,
+/// and the folders it offers (their ids, and names indented by level).
+struct Editing {
+    id: u64,
+    name: String,
+    folder: u64,
+    folders: Vec<(u64, String)>,
 }
 
 struct Tab {
@@ -212,6 +232,11 @@ struct Navigate {
     /// elsewhere just now (the view made again for it).
     panel: bool,
     panel_closed: bool,
+    /// The star's editor is open, under the toolbar at the right; closed by
+    /// a press in the toolbar just now (the star's own press then doesn't
+    /// open it again).
+    editing: Option<Editing>,
+    editing_closed_at: Option<std::time::Instant>,
     /// The front page is fullscreen: the window is, showing the page alone.
     fullscreen: bool,
     /// The tab whose page is fullscreen, and when it went so (a notice naming
@@ -267,6 +292,8 @@ impl Navigate {
             ending: None,
             panel: false,
             panel_closed: false,
+            editing: None,
+            editing_closed_at: None,
             fullscreen: false,
             fullscreen_tab: 0,
             fullscreen_at: None,
@@ -355,6 +382,8 @@ impl Navigate {
         // Protection's state, for the shield's panel (told again when it changes).
         web.protection_status();
         web.site_data_status();
+        // The bookmarks, for the star (read again when they change).
+        web.bookmarks();
         web
     }
 
@@ -399,6 +428,7 @@ impl Navigate {
         if front {
             self.typing = uri.is_none();
             self.panel = false;
+            self.editing = None;
         }
         self.tabs.push(Tab {
             id,
@@ -433,6 +463,7 @@ impl Navigate {
         if self.fullscreen != on {
             self.fullscreen = on;
             self.panel = false;
+            self.editing = None;
             if on {
                 self.fullscreen_tab = self.front;
                 self.fullscreen_at = Some(std::time::Instant::now());
@@ -896,6 +927,59 @@ fn unplayable_bar(tab: u32, what: Unplayable, t: &Theme) -> Element<Msg> {
 /// Protection's shield, shaded while its panel is open, with how many loads
 /// it blocked on the page beside it (none shown at 0, or from a WebKit
 /// without our package's patch for counting).
+/// A page the star can keep: on the web or a file (as the service keeps
+/// only those).
+fn bookmarkable(uri: &str) -> bool {
+    ["https://", "http://", "file://"].iter().any(|s| uri.starts_with(s))
+}
+
+/// The star at the address field's end: filled when the page is bookmarked.
+fn star(bookmarked: bool) -> Element<Msg> {
+    let which = if bookmarked { Icon::StarFilled } else { Icon::Star };
+    vergence_widgets::button(toolbar::icon(which, ICON - 2.0, false))
+        .look(vergence_widgets::ButtonLook::Plain)
+        .padding(Padding::all(0.0))
+        .width(Length::Fixed(TOOL))
+        .height(Length::Fixed(TOOL))
+        .name(if bookmarked { "Edit This Bookmark" } else { "Bookmark This Page" })
+        .value(if bookmarked { "bookmarked" } else { "" })
+        .on_press(Msg::Star)
+}
+
+/// The star's editor: the bookmark's name, its folder, Remove and Done.
+fn bookmark_editor(e: &Editing, t: &Theme) -> Element<Msg> {
+    let selected = e.folders.iter().position(|(id, _)| *id == e.folder);
+    let names = e.folders.iter().map(|(_, n)| n.clone()).collect();
+    let caption = |s: &str| label(s.to_string()).size(t.text_size - 1.0).color(t.dim);
+    panel(
+        column(vec![
+            label("Bookmark").weight(600),
+            caption("Name"),
+            field(e.name.clone(), Msg::BookmarkName).on_submit(Msg::BookmarkDone).name("Name").autofocus(),
+            caption("Folder"),
+            vergence_widgets::choice(names, selected, Msg::BookmarkFolder).name("Folder").width(Length::FILL),
+            row(vec![
+                vergence_widgets::button(label("Remove")).name("Remove").on_press(Msg::BookmarkRemove),
+                space().width(Length::FILL),
+                vergence_widgets::button(label("Done"))
+                    .look(vergence_widgets::ButtonLook::Accent)
+                    .name("Done")
+                    .on_press(Msg::BookmarkDone),
+            ])
+            .width(Length::FILL),
+        ])
+        .spacing(8.0)
+        .width(Length::FILL),
+    )
+    .color(t.card)
+    .edge(t.line, 1.0)
+    .radius(10.0)
+    .padding(Padding::all(14.0))
+    .width(Length::Fixed(PANEL_W))
+    .name("Bookmark editor")
+    .over_pages()
+}
+
 fn shield(blocked: u32, open: bool) -> Element<Msg> {
     let icon = toolbar::icon(Icon::Shield, ICON, false);
     let (child, width) = if blocked == 0 {
@@ -1103,7 +1187,62 @@ impl Navigate {
         self.typing = true;
         self.to_address = true;
         self.panel = false;
+        self.editing = None;
         self.show_front();
+    }
+
+    /// The star (or Ctrl+D): the front page bookmarked where the star saves;
+    /// already bookmarked, its editor opened (or closed, if open).
+    fn star(&mut self) {
+        // The press that closed the editor was the star's: it stays closed.
+        if self.editing_closed_at.take().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(600)) {
+            return;
+        }
+        if self.editing.is_some() {
+            self.close_editor(true);
+            return;
+        }
+        let Some(t) = self.front_tab().filter(|t| !t.start) else { return };
+        let facts = t.web.facts();
+        if !bookmarkable(&facts.uri) {
+            return;
+        }
+        let web = t.web.clone();
+        let found = facts.bookmarks.as_ref().and_then(|list| {
+            let b = list.of_uri(&facts.uri).next()?;
+            let folders = list
+                .folders()
+                .into_iter()
+                .map(|(f, level)| (f.id, format!("{}{}", "    ".repeat(level), f.name)))
+                .collect();
+            Some(Editing { id: b.id, name: b.name.clone(), folder: b.parent, folders })
+        });
+        match found {
+            Some(e) => {
+                self.editing = Some(e);
+                self.panel = false;
+                // Typing goes to the editor's name.
+                web.take_keys(false);
+            }
+            None => web.add_bookmark(0, &facts.title, &facts.uri),
+        }
+    }
+
+    /// The star's editor closed: its name and folder kept if `save`.
+    fn close_editor(&mut self, save: bool) {
+        let Some(e) = self.editing.take() else { return };
+        let Some(t) = self.front_tab() else { return };
+        if save && let Some(b) = t.web.facts().bookmarks.as_ref().and_then(|list| list.get(e.id).cloned()) {
+            if e.name.trim() != b.name {
+                t.web.edit_bookmark(e.id, &e.name, &b.uri);
+            }
+            if e.folder != b.parent {
+                t.web.move_bookmark(e.id, e.folder, u32::MAX);
+            }
+        }
+        // The keyboard back to the page (the address field on the start page).
+        t.web.take_keys(!t.start);
+        self.to_address = t.start;
     }
 
     /// Forward: from the start page to the page kept behind it, else in the
@@ -1134,6 +1273,7 @@ impl Navigate {
         }
         self.front = id;
         self.panel = false;
+        self.editing = None;
         self.show_front_address();
         self.throb = Throb::Still;
         // The chosen tab's page takes the keyboard (not one hidden
@@ -1239,10 +1379,34 @@ impl Navigate {
                 self.typing = false;
                 self.let_go = true;
                 self.panel = false;
+                self.editing = None;
             }
             // The menu: the server's, with Navigate's commands, at the button.
             Msg::Menu => window.context_menu(self.size.0 - 2.0 * TOOL, BAR_H),
+            Msg::Star => self.star(),
+            Msg::BookmarkName(name) => {
+                if let Some(e) = &mut self.editing {
+                    e.name = name;
+                }
+            }
+            Msg::BookmarkFolder(i) => {
+                if let Some(e) = &mut self.editing
+                    && let Some((id, _)) = e.folders.get(i)
+                {
+                    e.folder = *id;
+                }
+            }
+            Msg::BookmarkRemove => {
+                if let Some(e) = &self.editing
+                    && let Some(w) = &web
+                {
+                    w.remove_bookmark(e.id);
+                }
+                self.close_editor(false);
+            }
+            Msg::BookmarkDone => self.close_editor(true),
             Msg::Shield => {
+                self.close_editor(true);
                 self.panel = !self.panel;
                 if self.panel {
                     self.count_hint(|h| h.shield = h.shield.saturating_add(1));
@@ -1434,8 +1598,20 @@ impl Program for Navigate {
             return Some(true);
         }
         // Escape while typing an address: the page's own back in the field.
-        if *sym == 0xff1b && self.typing && !self.panel && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+        if *sym == 0xff1b
+            && self.typing
+            && !self.panel
+            && self.editing.is_none()
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.logo
+        {
             self.show_front_address();
+            return Some(true);
+        }
+        // Escape closes the star's editor, keeping nothing typed in it.
+        if *sym == 0xff1b && self.editing.is_some() && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+            self.close_editor(false);
             return Some(true);
         }
         // Escape closes Protection's panel.
@@ -1570,6 +1746,11 @@ impl Program for Navigate {
                 .on_submit(Msg::Go)
                 .name("Address")
                 .height(Length::Fixed(FIELD_H)),
+            // The star, for a page that can be bookmarked (not the start page).
+            match self.front_tab().filter(|t| !t.start && bookmarkable(&facts.uri)) {
+                Some(_) => star(facts.bookmarks.as_ref().is_some_and(|b| b.of_uri(&facts.uri).next().is_some())),
+                None => space().width(Length::Fixed(0.0)),
+            },
             // The page's zoom when not its own size: clicked, back to it.
             match self.front_tab().map(|t| t.zoomed.get().0).filter(|z| (z - 1.0).abs() > 0.001) {
                 Some(z) => vergence_widgets::button(label(format!("{}%", (z * 100.0).round())).size(12.0).weight(600))
@@ -1624,7 +1805,14 @@ impl Program for Navigate {
             .width(Length::FILL)
         };
         // Protection's panel under the shield, at the window's right.
-        let shield_panel = if self.panel {
+        let shield_panel = if let Some(e) = &self.editing {
+            column(vec![
+                space().height(Length::Fixed(6.0)),
+                row(vec![space().width(Length::FILL), bookmark_editor(e, t), space().width(Length::Fixed(10.0))])
+                    .width(Length::FILL),
+            ])
+            .width(Length::FILL)
+        } else if self.panel {
             column(vec![
                 space().height(Length::Fixed(6.0)),
                 row(vec![space().width(Length::FILL), protection_panel(&facts, t), space().width(Length::Fixed(10.0))])
@@ -1959,6 +2147,17 @@ impl Program for Navigate {
                 self.panel = false;
                 self.panel_closed = true;
             }
+            Input::Button { pressed: true, x, y, .. } if self.editing.is_some() => {
+                let (w, bar) = (self.size.0, self.top.get() + BAR_H);
+                let under = *y >= bar && *x >= w - 10.0 - PANEL_W && *x <= w - 10.0;
+                if !under {
+                    self.close_editor(true);
+                    if *y < bar {
+                        self.editing_closed_at = Some(std::time::Instant::now());
+                    }
+                    self.panel_closed = true;
+                }
+            }
             Input::Button { pressed: true, x, y, .. } if self.panel => {
                 let (w, bar) = (self.size.0, self.top.get() + BAR_H);
                 let shield_x = w - start::SHIELD_FROM_RIGHT;
@@ -2045,6 +2244,7 @@ impl Program for Navigate {
                 C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
                 C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
                 C::own(cmd::WATCH, "View", "Watch This Page", ""),
+                C::own(cmd::BOOKMARK, "View", "Bookmark This Page", "Ctrl+D"),
                 C::role(cmd::ZOOM_IN, Role::ZoomIn),
                 C::role(cmd::ZOOM_OUT, Role::ZoomOut),
                 C::role(cmd::ZOOM_RESET, Role::ZoomReset),
@@ -2083,6 +2283,7 @@ impl Program for Navigate {
                     t.web.trails(&self.trail_query);
                 }
             }
+            cmd::BOOKMARK => self.star(),
             cmd::NEXT_TAB => self.step_tab(1),
             cmd::PREVIOUS_TAB => self.step_tab(-1),
             cmd::NEW_WINDOW => {
