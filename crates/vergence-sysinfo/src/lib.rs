@@ -14,6 +14,8 @@
 
 use std::path::Path;
 
+pub mod procs;
+
 /// One processor's time so far: busy and in all (in the system's ticks).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Ticks {
