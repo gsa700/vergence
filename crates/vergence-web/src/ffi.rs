@@ -359,7 +359,6 @@ calls! {
     webkit_download_get_estimated_progress: unsafe extern "C" fn(GPointer) -> f64;
     webkit_network_error_quark: unsafe extern "C" fn() -> u32;
     g_type_class_peek_parent: unsafe extern "C" fn(GPointer) -> GPointer;
-    g_ptr_array_new_with_free_func: unsafe extern "C" fn(Option<DestroyNotify>) -> GPointer;
     g_ptr_array_new_null_terminated: unsafe extern "C" fn(c_uint, Option<DestroyNotify>, Gboolean) -> GPointer;
     g_ptr_array_add: unsafe extern "C" fn(GPointer, GPointer);
     g_ptr_array_unref: unsafe extern "C" fn(GPointer);
@@ -394,6 +393,7 @@ calls! {
     webkit_network_session_get_cookie_manager: unsafe extern "C" fn(GPointer) -> GPointer;
     webkit_network_session_set_itp_enabled: unsafe extern "C" fn(GPointer, Gboolean);
     webkit_cookie_manager_set_accept_policy: unsafe extern "C" fn(GPointer, c_uint);
+    webkit_cookie_manager_set_persistent_storage: unsafe extern "C" fn(GPointer, *const c_char, c_uint);
     webkit_website_data_manager_fetch: unsafe extern "C" fn(GPointer, c_uint, GPointer, AsyncReady, GPointer);
     webkit_website_data_manager_fetch_finish: unsafe extern "C" fn(GPointer, GPointer, *mut *mut GError) -> *mut GList;
     webkit_website_data_manager_remove:

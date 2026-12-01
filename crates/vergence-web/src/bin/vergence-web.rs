@@ -2098,7 +2098,38 @@ fn new_session(paths: &Paths) -> bool {
 /// screening (eBay) refuse it as a robot's.
 const TLS_PRIORITY: &str = "PFS:-VERS-TLS1.0:-VERS-TLS1.1:-VERS-DTLS-ALL";
 
+unsafe extern "C" {
+    fn umask(mask: u32) -> u32;
+    fn getuid() -> u32;
+}
+
+/// WebKit's own folders under the person's home, owner-only: it makes them
+/// with the session's umask (group-writable, world-readable on many systems),
+/// and they hold every site's storage.
+fn tighten(dirs: &[std::path::PathBuf]) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: getuid takes nothing and cannot fail.
+    let me = unsafe { getuid() };
+    for d in dirs {
+        // Its own folder only, never followed through a link.
+        if let Ok(m) = std::fs::symlink_metadata(d)
+            && m.is_dir()
+            && m.uid() == me
+            && m.mode() & 0o077 != 0
+        {
+            let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
 fn main() {
+    // Everything this service and WebKit make is the person's alone (the
+    // socket from the moment it is bound, site data, cookies).
+    // SAFETY: umask takes a mask and cannot fail.
+    unsafe { umask(0o077) };
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        tighten(&[home.join(".local/share/wpe"), home.join(".cache/wpe"), home.join(".local/share/vergence/web")]);
+    }
     // Before GLib's TLS is first used (WebKit's network process inherits it);
     // a person's own setting is left alone.
     if std::env::var_os("G_TLS_GNUTLS_PRIORITY").is_none() {
@@ -2211,6 +2242,10 @@ fn main() {
     // what should not have outlived the last session (or this service) goes.
     {
         let s = service.borrow();
+        // Cookies on disk (they lived in memory only), before any page.
+        if let Some(p) = &s.guard.paths {
+            sitedata::keep_cookies(&p.cookies);
+        }
         sitedata::set_tracking_prevention(s.guard.settings.on);
         let fresh = s.guard.paths.as_ref().is_some_and(new_session);
         let me = Rc::downgrade(&service);
@@ -2300,6 +2335,10 @@ fn main() {
                     return false;
                 }
                 let Ok((stream, _)) = listener.accept() else { return true };
+                // Owner-only socket, and the peer checked as every socket's is.
+                if !sock::same_user(&stream) {
+                    return true;
+                }
                 if stream.set_nonblocking(true).is_err() {
                     return true;
                 }

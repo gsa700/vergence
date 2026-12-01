@@ -161,6 +161,8 @@ pub struct Paths {
     pub report: PathBuf,
     /// The trails (trails.rs).
     pub trails: PathBuf,
+    /// WebKit's cookies (SQLite).
+    pub cookies: PathBuf,
     /// The watched pages (watches.rs).
     pub watches: PathBuf,
 }
@@ -179,6 +181,7 @@ impl Paths {
             report: data.join("blocked"),
             trails: data.join("trails"),
             watches: data.join("watches"),
+            cookies: data.join("cookies.sqlite"),
         })
     }
 }
@@ -275,7 +278,7 @@ impl Settings {
                     }
                 }
                 // "list <address> <name...>"
-                (Some("list"), Some(address)) if s.own.len() < MAX_OWN => {
+                (Some("list"), Some(address)) if s.own.len() < MAX_OWN && address_allowed(address) => {
                     let name = words.collect::<Vec<_>>().join(" ");
                     if !s.own.iter().any(|(_, a)| a == address) {
                         let name = if name.is_empty() { name_for(address) } else { name };
@@ -348,9 +351,30 @@ impl Settings {
             .filter(|&i| {
                 let n = &records[i];
                 leaving.iter().any(|h| under(h, n) && self.keep_for(h) == Keep::Forget)
+                    && self.keep_for_record(n) == Keep::Forget
                     && !open.iter().any(|h| under(h, n))
             })
             .collect()
+    }
+
+    /// What is kept of a record (a registrable domain: WebKit keeps data by
+    /// those, not by host): its own setting, or the most kept of the settings
+    /// of hosts under it. A host forgotten on close does not wipe a sign-in
+    /// kept on another host of the same domain; Keep wins over Until Quit,
+    /// that over Forget.
+    pub fn keep_for_record(&self, record: &str) -> Keep {
+        let rank = |k: Keep| match k {
+            Keep::Keep => 2,
+            Keep::UntilQuit => 1,
+            Keep::Forget => 0,
+        };
+        let mut best = self.keep_for(record);
+        for (site, k) in &self.data_sites {
+            if under(site, record) && rank(*k) > rank(best) {
+                best = *k;
+            }
+        }
+        best
     }
 
     /// Which records to forget when the service starts with no pages open:
@@ -358,7 +382,7 @@ impl Settings {
     /// those kept until the session ended when this is a new session.
     pub fn forget_at_start(&self, records: &[String], new_session: bool) -> Vec<usize> {
         (0..records.len())
-            .filter(|&i| match self.keep_for(&records[i]) {
+            .filter(|&i| match self.keep_for_record(&records[i]) {
                 Keep::Forget => true,
                 Keep::UntilQuit => new_session,
                 Keep::Keep => false,
@@ -455,12 +479,19 @@ pub fn host_of(uri: &str) -> String {
     host.to_ascii_lowercase()
 }
 
+/// `bytes` as the whole of `path`: written beside it owner-only (settings
+/// say where the person browses), synced, then put in its place (a power
+/// cut never leaves it half written or empty).
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("new");
-    std::fs::write(&tmp, bytes)?;
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
     std::fs::rename(&tmp, path)
 }
 
@@ -583,14 +614,20 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
                     meta.fetched = now;
                     meta.error.clear();
                 }
+                Ok(f) if f.status == 200 && f.body.len() > MAX_LIST => {
+                    meta.error = "The list was too large; the last copy is kept.".into();
+                    meta.fetched = now;
+                }
                 Ok(f) if f.status == 200 => {
                     let new_text = String::from_utf8_lossy(&f.body).into_owned();
                     let new_list = parse(&new_text);
                     let before = list.as_ref().map_or(0, |l| l.carried());
-                    if f.body.len() > MAX_LIST {
-                        meta.error = "The list was too large; the last copy is kept.".into();
-                    } else if new_list.carried() == 0 || new_list.carried() < before / 2 {
+                    // Nearly empty (a tenth of what it was, or nothing): a
+                    // broken answer, the last copy kept until the next time it
+                    // is due (lists like URLhaus shrink by half legitimately).
+                    if new_list.carried() == 0 || new_list.carried() < before / 10 {
                         meta.error = "The list came back nearly empty; the last copy is kept.".into();
+                        meta.fetched = now;
                     } else if let Err(e) = write_whole(&text_path, new_text.as_bytes()) {
                         meta.error = format!("It could not be kept: {e}");
                     } else {
@@ -685,7 +722,15 @@ pub fn now() -> u64 {
 /// `file://` addresses are read from disk (tests' own lists).
 pub fn fetch(address: &str, headers: &[(String, String)]) -> Result<Fetched, String> {
     if let Some(path) = address.strip_prefix("file://") {
-        let body = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        // Only a test's own lists (named by VERGENCE_PROTECTION_LISTS), and
+        // no more than a list may be.
+        if std::env::var_os("VERGENCE_PROTECTION_LISTS").is_none() {
+            return Err("Lists are fetched over HTTPS only.".into());
+        }
+        let mut body = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, MAX_LIST as u64 + 1), &mut body))
+            .map_err(|e| format!("{path}: {e}"))?;
         return Ok(Fetched { status: 200, body, ..Default::default() });
     }
     let url = vergence_http::Url::parse(address).map_err(|e| format!("{e}"))?;
@@ -711,6 +756,19 @@ pub fn fetch(address: &str, headers: &[(String, String)]) -> Result<Fetched, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_domain_keeps_what_any_of_its_hosts_keeps() {
+        let mut s = Settings { data_default: Keep::Keep, ..Default::default() };
+        s.data_sites.insert("mail.example.org".into(), Keep::Forget);
+        s.data_sites.insert("www.example.org".into(), Keep::Keep);
+        s.data_sites.insert("tracker.example".into(), Keep::Forget);
+        let records = vec!["example.org".to_string(), "tracker.example".to_string()];
+        assert_eq!(s.keep_for_record("example.org"), Keep::Keep, "a sign-in kept on www is not wiped");
+        assert_eq!(s.forget_on_leave(&records, &["mail.example.org".into()], &[]), Vec::<usize>::new());
+        assert_eq!(s.forget_on_leave(&records, &["tracker.example".into()], &[]), vec![1]);
+        assert_eq!(s.forget_at_start(&records, false), vec![1]);
+    }
     use std::cell::RefCell;
 
     fn tmp(name: &str) -> Paths {
@@ -724,6 +782,7 @@ mod tests {
             report: d.join("blocked"),
             trails: d.join("trails"),
             watches: d.join("watches"),
+            cookies: d.join("cookies.sqlite"),
         }
     }
 

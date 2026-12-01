@@ -39,6 +39,26 @@ fn website_data_manager() -> GPointer {
     }
 }
 
+/// Cookies kept on disk, in `path` (SQLite, the person's own): without it
+/// WebKit holds them in memory only, and every sign-in was gone when the
+/// service ended; Keep, Until Quit and Forget then decide what goes and when.
+pub fn keep_cookies(path: &std::path::Path) {
+    let Ok(p) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return };
+    let lib = lib();
+    // SAFETY: the default session and its cookie manager, alive for the
+    // process; WebKit copies the path. SQLite storage is 1.
+    unsafe {
+        let session = (lib.webkit_network_session_get_default)();
+        if session.is_null() {
+            return;
+        }
+        let cookies = (lib.webkit_network_session_get_cookie_manager)(session);
+        if !cookies.is_null() {
+            (lib.webkit_cookie_manager_set_persistent_storage)(cookies, p.as_ptr(), 1);
+        }
+    }
+}
+
 /// Third-party cookies refused always (WebKit's own default, said so it stays
 /// so); tracking prevention (WebKit's ITP) on while Protection is.
 pub fn set_tracking_prevention(on: bool) {

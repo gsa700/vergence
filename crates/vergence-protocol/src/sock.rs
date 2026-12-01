@@ -75,6 +75,40 @@ unsafe extern "C" {
     fn sendmsg(fd: i32, msg: *const MsgHdr, flags: i32) -> isize;
     fn recvmsg(fd: i32, msg: *mut MsgHdr, flags: i32) -> isize;
     fn pipe2(fds: *mut [i32; 2], flags: i32) -> i32;
+    fn geteuid() -> u32;
+    #[cfg(not(target_os = "linux"))]
+    fn getpeereid(fd: i32, euid: *mut u32, egid: *mut u32) -> i32;
+    #[cfg(target_os = "linux")]
+    fn getsockopt(fd: i32, level: i32, name: i32, val: *mut std::ffi::c_void, len: *mut u32) -> i32;
+}
+
+/// The user id of the program at the other end of `stream`, as the kernel
+/// saw it connect: getpeereid on FreeBSD; SO_PEERCRED on Linux (glibc has no
+/// getpeereid).
+pub fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (mut uid, mut gid) = (u32::MAX, u32::MAX);
+        // SAFETY: two out-parameters we own; the fd is the stream's.
+        (unsafe { getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0 && uid != u32::MAX).then_some(uid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // struct ucred { pid_t pid; uid_t uid; gid_t gid; }; SOL_SOCKET 1, SO_PEERCRED 17.
+        let mut buf = [0u8; 12];
+        let mut len = buf.len() as u32;
+        // SAFETY: a buffer of the size we pass; the fd is the stream's.
+        let ok = unsafe { getsockopt(stream.as_raw_fd(), 1, 17, buf.as_mut_ptr().cast(), &mut len) } == 0;
+        (ok && len as usize == buf.len()).then(|| u32::from_ne_bytes([buf[4], buf[5], buf[6], buf[7]]))
+    }
+}
+
+/// Whether the program at the other end of `stream` is this one's user
+/// (every socket of ours checks it, as well as being owner-only).
+pub fn same_user(stream: &UnixStream) -> bool {
+    // SAFETY: geteuid takes nothing and cannot fail.
+    peer_uid(stream) == Some(unsafe { geteuid() })
 }
 
 #[cfg(target_os = "freebsd")]
