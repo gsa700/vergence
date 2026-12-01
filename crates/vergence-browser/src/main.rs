@@ -2201,6 +2201,9 @@ impl Program for Navigate {
         for tab in &mut self.tabs {
             for e in tab.web.take_events() {
                 match e {
+                    // History cleared (here or by another window): a start
+                    // page shows its trails as they are now.
+                    WebEvent::HistoryCleared if tab.start => tab.web.trails(""),
                     WebEvent::Address { uri, .. } => {
                         // Gone to another site: what the last one asked is moot.
                         let host = vergence_browser::host_of(&uri);

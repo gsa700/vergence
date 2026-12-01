@@ -38,6 +38,17 @@ pub struct Page {
     pub uri: String,
     pub title: String,
     pub from: Option<usize>,
+    /// When it was last reached (seconds since 1970): history's time for it.
+    pub at: u64,
+}
+
+/// A page as history lists it: its latest visit, on whichever trail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Visit {
+    pub uri: String,
+    pub title: String,
+    pub at: u64,
+    pub trail: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +224,7 @@ impl Trails {
         let title = &crate::cut(title, MAX_TITLE);
         if let Some(t) = self.list.iter_mut().find(|t| !t.closed && t.pages.len() == 1 && t.pages[0].uri == uri) {
             t.updated = now;
+            t.pages[0].at = now;
             if !title.is_empty() {
                 t.pages[0].title = title.into();
             }
@@ -223,7 +235,7 @@ impl Trails {
         self.list.push(Trail {
             id,
             named: String::new(),
-            pages: vec![Page { uri: uri.into(), title: title.into(), from: None }],
+            pages: vec![Page { uri: uri.into(), title: title.into(), from: None, at: now }],
             last: 0,
             updated: now,
             closed: false,
@@ -242,13 +254,14 @@ impl Trails {
         t.updated = now;
         if let Some(i) = t.pages.iter().position(|p| p.uri == uri) {
             t.last = i;
+            t.pages[i].at = now;
             if !title.is_empty() {
                 t.pages[i].title = title.into();
             }
             return;
         }
         let from = Some(t.last.min(t.pages.len().saturating_sub(1)));
-        t.pages.push(Page { uri: uri.into(), title: title.into(), from });
+        t.pages.push(Page { uri: uri.into(), title: title.into(), from, at: now });
         if t.pages.len() > MAX_PAGES {
             let mut keep = vec![true; t.pages.len()];
             keep[0] = false;
@@ -351,6 +364,61 @@ impl Trails {
         found
     }
 
+    /// History: every page of every trail, open or closed, once each (at
+    /// its latest visit), most recent first; only those `query`'s words are
+    /// all in (its title or address, any case); from the `from`th on, `max`
+    /// at most. And whether there are more after them.
+    pub fn history(&self, query: &str, from: usize, max: usize) -> (Vec<Visit>, bool) {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let mut latest: std::collections::HashMap<&str, Visit> = std::collections::HashMap::new();
+        for t in &self.list {
+            for p in &t.pages {
+                if !words.is_empty() {
+                    let text = format!("{}\n{}", p.title.to_lowercase(), p.uri.to_lowercase());
+                    if !words.iter().all(|w| text.contains(w.as_str())) {
+                        continue;
+                    }
+                }
+                let newer = latest.get(p.uri.as_str()).is_none_or(|v| p.at > v.at);
+                if newer {
+                    let v = Visit { uri: p.uri.clone(), title: p.title.clone(), at: p.at, trail: t.id };
+                    latest.insert(&p.uri, v);
+                }
+            }
+        }
+        let mut all: Vec<Visit> = latest.into_values().collect();
+        all.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.uri.cmp(&b.uri)));
+        let more = all.len() > from.saturating_add(max);
+        (all.into_iter().skip(from).take(max).collect(), more)
+    }
+
+    /// Pages last reached before `cutoff` gone from every trail (history kept
+    /// for a time), and trails left with none; true if any went.
+    pub fn forget_before(&mut self, cutoff: u64) -> bool {
+        self.remove_pages(|_, p| p.at < cutoff)
+    }
+
+    /// History cleared from `since` on (0: all of it): the pages reached
+    /// since then gone from the trails, which are one record with history
+    /// (else cleared history could still be read on the start page). With
+    /// `keep_named`, trails the person named stay whole.
+    pub fn clear(&mut self, since: u64, keep_named: bool) -> bool {
+        self.remove_pages(|t, p| p.at >= since && !(keep_named && !t.named.is_empty()))
+    }
+
+    fn remove_pages(&mut self, gone: impl Fn(&Trail, &Page) -> bool) -> bool {
+        let mut any = false;
+        for i in 0..self.list.len() {
+            let keep: Vec<bool> = self.list[i].pages.iter().map(|p| !gone(&self.list[i], p)).collect();
+            if keep.contains(&false) {
+                any = true;
+                self.list[i].retain_pages(&keep);
+            }
+        }
+        self.list.retain(|t| !t.pages.is_empty());
+        any
+    }
+
     /// How many are closed.
     pub fn closed(&self) -> usize {
         self.list.iter().filter(|t| t.closed).count()
@@ -381,8 +449,9 @@ impl Trails {
     /// <last> <name>" (the person's name, maybe empty), then "page <uri>
     /// <title>" lines for pages reached from the one before, "pagefrom <n>
     /// <uri> <title>" for a branch's first page (reached from page n; a
-    /// version that knows no branches skips it). Line breaks in names and
-    /// titles become spaces.
+    /// version that knows no branches skips it), then "at <t> <t>..." with
+    /// when each page was last reached (a version that knows no history
+    /// skips it). Line breaks in names and titles become spaces.
     pub fn text(&self) -> String {
         let one = |s: &str| s.replace(['\n', '\r'], " ");
         let mut out = String::new();
@@ -395,6 +464,8 @@ impl Trails {
                     _ => out.push_str(&format!("page {} {}\n", p.uri, one(&p.title))),
                 }
             }
+            let at: Vec<String> = t.pages.iter().map(|p| p.at.to_string()).collect();
+            out.push_str(&format!("at {}\n", at.join(" ")));
         }
         out
     }
@@ -402,7 +473,25 @@ impl Trails {
     /// Read from the file's text; what makes no sense is skipped.
     pub fn parse(text: &str) -> Trails {
         let mut list: Vec<Trail> = Vec::new();
+        // The last trail's page lines, read or skipped: its "at" line names
+        // a time for each, kept or not.
+        let mut read: Vec<bool> = Vec::new();
         for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("at ")
+                && let Some(t) = list.last_mut()
+            {
+                let kept_pages = read.iter().zip(rest.split_whitespace()).filter(|(r, _)| **r).map(|(_, at)| at);
+                for (p, at) in t.pages.iter_mut().zip(kept_pages) {
+                    if let Ok(at) = at.parse() {
+                        p.at = at;
+                    }
+                }
+                read.clear();
+                continue;
+            }
+            if line.starts_with("trail ") {
+                read.clear();
+            }
             if let Some(rest) = line.strip_prefix("trail ") {
                 let mut f = rest.splitn(5, ' ');
                 let (Some(id), Some(state), Some(updated), Some(last)) = (f.next(), f.next(), f.next(), f.next())
@@ -425,9 +514,11 @@ impl Trails {
                 && let Some(t) = list.last_mut()
             {
                 let (uri, title) = rest.split_once(' ').unwrap_or((rest, ""));
-                if kept(uri) && t.pages.len() < MAX_PAGES {
+                let take = kept(uri) && t.pages.len() < MAX_PAGES;
+                read.push(take);
+                if take {
                     let from = t.pages.len().checked_sub(1);
-                    t.pages.push(Page { uri: uri.into(), title: title.into(), from });
+                    t.pages.push(Page { uri: uri.into(), title: title.into(), from, at: t.updated });
                 }
             } else if let Some(rest) = line.strip_prefix("pagefrom ")
                 && let Some(t) = list.last_mut()
@@ -435,8 +526,10 @@ impl Trails {
                 && let Ok(from) = from.parse::<usize>()
             {
                 let (uri, title) = rest.split_once(' ').unwrap_or((rest, ""));
-                if kept(uri) && t.pages.len() < MAX_PAGES && from < t.pages.len() {
-                    t.pages.push(Page { uri: uri.into(), title: title.into(), from: Some(from) });
+                let take = kept(uri) && t.pages.len() < MAX_PAGES && from < t.pages.len();
+                read.push(take);
+                if take {
+                    t.pages.push(Page { uri: uri.into(), title: title.into(), from: Some(from), at: t.updated });
                 }
             }
         }
@@ -621,6 +714,82 @@ mod tests {
         assert_eq!(back.text(), Trails::parse(&back.text()).text());
         let mut back = back;
         assert!(back.start(14, "https://c.example/", "") > b, "numbers are never used twice");
+    }
+
+    #[test]
+    fn history_each_page_once_at_its_latest_visit() {
+        let mut t = Trails::default();
+        let a = t.start(100, "https://a.example/", "A");
+        t.visit(a, 110, "https://a.example/two", "Two");
+        let b = t.start(120, "https://b.example/", "Bee");
+        t.visit(b, 130, "https://a.example/", "A again");
+        t.set_closed(a, true, 140);
+        let (h, more) = t.history("", 0, 10);
+        assert!(!more);
+        let seen: Vec<(&str, u64)> = h.iter().map(|v| (v.uri.as_str(), v.at)).collect();
+        assert_eq!(seen, [("https://a.example/", 130), ("https://b.example/", 120), ("https://a.example/two", 110)]);
+        assert_eq!(h[0].trail, b, "the trail of its latest visit");
+        // Words in the title or the address, closed trails too.
+        let (h, _) = t.history("TWO example", 0, 10);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].title, "Two");
+        // In pages.
+        let (h, more) = t.history("", 1, 1);
+        assert!(more);
+        assert_eq!(h[0].uri, "https://b.example/");
+        let (h, more) = t.history("", 2, 5);
+        assert!(!more);
+        assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn history_kept_for_a_time() {
+        let mut t = Trails::default();
+        let a = t.start(100, "https://old.example/", "");
+        t.visit(a, 200, "https://new.example/", "");
+        let b = t.start(150, "https://gone.example/", "");
+        assert!(t.forget_before(160));
+        assert!(t.get(b).is_none(), "a trail left with none goes");
+        let a = t.get(a).unwrap();
+        assert_eq!(a.pages.len(), 1);
+        assert_eq!(a.pages[0].uri, "https://new.example/");
+        assert_eq!(a.pages[0].from, None, "the first page left is reached from nothing");
+        assert!(!t.clone().forget_before(160), "nothing more to go");
+    }
+
+    #[test]
+    fn history_cleared_with_its_trails_named_ones_kept_if_asked() {
+        let mut t = Trails::default();
+        let a = t.start(100, "https://a.example/", "");
+        t.visit(a, 300, "https://a.example/later", "");
+        let named = t.start(310, "https://named.example/", "");
+        t.rename(named, "Trip");
+        // The last hour: the page reached since then goes, the earlier stays.
+        assert!(t.clear(200, true));
+        assert_eq!(t.get(a).unwrap().pages.len(), 1);
+        assert!(t.get(named).is_some(), "a named trail kept whole");
+        assert_eq!(t.history("", 0, 10).0.len(), 2);
+        // All of it, named ones too.
+        assert!(t.clear(0, false));
+        assert!(t.history("", 0, 10).0.is_empty());
+        assert!(t.find("", 10).is_empty(), "the trails went with it");
+    }
+
+    #[test]
+    fn visit_times_kept_old_files_read_with_their_trails_time() {
+        let mut t = Trails::default();
+        let a = t.start(100, "https://a.example/", "A");
+        t.visit(a, 150, "https://a.example/b", "B");
+        let back = Trails::parse(&t.text());
+        assert_eq!(back.get(a).unwrap().pages.iter().map(|p| p.at).collect::<Vec<_>>(), [100, 150]);
+        // A file from before: no times, each page its trail's last change.
+        let old: String = t.text().lines().filter(|l| !l.starts_with("at ")).map(|l| format!("{l}\n")).collect();
+        let back = Trails::parse(&old);
+        assert_eq!(back.get(a).unwrap().pages.iter().map(|p| p.at).collect::<Vec<_>>(), [150, 150]);
+        // A page skipped in reading takes its time with it.
+        let text = "trail 1 open 50 0 \npage https://a.example/ A\npage javascript:x X\npage https://c.example/ C\nat 10 20 30\n";
+        let back = Trails::parse(text);
+        assert_eq!(back.get(1).unwrap().pages.iter().map(|p| p.at).collect::<Vec<_>>(), [10, 30]);
     }
 
     #[test]

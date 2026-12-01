@@ -721,6 +721,32 @@ impl Service {
                 self.send(program, &e);
                 return true;
             }
+            WebRequest::Visits { query, from } => {
+                let e = self.visits_event(query, from as usize);
+                self.send(program, &e);
+                return true;
+            }
+            WebRequest::SetHistoryDays { days } => {
+                // At most about ten years: a day count past that is all of it.
+                let days = if days > 3660 { 0 } else { days };
+                if self.guard.settings.history_days != days {
+                    self.guard.settings.history_days = days;
+                    self.save_settings();
+                    if self.forget_old_history() {
+                        self.history_cleared();
+                    }
+                }
+                return true;
+            }
+            WebRequest::ClearHistory { since, keep_named } => {
+                if self.trails.clear(since, keep_named) {
+                    self.trails_changed = true;
+                    self.save_trails(true);
+                }
+                // Told whether or not there was any: the program shows it gone.
+                self.history_cleared();
+                return true;
+            }
             WebRequest::Trails { query } => {
                 let found = self.trails.find(&query, web::MAX_TRAILS);
                 let trails = found
@@ -926,6 +952,9 @@ impl Service {
             | WebRequest::RemoveBookmark { .. }
             | WebRequest::NewFolder { .. }
             | WebRequest::ImportBookmarks { .. }
+            | WebRequest::Visits { .. }
+            | WebRequest::SetHistoryDays { .. }
+            | WebRequest::ClearHistory { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }
@@ -1047,6 +1076,9 @@ impl Service {
             | WebRequest::RemoveBookmark { .. }
             | WebRequest::NewFolder { .. }
             | WebRequest::ImportBookmarks { .. }
+            | WebRequest::Visits { .. }
+            | WebRequest::SetHistoryDays { .. }
+            | WebRequest::ClearHistory { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }
@@ -1264,6 +1296,43 @@ impl Service {
         }
     }
 
+    /// History from the `from`th visit on, as many as fit one frame.
+    fn visits_event(&self, query: String, from: usize) -> WebEvent {
+        let (all, mut more) = self.trails.history(&query, from, web::MAX_VISITS);
+        let mut used = 0;
+        let n = all.len();
+        let visits: Vec<web::VisitInfo> = all
+            .into_iter()
+            .map(|v| web::VisitInfo { uri: v.uri, title: vergence_web::cut(&v.title, 300), at: v.at, trail: v.trail })
+            .take_while(|v| {
+                used += v.uri.len() + v.title.len() + 32;
+                used <= LIST_BUDGET
+            })
+            .collect();
+        more |= visits.len() < n;
+        WebEvent::Visits { query, from: from as u32, visits, more, days: self.guard.settings.history_days }
+    }
+
+    /// Pages older than history is kept for gone from the trails; true if any.
+    fn forget_old_history(&mut self) -> bool {
+        let days = self.guard.settings.history_days;
+        if days == 0 || !self.trails.forget_before(now_secs().saturating_sub(days as u64 * 86_400)) {
+            return false;
+        }
+        self.trails_changed = true;
+        self.save_trails(true);
+        true
+    }
+
+    /// Every program told history went (its lists of history and trails
+    /// are asked for again).
+    fn history_cleared(&mut self) {
+        let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
+        for p in programs {
+            self.send(p, &WebEvent::HistoryCleared);
+        }
+    }
+
     /// After a bookmark request: if it changed anything, written and told
     /// to every program (a request that changed nothing tells nothing).
     fn bookmarks_changed(&mut self, done: bool) {
@@ -1451,6 +1520,12 @@ impl Service {
         }
         self.trails_changed = false;
         self.trails_saved = Instant::now();
+        // History past what is kept goes as it ages (no one is told: the
+        // pages went long ago, and no list of them is open for so long).
+        let days = self.guard.settings.history_days;
+        if days > 0 {
+            self.trails.forget_before(now_secs().saturating_sub(days as u64 * 86_400));
+        }
         if let Some(paths) = &self.guard.paths
             && let Err(e) = self.trails.save(&paths.trails)
         {
@@ -2491,6 +2566,8 @@ fn main() {
     // The pages' players' pictures for the desktop's Now Playing.
     vergence_web::nowplaying::start();
     service.borrow().scriptlets_policy();
+    // History older than it is kept for, gone before anyone asks for it.
+    service.borrow_mut().forget_old_history();
     // The scriptlets as last made: in place before the first page loads (the
     // lists take seconds to read again, and a page loaded meanwhile would
     // have none: its ads shown).

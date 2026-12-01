@@ -62,7 +62,9 @@
 //! unloaded. Version 14: a trail's branch removed; told when Back or
 //! Forward goes past the page's own history. Version 15 (bookmarks): the
 //! bookmarks read in pages, added, edited, moved and removed, folders made;
-//! every program told when they change.
+//! every program told when they change. Version 16 (history): the pages
+//! visited, newest first, found by words and read in pages; how long they
+//! are kept; history cleared from a time on, named trails kept or not.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -76,7 +78,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -153,6 +155,21 @@ pub const BOOKMARKS_OTHER: u64 = 2;
 /// The most bookmarks one [`WebEvent::Bookmarks`] carries (the service sends
 /// fewer when their text would not fit a frame).
 pub const MAX_BOOKMARKS: usize = 2000;
+
+/// A page in history (version 16): its latest visit, and the trail it was
+/// on then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitInfo {
+    pub uri: String,
+    pub title: String,
+    /// When (seconds since 1970).
+    pub at: u64,
+    pub trail: u64,
+}
+
+/// The most visits one [`WebEvent::Visits`] carries (fewer when their text
+/// would not fit a frame).
+pub const MAX_VISITS: usize = 500;
 
 /// How often a watched page is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -688,6 +705,23 @@ pub enum WebRequest {
     ImportBookmarks {
         path: String,
     },
+    /// History from the `from`th visit on, those `query`'s words are all in
+    /// (empty: every one), answered by [`WebEvent::Visits`] (version 16).
+    Visits {
+        query: String,
+        from: u32,
+    },
+    /// History kept for `days` days (0: all of it).
+    SetHistoryDays {
+        days: u32,
+    },
+    /// History cleared from `since` on (seconds since 1970; 0: all of it),
+    /// with the trails' pages of that time; trails the person named kept
+    /// whole if `keep_named`.
+    ClearHistory {
+        since: u64,
+        keep_named: bool,
+    },
 }
 
 impl WebRequest {
@@ -704,6 +738,7 @@ impl WebRequest {
             | WebRequest::RemoveBookmark { .. }
             | WebRequest::NewFolder { .. }
             | WebRequest::ImportBookmarks { .. } => 15,
+            WebRequest::Visits { .. } | WebRequest::SetHistoryDays { .. } | WebRequest::ClearHistory { .. } => 16,
             _ => OLDEST,
         }
     }
@@ -861,6 +896,12 @@ pub enum WebEvent {
     /// those already there, and those left out (bookmarklets, queries, past
     /// the limits); or why it could not read the file (`error`).
     Imported { bookmarks: u32, folders: u32, already: u32, skipped: u32, error: String },
+    /// History as asked (version 16): from the `from`th visit, newest first;
+    /// `more` after these; how many days it is kept (0: all of it).
+    Visits { query: String, from: u32, visits: Vec<VisitInfo>, more: bool, days: u32 },
+    /// History was cleared (version 16), told to every program: lists of it,
+    /// and of trails, are asked for again.
+    HistoryCleared,
 }
 
 impl WebEvent {
@@ -870,6 +911,7 @@ impl WebEvent {
         match self {
             WebEvent::NoHistory { .. } => 14,
             WebEvent::Bookmarks { .. } | WebEvent::BookmarksChanged { .. } | WebEvent::Imported { .. } => 15,
+            WebEvent::Visits { .. } | WebEvent::HistoryCleared => 16,
             _ => OLDEST,
         }
     }
@@ -933,6 +975,9 @@ mod op {
     pub const REMOVE_BOOKMARK: u16 = 52;
     pub const NEW_FOLDER: u16 = 53;
     pub const IMPORT_BOOKMARKS: u16 = 54;
+    pub const VISITS_ASK: u16 = 55;
+    pub const SET_HISTORY_DAYS: u16 = 56;
+    pub const CLEAR_HISTORY: u16 = 57;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -973,6 +1018,8 @@ mod op {
     pub const BOOKMARKS: u16 = 136;
     pub const BOOKMARKS_CHANGED: u16 = 137;
     pub const IMPORTED: u16 = 138;
+    pub const VISITS: u16 = 139;
+    pub const HISTORY_CLEARED: u16 = 140;
 }
 
 impl WebRequest {
@@ -1154,6 +1201,21 @@ impl WebRequest {
                 e.str(path);
                 e
             }
+            WebRequest::Visits { query, from } => {
+                let mut e = Encoder::frame(op::VISITS_ASK);
+                e.str(query).u32(*from);
+                e
+            }
+            WebRequest::SetHistoryDays { days } => {
+                let mut e = Encoder::frame(op::SET_HISTORY_DAYS);
+                e.u32(*days);
+                e
+            }
+            WebRequest::ClearHistory { since, keep_named } => {
+                let mut e = Encoder::frame(op::CLEAR_HISTORY);
+                e.u64(*since).bool(*keep_named);
+                e
+            }
             WebRequest::Watch { view, part } => {
                 let mut e = Encoder::frame(op::WATCH);
                 e.u32(*view).bool(*part);
@@ -1273,6 +1335,9 @@ impl WebRequest {
             op::REMOVE_BOOKMARK => WebRequest::RemoveBookmark { id: d.u64()? },
             op::NEW_FOLDER => WebRequest::NewFolder { parent: d.u64()?, name: d.str()? },
             op::IMPORT_BOOKMARKS => WebRequest::ImportBookmarks { path: d.str()? },
+            op::VISITS_ASK => WebRequest::Visits { query: d.str()?, from: d.u32()? },
+            op::SET_HISTORY_DAYS => WebRequest::SetHistoryDays { days: d.u32()? },
+            op::CLEAR_HISTORY => WebRequest::ClearHistory { since: d.u64()?, keep_named: d.bool()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1451,6 +1516,15 @@ impl WebEvent {
                 e.u32(*bookmarks).u32(*folders).u32(*already).u32(*skipped).str(error);
                 e
             }
+            WebEvent::Visits { query, from, visits, more, days } => {
+                let mut e = Encoder::frame(op::VISITS);
+                e.str(query).u32(*from).bool(*more).u32(*days).count(visits.len().min(MAX_VISITS));
+                for v in visits.iter().take(MAX_VISITS) {
+                    e.str(&v.uri).str(&v.title).u64(v.at).u64(v.trail);
+                }
+                e
+            }
+            WebEvent::HistoryCleared => Encoder::frame(op::HISTORY_CLEARED),
             WebEvent::Watches { watches } => {
                 let mut e = Encoder::frame(op::WATCHES);
                 e.count(watches.len().min(MAX_WATCHES));
@@ -1765,6 +1839,19 @@ impl WebEvent {
                 WebEvent::Bookmarks { revision, total, from, last_folder, items }
             }
             op::BOOKMARKS_CHANGED => WebEvent::BookmarksChanged { revision: d.u64()? },
+            op::VISITS => {
+                let (query, from, more, days) = (d.str()?, d.u32()?, d.bool()?, d.u32()?);
+                let n = d.count(24)?;
+                if n > MAX_VISITS {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut visits = Vec::with_capacity(n);
+                for _ in 0..n {
+                    visits.push(VisitInfo { uri: d.str()?, title: d.str()?, at: d.u64()?, trail: d.u64()? });
+                }
+                WebEvent::Visits { query, from, visits, more, days }
+            }
+            op::HISTORY_CLEARED => WebEvent::HistoryCleared,
             op::IMPORTED => WebEvent::Imported {
                 bookmarks: d.u32()?,
                 folders: d.u32()?,
@@ -1818,6 +1905,8 @@ impl WebEvent {
             | WebEvent::Bookmarks { .. }
             | WebEvent::BookmarksChanged { .. }
             | WebEvent::Imported { .. }
+            | WebEvent::Visits { .. }
+            | WebEvent::HistoryCleared
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Watching { view, .. } | WebEvent::MayUnload { view, .. } | WebEvent::NoHistory { view, .. } => {
                 Some(*view)
@@ -2111,6 +2200,9 @@ mod tests {
             WebRequest::RemoveBookmark { id: 3 },
             WebRequest::NewFolder { parent: BOOKMARKS_OTHER, name: "Work".into() },
             WebRequest::ImportBookmarks { path: "/home/u/Downloads/bookmarks.html".into() },
+            WebRequest::Visits { query: "radio".into(), from: 500 },
+            WebRequest::SetHistoryDays { days: 30 },
+            WebRequest::ClearHistory { since: 1_800_000_000, keep_named: true },
         ]
     }
 
@@ -2282,6 +2374,19 @@ mod tests {
                 ],
             },
             WebEvent::BookmarksChanged { revision: 8 },
+            WebEvent::Visits {
+                query: "radio".into(),
+                from: 500,
+                visits: vec![VisitInfo {
+                    uri: "https://qrz.example/".into(),
+                    title: "QRZ".into(),
+                    at: 1_800_000_000,
+                    trail: 4,
+                }],
+                more: true,
+                days: 365,
+            },
+            WebEvent::HistoryCleared,
             WebEvent::Imported { bookmarks: 802, folders: 70, already: 0, skipped: 3, error: String::new() },
             WebEvent::Imported { bookmarks: 0, folders: 0, already: 0, skipped: 0, error: "no such file".into() },
             WebEvent::Watches {

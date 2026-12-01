@@ -208,6 +208,8 @@ pub struct Settings {
     pub permissions: BTreeMap<(String, String), bool>,
     /// Sites allowed to play sound by themselves (each with what is under it).
     pub autoplay: BTreeSet<String>,
+    /// How many days of history are kept (0: all of it, as long as it lasts).
+    pub history_days: u32,
 }
 
 /// The most sites with a data setting of their own, and remembered answers.
@@ -255,6 +257,7 @@ impl Settings {
                 (Some("extra"), Some(key)) if EXTRAS.iter().any(|e| e.0 == key) => {
                     s.extras.insert(key.to_string());
                 }
+                (Some("history-days"), Some(d)) => s.history_days = d.parse().unwrap_or(0),
                 (Some("data-default"), Some(k)) => {
                     if let Some(k) = keep_of(k) {
                         s.data_default = k;
@@ -306,6 +309,9 @@ impl Settings {
         for (name, address) in &self.own {
             let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
             text.push_str(&format!("list {address} {name}\n"));
+        }
+        if self.history_days > 0 {
+            text.push_str(&format!("history-days {}\n", self.history_days));
         }
         if self.data_default != Keep::Keep {
             text.push_str(&format!("data-default {}\n", keep_word(self.data_default)));

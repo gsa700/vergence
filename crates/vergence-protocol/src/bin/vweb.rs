@@ -24,6 +24,7 @@
 //   bookmarks [from] | bookmark <folder> <uri> [name] (folder 0: where the star saves)
 //   editbookmark <id> <uri> [name] | movebookmark <id> <folder> <index>
 //   rmbookmark <id> | newfolder <parent> <name> | import <bookmarks.html>
+//   history [from] [words] | historydays <days> | clearhistory <since> [keepnamed]
 //   mute on|off | leavefullscreen | autoplay <site> on|off
 //
 // What the service says is printed, one line each: "opened", "refused
@@ -49,7 +50,9 @@
 // "    before <text>" and "    after <text>" for a change, "bookmarks
 // <revision> <from>/<total> last=<folder>" then "  folder|mark <id> in
 // <parent> <uri> <name>" lines, "bookmarkschanged <revision>", "imported
-// <bookmarks> <folders> already=<n> skipped=<n> [error]",
+// <bookmarks> <folders> already=<n> skipped=<n> [error]", "visits <from>
+// <n> more|end days=<days>" then "  visit <at> <trail> <uri> <title>" lines,
+// "historycleared",
 // "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
@@ -342,6 +345,15 @@ fn main() {
                     WebEvent::Imported { bookmarks, folders, already, skipped, error } => {
                         format!("imported {bookmarks} {folders} already={already} skipped={skipped} {error}")
                     }
+                    WebEvent::Visits { from, visits, more, days, .. } => {
+                        let end = if more { "more" } else { "end" };
+                        let mut l = format!("visits {from} {} {end} days={days}", visits.len());
+                        for v in visits {
+                            l.push_str(&format!("\n  visit {} {} {} {}", v.at, v.trail, v.uri, v.title));
+                        }
+                        l
+                    }
+                    WebEvent::HistoryCleared => "historycleared".into(),
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
                         say("closed");
@@ -502,6 +514,23 @@ fn request(line: &str) -> Option<WebRequest> {
             }
         },
         "import" => WebRequest::ImportBookmarks { path: rest.trim().into() },
+        "history" => {
+            let rest = rest.trim();
+            let (from, words) = match rest.split_once(' ') {
+                Some((n, w)) if n.parse::<u32>().is_ok() => (n.parse().unwrap_or(0), w),
+                _ => match rest.parse::<u32>() {
+                    Ok(n) => (n, ""),
+                    Err(_) => (0, rest),
+                },
+            };
+            WebRequest::Visits { query: words.into(), from }
+        }
+        "historydays" => WebRequest::SetHistoryDays { days: rest.trim().parse().unwrap_or(0) },
+        "clearhistory" => {
+            let mut f = rest.split_whitespace();
+            let since = f.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            WebRequest::ClearHistory { since, keep_named: f.next() == Some("keepnamed") }
+        }
         "bookmarks" => WebRequest::Bookmarks { from: rest.trim().parse().unwrap_or(0) },
         "bookmark" | "editbookmark" | "movebookmark" | "rmbookmark" | "newfolder" => {
             let mut f = rest.trim().splitn(3, ' ');

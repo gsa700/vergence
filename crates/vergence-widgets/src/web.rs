@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use vergence_protocol::web::{
     BookmarkInfo, Connection, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState, Remembered, Security,
-    SelectItem, TrailInfo, WatchInfo, WebEvent, WebRequest,
+    SelectItem, TrailInfo, VisitInfo, WatchInfo, WebEvent, WebRequest,
 };
 use vergence_ui::Waker;
 
@@ -97,6 +97,20 @@ pub struct Facts {
     pub bookmarks: Option<Bookmarks>,
     /// What the last import brought in (none: none made).
     pub imported: Option<Imported>,
+    /// History as last read: the words it was found by, the visits from the
+    /// first on (pages read so far), whether there are more, and how many
+    /// days it is kept (none yet: not asked).
+    pub history: Option<History>,
+}
+
+/// History as read so far, newest first.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct History {
+    pub query: String,
+    pub visits: Vec<VisitInfo>,
+    pub more: bool,
+    /// How many days it is kept (0: all of it).
+    pub days: u32,
 }
 
 /// The bookmarks as the web service keeps them: each folder before what is
@@ -427,6 +441,34 @@ impl WebView {
         self.ask(WebRequest::ImportBookmarks { path: path.into() });
     }
 
+    /// History read again from its newest visit (into [`Facts::history`]),
+    /// those `query`'s words are in (empty: all).
+    pub fn history(&self, query: &str) {
+        self.ask(WebRequest::Visits { query: query.into(), from: 0 });
+    }
+
+    /// The next page of history after those read (a list scrolled to its end).
+    pub fn more_history(&self) {
+        let next = {
+            let inner = self.0.borrow();
+            inner.facts.history.as_ref().filter(|h| h.more).map(|h| (h.query.clone(), h.visits.len() as u32))
+        };
+        if let Some((query, from)) = next {
+            self.ask(WebRequest::Visits { query, from });
+        }
+    }
+
+    /// History kept for `days` days (0: all of it).
+    pub fn set_history_days(&self, days: u32) {
+        self.ask(WebRequest::SetHistoryDays { days });
+    }
+
+    /// History cleared from `since` on (0: all of it); named trails kept
+    /// whole if `keep_named`.
+    pub fn clear_history(&self, since: u64, keep_named: bool) {
+        self.ask(WebRequest::ClearHistory { since, keep_named });
+    }
+
     /// The view's sound muted, or not.
     pub fn mute(&self, muted: bool) {
         self.ask(WebRequest::Mute { view: VIEW, muted });
@@ -725,6 +767,26 @@ impl WebView {
                         } else {
                             inner.bookmarks_stale = true;
                         }
+                    }
+                }
+                WebEvent::Visits { query, from, visits, more, days } => {
+                    let h = inner.facts.history.get_or_insert_with(History::default);
+                    if *from == 0 || h.query != *query || h.visits.len() != *from as usize {
+                        // A first page, or not the next one: the list starts over.
+                        h.visits.clear();
+                    }
+                    if h.visits.len() == *from as usize {
+                        h.visits.extend(visits.iter().cloned());
+                    }
+                    h.query = query.clone();
+                    h.more = *more;
+                    h.days = *days;
+                }
+                WebEvent::HistoryCleared => {
+                    // What was read is stale: read again by whoever shows it.
+                    if let Some(h) = inner.facts.history.as_mut() {
+                        h.visits.clear();
+                        h.more = false;
                     }
                 }
                 WebEvent::Imported { bookmarks, folders, already, skipped, error } => {

@@ -380,13 +380,16 @@ mod web {
     use super::{Rng, iters, mutate};
     use vergence_protocol::web::{
         BookmarkInfo, DialogKind, EditCommand, Every, Keep, ListStatus, Policy, ProtectionState, Remembered, Security,
-        SelectItem, TrailInfo, WatchInfo, WebEvent, WebRequest,
+        SelectItem, TrailInfo, VisitInfo, WatchInfo, WebEvent, WebRequest,
     };
     use vergence_protocol::wire::FrameReader;
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(55) {
+        match rng.below(58) {
+            55 => WebRequest::Visits { query: rng.string(40), from: rng.next() as u32 },
+            56 => WebRequest::SetHistoryDays { days: rng.next() as u32 },
+            57 => WebRequest::ClearHistory { since: rng.next(), keep_named: rng.below(2) == 0 },
             54 => WebRequest::ImportBookmarks { path: rng.string(80) },
             48 => WebRequest::Bookmarks { from: rng.next() as u32 },
             49 => WebRequest::AddBookmark { folder: rng.next(), name: rng.string(40), uri: rng.string(80) },
@@ -479,7 +482,22 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(39) {
+        match rng.below(41) {
+            39 => WebEvent::Visits {
+                query: rng.string(20),
+                from: rng.next() as u32,
+                more: rng.below(2) == 0,
+                days: rng.next() as u32,
+                visits: (0..rng.below(4))
+                    .map(|_| VisitInfo {
+                        uri: rng.string(80),
+                        title: rng.string(40),
+                        at: rng.next(),
+                        trail: rng.next(),
+                    })
+                    .collect(),
+            },
+            40 => WebEvent::HistoryCleared,
             38 => WebEvent::Imported {
                 bookmarks: rng.next() as u32,
                 folders: rng.next() as u32,
