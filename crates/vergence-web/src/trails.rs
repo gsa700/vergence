@@ -29,11 +29,15 @@ pub const MAX_URI: usize = 4096;
 /// A pause after which a tab's next page starts a new trail (seconds).
 pub const PAUSE: u64 = 30 * 60;
 
-/// A page of a trail.
+/// A page of a trail, and the page it was reached from (an index into the
+/// trail's pages, always an earlier one; None: the first). Pages are kept in
+/// the order they were reached: going back and following another link
+/// starts a branch off the page gone back to, the pages left kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
     pub uri: String,
     pub title: String,
+    pub from: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +67,57 @@ impl Trail {
             return p.title.trim().to_string();
         }
         self.pages.first().map(|p| crate::protection::host_of(&p.uri)).unwrap_or_default()
+    }
+
+    /// Which pages are on a branch (shown a step in under where they came
+    /// from): a page reached from another than the one before it, and those
+    /// that follow on from it. One step only, however deep the branches go.
+    pub fn branched(&self) -> Vec<bool> {
+        let mut b = vec![false; self.pages.len()];
+        for i in 1..self.pages.len() {
+            b[i] = match self.pages[i].from {
+                Some(f) if f + 1 == i => b[f],
+                Some(_) => true,
+                None => false,
+            };
+        }
+        b
+    }
+
+    /// Only the pages `keep` says, each still reached from its nearest kept
+    /// page before; where it was left moved with it (to the nearest kept
+    /// page before, if it went).
+    fn retain_pages(&mut self, keep: &[bool]) {
+        let mut new_at = vec![None; self.pages.len()];
+        let mut n = 0;
+        for (i, k) in keep.iter().enumerate() {
+            if *k {
+                new_at[i] = Some(n);
+                n += 1;
+            }
+        }
+        // A kept page's from: its own, or that page's, up to one kept.
+        let kept_from = |pages: &[Page], i: usize| -> Option<usize> {
+            let mut f = pages[i].from;
+            while let Some(j) = f {
+                if let Some(at) = new_at[j] {
+                    return Some(at);
+                }
+                f = pages[j].from;
+            }
+            None
+        };
+        let froms: Vec<Option<usize>> = (0..self.pages.len()).map(|i| kept_from(&self.pages, i)).collect();
+        let last = (0..=self.last.min(self.pages.len().saturating_sub(1))).rev().find_map(|i| new_at[i]).unwrap_or(0);
+        let old = std::mem::take(&mut self.pages);
+        for (i, mut p) in old.into_iter().enumerate() {
+            if keep[i] {
+                // The first page left is reached from nothing.
+                p.from = if self.pages.is_empty() { None } else { froms[i] };
+                self.pages.push(p);
+            }
+        }
+        self.last = last.min(self.pages.len().saturating_sub(1));
     }
 
     /// Its words are in its name, or a page's title or address (any case).
@@ -168,7 +223,7 @@ impl Trails {
         self.list.push(Trail {
             id,
             named: String::new(),
-            pages: vec![Page { uri: uri.into(), title: title.into() }],
+            pages: vec![Page { uri: uri.into(), title: title.into(), from: None }],
             last: 0,
             updated: now,
             closed: false,
@@ -178,9 +233,9 @@ impl Trails {
     }
 
     /// `uri` reached on trail `id`: a page it has already (gone back to, or
-    /// reloaded) is where it is left now; a new one follows the page it was
-    /// left at, the pages that came after that (gone back from) giving way,
-    /// as a tab's history does.
+    /// reloaded) is where it is left now; a new one is reached from the page
+    /// it was left at. Gone back and on by another link, the pages left stay:
+    /// the new ones are a branch off the page gone back to.
     pub fn visit(&mut self, id: u64, now: u64, uri: &str, title: &str) {
         let title = &crate::cut(title, MAX_TITLE);
         let Some(t) = self.get_mut(id) else { return };
@@ -192,12 +247,39 @@ impl Trails {
             }
             return;
         }
-        t.pages.truncate(t.last + 1);
-        t.pages.push(Page { uri: uri.into(), title: title.into() });
+        let from = Some(t.last.min(t.pages.len().saturating_sub(1)));
+        t.pages.push(Page { uri: uri.into(), title: title.into(), from });
         if t.pages.len() > MAX_PAGES {
-            t.pages.remove(0);
+            let mut keep = vec![true; t.pages.len()];
+            keep[0] = false;
+            t.retain_pages(&keep);
         }
         t.last = t.pages.len() - 1;
+    }
+
+    /// The pages of `uri`'s branch gone from trail `id`: the page and every
+    /// page reached from it, on and on; left at the page it branched from if
+    /// it was left in it. Only a branch's page (not the trail's own line).
+    pub fn remove_branch(&mut self, id: u64, uri: &str) -> bool {
+        let Some(t) = self.get_mut(id) else { return false };
+        let Some(i) = t.pages.iter().position(|p| p.uri == uri) else { return false };
+        if !t.branched().get(i).copied().unwrap_or(false) {
+            return false;
+        }
+        let mut keep = vec![true; t.pages.len()];
+        keep[i] = false;
+        for j in i + 1..t.pages.len() {
+            if t.pages[j].from.is_some_and(|f| !keep[f]) {
+                keep[j] = false;
+            }
+        }
+        let back_to = t.pages[i].from;
+        let left_in = !keep[t.last];
+        t.retain_pages(&keep);
+        if left_in {
+            t.last = back_to.unwrap_or(0).min(t.pages.len().saturating_sub(1));
+        }
+        true
     }
 
     /// A page's title, known after it was reached.
@@ -241,16 +323,17 @@ impl Trails {
         let under = format!(".{site}");
         let mut any = false;
         for t in &mut self.list {
-            let at = t.pages.get(t.last).map(|p| p.uri.clone());
-            let before = t.pages.len();
-            t.pages.retain(|p| {
-                let h = crate::protection::host_of(&p.uri);
-                h != site && !h.ends_with(&under)
-            });
-            if t.pages.len() != before {
+            let keep: Vec<bool> = t
+                .pages
+                .iter()
+                .map(|p| {
+                    let h = crate::protection::host_of(&p.uri);
+                    h != site && !h.ends_with(&under)
+                })
+                .collect();
+            if keep.contains(&false) {
                 any = true;
-                t.last =
-                    at.and_then(|u| t.pages.iter().position(|p| p.uri == u)).unwrap_or(t.pages.len().saturating_sub(1));
+                t.retain_pages(&keep);
             }
         }
         self.list.retain(|t| !t.pages.is_empty());
@@ -296,15 +379,21 @@ impl Trails {
 
     /// As the file keeps them: a line "trail <id> <open|closed> <updated>
     /// <last> <name>" (the person's name, maybe empty), then "page <uri>
-    /// <title>" lines. Line breaks in names and titles become spaces.
+    /// <title>" lines for pages reached from the one before, "pagefrom <n>
+    /// <uri> <title>" for a branch's first page (reached from page n; a
+    /// version that knows no branches skips it). Line breaks in names and
+    /// titles become spaces.
     pub fn text(&self) -> String {
         let one = |s: &str| s.replace(['\n', '\r'], " ");
         let mut out = String::new();
         for t in &self.list {
             let state = if t.closed { "closed" } else { "open" };
             out.push_str(&format!("trail {} {state} {} {} {}\n", t.id, t.updated, t.last, one(&t.named)));
-            for p in &t.pages {
-                out.push_str(&format!("page {} {}\n", p.uri, one(&p.title)));
+            for (i, p) in t.pages.iter().enumerate() {
+                match p.from {
+                    Some(f) if f + 1 != i => out.push_str(&format!("pagefrom {f} {} {}\n", p.uri, one(&p.title))),
+                    _ => out.push_str(&format!("page {} {}\n", p.uri, one(&p.title))),
+                }
             }
         }
         out
@@ -337,7 +426,17 @@ impl Trails {
             {
                 let (uri, title) = rest.split_once(' ').unwrap_or((rest, ""));
                 if kept(uri) && t.pages.len() < MAX_PAGES {
-                    t.pages.push(Page { uri: uri.into(), title: title.into() });
+                    let from = t.pages.len().checked_sub(1);
+                    t.pages.push(Page { uri: uri.into(), title: title.into(), from });
+                }
+            } else if let Some(rest) = line.strip_prefix("pagefrom ")
+                && let Some(t) = list.last_mut()
+                && let Some((from, rest)) = rest.split_once(' ')
+                && let Ok(from) = from.parse::<usize>()
+            {
+                let (uri, title) = rest.split_once(' ').unwrap_or((rest, ""));
+                if kept(uri) && t.pages.len() < MAX_PAGES && from < t.pages.len() {
+                    t.pages.push(Page { uri: uri.into(), title: title.into(), from: Some(from) });
                 }
             }
         }
@@ -390,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn going_back_moves_where_it_was_left_and_a_new_link_takes_over() {
+    fn going_back_and_on_by_another_link_keeps_a_branch() {
         let mut t = Trails::default();
         let a = t.start(10, "https://a.example/1", "1");
         t.visit(a, 11, "https://a.example/2", "2");
@@ -398,10 +497,70 @@ mod tests {
         t.visit(a, 13, "https://a.example/1", "");
         let tr = t.get(a).unwrap();
         assert_eq!((tr.last, tr.pages.len(), tr.pages[0].title.as_str()), (0, 3, "1"));
+        // On from page 1 by another link: 2 and 3 stay, 4 a branch off 1.
         t.visit(a, 14, "https://a.example/4", "4");
-        let uris: Vec<&str> = t.get(a).unwrap().pages.iter().map(|p| p.uri.as_str()).collect();
-        assert_eq!(uris, ["https://a.example/1", "https://a.example/4"]);
-        assert_eq!(t.get(a).unwrap().last, 1);
+        t.visit(a, 15, "https://a.example/5", "5");
+        let tr = t.get(a).unwrap();
+        let uris: Vec<&str> = tr.pages.iter().map(|p| p.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            [
+                "https://a.example/1",
+                "https://a.example/2",
+                "https://a.example/3",
+                "https://a.example/4",
+                "https://a.example/5"
+            ]
+        );
+        assert_eq!(tr.branched(), [false, false, false, true, true], "4 and the page on from it, a step in");
+        assert_eq!(tr.last, 4, "left at the newest");
+        // A branch off the branch: still one step in.
+        t.visit(a, 16, "https://a.example/4", "");
+        t.visit(a, 17, "https://a.example/6", "6");
+        assert_eq!(t.get(a).unwrap().branched(), [false, false, false, true, true, true]);
+        // Kept as text and read back, branches and all.
+        let back = Trails::parse(&t.text());
+        assert_eq!(back.get(a).unwrap().branched(), [false, false, false, true, true, true]);
+        assert_eq!(back.get(a).unwrap().pages[3].from, Some(0));
+        // An older version's reading: the branch's first page is skipped.
+        let old: String = t.text().lines().filter(|l| !l.starts_with("pagefrom ")).map(|l| format!("{l}\n")).collect();
+        // (4 and 6 start branches; 5 follows on, kept as a plain page.)
+        assert_eq!(Trails::parse(&old).get(a).unwrap().pages.len(), 4);
+    }
+
+    #[test]
+    fn a_branch_removed_with_the_pages_on_from_it() {
+        let mut t = Trails::default();
+        let a = t.start(10, "https://a.example/1", "1");
+        t.visit(a, 11, "https://a.example/2", "2");
+        t.visit(a, 12, "https://a.example/1", "");
+        t.visit(a, 13, "https://a.example/b1", "b1");
+        t.visit(a, 14, "https://a.example/b2", "b2");
+        assert!(!t.remove_branch(a, "https://a.example/2"), "the trail's own line is not a branch");
+        assert!(t.remove_branch(a, "https://a.example/b1"));
+        let tr = t.get(a).unwrap();
+        let uris: Vec<&str> = tr.pages.iter().map(|p| p.uri.as_str()).collect();
+        assert_eq!(uris, ["https://a.example/1", "https://a.example/2"]);
+        assert_eq!(tr.last, 0, "left in the branch: back at the page it came from");
+        assert_eq!(tr.branched(), [false, false]);
+    }
+
+    #[test]
+    fn the_oldest_page_goes_past_the_limit_branches_kept_in_place() {
+        let mut t = Trails::default();
+        let a = t.start(10, "https://a.example/0", "");
+        for i in 1..MAX_PAGES {
+            t.visit(a, 10 + i as u64, &format!("https://a.example/{i}"), "");
+        }
+        t.visit(a, 500, "https://a.example/5", "");
+        t.visit(a, 501, "https://a.example/branch", "");
+        let tr = t.get(a).unwrap();
+        assert_eq!(tr.pages.len(), MAX_PAGES);
+        assert_eq!(tr.pages[0].uri, "https://a.example/1", "the first went");
+        assert_eq!(tr.pages[0].from, None);
+        let b = tr.pages.iter().position(|p| p.uri.ends_with("/branch")).unwrap();
+        assert_eq!(tr.pages[tr.pages[b].from.unwrap()].uri, "https://a.example/5");
+        assert!(tr.branched()[b]);
     }
 
     #[test]

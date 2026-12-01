@@ -330,17 +330,20 @@ fn fit(e: WebEvent) -> WebEvent {
             let mut used = 0;
             let mut kept = Vec::new();
             for mut t in trails {
-                // The pages up to where it was left, the last few (a card shows
-                // five; Resume goes by the trail, not by these).
+                // The last few pages in the order they were reached, where it was
+                // left among them (a card shows five; Resume goes by the trail,
+                // not by these); their branch marks with them.
                 let last = (t.last as usize).min(t.pages.len().saturating_sub(1));
-                let from = (last + 1).saturating_sub(20);
+                let from = t.pages.len().saturating_sub(20).min(last);
+                let end = (from + 20).min(t.pages.len());
                 t.pages = t
                     .pages
                     .drain(..)
                     .skip(from)
-                    .take(last + 1 - from)
+                    .take(end - from)
                     .map(|(u, ti)| (cut(&u, 512), cut(&ti, 200)))
                     .collect();
+                t.branched = t.branched.drain(..).skip(from).take(end - from).collect();
                 t.last = (last - from) as u32;
                 t.name = cut(&t.name, 200);
                 used += t.name.len() + t.pages.iter().map(|(u, ti)| u.len() + ti.len() + 8).sum::<usize>() + 40;
@@ -661,6 +664,7 @@ impl Service {
                             .map(|p| (p.uri.clone(), p.title.clone()))
                             .collect(),
                         last: t.last as u32,
+                        branched: t.branched().into_iter().take(web::MAX_TRAIL_PAGES).collect(),
                         updated: t.updated,
                         closed: t.closed,
                     })
@@ -671,6 +675,10 @@ impl Service {
             }
             WebRequest::RenameTrail { trail, name } => {
                 self.trails_changed |= self.trails.rename(trail, &name);
+                return true;
+            }
+            WebRequest::RemoveBranch { trail, uri } => {
+                self.trails_changed |= self.trails.remove_branch(trail, &uri);
                 return true;
             }
             WebRequest::CloseTrail { trail } => {
@@ -842,6 +850,7 @@ impl Service {
             | WebRequest::Trails { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
+            | WebRequest::RemoveBranch { .. }
             | WebRequest::CloseTrail { .. }
             | WebRequest::Watch { .. }
             | WebRequest::Watches
@@ -955,6 +964,7 @@ impl Service {
             | WebRequest::Trails { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
+            | WebRequest::RemoveBranch { .. }
             | WebRequest::CloseTrail { .. }
             | WebRequest::Watch { .. }
             | WebRequest::Watches

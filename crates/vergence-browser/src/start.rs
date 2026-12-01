@@ -237,18 +237,25 @@ fn trail_card(tr: &TrailInfo, renaming: Option<&str>, t: &Theme) -> Element<Msg>
         .align(Align::Center)
         .width(Length::FILL),
     ];
-    // The pages up to where it was left, the last few: earlier ones counted.
+    // The last few pages in the order they were reached (where it was left
+    // among them), earlier ones counted; a branch's a step in, under the page
+    // it came from. A right click: open it, or remove its branch.
     let last = (tr.last as usize).min(tr.pages.len().saturating_sub(1));
-    let from = (last + 1).saturating_sub(PAGES_SHOWN);
+    let from = tr.pages.len().saturating_sub(PAGES_SHOWN).min(last);
+    let end = (from + PAGES_SHOWN).min(tr.pages.len());
     if from > 0 {
         let more = if from == 1 { "1 earlier page".to_string() } else { format!("{from} earlier pages") };
         lines.push(label(more).size(small).color(t.dim));
     }
-    for (i, (uri, title)) in tr.pages.iter().enumerate().take(last + 1).skip(from) {
+    for (i, (uri, title)) in tr.pages.iter().enumerate().take(end).skip(from) {
         let here = i == last;
+        let branch = tr.branched.get(i).copied().unwrap_or(false);
         let words = page_name(uri, title);
         let l = label(if here { format!("{words}  ← left here") } else { words }).size(small).elide();
-        lines.push(if here { l.weight(600) } else { l.color(t.dim) }.width(Length::FILL));
+        let l = if here { l.weight(600) } else { l.color(t.dim) }.width(Length::FILL);
+        let line: Element<Msg> =
+            if branch { row(vec![space().width(Length::Fixed(16.0)), l]).width(Length::FILL) } else { l };
+        lines.push(line.on_menu(Msg::PageMenu(id, uri.clone(), branch)));
     }
     lines.push(
         row(vec![

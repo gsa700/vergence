@@ -386,10 +386,11 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(47) {
+        match rng.below(48) {
             39 => WebRequest::Watch { view, part: rng.below(2) == 0 },
             45 => WebRequest::Shown { view, shown: rng.below(2) == 0 },
             46 => WebRequest::MayUnload { view },
+            47 => WebRequest::RemoveBranch { trail: rng.next(), uri: rng.string(80) },
             40 => WebRequest::Watches,
             41 => WebRequest::SetWatch {
                 watch: rng.next(),
@@ -497,13 +498,18 @@ mod web {
                 query: rng.string(20),
                 closed: rng.next() as u32,
                 trails: (0..rng.below(3))
-                    .map(|_| TrailInfo {
-                        id: rng.next(),
-                        name: rng.string(40),
-                        pages: (0..rng.below(4)).map(|_| (rng.string(80), rng.string(40))).collect(),
-                        last: rng.next() as u32,
-                        updated: rng.next(),
-                        closed: rng.below(2) == 0,
+                    .map(|_| {
+                        // One flag a page, as the service sends them.
+                        let n = rng.below(4);
+                        TrailInfo {
+                            id: rng.next(),
+                            name: rng.string(40),
+                            pages: (0..n).map(|_| (rng.string(80), rng.string(40))).collect(),
+                            last: rng.next() as u32,
+                            updated: rng.next(),
+                            closed: rng.below(2) == 0,
+                            branched: (0..n).map(|_| rng.below(2) == 0).collect(),
+                        }
                     })
                     .collect(),
             },

@@ -354,6 +354,11 @@ impl WebView {
         self.ask(WebRequest::RenameTrail { trail, name: name.into() });
     }
 
+    /// A branch of a trail removed, from its page at `uri` on.
+    pub fn remove_branch(&self, trail: u64, uri: &str) {
+        self.ask(WebRequest::RemoveBranch { trail, uri: uri.into() });
+    }
+
     pub fn close_trail(&self, trail: u64) {
         self.ask(WebRequest::CloseTrail { trail });
     }

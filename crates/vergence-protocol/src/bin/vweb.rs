@@ -512,6 +512,13 @@ fn request(line: &str) -> Option<WebRequest> {
                 }
             }
         }
+        "removebranch" => match rest.trim().split_once(' ').map(|(t, u)| (t.parse(), u)) {
+            Some((Ok(trail), uri)) => WebRequest::RemoveBranch { trail, uri: uri.trim().into() },
+            _ => {
+                say("removebranch <trail> <uri>");
+                return None;
+            }
+        },
         "closetrail" => match rest.trim().parse() {
             Ok(trail) => WebRequest::CloseTrail { trail },
             Err(_) => {

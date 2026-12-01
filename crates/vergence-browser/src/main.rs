@@ -24,7 +24,7 @@
 
 use std::cell::Cell;
 use vergence_protocol::web::{Every, Keep, Policy, ProtectionState, WebEvent};
-use vergence_ui::{AppCommand as C, Bar, BarTab, Role, TabEvent};
+use vergence_ui::{AppCommand as C, Bar, BarTab, MenuLine, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
 
 use vergence_widgets::{
@@ -58,6 +58,11 @@ mod cmd {
     pub const FULLSCREEN: u32 = 12;
     pub const NEXT_TAB: u32 = 13;
     pub const PREVIOUS_TAB: u32 = 14;
+    /// A trail page's menu (start page): open it here, in a new tab, or
+    /// remove the branch it is on.
+    pub const OPEN_PAGE: u32 = 15;
+    pub const OPEN_PAGE_TAB: u32 = 16;
+    pub const REMOVE_BRANCH: u32 = 17;
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +105,9 @@ enum Msg {
     /// or weekly and notified or not; unwatched; every watch read now; the
     /// list of every watch opened or closed.
     OpenWatched(String),
+    /// A right click on a trail's page: its trail, address, and whether it
+    /// is on a branch (one may be removed).
+    PageMenu(u64, String, bool),
     SetWatch(u64, Every, bool),
     Unwatch(u64),
     CheckNow,
@@ -218,6 +226,9 @@ struct Navigate {
     /// The mouse's forward button was pressed over the start page (acted on
     /// in saw_changed).
     side_forward: bool,
+    /// The last right click's place, and the trail page whose menu is open.
+    right_at: (f32, f32),
+    page_menu: Option<(u64, String)>,
     /// What the settings window and this one share.
     link: settings::Shared,
     /// The start page's Privacy Report is opened to its sites; Protection
@@ -262,6 +273,8 @@ impl Navigate {
             kept_at: None,
             unload_armed: false,
             side_forward: false,
+            right_at: (0.0, 0.0),
+            page_menu: None,
             link: settings::Link::new(),
             sites_open: false,
             just_on: false,
@@ -1296,6 +1309,25 @@ impl Navigate {
                     w.trails(q);
                 }
             }
+            Msg::PageMenu(trail, uri, branch) => {
+                let (x, y) = self.right_at;
+                self.page_menu = Some((trail, uri));
+                window.menu(
+                    x,
+                    y,
+                    vec![
+                        MenuLine::item(cmd::OPEN_PAGE, "Open", ""),
+                        MenuLine::item(cmd::OPEN_PAGE_TAB, "Open in New Tab", ""),
+                        MenuLine::Item {
+                            id: cmd::REMOVE_BRANCH,
+                            label: "Remove This Branch".into(),
+                            keys: String::new(),
+                            enabled: branch,
+                            checked: None,
+                        },
+                    ],
+                );
+            }
             Msg::OpenWatched(uri) => {
                 self.leave_start();
                 let front = self.front;
@@ -1919,6 +1951,10 @@ impl Program for Navigate {
             {
                 self.side_forward = true;
             }
+            // Where a right click was: a menu it opens is put there.
+            Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } => {
+                self.right_at = (*x, *y);
+            }
             Input::Focus(false) if self.panel => {
                 self.panel = false;
                 self.panel_closed = true;
@@ -2023,6 +2059,30 @@ impl Program for Navigate {
         match id {
             cmd::NEW_TAB => self.open_tab(None),
             cmd::CLOSE_TAB => self.close_tab(self.front, window),
+            cmd::OPEN_PAGE => {
+                if let Some((_, uri)) = self.page_menu.take() {
+                    let front = self.front;
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
+                        tab.leave_start();
+                        tab.web.load(&uri);
+                        tab.web.take_keys(true);
+                    }
+                    self.show_front_address();
+                }
+            }
+            cmd::OPEN_PAGE_TAB => {
+                if let Some((_, uri)) = self.page_menu.take() {
+                    self.open_tab(Some(&uri));
+                }
+            }
+            cmd::REMOVE_BRANCH => {
+                if let Some((trail, uri)) = self.page_menu.take()
+                    && let Some(t) = self.front_tab()
+                {
+                    t.web.remove_branch(trail, &uri);
+                    t.web.trails(&self.trail_query);
+                }
+            }
             cmd::NEXT_TAB => self.step_tab(1),
             cmd::PREVIOUS_TAB => self.step_tab(-1),
             cmd::NEW_WINDOW => {

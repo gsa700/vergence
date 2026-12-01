@@ -116,6 +116,9 @@ pub struct TrailInfo {
     pub pages: Vec<(String, String)>,
     /// The page it was left at (an index into `pages`).
     pub last: u32,
+    /// Which pages are on a branch, shown a step in (version 14; empty from
+    /// an older service: none).
+    pub branched: Vec<bool>,
     /// When it last changed (seconds since 1970).
     pub updated: u64,
     /// Closed: in the archive, found by words, not shown with the open ones.
@@ -563,6 +566,11 @@ pub enum WebRequest {
     CloseTrail {
         trail: u64,
     },
+    /// A branch of a trail removed, from its page at `uri` on (version 14).
+    RemoveBranch {
+        trail: u64,
+        uri: String,
+    },
     /// The view's page watched, whole (`part` false) or the part of it
     /// selected now; told with [`WebEvent::Watching`] (version 11).
     Watch {
@@ -620,6 +628,7 @@ impl WebRequest {
     pub fn since(&self) -> u32 {
         match self {
             WebRequest::Shown { .. } | WebRequest::MayUnload { .. } => 13,
+            WebRequest::RemoveBranch { .. } => 14,
             _ => OLDEST,
         }
     }
@@ -829,6 +838,7 @@ mod op {
     pub const SEEN_WATCHES: u16 = 44;
     pub const SHOWN: u16 = 45;
     pub const MAY_UNLOAD: u16 = 46;
+    pub const REMOVE_BRANCH: u16 = 47;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1007,6 +1017,11 @@ impl WebRequest {
                 e.u64(*trail);
                 e
             }
+            WebRequest::RemoveBranch { trail, uri } => {
+                let mut e = Encoder::frame(op::REMOVE_BRANCH);
+                e.u64(*trail).str(uri);
+                e
+            }
             WebRequest::Watch { view, part } => {
                 let mut e = Encoder::frame(op::WATCH);
                 e.u32(*view).bool(*part);
@@ -1118,6 +1133,7 @@ impl WebRequest {
             op::LEAVE_FULLSCREEN => WebRequest::LeaveFullscreen { view: d.u32()? },
             op::SHOWN => WebRequest::Shown { view: d.u32()?, shown: d.bool()? },
             op::MAY_UNLOAD => WebRequest::MayUnload { view: d.u32()? },
+            op::REMOVE_BRANCH => WebRequest::RemoveBranch { trail: d.u64()?, uri: d.str()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1296,6 +1312,15 @@ impl WebEvent {
                     e.count(t.pages.len().min(MAX_TRAIL_PAGES));
                     for (uri, title) in t.pages.iter().take(MAX_TRAIL_PAGES) {
                         e.str(uri).str(title);
+                    }
+                }
+                // Each trail's branches after them all (version 14: an older
+                // program stops before them).
+                for t in trails.iter().take(MAX_TRAILS) {
+                    let n = t.pages.len().min(MAX_TRAIL_PAGES);
+                    e.count(n);
+                    for i in 0..n {
+                        e.bool(t.branched.get(i).copied().unwrap_or(false));
                     }
                 }
                 e
@@ -1552,7 +1577,16 @@ impl WebEvent {
                     for _ in 0..m {
                         pages.push((d.str()?, d.str()?));
                     }
-                    trails.push(TrailInfo { id, name, pages, last, updated, closed });
+                    trails.push(TrailInfo { id, name, pages, last, updated, closed, branched: Vec::new() });
+                }
+                if !d.at_end() {
+                    for t in &mut trails {
+                        let m = d.count(1)?;
+                        if m > MAX_TRAIL_PAGES {
+                            return Err(WireError::TooLong(m));
+                        }
+                        t.branched = (0..m).map(|_| d.bool()).collect::<Result<_, _>>()?;
+                    }
                 }
                 WebEvent::Trails { query, trails, closed }
             }
@@ -1843,6 +1877,7 @@ mod tests {
             WebRequest::ResumeTrail { view: 1, trail: u64::MAX },
             WebRequest::RenameTrail { trail: 7, name: "Power supplies".into() },
             WebRequest::CloseTrail { trail: 7 },
+            WebRequest::RemoveBranch { trail: 7, uri: "https://a.example/b".into() },
             WebRequest::Watch { view: 1, part: true },
             WebRequest::Watches,
             WebRequest::SetWatch { watch: 4, every: Every::Hour, notify: true },
@@ -2025,6 +2060,7 @@ mod tests {
                     last: 1,
                     updated: 1_800_000_000,
                     closed: false,
+                    branched: vec![false, true],
                 }],
                 closed: 12,
             },
