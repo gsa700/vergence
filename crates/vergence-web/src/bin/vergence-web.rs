@@ -210,6 +210,9 @@ struct Service {
     /// Selections asked for watching: the view's WebKit id, its program and
     /// number, its page and title, when asked.
     selecting: Vec<(usize, u64, u32, String, String, Instant)>,
+    /// Pages asked whether they may be unloaded: the view's WebKit id, its
+    /// program and number, when asked.
+    unloading: Vec<(usize, u64, u32, Instant)>,
 }
 
 /// A watched page being read, in a view nobody sees.
@@ -800,6 +803,7 @@ impl Service {
             | WebRequest::Answer { view, .. }
             | WebRequest::Mute { view, .. }
             | WebRequest::Shown { view, .. }
+            | WebRequest::MayUnload { view }
             | WebRequest::LeaveFullscreen { view } => *view,
             WebRequest::Load { view, .. }
             | WebRequest::LoadHtml { view, .. }
@@ -875,6 +879,20 @@ impl Service {
             WebRequest::Zoom { level, text_only, .. } => v.web.set_zoom(level, text_only),
             WebRequest::Mute { muted, .. } => v.web.set_muted(muted),
             WebRequest::Shown { shown, .. } => v.web.set_shown(shown),
+            // Not while it plays sound; else the page is asked (in our own
+            // world) whether it holds text typed and not sent, the answer told
+            // when it comes (a page that never answers is never unloaded).
+            WebRequest::MayUnload { .. } => {
+                let (program, view) = (v.program, v.number);
+                if v.web.playing().0 {
+                    self.send(program, &WebEvent::MayUnload { view, ok: false });
+                } else {
+                    let id = v.web.id();
+                    v.web.run_isolated(&vergence_web::watches::typed_script(vergence_web::scriptlets::WATCH_HANDLER));
+                    self.unloading.retain(|u| u.3.elapsed() < Duration::from_secs(10) && u.0 != id);
+                    self.unloading.push((id, program, view, Instant::now()));
+                }
+            }
             WebRequest::LeaveFullscreen { .. } => v.web.leave_fullscreen(),
             WebRequest::TopInset { points, .. } => {
                 if !v.web.set_top_inset(points) && !self.no_inset_said {
@@ -1240,6 +1258,13 @@ impl Service {
                     timeout_ms: -1,
                     actions: Vec::new(),
                 });
+            }
+            return;
+        }
+        if kind == "typed" {
+            if let Some(i) = self.unloading.iter().position(|u| u.0 == id && u.3.elapsed() < Duration::from_secs(10)) {
+                let (_, program, view, _) = self.unloading.remove(i);
+                self.send(program, &WebEvent::MayUnload { view, ok: a == "0" });
             }
             return;
         }
@@ -2306,6 +2331,7 @@ fn main() {
         checks: Vec::new(),
         queue: Vec::new(),
         selecting: Vec::new(),
+        unloading: Vec::new(),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
     // The pages' players' pictures for the desktop's Now Playing.

@@ -606,6 +606,12 @@ pub enum WebRequest {
         view: u32,
         shown: bool,
     },
+    /// Whether the view's page may be unloaded to free what it holds (a tab
+    /// long in back), told with [`WebEvent::MayUnload`] (version 13): not
+    /// while it plays sound or holds text typed and not sent.
+    MayUnload {
+        view: u32,
+    },
 }
 
 impl WebRequest {
@@ -613,7 +619,7 @@ impl WebRequest {
     /// (sent to an older one, it would end the connection).
     pub fn since(&self) -> u32 {
         match self {
-            WebRequest::Shown { .. } => 13,
+            WebRequest::Shown { .. } | WebRequest::MayUnload { .. } => 13,
             _ => OLDEST,
         }
     }
@@ -754,6 +760,8 @@ pub enum WebEvent {
     /// Every watch, most recently changed first (version 11): as asked, and
     /// to every program whenever a check finds a change.
     Watches { watches: Vec<WatchInfo> },
+    /// The answer to MayUnload (version 13).
+    MayUnload { view: u32, ok: bool },
 }
 
 /// The most sites a [`WebEvent::BlockedReport`] names.
@@ -805,6 +813,7 @@ mod op {
     pub const CHECK_WATCHES: u16 = 43;
     pub const SEEN_WATCHES: u16 = 44;
     pub const SHOWN: u16 = 45;
+    pub const MAY_UNLOAD: u16 = 46;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -840,6 +849,7 @@ mod op {
     pub const TRAILS: u16 = 131;
     pub const WATCHING: u16 = 132;
     pub const WATCHES: u16 = 133;
+    pub const MAY_UNLOAD_ANSWER: u16 = 134;
 }
 
 impl WebRequest {
@@ -1010,6 +1020,7 @@ impl WebRequest {
                 e.u32(*view).bool(*shown);
                 e
             }
+            WebRequest::MayUnload { view } => view_only(op::MAY_UNLOAD, *view),
             WebRequest::SetSiteAutoplay { site, allow } => {
                 let mut e = Encoder::frame(op::SET_SITE_AUTOPLAY);
                 e.str(site).bool(*allow);
@@ -1090,6 +1101,7 @@ impl WebRequest {
             op::MUTE => WebRequest::Mute { view: d.u32()?, muted: d.bool()? },
             op::LEAVE_FULLSCREEN => WebRequest::LeaveFullscreen { view: d.u32()? },
             op::SHOWN => WebRequest::Shown { view: d.u32()?, shown: d.bool()? },
+            op::MAY_UNLOAD => WebRequest::MayUnload { view: d.u32()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1237,6 +1249,11 @@ impl WebEvent {
             WebEvent::Watching { view, watch, part, error } => {
                 let mut e = Encoder::frame(op::WATCHING);
                 e.u32(*view).u64(*watch).str(part).str(error);
+                e
+            }
+            WebEvent::MayUnload { view, ok } => {
+                let mut e = Encoder::frame(op::MAY_UNLOAD_ANSWER);
+                e.u32(*view).bool(*ok);
                 e
             }
             WebEvent::Watches { watches } => {
@@ -1519,6 +1536,7 @@ impl WebEvent {
                 WebEvent::Trails { query, trails, closed }
             }
             op::WATCHING => WebEvent::Watching { view: d.u32()?, watch: d.u64()?, part: d.str()?, error: d.str()? },
+            op::MAY_UNLOAD_ANSWER => WebEvent::MayUnload { view: d.u32()?, ok: d.bool()? },
             op::WATCHES => {
                 let n = d.count(46)?;
                 if n > MAX_WATCHES {
@@ -1563,7 +1581,7 @@ impl WebEvent {
             | WebEvent::Trails { .. }
             | WebEvent::Watches { .. }
             | WebEvent::MyFilters { .. } => None,
-            WebEvent::Watching { view, .. } => Some(*view),
+            WebEvent::Watching { view, .. } | WebEvent::MayUnload { view, .. } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -1832,6 +1850,7 @@ mod tests {
             WebRequest::BlockedReport,
             WebRequest::Mute { view: 1, muted: true },
             WebRequest::Shown { view: 1, shown: false },
+            WebRequest::MayUnload { view: 1 },
             WebRequest::LeaveFullscreen { view: 1 },
             WebRequest::SetSiteAutoplay { site: "video.example".into(), allow: true },
             WebRequest::SaveDownload { download: 3, path: "/home/u/Downloads/a b.zip".into() },
@@ -1987,6 +2006,7 @@ mod tests {
             },
             WebEvent::Watching { view: 1, watch: 4, part: "$1,099.99".into(), error: String::new() },
             WebEvent::Watching { view: 1, watch: 0, part: String::new(), error: "nothing is selected".into() },
+            WebEvent::MayUnload { view: 1, ok: true },
             WebEvent::Watches {
                 watches: vec![WatchInfo {
                     id: 4,

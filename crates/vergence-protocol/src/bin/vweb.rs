@@ -290,6 +290,7 @@ fn main() {
                         }
                         l
                     }
+                    WebEvent::MayUnload { ok, .. } => format!("mayunload {ok}"),
                     WebEvent::Watching { watch, part, error, .. } => {
                         if error.is_empty() {
                             format!("watching {watch} {part}")
@@ -526,6 +527,8 @@ fn request(line: &str) -> Option<WebRequest> {
         },
         "mute" => WebRequest::Mute { view: VIEW, muted: rest.trim() == "on" },
         "leavefullscreen" => WebRequest::LeaveFullscreen { view: VIEW },
+        "shown" => WebRequest::Shown { view: VIEW, shown: rest.trim() != "off" },
+        "mayunload" => WebRequest::MayUnload { view: VIEW },
         "autoplay" => match rest.trim().split_once(' ') {
             Some((site, on @ ("on" | "off"))) => WebRequest::SetSiteAutoplay { site: site.into(), allow: on == "on" },
             _ => {

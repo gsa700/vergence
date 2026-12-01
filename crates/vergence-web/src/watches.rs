@@ -363,6 +363,26 @@ pub fn selection_script(handler: &str) -> String {
 
 /// The script that reads a watched page's text, or its part's at `path`
 /// ("read", the title, the text; or "gone" when the part is not there).
+/// Whether the page holds text typed and not sent (a field changed from what
+/// the page gave it, or an editable part in focus with text), told to
+/// `handler` as "typed\n1" or "typed\n0"; an error says yes (kept, not lost).
+pub fn typed_script(handler: &str) -> String {
+    format!(
+        r##"(function () {{
+  var typed = false;
+  try {{
+    var skip = ["hidden", "checkbox", "radio", "submit", "button", "reset", "image", "file", "range", "color"];
+    document.querySelectorAll("input, textarea").forEach(function (e) {{
+      if (skip.indexOf((e.type || "").toLowerCase()) < 0 && e.value !== e.defaultValue) typed = true;
+    }});
+    var a = document.activeElement;
+    if (a && a.isContentEditable && (a.innerText || "").trim()) typed = true;
+  }} catch (x) {{ typed = true; }}
+  window.webkit.messageHandlers.{handler}.postMessage("typed\n" + (typed ? "1" : "0"));
+}})();"##
+    )
+}
+
 pub fn read_script(handler: &str, path: &str) -> String {
     let path = path.replace('\\', "\\\\").replace('"', "\\\"");
     format!(

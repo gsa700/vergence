@@ -306,6 +306,12 @@ impl WebView {
         self.ask(WebRequest::ForgetPermission { site: site.into(), kind: kind.into() });
     }
 
+    /// Whether its page may be unloaded (long in back); told with
+    /// WebEvent::MayUnload.
+    pub fn may_unload(&self) {
+        self.ask(WebRequest::MayUnload { view: VIEW });
+    }
+
     /// The view in sight, or not (a tab in back): its page hidden to WebKit.
     pub fn set_shown(&self, shown: bool) {
         self.ask(WebRequest::Shown { view: VIEW, shown });

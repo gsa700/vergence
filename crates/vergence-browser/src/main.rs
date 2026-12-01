@@ -148,6 +148,13 @@ struct Tab {
     start: bool,
     /// Whether its page was last told it is in sight (None: not yet told).
     shown: Cell<Option<bool>>,
+    /// Since when it has been in back (None: in front).
+    back_since: Cell<Option<std::time::Instant>>,
+    /// Its page was asked whether it may be unloaded, no answer yet.
+    asking_unload: Cell<bool>,
+    /// Its page unloaded, long in back: the address and title it had, loaded
+    /// again when the tab comes to the front.
+    unloaded: Option<(String, String)>,
 }
 
 struct Navigate {
@@ -187,6 +194,8 @@ struct Navigate {
     /// When the session file was last written (at most every few seconds: a
     /// page changing its address in a loop would sync the disk each time).
     kept_at: Option<std::time::Instant>,
+    /// The look at tabs long in back is due (timer::UNLOAD).
+    unload_armed: bool,
     /// What the settings window and this one share.
     link: settings::Shared,
     /// The start page's Privacy Report is opened to its sites; Protection
@@ -229,6 +238,7 @@ impl Navigate {
             fullscreen_tab: 0,
             fullscreen_at: None,
             kept_at: None,
+            unload_armed: false,
             link: settings::Link::new(),
             sites_open: false,
             just_on: false,
@@ -281,7 +291,7 @@ impl Navigate {
         let tabs: Vec<String> = self
             .tabs
             .iter()
-            .map(|t| t.web.facts().uri)
+            .map(|t| t.unloaded.as_ref().map_or_else(|| t.web.facts().uri, |(u, _)| u.clone()))
             .map(|u| if u.is_empty() { "about:blank".into() } else { u })
             .collect();
         let front = self.tabs.iter().position(|t| t.id == self.front).unwrap_or(0);
@@ -301,6 +311,17 @@ impl Navigate {
 
     /// A new tab, in front or behind the one in front (a link opened with
     /// Ctrl held or the middle button: the page stays where it is).
+    /// A tab's view, as every tab's starts.
+    fn tab_web() -> WebView {
+        // A tab's pages gather into trails (a private window's would not).
+        let web = WebView::new(Policy { trails: true, ..Policy::default() });
+        web.offer_watch(true);
+        // Protection's state, for the shield's panel (told again when it changes).
+        web.protection_status();
+        web.site_data_status();
+        web
+    }
+
     fn open_tab_at(&mut self, uri: Option<&str>, front: bool) {
         // A full window says so (the server keeps a region for each tab, up
         // to 256 a window), rather than a tab that never shows its page.
@@ -313,12 +334,7 @@ impl Navigate {
             }
             return;
         }
-        // A tab's pages gather into trails (a private window's would not).
-        let web = WebView::new(Policy { trails: true, ..Policy::default() });
-        web.offer_watch(true);
-        // Protection's state, for the shield's panel (told again when it changes).
-        web.protection_status();
-        web.site_data_status();
+        let web = Navigate::tab_web();
         let id = self.next_id;
         self.next_id += 1;
         match uri {
@@ -365,6 +381,9 @@ impl Navigate {
             downloads: Vec::new(),
             page_host: String::new(),
             shown: Cell::new(None),
+            back_since: Cell::new(None),
+            asking_unload: Cell::new(false),
+            unloaded: None,
         });
         if front {
             self.front = id;
@@ -558,6 +577,9 @@ impl Navigate {
     }
 
     fn tab_title(t: &Tab) -> String {
+        if let Some((uri, title)) = &t.unloaded {
+            return if title.is_empty() { uri.clone() } else { title.clone() };
+        }
         let f = t.web.facts();
         if !f.title.is_empty() {
             f.title
@@ -883,6 +905,24 @@ mod timer {
     pub const KEEP: u64 = 3;
     /// A warning's time over.
     pub const WARNING: u64 = 4;
+    /// Tabs long in back looked at, to unload their pages.
+    pub const UNLOAD: u64 = 5;
+}
+
+/// A tab in back this long has its page unloaded (not while it plays sound
+/// or holds text typed and not sent): five minutes, or the seconds
+/// VERGENCE_TAB_UNLOAD_SECS says (tests).
+fn unload_after() -> std::time::Duration {
+    static AFTER: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *AFTER.get_or_init(|| {
+        let secs = std::env::var("VERGENCE_TAB_UNLOAD_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(300u64);
+        std::time::Duration::from_secs(secs.max(1))
+    })
+}
+
+/// How often tabs in back are looked at: a tenth of the wait, 1 to 30 s.
+fn unload_every() -> std::time::Duration {
+    (unload_after() / 10).clamp(std::time::Duration::from_secs(1), std::time::Duration::from_secs(30))
 }
 
 /// How long the fullscreen notice shows, and how often the session file is
@@ -983,12 +1023,19 @@ impl Navigate {
             if t.shown.get() != Some(shown) {
                 t.shown.set(Some(shown));
                 t.web.set_shown(shown);
+                t.back_since.set((!shown).then(std::time::Instant::now));
             }
         }
     }
 
     /// Tab `id` brought to the front.
     fn choose_tab(&mut self, id: u32) {
+        // An unloaded page loaded again, where it was.
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
+            && let Some((uri, _)) = t.unloaded.take()
+        {
+            t.web.load(&uri);
+        }
         self.front = id;
         self.panel = false;
         self.show_front_address();
@@ -1006,6 +1053,54 @@ impl Navigate {
             self.to_address = start;
         }
         self.show_front();
+    }
+
+    /// Tab `id`'s page unloaded (all its page held let go: its view goes, a
+    /// new one waits empty), its address and title kept for when it is
+    /// chosen again.
+    fn unload_tab(&mut self, id: u32) {
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
+        let f = t.web.facts();
+        if f.uri.is_empty() || f.uri == "about:blank" {
+            return;
+        }
+        t.unloaded = Some((f.uri, f.title));
+        t.web = Navigate::tab_web();
+        t.inset.set(0.0);
+        t.zoomed.set((1.0, false));
+        t.shown.set(None);
+        t.asks.clear();
+    }
+
+    /// The look at tabs long in back, due in unload_every(), if any could be
+    /// unloaded and none is due already.
+    fn arm_unload(&mut self, window: &mut Window) {
+        if self.unload_armed {
+            return;
+        }
+        let any = self.tabs.iter().any(|t| t.id != self.front && t.unloaded.is_none() && !t.start);
+        if any {
+            self.unload_armed = true;
+            window.wake_after(timer::UNLOAD, unload_every());
+        }
+    }
+
+    /// Tabs in back past unload_after(), not playing: their pages asked whether
+    /// they may be unloaded.
+    fn look_to_unload(&mut self) {
+        for t in &self.tabs {
+            let long = t.back_since.get().is_some_and(|at| at.elapsed() >= unload_after());
+            if long
+                && t.id != self.front
+                && t.unloaded.is_none()
+                && !t.start
+                && !t.asking_unload.get()
+                && !t.web.facts().playing
+            {
+                t.asking_unload.set(true);
+                t.web.may_unload();
+            }
+        }
     }
 
     /// The tab `step` places along from the front one, round the ends.
@@ -1511,6 +1606,7 @@ impl Program for Navigate {
         // A page asked for more tabs, or downloads, than it may at once.
         let mut flooded = false;
         let mut flooded_downloads = false;
+        let mut unload = Vec::new();
         let front = self.front;
         for tab in &mut self.tabs {
             for e in tab.web.take_events() {
@@ -1558,6 +1654,12 @@ impl Program for Navigate {
                         }
                         tab.opened.push(now);
                         open.push((uri, behind || tab.id != front));
+                    }
+                    WebEvent::MayUnload { ok, .. } => {
+                        tab.asking_unload.set(false);
+                        if ok && tab.id != front && tab.unloaded.is_none() {
+                            unload.push(tab.id);
+                        }
                     }
                     WebEvent::Watching { part, error, .. } => {
                         tab.note = Some(if !error.is_empty() {
@@ -1673,6 +1775,10 @@ impl Program for Navigate {
         for id in close {
             self.close_tab(id, window);
         }
+        for id in unload {
+            self.unload_tab(id);
+        }
+        self.arm_unload(window);
         self.check_fullscreen(window);
         if asked {
             window.wake_after(timer::ALLOW, ALLOW_AFTER + std::time::Duration::from_millis(30));
@@ -1730,7 +1836,13 @@ impl Program for Navigate {
     }
 
     /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
-    fn timer(&mut self, id: u64, _window: &mut Window) -> bool {
+    fn timer(&mut self, id: u64, window: &mut Window) -> bool {
+        if id == timer::UNLOAD {
+            self.unload_armed = false;
+            self.look_to_unload();
+            self.arm_unload(window);
+            return false;
+        }
         if id == timer::KEEP {
             let _ = self.keep(false);
             return false;
