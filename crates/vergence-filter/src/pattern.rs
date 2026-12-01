@@ -7,10 +7,15 @@
 const HOST_ANCHOR: &str = r"^[a-z][a-z0-9.+-]*://([^/?#]*\.)?";
 
 /// The filter syntax's separator (`^`): any character but a letter, a
-/// digit, or one of `_ - . %`. Its other meaning, the end of the address,
-/// has no place in a class; an address always has a `/` after its host, so
-/// `||host^` loses nothing by it.
+/// digit, or one of `_ - . %`.
 const SEPARATOR: &str = "[^a-zA-Z0-9_.%-]";
+
+/// A `^` that ends a pattern: a separator, or the end of the address (its
+/// other meaning, which a class cannot say). Without it, `||host/file.exe^`
+/// never matched `https://host/file.exe` itself: URLhaus's lists are almost
+/// all such rules. WebKit's subset has no alternation, so: an optional
+/// separator and the rest, then the end.
+const SEPARATOR_OR_END: &str = "([^a-zA-Z0-9_.%-].*)?$";
 
 /// A plain pattern (`||ads.example^*/banner`) as a `url-filter`.
 pub fn plain(p: &str) -> Result<String, &'static str> {
@@ -31,6 +36,11 @@ pub fn plain(p: &str) -> Result<String, &'static str> {
     // Leading and trailing wildcards say nothing a search does not.
     let rest = if out.is_empty() { rest.trim_start_matches('*') } else { rest };
     let rest = if end { rest } else { rest.trim_end_matches('*') };
+    // A last `^`: a separator or the end (then nothing more is to follow).
+    let (rest, sep_end) = match rest.strip_suffix('^') {
+        Some(r) if !r.ends_with('\\') => (r, true),
+        _ => (rest, false),
+    };
     for c in rest.chars() {
         match c {
             '*' => out.push_str(".*"),
@@ -43,7 +53,10 @@ pub fn plain(p: &str) -> Result<String, &'static str> {
             c => out.push(c),
         }
     }
-    if end {
+    if sep_end {
+        // `^|`: a separator or nothing, then the end; `^`: either, then anything.
+        out.push_str(if end { "[^a-zA-Z0-9_.%-]?$" } else { SEPARATOR_OR_END });
+    } else if end {
         out.push('$');
     }
     if out.is_empty() || out == "^" {
@@ -226,7 +239,14 @@ mod tests {
 
     #[test]
     fn plain_patterns() {
-        assert_eq!(plain("||ads.example^").unwrap(), format!(r"{HOST_ANCHOR}ads\.example{SEPARATOR}"));
+        assert_eq!(plain("||ads.example^").unwrap(), format!(r"{HOST_ANCHOR}ads\.example{SEPARATOR_OR_END}"));
+        assert_eq!(
+            plain("||150.co.il/rustdesk.exe^").unwrap(),
+            format!(r"{HOST_ANCHOR}150\.co\.il/rustdesk\.exe{SEPARATOR_OR_END}"),
+            "a last ^ also matches the end of the address"
+        );
+        assert_eq!(plain("/ads^banner").unwrap(), format!("/ads{SEPARATOR}banner"), "a ^ inside is a separator");
+        assert_eq!(plain("/x^|").unwrap(), "/x[^a-zA-Z0-9_.%-]?$");
         assert_eq!(plain("|https://x.example/a|").unwrap(), r"^https://x\.example/a$");
         assert_eq!(plain("/banner/*/img").unwrap(), "/banner/.*/img");
         assert_eq!(plain("*ad_frame*").unwrap(), "ad_frame");

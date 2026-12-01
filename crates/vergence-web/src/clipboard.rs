@@ -11,7 +11,7 @@
 //! ([`Backend::read`]).
 
 use std::cell::RefCell;
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_uint};
 use std::sync::OnceLock;
 
 use crate::ffi::{GPointer, GType, Gboolean};
@@ -177,11 +177,13 @@ pub fn offered(kinds: &[String]) {
     OURS.with(|o| o.set(false));
     let Some(&f) = PARENT_CHANGED.get() else { return };
     let lib = lib();
-    // SAFETY: a GPtrArray of GLib's interned strings (WPE finds a format by
-    // its interned pointer; interned strings are never freed); the parent's
-    // changed with no content (not local).
+    // SAFETY: a NULL-terminated GPtrArray of GLib's interned strings (WPE
+    // finds a format by its interned pointer, interned strings are never
+    // freed; wpe_clipboard_get_formats hands the array's data on as a
+    // NULL-terminated list, walked to its NULL, as WPE's own arrays are
+    // made); the parent's changed with no content (not local).
     unsafe {
-        let array = (lib.g_ptr_array_new_with_free_func)(None);
+        let array = (lib.g_ptr_array_new_null_terminated)(kinds.len() as c_uint, None, 1);
         for k in kinds {
             if let Ok(s) = CString::new(k.as_str()) {
                 (lib.g_ptr_array_add)(array, (lib.g_intern_string)(s.as_ptr()) as GPointer);
