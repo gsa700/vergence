@@ -31,6 +31,17 @@ pub struct Hit {
     pub media: String,
     pub editable: bool,
     pub selection: bool,
+    /// The frame clicked in (an iframe's page): its address and title, both
+    /// empty for the page's own.
+    pub frame: String,
+    pub frame_title: String,
+}
+
+thread_local! {
+    /// The frame each view's last right click was in, as its watcher told
+    /// it just before WebKit's menu signal, and when.
+    static FRAME_AT: std::cell::RefCell<std::collections::HashMap<usize, (String, String, std::time::Instant)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// A select list the page opened, held until the program chooses.
@@ -269,9 +280,18 @@ unsafe extern "C" fn on_context_menu(web: GPointer, _menu: GPointer, hit: GPoint
                 media,
                 editable: (lib.webkit_hit_test_result_context_is_editable)(hit) != 0,
                 selection: (lib.webkit_hit_test_result_context_is_selection)(hit) != 0,
+                ..Hit::default()
             }
         }
     };
+    // The frame the click was in, if its word came just now (a stale one
+    // would name a frame the page has since dropped).
+    let mut h = h;
+    if let Some((frame, title, at)) = FRAME_AT.with(|f| f.borrow_mut().remove(&(web as usize)))
+        && at.elapsed() < std::time::Duration::from_secs(2)
+    {
+        (h.frame, h.frame_title) = (frame, title);
+    }
     push_change(Change::ContextMenu(web as usize, h));
     // WebKit's own menu never shows: the program draws its own.
     1
@@ -537,6 +557,13 @@ unsafe extern "C" fn on_media_message(_manager: GPointer, value: GPointer, web: 
         (lib.g_free)(p as GPointer);
         t
     };
+    if let Some(rest) = text.strip_prefix("\u{1}frame\n") {
+        let (frame, title) = rest.split_once('\n').unwrap_or((rest, ""));
+        let keep = |s: &str| s.chars().take(4096).collect::<String>();
+        let at = (keep(frame), keep(title), std::time::Instant::now());
+        FRAME_AT.with(|f| f.borrow_mut().insert(web as usize, at));
+        return;
+    }
     let mut parts = text.splitn(3, '\n');
     let (kind, playable, src) = (parts.next().unwrap_or(""), parts.next() == Some("1"), parts.next().unwrap_or(""));
     let cut = |s: &str| s.chars().take(2048).collect::<String>();

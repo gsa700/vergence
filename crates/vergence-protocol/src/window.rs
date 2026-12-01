@@ -458,6 +458,12 @@ pub enum WinRequest {
     Activate {
         window: u32,
     },
+    /// The person asked this window's app to take a screenshot (bus v55):
+    /// the server's capture bar opens, Window chosen and this window the one
+    /// Capture takes; the bar's other modes a click away.
+    CaptureBar {
+        window: u32,
+    },
     /// Open the server's menu for this window at (x, y) in it, with the
     /// window's commands (as last sent): a right click the program wants
     /// answered in the desktop's own menu style (the desktop's icons; step 9).
@@ -1279,6 +1285,7 @@ pub(crate) mod op {
     pub const EMBED_TOKEN: u16 = 142;
     pub const EMBED_STATE: u16 = 143;
     pub const TAB_MUTE: u16 = 144;
+    pub const CAPTURE_BAR: u16 = 145;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -1751,6 +1758,11 @@ impl WinRequest {
                 e.u32(*window);
                 e
             }
+            WinRequest::CaptureBar { window } => {
+                let mut e = Encoder::frame(op::CAPTURE_BAR);
+                e.u32(*window);
+                e
+            }
             WinRequest::ContextMenu { window, x, y } => {
                 let mut e = Encoder::frame(op::CONTEXT_MENU);
                 e.u32(*window).f64(*x).f64(*y);
@@ -2011,6 +2023,7 @@ impl WinRequest {
                 WinRequest::DragAccept { window, action }
             }
             op::ACTIVATE => WinRequest::Activate { window: d.u32()? },
+            op::CAPTURE_BAR => WinRequest::CaptureBar { window: d.u32()? },
             op::CONTEXT_MENU => {
                 WinRequest::ContextMenu { window: d.u32()?, x: finite(d.f64()?, "x")?, y: finite(d.f64()?, "y")? }
             }
@@ -2829,6 +2842,7 @@ mod tests {
             },
             WinRequest::DragAccept { window: 1, action: DROP_MOVE },
             WinRequest::Activate { window: 1 },
+            WinRequest::CaptureBar { window: 1 },
             WinRequest::ContextMenu { window: 1, x: 40.0, y: 60.5 },
             WinRequest::GroundClicked { window: 1 },
             WinRequest::Acted { window: 1, serial: 7, ok: false, why: "it is off".into() },

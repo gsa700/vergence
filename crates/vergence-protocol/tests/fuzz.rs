@@ -386,9 +386,11 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(60) {
+        match rng.below(62) {
             58 => WebRequest::AcceptCertificate { view },
             59 => WebRequest::ForgetCertificate { host: rng.string(40) },
+            60 => WebRequest::Download { view, uri: rng.string(80) },
+            61 => WebRequest::ReloadFrame { view, uri: rng.string(80) },
             55 => WebRequest::Visits { query: rng.string(40), from: rng.next() as u32 },
             56 => WebRequest::SetHistoryDays { days: rng.next() as u32 },
             57 => WebRequest::ClearHistory { since: rng.next(), keep_named: rng.below(2) == 0 },
@@ -655,6 +657,8 @@ mod web {
                 media: rng.string(100),
                 editable: rng.below(2) == 0,
                 selection: rng.below(2) == 0,
+                frame: rng.string(60),
+                frame_title: rng.string(30),
             },
             15 => {
                 let n = rng.below(30);

@@ -299,6 +299,8 @@ calls! {
     g_base64_decode: unsafe extern "C" fn(*const c_char, *mut usize) -> *mut u8;
     g_compute_checksum_for_data: unsafe extern "C" fn(c_uint, *const u8, usize) -> *mut c_char;
     webkit_network_session_allow_tls_certificate_for_host: unsafe extern "C" fn(GPointer, GPointer, *const c_char);
+    // A download of an address, as a link's (Save Link As, View Source).
+    webkit_web_view_download_uri: unsafe extern "C" fn(GPointer, *const c_char) -> GPointer;
     webkit_web_view_get_back_forward_list: unsafe extern "C" fn(GPointer) -> GPointer;
     webkit_web_view_get_estimated_load_progress: unsafe extern "C" fn(GPointer) -> f64;
     webkit_web_view_is_loading: unsafe extern "C" fn(GPointer) -> Gboolean;

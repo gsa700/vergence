@@ -339,9 +339,14 @@ impl Server {
         let icon = match under {
             Some(Target::Surface(..)) => return,
             Some(Target::Server(Part::Edge(_, e))) => crate::decor::edge_icon(e.into()),
-            // Super+Shift+4: a crosshair for an area, the arrow for a window.
+            // Super+Shift+4: a crosshair for an area; for a window, a camera
+            // the picker draws itself (capture.rs), the pointer hidden.
             Some(Target::Server(Part::Capture)) if self.capture_pick.as_ref().is_some_and(|p| !p.window) => {
                 CursorIcon::Crosshair
+            }
+            Some(Target::Server(Part::Capture)) if self.capture_pick.as_ref().is_some_and(|p| p.window && !p.color) => {
+                self.pointer_image.status = CursorImageStatus::Hidden;
+                return;
             }
             // The screenshot bar's grip: a hand (closed while dragging).
             Some(Target::Server(Part::Capture)) if self.bar_cursor(pos).is_some() => {

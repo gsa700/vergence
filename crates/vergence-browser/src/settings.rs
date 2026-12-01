@@ -47,6 +47,11 @@ pub enum Ask {
     BookmarksBar(bool),
     /// A certificate the person accepted taken back.
     ForgetCertificate(String),
+    /// History kept this many days (0: all of it); cleared from a time on
+    /// (0: all of it), named trails kept or not; told how long it is kept.
+    HistoryDays(u32),
+    ClearHistory(u64, bool),
+    HistoryStatus,
 }
 
 /// A page of the window.
@@ -115,6 +120,8 @@ pub struct Link {
     pub zoomed_sites: usize,
     /// The bookmarks toolbar is shown.
     pub bookmarks_bar: bool,
+    /// How many days history is kept, as last told (0: all of it).
+    pub history_days: Option<u32>,
     /// The settings window is open (one at a time), on this page.
     pub open: bool,
     pub page: Page,
@@ -136,6 +143,7 @@ impl Link {
             zoom_text_only: false,
             zoomed_sites: 0,
             bookmarks_bar: false,
+            history_days: None,
             open: false,
             page: Page::Protection,
             browser: None,
@@ -211,6 +219,14 @@ pub enum Msg {
     ResetZooms,
     BookmarksBar(bool),
     ForgetCertificate(String),
+    KeepHistory(usize),
+    /// Clear History: asked (the range chosen, named trails kept), the
+    /// range changed, named trails kept or not, cancelled, done.
+    ClearAsk,
+    ClearRange(usize),
+    ClearKeepNamed(bool),
+    ClearCancel,
+    ClearNow,
 }
 
 pub struct Settings {
@@ -222,6 +238,32 @@ pub struct Settings {
     /// told by the service): Save is offered while they differ.
     mine: TextDoc,
     mine_saved: Option<String>,
+    /// Clear History asked, waiting for its yes: how far back (an index
+    /// into CLEAR_RANGES), and whether named trails stay.
+    clearing: Option<(usize, bool)>,
+    /// Just cleared: said so until the page is left.
+    cleared: bool,
+}
+
+/// How long history may be kept: the choices and their days (0: all of it).
+const KEEP_DAYS: [(&str, u32); 4] = [("Always", 0), ("A year", 365), ("A month", 30), ("A week", 7)];
+
+/// How far back Clear History reaches.
+const CLEAR_RANGES: [&str; 4] = ["The last hour", "Today", "The last week", "Everything"];
+
+/// From when (seconds since 1970) Clear History's range `i` clears, now
+/// being `now` (0: everything).
+fn clear_since(i: usize, now: u64) -> u64 {
+    match i {
+        0 => now.saturating_sub(3600),
+        1 => match vergence_widgets::files::local(now as i64) {
+            // Local midnight.
+            Some(l) => now.saturating_sub((l.hour * 3600 + l.min * 60 + l.sec) as u64),
+            None => now.saturating_sub(86_400),
+        },
+        2 => now.saturating_sub(7 * 86_400),
+        _ => 0,
+    }
 }
 
 impl Settings {
@@ -240,7 +282,17 @@ impl Settings {
             spell: false,
             ..AreaOptions::default()
         };
-        Settings { link, theme, new_list: String::new(), mine: TextDoc::with_options("", options), mine_saved: None }
+        // How long history is kept, for its page.
+        Link::ask(&link, Ask::HistoryStatus);
+        Settings {
+            link,
+            theme,
+            new_list: String::new(),
+            mine: TextDoc::with_options("", options),
+            mine_saved: None,
+            clearing: None,
+            cleared: false,
+        }
     }
 
     fn sidebar(&self, page: Page) -> Element<Msg> {
@@ -612,6 +664,73 @@ impl Settings {
             .wrap()
             .width(Length::FILL),
         ];
+        let mut lines = lines;
+        let note = |s: &str| label(s.to_string()).size(t.text_size - 1.0).color(t.dim).wrap().width(Length::FILL);
+        lines.push(space().height(Length::Fixed(8.0)));
+        lines.push(label("History").weight(600));
+        let days = self.link.borrow().history_days;
+        let at = days.and_then(|d| KEEP_DAYS.iter().position(|(_, k)| *k == d));
+        let names: Vec<String> = KEEP_DAYS.iter().map(|(n, _)| n.to_string()).collect();
+        lines.push(
+            row(vec![
+                label("Keep history").width(Length::FILL),
+                choice(names, at, Msg::KeepHistory).name("Keep history"),
+            ])
+            .spacing(10.0)
+            .align(vergence_widgets::Align::Center)
+            .width(Length::FILL),
+        );
+        lines.push(note(
+            "History is the pages you visit, gathered by task as Trails on the start page and listed by day in \
+             the Bookmarks & History window. Older pages go as they pass the time chosen.",
+        ));
+        match self.clearing {
+            None => {
+                lines.push(
+                    row(vec![
+                        space().width(Length::FILL),
+                        button(label("Clear History…")).name("Clear History").on_press(Msg::ClearAsk),
+                    ])
+                    .width(Length::FILL),
+                );
+                if self.cleared {
+                    lines.push(note("Cleared."));
+                }
+            }
+            Some((range, keep_named)) => {
+                let ranges: Vec<String> = CLEAR_RANGES.iter().map(|r| r.to_string()).collect();
+                lines.push(
+                    row(vec![
+                        label("Clear").width(Length::FILL),
+                        choice(ranges, Some(range), Msg::ClearRange).name("Clear how far back"),
+                    ])
+                    .spacing(10.0)
+                    .align(vergence_widgets::Align::Center)
+                    .width(Length::FILL),
+                );
+                lines.push(
+                    vergence_widgets::checkbox(keep_named, "Keep trails you named")
+                        .name("Keep trails you named")
+                        .on_press(Msg::ClearKeepNamed(!keep_named)),
+                );
+                lines.push(note(
+                    "Trails and history are one record: the pages cleared go from the start page's trails too. \
+                     This can't be undone.",
+                ));
+                lines.push(
+                    row(vec![
+                        space().width(Length::FILL),
+                        button(label("Cancel")).name("Cancel").on_press(Msg::ClearCancel),
+                        button(label("Clear History"))
+                            .look(ButtonLook::Accent)
+                            .name("Clear History now")
+                            .on_press(Msg::ClearNow),
+                    ])
+                    .spacing(8.0)
+                    .width(Length::FILL),
+                );
+            }
+        }
         column(lines).spacing(10.0).width(Length::FILL)
     }
 
@@ -693,13 +812,45 @@ impl Program for Settings {
 
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
-            Msg::Page(p) => self.link.borrow_mut().page = p,
+            Msg::Page(p) => {
+                self.link.borrow_mut().page = p;
+                self.cleared = false;
+            }
             Msg::Protect(on) => Link::ask(&self.link, Ask::Protect(on)),
             Msg::UpdateLists => Link::ask(&self.link, Ask::UpdateLists),
             Msg::ZoomTextOnly(on) => Link::ask(&self.link, Ask::ZoomTextOnly(on)),
             Msg::ResetZooms => Link::ask(&self.link, Ask::ResetZooms),
             Msg::BookmarksBar(on) => Link::ask(&self.link, Ask::BookmarksBar(on)),
             Msg::ForgetCertificate(host) => Link::ask(&self.link, Ask::ForgetCertificate(host)),
+            Msg::KeepHistory(i) => {
+                if let Some((_, days)) = KEEP_DAYS.get(i) {
+                    Link::ask(&self.link, Ask::HistoryDays(*days));
+                    self.link.borrow_mut().history_days = Some(*days);
+                }
+            }
+            Msg::ClearAsk => {
+                self.clearing = Some((1, true));
+                self.cleared = false;
+            }
+            Msg::ClearRange(i) => {
+                if let Some(c) = &mut self.clearing {
+                    c.0 = i.min(CLEAR_RANGES.len() - 1);
+                }
+            }
+            Msg::ClearKeepNamed(on) => {
+                if let Some(c) = &mut self.clearing {
+                    c.1 = on;
+                }
+            }
+            Msg::ClearCancel => self.clearing = None,
+            Msg::ClearNow => {
+                if let Some((i, keep_named)) = self.clearing.take() {
+                    let now =
+                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    Link::ask(&self.link, Ask::ClearHistory(clear_since(i, now), keep_named));
+                    self.cleared = true;
+                }
+            }
             Msg::SiteOn(site) => Link::ask(&self.link, Ask::Site(site, true)),
             Msg::NewList(s) => self.new_list = s,
             Msg::AddList => {

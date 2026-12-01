@@ -91,7 +91,6 @@ enum Msg {
     Stop,
     Address(String),
     Go,
-    Menu,
     /// The shield: Protection's panel opened or closed.
     Shield,
     /// Protection on or off for every site, and for the front tab's site.
@@ -168,6 +167,17 @@ struct Refused {
     advanced: bool,
 }
 
+/// Save As dialogs' answers, as they close: the tab, the download, where
+/// (None: cancelled).
+type Picked = std::sync::Arc<std::sync::Mutex<Vec<(u32, u32, Option<std::path::PathBuf>)>>>;
+
+/// What a download asked for from the page's menu is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    SaveAs,
+    Source,
+}
+
 /// What a line of a bookmarks toolbar menu does: a page opened, or a
 /// folder's own menu opened in its place (menus go one level deep).
 #[derive(Debug, Clone)]
@@ -221,6 +231,11 @@ struct Tab {
     /// The page it was going to, refused for its certificate: a warning
     /// shows in its place until the person goes back or accepts it.
     refused: Option<Refused>,
+    /// Downloads asked for from the page's menu, by address and when: to
+    /// be saved where the person says (Save As), or read in Edit (a source);
+    /// and the downloads of sources under way.
+    wanted: Vec<(Want, String, std::time::Instant)>,
+    sources: Vec<u32>,
     page_host: String,
     /// It shows the start page: nothing has been opened in it yet (its view
     /// has loaded nothing, so no web process runs for it and nothing is
@@ -295,6 +310,8 @@ struct Navigate {
     /// right-click menu is open; where the last press was.
     mark_lines: Vec<MarkChoice>,
     mark_item: Option<u64>,
+    /// Save As dialogs' answers.
+    picked: Picked,
     press_at: (f32, f32),
     /// The front page is fullscreen: the window is, showing the page alone.
     fullscreen: bool,
@@ -361,6 +378,7 @@ impl Navigate {
                 .unwrap_or_default(),
             mark_lines: Vec::new(),
             mark_item: None,
+            picked: Default::default(),
             press_at: (0.0, 0.0),
             fullscreen: false,
             fullscreen_tab: 0,
@@ -449,6 +467,9 @@ impl Navigate {
         // A tab's pages gather into trails (a private window's would not).
         let web = WebView::new(Policy { trails: true, ..Policy::default() });
         web.offer_watch(true);
+        // A browser's lines in its right-click menu (bookmarks, Save As, the
+        // source, a screenshot, a frame's).
+        web.offer_page_choices(true);
         // Protection's state, for the shield's panel (told again when it changes).
         web.protection_status();
         web.site_data_status();
@@ -516,6 +537,8 @@ impl Navigate {
             dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
             downloads: Vec::new(),
             refused: None,
+            wanted: Vec::new(),
+            sources: Vec::new(),
             page_host: String::new(),
             shown: Cell::new(None),
             back_since: Cell::new(None),
@@ -676,6 +699,9 @@ impl Navigate {
                     settings::Ask::ForgetPermission(site, kind) => t.web.forget_permission(&site, &kind),
                     settings::Ask::Autoplay(site, allow) => t.web.set_site_autoplay(&site, allow),
                     settings::Ask::ForgetCertificate(host) => t.web.forget_certificate(&host),
+                    settings::Ask::HistoryDays(days) => t.web.set_history_days(days),
+                    settings::Ask::ClearHistory(since, keep_named) => t.web.clear_history(since, keep_named),
+                    settings::Ask::HistoryStatus => t.web.history(""),
                     settings::Ask::ZoomTextOnly(_) | settings::Ask::ResetZooms | settings::Ask::BookmarksBar(_) => {}
                 }
             }
@@ -688,6 +714,17 @@ impl Navigate {
             let mut l = self.link.borrow_mut();
             if site_data.is_some() && site_data != l.site_data {
                 l.site_data = site_data;
+                if let Some(w) = &l.settings {
+                    w.wake();
+                }
+            }
+        }
+        // How long history is kept, as the service last told it.
+        let days = self.front_tab().and_then(|t| t.web.facts().history.map(|h| h.days));
+        {
+            let mut l = self.link.borrow_mut();
+            if days.is_some() && days != l.history_days {
+                l.history_days = days;
                 if let Some(w) = &l.settings {
                     w.wake();
                 }
@@ -1475,6 +1512,28 @@ fn zoom_key(facts: &vergence_widgets::Facts) -> String {
     }
 }
 
+/// How long a download asked for from the page's menu is waited for.
+const WANTED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Where a page's source is kept to be read in Edit: a folder of Navigate's
+/// in the session's runtime directory (owner only, gone at logout), named
+/// for its site, its kind by the address's ending (HTML by default).
+fn source_path(uri: &str, taken: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("navigate-source");
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+    let path = uri.split(['?', '#']).next().unwrap_or("");
+    let ext = path
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .filter(|e| ["css", "js", "json", "xml", "svg", "txt", "md"].contains(&e.as_str()))
+        .unwrap_or_else(|| "html".into());
+    let host = vergence_browser::host_of(uri);
+    let host = if host.is_empty() { "page".to_string() } else { host };
+    Some(download_path(&dir, &format!("{host} source.{ext}"), taken))
+}
+
 /// Where Navigate keeps its own choices.
 fn prefs_path() -> Option<std::path::PathBuf> {
     vergence_widgets::session::state_dir().map(|d| d.join("navigate-prefs"))
@@ -1627,6 +1686,90 @@ impl Navigate {
         let bar = self.top.get() + BAR_H;
         let (x, y) = self.press_at;
         if y >= bar && y <= bar + MARKS_H { x } else { item_x }
+    }
+
+    /// A line chosen in a page's right-click menu, for tab `tab_id`.
+    fn page_choice(&mut self, tab_id: u32, c: vergence_widgets::PageChoice, window: &mut Window) {
+        use vergence_widgets::{FrameChoice, PageChoice};
+        let Some(web) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| t.web.clone()) else { return };
+        let page = web.facts().uri;
+        let new_window = |uri: &str| {
+            if let Ok(me) = std::env::current_exe() {
+                let _ = std::process::Command::new(me).arg(uri).spawn();
+            }
+        };
+        // A download to ask the service for: what it is for, and its address.
+        let want = match c {
+            PageChoice::BookmarkPage => {
+                self.star();
+                None
+            }
+            PageChoice::SavePage => Some((Want::SaveAs, page)),
+            PageChoice::ViewSource => Some((Want::Source, page)),
+            PageChoice::SaveLink(u) | PageChoice::SaveImage(u) => Some((Want::SaveAs, u)),
+            PageChoice::OpenLinkWindow(u) => {
+                new_window(&u);
+                None
+            }
+            PageChoice::BookmarkLink(u) => {
+                web.add_bookmark(0, "", &u);
+                None
+            }
+            PageChoice::Screenshot => {
+                window.capture_bar();
+                None
+            }
+            PageChoice::Frame(f, uri, title) => match f {
+                FrameChoice::ShowOnly => {
+                    self.open_here(&uri);
+                    None
+                }
+                FrameChoice::NewTab => {
+                    self.open_tab(Some(&uri));
+                    None
+                }
+                FrameChoice::NewWindow => {
+                    new_window(&uri);
+                    None
+                }
+                FrameChoice::Reload => {
+                    web.reload_frame(&uri);
+                    None
+                }
+                FrameChoice::Bookmark => {
+                    web.add_bookmark(0, &title, &uri);
+                    None
+                }
+                FrameChoice::SaveAs => Some((Want::SaveAs, uri)),
+                FrameChoice::ViewSource => Some((Want::Source, uri)),
+            },
+        };
+        if let Some((w, uri)) = want
+            && !uri.is_empty()
+        {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                t.wanted.push((w, uri.clone(), std::time::Instant::now()));
+            }
+            web.download(&uri);
+        }
+    }
+
+    /// Where a download asked for with Save As goes: the Save dialog, its
+    /// name suggested; cancelled, the download is too.
+    fn save_as_dialog(&mut self, tab_id: u32, download: u32, name: &str, window: &mut Window) {
+        let picked = self.picked.clone();
+        let waker = self.link.borrow().browser.clone();
+        let d = vergence_widgets::filedialog::FileDialog::save(APP_ID, "Save As", name, self.theme(), move |paths| {
+            picked.lock().unwrap_or_else(|e| e.into_inner()).push((tab_id, download, paths.into_iter().next()));
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        });
+        let d = match downloads_dir() {
+            Some(dir) => d.folder(&dir),
+            None => d,
+        };
+        window.open_window(vergence_widgets::window(d));
     }
 
     /// The glass over the pages: the toolbar, and the bookmarks toolbar
@@ -1789,7 +1932,6 @@ impl Navigate {
                 self.editing = None;
             }
             // The menu: the server's, with Navigate's commands, at the button.
-            Msg::Menu => window.context_menu(self.size.0 - 2.0 * TOOL, BAR_H),
             Msg::Star => self.star(),
             Msg::BookmarkName(name) => {
                 if let Some(e) = &mut self.editing {
@@ -2231,7 +2373,6 @@ impl Program for Navigate {
             },
             // Protection's shield: its panel, shaded while open.
             shield(facts.blocked, self.panel),
-            tool(Icon::More, "Menu", Some(Msg::Menu)),
             // The throbber at the far right.
             throbber(self.throb),
         ];
@@ -2392,7 +2533,20 @@ impl Program for Navigate {
         let front = self.front;
         // The front tab's page refused for its certificate: its address shown.
         let mut refused_address = None;
+        // Lines chosen in pages' menus, and Save As dialogs to open (after
+        // the tabs are let go of).
+        let mut choices: Vec<(u32, vergence_widgets::PageChoice)> = Vec::new();
+        let mut save_as: Vec<(u32, u32, String)> = Vec::new();
+        // Where Save As dialogs said (or nothing: cancelled).
+        let picked: Vec<(u32, u32, Option<std::path::PathBuf>)> =
+            std::mem::take(&mut *self.picked.lock().unwrap_or_else(|e| e.into_inner()));
+        for (tab_id, download, path) in picked {
+            if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
+                t.web.save_download(download, &path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+            }
+        }
         for tab in &mut self.tabs {
+            choices.extend(tab.web.take_page_choices().into_iter().map(|c| (tab.id, c)));
             for e in tab.web.take_events() {
                 match e {
                     WebEvent::CertificateError {
@@ -2411,6 +2565,42 @@ impl Program for Navigate {
                             fingerprint,
                             advanced: false,
                         });
+                    }
+                    // A source read: in Edit, which knows HTML and the rest.
+                    WebEvent::DownloadDone { download, path, error } if tab.sources.contains(&download) => {
+                        tab.sources.retain(|d| *d != download);
+                        if error.is_empty() && !path.is_empty() {
+                            if std::process::Command::new("vergence-edit").arg(&path).spawn().is_err() {
+                                tab.warning = Some((
+                                    "Edit could not be started to show the source.".into(),
+                                    std::time::Instant::now(),
+                                ));
+                            }
+                        } else {
+                            tab.warning =
+                                Some((format!("The source could not be read: {error}"), std::time::Instant::now()));
+                        }
+                    }
+                    // A download asked for from the page's menu (by its
+                    // address, else the one asked last, just now).
+                    WebEvent::Download { download, uri, name, .. }
+                        if tab.wanted.iter().any(|(_, _, at)| at.elapsed() < WANTED_FOR) =>
+                    {
+                        tab.wanted.retain(|(_, _, at)| at.elapsed() < WANTED_FOR);
+                        let i = tab.wanted.iter().position(|(_, u, _)| *u == uri).unwrap_or(tab.wanted.len() - 1);
+                        let (want, ..) = tab.wanted.remove(i);
+                        match want {
+                            Want::SaveAs => save_as.push((tab.id, download, name)),
+                            Want::Source => {
+                                let path = source_path(&uri, &saving);
+                                if let Some(p) = &path {
+                                    saving.push(p.clone());
+                                    tab.sources.push(download);
+                                }
+                                let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                                tab.web.save_download(download, &path);
+                            }
+                        }
                     }
                     // History cleared (here or by another window): a start
                     // page shows its trails as they are now.
@@ -2569,6 +2759,12 @@ impl Program for Navigate {
         if let Some(uri) = refused_address {
             self.address = uri;
             self.typing = false;
+        }
+        for (tab_id, download, name) in save_as {
+            self.save_as_dialog(tab_id, download, &name, window);
+        }
+        for (tab_id, c) in choices {
+            self.page_choice(tab_id, c, window);
         }
         if let Some(on) = fullscreen {
             self.set_fullscreen(on, window);
@@ -2748,7 +2944,7 @@ impl Program for Navigate {
             false,
             vec![
                 C::role(cmd::NEW_TAB, Role::NewTab).featured(),
-                C::role(cmd::NEW_WINDOW, Role::NewWindow),
+                C::role(cmd::NEW_WINDOW, Role::NewWindow).featured(),
                 C::role(cmd::CLOSE_TAB, Role::CloseTab),
                 // Both of the usual keys, where Navigate has the keyboard or a
                 // page does.
@@ -2758,8 +2954,8 @@ impl Program for Navigate {
                 C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
                 C::own(cmd::WATCH, "View", "Watch This Page", ""),
                 C::own(cmd::BOOKMARK, "View", "Bookmark This Page", "Ctrl+D"),
-                C::own(cmd::LIBRARY, "View", "Bookmarks", "Ctrl+Shift+O"),
-                C::own(cmd::HISTORY, "View", "History", "Ctrl+H"),
+                C::own(cmd::LIBRARY, "View", "Bookmarks", "Ctrl+Shift+O").featured(),
+                C::own(cmd::HISTORY, "View", "History", "Ctrl+H").featured(),
                 C::role(cmd::ZOOM_IN, Role::ZoomIn),
                 C::role(cmd::ZOOM_OUT, Role::ZoomOut),
                 C::role(cmd::ZOOM_RESET, Role::ZoomReset),

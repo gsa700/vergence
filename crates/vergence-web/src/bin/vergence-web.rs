@@ -303,16 +303,20 @@ fn fit(e: WebEvent) -> WebEvent {
         WebEvent::NewViewRequested { view, uri, user, behind } => {
             WebEvent::NewViewRequested { view, uri: cut(&uri, 8192), user, behind }
         }
-        WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection } => WebEvent::ContextMenu {
-            view,
-            x,
-            y,
-            link: cut(&link, 8192),
-            image: cut(&image, 8192),
-            media: cut(&media, 8192),
-            editable,
-            selection,
-        },
+        WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title } => {
+            WebEvent::ContextMenu {
+                view,
+                x,
+                y,
+                link: cut(&link, 8192),
+                image: cut(&image, 8192),
+                media: cut(&media, 8192),
+                editable,
+                selection,
+                frame: cut(&frame, 8192),
+                frame_title: cut(&frame_title, 300),
+            }
+        }
         WebEvent::ScriptDialog { view, ask, kind, message, text } => {
             WebEvent::ScriptDialog { view, ask, kind, message: cut(&message, 4000), text: cut(&text, 1000) }
         }
@@ -944,6 +948,8 @@ impl Service {
             | WebRequest::Stop { view }
             | WebRequest::Zoom { view, .. }
             | WebRequest::AcceptCertificate { view }
+            | WebRequest::Download { view, .. }
+            | WebRequest::ReloadFrame { view, .. }
             | WebRequest::Close { view } => *view,
             WebRequest::Hello { .. }
             | WebRequest::Open { .. }
@@ -1037,6 +1043,11 @@ impl Service {
             WebRequest::Forward { .. } => v.web.forward(),
             WebRequest::Reload { .. } => v.web.reload(),
             WebRequest::AcceptCertificate { .. } => {}
+            // Only a page on the web or a file: never a program's own page
+            // (about:, data:) or a scheme WebKit would hand elsewhere.
+            WebRequest::Download { uri, .. } if vergence_web::trails::kept(&uri) => v.web.download(&uri),
+            WebRequest::Download { .. } => {}
+            WebRequest::ReloadFrame { uri, .. } => v.web.reload_frame(&uri),
             WebRequest::Stop { .. } => v.web.stop(),
             WebRequest::Zoom { level, text_only, .. } => v.web.set_zoom(level, text_only),
             WebRequest::Mute { muted, .. } => v.web.set_muted(muted),
@@ -2186,6 +2197,8 @@ impl Service {
                             media: hit.media,
                             editable: hit.editable,
                             selection: hit.selection,
+                            frame: hit.frame,
+                            frame_title: hit.frame_title,
                         },
                     ));
                 }

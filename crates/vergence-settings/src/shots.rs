@@ -19,6 +19,8 @@ pub enum ShotsMsg {
     Folder(usize),
     PerDay(bool),
     Thumbnail(bool),
+    /// The camera's shutter heard with each one.
+    Sound(bool),
     /// Take a program's permission back (its executable); empty: all.
     TakeBack(String),
 }
@@ -95,6 +97,9 @@ impl App {
             ShotsMsg::Thumbnail(on) => {
                 t.insert("thumbnail".into(), on.into());
             }
+            ShotsMsg::Sound(on) => {
+                t.insert("sound".into(), on.into());
+            }
             ShotsMsg::TakeBack(_) => {}
         });
     }
@@ -156,6 +161,7 @@ impl App {
                     setting("Save to", "Where screenshots go.", choice(names, Some(at), |i| Message::Shots(ShotsMsg::Folder(i))).width(Length::Fixed(220.0)).name("Save screenshots to")),
                     setting("A folder for each day", "Inside it, named by the date (2026-11-21).", switch(flag(d, "per-day", true), |on| Message::Shots(ShotsMsg::PerDay(on))).name("A folder for each day")),
                     setting("Show the thumbnail", "A small picture of each screenshot at the bottom right: click to open it, drag it into an app, flick it away.", switch(flag(d, "thumbnail", true), |on| Message::Shots(ShotsMsg::Thumbnail(on))).name("Show the thumbnail")),
+                    setting("Play the camera's sound", "A shutter's click with each screenshot you take. Not while Do Not Disturb is on.", switch(flag(d, "sound", true), |on| Message::Shots(ShotsMsg::Sound(on))).name("Play the camera's sound")),
                 ]),
                 self.group(Some("Programs that may take screenshots"), programs),
             ],

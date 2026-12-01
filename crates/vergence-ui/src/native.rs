@@ -504,6 +504,7 @@ impl<'a> Native<'a> {
                 Command::Size(w, h) => self.send(WinRequest::Size { window: id, width: w as f64, height: h as f64 })?,
                 Command::Drag(label, items) => self.send(WinRequest::DragStart { window: id, label, items })?,
                 Command::Activate => self.send(WinRequest::Activate { window: id })?,
+                Command::CaptureBar => self.send(WinRequest::CaptureBar { window: id })?,
                 Command::RevokeAgent(node, agent) => self.send(WinRequest::RevokeAgent { window: id, node, agent })?,
                 Command::CaptureKeys(on) => self.send(WinRequest::CaptureKeys { window: id, on })?,
                 Command::ContextMenu(x, y) => {

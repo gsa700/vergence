@@ -157,6 +157,9 @@ const MEDIA_HANDLER: &str = "vergenceMedia";
 pub const WATCH_HANDLER: &str = "vergenceWatch";
 
 /// Posts `type\nplayable\nsrc` when a video or sound cannot play its source:
+/// (and, on a right click, `\u{1}frame\n<address>\n<title>` from the frame
+/// clicked in, both empty for the page's own: the program's menu offers what
+/// is done with a frame);
 /// the element's own error (MEDIA_ERR_SRC_NOT_SUPPORTED), or its last
 /// <source> failing with nothing left to try. `playable` (1 or 0): whether
 /// the engine says it plays that type, or the one the file's ending suggests.
@@ -172,6 +175,9 @@ document.addEventListener('error',e=>{const t=e.target;
 if(t instanceof HTMLMediaElement){if(t.error&&t.error.code===4&&!seen.has(t)){seen.add(t);post(t,t.getAttribute('type'),t.currentSrc||t.src)}return}
 if(t instanceof HTMLSourceElement){const m=t.parentElement;if(!(m instanceof HTMLMediaElement))return;
 setTimeout(()=>{if(m.networkState===3&&!seen.has(m)){seen.add(m);post(m,t.type,t.src)}},0)}},true);
+const top=window===window.top;
+document.addEventListener('contextmenu',()=>{try{window.webkit.messageHandlers.vergenceMedia.postMessage(
+'\u0001frame\n'+(top?'':String(location.href))+'\n'+(top?'':String(document.title||'')))}catch(e){}},true);
 })();"#;
 
 /// Debugging only (VERGENCE_WEB_DEBUG=1): every response not OK, and every

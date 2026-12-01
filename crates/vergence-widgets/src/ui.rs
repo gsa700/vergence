@@ -9,7 +9,7 @@ use vergence_scene::{Color, Point, Rect, Scene};
 use vergence_text::{FaceId, Fonts};
 use vergence_ui::{Button as MouseButton, Cursor, Input, Modifiers, sym, touch::Phase};
 
-use crate::element::{ButtonLook, Element, FIELD_PAD_H, Fit, Touch};
+use crate::element::{ButtonLook, Element, FIELD_PAD_H, FIELD_RADIUS, Fit, Touch};
 use crate::layout::{CHEVRON, Id, Layout, Measure, Node, What};
 use crate::theme::Theme;
 
@@ -187,6 +187,8 @@ enum WebAct {
     Edit(vergence_protocol::web::EditCommand),
     /// The selected part of the page watched (a program that offers it).
     WatchPart,
+    /// The program's to do (a browser's: bookmarks, Save As, the source).
+    Page(crate::web::PageChoice),
 }
 
 /// What a line of a field's right-click menu does.
@@ -525,6 +527,10 @@ impl<M: Clone> Ui<M> {
                 Some(WebAct::CopyText(t)) => r.copy = Some(t),
                 Some(WebAct::Edit(c)) => view.edit(c),
                 Some(WebAct::WatchPart) => view.watch(true),
+                Some(WebAct::Page(c)) => {
+                    view.choose_page(c);
+                    r.redraw = true;
+                }
                 None => {}
             },
             Some(ServerMenu::WebList(view)) => view.choose(k as i32),
@@ -618,8 +624,12 @@ impl<M: Clone> Ui<M> {
             let Some(e) = view.pump() else { continue };
             any = true;
             match e {
-                WebEvent::ContextMenu { x, y, link, image, editable, selection, .. } => {
+                WebEvent::ContextMenu { x, y, link, image, editable, selection, frame, frame_title, .. } => {
+                    use crate::web::{FrameChoice, PageChoice};
                     let facts = view.facts();
+                    // A browser's own lines (bookmarks, Save As, the source, a
+                    // screenshot, a frame's): only where the program offers them.
+                    let more = view.offers_page_choices();
                     let mut lines = Vec::new();
                     let mut acts = Vec::new();
                     let mut item = |label: &str, on: bool, act: WebAct, lines: &mut Vec<MenuLine>| {
@@ -632,13 +642,32 @@ impl<M: Clone> Ui<M> {
                         });
                         acts.push(Some(act));
                     };
+                    let page = |c: PageChoice| WebAct::Page(c);
                     if !link.is_empty() {
                         item("Open Link in New Tab", true, WebAct::OpenLink(link.clone()), &mut lines);
+                        if more {
+                            item(
+                                "Open Link in New Window",
+                                true,
+                                page(PageChoice::OpenLinkWindow(link.clone())),
+                                &mut lines,
+                            );
+                        }
                         item("Copy Link", true, WebAct::CopyText(link.clone()), &mut lines);
+                        if more {
+                            item("Bookmark Link…", true, page(PageChoice::BookmarkLink(link.clone())), &mut lines);
+                            item("Save Link As…", true, page(PageChoice::SaveLink(link.clone())), &mut lines);
+                        }
                         lines.push(MenuLine::Separator);
                     }
                     if !image.is_empty() {
+                        if more {
+                            item("Open Image in New Tab", true, WebAct::OpenLink(image.clone()), &mut lines);
+                        }
                         item("Copy Image Address", true, WebAct::CopyText(image.clone()), &mut lines);
+                        if more {
+                            item("Save Image As…", true, page(PageChoice::SaveImage(image.clone())), &mut lines);
+                        }
                         lines.push(MenuLine::Separator);
                     }
                     if editable {
@@ -657,8 +686,33 @@ impl<M: Clone> Ui<M> {
                         item("Forward", facts.forward, WebAct::Forward, &mut lines);
                         item("Reload", true, WebAct::Reload, &mut lines);
                         lines.push(MenuLine::Separator);
+                        if more {
+                            item("Bookmark This Page…", true, page(PageChoice::BookmarkPage), &mut lines);
+                            item("Save Page As…", true, page(PageChoice::SavePage), &mut lines);
+                        }
                     }
                     item("Select All", true, WebAct::Edit(EditCommand::SelectAll), &mut lines);
+                    if more {
+                        lines.push(MenuLine::Separator);
+                        item("Take Screenshot", true, page(PageChoice::Screenshot), &mut lines);
+                        if !frame.is_empty() {
+                            let f = |c: FrameChoice| page(PageChoice::Frame(c, frame.clone(), frame_title.clone()));
+                            let mut sub = Vec::new();
+                            item("Show Only This Frame", true, f(FrameChoice::ShowOnly), &mut sub);
+                            item("Open Frame in New Tab", true, f(FrameChoice::NewTab), &mut sub);
+                            item("Open Frame in New Window", true, f(FrameChoice::NewWindow), &mut sub);
+                            sub.push(MenuLine::Separator);
+                            item("Reload Frame", true, f(FrameChoice::Reload), &mut sub);
+                            sub.push(MenuLine::Separator);
+                            item("Bookmark Frame…", true, f(FrameChoice::Bookmark), &mut sub);
+                            item("Save Frame As…", true, f(FrameChoice::SaveAs), &mut sub);
+                            sub.push(MenuLine::Separator);
+                            item("View Frame Source", true, f(FrameChoice::ViewSource), &mut sub);
+                            lines.push(MenuLine::Sub { label: "This Frame".into(), lines: sub });
+                        }
+                        lines.push(MenuLine::Separator);
+                        item("View Page Source", true, page(PageChoice::ViewSource), &mut lines);
+                    }
                     self.menu_request = Some((r.x + x as f32, r.y + y as f32, lines));
                     self.server_menu = Some(ServerMenu::Web(view.clone(), acts));
                 }
@@ -2745,8 +2799,15 @@ impl<M: Clone> Ui<M> {
                 What::Field { placeholder, secret, on_input, size, baseline, .. } => {
                     let focused = self.focus == Some(n.id);
                     let usable = on_input.is_some();
-                    let radius = vergence_look::RADIUS;
+                    // A place to type, as it reads at a glance: roomy, a little
+                    // rounder than a button, and set into the surface (a shade
+                    // darker than what it sits on).
+                    let radius = FIELD_RADIUS;
                     scene.fill_rounded(r, radius, if usable { theme.page } else { theme.card });
+                    if usable {
+                        let well = if theme.dark { Color::rgba(0, 0, 0, 70) } else { alpha(theme.text, 10) };
+                        scene.fill_rounded(r, radius, well);
+                    }
                     if focused {
                         scene.stroke(r, radius, 2.0, theme.accent);
                     } else {

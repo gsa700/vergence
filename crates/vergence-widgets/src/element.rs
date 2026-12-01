@@ -764,9 +764,12 @@ pub fn switch<M>(on: bool, on_toggle: impl Fn(bool) -> M + 'static) -> Element<M
 pub(crate) const SWITCH_W: f32 = 36.0;
 pub(crate) const SWITCH_H: f32 = 20.0;
 pub(crate) const SLIDER_H: f32 = 20.0;
-/// A field's and a choice's height: text of 13 with room above and below.
-pub(crate) const FIELD_PAD_V: f32 = 5.0;
-pub(crate) const FIELD_PAD_H: f32 = 8.0;
+/// A field's and a choice's height: text of 13 with room above and below
+/// (roomy enough to read as a place to type at a glance).
+pub(crate) const FIELD_PAD_V: f32 = 8.0;
+pub(crate) const FIELD_PAD_H: f32 = 12.0;
+/// A field's corners: a little rounder than a button's.
+pub(crate) const FIELD_RADIUS: f32 = 6.0;
 
 /// A value from `min` to `max`, dragged, clicked or moved with the keys.
 pub fn slider<M>(min: f32, max: f32, value: f32, on_change: impl Fn(f32) -> M + 'static) -> Element<M> {

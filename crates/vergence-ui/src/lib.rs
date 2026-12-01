@@ -514,6 +514,8 @@ enum Command {
     Drag(String, Vec<(String, Vec<u8>)>),
     /// Forward with the keyboard, if the server agrees.
     Activate,
+    /// The server's capture bar for this window (bus v55).
+    CaptureBar,
     /// The server's menu with the window's commands, at this point in it.
     ContextMenu(f32, f32),
     /// The desktop's bare ground was clicked (bus v23).
@@ -575,6 +577,13 @@ impl Window {
     /// keyboard anyway: no stealing focus.
     pub fn activate(&mut self) {
         self.commands.push(Command::Activate);
+    }
+
+    /// Take Screenshot: the server's capture bar opens (Super+Shift+5's),
+    /// Window chosen and this window the one Capture takes; the person may
+    /// pick another mode there. The native road only.
+    pub fn capture_bar(&mut self) {
+        self.commands.push(Command::CaptureBar);
     }
 
     /// Asks the server to open its menu here (window points) with the
@@ -1613,6 +1622,7 @@ impl<'a> Runner<'a> {
                 // activation: xdg-activation, later.
                 Command::Drag(..)
                 | Command::Activate
+                | Command::CaptureBar
                 | Command::ContextMenu(..)
                 | Command::Menu(..)
                 | Command::RevokeAgent(..)

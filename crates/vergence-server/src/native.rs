@@ -1113,6 +1113,13 @@ impl Server {
                     self.app_menu_lines(&w, at, lines);
                 }
             }
+            // Take Screenshot (bus v55): the capture bar, the asking window
+            // the one Window takes.
+            WinRequest::CaptureBar { window } => {
+                if let Some(w) = self.natives.get(&(client, window)).cloned() {
+                    self.bar_open_for(w);
+                }
+            }
             // Come forward (bus v16): by the rule new windows take the keyboard by.
             WinRequest::Activate { window } => {
                 if let Some(w) = self.natives.get(&(client, window)).cloned() {

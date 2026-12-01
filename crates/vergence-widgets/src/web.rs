@@ -154,6 +154,36 @@ impl Bookmarks {
     }
 }
 
+/// A line of a page's right-click menu that is the program's to carry out
+/// (a browser offers them: [`WebView::offer_page_choices`]); taken with
+/// [`WebView::take_page_choices`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum PageChoice {
+    BookmarkPage,
+    SavePage,
+    ViewSource,
+    Screenshot,
+    OpenLinkWindow(String),
+    BookmarkLink(String),
+    SaveLink(String),
+    SaveImage(String),
+    /// What is done with the frame clicked in: its address and title.
+    Frame(FrameChoice, String, String),
+}
+
+/// What is done with a frame (an iframe's page), from This Frame's submenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameChoice {
+    /// Its page in the tab, in place of the page holding it.
+    ShowOnly,
+    NewTab,
+    NewWindow,
+    Reload,
+    Bookmark,
+    SaveAs,
+    ViewSource,
+}
+
 /// What an import brought in, or why it could not.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Imported {
@@ -233,6 +263,9 @@ struct Inner {
     keys_wanted: Option<bool>,
     /// Its right-click menu offers Watch This Part.
     offer_watch: bool,
+    /// Its right-click menu offers a browser's lines, and those chosen.
+    offer_page: bool,
+    page_choices: Vec<PageChoice>,
     /// The bookmarks were asked for: kept up to date as they change (read
     /// again at once while the view is shown, else when it next is).
     wants_bookmarks: bool,
@@ -277,6 +310,8 @@ impl WebView {
             waker: None,
             keys_wanted: None,
             offer_watch: false,
+            offer_page: false,
+            page_choices: Vec::new(),
             wants_bookmarks: false,
             shown: true,
             bookmarks_stale: false,
@@ -406,6 +441,40 @@ impl WebView {
         if stale {
             self.ask(WebRequest::Bookmarks { from: 0 });
         }
+    }
+
+    /// Its right-click menu offers a browser's lines ([`PageChoice`]).
+    pub fn offer_page_choices(&self, on: bool) {
+        self.0.borrow_mut().offer_page = on;
+    }
+
+    pub(crate) fn offers_page_choices(&self) -> bool {
+        self.0.borrow().offer_page
+    }
+
+    /// A browser's line chosen in the page's menu: the program's to carry
+    /// out, woken to take it.
+    pub(crate) fn choose_page(&self, c: PageChoice) {
+        let mut inner = self.0.borrow_mut();
+        inner.page_choices.push(c);
+        if let Some(w) = &inner.waker {
+            w.wake();
+        }
+    }
+
+    /// The lines chosen since last taken.
+    pub fn take_page_choices(&self) -> Vec<PageChoice> {
+        std::mem::take(&mut self.0.borrow_mut().page_choices)
+    }
+
+    /// `uri` downloaded as a link's download would be: told as a Download.
+    pub fn download(&self, uri: &str) {
+        self.ask(WebRequest::Download { view: VIEW, uri: uri.into() });
+    }
+
+    /// The view's frames showing `uri` loaded again.
+    pub fn reload_frame(&self, uri: &str) {
+        self.ask(WebRequest::ReloadFrame { view: VIEW, uri: uri.into() });
     }
 
     /// The bookmarks read (into [`Facts::bookmarks`]), and read again
@@ -943,6 +1012,8 @@ mod tests {
                 media: String::new(),
                 editable: false,
                 selection: false,
+                frame: String::new(),
+                frame_title: String::new(),
             },
             WebEvent::Found { view: 1, matches: 2 },
         ]);

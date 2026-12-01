@@ -68,6 +68,9 @@
 //! Version 17 (certificates): a page refused for its certificate told with
 //! why and the certificate's words; that certificate accepted for its host,
 //! kept; the accepted ones listed with site data, and taken back.
+//! Version 18 (the page's menu): a right click tells the frame it was in
+//! (an iframe's page); an address downloaded as a link's would be (Save
+//! As, a page's source); a frame reloaded.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -81,7 +84,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -741,6 +744,17 @@ pub enum WebRequest {
     ForgetCertificate {
         host: String,
     },
+    /// `uri` downloaded as a link's download would be (version 18): told as
+    /// a Download, saved where the program says.
+    Download {
+        view: u32,
+        uri: String,
+    },
+    /// The view's frames showing `uri` loaded again (version 18).
+    ReloadFrame {
+        view: u32,
+        uri: String,
+    },
     /// History cleared from `since` on (seconds since 1970; 0: all of it),
     /// with the trails' pages of that time; trails the person named kept
     /// whole if `keep_named`.
@@ -766,6 +780,7 @@ impl WebRequest {
             | WebRequest::ImportBookmarks { .. } => 15,
             WebRequest::Visits { .. } | WebRequest::SetHistoryDays { .. } | WebRequest::ClearHistory { .. } => 16,
             WebRequest::AcceptCertificate { .. } | WebRequest::ForgetCertificate { .. } => 17,
+            WebRequest::Download { .. } | WebRequest::ReloadFrame { .. } => 18,
             _ => OLDEST,
         }
     }
@@ -820,6 +835,10 @@ pub enum WebEvent {
         media: String,
         editable: bool,
         selection: bool,
+        /// The frame clicked in, its address and title (version 18; empty:
+        /// the page's own, or an older service).
+        frame: String,
+        frame_title: String,
     },
     /// A select list opened at that rectangle of the view: the program shows
     /// its lines as its own menu and answers `Choose`.
@@ -1031,6 +1050,8 @@ mod op {
     pub const CLEAR_HISTORY: u16 = 57;
     pub const ACCEPT_CERTIFICATE: u16 = 58;
     pub const FORGET_CERTIFICATE: u16 = 59;
+    pub const DOWNLOAD_ASK: u16 = 60;
+    pub const RELOAD_FRAME: u16 = 61;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1280,6 +1301,16 @@ impl WebRequest {
                 e.str(host);
                 e
             }
+            WebRequest::Download { view, uri } => {
+                let mut e = Encoder::frame(op::DOWNLOAD_ASK);
+                e.u32(*view).str(uri);
+                e
+            }
+            WebRequest::ReloadFrame { view, uri } => {
+                let mut e = Encoder::frame(op::RELOAD_FRAME);
+                e.u32(*view).str(uri);
+                e
+            }
             WebRequest::Watch { view, part } => {
                 let mut e = Encoder::frame(op::WATCH);
                 e.u32(*view).bool(*part);
@@ -1404,6 +1435,8 @@ impl WebRequest {
             op::CLEAR_HISTORY => WebRequest::ClearHistory { since: d.u64()?, keep_named: d.bool()? },
             op::ACCEPT_CERTIFICATE => WebRequest::AcceptCertificate { view: d.u32()? },
             op::FORGET_CERTIFICATE => WebRequest::ForgetCertificate { host: d.str()? },
+            op::DOWNLOAD_ASK => WebRequest::Download { view: d.u32()?, uri: d.str()? },
+            op::RELOAD_FRAME => WebRequest::ReloadFrame { view: d.u32()?, uri: d.str()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1451,9 +1484,11 @@ impl WebEvent {
                 e
             }
             WebEvent::CloseRequested { view } => view_only(op::CLOSE_REQUESTED, *view),
-            WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection } => {
+            WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title } => {
                 let mut e = Encoder::frame(op::CONTEXT_MENU);
                 e.u32(*view).f64(*x).f64(*y).str(link).str(image).str(media).bool(*editable).bool(*selection);
+                // Version 18's frame at the end (an older program stops before it).
+                e.str(frame).str(frame_title);
                 e
             }
             WebEvent::SelectList { view, x, y, width, height, items } => {
@@ -1699,6 +1734,8 @@ impl WebEvent {
                 media: d.str()?,
                 editable: d.bool()?,
                 selection: d.bool()?,
+                frame: if d.at_end() { String::new() } else { d.str()? },
+                frame_title: if d.at_end() { String::new() } else { d.str()? },
             },
             op::SELECT_LIST => {
                 let (view, x, y) = (d.u32()?, finite(d.f64()?, "x")?, finite(d.f64()?, "y")?);
@@ -2303,6 +2340,8 @@ mod tests {
             WebRequest::ClearHistory { since: 1_800_000_000, keep_named: true },
             WebRequest::AcceptCertificate { view: 1 },
             WebRequest::ForgetCertificate { host: "10.0.1.6".into() },
+            WebRequest::Download { view: 1, uri: "https://example.org/a.html".into() },
+            WebRequest::ReloadFrame { view: 1, uri: "https://mail.example/body".into() },
         ]
     }
 
@@ -2340,6 +2379,8 @@ mod tests {
                 media: String::new(),
                 editable: false,
                 selection: true,
+                frame: "https://mail.example/body".into(),
+                frame_title: "A message".into(),
             },
             WebEvent::SelectList {
                 view: 1,

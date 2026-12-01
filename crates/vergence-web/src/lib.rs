@@ -375,6 +375,31 @@ impl WebView {
         unsafe { (lib().webkit_web_view_go_forward)(self.web) }
     }
 
+    /// `uri` downloaded as a link's download would be: the program is told
+    /// of it and says where it goes (Save As, a page's source).
+    pub fn download(&self, uri: &str) {
+        let Ok(u) = CString::new(uri) else { return };
+        let lib = lib();
+        // SAFETY: our view; WebKit copies the address; the download it hands
+        // back is ours to let go of (download-started keeps its own).
+        unsafe {
+            let d = (lib.webkit_web_view_download_uri)(self.web, u.as_ptr());
+            if !d.is_null() {
+                (lib.g_object_unref)(d);
+            }
+        }
+    }
+
+    /// The page's frames showing `uri` loaded again (those the page's own
+    /// document holds: a frame in a frame is not reached).
+    pub fn reload_frame(&self, uri: &str) {
+        let js = format!(
+            "for(const f of document.querySelectorAll('iframe,frame')){{if(f.src==={u}){{f.src=f.src}}}}",
+            u = crate::protection::js_string(uri)
+        );
+        self.run_isolated(&js);
+    }
+
     /// Runs `script` in the page's main frame, in a world of our own: it sees
     /// the page's elements, not its scripts, and the page cannot see it. Its
     /// result is not waited for.

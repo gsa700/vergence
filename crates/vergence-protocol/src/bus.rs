@@ -121,11 +121,13 @@
 //! Version 54: a tab's sound (`Tab::sound`: playing, or muted), which the
 //! server marks with a speaker before its title, and `WinEvent::TabMute`
 //! when that speaker is clicked.
+//! Version 55: `WinRequest::CaptureBar`, an app's Take Screenshot: the
+//! capture bar opens with Window chosen and the asking window the one taken.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks.
-pub const VERSION: u32 = 54;
+pub const VERSION: u32 = 55;
 
 /// Something a client can subscribe to. Values are fixed on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

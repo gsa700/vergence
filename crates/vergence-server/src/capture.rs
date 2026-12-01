@@ -85,6 +85,10 @@ impl Server {
         if self.backend.is_none() {
             return Err("no screens to take".into());
         }
+        // The person's own capture is heard; a program's (the portal) is not.
+        if !matches!(req.dest, Dest::Portal(_)) {
+            shutter();
+        }
         let screens: Vec<String> = match &req.what {
             What::Screens => self.space.outputs().map(|o| o.name()).collect(),
             _ => vec![String::new()],
@@ -146,11 +150,19 @@ pub struct Config {
     pub per_day: bool,
     /// The floating thumbnail after each capture.
     pub thumbnail: bool,
+    /// A camera's shutter heard with each capture (not under Do Not Disturb).
+    pub sound: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { every_screen: false, folder: "~/Pictures/Screenshots".into(), per_day: true, thumbnail: true }
+        Config {
+            every_screen: false,
+            folder: "~/Pictures/Screenshots".into(),
+            per_day: true,
+            thumbnail: true,
+            sound: true,
+        }
     }
 }
 
@@ -165,6 +177,7 @@ pub fn config_from(text: &str) -> Config {
     c.every_screen = flag("every-screen", c.every_screen);
     c.per_day = flag("per-day", c.per_day);
     c.thumbnail = flag("thumbnail", c.thumbnail);
+    c.sound = flag("sound", c.sound);
     if let Some(f) = t
         .get("folder")
         .and_then(|v| v.as_str())
@@ -405,10 +418,19 @@ mod tests {
         let c = config_from(
             "[screenshots]\nfolder = \"~/Desktop\"\nper-day = false\nevery-screen = true\nthumbnail = false\n",
         );
-        assert_eq!(c, Config { every_screen: true, folder: "~/Desktop".into(), per_day: false, thumbnail: false });
+        assert_eq!(
+            c,
+            Config { every_screen: true, folder: "~/Desktop".into(), per_day: false, thumbnail: false, sound: true }
+        );
         assert!(folder_in(&c, &l).ends_with("Desktop"));
         // A folder that is neither absolute nor in the home folder is ignored.
         assert_eq!(config_from("[screenshots]\nfolder = \"../x\"\n").folder, "~/Pictures/Screenshots");
+        assert!(config_from("").sound, "the shutter heard unless turned off");
+        assert!(!config_from("[screenshots]\nsound = false\n").sound);
+        let s = shutter_samples(48_000);
+        assert_eq!(s.len(), 48_000 * 160 / 1000 * 2);
+        assert!(s.iter().any(|v| v.unsigned_abs() > 8000), "loud enough to hear");
+        assert_eq!(s[s.len() - 2..], [0, 0], "silent at the end");
     }
 
     #[test]
@@ -604,7 +626,7 @@ impl Server {
         if let Some(b) = self.capture_bar.as_mut()
             && b.grab.take().is_some()
         {
-            write_choices(&b.choices);
+            write_choices(&kept(b));
             return;
         }
         let Some(p) = self.capture_pick.as_ref() else { return };
@@ -727,6 +749,120 @@ impl Server {
         .ok()
         .map(crate::decor::SceneElement::Memory)
     }
+}
+
+impl Server {
+    /// While a window is being picked, the pointer as a camera (the arrow
+    /// hidden; dispatch.rs), drawn on screen `out` if the pointer is on it.
+    pub fn capture_camera_element(
+        &mut self,
+        renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        out: Rectangle<i32, Logical>,
+        scale: f64,
+    ) -> Option<crate::decor::SceneElement> {
+        use smithay::backend::renderer::element::{
+            Kind,
+            memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+        };
+        let p = self.capture_pick.as_ref().filter(|p| p.window && !p.color)?;
+        if !out.to_f64().contains(p.now) {
+            return None;
+        }
+        let (w, h) = (CAMERA.0 as f32, CAMERA.1 as f32);
+        let key = scale.to_bits();
+        if self.camera.as_ref().is_none_or(|(k, ..)| *k != key) {
+            let mut scene = vergence_scene::Scene::new(w, h);
+            draw_camera(&mut scene);
+            let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
+            let pic = vergence_render::Cpu::new()
+                .render(&scene, fonts, scale as f32, vergence_scene::Color::rgba(0, 0, 0, 0))
+                .ok()?;
+            let buffer = MemoryRenderBuffer::from_slice(
+                &pic.data,
+                smithay::backend::allocator::Fourcc::Abgr8888,
+                (pic.width as i32, pic.height as i32),
+                1,
+                smithay::utils::Transform::Normal,
+                None,
+            );
+            self.camera = Some((key, buffer, (pic.width as i32, pic.height as i32)));
+        }
+        let (_, buffer, px) = self.camera.as_ref()?;
+        let whole = Rectangle::<f64, Logical>::from_size((px.0 as f64, px.1 as f64).into());
+        // Its middle on the pointer.
+        let half: smithay::utils::Point<f64, Logical> = (w as f64 / 2.0, h as f64 / 2.0).into();
+        let at = (p.now - out.loc.to_f64() - half).to_physical(scale);
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            at,
+            buffer,
+            None,
+            Some(whole),
+            Some((CAMERA.0, CAMERA.1).into()),
+            Kind::Cursor,
+        )
+        .ok()
+        .map(crate::decor::SceneElement::Memory)
+    }
+}
+
+/// The camera pointer's size in points.
+const CAMERA: (i32, i32) = (30, 24);
+
+/// A small camera, as macOS shows while a window is picked: a light body
+/// with a dark edge, a lens, its viewfinder on top.
+fn draw_camera(scene: &mut vergence_scene::Scene) {
+    use vergence_scene::{Color, Rect};
+    let light = Color::rgba(250, 250, 250, 240);
+    let edge = Color::rgba(20, 20, 24, 200);
+    scene.fill_rounded(Rect::new(10.0, 2.0, 10.0, 6.0), 2.0, light);
+    scene.stroke(Rect::new(10.0, 2.0, 10.0, 6.0), 2.0, 1.25, edge);
+    scene.fill_rounded(Rect::new(2.0, 6.0, 26.0, 16.0), 4.0, light);
+    scene.stroke(Rect::new(2.0, 6.0, 26.0, 16.0), 4.0, 1.25, edge);
+    scene.fill_rounded(Rect::new(9.0, 8.0, 12.0, 12.0), 6.0, Color::rgba(40, 42, 48, 255));
+    scene.fill_rounded(Rect::new(12.0, 11.0, 6.0, 6.0), 3.0, Color::rgba(120, 130, 150, 255));
+    scene.fill_rounded(Rect::new(22.5, 8.5, 3.0, 2.0), 1.0, Color::rgba(40, 42, 48, 255));
+}
+
+/// The camera's shutter, as the Mac's: heard with each capture the person
+/// takes, unless turned off (Settings > Screenshots) or Do Not Disturb is
+/// on, and never in a headless session (the tests'). Made here, no sound
+/// file: two short clicks of falling noise, on a thread of its own.
+pub fn shutter() {
+    if crate::headless() {
+        return;
+    }
+    let text = vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref());
+    if !config_from(&text).sound || crate::notify::parse(&text).do_not_disturb {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("shutter".into()).spawn(|| {
+        let Ok(mut s) = vergence_sound::named_stream(48_000, 2, "Screenshot") else { return };
+        let _ = s.write(&shutter_samples(48_000));
+    });
+}
+
+/// The shutter's samples, stereo at `rate`: a sharp click, a pause, a
+/// softer second (the mirror going back), each a burst of noise falling
+/// away fast. A fixed seed: the same sound every time.
+fn shutter_samples(rate: u32) -> Vec<i16> {
+    let ms = |m: u32| (rate * m / 1000) as usize;
+    let mut out = vec![0i16; ms(160) * 2];
+    let mut seed: u32 = 0x1234_5678;
+    for (start, len, level) in [(0, ms(28), 0.55f32), (ms(70), ms(40), 0.32f32)] {
+        for i in 0..len {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let noise = (seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            let fall = (-(i as f32) / (len as f32 / 5.0)).exp();
+            let v = (noise * fall * level * i16::MAX as f32) as i16;
+            let at = (start + i) * 2;
+            out[at] = v;
+            out[at + 1] = v;
+        }
+    }
+    out
 }
 
 /// The rectangle between two corners, in whole points.
@@ -1122,6 +1258,16 @@ pub struct Bar {
     /// Being dragged: where the pointer took hold of it, from its corner.
     grab: Option<(f64, f64)>,
     picture: Option<(u64, smithay::backend::renderer::element::memory::MemoryRenderBuffer, (i32, i32))>,
+    /// Opened by an app for its own window (bus v55): Window takes that one
+    /// whole, with no picking; the person's own mode, kept as theirs.
+    pub window: Option<Win>,
+    kept_mode: Option<Mode>,
+}
+
+/// The bar's choices as kept: an app's opening does not change the mode
+/// the person last chose.
+fn kept(b: &Bar) -> Choices {
+    Choices { mode: b.kept_mode.unwrap_or(b.choices.mode), ..b.choices }
 }
 
 const BAR_H: i32 = 44;
@@ -1187,7 +1333,23 @@ impl Server {
             countdown: None,
             grab: None,
             picture: None,
+            window: None,
+            kept_mode: None,
         });
+        self.bar_layout();
+        self.redraw_all();
+    }
+
+    /// An app's Take Screenshot (bus v55): the bar, Window chosen and the
+    /// app's window `w` the one Capture takes; the other modes a click away.
+    pub fn bar_open_for(&mut self, w: Win) {
+        self.bar_open(false);
+        if let Some(b) = self.capture_bar.as_mut() {
+            b.kept_mode = Some(b.choices.mode);
+            b.choices.mode = Mode::Window;
+            b.window = Some(w);
+            b.picture = None;
+        }
         self.bar_layout();
         self.redraw_all();
     }
@@ -1297,7 +1459,7 @@ impl Server {
 
     fn bar_close(&mut self) {
         if let Some(b) = self.capture_bar.take() {
-            write_choices(&b.choices);
+            write_choices(&kept(&b));
         }
         self.redraw_all();
     }
@@ -1390,7 +1552,20 @@ impl Server {
     fn bar_capture(&mut self) {
         let Some(b) = self.capture_bar.as_ref() else { return };
         let c = b.choices;
-        write_choices(&c);
+        write_choices(&kept(b));
+        // An app's own window, chosen by the app: taken at once, whole.
+        if c.mode == Mode::Window
+            && let Some(w) = b.window.clone().filter(|w| self.space.elements().any(|e| e == w))
+        {
+            self.capture_bar = None;
+            self.redraw_all();
+            let dest = if c.clip { Dest::Clipboard } else { Dest::Folder };
+            if let Err(e) = self.capture_ask(Request { what: What::Window(w), dest, pointer: c.pointer, shadow: true })
+            {
+                tracing::info!("screenshot: {e}");
+            }
+            return;
+        }
         match c.mode {
             Mode::Window | Mode::Area => {
                 self.capture_bar = None;

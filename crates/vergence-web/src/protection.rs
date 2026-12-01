@@ -445,7 +445,7 @@ pub fn collapse_script(urls: &[String]) -> String {
 
 /// A JavaScript string literal of `s` (quotes, backslashes, line breaks and
 /// the rest of the control characters escaped; `<` too, harmless anywhere).
-fn js_string(s: &str) -> String {
+pub(crate) fn js_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {

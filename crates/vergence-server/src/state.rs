@@ -108,6 +108,8 @@ pub struct Server {
     pub capture_shot: Option<crate::capture::Shot>,
     /// Super+Shift+5's bar (capture.rs).
     pub capture_bar: Option<crate::capture::Bar>,
+    /// The camera pointer's picture while a window is picked, by scale.
+    pub camera: Option<(u64, smithay::backend::renderer::element::memory::MemoryRenderBuffer, (i32, i32))>,
     /// Other programs' screenshots through the portal (portal_shot.rs).
     pub portal_shots: crate::portal_shot::PortalShots,
     /// The last files named for screenshots (their names count as taken).
@@ -365,6 +367,7 @@ impl Server {
             capture_pick: None,
             capture_shot: None,
             capture_bar: None,
+            camera: None,
             portal_shots: Default::default(),
             capture_given: Vec::new(),
             acts: Default::default(),
