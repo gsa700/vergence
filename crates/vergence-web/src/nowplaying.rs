@@ -71,18 +71,67 @@ const MAX_ART: u64 = 8 << 20;
 /// Starts the thread (once); quietly nothing where there is no session bus.
 pub fn start() {
     let _ = std::thread::Builder::new().name("nowplaying-art".into()).spawn(|| {
-        if let Err(e) = run() {
-            eprintln!("vergence-web: Now Playing's pictures: {e}");
+        // Started again after a failure (the bus going away a moment), a
+        // little later each time; never quietly gone for good.
+        let mut wait = Duration::from_secs(2);
+        loop {
+            match run() {
+                Ok(()) => return,
+                Err(e) => eprintln!("vergence-web: Now Playing's pictures: {e} (again in {}s)", wait.as_secs()),
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(Duration::from_secs(120));
         }
     });
 }
 
-/// Where the copies are kept: the runtime directory's, owner-only.
+/// Fetches a page's picture: over HTTPS to the internet only (never the
+/// local network or this machine: the address is the page's choice, fetched
+/// outside the page), small and quick (a slow server cannot hold the thread).
+fn fetch_art(address: &str) -> Option<Vec<u8>> {
+    let url = vergence_http::Url::parse(address).ok().filter(|u| u.https)?;
+    let tls = vergence_tls::Tls::system()?;
+    let opts = vergence_http::Options {
+        tls: Some(std::sync::Arc::new(tls)),
+        max_body: MAX_ART,
+        connect: Duration::from_secs(5),
+        answer: Duration::from_secs(15),
+        public_only: true,
+        ..Default::default()
+    };
+    let r = vergence_http::get(&url, &opts).ok()?;
+    if r.status() != 200 {
+        return None;
+    }
+    r.bytes().ok().filter(|b| !b.is_empty())
+}
+
+/// Where the copies are kept: the runtime directory's, owner-only (a real
+/// folder of this user's, never one reached through a link).
 fn art_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let d = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("vergence-web-art");
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).ok()?;
-    Some(d)
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&d);
+    let m = std::fs::symlink_metadata(&d).ok()?;
+    // SAFETY: getuid takes nothing and cannot fail.
+    (m.is_dir() && m.uid() == unsafe { getuid() } && m.mode() & 0o077 == 0).then_some(d)
+}
+
+unsafe extern "C" {
+    fn getuid() -> u32;
+}
+
+/// A key of this run's for the copies' names, so a page cannot pick an
+/// address whose copy is another's.
+fn salt() -> u64 {
+    use std::io::Read;
+    let mut b = [0u8; 8];
+    let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok();
+    if ok {
+        u64::from_ne_bytes(b)
+    } else {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64)
+    }
 }
 
 /// The connection `unique` is one of this service's own page processes (a
@@ -110,9 +159,9 @@ fn parent_of(pid: u32) -> Option<u32> {
 }
 
 /// The local copy's name for an address (FNV-1a: the same address, the same file).
-fn file_for(dir: &std::path::Path, address: &str) -> PathBuf {
+fn file_for(dir: &std::path::Path, address: &str, salt: u64) -> PathBuf {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in address.bytes() {
+    for b in salt.to_ne_bytes().into_iter().chain(address.bytes()) {
         h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
     }
     dir.join(format!("{h:016x}"))
@@ -136,6 +185,7 @@ struct Seen {
 
 fn run() -> std::io::Result<()> {
     let Some(dir) = art_dir() else { return Ok(()) };
+    let salt = salt();
     // Copies a crashed service left.
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
@@ -168,12 +218,18 @@ fn run() -> std::io::Result<()> {
             {
                 players.insert(n.to_string(), (unique, None));
                 tell_app(&mut bus, n);
-                look(&mut bus, &dir, &mut players, n);
+                look(&mut bus, &dir, salt, &mut players, n);
             }
         }
     }
     loop {
-        let Some(m) = bus.next_signal(Duration::from_secs(3600))? else { continue };
+        let Some(m) = bus.next_message(Duration::from_secs(3600))? else { continue };
+        // Nothing is offered on this connection: a call to it answered so
+        // (not kept waiting for ever in the queue).
+        if m.kind == vergence_dbus::message::METHOD_CALL {
+            let _ = bus.reply_error(&m, "org.freedesktop.DBus.Error.UnknownMethod", "nothing is offered here");
+            continue;
+        }
         let args = m.args().unwrap_or_default();
         match m.member.as_deref() {
             Some("NameOwnerChanged") => {
@@ -191,7 +247,7 @@ fn run() -> std::io::Result<()> {
                 if !new.is_empty() && ours(&mut bus, &new) {
                     players.insert(name.clone(), (new, None));
                     tell_app(&mut bus, &name);
-                    look(&mut bus, &dir, &mut players, &name);
+                    look(&mut bus, &dir, salt, &mut players, &name);
                 }
             }
             Some("PropertiesChanged") => {
@@ -200,7 +256,7 @@ fn run() -> std::io::Result<()> {
                     let names: Vec<String> =
                         players.iter().filter(|(_, (owner, _))| *owner == sender).map(|(n, _)| n.clone()).collect();
                     for n in names {
-                        look(&mut bus, &dir, &mut players, &n);
+                        look(&mut bus, &dir, salt, &mut players, &n);
                     }
                 }
             }
@@ -223,7 +279,19 @@ fn owner_of(bus: &mut Client, name: &str) -> Option<String> {
 
 /// A player's picture now: a network one fetched (once) and its copy handed
 /// to the server.
-fn look(bus: &mut Client, dir: &std::path::Path, players: &mut HashMap<String, (String, Option<Seen>)>, name: &str) {
+/// O_NOFOLLOW (Linux and FreeBSD differ).
+#[cfg(target_os = "linux")]
+const O_NOFOLLOW: i32 = 0o400_000;
+#[cfg(not(target_os = "linux"))]
+const O_NOFOLLOW: i32 = 0x0100;
+
+fn look(
+    bus: &mut Client,
+    dir: &std::path::Path,
+    salt: u64,
+    players: &mut HashMap<String, (String, Option<Seen>)>,
+    name: &str,
+) {
     let Some((_, seen)) = players.get_mut(name) else { return };
     let name = name.to_string();
     let ask = Message::method_call(
@@ -245,30 +313,35 @@ fn look(bus: &mut Client, dir: &std::path::Path, players: &mut HashMap<String, (
     if seen.as_ref().is_some_and(|s| s.address == address) {
         return;
     }
-    let file = file_for(dir, &address);
+    let file = file_for(dir, &address, salt);
     if !file.exists() {
-        match crate::protection::fetch(&address, &[]) {
-            Ok(f) if f.status == 200 && !f.body.is_empty() && (f.body.len() as u64) <= MAX_ART => {
-                use std::io::Write;
-                use std::os::unix::fs::OpenOptionsExt;
-                let written = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(&file)
-                    .and_then(|mut out| out.write_all(&f.body));
-                if written.is_err() {
-                    return;
-                }
-            }
-            _ => return,
+        let Some(body) = fetch_art(&address) else { return };
+        // Written beside, then put in place: a copy half written on an error
+        // is never there to be shown.
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let part = file.with_extension("part");
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(O_NOFOLLOW)
+            .open(&part)
+            .and_then(|mut out| out.write_all(&body))
+            .and_then(|_| std::fs::rename(&part, &file));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&part);
+            return;
         }
     }
-    if let Some(old) = seen.take().filter(|s| s.file != file) {
+    let old = seen.take().filter(|s| s.file != file);
+    *seen = Some(Seen { address: address.clone(), file: file.clone() });
+    // The last copy gone, unless another player shows it too.
+    if let Some(old) = old
+        && !players.values().any(|(_, s)| s.as_ref().is_some_and(|s| s.file == old.file))
+    {
         let _ = std::fs::remove_file(old.file);
     }
-    *seen = Some(Seen { address: address.clone(), file: file.clone() });
     let tell = Message::method_call(
         NOWPLAYING,
         NOWPLAYING_PATH,
@@ -299,8 +372,9 @@ mod tests {
     #[test]
     fn one_file_an_address() {
         let d = std::path::Path::new("/run/x");
-        assert_eq!(file_for(d, "https://a.example/a.jpg"), file_for(d, "https://a.example/a.jpg"));
-        assert_ne!(file_for(d, "https://a.example/a.jpg"), file_for(d, "https://a.example/b.jpg"));
+        assert_eq!(file_for(d, "https://a.example/a.jpg", 1), file_for(d, "https://a.example/a.jpg", 1));
+        assert_ne!(file_for(d, "https://a.example/a.jpg", 1), file_for(d, "https://a.example/b.jpg", 1));
+        assert_ne!(file_for(d, "https://a.example/a.jpg", 1), file_for(d, "https://a.example/a.jpg", 2), "keyed");
     }
 
     #[test]

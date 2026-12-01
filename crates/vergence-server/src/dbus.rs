@@ -1064,11 +1064,11 @@ impl Server {
         let s = |i: usize| args.get(i).and_then(Value::as_str).unwrap_or("").to_string();
         let reply = match (m.interface.as_deref().unwrap_or(""), m.member.as_deref().unwrap_or("")) {
             ("org.freedesktop.DBus.Peer", "Ping") => ok(&[]),
-            (NOWPLAYING_NAME, "SetArt") | ("", "SetArt") => match self.nowplaying_set_art(&s(0), &s(1), &s(2)) {
+            (NOWPLAYING_NAME, "SetArt") | ("", "SetArt") => match self.nowplaying_set_art(id, &s(0), &s(1), &s(2)) {
                 Ok(()) => ok(&[]),
                 Err(e) => err(E_INVALID_ARGS, &e),
             },
-            (NOWPLAYING_NAME, "SetApp") | ("", "SetApp") => match self.nowplaying_set_app(&s(0), &s(1)) {
+            (NOWPLAYING_NAME, "SetApp") | ("", "SetApp") => match self.nowplaying_set_app(id, &s(0), &s(1)) {
                 Ok(()) => ok(&[]),
                 Err(e) => err(E_INVALID_ARGS, &e),
             },
@@ -1122,6 +1122,11 @@ impl Server {
         if m.flags & NO_REPLY_EXPECTED == 0 {
             self.dbus_reply(id, reply);
         }
+    }
+
+    /// A connection's program, as its process showed it ("" when unknown).
+    pub fn dbus_conn_program(&self, conn: u32) -> &str {
+        self.dbus.conns.get(&conn).map_or("", |c| c.program.as_str())
     }
 
     /// A connection's process, if its credentials gave one.

@@ -169,6 +169,14 @@ pub fn is_local(ip: IpAddr) -> bool {
     }
 }
 
+/// Carrier-grade NAT's addresses (100.64/10): an ISP's, not the internet's.
+fn is_shared(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64,
+        IpAddr::V6(v) => v.to_ipv4_mapped().is_some_and(|v4| is_shared(IpAddr::V4(v4))),
+    }
+}
+
 /// A connection the client can talk over.
 pub trait Conn: Read + Write + Send {}
 impl<T: Read + Write + Send> Conn for T {}
@@ -196,6 +204,11 @@ pub struct Options {
     /// Further request headers (a conditional request's If-None-Match);
     /// a name or value holding a line break is not sent.
     pub headers: Vec<(String, String)>,
+    /// Only addresses on the internet are connected to: none on the local
+    /// network, the machine itself, or nowhere (an address a web page named,
+    /// fetched outside the page: it must not reach a router or a service on
+    /// this computer).
+    pub public_only: bool,
 }
 
 impl Default for Options {
@@ -208,6 +221,7 @@ impl Default for Options {
             agent: "Vergence".into(),
             tls: None,
             headers: Vec::new(),
+            public_only: false,
         }
     }
 }
@@ -540,8 +554,19 @@ fn get_once(url: &Url, opts: &Options) -> Result<Response, Error> {
         .to_socket_addrs()
         .map_err(|e| Error::Resolve(format!("{}: {e}", url.host)))?
         .collect();
+    let addrs: Vec<SocketAddr> = if opts.public_only {
+        addrs
+            .into_iter()
+            .filter(|a| {
+                let ip = a.ip();
+                !is_local(ip) && !ip.is_unspecified() && !ip.is_multicast() && !is_shared(ip)
+            })
+            .collect()
+    } else {
+        addrs
+    };
     if addrs.is_empty() {
-        return Err(Error::Resolve(format!("{}: no address", url.host)));
+        return Err(Error::Resolve(format!("{}: no address that may be reached", url.host)));
     }
     let mut last = None;
     let mut found = None;

@@ -325,6 +325,10 @@ impl Server {
 
     /// An org.mpris.MediaPlayer2.* name changed hands (dbus.rs): a player came or went.
     pub fn nowplaying_owner(&mut self, name: &str, new: Option<u32>) {
+        // Calls asked of the player that went are not answered now.
+        if let Some(old) = self.nowplaying.players.iter().find(|p| p.name == name).map(|p| p.owner) {
+            self.nowplaying.pending.retain(|_, (_, owner)| *owner != old);
+        }
         self.nowplaying.players.retain(|p| p.name != name);
         self.nowplaying.local_art.remove(name);
         self.nowplaying.apps.remove(name);
@@ -459,13 +463,11 @@ impl Server {
     /// The tile as it is now, and the picture for it.
     /// SetArt: `file` (a local file:// copy) is the picture of player `name`
     /// while it names `address`.
-    pub fn nowplaying_set_art(&mut self, name: &str, address: &str, file: &str) -> Result<(), String> {
+    pub fn nowplaying_set_art(&mut self, caller: u32, name: &str, address: &str, file: &str) -> Result<(), String> {
         if !file.starts_with("file:///") || address.is_empty() || !name.starts_with(PREFIX) {
             return Err("SetArt(player, address, file:///local copy)".into());
         }
-        if !self.nowplaying.players.iter().any(|p| p.name == name) {
-            return Err(format!("no player {name}"));
-        }
+        self.nowplaying_may_set(caller, name)?;
         self.nowplaying.local_art.insert(name.to_string(), (address.to_string(), file.to_string()));
         self.nowplaying_show();
         Ok(())
@@ -473,16 +475,28 @@ impl Server {
 
     /// SetApp: player `name` is of the application whose desktop entry is
     /// `entry` (one the dock knows).
-    pub fn nowplaying_set_app(&mut self, name: &str, entry: &str) -> Result<(), String> {
-        if !self.nowplaying.players.iter().any(|p| p.name == name) {
-            return Err(format!("no player {name}"));
-        }
+    pub fn nowplaying_set_app(&mut self, caller: u32, name: &str, entry: &str) -> Result<(), String> {
+        self.nowplaying_may_set(caller, name)?;
         if !self.shelf.apps.iter().any(|e| e.id == entry) {
             return Err(format!("no application {entry}"));
         }
         self.nowplaying.apps.insert(name.to_string(), entry.to_string());
         self.nowplaying_show();
         Ok(())
+    }
+
+    /// Whether connection `caller` may say a player's picture or app: the
+    /// player itself, or the web service (which speaks for the players of its
+    /// pages); not any program for any player.
+    fn nowplaying_may_set(&self, caller: u32, name: &str) -> Result<(), String> {
+        let Some(owner) = self.nowplaying.players.iter().find(|p| p.name == name).map(|p| p.owner) else {
+            return Err(format!("no player {name}"));
+        };
+        if caller == owner || self.dbus_conn_program(caller) == "vergence-web" {
+            Ok(())
+        } else {
+            Err("only the player, or the web service for its pages".into())
+        }
     }
 
     /// The players as the tile shows them: each named and drawn as the
@@ -515,8 +529,12 @@ impl Server {
         }
         // One picture decoded at a time: the one wanted now, once the last is
         // done (a page changing its artwork every moment gets no pile of them).
-        if !url.is_empty() && url != self.nowplaying.tried && !self.nowplaying.decoding {
-            if let Some(tx) = self.nowplaying.art_tx.clone() {
+        if !url.is_empty()
+            && url != self.nowplaying.tried
+            && !self.nowplaying.decoding
+            && let Some(tx) = self.nowplaying.art_tx.clone()
+        {
+            {
                 self.nowplaying.decoding = true;
                 self.nowplaying.tried = url.clone();
                 let url = url.clone();
