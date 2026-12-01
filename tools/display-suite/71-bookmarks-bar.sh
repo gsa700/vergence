@@ -1,7 +1,9 @@
 # Navigate's bookmarks toolbar: off until turned on; on, a row under the
 # address field with the Toolbar folder's bookmarks, a folder's as a menu,
 # "»" for those that don't fit; a bookmark pressed opens in the tab; the
-# page's glass reaches under the row. Skipped where WebKit is not installed.
+# page's glass reaches under the row. A folder of more than a menu holds,
+# with names longer than a menu line takes (a browser's import has both),
+# opens its menu and Navigate stays. Skipped where WebKit is not installed.
 scenario() {
     if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -20,6 +22,12 @@ scenario() {
         echo "mark 3 1 0 file://$page Suite page"
         echo "folder 4 1 0 Radio"
         echo "mark 5 4 0 file://$other Inside the folder"
+        echo "mark 6 4 0 file://$other $(printf 'A page title far longer than a menu line takes %.0s' 1 2 3)"
+        i=100
+        while [ $i -lt 170 ]; do
+            echo "mark $i 4 0 file://$other In the folder, number $i"
+            i=$((i + 1))
+        done
         i=10
         while [ $i -lt 24 ]; do
             echo "mark $i 1 0 file://$page A bookmark with a long name, number $i"
@@ -59,6 +67,7 @@ scenario() {
     press 'button "folder Radio"'
     sleep 1
     shot MEM-1 bookmarks-folder-menu >/dev/null; sleep 2
+    check "$(yes_if '[ -n "$(nav_line)" ]')" "a folder of 72 with a long name: its menu, Navigate still there"
     vctl key Escape >/dev/null
     # The test session's home outlives the scenario: the toolbar off again
     # and the bookmarks gone, as the other scenarios expect.

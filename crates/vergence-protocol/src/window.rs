@@ -646,6 +646,55 @@ impl MenuLine {
 /// The most lines a right-click menu, or one of its submenus, may have.
 pub const MAX_MENU_LINES: usize = 64;
 
+/// Menu lines as the server accepts them, whatever a program made: text on
+/// one line within the label limit (cut with "…"), at most MAX_MENU_LINES
+/// to a menu, submenus one level deep, no item without an id or words. A
+/// program's menu built from what people typed (bookmark names, file names)
+/// would otherwise end its connection.
+pub fn fit_menu(lines: Vec<MenuLine>) -> Vec<MenuLine> {
+    fit_menu_at(lines, false)
+}
+
+fn fit_menu_at(lines: Vec<MenuLine>, nested: bool) -> Vec<MenuLine> {
+    fn text(t: &str) -> String {
+        use crate::commands::MAX_LABEL;
+        let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let t = t.trim();
+        if t.len() <= MAX_LABEL {
+            return t.to_string();
+        }
+        let mut end = MAX_LABEL - '…'.len_utf8();
+        while !t.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", t[..end].trim_end())
+    }
+    let mut out = Vec::with_capacity(lines.len().min(MAX_MENU_LINES));
+    for l in lines {
+        if out.len() == MAX_MENU_LINES {
+            break;
+        }
+        match l {
+            MenuLine::Item { id, label, keys, enabled, checked } => {
+                let label = text(&label);
+                if id != 0 && !label.is_empty() {
+                    out.push(MenuLine::Item { id, label, keys: text(&keys), enabled, checked });
+                }
+            }
+            MenuLine::Separator => out.push(MenuLine::Separator),
+            MenuLine::Sub { label, lines } => {
+                let label = text(&label);
+                // A submenu in a submenu: its lines left out (the server's
+                // menus go one level deep).
+                if !nested && !label.is_empty() {
+                    out.push(MenuLine::Sub { label, lines: fit_menu_at(lines, true) });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A line's id in a right-click menu of the desktop's (the Desktop kind)
 /// that marks where the desktop's own lines go (the settings, "Exit
 /// Vergence…", apps desktop.toml names): the server puts them in its place
@@ -2541,6 +2590,37 @@ mod tests {
             decode(menu(vec![MenuLine::Sub { label: "Out".into(), lines: vec![inner] }])).is_err(),
             "a submenu in a submenu"
         );
+    }
+
+    #[test]
+    fn any_menu_fitted_is_accepted() {
+        let menu = |lines: Vec<MenuLine>| WinRequest::Menu { window: 1, x: 1.0, y: 2.0, lines };
+        let decode = |lines: Vec<MenuLine>| {
+            let (bytes, _) = menu(fit_menu(lines)).encode().unwrap();
+            match WinRequest::decode(op::MENU, &bytes[6..], &mut NoFds) {
+                Ok(WinRequest::Menu { lines, .. }) => lines,
+                other => panic!("refused: {other:?}"),
+            }
+        };
+        let long = format!("{}é tail", "x".repeat(crate::commands::MAX_LABEL - 2));
+        let many: Vec<MenuLine> = (1..=MAX_MENU_LINES as u32 + 9).map(|i| MenuLine::item(i, "x", "")).collect();
+        let inner = MenuLine::Sub { label: "In".into(), lines: vec![MenuLine::item(2, "x", "")] };
+        let lines = decode(vec![
+            MenuLine::item(0, "no id", ""),
+            MenuLine::item(1, "", ""),
+            MenuLine::item(2, "two\nlines\tand\u{7f}", ""),
+            MenuLine::item(3, &long, ""),
+            MenuLine::Sub { label: "Many".into(), lines: many.clone() },
+            MenuLine::Sub { label: "Out".into(), lines: vec![inner, MenuLine::item(4, "kept", "")] },
+        ]);
+        assert_eq!(lines.len(), 4, "the item without an id and the one without words left out");
+        assert_eq!(lines[0], MenuLine::item(2, "two lines and", ""));
+        let MenuLine::Item { label, .. } = &lines[1] else { panic!() };
+        assert!(label.len() <= crate::commands::MAX_LABEL && label.ends_with('…'), "cut: {label}");
+        let MenuLine::Sub { lines: sub, .. } = &lines[2] else { panic!() };
+        assert_eq!(sub.len(), MAX_MENU_LINES);
+        assert_eq!(lines[3], MenuLine::Sub { label: "Out".into(), lines: vec![MenuLine::item(4, "kept", "")] });
+        assert_eq!(decode(many).len(), MAX_MENU_LINES);
     }
 
     #[test]

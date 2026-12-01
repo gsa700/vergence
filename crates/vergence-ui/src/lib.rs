@@ -595,8 +595,10 @@ impl Window {
     /// (window points) with these lines (bus v20): a file's menu, the
     /// ground's. A chosen line arrives as the app's command with its id.
     /// The native road only; elsewhere nothing opens yet.
+    /// Lines the server would refuse (and end the connection over) are made
+    /// to fit first: long words cut, too many lines left out.
     pub fn menu(&mut self, x: f32, y: f32, lines: Vec<MenuLine>) {
-        self.commands.push(Command::Menu(x, y, lines));
+        self.commands.push(Command::Menu(x, y, vergence_protocol::window::fit_menu(lines)));
     }
 
     /// Lets the user move the window with the button that was just pressed.

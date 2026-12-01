@@ -71,6 +71,9 @@ mod cmd {
     pub const MARK_OPEN_TAB: u32 = 19;
     pub const MARK_EDIT: u32 = 20;
     pub const MARK_REMOVE: u32 = 21;
+    /// A bookmarks menu's line that only says something (an empty folder,
+    /// how many more there are): faint, never chosen.
+    pub const MARK_NOTE: u32 = 22;
     /// The lines of a bookmarks toolbar folder's menu, from here up (an
     /// index into the menu's choices).
     pub const MARK_LINES: u32 = 1000;
@@ -1170,9 +1173,10 @@ fn mark_line(
     MenuLine::item(cmd::MARK_LINES + choices.len() as u32 - 1, &name, "")
 }
 
-/// The most lines a bookmarks menu shows (a folder of thousands would not
-/// fit any screen; the Bookmarks window lists them all).
-const MAX_MARK_LINES: usize = 200;
+/// The most items a bookmarks menu lists, then a line saying how many more
+/// (the Bookmarks window lists them all): about what a screen 1080 pixels
+/// high shows, the server's menus not scrolling.
+const MAX_MARK_LINES: usize = 30;
 
 /// A folder's items as menu lines.
 fn mark_lines(
@@ -1181,10 +1185,15 @@ fn mark_lines(
     sub: bool,
     choices: &mut Vec<MarkChoice>,
 ) -> Vec<MenuLine> {
+    let all = list.in_folder(folder).count();
     let mut lines: Vec<MenuLine> =
         list.in_folder(folder).take(MAX_MARK_LINES).map(|b| mark_line(list, b, sub, choices)).collect();
+    if all > MAX_MARK_LINES {
+        let more = all - MAX_MARK_LINES;
+        lines.push(MenuLine::item(cmd::MARK_NOTE, &format!("{more} more in this folder"), "").enabled(false));
+    }
     if lines.is_empty() {
-        lines.push(MenuLine::item(0, "(Empty)", "").enabled(false));
+        lines.push(MenuLine::item(cmd::MARK_NOTE, "(Empty)", "").enabled(false));
     }
     lines
 }
@@ -1654,7 +1663,7 @@ impl Navigate {
                 let shown = marks_fitting(&list, self.size.0);
                 self.mark_lines.clear();
                 let mut lines = Vec::new();
-                for b in list.in_folder(BOOKMARKS_TOOLBAR).skip(shown) {
+                for b in list.in_folder(BOOKMARKS_TOOLBAR).skip(shown).take(MAX_MARK_LINES) {
                     lines.push(mark_line(&list, b, true, &mut self.mark_lines));
                 }
                 let x = self.mark_menu_x(self.size.0 - 40.0);
