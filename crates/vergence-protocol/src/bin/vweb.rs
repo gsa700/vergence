@@ -23,7 +23,7 @@
 //   checkwatches | seenwatches
 //   bookmarks [from] | bookmark <folder> <uri> [name] (folder 0: where the star saves)
 //   editbookmark <id> <uri> [name] | movebookmark <id> <folder> <index>
-//   rmbookmark <id> | newfolder <parent> <name>
+//   rmbookmark <id> | newfolder <parent> <name> | import <bookmarks.html>
 //   mute on|off | leavefullscreen | autoplay <site> on|off
 //
 // What the service says is printed, one line each: "opened", "refused
@@ -48,7 +48,8 @@
 // "  watch <id> <every> notify|quiet new|seen <uri> [error=<why>]" lines, and
 // "    before <text>" and "    after <text>" for a change, "bookmarks
 // <revision> <from>/<total> last=<folder>" then "  folder|mark <id> in
-// <parent> <uri> <name>" lines, "bookmarkschanged <revision>",
+// <parent> <uri> <name>" lines, "bookmarkschanged <revision>", "imported
+// <bookmarks> <folders> already=<n> skipped=<n> [error]",
 // "crashed", "closed". vweb
 // ends when the view closes (its region gone, or "close"), or at the end of
 // its input.
@@ -338,6 +339,9 @@ fn main() {
                         l
                     }
                     WebEvent::BookmarksChanged { revision } => format!("bookmarkschanged {revision}"),
+                    WebEvent::Imported { bookmarks, folders, already, skipped, error } => {
+                        format!("imported {bookmarks} {folders} already={already} skipped={skipped} {error}")
+                    }
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
                         say("closed");
@@ -497,6 +501,7 @@ fn request(line: &str) -> Option<WebRequest> {
                 return None;
             }
         },
+        "import" => WebRequest::ImportBookmarks { path: rest.trim().into() },
         "bookmarks" => WebRequest::Bookmarks { from: rest.trim().parse().unwrap_or(0) },
         "bookmark" | "editbookmark" | "movebookmark" | "rmbookmark" | "newfolder" => {
             let mut f = rest.trim().splitn(3, ' ');

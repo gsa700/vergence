@@ -381,6 +381,24 @@ fn fit(e: WebEvent) -> WebEvent {
     }
 }
 
+/// A browser's bookmark export, read for an import: a file (not a device
+/// or a pipe that never ends), at most MAX_IMPORT, as text.
+fn read_export(path: &str) -> Result<String, String> {
+    use vergence_web::bookmarks::MAX_IMPORT;
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a file".into());
+    }
+    if meta.len() > MAX_IMPORT as u64 {
+        return Err("the file is too large to be a bookmark export".into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_IMPORT as u64).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Seconds since 1970.
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -685,6 +703,24 @@ impl Service {
                 self.bookmarks_changed(done);
                 return true;
             }
+            WebRequest::ImportBookmarks { path } => {
+                let e = match read_export(&path) {
+                    Ok(html) => {
+                        let got = self.bookmarks.import_html(&html, now_secs());
+                        self.bookmarks_changed(got.bookmarks + got.folders > 0);
+                        WebEvent::Imported {
+                            bookmarks: got.bookmarks as u32,
+                            folders: got.folders as u32,
+                            already: got.already as u32,
+                            skipped: got.skipped as u32,
+                            error: String::new(),
+                        }
+                    }
+                    Err(error) => WebEvent::Imported { bookmarks: 0, folders: 0, already: 0, skipped: 0, error },
+                };
+                self.send(program, &e);
+                return true;
+            }
             WebRequest::Trails { query } => {
                 let found = self.trails.find(&query, web::MAX_TRAILS);
                 let trails = found
@@ -889,6 +925,7 @@ impl Service {
             | WebRequest::MoveBookmark { .. }
             | WebRequest::RemoveBookmark { .. }
             | WebRequest::NewFolder { .. }
+            | WebRequest::ImportBookmarks { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }
@@ -1009,6 +1046,7 @@ impl Service {
             | WebRequest::MoveBookmark { .. }
             | WebRequest::RemoveBookmark { .. }
             | WebRequest::NewFolder { .. }
+            | WebRequest::ImportBookmarks { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }

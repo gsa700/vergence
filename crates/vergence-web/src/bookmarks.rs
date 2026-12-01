@@ -363,6 +363,207 @@ impl Bookmarks {
     }
 }
 
+/// What an import brought in, and what it left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Imported {
+    pub bookmarks: usize,
+    pub folders: usize,
+    /// Already there (the same address and name in the same folder): an
+    /// import made twice adds nothing the second time.
+    pub already: usize,
+    /// Addresses not kept (javascript: bookmarklets, place: queries) and
+    /// anything past the limits.
+    pub skipped: usize,
+}
+
+/// The longest file an import reads (a 20,000-bookmark export is a few MB).
+pub const MAX_IMPORT: usize = 32 * 1024 * 1024;
+
+/// A tag's attribute, its value's entities decoded (`tag`: the text
+/// between `<` and `>`).
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(name) {
+        let at = from + at;
+        from = at + name.len();
+        // A whole attribute name: space before it, `=` after it.
+        let before = lower[..at].chars().next_back();
+        if !before.is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let rest = tag[from..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else { continue };
+        let rest = rest.trim_start();
+        let value = match rest.chars().next() {
+            Some(q @ ('"' | '\'')) => rest[1..].split(q).next().unwrap_or(""),
+            _ => rest.split(char::is_whitespace).next().unwrap_or(""),
+        };
+        return Some(entities(value));
+    }
+    None
+}
+
+/// Where `close` (an ASCII end tag such as `</a>`) first is in `text`, any
+/// case (without copying the rest of a document for each tag).
+fn find_close(text: &str, close: &str) -> Option<usize> {
+    text.match_indices("</")
+        .map(|(i, _)| i)
+        .find(|i| text.as_bytes().get(*i..*i + close.len()).is_some_and(|b| b.eq_ignore_ascii_case(close.as_bytes())))
+}
+
+/// Text with HTML's entities decoded (the few an export writes, and
+/// numbered ones).
+fn entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = rest.find(';').filter(|e| *e <= 12);
+        let decoded = end.and_then(|e| {
+            let name = &rest[1..e];
+            let c = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => {
+                    let n = if let Some(h) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+                        u32::from_str_radix(h, 16).ok()
+                    } else {
+                        name.strip_prefix('#').and_then(|d| d.parse().ok())
+                    };
+                    n.and_then(char::from_u32)
+                }
+            };
+            c.map(|c| (c, e))
+        });
+        match decoded {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &rest[e + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+impl Bookmarks {
+    /// The folder named `name` in `parent`, made if there is none (an
+    /// import made again goes into the folders it made the first time).
+    fn folder_named(&mut self, parent: u64, name: &str, added: u64, got: &mut Imported) -> Option<u64> {
+        let name = clean_name(name);
+        let found = self.items.get(&parent)?.children.iter().copied().find(|c| {
+            let i = &self.items[c];
+            i.folder && i.name == name
+        });
+        if found.is_some() {
+            return found;
+        }
+        let id = self.new_folder(parent, &name, added)?;
+        got.folders += 1;
+        Some(id)
+    }
+
+    /// Bookmarks read from a browser's export (the Netscape bookmark file
+    /// Firefox, Chrome and others write), their folders kept as they are.
+    /// The export's toolbar folder becomes the Toolbar; everything else
+    /// goes into Other Bookmarks (an export's own "Other Bookmarks" folder
+    /// is merged into ours).
+    pub fn import_html(&mut self, html: &str, now: u64) -> Imported {
+        let mut got = Imported::default();
+        let r0 = self.revision;
+        // The folders the export's lists stand for, innermost last (None:
+        // a folder that could not be made, whose contents are skipped).
+        let mut stack: Vec<Option<u64>> = Vec::new();
+        // A heading seen, waiting for the list it names: its folder.
+        let mut pending: Option<Option<u64>> = None;
+        let mut rest = html;
+        while let Some(lt) = rest.find('<') {
+            rest = &rest[lt + 1..];
+            let Some(gt) = rest.find('>') else { break };
+            let tag = &rest[..gt];
+            rest = &rest[gt + 1..];
+            let word = tag.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or("").to_ascii_lowercase();
+            let here = stack.last().copied().unwrap_or(Some(OTHER));
+            match word.as_str() {
+                "dl" => {
+                    // The first list is the export's top; a heading's list is its folder.
+                    let folder = pending.take().unwrap_or(if stack.is_empty() { Some(OTHER) } else { None });
+                    stack.push(folder);
+                }
+                "/dl" => {
+                    stack.pop();
+                    pending = None;
+                }
+                "h1" => {
+                    // The export's title, not a folder.
+                    if let Some(end) = find_close(rest, "</h1>") {
+                        rest = &rest[end + 5..];
+                    }
+                }
+                "h3" => {
+                    let end = find_close(rest, "</h3>").unwrap_or(rest.len());
+                    let name = entities(&rest[..end]);
+                    rest = &rest[(end + 5).min(rest.len())..];
+                    let added = attribute(tag, "add_date").and_then(|d| d.parse().ok()).unwrap_or(now);
+                    let top = stack.len() == 1;
+                    pending = Some(if attribute(tag, "personal_toolbar_folder").is_some_and(|v| v == "true") {
+                        Some(TOOLBAR)
+                    } else if top && attribute(tag, "unfiled_bookmarks_folder").is_some_and(|v| v == "true") {
+                        Some(OTHER)
+                    } else {
+                        here.and_then(|p| self.folder_named(p, &name, added, &mut got))
+                    });
+                    if pending == Some(None) {
+                        got.skipped += 1;
+                    }
+                }
+                "a" => {
+                    let end = find_close(rest, "</a>").unwrap_or(rest.len());
+                    let name = clean_name(&entities(&rest[..end]));
+                    rest = &rest[(end + 4).min(rest.len())..];
+                    let uri = attribute(tag, "href").unwrap_or_default();
+                    let added = attribute(tag, "add_date").and_then(|d| d.parse().ok()).unwrap_or(now);
+                    let Some(folder) = here else {
+                        got.skipped += 1;
+                        continue;
+                    };
+                    let there = self.items[&folder].children.iter().any(|c| {
+                        let i = &self.items[c];
+                        !i.folder && i.uri == uri && i.name == name
+                    });
+                    if there {
+                        got.already += 1;
+                        continue;
+                    }
+                    let last = self.last_folder;
+                    match self.add(Some(folder), &name, &uri, added) {
+                        Some(_) => got.bookmarks += 1,
+                        None => got.skipped += 1,
+                    }
+                    // An import doesn't choose where the star saves.
+                    self.last_folder = last;
+                }
+                _ => {}
+            }
+        }
+        // One change, however many items: a reader starts over once.
+        if self.revision != r0 {
+            self.revision = r0 + 1;
+        }
+        got
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,5 +799,138 @@ mod tests {
             assert_eq!(b.in_order().len(), b.len() + 2);
             assert_eq!(Bookmarks::parse(&b.text()).text(), b.text());
         }
+    }
+    const EXPORT: &str = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<!-- This is an automatically generated file. -->
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE>
+<H1>Bookmarks Menu</H1>
+
+<DL><p>
+    <DT><A HREF="https://menu.example/" ADD_DATE="1600000000" LAST_MODIFIED="1600000001">On the menu</A>
+    <DT><H3 ADD_DATE="1600000002" LAST_MODIFIED="1600000003" PERSONAL_TOOLBAR_FOLDER="true">Bookmarks Toolbar</H3>
+    <DL><p>
+        <DT><A HREF="https://mail.example/?a=1&amp;b=2" ADD_DATE="1600000004">Mail &amp; more</A>
+        <DT><H3 ADD_DATE="1600000005">Radio</H3>
+        <DL><p>
+            <DT><A HREF="https://qrz.example/" ADD_DATE="1600000006">QRZ &#8212; lookup</A>
+            <DT><A HREF="javascript:void(document.title)">A bookmarklet</A>
+            <DT><H3>Antennas</H3>
+            <DL><p>
+                <DT><A HREF="https://ant.example/" ICON="data:image/png;base64,iVBOR&gt;">Antenna</A>
+            </DL><p>
+        </DL><p>
+        <HR>
+        <DT><A HREF="place:sort=8&maxResults=10">Most Visited</A>
+    </DL><p>
+    <DT><H3 ADD_DATE="1600000007" UNFILED_BOOKMARKS_FOLDER="true">Other Bookmarks</H3>
+    <DL><p>
+        <DT><A HREF="file:///home/me/notes.html">Notes</A>
+        <DD>A description, not a bookmark
+    </DL><p>
+</DL>
+"#;
+
+    #[test]
+    fn a_firefox_export_imported_as_its_folders_are() {
+        let mut b = Bookmarks::default();
+        let got = b.import_html(EXPORT, 99);
+        assert_eq!(got, Imported { bookmarks: 5, folders: 2, already: 0, skipped: 2 });
+        assert_eq!(names(&b, TOOLBAR), ["Mail & more", "Radio"]);
+        assert_eq!(names(&b, OTHER), ["On the menu", "Notes"]);
+        let radio = b.get(TOOLBAR).unwrap().children[1];
+        assert_eq!(names(&b, radio), ["QRZ \u{2014} lookup", "Antennas"]);
+        let mail = b.get(b.get(TOOLBAR).unwrap().children[0]).unwrap();
+        assert_eq!(mail.uri, "https://mail.example/?a=1&b=2");
+        assert_eq!(mail.added, 1_600_000_004);
+        let notes = b.get(b.get(OTHER).unwrap().children[1]).unwrap();
+        assert_eq!(notes.added, 99, "no date: when imported");
+        assert_eq!(b.last_folder(), OTHER, "an import doesn't move where the star saves");
+    }
+
+    #[test]
+    fn an_import_made_twice_adds_nothing_more() {
+        let mut b = Bookmarks::default();
+        b.import_html(EXPORT, 1);
+        let text = b.text();
+        let r = b.revision();
+        let got = b.import_html(EXPORT, 2);
+        assert_eq!(got, Imported { bookmarks: 0, folders: 0, already: 5, skipped: 2 });
+        assert_eq!(b.text(), text);
+        assert_eq!(b.revision(), r, "nothing changed");
+    }
+
+    #[test]
+    fn an_import_moves_the_revision_once() {
+        let mut b = Bookmarks::default();
+        let r = b.revision();
+        b.import_html(EXPORT, 1);
+        assert_eq!(b.revision(), r + 1);
+    }
+
+    #[test]
+    fn entities_decoded_and_broken_ones_left() {
+        assert_eq!(entities("a &amp; b &lt;c&gt; &#65;&#x42; &nope; & end"), "a & b <c> AB &nope; & end");
+        assert_eq!(entities("&#1114112;"), "&#1114112;", "past the last character");
+        assert_eq!(attribute(r#"A HREF="x" DATA-HREF="y""#, "href").as_deref(), Some("x"));
+        assert_eq!(attribute(r#"A DATA-HREF="y" HREF='z'"#, "href").as_deref(), Some("z"));
+        assert_eq!(attribute("A HREF=bare ADD_DATE=1", "href").as_deref(), Some("bare"));
+        assert_eq!(attribute("A", "href"), None);
+    }
+
+    #[test]
+    fn broken_exports_never_panic() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..2000 {
+            let mut text = EXPORT.as_bytes().to_vec();
+            for _ in 0..(next() % 8) {
+                if text.is_empty() {
+                    break;
+                }
+                let at = (next() % text.len() as u64) as usize;
+                match next() % 3 {
+                    0 => {
+                        text.remove(at);
+                    }
+                    1 => text.insert(at, b"<>&;\"'/ \xc3"[(next() % 9) as usize]),
+                    _ => text.truncate(at),
+                }
+            }
+            let mut b = Bookmarks::default();
+            b.import_html(&String::from_utf8_lossy(&text), 1);
+            assert_eq!(Bookmarks::parse(&b.text()).text(), b.text());
+        }
+        // Lists opened and never closed, deeper than folders go.
+        let deep = "<DL>".to_string() + &"<DT><H3>f</H3><DL>".repeat(40) + "<DT><A HREF=\"https://a.example/\">a</A>";
+        let mut b = Bookmarks::default();
+        let got = b.import_html(&deep, 1);
+        assert_eq!(got.folders, MAX_DEPTH - 1);
+        assert_eq!(got.bookmarks, 0);
+        assert!(got.skipped > 0);
+    }
+
+    /// A real export, when there is one to read: VERGENCE_BOOKMARKS_HTML=<file>
+    /// cargo test -p vergence-web -- --ignored real_export
+    #[test]
+    #[ignore]
+    fn a_real_export() {
+        let Some(path) = std::env::var_os("VERGENCE_BOOKMARKS_HTML") else { return };
+        let html = std::fs::read_to_string(path).unwrap();
+        let mut b = Bookmarks::default();
+        let got = b.import_html(&html, 1);
+        let deepest = b.in_order().iter().map(|i| b.depth(i.id)).max().unwrap_or(0);
+        println!(
+            "{got:?}, {} items, {} in the toolbar, deepest {deepest}",
+            b.len(),
+            b.get(TOOLBAR).unwrap().children.len()
+        );
+        assert_eq!(Bookmarks::parse(&b.text()).text(), b.text());
+        assert_eq!(b.import_html(&html, 2).bookmarks, 0);
     }
 }

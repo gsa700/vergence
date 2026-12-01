@@ -386,7 +386,8 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(54) {
+        match rng.below(55) {
+            54 => WebRequest::ImportBookmarks { path: rng.string(80) },
             48 => WebRequest::Bookmarks { from: rng.next() as u32 },
             49 => WebRequest::AddBookmark { folder: rng.next(), name: rng.string(40), uri: rng.string(80) },
             50 => WebRequest::EditBookmark { id: rng.next(), name: rng.string(40), uri: rng.string(80) },
@@ -478,7 +479,14 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(38) {
+        match rng.below(39) {
+            38 => WebEvent::Imported {
+                bookmarks: rng.next() as u32,
+                folders: rng.next() as u32,
+                already: rng.next() as u32,
+                skipped: rng.next() as u32,
+                error: rng.string(40),
+            },
             36 => WebEvent::Bookmarks {
                 revision: rng.next(),
                 total: rng.next() as u32,

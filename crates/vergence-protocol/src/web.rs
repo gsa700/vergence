@@ -683,6 +683,11 @@ pub enum WebRequest {
         parent: u64,
         name: String,
     },
+    /// Bookmarks imported from another browser's export at `path` (an HTML
+    /// bookmark file), answered by [`WebEvent::Imported`].
+    ImportBookmarks {
+        path: String,
+    },
 }
 
 impl WebRequest {
@@ -697,7 +702,8 @@ impl WebRequest {
             | WebRequest::EditBookmark { .. }
             | WebRequest::MoveBookmark { .. }
             | WebRequest::RemoveBookmark { .. }
-            | WebRequest::NewFolder { .. } => 15,
+            | WebRequest::NewFolder { .. }
+            | WebRequest::ImportBookmarks { .. } => 15,
             _ => OLDEST,
         }
     }
@@ -851,6 +857,10 @@ pub enum WebEvent {
     /// The bookmarks changed (version 15), told to every program: those
     /// showing them ask again.
     BookmarksChanged { revision: u64 },
+    /// What an import brought in (version 15): bookmarks and folders added,
+    /// those already there, and those left out (bookmarklets, queries, past
+    /// the limits); or why it could not read the file (`error`).
+    Imported { bookmarks: u32, folders: u32, already: u32, skipped: u32, error: String },
 }
 
 impl WebEvent {
@@ -859,7 +869,7 @@ impl WebEvent {
     pub fn since(&self) -> u32 {
         match self {
             WebEvent::NoHistory { .. } => 14,
-            WebEvent::Bookmarks { .. } | WebEvent::BookmarksChanged { .. } => 15,
+            WebEvent::Bookmarks { .. } | WebEvent::BookmarksChanged { .. } | WebEvent::Imported { .. } => 15,
             _ => OLDEST,
         }
     }
@@ -922,6 +932,7 @@ mod op {
     pub const MOVE_BOOKMARK: u16 = 51;
     pub const REMOVE_BOOKMARK: u16 = 52;
     pub const NEW_FOLDER: u16 = 53;
+    pub const IMPORT_BOOKMARKS: u16 = 54;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -961,6 +972,7 @@ mod op {
     pub const NO_HISTORY: u16 = 135;
     pub const BOOKMARKS: u16 = 136;
     pub const BOOKMARKS_CHANGED: u16 = 137;
+    pub const IMPORTED: u16 = 138;
 }
 
 impl WebRequest {
@@ -1137,6 +1149,11 @@ impl WebRequest {
                 e.u64(*parent).str(name);
                 e
             }
+            WebRequest::ImportBookmarks { path } => {
+                let mut e = Encoder::frame(op::IMPORT_BOOKMARKS);
+                e.str(path);
+                e
+            }
             WebRequest::Watch { view, part } => {
                 let mut e = Encoder::frame(op::WATCH);
                 e.u32(*view).bool(*part);
@@ -1255,6 +1272,7 @@ impl WebRequest {
             op::MOVE_BOOKMARK => WebRequest::MoveBookmark { id: d.u64()?, folder: d.u64()?, index: d.u32()? },
             op::REMOVE_BOOKMARK => WebRequest::RemoveBookmark { id: d.u64()? },
             op::NEW_FOLDER => WebRequest::NewFolder { parent: d.u64()?, name: d.str()? },
+            op::IMPORT_BOOKMARKS => WebRequest::ImportBookmarks { path: d.str()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1426,6 +1444,11 @@ impl WebEvent {
             WebEvent::BookmarksChanged { revision } => {
                 let mut e = Encoder::frame(op::BOOKMARKS_CHANGED);
                 e.u64(*revision);
+                e
+            }
+            WebEvent::Imported { bookmarks, folders, already, skipped, error } => {
+                let mut e = Encoder::frame(op::IMPORTED);
+                e.u32(*bookmarks).u32(*folders).u32(*already).u32(*skipped).str(error);
                 e
             }
             WebEvent::Watches { watches } => {
@@ -1742,6 +1765,13 @@ impl WebEvent {
                 WebEvent::Bookmarks { revision, total, from, last_folder, items }
             }
             op::BOOKMARKS_CHANGED => WebEvent::BookmarksChanged { revision: d.u64()? },
+            op::IMPORTED => WebEvent::Imported {
+                bookmarks: d.u32()?,
+                folders: d.u32()?,
+                already: d.u32()?,
+                skipped: d.u32()?,
+                error: d.str()?,
+            },
             op::WATCHES => {
                 let n = d.count(46)?;
                 if n > MAX_WATCHES {
@@ -1787,6 +1817,7 @@ impl WebEvent {
             | WebEvent::Watches { .. }
             | WebEvent::Bookmarks { .. }
             | WebEvent::BookmarksChanged { .. }
+            | WebEvent::Imported { .. }
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Watching { view, .. } | WebEvent::MayUnload { view, .. } | WebEvent::NoHistory { view, .. } => {
                 Some(*view)
@@ -2079,6 +2110,7 @@ mod tests {
             WebRequest::MoveBookmark { id: 3, folder: BOOKMARKS_TOOLBAR, index: u32::MAX },
             WebRequest::RemoveBookmark { id: 3 },
             WebRequest::NewFolder { parent: BOOKMARKS_OTHER, name: "Work".into() },
+            WebRequest::ImportBookmarks { path: "/home/u/Downloads/bookmarks.html".into() },
         ]
     }
 
@@ -2250,6 +2282,8 @@ mod tests {
                 ],
             },
             WebEvent::BookmarksChanged { revision: 8 },
+            WebEvent::Imported { bookmarks: 802, folders: 70, already: 0, skipped: 3, error: String::new() },
+            WebEvent::Imported { bookmarks: 0, folders: 0, already: 0, skipped: 0, error: "no such file".into() },
             WebEvent::Watches {
                 watches: vec![WatchInfo {
                     id: 4,
