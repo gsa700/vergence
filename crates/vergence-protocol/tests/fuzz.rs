@@ -471,9 +471,10 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(35) {
+        match rng.below(36) {
             32 => WebEvent::Watching { view, watch: rng.next(), part: rng.string(40), error: rng.string(20) },
             34 => WebEvent::MayUnload { view, ok: rng.below(2) == 0 },
+            35 => WebEvent::NoHistory { view, back: rng.below(2) == 0 },
             33 => WebEvent::Watches {
                 watches: (0..rng.below(3))
                     .map(|_| WatchInfo {

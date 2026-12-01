@@ -291,6 +291,7 @@ fn main() {
                         l
                     }
                     WebEvent::MayUnload { ok, .. } => format!("mayunload {ok}"),
+                    WebEvent::NoHistory { back, .. } => format!("nohistory {}", if back { "back" } else { "forward" }),
                     WebEvent::Watching { watch, part, error, .. } => {
                         if error.is_empty() {
                             format!("watching {watch} {part}")

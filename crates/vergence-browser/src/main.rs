@@ -155,6 +155,25 @@ struct Tab {
     /// Its page unloaded, long in back: the address and title it had, loaded
     /// again when the tab comes to the front.
     unloaded: Option<(String, String)>,
+    /// Its page was opened from its start page: Back past the page's own
+    /// history goes to the start page; and from there, Forward to the page
+    /// again (kept behind it), while `start_ahead`.
+    from_start: bool,
+    start_ahead: bool,
+}
+
+impl Tab {
+    /// Something opened in it from the address field, a trail or a watch: no
+    /// longer the start page, and Back past the page leads to it again. A
+    /// page opened on the start page reached by Back starts afresh there (no
+    /// Forward to the page it replaced).
+    fn leave_start(&mut self) {
+        if self.start {
+            self.from_start = true;
+        }
+        self.start = false;
+        self.start_ahead = false;
+    }
 }
 
 struct Navigate {
@@ -196,6 +215,9 @@ struct Navigate {
     kept_at: Option<std::time::Instant>,
     /// The look at tabs long in back is due (timer::UNLOAD).
     unload_armed: bool,
+    /// The mouse's forward button was pressed over the start page (acted on
+    /// in saw_changed).
+    side_forward: bool,
     /// What the settings window and this one share.
     link: settings::Shared,
     /// The start page's Privacy Report is opened to its sites; Protection
@@ -239,6 +261,7 @@ impl Navigate {
             fullscreen_at: None,
             kept_at: None,
             unload_armed: false,
+            side_forward: false,
             link: settings::Link::new(),
             sites_open: false,
             just_on: false,
@@ -384,6 +407,8 @@ impl Navigate {
             back_since: Cell::new(None),
             asking_unload: Cell::new(false),
             unloaded: None,
+            from_start: false,
+            start_ahead: false,
         });
         if front {
             self.front = id;
@@ -1019,13 +1044,71 @@ impl Navigate {
     /// back cost next to nothing); told only when it changes.
     fn show_front(&self) {
         for t in &self.tabs {
-            let shown = t.id == self.front;
+            let shown = t.id == self.front && !t.start;
             if t.shown.get() != Some(shown) {
                 t.shown.set(Some(shown));
                 t.web.set_shown(shown);
                 t.back_since.set((!shown).then(std::time::Instant::now));
             }
         }
+    }
+
+    /// Whether Back goes anywhere: the page's own history, or the start page
+    /// it was opened from.
+    fn can_back(&self) -> bool {
+        self.front_tab().is_some_and(|t| !t.start && (t.web.facts().back || t.from_start))
+    }
+
+    /// Whether Forward goes anywhere: from the start page to the page kept
+    /// behind it, or the page's own history.
+    fn can_forward(&self) -> bool {
+        self.front_tab().is_some_and(|t| if t.start { t.start_ahead } else { t.web.facts().forward })
+    }
+
+    /// Back: in the page's history; past its start, to the start page it was
+    /// opened from (the page kept behind it, for Forward).
+    fn go_back(&mut self) {
+        let front = self.front;
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) else { return };
+        if t.start {
+            return;
+        }
+        if t.web.facts().back {
+            t.web.back();
+            return;
+        }
+        if !t.from_start {
+            return;
+        }
+        t.start = true;
+        t.start_ahead = true;
+        t.web.take_keys(false);
+        t.web.blocked_report();
+        t.web.trails("");
+        t.web.watches();
+        self.address.clear();
+        self.typing = true;
+        self.to_address = true;
+        self.panel = false;
+        self.show_front();
+    }
+
+    /// Forward: from the start page to the page kept behind it, else in the
+    /// page's history.
+    fn go_forward(&mut self) {
+        let front = self.front;
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) else { return };
+        if t.start {
+            if t.start_ahead {
+                t.start = false;
+                t.start_ahead = false;
+                t.web.take_keys(true);
+                self.show_front_address();
+                self.show_front();
+            }
+            return;
+        }
+        t.web.forward();
     }
 
     /// Tab `id` brought to the front.
@@ -1116,8 +1199,8 @@ impl Navigate {
     fn update_for(&mut self, message: Msg, window: &mut Window) {
         let web = self.front_tab().map(|t| t.web.clone());
         match message {
-            Msg::Back => web.iter().for_each(WebView::back),
-            Msg::Forward => web.iter().for_each(WebView::forward),
+            Msg::Back => self.go_back(),
+            Msg::Forward => self.go_forward(),
             Msg::Reload => web.iter().for_each(WebView::reload),
             Msg::Stop => web.iter().for_each(WebView::stop),
             Msg::Address(a) => {
@@ -1132,7 +1215,7 @@ impl Navigate {
                 let uri = to_uri(&self.address);
                 let front = self.front;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
-                    tab.start = false;
+                    tab.leave_start();
                 }
                 if let Some(w) = web {
                     w.load(&uri);
@@ -1167,7 +1250,7 @@ impl Navigate {
                 self.leave_start();
                 let front = self.front;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
-                    tab.start = false;
+                    tab.leave_start();
                     tab.web.resume_trail(id);
                     tab.web.take_keys(true);
                 }
@@ -1217,7 +1300,7 @@ impl Navigate {
                 self.leave_start();
                 let front = self.front;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
-                    tab.start = false;
+                    tab.leave_start();
                     tab.web.load(&uri);
                     tab.web.take_keys(true);
                 }
@@ -1365,7 +1448,8 @@ impl Program for Navigate {
     }
 
     fn title(&self) -> String {
-        match self.front_tab().map(|t| t.web.facts().title).filter(|t| !t.is_empty()) {
+        // The start page is Navigate's own, whatever page waits behind it.
+        match self.front_tab().filter(|t| !t.start).map(|t| t.web.facts().title).filter(|t| !t.is_empty()) {
             Some(t) => format!("{t} — {NAME}"),
             None => NAME.into(),
         }
@@ -1441,8 +1525,8 @@ impl Program for Navigate {
         let loading = facts.progress.1;
         let tools = vec![
             toolbar::group(vec![
-                tool(Icon::Back, "Back", facts.back.then_some(Msg::Back)),
-                tool(Icon::Forward, "Forward", facts.forward.then_some(Msg::Forward)),
+                tool(Icon::Back, "Back", self.can_back().then_some(Msg::Back)),
+                tool(Icon::Forward, "Forward", self.can_forward().then_some(Msg::Forward)),
                 if loading {
                     tool(Icon::Remove, "Stop", Some(Msg::Stop))
                 } else {
@@ -1607,6 +1691,7 @@ impl Program for Navigate {
         let mut flooded = false;
         let mut flooded_downloads = false;
         let mut unload = Vec::new();
+        let mut to_start = Vec::new();
         let front = self.front;
         for tab in &mut self.tabs {
             for e in tab.web.take_events() {
@@ -1654,6 +1739,11 @@ impl Program for Navigate {
                         }
                         tab.opened.push(now);
                         open.push((uri, behind || tab.id != front));
+                    }
+                    // The mouse's back button where the page's history ends: its
+                    // start page, if it was opened from there.
+                    WebEvent::NoHistory { back: true, .. } if tab.from_start && !tab.start => {
+                        to_start.push(tab.id);
                     }
                     WebEvent::MayUnload { ok, .. } => {
                         tab.asking_unload.set(false);
@@ -1778,6 +1868,11 @@ impl Program for Navigate {
         for id in unload {
             self.unload_tab(id);
         }
+        for id in to_start {
+            if id == self.front {
+                self.go_back();
+            }
+        }
         self.arm_unload(window);
         self.check_fullscreen(window);
         if asked {
@@ -1817,6 +1912,13 @@ impl Program for Navigate {
         match input {
             // Closed in the state alone, the panel stayed drawn until something
             // else made the view again: it is made again now.
+            // The mouse's side buttons over the start page (the page's own
+            // are the page's): Forward to the page kept behind it.
+            Input::Button { button: vergence_ui::Button::Other(0x114), pressed: true, .. }
+                if self.front_tab().is_some_and(|t| t.start && t.start_ahead) =>
+            {
+                self.side_forward = true;
+            }
             Input::Focus(false) if self.panel => {
                 self.panel = false;
                 self.panel_closed = true;
@@ -1851,6 +1953,10 @@ impl Program for Navigate {
     }
 
     fn saw_changed(&mut self) -> bool {
+        if std::mem::take(&mut self.side_forward) {
+            self.go_forward();
+            return true;
+        }
         std::mem::take(&mut self.panel_closed)
     }
 

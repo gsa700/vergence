@@ -72,7 +72,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -762,6 +762,21 @@ pub enum WebEvent {
     Watches { watches: Vec<WatchInfo> },
     /// The answer to MayUnload (version 13).
     MayUnload { view: u32, ok: bool },
+    /// The person asked to go back (or forward) where the page's own history
+    /// goes no further (the mouse's side button in the page) (version 14):
+    /// the program may have somewhere of its own (a browser's start page).
+    NoHistory { view: u32, back: bool },
+}
+
+impl WebEvent {
+    /// The oldest version of the program's side that understands this event
+    /// (sent to an older one, it would end the connection).
+    pub fn since(&self) -> u32 {
+        match self {
+            WebEvent::NoHistory { .. } => 14,
+            _ => OLDEST,
+        }
+    }
 }
 
 /// The most sites a [`WebEvent::BlockedReport`] names.
@@ -850,6 +865,7 @@ mod op {
     pub const WATCHING: u16 = 132;
     pub const WATCHES: u16 = 133;
     pub const MAY_UNLOAD_ANSWER: u16 = 134;
+    pub const NO_HISTORY: u16 = 135;
 }
 
 impl WebRequest {
@@ -1256,6 +1272,11 @@ impl WebEvent {
                 e.u32(*view).bool(*ok);
                 e
             }
+            WebEvent::NoHistory { view, back } => {
+                let mut e = Encoder::frame(op::NO_HISTORY);
+                e.u32(*view).bool(*back);
+                e
+            }
             WebEvent::Watches { watches } => {
                 let mut e = Encoder::frame(op::WATCHES);
                 e.count(watches.len().min(MAX_WATCHES));
@@ -1537,6 +1558,7 @@ impl WebEvent {
             }
             op::WATCHING => WebEvent::Watching { view: d.u32()?, watch: d.u64()?, part: d.str()?, error: d.str()? },
             op::MAY_UNLOAD_ANSWER => WebEvent::MayUnload { view: d.u32()?, ok: d.bool()? },
+            op::NO_HISTORY => WebEvent::NoHistory { view: d.u32()?, back: d.bool()? },
             op::WATCHES => {
                 let n = d.count(46)?;
                 if n > MAX_WATCHES {
@@ -1581,7 +1603,9 @@ impl WebEvent {
             | WebEvent::Trails { .. }
             | WebEvent::Watches { .. }
             | WebEvent::MyFilters { .. } => None,
-            WebEvent::Watching { view, .. } | WebEvent::MayUnload { view, .. } => Some(*view),
+            WebEvent::Watching { view, .. } | WebEvent::MayUnload { view, .. } | WebEvent::NoHistory { view, .. } => {
+                Some(*view)
+            }
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -2007,6 +2031,7 @@ mod tests {
             WebEvent::Watching { view: 1, watch: 4, part: "$1,099.99".into(), error: String::new() },
             WebEvent::Watching { view: 1, watch: 0, part: String::new(), error: "nothing is selected".into() },
             WebEvent::MayUnload { view: 1, ok: true },
+            WebEvent::NoHistory { view: 1, back: true },
             WebEvent::Watches {
                 watches: vec![WatchInfo {
                     id: 4,

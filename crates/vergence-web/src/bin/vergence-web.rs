@@ -64,8 +64,10 @@ struct Program {
     stream: UnixStream,
     reader: FrameReader,
     app_id: String,
-    /// Said hello and agreed a version.
+    /// Said hello and agreed a version, and which (events newer than it are
+    /// not sent).
     welcomed: bool,
+    version: u32,
 }
 
 /// What a view last told its program, to send only what changed.
@@ -380,6 +382,11 @@ fn now_secs() -> u64 {
 impl Service {
     fn send(&mut self, program: u64, e: &WebEvent) {
         let Some(p) = self.programs.get(&program) else { return };
+        // An event the program's version does not know would end its
+        // connection: not sent (Welcome itself goes before a version is set).
+        if p.welcomed && p.version < e.since() {
+            return;
+        }
         let e = fit(e.clone());
         let Ok(bytes) = e.encode() else {
             eprintln!("vergence-web: an event too large to tell was not told");
@@ -406,6 +413,7 @@ impl Service {
                 Some(version) => {
                     if let Some(p) = self.programs.get_mut(&program) {
                         p.welcomed = true;
+                        p.version = version;
                         p.app_id = app_id;
                     }
                     self.send(program, &WebEvent::Welcome { version });
@@ -1763,6 +1771,7 @@ impl Service {
                 | Change::Blocked(id, _)
                 | Change::Fullscreen(id, _)
                 | Change::MediaUnsupported(id, ..)
+                | Change::NoHistory(id, _)
                 | Change::WatchText(id, _) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
@@ -1816,6 +1825,7 @@ impl Service {
                     }
                 }
                 Change::Fullscreen(_, on) => out.push((program, WebEvent::Fullscreen { view, on })),
+                Change::NoHistory(_, back) => out.push((program, WebEvent::NoHistory { view, back })),
                 Change::MediaUnsupported(_, kind, src, playable) => {
                     out.push((program, WebEvent::MediaUnsupported { view, src, kind, playable }))
                 }
@@ -2461,7 +2471,13 @@ fn main() {
                     let pfd = stream.as_raw_fd();
                     s.programs.insert(
                         id,
-                        Program { stream, reader: FrameReader::new(), app_id: String::new(), welcomed: false },
+                        Program {
+                            stream,
+                            reader: FrameReader::new(),
+                            app_id: String::new(),
+                            welcomed: false,
+                            version: 0,
+                        },
                     );
                     (id, pfd)
                 };

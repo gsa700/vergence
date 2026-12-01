@@ -174,6 +174,9 @@ pub enum Change {
     /// Our watcher's words from a page (watches.rs): a selection's path and
     /// text, or a watched page's text.
     WatchText(usize, String),
+    /// The mouse's side button asked for back (true) or forward where the
+    /// page's history goes no further.
+    NoHistory(usize, bool),
     /// A download waiting for a destination.
     Download(page::Download),
     /// A download's progress, by [`page::Download::id`].
@@ -579,18 +582,19 @@ impl WebView {
         }
         // The mouse's side buttons (BTN_SIDE, BTN_EXTRA) go back and forward
         // in the page's history, as in every browser; WebKit leaves them to us.
-        match evdev {
-            0x113 => {
-                return if pressed {
-                    self.back()
-                };
+        // Where its history goes no further, the program is told (it may
+        // have somewhere of its own to go: a browser's start page).
+        if matches!(evdev, 0x113 | 0x114) {
+            if pressed {
+                let back = evdev == 0x113;
+                let (can_back, can_forward) = self.history();
+                match (back, can_back, can_forward) {
+                    (true, true, _) => self.back(),
+                    (false, _, true) => self.forward(),
+                    _ => push_change(Change::NoHistory(self.web as usize, back)),
+                }
             }
-            0x114 => {
-                return if pressed {
-                    self.forward()
-                };
-            }
-            _ => {}
+            return;
         }
         let Some(button) = wpe_button(evdev) else { return };
         let bit = wpe_enum::MODIFIER_BUTTON1 << (button.min(5) - 1);
