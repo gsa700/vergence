@@ -2382,9 +2382,12 @@ impl Server {
 
     /// Whether native client `client` owns the window with the keyboard: the
     /// rule for both ends of the clipboard (§7.3, read only on the user's
-    /// paste or by the focused app).
+    /// paste or by the focused app). While a page embedded in that window
+    /// has its keys (a browser's), the window's own program may too: its
+    /// menu's Copy Link is the person's, in the window they are in.
     fn native_has_keyboard(&self, client: u32) -> bool {
-        clipboard_allowed(self.keyboard_window().and_then(|w| w.native().map(|n| n.key_client())), client)
+        let w = self.keyboard_window().and_then(|w| w.native().map(|n| (n.key_client(), n.client)));
+        clipboard_allowed(w, client)
     }
 
     /// The server puts text on the clipboard itself (Copy or Cut in the app
@@ -2554,8 +2557,11 @@ impl Server {
 
 /// The clipboard rule as a plain function: `keyboard` is the native client
 /// whose window has the keyboard, if any.
-fn clipboard_allowed(keyboard: Option<u32>, client: u32) -> bool {
-    keyboard == Some(client)
+/// The clipboard's rule (§7.3): the client the keys go to, or the program
+/// whose window it is (a page embedded there has the keys) — `keyboard`
+/// is the window with the keyboard's (keys' client, its own), if native.
+fn clipboard_allowed(keyboard: Option<(u32, u32)>, client: u32) -> bool {
+    keyboard.is_some_and(|(keys, host)| keys == client || host == client)
 }
 
 #[cfg(test)]
@@ -2605,9 +2611,14 @@ mod tests {
 
     #[test]
     fn clipboard_is_only_for_the_client_with_the_keyboard() {
-        assert!(clipboard_allowed(Some(7), 7));
-        assert!(!clipboard_allowed(Some(7), 8), "another client's window has the keyboard");
+        assert!(clipboard_allowed(Some((7, 7)), 7));
+        assert!(!clipboard_allowed(Some((7, 7)), 8), "another client's window has the keyboard");
         assert!(!clipboard_allowed(None, 7), "a Wayland or X window, or none, has the keyboard");
+        // A browser's window, its page (the web service, 9) with the keys:
+        // the page and the browser itself (its menu's Copy Link), no one else.
+        assert!(clipboard_allowed(Some((9, 7)), 9));
+        assert!(clipboard_allowed(Some((9, 7)), 7));
+        assert!(!clipboard_allowed(Some((9, 7)), 8));
     }
 
     #[test]
