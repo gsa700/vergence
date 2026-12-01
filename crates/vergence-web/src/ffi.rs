@@ -522,7 +522,7 @@ impl Gpu {
     /// frames come from the GPU the server draws the screens with.
     /// None: no GPU, and WebKit draws on the processor.
     pub fn open() -> Option<Gpu> {
-        use std::os::fd::IntoRawFd;
+        use std::os::fd::{FromRawFd, IntoRawFd};
         let gbm = open_lib("libgbm.so.1")?;
         let egl = open_lib("libEGL.so.1")?;
         // SAFETY: the C functions of these names (gbm.h, EGL 1.5).
@@ -530,6 +530,8 @@ impl Gpu {
             unsafe { std::mem::transmute(sym(gbm, "gbm_create_device")?) };
         let get_platform_display: unsafe extern "C" fn(u32, GPointer, *const isize) -> GPointer =
             unsafe { std::mem::transmute(sym(egl, "eglGetPlatformDisplay")?) };
+        let destroy_device: unsafe extern "C" fn(GPointer) =
+            unsafe { std::mem::transmute(sym(gbm, "gbm_device_destroy")?) };
         for n in vergence_protocol::render_nodes() {
             let path = format!("/dev/dri/renderD{n}");
             let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
@@ -538,6 +540,8 @@ impl Gpu {
             // SAFETY: a descriptor we own; results checked.
             let device = unsafe { create_device(fd) };
             if device.is_null() {
+                // SAFETY: ours, given to nothing.
+                drop(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) });
                 continue;
             }
             // SAFETY: a GBM device just made.
@@ -548,6 +552,13 @@ impl Gpu {
                     render_node: CString::new(path).ok()?,
                     primary_node: primary_for(n),
                 });
+            }
+            // No display on this node: its device and descriptor let go
+            // before the next is tried.
+            // SAFETY: the device just made, then the descriptor it was given.
+            unsafe {
+                destroy_device(device);
+                drop(std::os::fd::OwnedFd::from_raw_fd(fd));
             }
         }
         None

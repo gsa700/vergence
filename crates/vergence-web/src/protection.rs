@@ -449,6 +449,38 @@ fn js_string(s: &str) -> String {
     out
 }
 
+/// What a page's remembered permissions are kept under: its own host (never
+/// a parent site a setting names, as github.io: its pages are other people's),
+/// with its port when not the scheme's own; HTTPS only, or this machine over
+/// HTTP (a secure origin to browsers too); "" otherwise: a page over HTTP is
+/// asked every time, its answer could be anyone's on the network.
+pub fn permission_key(uri: &str) -> String {
+    let (rest, default_port) = if let Some(r) = uri.strip_prefix("https://") {
+        (r, "443")
+    } else if let Some(r) = uri.strip_prefix("http://")
+        && matches!(host_of(uri).as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1")
+    {
+        (r, "80")
+    } else {
+        return String::new();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host_of(uri);
+    if host.is_empty() {
+        return String::new();
+    }
+    let port = authority
+        .rsplit_once(':')
+        .map(|(_, p)| p)
+        .filter(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()) && *p != default_port);
+    let Some(name) = site_name(&host) else { return String::new() };
+    match port {
+        Some(p) if !name.ends_with(']') || authority.ends_with(&format!("]:{p}")) => format!("{name}:{p}"),
+        _ => name,
+    }
+}
+
 /// A site's name as the settings keep it: lowercase, no `www.`; None if it
 /// is not a name.
 pub fn site_name(s: &str) -> Option<String> {
@@ -756,6 +788,17 @@ pub fn fetch(address: &str, headers: &[(String, String)]) -> Result<Fetched, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permissions_are_kept_by_origin() {
+        assert_eq!(permission_key("https://www.Maps.Example/a"), "maps.example");
+        assert_eq!(permission_key("https://maps.example:443/a"), "maps.example");
+        assert_eq!(permission_key("https://maps.example:8443/a"), "maps.example:8443");
+        assert_eq!(permission_key("https://u:pw@maps.example/a"), "maps.example");
+        assert_eq!(permission_key("http://maps.example/a"), "", "never over HTTP");
+        assert_eq!(permission_key("http://127.0.0.1:8000/a"), "127.0.0.1:8000", "this machine is");
+        assert_eq!(permission_key("file:///home/u/a.html"), "");
+    }
 
     #[test]
     fn a_domain_keeps_what_any_of_its_hosts_keeps() {

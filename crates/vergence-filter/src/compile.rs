@@ -220,7 +220,7 @@ fn network(s: &mut Sections, n: &Network) -> Result<(), &'static str> {
     // A block naming no type: one rule, with no types (see step 3).
     if !n.exception && !n.important && n.types.is_none() {
         s.push(1, rule(&base, BLOCK));
-        mixed_sites(s, &base, &n.domains, &[], None);
+        mixed_sites(s, 2, &base, &n.domains, &[], None);
         return Ok(());
     }
     let types = n.types.unwrap_or(Types::DEFAULT);
@@ -237,9 +237,9 @@ fn network(s: &mut Sections, n: &Network) -> Result<(), &'static str> {
                 1
             };
             s.push(step, rule(&t, BLOCK));
-            if step != 10 {
-                mixed_sites(s, &base, &n.domains, &names, context);
-            }
+            // The excluded sites' exception right after, in the same step (an
+            // `$important` block's too: it is the last step, nothing after it).
+            mixed_sites(s, step.max(2), &base, &n.domains, &names, context);
         }
     }
     Ok(())
@@ -248,7 +248,14 @@ fn network(s: &mut Sections, n: &Network) -> Result<(), &'static str> {
 /// A block limited to some sites but not some of theirs (`domain=a.com|
 /// ~b.a.com`): WebKit's trigger takes one or the other, so the block is
 /// for the sites and an exception for the excluded ones follows it.
-fn mixed_sites(s: &mut Sections, base: &Trigger, d: &Domains, types: &[&'static str], context: Option<&'static str>) {
+fn mixed_sites(
+    s: &mut Sections,
+    step: usize,
+    base: &Trigger,
+    d: &Domains,
+    types: &[&'static str],
+    context: Option<&'static str>,
+) {
     if d.include.is_empty() || d.exclude.is_empty() {
         return;
     }
@@ -259,7 +266,7 @@ fn mixed_sites(s: &mut Sections, base: &Trigger, d: &Domains, types: &[&'static 
         unless_domain: Vec::new(),
         ..base.clone()
     };
-    s.push(2, rule(&t, IGNORE));
+    s.push(step, rule(&t, IGNORE));
 }
 
 fn hide(selector: &str) -> String {
@@ -357,6 +364,15 @@ mod tests {
         let important = at("imp\\\\.example");
         let order = [block, exception, page, site_block, generic, generichide, local, elemhide, document, important];
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}\n{r:#?}");
+    }
+
+    #[test]
+    fn an_important_block_spares_its_excluded_sites() {
+        let r = rules("||imp.example^$important,domain=a.com|~b.a.com");
+        let block = r.iter().position(|x| x.contains("imp\\\\.example") && x.contains(r#""type":"block""#)).unwrap();
+        let spare = r.iter().position(|x| x.contains("imp\\\\.example") && x.contains("*b.a.com")).unwrap();
+        assert!(r[spare].contains("ignore-previous-rules"));
+        assert!(spare > block, "the exception follows the block it narrows");
     }
 
     #[test]

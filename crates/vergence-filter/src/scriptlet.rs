@@ -209,7 +209,22 @@ pub fn groups(lists: &[&List]) -> Vec<Group> {
             calls.push(call);
         }
     }
-    by_sites.into_iter().map(|((allow, block), (calls, _))| Group { allow, block, calls }).collect()
+    // Groups with no sites of their own run on every page, each its own
+    // script: at most MAX_GENERIC of them (a crafted list could add thousands,
+    // megabytes injected into every page).
+    let mut generic = 0;
+    by_sites
+        .into_iter()
+        .filter(|((allow, _), _)| {
+            if allow.is_empty() {
+                generic += 1;
+                generic <= MAX_GENERIC
+            } else {
+                true
+            }
+        })
+        .map(|((allow, block), (calls, _))| Group { allow, block, calls })
+        .collect()
 }
 
 /// An exception's reach: everywhere, or these sites.
@@ -223,6 +238,7 @@ type Calls = (Vec<(String, Vec<String>)>, std::collections::HashSet<(String, Vec
 /// not one to follow (its work would grow with each rule).
 const MAX_RULES: usize = 50_000;
 const MAX_SITES: usize = 2_000;
+const MAX_GENERIC: usize = 200;
 
 /// An argument as one field of a line: backslash, tab and line breaks escaped.
 fn escape(s: &str) -> String {

@@ -146,7 +146,9 @@ const editXhr = (matches, edit) => {
     const open = XMLHttpRequest.prototype.open;
     const texts = new WeakMap();
     XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        // Each open a new request: a reused object forgets the last one's.
         if (matches({ url: String(url), method: String(method || 'GET').toUpperCase() })) texts.set(this, null);
+        else texts.delete(this);
         return open.call(this, method, url, ...rest);
     };
     const read = (xhr, raw) => {
@@ -347,6 +349,12 @@ S['no-xhr-if'] = (props) => {
     const send = XMLHttpRequest.prototype.send;
     const stopped = new WeakSet();
     XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        // Each open a new request: a reused object stopped before is a real
+        // one again unless this request matches too.
+        if (stopped.has(this)) {
+            stopped.delete(this);
+            for (const k of ['readyState', 'status', 'statusText', 'responseText', 'response']) delete this[k];
+        }
         if (propsMatch(props, { url: String(url), method: String(method || 'GET').toUpperCase() })) stopped.add(this);
         return open.call(this, method, url, ...rest);
     };

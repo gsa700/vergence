@@ -259,6 +259,17 @@ fn under(host: &str, site: &str) -> bool {
 pub fn ahead_of(web: usize, uri: &str) {
     TABLE.with(|t| {
         let mut t = t.borrow_mut();
+        // Going where Protection is off: the groups held for the page before
+        // let go first (a generic group, or one naming this site too, would
+        // run there otherwise), the watchers kept.
+        let host = crate::protection::host_of(uri);
+        let off = !t.on || t.sites_off.iter().any(|s| under(&host, s));
+        if off && t.added.get(&web).is_some_and(|a| a.iter().any(|&i| i < usize::MAX - 2)) {
+            let Some(&manager) = t.views.get(&web) else { return };
+            // SAFETY: a manager a live view holds (manage(web, None) at its close).
+            unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
+            t.added.insert(web, Default::default());
+        }
         add(&mut t, web, uri);
     });
 }

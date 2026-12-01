@@ -171,7 +171,10 @@ pub fn offered(kinds: &[String]) {
     }
     // The server tells everyone, the one that copied too: our own offer
     // coming back changes nothing.
+    // Taken as the echo once: another program's copy in the same formats
+    // after it is a new copy, not ours again.
     if OURS.with(|o| o.get()) && OFFERED.with(|o| *o.borrow() == kinds) {
+        OURS.with(|o| o.set(false));
         return;
     }
     OURS.with(|o| o.set(false));
@@ -197,6 +200,9 @@ pub fn offered(kinds: &[String]) {
 
 /// What a page here copied, in `kind` (to answer another program's paste).
 pub fn local_bytes(kind: &str) -> Option<Vec<u8>> {
+    if kind.is_empty() {
+        return None;
+    }
     let c = CLIPBOARD.with(|c| c.get());
     if c.is_null() || !OURS.with(|o| o.get()) {
         return None;

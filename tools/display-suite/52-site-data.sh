@@ -94,7 +94,7 @@ EOF
     echo "remember $(ask_of permission) yes" >&9
     check "$(yes_if 'titled notify:granted')" "allowed ($(last_title))"
     check "$(yes_if 'dataed "data 127.0.0.1 keep notifications=allow"')" "the answer told with the site ($(last_data))"
-    check "$(yes_if "grep -q '^permission 127.0.0.1 notifications allow' '$settings'")" "and kept in the settings"
+    check "$(yes_if "grep -q '^permission 127.0.0.1:[0-9]* notifications allow' '$settings'")" "and kept in the settings"
     asked=$(grep -c '^permission ' "$log")
     visit
     titled "cookie=yes stored=yes" >/dev/null

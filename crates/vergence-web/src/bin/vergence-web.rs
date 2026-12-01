@@ -227,6 +227,47 @@ struct Check {
 /// Watches read at once at most (each a page process).
 const CHECKS_AT_ONCE: usize = 2;
 
+unsafe extern "C" {
+    fn poll(fds: *mut PollOut, count: std::ffi::c_ulong, timeout_ms: i32) -> i32;
+}
+
+#[repr(C)]
+struct PollOut {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+/// `bytes` written to a program, waiting up to two seconds in all for room
+/// when its socket is full (a program busy a moment); past that, an error and
+/// the program goes. Without the wait a burst of events (a list to every
+/// program) cut off a program that was only slow, its pages with it.
+fn send_waiting(stream: &std::os::unix::net::UnixStream, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut at = 0;
+    while at < bytes.len() {
+        match (&*stream).write(&bytes[at..]) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(n) => at += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(e);
+                }
+                // POLLOUT is 4 on Linux and FreeBSD.
+                let mut p = PollOut { fd: stream.as_raw_fd(), events: 4, revents: 0 };
+                // SAFETY: one pollfd of ours; the fd is the stream's.
+                unsafe { poll(&mut p, 1, left.as_millis().min(2000) as i32) };
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// What one frame may carry of a list event (the rest of MAX_FRAME is room
 /// for the frame's own fields).
 const LIST_BUDGET: usize = 56 * 1024;
@@ -341,7 +382,7 @@ impl Service {
             eprintln!("vergence-web: an event too large to tell was not told");
             return;
         };
-        if sock::send_all(&p.stream, &bytes, &[]).is_err() {
+        if send_waiting(&p.stream, &bytes).is_err() {
             // Gone or stuck: dropped with its views (on the next read it hangs up).
             let _ = p.stream.shutdown(std::net::Shutdown::Both);
         }
@@ -572,7 +613,20 @@ impl Service {
                 return true;
             }
             WebRequest::ForgetPermission { site, kind } => {
-                if self.guard.settings.permissions.remove(&(site, kind)).is_some() {
+                // The shield names the site it shows; the permission is kept by
+                // the page's origin: both taken back.
+                let mut keys: Vec<String> = self
+                    .views
+                    .values()
+                    .filter(|v| self.site_for(&v.host) == site)
+                    .map(|v| protection::permission_key(&v.web.uri()))
+                    .collect();
+                keys.push(site);
+                let mut changed = false;
+                for k in keys {
+                    changed |= self.guard.settings.permissions.remove(&(k, kind.clone())).is_some();
+                }
+                if changed {
                     self.site_data_changed();
                 }
                 return true;
@@ -1140,6 +1194,13 @@ impl Service {
         if let Some(i) = self.checks.iter().position(|c| c.watch == watch) {
             let c = self.checks.remove(i);
             vergence_web::scriptlets::manage(c.web.id(), None);
+            // The check signed in with the site's cookies and may have been
+            // given new ones: a site set to be forgotten on close is forgotten
+            // again after it, as when a page of it closes.
+            let host = protection::host_of(&c.web.uri());
+            if !host.is_empty() {
+                self.leaving.push((host, Instant::now()));
+            }
         }
     }
 
@@ -1259,6 +1320,7 @@ impl Service {
     fn apply(&mut self, window: u32) {
         let Some(v) = self.views.get_mut(&window) else { return };
         let host = protection::host_of(&v.web.uri());
+        let permission_key = protection::permission_key(&v.web.uri());
         let applies = v.manager.is_some() && self.guard.settings.applies(&host);
         let want = applies && !self.guard.filters.is_empty();
         if let Some(m) = &v.manager
@@ -1274,7 +1336,7 @@ impl Service {
         }
         let site = self.site_for(&host);
         let keep = self.guard.settings.keep_for(&host);
-        let permissions = self.guard.settings.permissions_of(&site);
+        let permissions = self.guard.settings.permissions_of(&permission_key);
         let autoplay = self.guard.settings.autoplay_for(&host);
         let Some(v) = self.views.get_mut(&window) else { return };
         let told = (site.clone(), applies, keep, permissions.clone(), autoplay);
@@ -1516,8 +1578,12 @@ impl Service {
                 if let Some(bytes) = vergence_web::clipboard::local_bytes(&kind)
                     && let Ok(own) = std::sync::Arc::try_unwrap(fd.0)
                 {
+                    // On a thread of its own: a program pasting that reads slowly,
+                    // or never, would otherwise hold every page here still.
                     let mut f = std::fs::File::from(own);
-                    let _ = f.write_all(&bytes);
+                    let _ = std::thread::Builder::new().name("clipboard".into()).spawn(move || {
+                        let _ = f.write_all(&bytes);
+                    });
                 }
             }
             ServerMsg::Window(WinEvent::Modifiers { depressed, locked, .. }) => {
@@ -1606,6 +1672,12 @@ impl Service {
                 }
                 // A watched page's own download: nobody asked for it.
                 Change::Download(d) if d.view().is_some_and(|v| self.checks.iter().any(|k| k.web.id() == v)) => {
+                    d.cancel();
+                    continue;
+                }
+                // A download for a view already closed: nobody to tell, so cancelled
+                // (left, it waited for a place to be saved for good).
+                Change::Download(d) if d.view().is_some_and(|v| !self.views.values().any(|x| x.web.id() == v)) => {
                     d.cancel();
                     continue;
                 }
@@ -1781,18 +1853,11 @@ impl Service {
                 }
                 Change::Permission(_, request, kind) => {
                     let uri = v.web.uri();
-                    let host = protection::host_of(&uri);
-                    let site = if host.is_empty() {
-                        String::new()
-                    } else {
-                        self.guard
-                            .settings
-                            .site_of(&host)
-                            .map(String::from)
-                            .unwrap_or_else(|| protection::site_name(&host).unwrap_or_else(|| host.clone()))
-                    };
-                    // Answered before for this site: the same answer, not asked again.
-                    if let Some(&allow) = self.guard.settings.permissions.get(&(site.clone(), kind.clone())) {
+                    let site = protection::permission_key(&uri);
+                    // Answered before for this origin: the same answer, not asked again.
+                    if !site.is_empty()
+                        && let Some(&allow) = self.guard.settings.permissions.get(&(site.clone(), kind.clone()))
+                    {
                         request.answer(allow);
                         continue;
                     }
@@ -1916,8 +1981,10 @@ fn read_program(service: &Rc<RefCell<Service>>, program: u64) -> bool {
     {
         let mut s = service.borrow_mut();
         let Some(p) = s.programs.get_mut(&program) else { return false };
+        // At most a megabyte a turn (the rest waits for the next): a program
+        // that keeps writing cannot hold every page's events back.
         let mut buf = [0u8; 16384];
-        loop {
+        for _ in 0..64 {
             match (&p.stream).read(&mut buf) {
                 Ok(0) => return false,
                 Ok(n) => p.reader.push(&buf[..n]),
@@ -2096,7 +2163,7 @@ fn new_session(paths: &Paths) -> bool {
 /// years. GnuTLS's own default still offers TLS 1.0 and 1.1 and RSA key
 /// exchange, a handshake no mainstream browser makes, and sites behind bot
 /// screening (eBay) refuse it as a robot's.
-const TLS_PRIORITY: &str = "PFS:-VERS-TLS1.0:-VERS-TLS1.1:-VERS-DTLS-ALL";
+const TLS_PRIORITY: &str = "PFS:-VERS-TLS1.0:-VERS-TLS1.1:-VERS-DTLS-ALL:-DHE-RSA:-DHE-DSS";
 
 unsafe extern "C" {
     fn umask(mask: u32) -> u32;

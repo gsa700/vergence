@@ -60,7 +60,7 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl act "$w" "$(node 'button "Allow"')" press >/dev/null
     check "$(yes_if 'titled "notify:granted"')" "Allow: the page is allowed ($(nav_title))"
     check "$(yes_if 'gone "wants to show notifications"')" "and the bar goes"
-    check "$(yes_if 'in_file "^permission 127.0.0.1 notifications allow"')" "the answer remembered for the site"
+    check "$(yes_if 'in_file "^permission 127.0.0.1:[0-9]* notifications allow"')" "the answer remembered for the site"
 
     # The shield's panel: what is kept of the site's data, the answer listed.
     vctl act "$w" "$(node 'button "Protection"')" press >/dev/null
