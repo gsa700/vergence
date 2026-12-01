@@ -91,6 +91,10 @@ pub enum Hit {
     /// A tab's speaker (bus v54).
     TabSound(Win, usize),
     Plus(Win),
+    /// The tab row's arrows (back -1, on +1) and its list, while more tabs
+    /// are open than fit.
+    TabScroll(Win, i32),
+    TabList(Win),
     /// One of a native window's own bar buttons, by its place.
     Tool(Win, usize),
     /// A window's app button (app settings milestone 1).
@@ -172,6 +176,9 @@ struct Tabs {
     shown: usize,
     accent: Option<u32>,
     ids: Vec<u32>,
+    /// The first tab in the row, while more are open than fit (None: the
+    /// row placed so the front one is in it).
+    first: Option<usize>,
 }
 
 impl Decor {
@@ -219,10 +226,11 @@ impl Frame {
         let title = Rectangle::new((content.loc.x, content.loc.y - h).into(), (content.size.w, h).into());
         let layout = match (&tabs, tools) {
             (Some(t), _) => {
-                let mut l = vergence_bar::Layout::sized(
+                let mut l = vergence_bar::Layout::scrolled(
                     content.size.w as f32,
                     t.titles.len(),
                     t.shown,
+                    t.first,
                     &buttons.0,
                     &buttons.1,
                     z,
@@ -557,10 +565,45 @@ impl Server {
             buttons.1.retain(|b| *b != vergence_bar::WinButton::Maximize);
         }
         let z = self.bar_sizes(w);
-        let tabs = tabs_of(w).map(|t| self.agent_marked(w, t));
-        self.has_title(w)
-            .then(|| self.space.element_geometry(w).map(|g| Frame::of(g, &buttons, tabs, tool_widths(w), z)))
-            .flatten()
+        let mut tabs = tabs_of(w).map(|t| self.agent_marked(w, t));
+        let geo = self.space.element_geometry(w);
+        // The row scrolled as it was; when the front tab changed, so that the
+        // new one is in it (kept with the window).
+        if let (Some(t), Some(g), Some(n)) = (tabs.as_mut(), geo, w.native()) {
+            let count = t.titles.len();
+            let fit = vergence_bar::Layout::tabs_fit(g.size.w as f32, count, &buttons.0, &buttons.1, z).max(1);
+            let front = t.ids.get(t.shown).copied().unwrap_or(0);
+            let (stored, seen) = n.tab_scroll();
+            let mut first = stored.unwrap_or_else(|| t.shown.saturating_sub(fit - 1));
+            if seen != front {
+                if t.shown < first {
+                    first = t.shown;
+                } else if t.shown >= first + fit {
+                    first = t.shown + 1 - fit;
+                }
+            }
+            first = first.min(count.saturating_sub(fit));
+            if (Some(first), front) != (stored, seen) {
+                n.set_tab_scroll(first, front);
+            }
+            t.first = Some(first);
+        }
+        self.has_title(w).then(|| geo.map(|g| Frame::of(g, &buttons, tabs, tool_widths(w), z))).flatten()
+    }
+
+    /// The row of a window's tabs scrolled `step` tabs on (back if less than
+    /// none), within its ends.
+    pub fn scroll_tabs(&mut self, w: &Win, step: i32) {
+        let (Some(n), Some(t)) = (w.native(), tabs_of(w)) else { return };
+        let Some((_, layout)) = self.bar_of(w) else { return };
+        if layout.list.is_none() {
+            return;
+        }
+        let most = t.titles.len().saturating_sub(layout.visible);
+        let first = (layout.first as i64 + step as i64).clamp(0, most as i64) as usize;
+        let front = t.ids.get(t.shown).copied().unwrap_or(0);
+        n.set_tab_scroll(first, front);
+        self.redraw_all();
     }
 
     /// A shell-access window's tabs with the agents' grants marked: each
@@ -1041,6 +1084,9 @@ impl Server {
                     Some(Part::CloseTab(i)) => return Hit::CloseTab(w.clone(), i),
                     Some(Part::TabSound(i)) => return Hit::TabSound(w.clone(), i),
                     Some(Part::Plus) => return Hit::Plus(w.clone()),
+                    Some(Part::ScrollBack) => return Hit::TabScroll(w.clone(), -1),
+                    Some(Part::ScrollOn) => return Hit::TabScroll(w.clone(), 1),
+                    Some(Part::TabList) => return Hit::TabList(w.clone()),
                     Some(Part::Tool(i)) => return Hit::Tool(w.clone(), i),
                     Some(_) => return Hit::Title(w.clone()),
                     None => {}
@@ -1111,6 +1157,8 @@ impl Server {
                 Hit::CloseTab(w, i) => Some((w, Part::CloseTab(i))),
                 Hit::TabSound(w, i) => Some((w, Part::TabSound(i))),
                 Hit::Plus(w) => Some((w, Part::Plus)),
+                Hit::TabScroll(w, s) => Some((w, if s < 0 { Part::ScrollBack } else { Part::ScrollOn })),
+                Hit::TabList(w) => Some((w, Part::TabList)),
                 Hit::Tool(w, i) => Some((w, Part::Tool(i))),
                 Hit::AppMenu(w) => Some((w, Part::Button(WinButton::AppMenu))),
                 _ => None,
@@ -2253,6 +2301,7 @@ fn tabs_of(w: &Win) -> Option<Tabs> {
             grants: vec![None; tabs.len()],
             ids: tabs.iter().map(|t| t.id).collect(),
             accent,
+            first: None,
         }),
         _ => None,
     }

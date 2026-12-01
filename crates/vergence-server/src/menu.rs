@@ -60,6 +60,10 @@ pub(crate) enum Entry {
     /// Something to do with a tab of a native window's bar (bar milestone 1):
     /// the window, the tab's id, what, and what the menu calls it.
     Tab(crate::win::Win, u32, TabAct, String),
+    /// The list of a window's tabs again, from tab `usize` on (more tabs than
+    /// a screen holds: its first and last lines page through them), below
+    /// the list button's place; what the menu calls it.
+    TabsFrom(crate::win::Win, usize, Rectangle<i32, Logical>, String),
     /// Something to do with a window (windows milestone 1, step 4: the
     /// layouts on its maximize button and its title bar), and what the menu
     /// calls it. Layouts have a small picture before their name.
@@ -94,6 +98,8 @@ const ICON_H: i32 = 16;
 /// What a tab's menu does (bar milestone 1): the server's entries, then the program's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabAct {
+    /// Brought to the front (the row's list).
+    Choose,
     Close,
     CloseOthers,
     NewWindow,
@@ -340,6 +346,56 @@ impl Server {
         self.open_beside(slot, vergence_shell::Edge::Bottom, entries);
     }
 
+    /// Every tab of a window, by its title, the front one marked: the list
+    /// at the end of a row of more tabs than fit, below its button. As many
+    /// as the screen holds below it, around the front tab (or from `from`),
+    /// a first and last line paging to the rest.
+    pub fn open_tab_list(&mut self, w: &crate::win::Win, slot: Rectangle<i32, Logical>, from: Option<usize>) {
+        let Some(vergence_protocol::window::Bar::Tabs { tabs, front, .. }) = w.native().and_then(|n| n.bar()) else {
+            return;
+        };
+        let middle: Point<i32, Logical> = (slot.loc.x + slot.size.w / 2, slot.loc.y + slot.size.h / 2).into();
+        let bottom = self
+            .space
+            .outputs()
+            .filter_map(|o| self.space.output_geometry(o))
+            .find(|g| g.contains(middle))
+            .map(|g| {
+                let a = self.work_area(g);
+                a.loc.y + a.size.h
+            })
+            .unwrap_or(i32::MAX / 2);
+        let below = slot.loc.y + slot.size.h + vergence_look::SHELF_POPUP_GAP as i32;
+        let rows = ((bottom - below - 2 * PAD) / ITEM_H).max(3) as usize;
+        let count = tabs.len();
+        let page = rows - 2;
+        let (start, end) = if count <= rows {
+            (0, count)
+        } else {
+            let at = tabs.iter().position(|t| t.id == front).unwrap_or(0);
+            let start = from.unwrap_or_else(|| at.saturating_sub(page / 2)).min(count - page);
+            (start, start + page)
+        };
+        let mut entries = Vec::new();
+        if start > 0 {
+            entries.push(Entry::TabsFrom(
+                w.clone(),
+                start.saturating_sub(page),
+                slot,
+                format!("\u{25b2} {start} more"),
+            ));
+        }
+        entries.extend(tabs[start..end].iter().map(|t| {
+            let title: String = if t.title.is_empty() { "Untitled".into() } else { t.title.chars().take(60).collect() };
+            let label = if t.id == front { format!("\u{2022} {title}") } else { title };
+            Entry::Tab(w.clone(), t.id, TabAct::Choose, label)
+        }));
+        if end < count {
+            entries.push(Entry::TabsFrom(w.clone(), end, slot, format!("\u{25bc} {} more", count - end)));
+        }
+        self.open_beside(slot, vergence_shell::Edge::Bottom, entries);
+    }
+
     pub fn open_shelf_menu(
         &mut self,
         slot: Rectangle<i32, Logical>,
@@ -491,6 +547,12 @@ impl Server {
                 }
                 self.shelf_act(act.clone());
             }
+            Entry::TabsFrom(w, from, slot, _) => {
+                let (w, from, slot) = (w.clone(), *from, *slot);
+                if smithay::utils::IsAlive::alive(&w) {
+                    self.open_tab_list(&w, slot, Some(from));
+                }
+            }
             Entry::Tab(w, tab, act, label) => {
                 tracing::info!("tab menu: {label}");
                 let (w, tab, act) = (w.clone(), *tab, *act);
@@ -559,7 +621,7 @@ impl Server {
             Entry::App(item) => item.name.clone(),
             Entry::Window(_, title) => title.clone(),
             Entry::Shelf(_, label) => label.clone(),
-            Entry::Tab(_, _, _, label) => label.clone(),
+            Entry::Tab(_, _, _, label) | Entry::TabsFrom(_, _, _, label) => label.clone(),
             Entry::Layout(_, _, label) => label.clone(),
             Entry::Command(_, _, label) => label.clone(),
             Entry::Run(label, _) => label.clone(),

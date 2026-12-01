@@ -218,6 +218,11 @@ struct State {
     /// What its bar shows, as last sent (bar milestone 1); none: a plain bar
     /// with its title, as before. The server draws it from step 3.
     bar: Option<vergence_protocol::window::Bar>,
+    /// Where its bar's row of tabs is scrolled to, while more are open than
+    /// fit: the first tab in it, and the front tab it was last brought into
+    /// view for (the server's own: the program knows nothing of it).
+    tab_first: Option<usize>,
+    tab_front: u32,
     /// It draws under its bar (look milestone 1): its pictures are the bar's
     /// height taller, the strip at their top under the bar; the inset last
     /// sent (the bar's height where it is: the size of controls).
@@ -282,6 +287,8 @@ impl State {
             cursor: smithay::input::pointer::CursorIcon::Default,
             meaning: None,
             bar: None,
+            tab_first: None,
+            tab_front: 0,
             under_bar: false,
             inset: 0,
             parent,
@@ -643,6 +650,18 @@ impl NativeWindow {
     /// What its bar shows, as last sent (none: its title).
     pub fn bar(&self) -> Option<vergence_protocol::window::Bar> {
         self.state.lock().unwrap().bar.clone()
+    }
+
+    /// Where its row of tabs is scrolled to, and for which front tab.
+    pub fn tab_scroll(&self) -> (Option<usize>, u32) {
+        let s = self.state.lock().unwrap();
+        (s.tab_first, s.tab_front)
+    }
+
+    pub fn set_tab_scroll(&self, first: usize, front: u32) {
+        let mut s = self.state.lock().unwrap();
+        s.tab_first = Some(first);
+        s.tab_front = front;
     }
 
     /// Its app menu's commands, and whether it is a terminal.

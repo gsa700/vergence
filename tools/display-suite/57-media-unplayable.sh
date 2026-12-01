@@ -43,7 +43,10 @@ F
     vctl spawn "$TARGET/vnative --title unplayable --size 800x600 --region 20,20,760,560 --embed-run 'sh $OUT/fill.sh {token}'" >/dev/null
     check "$(yes_if 'said "^unsupported damaged  .*broken.mp4"')" "a damaged file told as such: its format plays here ($(grep 'broken.mp4' "$log" | head -1))"
     check "$(yes_if 'said "^unsupported codec video/webm; codecs=\"zz99\" .*odd.webm"')" "a codec nothing plays told, with its type"
-    if gst-inspect-1.0 --exists avdec_h265 || gst-inspect-1.0 --exists libde265dec; then
+    # H.265 plays where any decoder for it is installed, the GPU's included
+    # (VA-API on Intel and AMD).
+    if gst-inspect-1.0 --exists avdec_h265 || gst-inspect-1.0 --exists libde265dec \
+        || gst-inspect-1.0 --exists vah265dec || gst-inspect-1.0 --exists vaapih265dec; then
         h265=no
     else
         h265=yes

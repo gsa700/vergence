@@ -136,6 +136,8 @@ pub struct Dispatch {
     smithay_held: Vec<u32>,
     /// A left press on a tab of a native window's bar, and the drag it may become.
     tab_hold: Option<TabHold>,
+    /// The wheel's travel over a tab row, not yet a whole tab.
+    tab_wheel: f64,
     /// A window being moved by its only tab (as a browser's): let go over
     /// another window's bar of the same program, the tab joins it.
     tab_move: Option<(Win, usize)>,
@@ -284,6 +286,8 @@ impl Server {
             | Hit::CloseTab(w, _)
             | Hit::TabSound(w, _)
             | Hit::Plus(w)
+            | Hit::TabScroll(w, _)
+            | Hit::TabList(w)
             | Hit::Tool(w, _)
             | Hit::AppMenu(w) => Some(w),
             _ => None,
@@ -315,6 +319,8 @@ impl Server {
             Hit::CloseTab(w, i) => Target::Server(Part::CloseTab(self.win_id(&w), i as u32)),
             Hit::TabSound(w, i) => Target::Server(Part::TabSound(self.win_id(&w), i as u32)),
             Hit::Plus(w) => Target::Server(Part::Plus(self.win_id(&w))),
+            Hit::TabScroll(w, s) => Target::Server(Part::TabScroll(self.win_id(&w), s)),
+            Hit::TabList(w) => Target::Server(Part::TabList(self.win_id(&w))),
             Hit::Tool(w, i) => Target::Server(Part::Tool(self.win_id(&w), i as u32)),
             Hit::AppMenu(w) => Target::Server(Part::AppMenu(self.win_id(&w))),
             Hit::Shelf => Target::Server(Part::Dock),
@@ -537,6 +543,19 @@ impl Server {
                             }
                         }
                         Target::Server(Part::Dock | Part::Card) => self.tile_scroll(pos, *dy, *v120y),
+                        // The wheel over a bar whose tabs overflow scrolls its row.
+                        Target::Server(
+                            Part::Tab(id, _) | Part::CloseTab(id, _) | Part::TabScroll(id, _) | Part::Title(id),
+                        ) => {
+                            if let Some(w) = self.input.wins.get(&id).cloned() {
+                                self.input.tab_wheel += if *v120y != 0 { *v120y as f64 / 120.0 } else { *dy / 15.0 };
+                                let steps = self.input.tab_wheel.trunc();
+                                if steps != 0.0 {
+                                    self.input.tab_wheel -= steps;
+                                    self.scroll_tabs(&w, steps as i32);
+                                }
+                            }
+                        }
                         Target::Server(_) => {}
                     }
                 }
@@ -619,6 +638,8 @@ impl Server {
                     | Part::CloseTab(id, _)
                     | Part::TabSound(id, _)
                     | Part::Plus(id)
+                    | Part::TabScroll(id, _)
+                    | Part::TabList(id)
                     | Part::Tool(id, _)
                     | Part::AppMenu(id),
                 ) => self.input.wins.get(id).cloned(),
@@ -771,6 +792,26 @@ impl Server {
             }
             Target::Server(Part::TabSound(id, i)) if pressed && button == vergence_seat::BTN_LEFT => {
                 self.tab_event(id, i, |window, tab| WinEvent::TabMute { window, tab })
+            }
+            // The row's arrows: half a row a click; its list: every tab named.
+            Target::Server(Part::TabScroll(id, dir)) if pressed && button == vergence_seat::BTN_LEFT => {
+                if let Some(w) = self.input.wins.get(&id).cloned() {
+                    let half = self.bar_of(&w).map_or(1, |(_, l)| (l.visible / 2).max(1)) as i32;
+                    self.scroll_tabs(&w, dir.signum() * half);
+                }
+            }
+            Target::Server(Part::TabList(id)) if pressed && button == vergence_seat::BTN_LEFT => {
+                if let Some(w) = self.input.wins.get(&id).cloned()
+                    && let Some((bar, layout)) = self.bar_of(&w)
+                    && let Some(r) = layout.list
+                {
+                    let slot = Rectangle::new(
+                        (bar.loc.x + r.x as i32, bar.loc.y + r.y as i32).into(),
+                        (r.w as i32, r.h as i32).into(),
+                    );
+                    self.open_tab_list(&w, slot, None);
+                    self.redraw_all();
+                }
             }
             Target::Server(Part::Plus(id)) if pressed && button == vergence_seat::BTN_LEFT => {
                 if let Some(Win::Native(n)) = self.input.wins.get(&id).cloned() {
@@ -976,6 +1017,7 @@ impl Server {
         let Win::Native(n) = w else { return };
         let window = n.id;
         let event = match act {
+            TabAct::Choose => WinEvent::TabChosen { window, tab },
             TabAct::Close => WinEvent::TabClose { window, tab },
             TabAct::CloseOthers => WinEvent::TabCloseOthers { window, tab },
             TabAct::NewWindow => {

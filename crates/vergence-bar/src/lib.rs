@@ -33,6 +33,9 @@ pub const TAB_W: f32 = 200.0;
 pub const FONT_SIZE: f32 = 13.0;
 /// The least a tab shrinks to, a button's box, the + tab's width.
 const TAB_MIN: f32 = 28.0;
+/// The narrowest a tab gets while its title can still be read: past it the
+/// tabs no longer shrink, the row scrolls (‹ ›) and a list (▾) names them all.
+pub const TAB_FLOOR: f32 = 96.0;
 const BUTTON_W: f32 = 32.0;
 const PLUS_W: f32 = 34.0;
 const SIDE: f32 = 6.0;
@@ -270,6 +273,11 @@ pub enum Part {
     /// The speaker of this tab, while it plays sound: clicked, it mutes.
     TabSound(usize),
     Plus,
+    /// The row's arrows and its list, while more tabs are open than fit:
+    /// back toward the first, on toward the last, every tab named.
+    ScrollBack,
+    ScrollOn,
+    TabList,
     /// One of the program's own buttons ([`Layout::tools_sized`]), by its place.
     Tool(usize),
     /// Bare bar: dragging it moves the window.
@@ -307,6 +315,14 @@ pub struct Layout {
     pub sounds: Vec<Option<Rect>>,
     /// The + after the tabs; no wider than nothing in a bar without tabs.
     pub plus: Rect,
+    /// While more tabs are open than fit at [`TAB_FLOOR`]: the arrows before
+    /// and after the row and the list button, and which tabs are in the row
+    /// (from `first`, `visible` of them; the rest are laid out of no width).
+    pub scroll_back: Option<Rect>,
+    pub scroll_on: Option<Rect>,
+    pub list: Option<Rect>,
+    pub first: usize,
+    pub visible: usize,
     /// Where the window's title is written, in a bar without tabs.
     pub title: Option<Rect>,
     /// The program's own buttons ([`Layout::tools_sized`]), left to right.
@@ -326,6 +342,26 @@ impl Layout {
 
     /// [`Layout::new`] at a size of controls (look milestone 1, step 8).
     pub fn sized(width: f32, count: usize, shown: usize, left: &[WinButton], right: &[WinButton], z: Sizes) -> Layout {
+        Layout::scrolled(width, count, shown, None, left, right, z)
+    }
+
+    /// How many tabs a row `width` wide holds at once ([`Layout::scrolled`]):
+    /// `count` while they fit at [`TAB_FLOOR`], fewer past it.
+    pub fn tabs_fit(width: f32, count: usize, left: &[WinButton], right: &[WinButton], z: Sizes) -> usize {
+        Layout::scrolled(width, count, 0, Some(0), left, right, z).visible
+    }
+
+    /// [`Layout::sized`] with the row scrolled to start at tab `first` when
+    /// more tabs are open than fit (None: so the tab `shown` is in it).
+    pub fn scrolled(
+        width: f32,
+        count: usize,
+        shown: usize,
+        first: Option<usize>,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+    ) -> Layout {
         // The tabs stand at the bar's bottom edge, joined to the page; the
         // window's buttons in the bar's middle, as in a plain bar: at the tabs'
         // height they had 9 points above and 3 below and looked low in the bar
@@ -334,7 +370,21 @@ impl Layout {
         // The tabs share what is left after +, down to a least width.
         let room = (end - start - z.plus_w - z.gap).max(0.0);
         let n = count.max(1) as f32;
-        let tab_w = ((room - z.gap * n) / n).clamp(TAB_MIN, TAB_W);
+        let natural = (room - z.gap * n) / n;
+        // Too many to read at TAB_FLOOR: as many as fit at it, between the
+        // arrows, with the list button after; the rest scrolled out of the row.
+        let overflow = count > 1 && natural < TAB_FLOOR;
+        let (tab_w, visible, first) = if overflow {
+            let strip = 3.0 * (z.plus_w + z.gap);
+            let room = (room - strip).max(0.0);
+            let visible = (((room + z.gap) / (TAB_FLOOR + z.gap)).floor() as usize).clamp(1, count);
+            let tab_w = ((room - z.gap * visible as f32) / visible as f32).clamp(TAB_MIN, TAB_W);
+            let most = count - visible;
+            let first = first.unwrap_or_else(|| shown.saturating_sub(visible - 1)).min(most);
+            (tab_w, visible, first)
+        } else {
+            (natural.clamp(TAB_MIN, TAB_W), count, 0)
+        };
         let controls_left = !left.is_empty();
         // The tabs a touch taller than the buttons, reaching up from the
         // bottom edge, so they stand apart from the centered controls: 3 points
@@ -343,7 +393,19 @@ impl Layout {
         let top = z.bar_h - tab_h;
         let (mut tabs, mut closes) = (Vec::new(), Vec::new());
         let mut x = start;
+        let scroll_back = overflow.then(|| {
+            let r = Rect::new(x, top, z.plus_w, tab_h);
+            x += z.plus_w + z.gap;
+            r
+        });
+        let row = x;
         for i in 0..count {
+            // Out of the row: no width, at its start (never drawn or hit).
+            if i < first || i >= first + visible {
+                tabs.push(Rect::new(row, top, 0.0, tab_h));
+                closes.push(None);
+                continue;
+            }
             let tab = Rect::new(x, top, tab_w, tab_h);
             let close = (tab_w >= CLOSE_NEEDS || (i == shown && tab_w >= 44.0)).then(|| {
                 let cx = if controls_left { tab.x + 4.0 } else { tab.x + tab_w - 24.0 };
@@ -353,12 +415,25 @@ impl Layout {
             closes.push(close);
             x += tab_w + z.gap;
         }
+        let (scroll_on, list) = if overflow {
+            let on = Rect::new(x, top, z.plus_w, tab_h);
+            let list = Rect::new(x + z.plus_w + z.gap, top, z.plus_w, tab_h);
+            x += 2.0 * (z.plus_w + z.gap);
+            (Some(on), Some(list))
+        } else {
+            (None, None)
+        };
         let sounds = vec![None; tabs.len()];
         Layout {
             buttons,
             tabs,
             closes,
             sounds,
+            scroll_back,
+            scroll_on,
+            list,
+            first,
+            visible,
             plus: Rect::new(x, top, z.plus_w, tab_h),
             title: None,
             tools: Vec::new(),
@@ -385,6 +460,11 @@ impl Layout {
             tabs: Vec::new(),
             closes: Vec::new(),
             sounds: Vec::new(),
+            scroll_back: None,
+            scroll_on: None,
+            list: None,
+            first: 0,
+            visible: 0,
             plus: Rect::new(end, top, 0.0, z.item_h),
             title: Some(title),
             tools: Vec::new(),
@@ -433,6 +513,11 @@ impl Layout {
             tabs: Vec::new(),
             closes: Vec::new(),
             sounds: Vec::new(),
+            scroll_back: None,
+            scroll_on: None,
+            list: None,
+            first: 0,
+            visible: 0,
             plus: Rect::new(end, top, 0.0, z.item_h),
             title: Some(title),
             tools: rects,
@@ -491,6 +576,13 @@ impl Layout {
         }
         if let Some((b, _)) = self.buttons.iter().find(|(_, r)| inside(r, x, y)) {
             return Some(Part::Button(*b));
+        }
+        for (r, part) in
+            [(self.scroll_back, Part::ScrollBack), (self.scroll_on, Part::ScrollOn), (self.list, Part::TabList)]
+        {
+            if r.is_some_and(|r| inside(&r, x, y)) {
+                return Some(part);
+            }
         }
         for (i, tab) in self.tabs.iter().enumerate() {
             if self.closes[i].is_some_and(|c| inside(&c, x, y)) {
@@ -736,7 +828,38 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
         scene.fill_rounded(Rect::new(r.x, r.y, r.w, r.h + 12.0), RADIUS, fill);
         scene.pop_clip();
     };
+    // The row's arrows (faint at its ends) and its list button.
+    let strip =
+        [(layout.scroll_back, Part::ScrollBack), (layout.scroll_on, Part::ScrollOn), (layout.list, Part::TabList)];
+    for (r, part) in strip {
+        let Some(r) = r else { continue };
+        tab_shape(scene, &r, if look.hover == Some(part) { shape_hover } else { tab_rest });
+        let at_end = match part {
+            Part::ScrollBack => layout.first == 0,
+            Part::ScrollOn => layout.first + layout.visible >= layout.tabs.len(),
+            _ => false,
+        };
+        let mark = if at_end { Color::rgba(ink.r, ink.g, ink.b, FAINT) } else { ink };
+        let (cx, cy, h) = (r.x + r.w / 2.0, r.y + r.h / 2.0, 4.0);
+        match part {
+            Part::ScrollBack | Part::ScrollOn => {
+                let s = if part == Part::ScrollBack { 1.0 } else { -1.0 };
+                let w = h * 0.6;
+                scene.line(Point::new(cx + s * w, cy - h), Point::new(cx - s * w, cy), 1.5, mark);
+                scene.line(Point::new(cx - s * w, cy), Point::new(cx + s * w, cy + h), 1.5, mark);
+            }
+            _ => {
+                let w = h * 0.6;
+                scene.line(Point::new(cx - h, cy - w), Point::new(cx, cy + w), 1.5, mark);
+                scene.line(Point::new(cx, cy + w), Point::new(cx + h, cy - w), 1.5, mark);
+            }
+        }
+    }
     for (i, tab) in layout.tabs.iter().enumerate() {
+        // Scrolled out of the row.
+        if tab.w <= 0.0 {
+            continue;
+        }
         if look.dragged == Some(i) {
             // Being dragged: an empty slot with its title faint, no close.
             tab_shape(scene, tab, tab_rest);
@@ -1072,6 +1195,32 @@ pub fn reorder<T>(items: &mut Vec<T>, from: usize, to: usize) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn too_many_tabs_scroll_and_the_front_one_shows() {
+        let (l, r) = (vec![WinButton::Close], vec![WinButton::AppMenu]);
+        // A few: all in the row, no arrows.
+        let few = Layout::sized(1100.0, 5, 0, &l, &r, STANDARD);
+        assert!(few.scroll_back.is_none() && few.list.is_none());
+        assert_eq!(few.visible, 5);
+        // Forty: they stop at the floor, the row scrolls, the front one in it.
+        let many = Layout::sized(1100.0, 40, 39, &l, &r, STANDARD);
+        assert!(many.scroll_back.is_some() && many.scroll_on.is_some() && many.list.is_some());
+        assert!(many.visible < 40 && many.visible > 1);
+        assert!(many.tabs[39].w >= TAB_FLOOR, "the front tab is in the row and readable");
+        assert_eq!(many.tabs[0].w, 0.0, "the first is scrolled out");
+        assert_eq!(many.first + many.visible, 40);
+        // Everything inside the bar, + included.
+        assert!(many.plus.x + many.plus.w <= 1100.0);
+        // Scrolled to the start: the first in, the arrows and list hit.
+        let start = Layout::scrolled(1100.0, 40, 39, Some(0), &l, &r, STANDARD);
+        assert!(start.tabs[0].w > 0.0 && start.tabs[39].w == 0.0);
+        let b = start.scroll_back.unwrap();
+        assert_eq!(start.at(b.x + 2.0, b.y + 2.0), Some(Part::ScrollBack));
+        let t = start.list.unwrap();
+        assert_eq!(start.at(t.x + 2.0, t.y + 2.0), Some(Part::TabList));
+        assert_eq!(Layout::tabs_fit(1100.0, 40, &l, &r, STANDARD), start.visible);
+    }
+
     /// Each size of controls lays the bar out at its own proportions, and
     /// what is under a point follows: a Large bar's tab is hit lower down.
     #[test]
@@ -1196,13 +1345,14 @@ mod tests {
             for count in 1..=40 {
                 let l = Layout::new(width, count, 0, &LEFT, &[]);
                 assert_eq!(l.tabs.len(), count);
-                let narrow = l.tabs[0].w <= TAB_MIN;
+                let shown: Vec<&Rect> = l.tabs.iter().filter(|t| t.w > 0.0).collect();
+                let narrow = shown[0].w <= TAB_MIN;
                 assert!(
                     narrow || l.plus.x + l.plus.w <= width - SIDE + 0.01,
                     "{count} tabs in {width}: + ends at {}",
                     l.plus.x + l.plus.w
                 );
-                assert!(l.tabs.windows(2).all(|t| t[0].x + t[0].w <= t[1].x), "tabs do not overlap");
+                assert!(shown.windows(2).all(|t| t[0].x + t[0].w <= t[1].x), "tabs do not overlap");
             }
         }
         // The stress test's case: seven tabs in the 4K window, all with room for a title.
@@ -1235,11 +1385,11 @@ mod tests {
     }
 
     #[test]
-    fn narrow_tabs_keep_only_the_shown_ones_close() {
+    fn a_narrow_window_scrolls_its_tabs_rather_than_crushing_them() {
         let l = Layout::new(500.0, 8, 3, &LEFT, &[]);
-        assert!(l.tabs[0].w < CLOSE_NEEDS);
-        assert!(l.closes[3].is_some());
-        assert!(l.closes.iter().enumerate().all(|(i, c)| c.is_some() == (i == 3)));
+        assert!(l.list.is_some(), "more than fit: the row scrolls");
+        assert!(l.tabs[3].w >= TAB_FLOOR && l.closes[3].is_some(), "the front tab readable, with its close");
+        assert!(l.tabs.iter().filter(|t| t.w > 0.0).all(|t| t.w >= TAB_FLOOR));
     }
 
     #[test]

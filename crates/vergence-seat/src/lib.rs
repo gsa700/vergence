@@ -79,6 +79,10 @@ pub enum Part {
     /// A tab's speaker, while it plays sound: clicked, the program mutes it.
     TabSound(WinId, u32),
     Plus(WinId),
+    /// The tab row's arrows (back -1, on +1) and its list button, while more
+    /// tabs are open than fit.
+    TabScroll(WinId, i32),
+    TabList(WinId),
     /// One of a window's own bar buttons (window styles milestone 1), by its place.
     Tool(WinId, u32),
     /// A window's app button (app settings milestone 1): it opens the app menu.
@@ -149,6 +153,8 @@ impl Target {
                 | Part::CloseTab(w, _)
                 | Part::TabSound(w, _)
                 | Part::Plus(w)
+                | Part::TabScroll(w, _)
+                | Part::TabList(w)
                 | Part::Blocked(w)
                 | Part::Tool(w, _)
                 | Part::AppMenu(w),
