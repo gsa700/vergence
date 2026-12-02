@@ -260,7 +260,9 @@ fn xml_root(text: &str) -> Option<&str> {
             rest = &r[r.find("?>")? + 2..];
         } else if let Some(r) = rest.strip_prefix("<!--") {
             rest = &r[r.find("-->")? + 3..];
-        } else if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case("<!doctype") {
+        // By bytes: a character may straddle byte 9 ("<!doctyp\u{e9}"), and
+        // slicing a str there panics (this runs in the display server).
+        } else if rest.as_bytes().get(..9).is_some_and(|p| p.eq_ignore_ascii_case(b"<!doctype")) {
             let r = &rest[9..];
             let gt = r.find('>')?;
             // An internal subset ([...]) may hold '>' of its own: past its ']'.
@@ -766,6 +768,25 @@ mod tests {
         assert_eq!(of_bytes(b""), Some(TEXT), "empty is text");
         assert_eq!(of_bytes(b"\0\x01\x02garbage"), None);
         assert_eq!(of_bytes(&"é".as_bytes()[..1]), Some(TEXT), "a character cut at the end is still text");
+        // A character across the DOCTYPE test's ninth byte: no panic.
+        for t in ["<!doctyp\u{e9}>", "<?x?><!doctyp\u{e9}>", "<!-- -->\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"] {
+            let _ = of_bytes(t.as_bytes());
+        }
+        // Any prefix of any short UTF-8 text: never a panic (the sniffer
+        // runs in the display server and Files).
+        let pieces =
+            ["<", "!", "d", "o", "c", "t", "y", "p", "e", "\u{e9}", "\u{4e2d}", "\u{1f600}", ">", "?", "-", " ", "["];
+        let mut seed = 0x2545_f491u32;
+        for _ in 0..20_000 {
+            let mut t = String::new();
+            for _ in 0..(seed % 24) {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                t.push_str(pieces[seed as usize % pieces.len()]);
+            }
+            let _ = of_bytes(t.as_bytes());
+        }
         assert_eq!(of_bytes(b"\xff\xfe\xfd not utf-8"), None);
     }
 
