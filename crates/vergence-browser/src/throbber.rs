@@ -55,6 +55,7 @@ pub fn throbber<M: 'static>(state: State) -> Element<M> {
         let gold = Color { r: 0xf2, g: 0xc6, b: 0x4e, a: 255 };
         let frame = Color { r: 0xd9, g: 0xb4, b: 0x5a, a: 255 };
         let silver = Color { r: 0xe8, g: 0xee, b: 0xf7, a: 255 };
+        let edge = Color { r: 0x20, g: 0x25, b: 0x2d, a: 150 };
         let (pivot, radius) = ((7.0f32, 3.0f32), 10.5f32);
         let at = |deg: f32, rr: f32| {
             let a = deg.to_radians();
@@ -77,6 +78,9 @@ pub fn throbber<M: 'static>(state: State) -> Element<M> {
             _ => 80.0,
         };
         let tip = at(angle, radius + 1.5);
+        // A thin dark edge under the pale parts: they were drawn for dark
+        // glass and faded on the light toolbar (navigate look milestone 1).
+        scene.line(p(pivot.0, pivot.1), p(tip.0, tip.1), 2.1 * k, edge);
         scene.line(p(pivot.0, pivot.1), p(tip.0, tip.1), 1.3 * k, silver);
         scene.fill_rounded(
             Rect::new(ox + (pivot.0 - 1.2) * k, oy + (pivot.1 - 1.2) * k, 2.4 * k, 2.4 * k),
@@ -94,8 +98,11 @@ pub fn throbber<M: 'static>(state: State) -> Element<M> {
         let (sx, sy) = (13.5f32, 3.0f32);
         let s = 1.3 + 2.2 * glint;
         let star = Color { r: 0xff, g: 0xf4, b: 0xc8, a: (150.0 + 105.0 * glint) as u8 };
-        scene.line(p(sx - s, sy), p(sx + s, sy), (0.9 + 0.4 * glint) * k, star);
-        scene.line(p(sx, sy - s), p(sx, sy + s), (0.9 + 0.4 * glint) * k, star);
+        let (w, we) = ((0.9 + 0.4 * glint) * k, (1.7 + 0.4 * glint) * k);
+        scene.line(p(sx - s - 0.3, sy), p(sx + s + 0.3, sy), we, edge);
+        scene.line(p(sx, sy - s - 0.3), p(sx, sy + s + 0.3), we, edge);
+        scene.line(p(sx - s, sy), p(sx + s, sy), w, star);
+        scene.line(p(sx, sy - s), p(sx, sy + s), w, star);
     })
     .width(Length::Fixed(SIZE))
     .height(Length::Fixed(SIZE))

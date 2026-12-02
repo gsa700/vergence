@@ -402,13 +402,17 @@ impl<P: Program> Host<P> {
         }
     }
 
-    /// The program told where the keyboard is, when that changed.
-    fn tell_focus(&mut self) {
+    /// The program told where the keyboard is, when that changed; true if it
+    /// was (the program may show something else for it: Navigate's address
+    /// field shows the whole address once it has the keyboard).
+    fn tell_focus(&mut self) -> bool {
         let now = self.ui.focused_name();
         if now != self.focus_told {
             self.focus_told = now.clone();
             self.program.focus_moved(now);
+            return true;
         }
+        false
     }
 
     /// Asks for the toolkit's next wake, or forgets it.
@@ -700,7 +704,9 @@ impl<P: Program> vergence_ui::App for Host<P> {
         if self.program.saw_changed() {
             self.changed(window);
         }
-        self.tell_focus();
+        if self.tell_focus() {
+            self.changed(window);
+        }
         self.rearm(window);
     }
 
@@ -831,9 +837,18 @@ impl<P: Program> Host<P> {
                 self.ui.set_focus_place(to.as_deref());
             }
             let root = self.program.view(&self.theme);
-            let mut measure = FontsMeasure { fonts, family: &self.theme.font };
-            self.ui.layout(root, frame.width, frame.height, &mut measure, self.theme.text_size);
-            self.tell_focus();
+            {
+                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font };
+                self.ui.layout(root, frame.width, frame.height, &mut measure, self.theme.text_size);
+            }
+            // Focus moved in that layout (a field that asked for it): the
+            // program hears it and is built again at once, so what it shows
+            // for it is in this frame, not the next.
+            if self.tell_focus() {
+                let root = self.program.view(&self.theme);
+                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font };
+                self.ui.layout(root, frame.width, frame.height, &mut measure, self.theme.text_size);
+            }
             self.ui.set_under_bar(self.theme.top);
             self.ui.set_reduced_motion(self.theme.reduced_motion);
             self.ui.set_double_click(self.theme.double_click);

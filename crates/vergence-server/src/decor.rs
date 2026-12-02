@@ -1707,7 +1707,11 @@ impl Server {
                         };
                         let look = crate::backdrop::Look {
                             tint: crate::backdrop::unit(ground),
-                            strength,
+                            // A glass window's bar (a browser's: the page scrolls
+                            // beneath it) half a step heavier than the desktop's
+                            // frost, so the page's colors come through muted
+                            // beside its solid toolbar (navigate look milestone 1).
+                            strength: if glass_band > 0 { glass_bar_strength(strength) } else { strength },
                             ink: crate::backdrop::unit(ink),
                             need: need_of(light, active),
                             radius: frost_r * scale as f32,
@@ -2415,4 +2419,23 @@ fn page_light(c: u32) -> bool {
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     };
     0.2126 * ch(c >> 16) + 0.7152 * ch(c >> 8) + 0.0722 * ch(c) > 0.18
+}
+
+/// A glass window's bar frost: halfway from the desktop's frost to Heavy
+/// (vergence-look's step 2), never lighter than the desktop's.
+fn glass_bar_strength(desktop: f32) -> f32 {
+    let heavy = vergence_look::frost_strength(2);
+    if desktop >= heavy { desktop } else { (desktop + heavy) / 2.0 }
+}
+
+#[cfg(test)]
+mod glass_bar_tests {
+    #[test]
+    fn a_glass_bar_is_half_a_step_heavier() {
+        let standard = vergence_look::FROST_STRENGTH;
+        let heavy = vergence_look::frost_strength(2);
+        assert!((super::glass_bar_strength(standard) - (standard + heavy) / 2.0).abs() < 1e-6);
+        assert_eq!(super::glass_bar_strength(heavy), heavy, "Heavy stays Heavy");
+        assert_eq!(super::glass_bar_strength(1.0), 1.0, "never lighter");
+    }
 }

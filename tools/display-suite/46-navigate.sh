@@ -51,20 +51,34 @@ print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))")
     set -- $card
     check "$(yes_if "[ ${1:-255} -lt 235 ] || [ ${3:-255} -lt 235 ]")" "the hovered link's card at the bottom left ($card)"
 
-    # The glass: scrolled a little, the page's red block passes up under the
-    # toolbar, frosted there (reddened), not hidden.
+    # The glass (navigate look milestone 1): scrolled a little, the page's red
+    # block passes up under the bar, frosted there (reddened), while the
+    # toolbar strip below the bar keeps its own solid gray.
+    avg() { python3 -c "
+import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
+px = region.region(region.read('$1'), $2, $3, 60, 8)
+print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))"; }
+    strip_before=$(avg "$(shot MEM-1 before-scroll)" $((ox + 20)) $((oy - 20)))
     vctl pointer $((ox + 700)) $((oy + 400)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.2
-    vctl key Down >/dev/null
+    # Down until the red block (the page's top 100 points) is under the bar:
+    # the page says how far it scrolled in its title.
+    scrolled() { nav_title | sed -nE 's/^scrolled:([0-9]+) .*/\1/p'; }
+    k=0
+    while [ $k -lt 8 ]; do
+        n=$(scrolled)
+        [ -n "$n" ] && [ "$n" -ge 70 ] && break
+        vctl key Down >/dev/null; sleep 0.3; k=$((k + 1))
+    done
+    echo "  .. scrolled $(scrolled) points ($k presses)"
     sleep 0.8
     s=$(shot MEM-1 under-glass)
-    band=$(python3 -c "
-import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
-px = region.region(region.read('$s'), $((ox + 20)), $((oy - 20)), 60, 12)
-print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))")
-    set -- $band
-    check "$(yes_if "[ ${1:-0} -gt $(( ${2:-0} + 40 )) ]")" "scrolled, the red block shows through the toolbar's glass ($band)"
-    vctl key Up >/dev/null; sleep 0.6
+    strip_after=$(avg "$s" $((ox + 20)) $((oy - 20)))
+    bar=$(avg "$s" $((ox + 20)) $((y - 18)))
+    check "$(yes_if "[ \"$strip_before\" = \"$strip_after\" ]")" "scrolled, the toolbar strip keeps its own color ($strip_before, then $strip_after)"
+    set -- $bar
+    check "$(yes_if "[ ${1:-0} -gt $(( ${2:-0} + 20 )) ]")" "and the red block shows through the bar's frost above it ($bar)"
+    i=0; while [ $i -lt $k ]; do vctl key Up >/dev/null; sleep 0.2; i=$((i + 1)); done; sleep 0.6
 
     # Shortcuts while the page has the keyboard (it was just clicked): the
     # window's own commands, sent by the server; a new tab's address field

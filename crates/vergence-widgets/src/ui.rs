@@ -2796,22 +2796,25 @@ impl<M: Clone> Ui<M> {
                         ring(scene, thumb, THUMB / 2.0);
                     }
                 }
-                What::Field { placeholder, secret, on_input, size, baseline, .. } => {
+                What::Field { placeholder, secret, on_input, size, baseline, bare, .. } => {
                     let focused = self.focus == Some(n.id);
                     let usable = on_input.is_some();
                     // A place to type, as it reads at a glance: roomy, a little
                     // rounder than a button, and set into the surface (a shade
-                    // darker than what it sits on).
+                    // darker than what it sits on). A bare one is framed by its
+                    // program.
                     let radius = FIELD_RADIUS;
-                    scene.fill_rounded(r, radius, if usable { theme.page } else { theme.card });
-                    if usable {
-                        let well = if theme.dark { Color::rgba(0, 0, 0, 70) } else { alpha(theme.text, 10) };
-                        scene.fill_rounded(r, radius, well);
-                    }
-                    if focused {
-                        scene.stroke(r, radius, 2.0, theme.accent);
-                    } else {
-                        scene.stroke(r, radius, 1.0, edge_c);
+                    if !*bare {
+                        scene.fill_rounded(r, radius, if usable { theme.page } else { theme.card });
+                        if usable {
+                            let well = if theme.dark { Color::rgba(0, 0, 0, 70) } else { alpha(theme.text, 10) };
+                            scene.fill_rounded(r, radius, well);
+                        }
+                        if focused {
+                            scene.stroke(r, radius, 2.0, theme.accent);
+                        } else {
+                            scene.stroke(r, radius, 1.0, edge_c);
+                        }
                     }
                     let inner = Rect::new(
                         r.x + FIELD_PAD_H,

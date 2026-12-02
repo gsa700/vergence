@@ -85,6 +85,7 @@ pub(crate) enum What<M> {
         on_submit: Option<M>,
         size: f32,
         baseline: f32,
+        bare: bool,
     },
     Choice {
         options: Vec<String>,
@@ -655,7 +656,7 @@ impl Layout<'_> {
             Kind::Slider { min, max, step, value, marks, colors, on_change, on_release } => {
                 push(out, What::Slider { min, max, step, value, marks, colors, on_change, on_release })
             }
-            Kind::Field { value, placeholder, secret, autofocus, on_input, on_submit } => {
+            Kind::Field { value, placeholder, secret, autofocus, on_input, on_submit, bare } => {
                 let baseline = self.field_baseline(rect.h);
                 push(
                     out,
@@ -668,6 +669,7 @@ impl Layout<'_> {
                         on_submit,
                         size: self.text_size,
                         baseline,
+                        bare,
                     },
                 );
             }

@@ -279,6 +279,9 @@ struct Navigate {
     /// front page's address waits until it is used).
     address: String,
     typing: bool,
+    /// The address field has the keyboard: it shows the whole address (else
+    /// the site alone, as Safari's; navigate look milestone 1).
+    address_focus: bool,
     size: (f32, f32),
     /// The throbber, following the front tab's loading.
     throb: Throb,
@@ -360,6 +363,7 @@ impl Navigate {
             next_id: 1,
             address: String::new(),
             typing: false,
+            address_focus: false,
             size: (0.0, 0.0),
             throb: Throb::Still,
             top: Cell::new(0.0),
@@ -1393,10 +1397,13 @@ fn mark_lines(
     lines
 }
 
-/// The strip under the bar (toolbar::toolbar, taller): reaching up under the
-/// bar by `t.top`, so it and the bar are one band of glass.
+/// The strip under the bar (toolbar::toolbar, taller), Navigate's own look
+/// (navigate look milestone 1): a solid cool gray, so the address field and
+/// buttons stand on one steady color whatever page scrolls beneath (frosted,
+/// it took the page's colors and read as washed out). It starts below the bar:
+/// the part reaching up under the bar by `t.top` stays clear, so the bar keeps
+/// its frost over the page.
 fn nav_toolbar(items: Vec<Element<Msg>>, marks: Option<Element<Msg>>, t: &Theme) -> Element<Msg> {
-    let shade = vergence_scene::Color { a: if t.dark { 26 } else { 16 }, ..t.text };
     let tools = row(items)
         .spacing(10.0)
         .align(vergence_widgets::Align::Center)
@@ -1406,11 +1413,24 @@ fn nav_toolbar(items: Vec<Element<Msg>>, marks: Option<Element<Msg>>, t: &Theme)
         Some(m) => column(vec![tools, m]).width(Length::FILL),
         None => tools,
     };
-    panel(strip)
-        .color(shade)
+    let solid = panel(strip)
+        .color(strip_ground(t.dark))
         .radius(0.0)
-        .padding(Padding { top: t.top, bottom: 0.0, left: 10.0, right: 10.0 })
-        .width(Length::FILL)
+        .padding(Padding { top: 0.0, bottom: 0.0, left: 10.0, right: 10.0 })
+        .width(Length::FILL);
+    column(vec![space().height(Length::Fixed(t.top)).width(Length::FILL), solid]).width(Length::FILL)
+}
+
+/// The address field's frame: near-white on the light strip (#F8F9FB),
+/// near-black on the dark one.
+fn field_ground(dark: bool) -> vergence_scene::Color {
+    if dark { vergence_scene::Color::rgb(0x15, 0x18, 0x1D) } else { vergence_scene::Color::rgb(0xF8, 0xF9, 0xFB) }
+}
+
+/// The strip's ground: light #C5CAD3, dark #2B3142 (a shade deeper than
+/// the bar, as the light one is).
+fn strip_ground(dark: bool) -> vergence_scene::Color {
+    if dark { vergence_scene::Color::rgb(0x2B, 0x31, 0x42) } else { vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3) }
 }
 
 /// Navigate's timers: a permission bar's Allow coming alive, the fullscreen
@@ -2166,6 +2186,10 @@ impl Navigate {
 }
 
 impl Program for Navigate {
+    fn focus_moved(&mut self, name: Option<String>) {
+        self.address_focus = name.as_deref() == Some("Address");
+    }
+
     type Message = Msg;
 
     /// The desktop's look; no spelling marks (addresses are not words, as
@@ -2342,6 +2366,47 @@ impl Program for Navigate {
     fn view(&self, t: &Theme) -> Element<Msg> {
         let facts = self.front_tab().map(|t| t.web.facts()).unwrap_or_default();
         let loading = facts.progress.1;
+        // The address field as it was, full width (navigate look milestone 1):
+        // the site alone until it has the keyboard (the whole address then),
+        // and the page's zoom and the star inside its frame at the right, as
+        // they belong to the page in it (Firefox's, Safari's). The field is
+        // bare and framed here, with them.
+        let shown = if self.typing || self.address_focus { self.address.clone() } else { vergence_browser::site_of(&self.address) };
+        let star_el = match self.front_tab().filter(|t| !t.start && bookmarkable(&facts.uri)) {
+            Some(_) => star(facts.bookmarks.as_ref().is_some_and(|b| b.of_uri(&facts.uri).next().is_some())),
+            None => space().width(Length::Fixed(0.0)),
+        };
+        // The page's zoom when not its own size: clicked, back to it.
+        let zoom_el = match self.front_tab().map(|t| t.zoomed.get().0).filter(|z| (z - 1.0).abs() > 0.001) {
+            Some(z) => vergence_widgets::button(label(format!("{}%", (z * 100.0).round())).size(12.0).weight(600))
+                .look(vergence_widgets::ButtonLook::Plain)
+                .height(Length::Fixed(TOOL))
+                .name(format!("Zoom {}%: back to the page's own size", (z * 100.0).round()))
+                .on_press(Msg::ZoomReset),
+            None => space().width(Length::Fixed(0.0)),
+        };
+        let address = panel(
+            row(vec![
+                field(shown, Msg::Address)
+                    .placeholder("Search or type an address")
+                    .on_submit(Msg::Go)
+                    .name("Address")
+                    .bare()
+                    .width(Length::FILL)
+                    .height(Length::Fixed(FIELD_H)),
+                zoom_el,
+                star_el,
+            ])
+            .spacing(2.0)
+            .align(vergence_widgets::Align::Center)
+            .width(Length::FILL),
+        )
+        .color(field_ground(t.dark))
+        .edge(if self.address_focus { t.accent } else { t.line }, if self.address_focus { 2.0 } else { 1.0 })
+        .radius(6.0)
+        .padding(Padding { top: 0.0, bottom: 0.0, left: 0.0, right: 4.0 })
+        .width(Length::FILL)
+        .height(Length::Fixed(FIELD_H));
         let tools = vec![
             toolbar::group(vec![
                 tool(Icon::Back, "Back", self.can_back().then_some(Msg::Back)),
@@ -2352,25 +2417,7 @@ impl Program for Navigate {
                     tool(Icon::Reload, "Reload", Some(Msg::Reload))
                 },
             ]),
-            field(self.address.clone(), Msg::Address)
-                .placeholder("Search or type an address")
-                .on_submit(Msg::Go)
-                .name("Address")
-                .height(Length::Fixed(FIELD_H)),
-            // The star, for a page that can be bookmarked (not the start page).
-            match self.front_tab().filter(|t| !t.start && bookmarkable(&facts.uri)) {
-                Some(_) => star(facts.bookmarks.as_ref().is_some_and(|b| b.of_uri(&facts.uri).next().is_some())),
-                None => space().width(Length::Fixed(0.0)),
-            },
-            // The page's zoom when not its own size: clicked, back to it.
-            match self.front_tab().map(|t| t.zoomed.get().0).filter(|z| (z - 1.0).abs() > 0.001) {
-                Some(z) => vergence_widgets::button(label(format!("{}%", (z * 100.0).round())).size(12.0).weight(600))
-                    .look(vergence_widgets::ButtonLook::Plain)
-                    .height(Length::Fixed(TOOL))
-                    .name(format!("Zoom {}%: back to the page's own size", (z * 100.0).round()))
-                    .on_press(Msg::ZoomReset),
-                None => space().width(Length::Fixed(0.0)),
-            },
+            address,
             // Protection's shield: its panel, shaded while open.
             shield(facts.blocked, self.panel),
             // The throbber at the far right.

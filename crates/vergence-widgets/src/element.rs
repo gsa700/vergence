@@ -212,6 +212,8 @@ pub(crate) enum Kind<M> {
         autofocus: bool,
         on_input: Option<Box<dyn Fn(String) -> M>>,
         on_submit: Option<M>,
+        /// No ground, shade or border of its own ([`Element::bare`]).
+        bare: bool,
     },
     Choice {
         options: Vec<String>,
@@ -412,6 +414,16 @@ impl<M> Element<M> {
             Kind::Rule { color: c, .. } => *c = Some(color),
             Kind::Panel { fill, .. } => *fill = Some(color),
             _ => {}
+        }
+        self
+    }
+
+    /// A field with no ground, shade or border of its own: the program frames
+    /// it, with what belongs inside (Navigate's address field, the zoom and
+    /// the star in the same frame). Its text, caret and selection as any.
+    pub fn bare(mut self) -> Self {
+        if let Kind::Field { bare, .. } = &mut self.kind {
+            *bare = true;
         }
         self
     }
@@ -801,6 +813,7 @@ pub fn field<M>(value: impl Into<String>, on_input: impl Fn(String) -> M + 'stat
             autofocus: false,
             on_input: Some(Box::new(on_input)),
             on_submit: None,
+            bare: false,
         },
         Length::FILL,
         Length::Shrink,

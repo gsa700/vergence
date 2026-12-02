@@ -350,8 +350,29 @@ pub fn codec_of(kind: &str, src: &str) -> Option<&'static str> {
     None
 }
 
+/// What the address field shows when it does not have the keyboard: the
+/// site alone (`https://www.example.com/a/b?c` as `example.com`), as Safari
+/// does; anything not on the web (a file, the start page's empty field) as
+/// it is.
+pub fn site_of(address: &str) -> String {
+    let Some(rest) = address.strip_prefix("https://").or_else(|| address.strip_prefix("http://")) else {
+        return address.to_string();
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_site_alone() {
+        assert_eq!(super::site_of("https://www.example.com/a/b?c#d"), "example.com");
+        assert_eq!(super::site_of("http://user@files.example.org:8080/x"), "files.example.org:8080");
+        assert_eq!(super::site_of("file:///home/a/page.html"), "file:///home/a/page.html", "not the web: as it is");
+        assert_eq!(super::site_of(""), "");
+    }
+
     use super::*;
 
     #[test]
