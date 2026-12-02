@@ -1115,8 +1115,13 @@ impl Server {
             }
             // Take Screenshot (bus v55): the capture bar, the asking window
             // the one Window takes.
+            // Only from the program the person is in: the bar arms the
+            // window picker at once, so one opened from the background would
+            // take the person's next click as a capture.
             WinRequest::CaptureBar { window } => {
-                if let Some(w) = self.natives.get(&(client, window)).cloned() {
+                if !self.native_has_keyboard(client) {
+                    tracing::info!("capture bar: refused for client {client} (its window does not have the keyboard)");
+                } else if let Some(w) = self.natives.get(&(client, window)).cloned() {
                     self.bar_open_for(w);
                 }
             }

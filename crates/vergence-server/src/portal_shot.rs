@@ -214,8 +214,10 @@ impl Server {
             }
             Kind2::Screenshot { interactive: true } | Kind2::Color => {
                 let color = a.kind == Kind2::Color;
-                self.portal_shots.picking = Some(a);
+                // Opened first: opening the picker lets go of any older
+                // program's pick; this one is set after.
                 self.capture_pick_open(false, false, color);
+                self.portal_shots.picking = Some(a);
             }
         }
     }

@@ -245,13 +245,21 @@ pub fn save(t: Taken, told: impl FnOnce(Result<PathBuf, String>) + Send + 'stati
         let res = (|| -> Result<PathBuf, Box<dyn std::error::Error>> {
             let dir = t.path.parent().ok_or("no folder")?;
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-            let tmp = t.path.with_extension("png.part");
-            let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+            // A new file of our own, never one already there: create_new is
+            // O_EXCL, which also refuses a symlink in its place (the folder
+            // may be any the person chose, /tmp too). Named for this
+            // process and moment, so a stale one left by a crash is no bar.
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            let tmp = t.path.with_extension(format!("png.{}.{}.part", std::process::id(), stamp.as_nanos()));
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
             let mut enc = png::Encoder::new(std::io::BufWriter::new(file), t.w, t.h);
             enc.set_color(png::ColorType::Rgba);
             enc.set_depth(png::BitDepth::Eight);
-            enc.write_header()?.write_image_data(&t.rgba)?;
-            std::fs::rename(&tmp, &t.path)?;
+            let written = enc.write_header().and_then(|mut w| w.write_image_data(&t.rgba));
+            if let Err(e) = written.map_err(std::io::Error::other).and_then(|_| std::fs::rename(&tmp, &t.path)) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
             Ok(t.path.clone())
         })();
         told(res.map_err(|e| e.to_string()));
@@ -508,6 +516,9 @@ impl Server {
 
     /// The picker opens: an area (or a window), or a color for a program.
     pub fn capture_pick_open(&mut self, clip: bool, window: bool, color: bool) {
+        // A program's pick still waiting is cancelled, never carried into
+        // this one: the person's own capture must not go to the program.
+        self.portal_pick_cancelled();
         let now = self.pointer_location();
         self.capture_pick = Some(Pick { clip, window, color, start: None, now, picture: None });
         self.redraw_all();
@@ -1349,6 +1360,9 @@ impl Server {
         if self.session_locked() || crate::greeter() {
             return;
         }
+        // The bar's captures are the person's: a program's pick still
+        // waiting is cancelled (pick_dest would send it there).
+        self.portal_pick_cancelled();
         let mut choices =
             choices_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_choices(&t)).unwrap_or_default();
         if clip {
@@ -1533,6 +1547,7 @@ impl Server {
             // Its armed picker goes with it.
             self.capture_pick = None;
         }
+        self.portal_pick_cancelled();
         self.redraw_all();
     }
 
