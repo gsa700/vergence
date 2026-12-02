@@ -1,0 +1,483 @@
+//! The process list: under a resource page's graphs, sorted for that page
+//! (Processors by CPU, Memory by memory, ...), or the whole window's height
+//! on All processes. One list behind every page: the selection, the search
+//! and the tree view carry over; only the columns up front and the sort
+//! change. Its columns and words follow htop's (PID, PRI, NI, S, CPU%,
+//! TIME+, RES, VIRT, SHR), with the kind of core (P or E) and the GPU's
+//! columns as Activity Monitor has them.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use vergence_scene::{Color, Rect};
+use vergence_sysinfo::bytes_text;
+use vergence_sysinfo::procs::Process;
+use vergence_widgets::{
+    Align, ButtonLook, Element, Length, Padding, Theme, button, column, drawing, grid, label, panel, row, scroll, space,
+};
+
+/// Which list a page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum List {
+    Cpu,
+    Memory,
+    Disk,
+    Gpu,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Col {
+    Name,
+    Pid,
+    User,
+    Priority,
+    Nice,
+    State,
+    Cpu,
+    CpuTime,
+    Threads,
+    /// The kinds of core it ran on in the last second (P, E, P+E).
+    Cores,
+    /// Its share of time on Performance cores since first seen.
+    PShare,
+    Resident,
+    Virtual,
+    Shared,
+    Read,
+    Write,
+    Gpu,
+    GpuTime,
+    GpuMem,
+}
+
+impl Col {
+    pub fn heading(self) -> &'static str {
+        match self {
+            Col::Name => "Name",
+            Col::Pid => "PID",
+            Col::User => "User",
+            Col::Priority => "PRI",
+            Col::Nice => "NI",
+            Col::State => "S",
+            Col::Cpu => "% CPU",
+            Col::CpuTime => "CPU Time",
+            Col::Threads => "Threads",
+            Col::Cores => "Cores",
+            Col::PShare => "On P",
+            Col::Resident => "Memory",
+            Col::Virtual => "Virtual",
+            Col::Shared => "Shared",
+            Col::Read => "Read/s",
+            Col::Write => "Written/s",
+            Col::Gpu => "% GPU",
+            Col::GpuTime => "GPU Time",
+            Col::GpuMem => "GPU Memory",
+        }
+    }
+
+    /// What the heading says to the screen reader and on hover, where the
+    /// heading itself is short.
+    pub fn words(self) -> &'static str {
+        match self {
+            Col::Priority => "Priority",
+            Col::Nice => "Nice",
+            Col::State => "State",
+            Col::Cores => "Kind of core it ran on",
+            Col::PShare => "Share of its time on Performance cores",
+            Col::Resident => "Memory in use",
+            Col::Virtual => "Address space",
+            Col::Shared => "Shared memory",
+            c => c.heading(),
+        }
+    }
+
+    fn width(self) -> f32 {
+        match self {
+            Col::Name => 0.0,
+            Col::Pid => 64.0,
+            Col::User => 92.0,
+            Col::Priority | Col::Nice => 38.0,
+            Col::State => 22.0,
+            Col::Cpu | Col::Gpu => 56.0,
+            Col::CpuTime | Col::GpuTime => 82.0,
+            Col::Threads => 58.0,
+            Col::Cores => 46.0,
+            Col::PShare => 46.0,
+            Col::Resident | Col::Virtual | Col::Shared | Col::GpuMem => 84.0,
+            Col::Read | Col::Write => 84.0,
+        }
+    }
+
+    /// Numbers sit at their column's end and sort largest first.
+    fn numeric(self) -> bool {
+        !matches!(self, Col::Name | Col::User | Col::State | Col::Cores)
+    }
+}
+
+/// A list's columns after the name; the kinds of core only on a chip with
+/// two kinds.
+pub fn columns(list: List, hybrid: bool) -> Vec<Col> {
+    use Col::*;
+    let v = match list {
+        List::Cpu => vec![Cpu, CpuTime, Threads, Cores, PShare, Pid, User],
+        List::Memory => vec![Resident, Virtual, Shared, Cpu, Pid, User],
+        List::Disk => vec![Read, Write, Cpu, Resident, Pid, User],
+        List::Gpu => vec![Gpu, GpuTime, GpuMem, Cpu, Pid, User],
+        List::All => vec![Pid, User, Priority, Nice, State, Cpu, CpuTime, Resident, Threads, Cores, Gpu],
+    };
+    v.into_iter().filter(|c| hybrid || !matches!(c, Cores | PShare)).collect()
+}
+
+/// The sort a list starts with: its first column, largest first.
+pub fn first_sort(list: List) -> (Col, bool) {
+    match list {
+        List::All => (Col::Cpu, false),
+        l => (columns(l, true)[0], false),
+    }
+}
+
+/// "1:02:03" past an hour, "2:15.42" under it (Activity Monitor's CPU Time).
+pub fn time_text(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}.{:02}", s / 60, s % 60, ms % 1000 / 10)
+    }
+}
+
+fn rate_text(r: Option<u64>) -> String {
+    match r {
+        Some(0) => "0".into(),
+        Some(b) => format!("{}/s", bytes_text(b)),
+        None => "—".into(),
+    }
+}
+
+pub fn name_text(p: &Process) -> String {
+    if p.kernel { format!("[{}]", p.name) } else { p.name.clone() }
+}
+
+pub fn cell(p: &Process, c: Col) -> String {
+    match c {
+        Col::Name => name_text(p),
+        Col::Pid => p.pid.to_string(),
+        Col::User => p.user.clone(),
+        Col::Priority => p.priority.to_string(),
+        Col::Nice => p.nice.to_string(),
+        Col::State => p.state.letter().to_string(),
+        Col::Cpu => format!("{:.1}", p.cpu_percent),
+        Col::CpuTime => time_text(p.cpu_ms),
+        Col::Threads => p.threads.to_string(),
+        Col::Cores => p.kind_now().to_string(),
+        Col::PShare => p.performance_share().map_or(String::new(), |s| format!("{:.0}%", s * 100.0)),
+        Col::Resident => bytes_text(p.resident),
+        Col::Virtual => bytes_text(p.virtual_size),
+        Col::Shared => p.shared.map_or("—".into(), bytes_text),
+        Col::Read => rate_text(p.disk_read_rate),
+        Col::Write => rate_text(p.disk_write_rate),
+        Col::Gpu => p.gpu.as_ref().map_or("—".into(), |g| format!("{:.1}", g.percent)),
+        Col::GpuTime => p.gpu.as_ref().map_or("—".into(), |g| time_text(g.ms)),
+        Col::GpuMem => p.gpu.as_ref().map_or("—".into(), |g| bytes_text(g.memory)),
+    }
+}
+
+/// Smallest first by `c`; ties by name, then pid.
+pub fn compare(a: &Process, b: &Process, c: Col) -> Ordering {
+    let f = |x: f64, y: f64| x.total_cmp(&y);
+    let o = match c {
+        Col::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        Col::Pid => a.pid.cmp(&b.pid),
+        Col::User => a.user.cmp(&b.user),
+        Col::Priority => a.priority.cmp(&b.priority),
+        Col::Nice => a.nice.cmp(&b.nice),
+        Col::State => a.state.letter().cmp(&b.state.letter()),
+        Col::Cpu => f(a.cpu_percent as f64, b.cpu_percent as f64),
+        Col::CpuTime => a.cpu_ms.cmp(&b.cpu_ms),
+        Col::Threads => a.threads.cmp(&b.threads),
+        Col::Cores => a.kind_now().cmp(b.kind_now()),
+        Col::PShare => {
+            f(a.performance_share().map_or(-1.0, |s| s as f64), b.performance_share().map_or(-1.0, |s| s as f64))
+        }
+        Col::Resident => a.resident.cmp(&b.resident),
+        Col::Virtual => a.virtual_size.cmp(&b.virtual_size),
+        Col::Shared => a.shared.cmp(&b.shared),
+        Col::Read => a.disk_read_rate.cmp(&b.disk_read_rate),
+        Col::Write => a.disk_write_rate.cmp(&b.disk_write_rate),
+        Col::Gpu => {
+            f(a.gpu.as_ref().map_or(-1.0, |g| g.percent as f64), b.gpu.as_ref().map_or(-1.0, |g| g.percent as f64))
+        }
+        Col::GpuTime => a.gpu.as_ref().map(|g| g.ms).cmp(&b.gpu.as_ref().map(|g| g.ms)),
+        Col::GpuMem => a.gpu.as_ref().map(|g| g.memory).cmp(&b.gpu.as_ref().map(|g| g.memory)),
+    };
+    o.then_with(|| a.name.cmp(&b.name)).then(a.pid.cmp(&b.pid))
+}
+
+/// One row as the list draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub pid: u32,
+    pub depth: usize,
+    /// The name, then each column's words.
+    pub cells: Vec<String>,
+}
+
+/// What the list shows of the processes.
+pub struct Shown<'a> {
+    pub cols: &'a [Col],
+    /// The column and whether smallest first.
+    pub sort: (Col, bool),
+    pub search: &'a str,
+    pub kernel: bool,
+    pub tree: bool,
+}
+
+fn matches(p: &Process, words: &str) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let w = words.to_lowercase();
+    p.name.to_lowercase().contains(&w)
+        || p.command.to_lowercase().contains(&w)
+        || p.user.to_lowercase().contains(&w)
+        || p.pid.to_string() == w
+}
+
+/// The rows, in order: sorted, or as a tree (each process under its
+/// parent, brothers sorted) unless a search is on (matches alone, flat).
+pub fn rows(list: &[Process], s: &Shown) -> Vec<Row> {
+    let mut keep: Vec<&Process> = list.iter().filter(|p| (s.kernel || !p.kernel) && matches(p, s.search)).collect();
+    let order = |a: &&Process, b: &&Process| {
+        let o = compare(a, b, s.sort.0);
+        if s.sort.1 { o } else { o.reverse() }
+    };
+    let make = |p: &Process, depth| Row {
+        pid: p.pid,
+        depth,
+        cells: std::iter::once(name_text(p)).chain(s.cols.iter().map(|&c| cell(p, c))).collect(),
+    };
+    if !s.tree || !s.search.is_empty() {
+        keep.sort_by(order);
+        return keep.into_iter().map(|p| make(p, 0)).collect();
+    }
+    let here: std::collections::HashSet<u32> = keep.iter().map(|p| p.pid).collect();
+    let mut children: HashMap<u32, Vec<&Process>> = HashMap::new();
+    let mut roots = Vec::new();
+    for p in &keep {
+        if p.ppid != p.pid && here.contains(&p.ppid) {
+            children.entry(p.ppid).or_default().push(p);
+        } else {
+            roots.push(*p);
+        }
+    }
+    roots.sort_by(order);
+    for c in children.values_mut() {
+        c.sort_by(order);
+    }
+    let mut out = Vec::with_capacity(keep.len());
+    let mut stack: Vec<(&Process, usize)> = roots.into_iter().rev().map(|p| (p, 0)).collect();
+    while let Some((p, d)) = stack.pop() {
+        out.push(make(p, d));
+        if let Some(c) = children.get(&p.pid) {
+            stack.extend(c.iter().rev().map(|q| (*q, d + 1)));
+        }
+    }
+    out
+}
+
+const GAP: f32 = 10.0;
+const PAD: f32 = 8.0;
+const ROW_H: f32 = 22.0;
+const INDENT: f32 = 14.0;
+
+/// The headings: each pressed sorts by its column (pressed again, the
+/// other way).
+pub fn head<M: Clone + 'static>(cols: &[Col], sort: (Col, bool), by: impl Fn(Col) -> M) -> Element<M> {
+    let heading = |c: Col, w: Length| -> Element<M> {
+        let mark = if sort.0 == c { if sort.1 { " ▲" } else { " ▼" } } else { "" };
+        button(
+            label(format!("{}{mark}", c.heading()))
+                .size(11.0)
+                .dim()
+                .align(if c.numeric() { Align::End } else { Align::Start })
+                .width(Length::FILL),
+        )
+        .look(ButtonLook::Plain)
+        .padding(Padding::hv(2.0, 0.0))
+        .on_press(by(c))
+        .width(w)
+        .name(format!("Sort by {}", c.words()))
+    };
+    let mut items = vec![heading(Col::Name, Length::FILL)];
+    for &c in cols {
+        items.push(space().width(Length::Fixed(GAP)));
+        items.push(heading(c, Length::Fixed(c.width())));
+    }
+    panel(row(items).align(Align::Center).width(Length::FILL)).padding(Padding::hv(2.0, PAD)).width(Length::FILL)
+}
+
+/// The rows, built only as far as they show (a grid in a scrolling place).
+pub fn body<M: Clone + 'static>(
+    rows: Rc<Vec<Row>>,
+    cols: Rc<Vec<Col>>,
+    selected: Option<u32>,
+    select: impl Fn(u32) -> M + 'static,
+) -> Element<M> {
+    // A gray that darkens a light ground and lightens a dark one alike.
+    const STRIPE: Color = Color { r: 128, g: 128, b: 128, a: 18 };
+    let n = rows.len();
+    let build = move |i: usize, _w: f32| -> Element<M> {
+        let r = &rows[i];
+        let mut cells: Vec<Element<M>> = Vec::with_capacity(cols.len() * 2 + 2);
+        if r.depth > 0 {
+            cells.push(space().width(Length::Fixed(INDENT * r.depth as f32)));
+        }
+        cells.push(label(r.cells[0].clone()).size(12.0).elide().width(Length::FILL));
+        for (k, &c) in cols.iter().enumerate() {
+            cells.push(space().width(Length::Fixed(GAP)));
+            let l = label(r.cells[k + 1].clone()).size(12.0).elide().width(Length::Fixed(c.width()));
+            cells.push(if c.numeric() { l.align(Align::End) } else { l });
+        }
+        let look = if selected == Some(r.pid) {
+            ButtonLook::Chosen
+        } else if i % 2 == 1 {
+            ButtonLook::Custom { fill: Some(STRIPE), edge: None, radius: 4.0 }
+        } else {
+            ButtonLook::Plain
+        };
+        button(row(cells).align(Align::Center).width(Length::FILL))
+            .look(look)
+            .padding(Padding::hv(0.0, PAD))
+            .on_press(select(r.pid))
+            .width(Length::FILL)
+            .height(Length::Fixed(ROW_H))
+            .name(r.cells[0].clone())
+    };
+    scroll(grid(n, |w| (1, w, ROW_H), 0.0, 0.0, build)).name("Processes")
+}
+
+/// The line between the graphs and the list, pulled up or down.
+pub fn divider<M: 'static>(
+    at: Rc<std::cell::Cell<Rect>>,
+    touch: impl Fn(vergence_widgets::Touch) -> Option<M> + 'static,
+) -> Element<M> {
+    drawing(move |scene, _, r: Rect, t: &Theme| {
+        at.set(r);
+        scene.fill(Rect::new(r.x, r.y + r.h / 2.0 - 0.5, r.w, 1.0), t.line);
+        // A grip in the middle, so the line reads as something to pull.
+        let gx = r.x + r.w / 2.0 - 12.0;
+        scene.fill(Rect::new(gx, r.y + r.h / 2.0 - 1.5, 24.0, 3.0), Color { a: 70, ..t.text });
+    })
+    .on_touch(touch)
+    .cursor(vergence_ui::Cursor::Resize(vergence_ui::Edges { top: true, bottom: true, ..Default::default() }))
+    .width(Length::FILL)
+    .height(Length::Fixed(9.0))
+    .name("Height of the graphs")
+}
+
+/// Under the list: how many there are, and what is left out.
+pub fn status<M: 'static>(list: &[Process], shown: usize, kernel_shown: bool, searching: bool) -> Element<M> {
+    let threads: u32 = list.iter().map(|p| p.threads).sum();
+    let kernel = list.iter().filter(|p| p.kernel).count();
+    let mut words = format!("{} processes, {} threads", list.len() - if kernel_shown { 0 } else { kernel }, threads);
+    if !kernel_shown && kernel > 0 {
+        words.push_str(&format!(" · {kernel} kernel threads hidden"));
+    }
+    if searching {
+        words.push_str(&format!(" · {shown} found"));
+    }
+    panel(label(words).size(11.0).dim()).padding(Padding::hv(4.0, PAD)).width(Length::FILL)
+}
+
+/// A whole list section: headings, rows, the count.
+pub fn section<M: Clone + 'static>(head: Element<M>, body: Element<M>, status: Element<M>, t: &Theme) -> Element<M> {
+    column(vec![head, vergence_widgets::rule().color(t.line), body.height(Length::FILL), status])
+        .width(Length::FILL)
+        .height(Length::FILL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vergence_sysinfo::procs::State;
+
+    fn p(pid: u32, ppid: u32, name: &str, cpu: f32) -> Process {
+        Process {
+            pid,
+            ppid,
+            uid: 1000,
+            user: "alice".into(),
+            name: name.into(),
+            command: format!("/usr/bin/{name} --flag"),
+            state: State::Sleeping,
+            priority: 20,
+            nice: 0,
+            threads: 1,
+            cpu_percent: cpu,
+            cpu_ms: 0,
+            resident: 0,
+            virtual_size: 0,
+            shared: None,
+            disk_read_rate: None,
+            disk_write_rate: None,
+            started: 0,
+            kernel: false,
+            now_performance_ms: 0,
+            now_efficiency_ms: 0,
+            performance_ms: 0,
+            efficiency_ms: 0,
+            plain_ms: 0,
+            gpu: None,
+        }
+    }
+
+    fn list() -> Vec<Process> {
+        let mut k = p(2, 0, "kthreadd", 0.0);
+        k.kernel = true;
+        vec![p(1, 0, "init", 0.1), k, p(10, 1, "shell", 1.0), p(11, 10, "editor", 9.0), p(12, 1, "server", 30.0)]
+    }
+
+    #[test]
+    fn sorted_flat_without_kernel() {
+        let cols = columns(List::Cpu, false);
+        let s = Shown { cols: &cols, sort: (Col::Cpu, false), search: "", kernel: false, tree: false };
+        let r = rows(&list(), &s);
+        let pids: Vec<u32> = r.iter().map(|r| r.pid).collect();
+        assert_eq!(pids, [12, 11, 10, 1]);
+        assert_eq!(r[0].cells[0], "server");
+        assert_eq!(r[0].cells[1], "30.0");
+        assert!(!cols.contains(&Col::Cores), "one kind of core: no Cores column");
+    }
+
+    #[test]
+    fn tree_and_search() {
+        let cols = columns(List::All, true);
+        let s = Shown { cols: &cols, sort: (Col::Cpu, false), search: "", kernel: true, tree: true };
+        let r = rows(&list(), &s);
+        let got: Vec<(u32, usize)> = r.iter().map(|r| (r.pid, r.depth)).collect();
+        // Roots by CPU (init before kthreadd), children under their parent
+        // by CPU (server before shell), editor under shell.
+        assert_eq!(got, [(1, 0), (12, 1), (10, 1), (11, 2), (2, 0)]);
+        assert_eq!(r[4].cells[0], "[kthreadd]");
+        // A search shows the matches flat: by name, command line, or pid.
+        let s = Shown { search: "EDIT", ..s };
+        assert_eq!(rows(&list(), &s).iter().map(|r| r.pid).collect::<Vec<_>>(), [11]);
+        // (kthreadd included: kernel threads are shown here.)
+        let s = Shown { search: "--flag", ..s };
+        assert_eq!(rows(&list(), &s).len(), 5);
+        let s = Shown { search: "12", ..s };
+        assert_eq!(rows(&list(), &s).iter().map(|r| r.pid).collect::<Vec<_>>(), [12]);
+    }
+
+    #[test]
+    fn words() {
+        assert_eq!(time_text(135_420), "2:15.42");
+        assert_eq!(time_text(3_723_000), "1:02:03");
+        assert_eq!(rate_text(None), "—");
+        assert_eq!(rate_text(Some(0)), "0");
+        assert_eq!(first_sort(List::Memory), (Col::Resident, false));
+        assert_eq!(first_sort(List::All), (Col::Cpu, false));
+    }
+}

@@ -311,8 +311,11 @@ pub fn split_nul(bytes: &[u8]) -> Vec<String> {
 /// kernel's is a cut-short start of it ("vergence-remote" for
 /// "vergence-remote-viewer").
 pub fn display_name(comm: &str, args: &[String]) -> String {
-    if let Some(a0) = args.first() {
-        let base = a0.rsplit('/').next().unwrap_or(a0);
+    // argv[0], or for a script the script's own path after its interpreter
+    // ("/bin/sh /usr/bin/vergence-session": the kernel names it by the
+    // script, cut to 15 letters).
+    for a in args.iter().take(2) {
+        let base = a.rsplit('/').next().unwrap_or(a);
         // Some programs put their whole command line in argv[0].
         let base = base.split(' ').next().unwrap_or(base);
         if base.len() > comm.len() && base.starts_with(comm) {
@@ -925,6 +928,11 @@ mod tests {
         // A name argv[0] does not continue stays the kernel's.
         assert_eq!(display_name("Web Content", &split_nul(b"/usr/lib/firefox/firefox\0-contentproc\0")), "Web Content");
         assert_eq!(display_name("kworker/0:1", &[]), "kworker/0:1");
+        // A script run by its interpreter.
+        assert_eq!(
+            display_name("vergence-sessio", &split_nul(b"/bin/sh\0/usr/bin/vergence-session\0")),
+            "vergence-session"
+        );
         // argv[0] holding the whole command line (setproctitle).
         assert_eq!(display_name("sshd-sessio", &["sshd-session: alice [priv]".into()]), "sshd-session:");
     }

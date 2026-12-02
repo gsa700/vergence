@@ -13,7 +13,12 @@
 //!
 //! Rule: read-only; the app reads what the system offers to any user and changes nothing.
 
+mod procview;
+
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use vergence_scene::{Color, Point, Rect};
@@ -45,18 +50,39 @@ enum Page {
     Network,
     Graphics,
     Power,
+    All,
 }
 
 // The machine's summary (name, system, board, firmware) is Settings ›
 // About's; these are the pages beyond it, as tabs across the top.
-const PAGES: [(Page, &str); 6] = [
+const PAGES: [(Page, &str); 7] = [
     (Page::Processors, "Processors"),
     (Page::Memory, "Memory"),
     (Page::Storage, "Storage"),
     (Page::Network, "Network"),
     (Page::Graphics, "Graphics"),
     (Page::Power, "Power"),
+    (Page::All, "All processes"),
 ];
+
+/// The process list a page shows under its graphs, if any. Network has none:
+/// the system keeps no count of a process's network bytes for any user to read.
+fn list_of(p: Page) -> Option<procview::List> {
+    use procview::List;
+    match p {
+        Page::Processors => Some(List::Cpu),
+        Page::Memory => Some(List::Memory),
+        Page::Storage => Some(List::Disk),
+        Page::Graphics => Some(List::Gpu),
+        Page::All => Some(List::All),
+        Page::Network | Page::Power => None,
+    }
+}
+
+const CMD_TREE: u32 = 30;
+const CMD_KERNEL: u32 = 31;
+/// The graphs' share of the height above a list, at first.
+const SPLIT: f32 = 0.42;
 
 /// The View menu's commands: one per page, after About's 1.
 const CMD_PAGE: u32 = 10;
@@ -64,6 +90,11 @@ const CMD_PAGE: u32 = 10;
 #[derive(Debug, Clone)]
 enum Msg {
     Go(Page),
+    Sort(procview::Col),
+    Search(String),
+    Select(u32),
+    Grip(vergence_widgets::Touch),
+    Tree,
 }
 
 fn push(h: &mut VecDeque<f64>, v: f64) {
@@ -102,6 +133,20 @@ struct Hardware {
     power: vergence_power::Power,
     tick: u64,
     desktop: String,
+    /// The processes, read once a second on a thread of their own.
+    procs_in: Arc<Mutex<Option<Vec<vergence_sysinfo::procs::Process>>>>,
+    procs: Vec<vergence_sysinfo::procs::Process>,
+    sorts: HashMap<procview::List, (procview::Col, bool)>,
+    search: String,
+    selected: Option<u32>,
+    tree: bool,
+    kernel: bool,
+    /// The graphs' share of the height above a list, the window's height,
+    /// and where a pull of the line between them started.
+    split: f32,
+    win_h: f32,
+    pull: Option<(f32, f32)>,
+    divider_at: Rc<Cell<Rect>>,
 }
 
 impl Hardware {
@@ -131,6 +176,17 @@ impl Hardware {
             power: Default::default(),
             tick: 0,
             desktop,
+            procs_in: Arc::new(Mutex::new(None)),
+            procs: Vec::new(),
+            sorts: HashMap::new(),
+            search: String::new(),
+            selected: None,
+            tree: false,
+            kernel: false,
+            split: SPLIT,
+            win_h: 720.0,
+            pull: None,
+            divider_at: Rc::new(Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0))),
         };
         h.details = vergence_sysinfo::cpu_details(&h.topo);
         h.sample();
@@ -233,6 +289,26 @@ impl Hardware {
             .map(|i| vergence_sysinfo::Cluster { cores: vec![vergence_sysinfo::Core { threads: vec![i], id: None }] })
             .collect();
         Topology { sections: vec![vergence_sysinfo::Section { kind: CoreKind::Plain, clusters }] }
+    }
+
+    fn sort_of(&self, l: procview::List) -> (procview::Col, bool) {
+        self.sorts.get(&l).copied().unwrap_or_else(|| procview::first_sort(l))
+    }
+
+    /// Whether the chip has two kinds of core (the Cores columns' worth).
+    fn hybrid(&self) -> bool {
+        self.topo.sections.iter().any(|s| s.kind == CoreKind::Efficiency)
+    }
+
+    fn list_view(&self, l: procview::List, t: &Theme) -> Element<Msg> {
+        let cols = procview::columns(l, self.hybrid());
+        let sort = self.sort_of(l);
+        let shown = procview::Shown { cols: &cols, sort, search: &self.search, kernel: self.kernel, tree: self.tree };
+        let rows = procview::rows(&self.procs, &shown);
+        let n = rows.len();
+        let head = procview::head(&cols, sort, Msg::Sort);
+        let body = procview::body(Rc::new(rows), Rc::new(cols), self.selected, Msg::Select);
+        procview::section(head, body, procview::status(&self.procs, n, self.kernel, !self.search.is_empty()), t)
     }
 
     /// The pages this machine has: Power only with a battery or a mains
@@ -679,6 +755,8 @@ impl Hardware {
                 // hwmon, read with the card), so no separate list here.
                 v
             }
+            // The list alone (view()).
+            Page::All => Vec::new(),
             Page::Power => {
                 let mut v = vec![self.group(
                     t,
@@ -883,43 +961,130 @@ impl Program for Hardware {
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
-        use vergence_widgets::toolbar::{flexible, tabs, toolbar};
+        use vergence_widgets::toolbar::{Icon, flexible, tabs, toggle, toolbar};
         let pages = self.pages();
         let chosen = pages.iter().position(|(p, _)| *p == self.page).unwrap_or(0);
+        let search = vergence_widgets::field(self.search.clone(), Msg::Search)
+            .placeholder("Search")
+            .width(Length::Fixed(170.0))
+            .name("Search processes");
         let bar = toolbar(
-            vec![flexible(), tabs(pages.iter().map(|&(p, n)| (n, Msg::Go(p))).collect(), chosen, t), flexible()],
+            vec![
+                toggle(Icon::Tree, "Tree view", self.tree, Msg::Tree),
+                flexible(),
+                tabs(pages.iter().map(|&(p, n)| (n, Msg::Go(p))).collect(), chosen, t),
+                flexible(),
+                search,
+            ],
             t,
         );
         let title = pages.get(chosen).map_or("", |&(_, n)| n);
-        let page = scroll(
-            panel(column(self.page_view(t)).spacing(16.0).width(Length::FILL))
-                .padding(Padding { top: 16.0, bottom: 22.0, left: 22.0, right: 22.0 })
-                .width(Length::FILL),
-        )
-        .name(title);
-        column(vec![bar, page.width(Length::FILL).height(Length::FILL)]).width(Length::FILL).height(Length::FILL)
+        let graphs = || {
+            scroll(
+                panel(column(self.page_view(t)).spacing(16.0).width(Length::FILL))
+                    .padding(Padding { top: 16.0, bottom: 16.0, left: 22.0, right: 22.0 })
+                    .width(Length::FILL),
+            )
+            .name(title)
+        };
+        let content = match list_of(self.page) {
+            None => graphs().width(Length::FILL).height(Length::FILL),
+            Some(list) => {
+                let list_el = self.list_view(list, t);
+                if self.page == Page::All {
+                    panel(list_el)
+                        .padding(Padding { top: 6.0, bottom: 0.0, left: 8.0, right: 8.0 })
+                        .height(Length::FILL)
+                } else {
+                    // The graphs above, the list below, the line between pulled.
+                    let room = (self.win_h - vergence_widgets::toolbar::HEIGHT - t.top - 9.0).max(120.0);
+                    let h = (room * self.split).round().max(60.0);
+                    column(vec![
+                        graphs().width(Length::FILL).height(Length::Fixed(h)),
+                        procview::divider(self.divider_at.clone(), |touch| Some(Msg::Grip(touch))),
+                        panel(list_el).padding(Padding::hv(0.0, 8.0)).height(Length::FILL),
+                    ])
+                    .width(Length::FILL)
+                    .height(Length::FILL)
+                }
+            }
+        };
+        column(vec![bar, content]).width(Length::FILL).height(Length::FILL)
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
             Msg::Go(p) => self.page = p,
+            Msg::Sort(c) => {
+                if let Some(l) = list_of(self.page) {
+                    let now = self.sort_of(l);
+                    // Pressed again, the other way; a new column starts as
+                    // its kind of column reads best (numbers largest first).
+                    let next = if now.0 == c {
+                        (c, !now.1)
+                    } else {
+                        (
+                            c,
+                            matches!(
+                                c,
+                                procview::Col::Name | procview::Col::User | procview::Col::State | procview::Col::Cores
+                            ),
+                        )
+                    };
+                    self.sorts.insert(l, next);
+                }
+            }
+            Msg::Search(s) => self.search = s,
+            Msg::Select(pid) => self.selected = Some(pid),
+            Msg::Grip(touch) => {
+                use vergence_widgets::Touch;
+                let at = self.divider_at.get().y;
+                let room = (self.win_h - vergence_widgets::toolbar::HEIGHT - 9.0).max(120.0);
+                match touch {
+                    Touch::Press { y, .. } => self.pull = Some((at + y, self.split)),
+                    Touch::Move { y, pressed: true, .. } => {
+                        if let Some((y0, s0)) = self.pull {
+                            self.split = (s0 + (at + y - y0) / room).clamp(0.0, 0.85);
+                        }
+                    }
+                    Touch::Release { .. } | Touch::Leave => self.pull = None,
+                    _ => {}
+                }
+            }
+            Msg::Tree => self.tree = !self.tree,
         }
         window.redraw();
     }
 
     /// A reading once a second, from a thread that only wakes the window.
+    /// The processes are read there too (a busy machine's take some
+    /// milliseconds), handed over, and the window woken.
     fn waker(&mut self, waker: Waker) {
+        let topo = self.topo.clone();
+        let out = self.procs_in.clone();
         std::thread::spawn(move || {
+            let mut reader = vergence_sysinfo::procs::Processes::new(&topo);
             loop {
-                std::thread::sleep(Duration::from_secs(1));
+                let list = reader.sample();
+                if let Ok(mut o) = out.lock() {
+                    *o = Some(list);
+                }
                 waker.wake();
+                std::thread::sleep(Duration::from_secs(1));
             }
         });
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {
         self.sample();
+        if let Some(list) = self.procs_in.lock().ok().and_then(|mut o| o.take()) {
+            self.procs = list;
+        }
         true
+    }
+
+    fn resized(&mut self, _width: f32, height: f32) {
+        self.win_h = height;
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
@@ -928,6 +1093,8 @@ impl Program for Hardware {
             let keys = if i < 9 { format!("Ctrl+{}", i + 1) } else { String::new() };
             all.push(C::own(CMD_PAGE + i as u32, "View", name, &keys).checked(p == self.page));
         }
+        all.push(C::own(CMD_TREE, "View", "Tree View", "Ctrl+T").checked(self.tree));
+        all.push(C::own(CMD_KERNEL, "View", "Kernel Threads", "Ctrl+K").checked(self.kernel));
         Some((false, all))
     }
 
@@ -935,6 +1102,12 @@ impl Program for Hardware {
         // A core app: its version is Vergence's, in Settings › About.
         if id == 1 {
             vergence_widgets::about::open_vergence_about();
+        } else if id == CMD_TREE {
+            self.tree = !self.tree;
+            window.redraw();
+        } else if id == CMD_KERNEL {
+            self.kernel = !self.kernel;
+            window.redraw();
         } else if let Some((p, _)) = id.checked_sub(CMD_PAGE).and_then(|i| self.pages().get(i as usize).copied()) {
             self.page = p;
             window.redraw();
@@ -946,7 +1119,7 @@ impl Program for Hardware {
     }
 
     fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style { min: (640.0, 420.0), ..Default::default() }
+        vergence_ui::Style { min: (760.0, 460.0), ..Default::default() }
     }
 
     fn bar(&self) -> Option<vergence_ui::Bar> {
@@ -959,7 +1132,7 @@ fn main() {
         println!("vergence-hw {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if let Err(e) = vergence_widgets::run(Hardware::new(), (860, 640)) {
+    if let Err(e) = vergence_widgets::run(Hardware::new(), (980, 720)) {
         eprintln!("vergence-hw: {e}");
         std::process::exit(1);
     }

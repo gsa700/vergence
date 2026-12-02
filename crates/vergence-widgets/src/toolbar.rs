@@ -71,6 +71,9 @@ pub enum Icon {
     Star,
     /// A star filled in the accent color (a page that is bookmarked).
     StarFilled,
+    /// A tree: a line with two lines hanging under it (a list shown as
+    /// parents and children).
+    Tree,
 }
 
 /// An icon at `size` points, in the theme's text color (dim when `dim`).
@@ -106,6 +109,12 @@ pub fn icon<M: 'static>(which: Icon, size: f32, dim: bool) -> Element<M> {
                     line!((2.5, y), (3.5, y));
                     line!((5.5, y), (13.5, y));
                 }
+            }
+            Icon::Tree => {
+                line!((2.5, 3.5), (13.5, 3.5));
+                line!((4.5, 3.5), (4.5, 12.5));
+                line!((4.5, 8.0), (13.5, 8.0));
+                line!((4.5, 12.5), (13.5, 12.5));
             }
             Icon::Grid => {
                 for (x, y) in [(2.5, 2.5), (9.0, 2.5), (2.5, 9.0), (9.0, 9.0)] {

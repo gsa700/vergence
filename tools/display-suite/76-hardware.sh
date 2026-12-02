@@ -1,5 +1,4 @@
-# Hardware: every page reached by its name (the page switcher, whichever
-# form it takes), each page's own picture taken, and the page shown said in
+# Hardware: every page reached by its name (the tabs), each page's own picture taken, and the page shown said in
 # the meaning tree. The pictures are what a change to the layout is judged
 # by: look at them.
 scenario() {
@@ -11,13 +10,28 @@ scenario() {
     sleep 4
     w=$(win_index Hardware)
     check "$(yes_if "[ -n '$w' ]")" "its window is found by its title"
+    # vctl find says "nothing at ..." when nothing is there.
+    found() { vctl find "$1" | grep -q . && ! vctl find "$1" | grep -q '^nothing at'; }
     press() { n=$(vctl find "* > button:$1" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'); [ -n "$n" ] && vctl act "$w" "$n" press >/dev/null; sleep 1.5; }
     picture Hardware opened >/dev/null
     for page in Processors Memory Storage Network Graphics; do
         press "$page"
-        check "$(yes_if "vctl find '* > scroll:$page' | grep -q .")" "the $page page shows when its name is pressed"
+        check "$(yes_if "found '* > scroll area:$page'")" "the $page page shows when its name is pressed"
         picture Hardware "page-$page" >/dev/null
     done
+    # The process list: under the graphs on the resource pages, alone on
+    # All processes; none on Network (no per-process network count).
+    press Processors
+    check "$(yes_if "found '* > scroll area:Processes'")" "Processors shows the process list"
+    check "$(yes_if "found '* > button:Sort by % CPU'")" "the list can be sorted by CPU"
+    press "All processes"
+    check "$(yes_if "found '* > scroll area:Processes'")" "All processes shows the list"
+    picture Hardware page-All >/dev/null
+    press "Tree view"
+    picture Hardware page-All-tree >/dev/null
+    press "Tree view"
+    press Network
+    check "$(yes_if "! found '* > scroll area:Processes'")" "Network shows no process list"
     # The whole screen, for the window with its bar.
     press Processors
     vctl pointer 2 2 >/dev/null; sleep 1
