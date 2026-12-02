@@ -71,6 +71,9 @@
 //! Version 18 (the page's menu): a right click tells the frame it was in
 //! (an iframe's page); an address downloaded as a link's would be (Save
 //! As, a page's source); a frame reloaded.
+//! Version 19 (the site icon): a page's certificate told with its words
+//! once its connection is known (who it is for, who issued it, when it runs
+//! out, its fingerprint), for the address field's site panel.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -84,7 +87,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -971,6 +974,9 @@ pub enum WebEvent {
         not_after: u64,
         fingerprint: String,
     },
+    /// The page's certificate, once its connection is known (version 19):
+    /// its words, for the site panel. Told after `Security` for an HTTPS page.
+    Certificate { view: u32, subject: String, issuer: String, not_after: u64, fingerprint: String },
 }
 
 impl WebEvent {
@@ -982,6 +988,7 @@ impl WebEvent {
             WebEvent::Bookmarks { .. } | WebEvent::BookmarksChanged { .. } | WebEvent::Imported { .. } => 15,
             WebEvent::Visits { .. } | WebEvent::HistoryCleared => 16,
             WebEvent::CertificateError { .. } => 17,
+            WebEvent::Certificate { .. } => 19,
             _ => OLDEST,
         }
     }
@@ -1095,6 +1102,7 @@ mod op {
     pub const VISITS: u16 = 139;
     pub const HISTORY_CLEARED: u16 = 140;
     pub const CERTIFICATE_ERROR: u16 = 141;
+    pub const CERTIFICATE: u16 = 142;
 }
 
 impl WebRequest {
@@ -1626,6 +1634,11 @@ impl WebEvent {
                 e
             }
             WebEvent::HistoryCleared => Encoder::frame(op::HISTORY_CLEARED),
+            WebEvent::Certificate { view, subject, issuer, not_after, fingerprint } => {
+                let mut e = Encoder::frame(op::CERTIFICATE);
+                e.u32(*view).str(subject).str(issuer).u64(*not_after).str(fingerprint);
+                e
+            }
             WebEvent::CertificateError { view, uri, host, problems, subject, issuer, not_after, fingerprint } => {
                 let mut e = Encoder::frame(op::CERTIFICATE_ERROR);
                 e.u32(*view).str(uri).str(host).u32(*problems).str(subject).str(issuer).u64(*not_after);
@@ -1976,6 +1989,13 @@ impl WebEvent {
                 WebEvent::Visits { query, from, visits, more, days }
             }
             op::HISTORY_CLEARED => WebEvent::HistoryCleared,
+            op::CERTIFICATE => WebEvent::Certificate {
+                view: d.u32()?,
+                subject: d.str()?,
+                issuer: d.str()?,
+                not_after: d.u64()?,
+                fingerprint: d.str()?,
+            },
             op::CERTIFICATE_ERROR => WebEvent::CertificateError {
                 view: d.u32()?,
                 uri: d.str()?,
@@ -2045,7 +2065,8 @@ impl WebEvent {
             WebEvent::Watching { view, .. }
             | WebEvent::MayUnload { view, .. }
             | WebEvent::NoHistory { view, .. }
-            | WebEvent::CertificateError { view, .. } => Some(*view),
+            | WebEvent::CertificateError { view, .. }
+            | WebEvent::Certificate { view, .. } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -2478,6 +2499,13 @@ mod tests {
                 issuer: "CN=pve CA".into(),
                 not_after: 1_900_000_000,
                 fingerprint: "AB:CD".into(),
+            },
+            WebEvent::Certificate {
+                view: 2,
+                subject: "CN=example.com".into(),
+                issuer: "CN=R11, O=Let's Encrypt".into(),
+                not_after: 1_900_000_000,
+                fingerprint: "AB:CD:EF".into(),
             },
             WebEvent::BlockedReport {
                 days: 7,

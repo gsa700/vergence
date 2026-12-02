@@ -943,6 +943,19 @@ impl WebView {
         }
     }
 
+    /// The page's certificate's words, for an HTTPS page that has one (the
+    /// site panel; navigate look milestone 1).
+    pub fn certificate(&self) -> Option<crate::certs::Info> {
+        let (mut cert, mut errors): (GPointer, c_uint) = (std::ptr::null_mut(), 0);
+        // SAFETY: our view and out-pointers (the certificate is the view's own).
+        let has = unsafe { (lib().webkit_web_view_get_tls_info)(self.web, &mut cert, &mut errors) } != 0;
+        if !has || cert.is_null() {
+            return None;
+        }
+        // SAFETY: a live GTlsCertificate the view holds; we take our own reference.
+        Some(unsafe { crate::certs::Cert::hold(cert) }.info())
+    }
+
     /// Where the pointer last was over the view, in its points.
     pub fn pointer(&self) -> (f64, f64) {
         self.pointer

@@ -27,9 +27,10 @@ use vergence_protocol::web::{BOOKMARKS_TOOLBAR, Every, Keep, Policy, ProtectionS
 use vergence_ui::{AppCommand as C, Bar, BarTab, MenuLine, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
 
+use vergence_scene::Rect;
 use vergence_widgets::{
-    Element, Input, Length, Padding, Program, Theme, WebView, Window, column, field, label, panel, row, space, stack,
-    web_view,
+    Element, Input, Length, Padding, Program, Theme, WebView, Window, column, drawing, field, label, panel, row, space,
+    stack, web_view,
 };
 
 use vergence_browser::{
@@ -93,6 +94,11 @@ enum Msg {
     Go,
     /// The shield: Protection's panel opened or closed.
     Shield,
+    /// The site icon (the address field's left end): its panel opened or
+    /// closed; pulled away: the page's address dragged out (a shortcut on
+    /// the desktop, the address in a field).
+    SitePanel,
+    SiteDrag,
     /// Protection on or off for every site, and for the front tab's site.
     Protect(bool),
     /// The panel's own site (the one it showed when clicked, not whatever
@@ -279,6 +285,8 @@ struct Navigate {
     /// front page's address waits until it is used).
     address: String,
     typing: bool,
+    /// The site icon's panel is open (the connection and the certificate).
+    site_panel: bool,
     /// The address field has the keyboard: it shows the whole address (else
     /// the site alone, as Safari's; navigate look milestone 1).
     address_focus: bool,
@@ -364,6 +372,7 @@ impl Navigate {
             address: String::new(),
             typing: false,
             address_focus: false,
+            site_panel: false,
             size: (0.0, 0.0),
             throb: Throb::Still,
             top: Cell::new(0.0),
@@ -523,6 +532,7 @@ impl Navigate {
         if front {
             self.typing = uri.is_none();
             self.panel = false;
+            self.site_panel = false;
             self.editing = None;
         }
         self.tabs.push(Tab {
@@ -561,6 +571,7 @@ impl Navigate {
         if self.fullscreen != on {
             self.fullscreen = on;
             self.panel = false;
+            self.site_panel = false;
             self.editing = None;
             if on {
                 self.fullscreen_tab = self.front;
@@ -1397,6 +1408,139 @@ fn mark_lines(
     lines
 }
 
+/// A page dragged out as a link with its title: "address\ntitle"
+/// (vergence-files' desktop names the shortcut by it).
+const LINK_KIND: &str = "text/x-vergence-link";
+
+/// The site icon at the address field's left end: the page's connection at a
+/// glance (a lock; a lock with a mark; an open lock struck through; a page),
+/// its panel on a click, the page's address when pulled away.
+fn site_icon(security: Option<vergence_protocol::web::Security>, open: bool) -> Element<Msg> {
+    use vergence_protocol::web::Security;
+    let draw = drawing(move |scene, _, r: Rect, t: &Theme| {
+        let k = r.w.min(r.h) / 16.0;
+        let (ox, oy) = (r.x + (r.w - 16.0 * k) / 2.0, r.y + (r.h - 16.0 * k) / 2.0);
+        let p = |x: f32, y: f32| vergence_scene::Point::new(ox + x * k, oy + y * k);
+        let rect = |x: f32, y: f32, w: f32, h: f32| Rect::new(ox + x * k, oy + y * k, w * k, h * k);
+        let ink = t.text;
+        let warn = vergence_scene::Color::rgb(0xD9, 0x7A, 0x1E);
+        let lock = |scene: &mut vergence_scene::Scene, open: bool| {
+            // The shackle: an arch over the body (lifted at its right when open).
+            let lift = if open { 3.0 } else { 0.0 };
+            scene.line(p(5.2, 7.5), p(5.2, 5.0), 1.4 * k, ink);
+            scene.line(p(10.8, 7.5 - lift), p(10.8, 5.0 - lift), 1.4 * k, ink);
+            for i in 0..8 {
+                let a0 = std::f32::consts::PI * (i as f32 / 8.0);
+                let a1 = std::f32::consts::PI * ((i + 1) as f32 / 8.0);
+                let at = |a: f32| p(8.0 - 2.8 * a.cos(), 5.0 - lift * (a / std::f32::consts::PI) - 2.8 * a.sin());
+                scene.line(at(a0), at(a1), 1.4 * k, ink);
+            }
+            scene.fill_rounded(rect(3.5, 7.2, 9.0, 6.8), 1.4 * k, ink);
+        };
+        match security {
+            Some(Security::Secure) => lock(scene, false),
+            Some(Security::Mixed | Security::Broken) => {
+                lock(scene, false);
+                scene.fill_rounded(rect(10.5, 9.5, 5.0, 5.0), 2.5 * k, warn);
+            }
+            Some(Security::Insecure) => {
+                lock(scene, true);
+                scene.line(p(2.5, 14.0), p(13.5, 2.0), 1.4 * k, warn);
+            }
+            _ => {
+                // A page: a sheet with its corner turned.
+                scene.stroke(rect(4.0, 2.5, 8.0, 11.0), 1.0 * k, 1.2 * k, ink);
+                scene.line(p(6.0, 6.5), p(10.0, 6.5), 1.0 * k, ink);
+                scene.line(p(6.0, 9.0), p(10.0, 9.0), 1.0 * k, ink);
+            }
+        }
+    })
+    .width(Length::Fixed(18.0))
+    .height(Length::Fixed(18.0));
+    let words = match security {
+        Some(Security::Secure) => "Site: connection is secure",
+        Some(Security::Mixed) => "Site: parts of this page are not secure",
+        Some(Security::Insecure) => "Site: connection is not secure",
+        Some(Security::Broken) => "Site: certificate not trusted",
+        _ => "Site",
+    };
+    vergence_widgets::button(draw)
+        .look(if open { vergence_widgets::ButtonLook::Chosen } else { vergence_widgets::ButtonLook::Plain })
+        .padding(Padding::hv(0.0, 4.0))
+        .height(Length::Fixed(TOOL))
+        .name(words)
+        .on_press(Msg::SitePanel)
+        .on_drag(Msg::SiteDrag)
+}
+
+/// Seconds since 1970 as "Dec 2, 2026" (local time).
+fn date_words(secs: u64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    match vergence_widgets::files::local(secs as i64) {
+        Some(l) => format!("{} {}, {}", MONTHS[l.month.clamp(0, 11) as usize], l.mday, l.year),
+        None => "not known".into(),
+    }
+}
+
+/// The site icon's panel: the connection in words, and for HTTPS the
+/// certificate (who it is for, who vouches for it, until when, its
+/// fingerprint); how to make a shortcut. Protection's things stay the
+/// shield's.
+fn site_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> {
+    use vergence_protocol::web::Security;
+    let note = |s: String| label(s).size(t.text_size - 1.0).color(t.dim).wrap().width(Length::FILL);
+    let site = vergence_browser::site_of(&facts.uri);
+    let (head, says) = match facts.security {
+        Some(Security::Secure) => {
+            ("Connection is secure", "What you send and see here is private between you and the site.")
+        }
+        Some(Security::Mixed) => (
+            "Parts of this page are not secure",
+            "Some of what it shows came over plain HTTP, which others on the network can read or change.",
+        ),
+        Some(Security::Insecure) => (
+            "Not secure",
+            "This page came over plain HTTP: others on the network can read or change it. Don't type passwords here.",
+        ),
+        Some(Security::Broken) => (
+            "Certificate not trusted",
+            "This site's certificate isn't one Navigate can check. You accepted it; Settings lists accepted certificates and takes them back.",
+        ),
+        _ => ("On this computer", "This page did not come over the network."),
+    };
+    let mut lines: Vec<Element<Msg>> = vec![
+        label(if site.is_empty() { "This page".to_string() } else { site }).weight(600).elide().width(Length::FILL),
+        label(head).weight(600),
+        note(says.into()),
+    ];
+    if let Some(c) = &facts.certificate {
+        lines.push(vergence_widgets::rule());
+        lines.push(label("Certificate").weight(600));
+        let row_of = |k: &str, v: String| {
+            row(vec![
+                label(k.to_string()).size(t.text_size - 1.0).color(t.dim).width(Length::Fixed(96.0)),
+                label(v).size(t.text_size - 1.0).wrap().width(Length::FILL),
+            ])
+            .width(Length::FILL)
+        };
+        lines.push(row_of("Issued to", vergence_browser::dn_words(&c.subject)));
+        lines.push(row_of("Issued by", vergence_browser::dn_words(&c.issuer)));
+        lines.push(row_of("Valid until", if c.not_after == 0 { "not known".into() } else { date_words(c.not_after) }));
+        // In lines of 8 pairs (one unbroken run ran past the panel).
+        lines.push(row_of("Fingerprint", vergence_browser::fingerprint_lines(&c.fingerprint)));
+    }
+    if facts.uri.starts_with("http://") || facts.uri.starts_with("https://") {
+        lines.push(vergence_widgets::rule());
+        lines.push(note("Drag the icon to the desktop or a folder for a shortcut to this page.".into()));
+    }
+    panel(column(lines).spacing(8.0).width(Length::FILL))
+        .color(t.card)
+        .radius(10.0)
+        .padding(Padding::hv(14.0, 16.0))
+        .width(Length::Fixed(420.0))
+        .name("Site")
+}
+
 /// The strip under the bar (toolbar::toolbar, taller), Navigate's own look
 /// (navigate look milestone 1): a solid cool gray, so the address field and
 /// buttons stand on one steady color whatever page scrolls beneath (frosted,
@@ -1629,6 +1773,7 @@ impl Navigate {
         self.typing = true;
         self.to_address = true;
         self.panel = false;
+        self.site_panel = false;
         self.editing = None;
         self.show_front();
     }
@@ -1675,6 +1820,7 @@ impl Navigate {
         let web = t.web.clone();
         self.editing = Some(Editing { id, name: b.name.clone(), folder: b.parent, folders, removable });
         self.panel = false;
+        self.site_panel = false;
         // Typing goes to the editor's name.
         web.take_keys(false);
     }
@@ -1843,6 +1989,7 @@ impl Navigate {
         }
         self.front = id;
         self.panel = false;
+        self.site_panel = false;
         self.editing = None;
         self.show_front_address();
         self.throb = Throb::Still;
@@ -1949,6 +2096,7 @@ impl Navigate {
                 self.typing = false;
                 self.let_go = true;
                 self.panel = false;
+                self.site_panel = false;
                 self.editing = None;
             }
             // The menu: the server's, with Navigate's commands, at the button.
@@ -2028,8 +2176,40 @@ impl Navigate {
                     ],
                 );
             }
+            Msg::SitePanel => {
+                self.close_editor(true);
+                self.site_panel = !self.site_panel;
+                self.panel = false;
+                if self.site_panel
+                    && let Some(w) = web
+                {
+                    w.take_keys(false);
+                }
+            }
+            Msg::SiteDrag => {
+                // The page's address, as a link (a folder or the desktop makes
+                // a shortcut of it), with its title for the shortcut's name,
+                // and as text (a field takes the address).
+                let facts = self.front_tab().map(|t| t.web.facts()).unwrap_or_default();
+                if facts.uri.starts_with("http://") || facts.uri.starts_with("https://") {
+                    let title = if facts.title.is_empty() {
+                        vergence_browser::site_of(&facts.uri)
+                    } else {
+                        facts.title.clone()
+                    };
+                    window.start_drag(
+                        &title,
+                        vec![
+                            ("text/uri-list".into(), format!("{}\r\n", facts.uri).into_bytes()),
+                            (LINK_KIND.into(), format!("{}\n{}", facts.uri, title.replace('\n', " ")).into_bytes()),
+                            ("text/plain".into(), facts.uri.clone().into_bytes()),
+                        ],
+                    );
+                }
+            }
             Msg::Shield => {
                 self.close_editor(true);
+                self.site_panel = false;
                 self.panel = !self.panel;
                 if self.panel {
                     self.count_hint(|h| h.shield = h.shield.saturating_add(1));
@@ -2244,6 +2424,7 @@ impl Program for Navigate {
         // Escape closes Protection's panel.
         if *sym == 0xff1b && self.panel && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
             self.panel = false;
+            self.site_panel = false;
             // The keyboard back to the page the panel took it from (the
             // address field on the start page).
             if let Some(t) = self.front_tab() {
@@ -2371,7 +2552,11 @@ impl Program for Navigate {
         // and the page's zoom and the star inside its frame at the right, as
         // they belong to the page in it (Firefox's, Safari's). The field is
         // bare and framed here, with them.
-        let shown = if self.typing || self.address_focus { self.address.clone() } else { vergence_browser::site_of(&self.address) };
+        let shown = if self.typing || self.address_focus {
+            self.address.clone()
+        } else {
+            vergence_browser::site_of(&self.address)
+        };
         let star_el = match self.front_tab().filter(|t| !t.start && bookmarkable(&facts.uri)) {
             Some(_) => star(facts.bookmarks.as_ref().is_some_and(|b| b.of_uri(&facts.uri).next().is_some())),
             None => space().width(Length::Fixed(0.0)),
@@ -2387,6 +2572,7 @@ impl Program for Navigate {
         };
         let address = panel(
             row(vec![
+                site_icon(facts.security, self.site_panel),
                 field(shown, Msg::Address)
                     .placeholder("Search or type an address")
                     .on_submit(Msg::Go)
@@ -2404,7 +2590,7 @@ impl Program for Navigate {
         .color(field_ground(t.dark))
         .edge(if self.address_focus { t.accent } else { t.line }, if self.address_focus { 2.0 } else { 1.0 })
         .radius(6.0)
-        .padding(Padding { top: 0.0, bottom: 0.0, left: 0.0, right: 4.0 })
+        .padding(Padding { top: 0.0, bottom: 0.0, left: 4.0, right: 4.0 })
         .width(Length::FILL)
         .height(Length::Fixed(FIELD_H));
         let tools = vec![
@@ -2461,8 +2647,16 @@ impl Program for Navigate {
             ])
             .width(Length::FILL)
         };
-        // Protection's panel under the shield, at the window's right.
-        let shield_panel = if let Some(e) = &self.editing {
+        // Protection's panel under the shield, at the window's right; the
+        // site icon's under it, at the left.
+        let shield_panel = if self.site_panel && self.editing.is_none() {
+            column(vec![
+                space().height(Length::Fixed(6.0)),
+                row(vec![space().width(Length::Fixed(104.0)), site_panel(&facts, t), space().width(Length::FILL)])
+                    .width(Length::FILL),
+            ])
+            .width(Length::FILL)
+        } else if let Some(e) = &self.editing {
             column(vec![
                 space().height(Length::Fixed(6.0)),
                 row(vec![space().width(Length::FILL), bookmark_editor(e, t), space().width(Length::Fixed(10.0))])
@@ -2900,6 +3094,7 @@ impl Program for Navigate {
             }
             Input::Focus(false) if self.panel => {
                 self.panel = false;
+                self.site_panel = false;
                 self.panel_closed = true;
             }
             Input::Button { pressed: true, x, y, .. } if self.editing.is_some() => {
@@ -2920,6 +3115,7 @@ impl Program for Navigate {
                 let under = *y >= bar && *x >= w - 10.0 - PANEL_W && *x <= w - 10.0;
                 if !on_shield && !under {
                     self.panel = false;
+                    self.site_panel = false;
                     self.panel_closed = true;
                 }
             }

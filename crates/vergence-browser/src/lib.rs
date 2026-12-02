@@ -363,8 +363,44 @@ pub fn site_of(address: &str) -> String {
     host.strip_prefix("www.").unwrap_or(host).to_string()
 }
 
+/// A certificate's name as people read it: its common name, and its
+/// organization after it when that says something more ("Cloudflare TLS
+/// Issuing ECC CA 3 (SSL Corporation)"); as written if it has neither.
+pub fn dn_words(dn: &str) -> String {
+    let part = |key: &str| {
+        dn.split(',').map(str::trim).find_map(|p| p.strip_prefix(key).map(str::trim)).filter(|v| !v.is_empty())
+    };
+    match (part("CN="), part("O=")) {
+        (Some(cn), Some(o)) if !cn.contains(o) => format!("{cn} ({o})"),
+        (Some(cn), _) => cn.to_string(),
+        (None, Some(o)) => o.to_string(),
+        (None, None) => dn.to_string(),
+    }
+}
+
+/// A fingerprint's hex pairs ("AB:CD:..."), 8 to a line.
+pub fn fingerprint_lines(f: &str) -> String {
+    let pairs: Vec<&str> = f.split(':').collect();
+    pairs.chunks(8).map(|c| c.join(":")).collect::<Vec<_>>().join("\n")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn certificate_names_and_fingerprints_read_well() {
+        assert_eq!(
+            super::dn_words("C=US,O=SSL Corporation,CN=Cloudflare TLS Issuing ECC CA 3"),
+            "Cloudflare TLS Issuing ECC CA 3 (SSL Corporation)"
+        );
+        assert_eq!(super::dn_words("CN=example.com"), "example.com");
+        assert_eq!(super::dn_words("C=US, O=Let's Encrypt, CN=R11"), "R11 (Let's Encrypt)");
+        assert_eq!(super::dn_words("weird"), "weird");
+        let f: Vec<String> = (0..32).map(|i| format!("{i:02X}")).collect();
+        let lines = super::fingerprint_lines(&f.join(":"));
+        assert_eq!(lines.lines().count(), 4);
+        assert!(lines.lines().all(|l| l.split(':').count() == 8));
+    }
+
     #[test]
     fn the_site_alone() {
         assert_eq!(super::site_of("https://www.example.com/a/b?c#d"), "example.com");

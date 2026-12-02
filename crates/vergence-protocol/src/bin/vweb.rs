@@ -286,6 +286,9 @@ fn main() {
                     WebEvent::CertificateError { uri, problems, fingerprint, subject, .. } => {
                         format!("certificate refused {problems} {uri} {fingerprint} {subject}")
                     }
+                    WebEvent::Certificate { view, subject, issuer, not_after, fingerprint } => {
+                        format!("certificate {view} {fingerprint} until {not_after}: {subject} / {issuer}")
+                    }
                     WebEvent::BlockedReport { days, total, sites } => {
                         let mut l = format!("report {days} {total}");
                         for (site, n) in sites {

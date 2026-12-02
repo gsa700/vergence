@@ -49,6 +49,16 @@ struct Shared {
     failed: Mutex<Option<String>>,
 }
 
+/// A page's certificate, in words (web protocol 19).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PageCert {
+    pub subject: String,
+    pub issuer: String,
+    /// When it runs out, seconds since 1970 (0: not known).
+    pub not_after: u64,
+    pub fingerprint: String,
+}
+
 /// What a page told last, kept for the program to read at any time.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
@@ -60,6 +70,8 @@ pub struct Facts {
     pub back: bool,
     pub forward: bool,
     pub security: Option<Security>,
+    /// The page's certificate's words, for an HTTPS page (the site panel).
+    pub certificate: Option<PageCert>,
     /// The link under the pointer (empty: none).
     pub hovered: String,
     /// The site the page is on (`example.com`; empty: none, a blank page),
@@ -888,7 +900,20 @@ impl WebView {
                 WebEvent::Address { uri, .. } => f.uri = uri.clone(),
                 WebEvent::Progress { fraction, loading, .. } => f.progress = (*fraction, *loading),
                 WebEvent::History { back, forward, .. } => (f.back, f.forward) = (*back, *forward),
-                WebEvent::Security { level, .. } => f.security = Some(*level),
+                WebEvent::Security { level, .. } => {
+                    // A new connection's state: the old certificate's words go
+                    // (the new one's follow, for HTTPS).
+                    f.security = Some(*level);
+                    f.certificate = None;
+                }
+                WebEvent::Certificate { subject, issuer, not_after, fingerprint, .. } => {
+                    f.certificate = Some(PageCert {
+                        subject: subject.clone(),
+                        issuer: issuer.clone(),
+                        not_after: *not_after,
+                        fingerprint: fingerprint.clone(),
+                    })
+                }
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
                 WebEvent::Site { site, protection, keep, permissions, autoplay, .. } => {
                     (f.site, f.protected, f.keep, f.permissions, f.autoplay) =

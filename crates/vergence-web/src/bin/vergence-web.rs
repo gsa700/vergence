@@ -2127,6 +2127,21 @@ impl Service {
                     {
                         out.push((program, WebEvent::Security { view, level }));
                         v.told.security = Some(level);
+                        // Its certificate's words with it, for the site panel.
+                        if !matches!(level, Security::Local | Security::Insecure)
+                            && let Some(c) = v.web.certificate()
+                        {
+                            out.push((
+                                program,
+                                WebEvent::Certificate {
+                                    view,
+                                    subject: c.subject,
+                                    issuer: c.issuer,
+                                    not_after: c.not_after,
+                                    fingerprint: c.fingerprint,
+                                },
+                            ));
+                        }
                     }
                     let playing = v.web.playing();
                     if v.told.playing.unwrap_or((false, false)) != playing {
