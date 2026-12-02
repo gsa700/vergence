@@ -2259,6 +2259,9 @@ dependencies = [
 [[package]]
 name = "vergence-dm"
 version = "0.4.1"
+dependencies = [
+ "vergence-sysinfo",
+]
 
 [[package]]
 name = "vergence-edid"
@@ -2320,6 +2323,7 @@ name = "vergence-hw"
 version = "0.4.1"
 dependencies = [
  "vergence-config",
+ "vergence-dm",
  "vergence-net",
  "vergence-power",
  "vergence-protocol",

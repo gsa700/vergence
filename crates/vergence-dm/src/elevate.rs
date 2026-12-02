@@ -17,6 +17,110 @@ pub enum Action {
     LoginWallpaper(String),
     /// The login screen's picture back to Vergence's default.
     LoginWallpaperDefault,
+    /// A signal to a process the person may not signal themselves (another
+    /// user's): the process by its pid and its start (seconds since 1970),
+    /// so a pid reused since it was chosen is refused.
+    ProcessSignal {
+        pid: u32,
+        started: u64,
+        signal: Signal,
+    },
+    /// A process's nice value, -20 (first) to 19 (last): another user's, or
+    /// the person's own made to come before others (only root may).
+    ProcessNice {
+        pid: u32,
+        started: u64,
+        nice: i32,
+    },
+}
+
+/// The signals a process list sends, by name (their numbers differ between
+/// the systems).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    /// SIGTERM: asked to end, its own way.
+    Quit,
+    /// SIGKILL: ended at once.
+    ForceQuit,
+    /// SIGHUP.
+    HangUp,
+    /// SIGINT (Ctrl+C).
+    Interrupt,
+    /// SIGSTOP: paused.
+    Pause,
+    /// SIGCONT: going again after a pause.
+    Resume,
+}
+
+impl Signal {
+    pub const ALL: [Signal; 6] =
+        [Signal::Quit, Signal::ForceQuit, Signal::HangUp, Signal::Interrupt, Signal::Pause, Signal::Resume];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Signal::Quit => "quit",
+            Signal::ForceQuit => "force-quit",
+            Signal::HangUp => "hang-up",
+            Signal::Interrupt => "interrupt",
+            Signal::Pause => "pause",
+            Signal::Resume => "resume",
+        }
+    }
+
+    pub fn from_word(w: &str) -> Option<Signal> {
+        Signal::ALL.into_iter().find(|s| s.word() == w)
+    }
+
+    /// In words for a person ("Force Quit").
+    pub fn label(self) -> &'static str {
+        match self {
+            Signal::Quit => "Quit",
+            Signal::ForceQuit => "Force Quit",
+            Signal::HangUp => "Hang Up",
+            Signal::Interrupt => "Interrupt",
+            Signal::Pause => "Pause",
+            Signal::Resume => "Resume",
+        }
+    }
+
+    /// The system's number for it.
+    pub fn number(self) -> i32 {
+        #[cfg(target_os = "linux")]
+        let (stop, cont) = (19, 18);
+        #[cfg(not(target_os = "linux"))]
+        let (stop, cont) = (17, 19);
+        match self {
+            Signal::Quit => 15,
+            Signal::ForceQuit => 9,
+            Signal::HangUp => 1,
+            Signal::Interrupt => 2,
+            Signal::Pause => stop,
+            Signal::Resume => cont,
+        }
+    }
+}
+
+/// A process the prompt names: its name and owner as the kernel says, never
+/// as the asking program says; or that it is gone.
+fn process_words(pid: u32, started: u64) -> String {
+    match vergence_sysinfo::procs::identity(pid).filter(|i| i.started == started) {
+        Some(i) => format!(
+            "\u{201c}{}\u{201d} (process {pid}, {})",
+            crate::proto::clean(&i.name),
+            account_name(i.uid).unwrap_or_else(|| format!("user {}", i.uid))
+        ),
+        None => format!("process {pid}, which has ended"),
+    }
+}
+
+/// An account's name by its number (/etc/passwd's first).
+fn account_name(uid: u32) -> Option<String> {
+    let text = std::fs::read_to_string("/etc/passwd").ok()?;
+    text.lines().find_map(|l| {
+        let mut f = l.split(':');
+        let name = f.next()?;
+        (f.nth(1)?.parse::<u32>().ok()? == uid).then(|| name.to_string())
+    })
 }
 
 impl Action {
@@ -30,6 +134,16 @@ impl Action {
             ["login-screen.off"] => Ok(Action::LoginScreenOff),
             ["login-wallpaper.set", path] if valid_path(path) => Ok(Action::LoginWallpaper(path.to_string())),
             ["login-wallpaper.default"] => Ok(Action::LoginWallpaperDefault),
+            ["process.signal", pid, started, sig] => Ok(Action::ProcessSignal {
+                pid: pid_arg(pid)?,
+                started: started.parse().map_err(|_| "a start time".to_string())?,
+                signal: Signal::from_word(sig).ok_or_else(|| format!("no such signal: {sig}"))?,
+            }),
+            ["process.nice", pid, started, nice] => Ok(Action::ProcessNice {
+                pid: pid_arg(pid)?,
+                started: started.parse().map_err(|_| "a start time".to_string())?,
+                nice: nice.parse::<i32>().ok().filter(|n| (-20..=19).contains(n)).ok_or("nice is -20 to 19")?,
+            }),
             [name, ..] => Err(format!("no such action: {name}")),
             [] => Err("no action".into()),
         }
@@ -53,6 +167,20 @@ impl Action {
                 shortened(&crate::proto::clean(p), 80)
             ),
             Action::LoginWallpaperDefault => "Show Vergence's own picture behind the login screen".into(),
+            Action::ProcessSignal { pid, started, signal } => {
+                let what = process_words(*pid, *started);
+                match signal {
+                    Signal::Quit => format!("Quit {what}: ask it to end"),
+                    Signal::ForceQuit => format!("Force quit {what}: end it at once; what it had not saved is lost"),
+                    Signal::HangUp => format!("Send hang-up to {what}"),
+                    Signal::Interrupt => format!("Interrupt {what}"),
+                    Signal::Pause => format!("Pause {what}"),
+                    Signal::Resume => format!("Resume {what}"),
+                }
+            }
+            Action::ProcessNice { pid, started, nice } => {
+                format!("Set the priority of {} to nice {nice} (-20 first, 19 last)", process_words(*pid, *started))
+            }
         }
     }
 
@@ -60,6 +188,10 @@ impl Action {
     pub fn logged(&self) -> String {
         match self {
             Action::LoginWallpaper(p) => format!("{} {}", self.name(), crate::proto::clean(p)),
+            Action::ProcessSignal { pid, started, signal } => {
+                format!("{} {pid} {started} {}", self.name(), signal.word())
+            }
+            Action::ProcessNice { pid, started, nice } => format!("{} {pid} {started} {nice}", self.name()),
             _ => self.name().to_string(),
         }
     }
@@ -73,6 +205,8 @@ impl Action {
             Action::LoginScreenOff => "login-screen.off",
             Action::LoginWallpaper(_) => "login-wallpaper.set",
             Action::LoginWallpaperDefault => "login-wallpaper.default",
+            Action::ProcessSignal { .. } => "process.signal",
+            Action::ProcessNice { .. } => "process.nice",
         }
     }
 }
@@ -105,6 +239,28 @@ fn shortened(s: &str, max: usize) -> String {
     let head: String = s.chars().take(keep).collect();
     let tail: String = s.chars().skip(n - keep).collect();
     format!("{head}\u{2026}{tail}")
+}
+
+/// A process number a program may name: a number above 1 (never init).
+fn pid_arg(s: &str) -> Result<u32, String> {
+    s.parse::<u32>().ok().filter(|p| *p > 1 && *p < i32::MAX as u32).ok_or_else(|| "a process number".to_string())
+}
+
+/// Why vdm will not act on a process, if it will not: it has ended or is
+/// another since it was chosen, or it is vdm itself or the session's
+/// display server (ending either ends the session: the person logs out).
+pub fn process_refused(pid: u32, started: u64) -> Option<String> {
+    let Some(id) = vergence_sysinfo::procs::identity(pid) else { return Some("the process has ended".into()) };
+    if id.started != started {
+        return Some("the process has ended (another has its number now)".into());
+    }
+    if pid == std::process::id() {
+        return Some("that is the login manager".into());
+    }
+    if is_server(pid) {
+        return Some("that is the display server: log out instead".into());
+    }
+    None
 }
 
 /// An account's name as accounts are named: letters, digits, '.', '_', '-',
@@ -166,6 +322,7 @@ pub fn program_shown(pid: u32) -> String {
         Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-settings") => {
             "System Settings".into()
         }
+        Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-hw") => "Hardware".into(),
         Some(p) => format!("A program ({})", crate::proto::clean(&p.display().to_string())),
         None => format!("A program (process {pid})"),
     }
@@ -263,6 +420,30 @@ mod tests {
         assert!(Action::parse(&w(&["autologin.on", "-x"])).is_err());
         assert!(Action::parse(&w(&["autologin.off", "extra"])).is_err());
         assert!(Action::parse(&w(&["rm", "-rf"])).is_err());
+        assert_eq!(
+            Action::parse(&w(&["process.signal", "4242", "1764600000", "force-quit"])),
+            Ok(Action::ProcessSignal { pid: 4242, started: 1_764_600_000, signal: Signal::ForceQuit })
+        );
+        assert_eq!(
+            Action::parse(&w(&["process.nice", "4242", "1764600000", "-5"])),
+            Ok(Action::ProcessNice { pid: 4242, started: 1_764_600_000, nice: -5 })
+        );
+        assert!(Action::parse(&w(&["process.signal", "1", "0", "force-quit"])).is_err(), "never init");
+        assert!(Action::parse(&w(&["process.signal", "0", "0", "quit"])).is_err());
+        assert!(Action::parse(&w(&["process.signal", "-1", "0", "quit"])).is_err(), "never every process");
+        assert!(Action::parse(&w(&["process.signal", "42", "0", "segv"])).is_err());
+        assert!(Action::parse(&w(&["process.signal", "42", "x", "quit"])).is_err());
+        assert!(Action::parse(&w(&["process.nice", "42", "0", "-21"])).is_err());
+        assert!(Action::parse(&w(&["process.nice", "42", "0", "20"])).is_err());
+        for s in Signal::ALL {
+            assert_eq!(Signal::from_word(s.word()), Some(s));
+        }
+        // A process that is not there is refused, and so is vdm's own.
+        assert!(process_refused(u32::MAX - 1, 0).is_some());
+        let me = vergence_sysinfo::procs::identity(std::process::id()).unwrap();
+        assert!(process_refused(std::process::id(), me.started).is_some());
+        assert!(process_refused(std::process::id(), me.started + 1).is_some(), "another start");
+        assert!(Action::ProcessNice { pid: u32::MAX - 1, started: 0, nice: 0 }.describe().contains("has ended"));
         assert!(Action::parse(&[]).is_err());
     }
 }

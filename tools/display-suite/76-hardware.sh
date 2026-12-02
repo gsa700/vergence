@@ -36,6 +36,27 @@ scenario() {
     check "$(yes_if "found '* > scroll area:Process details'")" "the details pane opens"
     check "$(yes_if "vctl tree | grep -q 'Threads ('")" "it lists the chosen process's threads"
     picture Hardware page-All-details >/dev/null
+    # Ending a process of the person's own: one this test started (a copy
+    # of sleep by a name of its own), found by searching, asked about,
+    # ended; stopped by its pid afterwards whatever happened.
+    target=$OUT/hwtarget
+    cp "$(command -v sleep)" "$target"
+    "$target" 600 &
+    tpid=$!
+    sleep 2.5
+    n=$(vctl find "* > text field:Search processes" | head -1 | sed -E 's/.*#([0-9]+).*/\1/')
+    vctl act "$w" "$n" set hwtarget >/dev/null
+    sleep 2
+    press hwtarget
+    press "Quit process"
+    check "$(yes_if "found '* > button:Cancel'")" "Quit asks first"
+    picture Hardware page-All-asking >/dev/null
+    press Quit
+    sleep 1
+    check "$(yes_if "! kill -0 $tpid 2>/dev/null")" "the process ends when the question is answered"
+    kill "$tpid" 2>/dev/null
+    wait "$tpid" 2>/dev/null
+    vctl act "$w" "$n" set "" >/dev/null
     press "Process details"
     press Network
     check "$(yes_if "! found '* > scroll area:Processes'")" "Network shows no process list"

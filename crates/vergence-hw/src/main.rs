@@ -97,6 +97,9 @@ enum Msg {
     Grip(vergence_widgets::Touch),
     Tree,
     Details,
+    Act(procview::Act),
+    Yes,
+    No,
 }
 
 fn push(h: &mut VecDeque<f64>, v: f64) {
@@ -218,6 +221,13 @@ struct Hardware {
     show_details: bool,
     proc_details: Option<(u32, vergence_sysinfo::procs::Details)>,
     kinds: vergence_sysinfo::procs::Processes,
+    /// An action on the chosen process waiting for a yes; what the last one
+    /// did (an elevated one's answer comes from a thread, the window woken).
+    asking: Option<procview::Act>,
+    said: String,
+    said_in: Arc<Mutex<Option<String>>>,
+    waker: Option<Waker>,
+    my_uid: u32,
     /// The graphs' share of the height above a list, the window's height,
     /// and where a pull of the line between them started.
     split: f32,
@@ -265,6 +275,11 @@ impl Hardware {
             tree: false,
             kernel: false,
             show_details: false,
+            asking: None,
+            said: String::new(),
+            said_in: Arc::new(Mutex::new(None)),
+            waker: None,
+            my_uid: vergence_sysinfo::euid_of(std::process::id()).unwrap_or(u32::MAX),
             proc_details: None,
             kinds: vergence_sysinfo::procs::Processes::new(&vergence_sysinfo::Topology::default()),
             split: SPLIT,
@@ -405,7 +420,15 @@ impl Hardware {
         let p = self.selected.and_then(|pid| self.procs.iter().find(|p| p.pid == pid));
         let parent = p.and_then(|p| self.procs.iter().find(|q| q.pid == p.ppid));
         let d = self.proc_details.as_ref().filter(|(pid, _)| Some(*pid) == self.selected).map(|(_, d)| d);
-        let pane = procview::pane(p, d, parent, self.hybrid(), Msg::Select, t);
+        let controls = procview::PaneControls {
+            select: &Msg::Select,
+            act: &Msg::Act,
+            asking: self.asking,
+            yes: Msg::Yes,
+            no: Msg::No,
+            said: &self.said,
+        };
+        let pane = procview::pane(p, d, parent, self.hybrid(), &controls, t);
         row(vec![list, pane]).spacing(8.0).width(Length::FILL).height(Length::FILL)
     }
 
@@ -443,6 +466,67 @@ impl Hardware {
             }
             self.icons = Rc::new(icons);
         }
+    }
+
+    /// Does `a` to the chosen process: the person's own by this program
+    /// (checked to be the same process still), anyone else's, or a priority
+    /// above the one it has (only root may), through the elevation prompt.
+    fn act(&mut self, a: procview::Act) {
+        use procview::Act;
+        let Some(p) = self.selected.and_then(|pid| self.procs.iter().find(|p| p.pid == pid)).cloned() else { return };
+        let own = p.uid == self.my_uid && !matches!(a, Act::Nice(n) if n < p.nice);
+        if own {
+            match vergence_sysinfo::procs::identity(p.pid) {
+                Some(i) if i.started == p.started => {}
+                _ => {
+                    self.said = "That process has ended.".into();
+                    return;
+                }
+            }
+            unsafe extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+                fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+            }
+            // SAFETY: integers only; the pid is the chosen process's, checked
+            // just now to be the same one (PRIO_PROCESS is 0 on both systems).
+            let r = match a {
+                Act::Signal(s) => unsafe { kill(p.pid as i32, s.number()) },
+                Act::Nice(n) => unsafe { setpriority(0, p.pid, n) },
+            };
+            let err = std::io::Error::last_os_error();
+            if r == 0 {
+                self.said = match a {
+                    Act::Signal(s) => format!("Sent {} to {}.", s.label(), p.name),
+                    Act::Nice(n) => format!("{} now has priority {n}.", p.name),
+                };
+                return;
+            }
+            // Not allowed after all (a process that changed its user): ask.
+            if err.raw_os_error() != Some(1) {
+                self.said = format!("Could not: {err}.");
+                return;
+            }
+        }
+        let words: Vec<String> = match a {
+            Act::Signal(s) => vec!["process.signal".into(), p.pid.to_string(), p.started.to_string(), s.word().into()],
+            Act::Nice(n) => vec!["process.nice".into(), p.pid.to_string(), p.started.to_string(), n.to_string()],
+        };
+        self.said = "Waiting for your answer at the prompt…".into();
+        let (out, waker) = (self.said_in.clone(), self.waker.clone());
+        let _ = std::thread::Builder::new().name("elevate".into()).spawn(move || {
+            let w: Vec<&str> = words.iter().map(String::as_str).collect();
+            let said = match vergence_dm::elevate::request(&w) {
+                Ok(s) if s.is_empty() => "Done.".to_string(),
+                Ok(s) => format!("Done: {s}."),
+                Err(e) => format!("Not done: {e}."),
+            };
+            if let Ok(mut o) = out.lock() {
+                *o = Some(said);
+            }
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
     }
 
     /// The selected process's details, while the pane shows.
@@ -1180,7 +1264,24 @@ impl Program for Hardware {
                 }
             }
             Msg::Search(s) => self.search = s,
+            Msg::Act(a) => {
+                if a.ends() {
+                    self.asking = Some(a);
+                } else {
+                    self.act(a);
+                }
+            }
+            Msg::Yes => {
+                if let Some(a) = self.asking.take() {
+                    self.act(a);
+                }
+            }
+            Msg::No => self.asking = None,
             Msg::Select(pid) => {
+                if self.selected != Some(pid) {
+                    self.asking = None;
+                    self.said.clear();
+                }
                 self.selected = Some(pid);
                 self.read_details();
             }
@@ -1212,6 +1313,7 @@ impl Program for Hardware {
     /// The processes are read there too (a busy machine's take some
     /// milliseconds), handed over, and the window woken.
     fn waker(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
         bus_thread(self.bus_in.clone(), waker.clone());
         let topo = self.topo.clone();
         let out = self.procs_in.clone();
@@ -1234,6 +1336,9 @@ impl Program for Hardware {
             self.procs = list;
         }
         self.hear_bus();
+        if let Some(s) = self.said_in.lock().ok().and_then(|mut o| o.take()) {
+            self.said = s;
+        }
         if self.tick.is_multiple_of(3) {
             self.read_details();
         }

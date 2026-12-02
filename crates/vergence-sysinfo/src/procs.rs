@@ -651,6 +651,23 @@ impl Processes {
     }
 }
 
+/// Who a process is, read from the kernel: what an action on it is
+/// checked against (its start, so a pid reused since it was chosen is not
+/// the one acted on), and what a prompt names it by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Identity {
+    /// When it started, seconds since 1970, as [`Process::started`].
+    pub started: u64,
+    /// The kernel's name for it.
+    pub name: String,
+    pub uid: u32,
+}
+
+/// The process `pid` now, if there is one.
+pub fn identity(pid: u32) -> Option<Identity> {
+    os::identity(pid)
+}
+
 // ---------------------------------------------------------------------------
 // The systems.
 
@@ -731,6 +748,14 @@ mod os {
 
     pub fn args(pid: u32) -> Vec<String> {
         split_nul(&std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default())
+    }
+
+    pub fn identity(pid: u32) -> Option<Identity> {
+        use std::os::unix::fs::MetadataExt;
+        let hz = unsafe { sysconf(SC_CLK_TCK) }.max(1) as u64;
+        let uid = std::fs::metadata(format!("/proc/{pid}")).ok()?.uid();
+        let st = parse_pid_stat(&read(&format!("/proc/{pid}/stat"))?)?;
+        Some(Identity { started: boot_time() + st.start_ticks / hz, name: st.comm, uid })
     }
 
     pub fn details(pid: u32) -> Details {
@@ -832,6 +857,11 @@ mod os {
         sysctl_mib(&[CTL_KERN, KERN_PROC, KERN_PROC_ARGS, pid as i32]).map(|b| split_nul(&b)).unwrap_or_default()
     }
 
+    pub fn identity(pid: u32) -> Option<Identity> {
+        let t = parse_kinfo(&sysctl_mib(&[CTL_KERN, KERN_PROC, KERN_PROC_PID, pid as i32])?).into_iter().next()?;
+        (t.pid == pid).then_some(Identity { started: t.start_secs, name: t.comm, uid: t.uid })
+    }
+
     pub fn details(pid: u32) -> Details {
         let path =
             sysctl_mib(&[CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, pid as i32]).map(|b| cstr(&b)).unwrap_or_default();
@@ -864,6 +894,10 @@ mod os {
 
     pub fn args(_pid: u32) -> Vec<String> {
         Vec::new()
+    }
+
+    pub fn identity(_pid: u32) -> Option<Identity> {
+        None
     }
 
     pub fn details(_pid: u32) -> Details {
@@ -1071,5 +1105,10 @@ mod tests {
         assert!(!d.threads.is_empty());
         assert!(d.path.contains("vergence_sysinfo") || !d.path.is_empty());
         assert!(!d.env.is_empty(), "own environment readable");
+        // Its identity: the same start the list gave, its own user.
+        let id = identity(me).unwrap();
+        assert_eq!(id.started, mine.started);
+        assert_eq!(Some(id.uid), crate::euid_of(me));
+        assert!(identity(u32::MAX - 1).is_none());
     }
 }

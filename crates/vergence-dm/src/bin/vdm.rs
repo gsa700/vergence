@@ -1213,6 +1213,36 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("there was no login screen at boot".into()),
             Err(e) => Err(e.to_string()),
         },
+        // Checked again now: the prompt may have waited two minutes, and the
+        // process may have ended (and its number gone to another) meanwhile.
+        Action::ProcessSignal { pid, started, signal } => {
+            if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
+                return Err(why);
+            }
+            unsafe extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            // SAFETY: kill(2) with a checked pid above 1 and a signal number.
+            if unsafe { kill(*pid as i32, signal.number()) } == 0 {
+                Ok(format!("sent {} to process {pid}", signal.label()))
+            } else {
+                Err(std::io::Error::last_os_error().to_string())
+            }
+        }
+        Action::ProcessNice { pid, started, nice } => {
+            if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
+                return Err(why);
+            }
+            unsafe extern "C" {
+                fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+            }
+            // PRIO_PROCESS is 0 on both. SAFETY: integers only.
+            if unsafe { setpriority(0, *pid, *nice) } == 0 {
+                Ok(format!("process {pid} now has nice {nice}"))
+            } else {
+                Err(std::io::Error::last_os_error().to_string())
+            }
+        }
     }
 }
 

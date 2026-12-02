@@ -498,22 +498,159 @@ fn heading<M: 'static>(words: &str) -> Element<M> {
     panel(label(words).size(11.0).weight(600).dim()).padding(Padding { top: 10.0, bottom: 2.0, left: 0.0, right: 0.0 })
 }
 
+/// What can be done to a process from the pane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Act {
+    Signal(vergence_dm::elevate::Signal),
+    Nice(i32),
+}
+
+impl Act {
+    /// Asked about first (it ends the process, or may).
+    pub fn ends(self) -> bool {
+        use vergence_dm::elevate::Signal;
+        matches!(self, Act::Signal(Signal::Quit | Signal::ForceQuit | Signal::HangUp | Signal::Interrupt))
+    }
+}
+
+/// The nice values the priority menu offers (the process's own is added
+/// where it is another).
+const NICES: [i32; 7] = [-20, -10, -5, 0, 5, 10, 19];
+
+fn nice_words(n: i32) -> String {
+    match n {
+        -20 => "-20 (first)".into(),
+        0 => "0 (normal)".into(),
+        19 => "19 (last)".into(),
+        n => n.to_string(),
+    }
+}
+
+/// The pane's controls and messages, from the window.
+pub struct PaneControls<'a, M> {
+    pub select: &'a dyn Fn(u32) -> M,
+    pub act: &'a dyn Fn(Act) -> M,
+    /// The action waiting for a yes, and the messages for yes and no.
+    pub asking: Option<Act>,
+    pub yes: M,
+    pub no: M,
+    /// What the last action did, or why not.
+    pub said: &'a str,
+}
+
+/// The actions under a process's name: Quit and Force Quit, the other
+/// signals and the priority in menus; or the question before an ending.
+fn actions<M: Clone + 'static>(p: &Process, c: &PaneControls<M>) -> Vec<Element<M>> {
+    use vergence_dm::elevate::Signal;
+    let mut out = Vec::new();
+    if let Some(a) = c.asking {
+        let what = match a {
+            Act::Signal(Signal::ForceQuit) => {
+                format!("Force quit \u{201c}{}\u{201d}? What it has not saved is lost.", p.name)
+            }
+            Act::Signal(s) => format!("{} \u{201c}{}\u{201d}?", s.label(), p.name),
+            Act::Nice(n) => format!("Set the priority of \u{201c}{}\u{201d} to {n}?", p.name),
+        };
+        let word = match a {
+            Act::Signal(s) => s.label(),
+            Act::Nice(_) => "Set",
+        };
+        out.push(
+            panel(
+                column(vec![
+                    label(what).size(12.0).wrap().width(Length::FILL),
+                    row(vec![
+                        space().width(Length::FILL),
+                        button(label("Cancel").size(12.0))
+                            .padding(Padding::hv(3.0, 12.0))
+                            .on_press(c.no.clone())
+                            .name("Cancel"),
+                        button(label(word).size(12.0))
+                            .look(ButtonLook::Accent)
+                            .padding(Padding::hv(3.0, 12.0))
+                            .on_press(c.yes.clone())
+                            .name(word),
+                    ])
+                    .spacing(6.0)
+                    .width(Length::FILL),
+                ])
+                .spacing(8.0)
+                .width(Length::FILL),
+            )
+            .padding(8.0)
+            .radius(6.0)
+            .edge(Color { r: 128, g: 128, b: 128, a: 90 }, 1.0)
+            .width(Length::FILL),
+        );
+        return out;
+    }
+    let more: Vec<Signal> = vec![Signal::HangUp, Signal::Interrupt, Signal::Pause, Signal::Resume];
+    let mut more_words = vec!["More…".to_string()];
+    more_words.extend(more.iter().map(|s| s.label().to_string()));
+    let act = c.act;
+    let pick = {
+        let m: Vec<M> = more.iter().map(|s| act(Act::Signal(*s))).collect();
+        // The menu's own word ("More…") does nothing.
+        let first = c.no.clone();
+        move |i: usize| if i == 0 { first.clone() } else { m[i - 1].clone() }
+    };
+    out.push(
+        row(vec![
+            button(label("Quit").size(12.0))
+                .padding(Padding::hv(3.0, 10.0))
+                .on_press(act(Act::Signal(Signal::Quit)))
+                .name("Quit process"),
+            button(label("Force Quit").size(12.0))
+                .padding(Padding::hv(3.0, 10.0))
+                .on_press(act(Act::Signal(Signal::ForceQuit)))
+                .name("Force quit process"),
+            vergence_widgets::choice(more_words, Some(0), pick).name("More signals"),
+        ])
+        .spacing(6.0)
+        .align(Align::Center),
+    );
+    let mut nices: Vec<i32> = NICES.to_vec();
+    if !nices.contains(&p.nice) {
+        nices.push(p.nice);
+        nices.sort_unstable();
+    }
+    let at = nices.iter().position(|n| *n == p.nice);
+    let words: Vec<String> = nices.iter().map(|n| nice_words(*n)).collect();
+    let msgs: Vec<M> = nices.iter().map(|n| act(Act::Nice(*n))).collect();
+    out.push(
+        row(vec![
+            label("Priority").size(11.0).dim().width(Length::Fixed(92.0)),
+            vergence_widgets::choice(words, at, move |i| msgs[i].clone()).name("Priority"),
+        ])
+        .spacing(6.0)
+        .align(Align::Center),
+    );
+    if !c.said.is_empty() {
+        out.push(label(c.said.to_string()).size(11.0).dim().wrap().width(Length::FILL));
+    }
+    out
+}
+
 /// The selected process's details beside the list: what it is, what it
-/// uses, its threads and the core each last ran on, its environment.
+/// uses, its threads and the core each last ran on, its environment; and
+/// what can be done to it.
 pub fn pane<M: Clone + 'static>(
     p: Option<&Process>,
     d: Option<&Details>,
     parent: Option<&Process>,
     kinds_named: bool,
-    select: impl Fn(u32) -> M,
+    c: &PaneControls<M>,
     t: &Theme,
 ) -> Element<M> {
+    let select = c.select;
     let mut parts: Vec<Element<M>> = Vec::new();
     match p {
         None => parts.push(label("Choose a process in the list to see its details.").size(12.0).dim().wrap()),
         Some(p) => {
             parts.push(label(name_text(p)).size(14.0).weight(700).wrap());
             parts.push(label(format!("PID {} · {}", p.pid, p.user)).size(11.0).dim());
+            parts.push(space().height(Length::Fixed(4.0)));
+            parts.extend(actions(p, c));
             parts.push(space().height(Length::Fixed(4.0)));
             parts.push(fact("State", p.state.word().into()));
             match parent {
