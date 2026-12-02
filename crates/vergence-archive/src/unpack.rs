@@ -540,7 +540,10 @@ fn write_all(
             drop(f);
             use std::os::unix::fs::PermissionsExt;
             // Never writable by others: 0o755 at most, the owner's read and write always.
-            fs::set_permissions(&path, fs::Permissions::from_mode((h.perm & 0o755) | 0o600))?;
+            // A launcher never comes out trusted: the desktop runs a .desktop
+            // file whose execute bit is set without asking.
+            let perm = if is_launcher(&path) { h.perm & 0o644 } else { h.perm & 0o755 };
+            fs::set_permissions(&path, fs::Permissions::from_mode(perm | 0o600))?;
         }
         Ok(())
     };
@@ -681,9 +684,22 @@ pub fn check_confined(helper: &Path) -> io::Result<Option<i32>> {
     Ok(out.status.code().or_else(|| out.status.signal().map(|s| 128 + s)))
 }
 
+/// A desktop launcher by its name (the desktop trusts one with its execute bit).
+fn is_launcher(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("desktop"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launchers_are_known_by_name() {
+        assert!(is_launcher(Path::new("/x/Invoice.desktop")));
+        assert!(is_launcher(Path::new("/x/A.DESKTOP")));
+        assert!(!is_launcher(Path::new("/x/run.sh")));
+        assert!(!is_launcher(Path::new("/x/desktop")));
+    }
 
     /// The walk on the real file system: through a link on the way is out
     /// (as a name of another case would reach it where case is ignored),
