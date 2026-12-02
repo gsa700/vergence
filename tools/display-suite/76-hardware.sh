@@ -30,6 +30,13 @@ scenario() {
     press "Tree view"
     picture Hardware page-All-tree >/dev/null
     press "Tree view"
+    # A process chosen, its details beside the list: this window's own.
+    press "vergence-hw"
+    press "Process details"
+    check "$(yes_if "found '* > scroll area:Process details'")" "the details pane opens"
+    check "$(yes_if "vctl tree | grep -q 'Threads ('")" "it lists the chosen process's threads"
+    picture Hardware page-All-details >/dev/null
+    press "Process details"
     press Network
     check "$(yes_if "! found '* > scroll area:Processes'")" "Network shows no process list"
     # The whole screen, for the window with its bar.

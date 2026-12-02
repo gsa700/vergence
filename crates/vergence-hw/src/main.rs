@@ -81,6 +81,7 @@ fn list_of(p: Page) -> Option<procview::List> {
 
 const CMD_TREE: u32 = 30;
 const CMD_KERNEL: u32 = 31;
+const CMD_DETAILS: u32 = 32;
 /// The graphs' share of the height above a list, at first.
 const SPLIT: f32 = 0.42;
 
@@ -95,6 +96,7 @@ enum Msg {
     Select(u32),
     Grip(vergence_widgets::Touch),
     Tree,
+    Details,
 }
 
 fn push(h: &mut VecDeque<f64>, v: f64) {
@@ -141,10 +143,17 @@ struct Hardware {
     selected: Option<u32>,
     tree: bool,
     kernel: bool,
+    /// The details pane, and the selected process's details (read when
+    /// chosen and every few seconds while shown, by a reader that only
+    /// knows the chip's kinds of core).
+    show_details: bool,
+    proc_details: Option<(u32, vergence_sysinfo::procs::Details)>,
+    kinds: vergence_sysinfo::procs::Processes,
     /// The graphs' share of the height above a list, the window's height,
     /// and where a pull of the line between them started.
     split: f32,
     win_h: f32,
+    win_w: f32,
     pull: Option<(f32, f32)>,
     divider_at: Rc<Cell<Rect>>,
 }
@@ -183,12 +192,17 @@ impl Hardware {
             selected: None,
             tree: false,
             kernel: false,
+            show_details: false,
+            proc_details: None,
+            kinds: vergence_sysinfo::procs::Processes::new(&vergence_sysinfo::Topology::default()),
             split: SPLIT,
             win_h: 720.0,
+            win_w: 980.0,
             pull: None,
             divider_at: Rc::new(Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0))),
         };
         h.details = vergence_sysinfo::cpu_details(&h.topo);
+        h.kinds = vergence_sysinfo::procs::Processes::new(&h.topo);
         h.sample();
         h
     }
@@ -239,7 +253,7 @@ impl Hardware {
             self.gpu_info = self.gpus.iter().map(|g| vergence_sysinfo::gpu_details(&g.slot)).collect();
         }
         // The slower ones every five seconds.
-        if self.tick % 5 == 0 {
+        if self.tick.is_multiple_of(5) {
             self.fs = vergence_sysinfo::file_systems();
             self.gpus = vergence_power::gpus();
             self.power = vergence_power::power();
@@ -301,14 +315,34 @@ impl Hardware {
     }
 
     fn list_view(&self, l: procview::List, t: &Theme) -> Element<Msg> {
-        let cols = procview::columns(l, self.hybrid());
+        // The list's width: the window's, less its margins, the scroll
+        // bar's room and the details pane.
+        let pane = if self.show_details { procview::PANE_W + 8.0 } else { 0.0 };
+        let cols = procview::fit(procview::columns(l, self.hybrid()), self.win_w - 16.0 - 14.0 - pane);
         let sort = self.sort_of(l);
         let shown = procview::Shown { cols: &cols, sort, search: &self.search, kernel: self.kernel, tree: self.tree };
         let rows = procview::rows(&self.procs, &shown);
         let n = rows.len();
         let head = procview::head(&cols, sort, Msg::Sort);
         let body = procview::body(Rc::new(rows), Rc::new(cols), self.selected, Msg::Select);
-        procview::section(head, body, procview::status(&self.procs, n, self.kernel, !self.search.is_empty()), t)
+        let list =
+            procview::section(head, body, procview::status(&self.procs, n, self.kernel, !self.search.is_empty()), t);
+        if !self.show_details {
+            return list;
+        }
+        let p = self.selected.and_then(|pid| self.procs.iter().find(|p| p.pid == pid));
+        let parent = p.and_then(|p| self.procs.iter().find(|q| q.pid == p.ppid));
+        let d = self.proc_details.as_ref().filter(|(pid, _)| Some(*pid) == self.selected).map(|(_, d)| d);
+        let pane = procview::pane(p, d, parent, self.hybrid(), Msg::Select, t);
+        row(vec![list, pane]).spacing(8.0).width(Length::FILL).height(Length::FILL)
+    }
+
+    /// The selected process's details, while the pane shows.
+    fn read_details(&mut self) {
+        self.proc_details = match (self.show_details, self.selected) {
+            (true, Some(pid)) => Some((pid, self.kinds.details(pid))),
+            _ => None,
+        };
     }
 
     /// The pages this machine has: Power only with a battery or a mains
@@ -961,7 +995,7 @@ impl Program for Hardware {
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
-        use vergence_widgets::toolbar::{Icon, flexible, tabs, toggle, toolbar};
+        use vergence_widgets::toolbar::{Icon, flexible, group, tabs, toggle, toolbar};
         let pages = self.pages();
         let chosen = pages.iter().position(|(p, _)| *p == self.page).unwrap_or(0);
         let search = vergence_widgets::field(self.search.clone(), Msg::Search)
@@ -970,7 +1004,10 @@ impl Program for Hardware {
             .name("Search processes");
         let bar = toolbar(
             vec![
-                toggle(Icon::Tree, "Tree view", self.tree, Msg::Tree),
+                group(vec![
+                    toggle(Icon::Tree, "Tree view", self.tree, Msg::Tree),
+                    toggle(Icon::Info, "Process details", self.show_details, Msg::Details),
+                ]),
                 flexible(),
                 tabs(pages.iter().map(|&(p, n)| (n, Msg::Go(p))).collect(), chosen, t),
                 flexible(),
@@ -1035,7 +1072,14 @@ impl Program for Hardware {
                 }
             }
             Msg::Search(s) => self.search = s,
-            Msg::Select(pid) => self.selected = Some(pid),
+            Msg::Select(pid) => {
+                self.selected = Some(pid);
+                self.read_details();
+            }
+            Msg::Details => {
+                self.show_details = !self.show_details;
+                self.read_details();
+            }
             Msg::Grip(touch) => {
                 use vergence_widgets::Touch;
                 let at = self.divider_at.get().y;
@@ -1080,10 +1124,14 @@ impl Program for Hardware {
         if let Some(list) = self.procs_in.lock().ok().and_then(|mut o| o.take()) {
             self.procs = list;
         }
+        if self.tick.is_multiple_of(3) {
+            self.read_details();
+        }
         true
     }
 
-    fn resized(&mut self, _width: f32, height: f32) {
+    fn resized(&mut self, width: f32, height: f32) {
+        self.win_w = width;
         self.win_h = height;
     }
 
@@ -1095,6 +1143,7 @@ impl Program for Hardware {
         }
         all.push(C::own(CMD_TREE, "View", "Tree View", "Ctrl+T").checked(self.tree));
         all.push(C::own(CMD_KERNEL, "View", "Kernel Threads", "Ctrl+K").checked(self.kernel));
+        all.push(C::own(CMD_DETAILS, "View", "Process Details", "Ctrl+I").checked(self.show_details));
         Some((false, all))
     }
 
@@ -1104,6 +1153,10 @@ impl Program for Hardware {
             vergence_widgets::about::open_vergence_about();
         } else if id == CMD_TREE {
             self.tree = !self.tree;
+            window.redraw();
+        } else if id == CMD_DETAILS {
+            self.show_details = !self.show_details;
+            self.read_details();
             window.redraw();
         } else if id == CMD_KERNEL {
             self.kernel = !self.kernel;

@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use vergence_scene::{Color, Rect};
 use vergence_sysinfo::bytes_text;
-use vergence_sysinfo::procs::Process;
+use vergence_sysinfo::procs::{Details, Process};
 use vergence_widgets::{
     Align, ButtonLook, Element, Length, Padding, Theme, button, column, drawing, grid, label, panel, row, scroll, space,
 };
@@ -110,6 +110,22 @@ impl Col {
         }
     }
 
+    /// Which go first when the list is narrow: higher first.
+    fn drop_rank(self) -> u8 {
+        match self {
+            Col::Nice => 9,
+            Col::Priority => 8,
+            Col::State | Col::Shared => 7,
+            Col::Threads => 6,
+            Col::Cores | Col::PShare | Col::Virtual => 5,
+            Col::GpuMem => 4,
+            Col::User | Col::CpuTime | Col::GpuTime => 3,
+            Col::Gpu | Col::Pid => 2,
+            Col::Read | Col::Write | Col::Resident => 1,
+            Col::Cpu | Col::Name => 0,
+        }
+    }
+
     /// Numbers sit at their column's end and sort largest first.
     fn numeric(self) -> bool {
         !matches!(self, Col::Name | Col::User | Col::State | Col::Cores)
@@ -128,6 +144,45 @@ pub fn columns(list: List, hybrid: bool) -> Vec<Col> {
         List::All => vec![Pid, User, Priority, Nice, State, Cpu, CpuTime, Resident, Threads, Cores, Gpu],
     };
     v.into_iter().filter(|c| hybrid || !matches!(c, Cores | PShare)).collect()
+}
+
+/// The room the name keeps, at least, when columns are dropped.
+const NAME_MIN: f32 = 150.0;
+
+/// The columns that fit `width` beside a name of at least NAME_MIN: the
+/// least telling dropped first, never the page's own first column.
+pub fn fit(mut cols: Vec<Col>, width: f32) -> Vec<Col> {
+    let need = |c: &[Col]| NAME_MIN + 2.0 * PAD + c.iter().map(|c| c.width() + GAP).sum::<f32>();
+    while cols.len() > 1 && need(&cols) > width {
+        let (k, _) = cols.iter().enumerate().skip(1).max_by_key(|(i, c)| (c.drop_rank(), *i)).unwrap();
+        cols.remove(k);
+    }
+    cols
+}
+
+/// Words with no space to break at (a path) broken where a line of about
+/// `n` letters would end: after a '/' or '-' when one is near, else there.
+pub fn break_long(s: &str, n: usize) -> String {
+    s.split(' ')
+        .map(|w| {
+            let chars: Vec<char> = w.chars().collect();
+            if chars.len() <= n {
+                return w.to_string();
+            }
+            let mut out = String::new();
+            let mut start = 0;
+            while chars.len() - start > n {
+                let end = start + n;
+                let cut = (start + n / 2..end).rev().find(|&i| matches!(chars[i], '/' | '-')).map_or(end, |i| i + 1);
+                out.extend(&chars[start..cut]);
+                out.push('\n');
+                start = cut;
+            }
+            out.extend(&chars[start..]);
+            out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The sort a list starts with: its first column, largest first.
@@ -398,6 +453,165 @@ pub fn section<M: Clone + 'static>(head: Element<M>, body: Element<M>, status: E
         .height(Length::FILL)
 }
 
+/// "Dec 1, 2026, 5:42 PM" (local time).
+pub fn date_text(secs: u64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let Some(l) = vergence_widgets::files::local(secs as i64) else { return String::new() };
+    let (h, ampm) = match l.hour {
+        0 => (12, "AM"),
+        1..=11 => (l.hour, "AM"),
+        12 => (12, "PM"),
+        h => (h - 12, "PM"),
+    };
+    format!("{} {}, {}, {}:{:02} {}", MONTHS[l.month.clamp(0, 11) as usize], l.mday, l.year, h, l.min, ampm)
+}
+
+/// How many threads and environment lines the pane lists before saying
+/// how many more there are.
+const PANE_LINES: usize = 64;
+
+/// The details pane's width.
+pub const PANE_W: f32 = 320.0;
+
+fn fact<M: 'static>(name: &str, value: String) -> Element<M> {
+    row(vec![
+        label(name).size(11.0).dim().width(Length::Fixed(92.0)),
+        label(value).size(11.0).wrap().width(Length::FILL),
+    ])
+    .spacing(6.0)
+    .width(Length::FILL)
+}
+
+fn heading<M: 'static>(words: &str) -> Element<M> {
+    panel(label(words).size(11.0).weight(600).dim()).padding(Padding { top: 10.0, bottom: 2.0, left: 0.0, right: 0.0 })
+}
+
+/// The selected process's details beside the list: what it is, what it
+/// uses, its threads and the core each last ran on, its environment.
+pub fn pane<M: Clone + 'static>(
+    p: Option<&Process>,
+    d: Option<&Details>,
+    parent: Option<&Process>,
+    kinds_named: bool,
+    select: impl Fn(u32) -> M,
+    t: &Theme,
+) -> Element<M> {
+    let mut parts: Vec<Element<M>> = Vec::new();
+    match p {
+        None => parts.push(label("Choose a process in the list to see its details.").size(12.0).dim().wrap()),
+        Some(p) => {
+            parts.push(label(name_text(p)).size(14.0).weight(700).wrap());
+            parts.push(label(format!("PID {} · {}", p.pid, p.user)).size(11.0).dim());
+            parts.push(space().height(Length::Fixed(4.0)));
+            parts.push(fact("State", p.state.word().into()));
+            match parent {
+                Some(q) => parts.push(
+                    row(vec![
+                        label("Parent").size(11.0).dim().width(Length::Fixed(92.0)),
+                        button(label(format!("{} ({})", name_text(q), q.pid)).size(11.0))
+                            .look(ButtonLook::Plain)
+                            .padding(Padding::hv(0.0, 0.0))
+                            .on_press(select(q.pid))
+                            .name(format!("Parent: {}", q.name)),
+                    ])
+                    .spacing(6.0)
+                    .width(Length::FILL),
+                ),
+                None if p.ppid != 0 => parts.push(fact("Parent", p.ppid.to_string())),
+                None => {}
+            }
+            if p.started > 0 {
+                parts.push(fact("Started", date_text(p.started)));
+            }
+            parts.push(fact("Priority", format!("{} (nice {})", p.priority, p.nice)));
+            parts.push(fact("CPU", format!("{:.1}% now, {} in all", p.cpu_percent, time_text(p.cpu_ms))));
+            if kinds_named && let Some(share) = p.performance_share() {
+                parts.push(fact("Cores", format!("{:.0}% of its time on Performance cores", share * 100.0)));
+            }
+            let mut mem = format!("{} in use, {} address space", bytes_text(p.resident), bytes_text(p.virtual_size));
+            if let Some(sh) = p.shared {
+                mem.push_str(&format!(", {} shared", bytes_text(sh)));
+            }
+            parts.push(fact("Memory", mem));
+            if p.disk_read_rate.is_some() {
+                parts.push(fact(
+                    "Disk",
+                    format!("{} read, {} written", rate_text(p.disk_read_rate), rate_text(p.disk_write_rate)),
+                ));
+            }
+            if let Some(g) = &p.gpu {
+                parts.push(heading(&format!("GPU ({})", g.driver)));
+                parts.push(fact("Use", format!("{:.1}% now, {} in all", g.percent, time_text(g.ms))));
+                parts.push(fact("Memory", bytes_text(g.memory)));
+                for e in &g.engines {
+                    parts.push(fact(&e.word, format!("{:.1}%, {}", e.percent, time_text(e.ms))));
+                }
+            }
+            if let Some(d) = d {
+                if !d.args.is_empty() {
+                    parts.push(heading("Command"));
+                    parts.push(label(break_long(&d.args.join(" "), 44)).size(11.0).wrap().width(Length::FILL));
+                }
+                if !d.path.is_empty() {
+                    parts.push(fact("Program", break_long(&d.path, 34)));
+                }
+                if !d.threads.is_empty() {
+                    parts.push(heading(&format!("Threads ({})", d.threads.len())));
+                    let mut th: Vec<&vergence_sysinfo::procs::Thread> = d.threads.iter().collect();
+                    th.sort_by(|a, b| b.cpu_ms.cmp(&a.cpu_ms).then(a.tid.cmp(&b.tid)));
+                    for x in th.iter().take(PANE_LINES) {
+                        let core = match (x.last_cpu, kinds_named) {
+                            (Some(c), true) => format!("CPU {c} ({})", kind_letter(x.kind)),
+                            (Some(c), false) => format!("CPU {c}"),
+                            (None, _) => String::new(),
+                        };
+                        parts.push(
+                            row(vec![
+                                label(format!("{} {}", x.tid, x.name)).size(11.0).elide().width(Length::FILL),
+                                label(core).size(11.0).dim().width(Length::Fixed(76.0)),
+                                label(time_text(x.cpu_ms))
+                                    .size(11.0)
+                                    .dim()
+                                    .align(Align::End)
+                                    .width(Length::Fixed(64.0)),
+                            ])
+                            .spacing(6.0)
+                            .width(Length::FILL),
+                        );
+                    }
+                    if th.len() > PANE_LINES {
+                        parts.push(label(format!("and {} more", th.len() - PANE_LINES)).size(11.0).dim());
+                    }
+                }
+                parts.push(heading(&format!("Environment ({})", d.env.len())));
+                if d.env.is_empty() {
+                    parts.push(label("Not readable: another user's process.").size(11.0).dim().wrap());
+                }
+                for e in d.env.iter().take(PANE_LINES) {
+                    parts.push(label(break_long(e, 48)).size(10.0).dim().wrap().width(Length::FILL));
+                }
+                if d.env.len() > PANE_LINES {
+                    parts.push(label(format!("and {} more", d.env.len() - PANE_LINES)).size(11.0).dim());
+                }
+            }
+        }
+    }
+    panel(scroll(column(parts).spacing(3.0).width(Length::FILL)).name("Process details"))
+        .color(t.card)
+        .radius(8.0)
+        .padding(10.0)
+        .width(Length::Fixed(PANE_W))
+        .height(Length::FILL)
+}
+
+fn kind_letter(k: vergence_sysinfo::CoreKind) -> &'static str {
+    match k {
+        vergence_sysinfo::CoreKind::Performance => "P",
+        vergence_sysinfo::CoreKind::Efficiency => "E",
+        vergence_sysinfo::CoreKind::Plain => "",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +693,18 @@ mod tests {
         assert_eq!(rate_text(Some(0)), "0");
         assert_eq!(first_sort(List::Memory), (Col::Resident, false));
         assert_eq!(first_sort(List::All), (Col::Cpu, false));
+        assert_eq!(break_long("/usr/lib/a-very-long-name x", 10), "/usr/lib/\na-very-\nlong-name x");
+        assert_eq!(break_long("short words stay", 10), "short words stay");
+        // Narrow: Nice and Priority go first, the first column stays.
+        let all = columns(List::All, true);
+        let f = fit(all.clone(), 700.0);
+        assert!(!f.contains(&Col::Nice) && !f.contains(&Col::Priority), "{f:?}");
+        assert_eq!(f[0], Col::Pid);
+        assert_eq!(fit(all.clone(), 5000.0), all);
+        assert_eq!(fit(vec![Col::Cpu, Col::Pid], 10.0), [Col::Cpu]);
+        // A date in American form, 12-hour (whatever the zone, its shape).
+        let d = date_text(1_764_600_000);
+        assert!(d.ends_with(" AM") || d.ends_with(" PM"), "{d}");
+        assert!(d.contains(", 2025, "), "{d}");
     }
 }
