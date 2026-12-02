@@ -167,10 +167,12 @@ pub fn set_sources(desktop: &mut Table, folders: &[PathBuf], files: &[PathBuf]) 
     p.insert("files".into(), arr(files));
 }
 
+/// A picture the wallpaper can show, by its name: what vergence-decode reads
+/// (the server decodes it in its confined helper, by its contents).
 pub fn is_picture(p: &Path) -> bool {
     p.extension()
         .and_then(|x| x.to_str())
-        .is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "svg"))
+        .is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "svg" | "webp"))
 }
 
 fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -337,5 +339,6 @@ mod tests {
         set_sources(&mut d, &["/p/walls".into()], &["/p/one.jpg".into()]);
         assert_eq!(sources(&d), (vec![PathBuf::from("/p/walls")], vec![PathBuf::from("/p/one.jpg")]));
         assert!(is_picture(Path::new("x.JPG")) && !is_picture(Path::new("x.txt")));
+        assert!(is_picture(Path::new("dunes.webp")) && is_picture(Path::new("DUNES.WEBP")), "WebP too");
     }
 }
