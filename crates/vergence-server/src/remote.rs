@@ -246,9 +246,7 @@ fn through_ssh(pid: u32) -> Option<String> {
 /// running session, and a session on monitors never honors it.
 fn local_allowed() -> bool {
     static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ALLOWED.get_or_init(|| {
-        crate::headless() && std::env::var("VERGENCE_REMOTE_LOCAL").as_deref() == Ok("allow")
-    })
+    *ALLOWED.get_or_init(|| crate::headless() && std::env::var("VERGENCE_REMOTE_LOCAL").as_deref() == Ok("allow"))
 }
 
 /// A viewer's name as the tile shows it: no control or format characters
