@@ -83,9 +83,28 @@ fn header(line: &str) -> Option<(&str, &str)> {
         .then_some((key, value))
 }
 
+/// The most text read, time stamps on one line, and timed lines kept.
+const MAX_TEXT: usize = 256 * 1024;
+const MAX_STAMPS: usize = 100;
+const MAX_LINES: usize = 20_000;
+
+/// At most `max` bytes of `text`, cut at a character's start.
+fn cut(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 impl Lyrics {
     pub fn parse(text: &str) -> Option<Lyrics> {
-        let text = tidy(text);
+        // A song's words are kilobytes; a tag or file of more is cut, so the
+        // work below stays small whatever a file says.
+        let text = tidy(cut(text, MAX_TEXT));
         if text.is_empty() {
             return None;
         }
@@ -105,13 +124,21 @@ impl Lyrics {
             let mut stamps = Vec::new();
             let mut rest = line;
             while let Some((at, len)) = stamp(rest) {
-                stamps.push(at);
+                // A line sung a few times has a few stamps; each makes a copy
+                // of the line, so their number is bounded (100k stamps on a
+                // long line asked for tens of gigabytes).
+                if stamps.len() < MAX_STAMPS {
+                    stamps.push(at);
+                }
                 rest = &rest[len..];
             }
             if stamps.is_empty() {
                 plain.push(line.to_string());
             } else {
                 for at in stamps {
+                    if timed.len() >= MAX_LINES {
+                        break;
+                    }
                     timed.push(Line { at: Some(at), text: rest.trim().to_string() });
                 }
             }
@@ -207,6 +234,15 @@ const MAX_LRC: u64 = 1 << 20;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_stamps_on_a_long_line_stay_small() {
+        let hostile = "[0:0]".repeat(100_000) + &"la ".repeat(150_000);
+        let l = Lyrics::parse(&hostile).unwrap();
+        let bytes: usize = l.lines.iter().map(|x| x.text.len()).sum();
+        assert!(l.lines.len() <= MAX_STAMPS && bytes < 64 * 1024 * 1024, "{} lines, {bytes} bytes", l.lines.len());
+        assert_eq!(cut("a\u{e9}", 2), "a", "cut at a character's start");
+    }
 
     fn texts(l: &Lyrics) -> Vec<&str> {
         l.lines.iter().map(|x| x.text.as_str()).collect()

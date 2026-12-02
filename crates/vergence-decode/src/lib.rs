@@ -240,11 +240,29 @@ fn encode(p: &Picture) -> Vec<u8> {
 }
 
 /// The size that keeps `w` x `h`'s shape and is at least `min` on both
-/// sides, never larger than it is.
+/// sides, never larger than it is, and never more than [`AT_LEAST_PIXELS`]:
+/// a thin strip (1 x 268M pixels from a 260 KB PNG) would otherwise come
+/// back whole, a gigabyte read into the asking program.
 fn shrunk(w: u32, h: u32, min: (u32, u32)) -> (u32, u32) {
     let s = (min.0 as f64 / w as f64).max(min.1 as f64 / h as f64).min(1.0);
-    (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1))
+    let cap = (AT_LEAST_PIXELS as f64 / (w as f64 * h as f64)).sqrt();
+    let s = s.min(cap);
+    let (nw, nh) = (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1));
+    // A side shrunk below one pixel stays one: the other side then takes
+    // the cap alone (a strip is squeezed along its length).
+    let most = |other: u32| (AT_LEAST_PIXELS / other as u64).max(1) as u32;
+    if nw as u64 * nh as u64 <= AT_LEAST_PIXELS {
+        (nw, nh)
+    } else if nw <= nh {
+        (nw, nh.min(most(nw)))
+    } else {
+        (nw.min(most(nh)), nh)
+    }
 }
+
+/// The most pixels an `AtLeast` answer has (64 MiB of RGBA): more than
+/// any screen shows a picture at.
+pub const AT_LEAST_PIXELS: u64 = 16 * 1024 * 1024;
 
 fn resized(w: u32, h: u32, rgba: Vec<u8>, to: (u32, u32)) -> Vec<u8> {
     if to == (w, h) {
@@ -372,10 +390,13 @@ pub fn decode_bytes_sized(data: &[u8], size: Size, fonts: &[Vec<u8>]) -> Result<
         let to = size.of(w, h);
         Picture { width: to.0, height: to.1, frames: vec![Frame { delay_ms: 0, rgba: resized(w, h, rgba, to) }] }
     };
-    let animated = |frames: Vec<image::Frame>| -> Result<Picture, String> {
+    // Frames as they are decoded, stopping at the limits: collected first,
+    // every frame of a long animation was decoded even for one thumbnail.
+    let animated = |frames: image::Frames| -> Result<Picture, String> {
         let mut out: Option<Picture> = None;
         let mut bytes = 0usize;
-        for f in frames.into_iter().take(if first_only { 1 } else { MAX_FRAMES }) {
+        for f in frames.take(if first_only { 1 } else { MAX_FRAMES }) {
+            let f = f.map_err(|e| e.to_string())?;
             let (num, den) = f.delay().numer_denom_ms();
             let delay_ms = if den == 0 { 100 } else { (num / den).max(20) };
             let buf = f.into_buffer();
@@ -408,8 +429,7 @@ pub fn decode_bytes_sized(data: &[u8], size: Size, fonts: &[Vec<u8>]) -> Result<
         }
         "image/gif" => {
             let d = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
-            let frames = d.into_frames().collect_frames().map_err(|e| e.to_string())?;
-            let mut p = animated(frames)?;
+            let mut p = animated(d.into_frames())?;
             if p.frames.len() == 1 {
                 p.frames[0].delay_ms = 0;
             }
@@ -418,8 +438,7 @@ pub fn decode_bytes_sized(data: &[u8], size: Size, fonts: &[Vec<u8>]) -> Result<
         "image/webp" => {
             let d = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
             if d.has_animation() {
-                let frames = d.into_frames().collect_frames().map_err(|e| e.to_string())?;
-                return animated(frames);
+                return animated(d.into_frames());
             }
             let img = image::DynamicImage::from_decoder(d).map_err(|e| e.to_string())?.to_rgba8();
             let (w, h) = img.dimensions();
@@ -756,7 +775,10 @@ mod tests {
         assert_eq!(Size::Within(256, 256).of(256, 500_000), (1, 256));
         assert_eq!(Size::Within(256, 256).of(1024, 512), (256, 128));
         assert_eq!(Size::Within(256, 256).of(100, 50), (100, 50), "never enlarged");
-        assert_eq!(Size::AtLeast(256, 256).of(256, 500_000), (256, 500_000), "at least keeps a strip whole");
+        // "At least" no longer keeps a strip whole (128M pixels): it is
+        // shrunk, shape kept, to AT_LEAST_PIXELS at most.
+        let (w, h) = Size::AtLeast(256, 256).of(256, 500_000);
+        assert!(w as u64 * h as u64 <= AT_LEAST_PIXELS && h > w * 1000, "{w}x{h}");
     }
 
     #[test]
@@ -839,6 +861,12 @@ mod tests {
         assert_eq!(parse(&cut), None);
         assert_eq!(parse(b"VDEC1\xff\xff\xff\xff\xff\xff\xff\xff\x01\0\0\0"), None, "a size beyond the limit");
         assert_eq!(shrunk(7776, 5184, (560, 315)), (560, 373));
+        // A thin strip is not kept whole: at most AT_LEAST_PIXELS.
+        let (w, h) = shrunk(1, 268_000_000, (600, 600));
+        assert!(w as u64 * h as u64 <= AT_LEAST_PIXELS, "{w}x{h}");
+        let (w, h) = shrunk(268_000_000, 1, (600, 600));
+        assert!(w as u64 * h as u64 <= AT_LEAST_PIXELS, "{w}x{h}");
+        assert_eq!(shrunk(4000, 3000, (600, 600)), (800, 600), "an ordinary photo as before");
     }
 
     /// The helper itself, run as the program that asks does, when it is built
