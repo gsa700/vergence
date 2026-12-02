@@ -1518,7 +1518,9 @@ mod tests {
         let noon = if noon > now { noon - Duration::from_secs(86_400) } else { noon };
         let at = local(noon.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64).unwrap();
         let t = noon + Duration::from_secs(2 * 3600 + 3 * 60);
-        if local(t.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64).unwrap().yday == at.yday && t <= now + Duration::from_secs(86_400) {
+        if local(t.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64).unwrap().yday == at.yday
+            && t <= now + Duration::from_secs(86_400)
+        {
             assert_eq!(when_with(t, t, false), "Today 2:03 PM");
             assert_eq!(when_with(t, t, true), "Today 14:03");
         }
