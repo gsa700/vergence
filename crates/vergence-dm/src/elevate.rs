@@ -106,11 +106,21 @@ fn process_words(pid: u32, started: u64) -> String {
     match vergence_sysinfo::procs::identity(pid).filter(|i| i.started == started) {
         Some(i) => format!(
             "\u{201c}{}\u{201d} (process {pid}, {})",
-            crate::proto::clean(&i.name),
+            shown_name(&i.name),
             account_name(i.uid).unwrap_or_else(|| format!("user {}", i.uid))
         ),
         None => format!("process {pid}, which has ended"),
     }
+}
+
+/// A process's name as the prompt shows it: the program chose it (Linux's
+/// prctl), so what could reorder or hide text, or close the quotes early,
+/// is replaced.
+fn shown_name(name: &str) -> String {
+    crate::proto::clean(name)
+        .chars()
+        .map(|c| if deceptive(c) || matches!(c, '\u{201c}' | '\u{201d}' | '"') { '\u{FFFD}' } else { c })
+        .collect()
 }
 
 /// An account's name by its number (/etc/passwd's first).
@@ -146,6 +156,18 @@ impl Action {
             }),
             [name, ..] => Err(format!("no such action: {name}")),
             [] => Err("no action".into()),
+        }
+    }
+
+    /// Why vdm will not ask the person at all, if it will not: a process
+    /// that has ended or may not be touched (the same check as after the
+    /// answer, so the prompt never names a process it would refuse).
+    pub fn refused_now(&self) -> Option<String> {
+        match self {
+            Action::ProcessSignal { pid, started, .. } | Action::ProcessNice { pid, started, .. } => {
+                process_refused(*pid, *started)
+            }
+            _ => None,
         }
     }
 
@@ -256,6 +278,14 @@ pub fn process_refused(pid: u32, started: u64) -> Option<String> {
     }
     if pid == std::process::id() {
         return Some("that is the login manager".into());
+    }
+    // vdm's own children (sessions' workers, password checks, the login
+    // screen): stopping one hangs or ends a session.
+    if id.ppid == std::process::id() {
+        return Some("that is part of the login manager".into());
+    }
+    if id.kernel {
+        return Some("that is part of the kernel".into());
     }
     if is_server(pid) {
         return Some("that is the display server: log out instead".into());
@@ -446,6 +476,16 @@ mod tests {
         assert!(process_refused(std::process::id(), me.started).is_some());
         assert!(process_refused(std::process::id(), me.started + 1).is_some(), "another start");
         assert!(Action::ProcessNice { pid: u32::MAX - 1, started: 0, nice: 0 }.describe().contains("has ended"));
+        assert!(Action::ProcessNice { pid: u32::MAX - 1, started: 0, nice: 0 }.refused_now().is_some());
+        assert!(Action::AutologinOff.refused_now().is_none());
+        // A child of "vdm" (here, this test) is part of it.
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let c = vergence_sysinfo::procs::identity(child.id()).unwrap();
+        assert!(process_refused(child.id(), c.started).is_some_and(|w| w.contains("login manager")));
+        let _ = child.kill();
+        let _ = child.wait();
+        // A name cannot reorder the prompt or close its quotes.
+        assert_eq!(shown_name("a\u{202e}b\u{201d} (process 1"), "a\u{FFFD}b\u{FFFD} (process 1");
         assert!(Action::parse(&[]).is_err());
     }
 }

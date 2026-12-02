@@ -244,6 +244,11 @@ pub struct PidStat {
     pub processor: Option<usize>,
 }
 
+/// The real uid from a /proc/<pid>/status (`Uid:\treal\teffective\t...`).
+pub fn status_uid(text: &str) -> Option<u32> {
+    text.lines().find_map(|l| l.strip_prefix("Uid:")?.split_whitespace().next()?.parse().ok())
+}
+
 /// Linux's PF_KTHREAD in a stat's flags.
 const PF_KTHREAD: u64 = 0x0020_0000;
 
@@ -664,7 +669,12 @@ pub struct Identity {
     pub started: u64,
     /// The kernel's name for it.
     pub name: String,
+    /// Its owner: the real user, as the kernel has it.
     pub uid: u32,
+    /// Its parent process.
+    pub ppid: u32,
+    /// A kernel thread or process (Linux PF_KTHREAD, FreeBSD P_KPROC).
+    pub kernel: bool,
 }
 
 /// The process `pid` now, if there is one.
@@ -757,9 +767,16 @@ mod os {
     pub fn identity(pid: u32) -> Option<Identity> {
         use std::os::unix::fs::MetadataExt;
         let hz = unsafe { sysconf(SC_CLK_TCK) }.max(1) as u64;
-        let uid = std::fs::metadata(format!("/proc/{pid}")).ok()?.uid();
+        // The real uid from status: /proc/<pid> itself is root's for a
+        // process that is not dumpable (a setuid program, one that refuses
+        // debuggers), which is not who owns it.
+        let uid = match read(&format!("/proc/{pid}/status")).as_deref().and_then(status_uid) {
+            Some(u) => u,
+            None => std::fs::metadata(format!("/proc/{pid}")).ok()?.uid(),
+        };
         let st = parse_pid_stat(&read(&format!("/proc/{pid}/stat"))?)?;
-        Some(Identity { started: boot_time() + st.start_ticks / hz, name: st.comm, uid })
+        let kernel = st.kernel();
+        Some(Identity { started: boot_time() + st.start_ticks / hz, name: st.comm, uid, ppid: st.ppid, kernel })
     }
 
     pub fn details(pid: u32) -> Details {
@@ -863,7 +880,13 @@ mod os {
 
     pub fn identity(pid: u32) -> Option<Identity> {
         let t = parse_kinfo(&sysctl_mib(&[CTL_KERN, KERN_PROC, KERN_PROC_PID, pid as i32])?).into_iter().next()?;
-        (t.pid == pid).then_some(Identity { started: t.start_secs, name: t.comm, uid: t.uid })
+        (t.pid == pid).then_some(Identity {
+            started: t.start_secs,
+            name: t.comm,
+            uid: t.uid,
+            ppid: t.ppid,
+            kernel: t.kernel,
+        })
     }
 
     pub fn details(pid: u32) -> Details {
@@ -932,6 +955,13 @@ mod tests {
         assert_eq!(s.rss, 51200);
         assert_eq!(s.processor, Some(5));
         assert!(!s.kernel());
+    }
+
+    #[test]
+    fn the_real_uid_is_read_from_status() {
+        assert_eq!(status_uid("Name:\tzsh\nUmask:\t0022\nUid:\t1000\t0\t0\t0\nGid:\t1000\n"), Some(1000));
+        assert_eq!(status_uid("Name:\tzsh\n"), None);
+        assert_eq!(status_uid("Uid:\t\n"), None);
     }
 
     #[test]

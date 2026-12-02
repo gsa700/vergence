@@ -2392,6 +2392,10 @@ fn main() {
                         (Some(_), Ok(_)) if pauses.wait(uid) > 0 => {
                             refuse_with(c, &format!("wait {} s after a wrong password", pauses.wait(uid)))
                         }
+                        // Never a prompt for a process vdm would refuse after it.
+                        (Some(_), Ok(action)) if action.refused_now().is_some() => {
+                            refuse_with(c, &action.refused_now().unwrap_or_default())
+                        }
                         (Some(a), Ok(action)) => {
                             let id = vergence_dm::elevate::random_id();
                             let what = action.describe();
