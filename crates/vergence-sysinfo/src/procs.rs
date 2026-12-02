@@ -682,6 +682,12 @@ pub fn identity(pid: u32) -> Option<Identity> {
     os::identity(pid)
 }
 
+/// The process `pid`'s program, command line, environment (its owner's or
+/// root's to read) and threads.
+pub fn details(pid: u32) -> Details {
+    os::details(pid)
+}
+
 // ---------------------------------------------------------------------------
 // The systems.
 

@@ -15,8 +15,13 @@
 //! sent after the viewer's Ack, with whatever changed meanwhile merged in
 //! (drm.rs keeps it until it is pulled).
 //!
-//! Same user, no prompt: connecting as the session's
-//! own user (SSH with that user's key) is the person; the tile always shows.
+//! Who comes in unasked: the installed `vergence-remote` started under
+//! sshd (SSH with the session's own user's key is the person); the tile
+//! always shows, with the address it came from. Anything else that reaches
+//! the socket (any program of the same user, on this machine) is asked
+//! about at the desk before it sees a pixel or sends a key, and refused
+//! where nobody can answer (locked, no monitors). Its name on the tile is
+//! its own word: format characters are taken out of it.
 
 use crate::wake::InsertMarked;
 use std::io::Write;
@@ -32,9 +37,22 @@ use crate::Server;
 
 /// What the connections' threads tell the main loop.
 pub enum Event {
-    Opened { conn: u32, writer: mpsc::Sender<Vec<u8>>, program: String },
-    Message { conn: u32, msg: ToHost },
-    Closed { conn: u32, why: String },
+    /// `ssh`: the SSH client's address, when the connection is the installed
+    /// vergence-remote started under sshd.
+    Opened {
+        conn: u32,
+        writer: mpsc::Sender<Vec<u8>>,
+        program: String,
+        ssh: Option<String>,
+    },
+    Message {
+        conn: u32,
+        msg: ToHost,
+    },
+    Closed {
+        conn: u32,
+        why: String,
+    },
 }
 
 #[derive(Default)]
@@ -63,6 +81,13 @@ struct Conn {
     ready: bool,
     seq: u32,
     program: String,
+    /// Where it came from: the SSH client's address, or None for a local
+    /// program (asked about at the desk).
+    ssh: Option<String>,
+    /// Let in: through SSH, or the person said yes.
+    allowed: bool,
+    /// Its Hello, kept while the person is asked.
+    waiting: Option<ToHost>,
     /// Keys and mouse buttons this viewer holds down here: let go when it
     /// goes, so no key stays down on this machine (a Ctrl held across a
     /// disconnect turned Shift+F into Find).
@@ -162,13 +187,15 @@ pub fn listen(state: &mut Server) {
                 tracing::warn!("remote: a connection from another user, refused");
                 continue;
             }
-            let program = crate::control::peer_pid(&stream)
+            let pid = crate::control::peer_pid(&stream);
+            let program = pid
                 .and_then(vergence_dm::elevate::program_path)
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "?".into());
+            let ssh = pid.and_then(through_ssh);
             let (conn, tx) = (next, tx.clone());
             next = next.wrapping_add(1).max(1);
-            std::thread::spawn(move || serve(conn, stream, program, tx));
+            std::thread::spawn(move || serve(conn, stream, program, ssh, tx));
         }
     });
     tracing::info!("remote {}", path.display());
@@ -176,7 +203,58 @@ pub fn listen(state: &mut Server) {
 }
 
 /// One connection's reading side (and its writer thread).
-fn serve(conn: u32, stream: UnixStream, program: String, tx: channel::Sender<Event>) {
+/// The SSH client's address, if `pid` is the installed vergence-remote (the
+/// one beside this server) with sshd among its parents; "SSH" if its
+/// environment does not say the address.
+fn through_ssh(pid: u32) -> Option<String> {
+    let ours = std::env::current_exe().ok()?.parent()?.join("vergence-remote");
+    let theirs = vergence_dm::elevate::program_path(pid)?;
+    if std::fs::canonicalize(&theirs).ok()? != std::fs::canonicalize(&ours).ok()? {
+        return None;
+    }
+    let mut p = pid;
+    let mut sshd = false;
+    for _ in 0..16 {
+        let Some(id) = vergence_sysinfo::procs::identity(p) else { break };
+        // OpenSSH's per-connection process is "sshd-session" since 9.8, "sshd" before.
+        if id.name == "sshd" || id.name == "sshd-session" || id.name.starts_with("sshd:") {
+            sshd = true;
+            break;
+        }
+        if id.ppid <= 1 {
+            break;
+        }
+        p = id.ppid;
+    }
+    if !sshd {
+        return None;
+    }
+    let env = vergence_sysinfo::procs::details(pid).env;
+    let from = env
+        .iter()
+        .find_map(|e| e.strip_prefix("SSH_CONNECTION="))
+        .and_then(|v| v.split_whitespace().next())
+        .filter(|a| a.parse::<std::net::IpAddr>().is_ok())
+        .map(str::to_string);
+    Some(from.unwrap_or_else(|| "SSH".into()))
+}
+
+/// A viewer's name as the tile shows it: no control or format characters
+/// (bidi overrides, invisible ones), at most 40 characters.
+fn clean_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(*c as u32, 0x00AD | 0x061C | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB)
+        })
+        .take(40)
+        .collect();
+    let s = s.trim().to_string();
+    if s.is_empty() { "Remote viewer".into() } else { s }
+}
+
+fn serve(conn: u32, stream: UnixStream, program: String, ssh: Option<String>, tx: channel::Sender<Event>) {
     let Ok(mut w) = stream.try_clone() else { return };
     let mut r = std::io::BufReader::new(stream);
     if let Err(e) = proto::write_opening(&mut w).map_err(proto::Error::Io).and_then(|_| proto::read_opening(&mut r)) {
@@ -192,7 +270,7 @@ fn serve(conn: u32, stream: UnixStream, program: String, tx: channel::Sender<Eve
         }
         let _ = w.shutdown(std::net::Shutdown::Both);
     });
-    if tx.send(Event::Opened { conn, writer: wtx, program }).is_err() {
+    if tx.send(Event::Opened { conn, writer: wtx, program, ssh }).is_err() {
         return;
     }
     loop {
@@ -237,8 +315,11 @@ fn host_name() -> String {
 impl Server {
     pub fn remote_event(&mut self, e: Event) {
         match e {
-            Event::Opened { conn, writer, program } => {
-                tracing::info!("remote: connection {conn} ({program})");
+            Event::Opened { conn, writer, program, ssh } => {
+                match &ssh {
+                    Some(from) => tracing::info!("remote: connection {conn} ({program}) through SSH from {from}"),
+                    None => tracing::info!("remote: connection {conn} ({program}), not through SSH: to be asked"),
+                }
                 self.remote.conns.push(Conn {
                     id: conn,
                     view: None,
@@ -246,6 +327,9 @@ impl Server {
                     ready: false,
                     seq: 0,
                     program,
+                    allowed: ssh.is_some(),
+                    ssh,
+                    waiting: None,
                     keys_down: Vec::new(),
                     buttons_down: Vec::new(),
                 });
@@ -260,8 +344,32 @@ impl Server {
 
     fn remote_message(&mut self, conn: u32, msg: ToHost) {
         let Some(c) = self.remote.conns.iter().position(|c| c.id == conn) else { return };
+        // Not let in yet: its Hello waits for the person's answer; nothing
+        // else counts until then.
+        if !self.remote.conns[c].allowed {
+            if let ToHost::Hello { name, .. } = &msg
+                && self.remote.conns[c].waiting.is_none()
+            {
+                let program = self.remote.conns[c].program.clone();
+                let shown = clean_name(name);
+                self.remote.conns[c].waiting = Some(msg.clone());
+                if !self.remote_ask(conn, program, shown) {
+                    let writer = self.remote.conns[c].writer.clone();
+                    send(&writer, &ToViewer::Bye { reason: "not allowed at this computer".into() });
+                    self.remote_close(conn);
+                }
+            } else if matches!(msg, ToHost::Bye) {
+                self.remote_close(conn);
+            }
+            return;
+        }
         match msg {
             ToHost::Hello { name, width, height, screen, .. } if self.remote.conns[c].view.is_none() => {
+                // The tile's name: its own word, cleaned, and where it came from.
+                let name = match &self.remote.conns[c].ssh {
+                    Some(from) => format!("{} ({from})", clean_name(&name)),
+                    None => format!("{} (a program here)", clean_name(&name)),
+                };
                 let screens: Vec<(String, u32, u32)> = self
                     .space
                     .outputs()
@@ -425,7 +533,23 @@ impl Server {
         }
     }
 
+    /// The person's answer about a connection not through SSH
+    /// (portal_shot.rs's question).
+    pub fn remote_answered(&mut self, conn: u32, yes: bool) {
+        let Some(c) = self.remote.conns.iter_mut().find(|c| c.id == conn) else { return };
+        if !yes {
+            let writer = c.writer.clone();
+            send(&writer, &ToViewer::Bye { reason: "not allowed at this computer".into() });
+            return self.remote_close(conn);
+        }
+        c.allowed = true;
+        if let Some(hello) = c.waiting.take() {
+            self.remote_message(conn, hello);
+        }
+    }
+
     fn remote_close(&mut self, conn: u32) {
+        self.remote_question_forget(conn);
         let Some(i) = self.remote.conns.iter().position(|c| c.id == conn) else { return };
         let c = self.remote.conns.remove(i);
         // Every key and button it left down, let go (before its view goes:
@@ -517,5 +641,20 @@ impl Server {
             });
             send(&c.writer, &m);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_name;
+
+    #[test]
+    fn a_viewers_name_cannot_pose() {
+        assert_eq!(clean_name("Dave's MacBook"), "Dave's MacBook");
+        // A bidi override and invisible characters go; control characters too.
+        assert_eq!(clean_name("evil\u{202e}koobcaM\u{200b}"), "evilkoobcaM");
+        assert_eq!(clean_name("a\nb\tc"), "abc");
+        assert_eq!(clean_name("\u{200b}  "), "Remote viewer");
+        assert_eq!(clean_name(&"x".repeat(100)).chars().count(), 40);
     }
 }

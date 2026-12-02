@@ -11,6 +11,13 @@ and output are the channel. SSH does the authentication, the encryption and
 the host-key check; WireGuard, when used, is only the network path under
 SSH. Nothing listens on the network.
 
+On the host, `vergence-remote` reaches the session's socket in
+`$XDG_RUNTIME_DIR` (its owner only). The installed `vergence-remote` started
+under sshd is let in at once; any other program that reaches the socket is
+asked about at the host's desk after its Hello, before it sees the screen,
+and is refused where nobody can answer (the screen locked, a session with no
+monitors). Refused, it gets Bye with the reason.
+
 ## The stream
 
 Each side first sends 8 bytes: `VRMT` and the version as a u32. A side that

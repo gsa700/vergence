@@ -57,8 +57,15 @@ const BUTTON_H: i32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind2 {
-    Screenshot { interactive: bool },
+    Screenshot {
+        interactive: bool,
+    },
     Color,
+    /// A Vergence Remote connection that did not come through SSH from the
+    /// installed vergence-remote (remote.rs): the person is asked before it
+    /// sees the screen. `conn` is the remote connection's number. Never
+    /// "Always".
+    Remote,
 }
 
 /// A request from a program, while it is asked about or carried out.
@@ -190,6 +197,38 @@ impl Server {
         Ok(handle)
     }
 
+    /// A Vergence Remote connection to ask the person about (remote.rs):
+    /// queued, or refused at once (locked, refused a minute ago, too many
+    /// waiting). True if it is asked.
+    pub fn remote_ask(&mut self, conn: u32, program: String, name: String) -> bool {
+        // No desk to ask at in a session with no monitors.
+        if self.session_locked()
+            || crate::greeter()
+            || crate::monitorless()
+            || self.portal_shots.refused.get(&program).is_some_and(|t| t.elapsed() < COOL_DOWN)
+            || self.portal_shots.asking.len() >= WAITING_MAX
+        {
+            return false;
+        }
+        if self.portal_shots.asking.is_empty() {
+            self.portal_shots.armed = Some(Instant::now());
+        }
+        self.portal_shots.asking.push_back(Asked { conn, handle: String::new(), program, name, kind: Kind2::Remote });
+        self.redraw_all();
+        true
+    }
+
+    /// A remote connection ended: its question goes.
+    pub fn remote_question_forget(&mut self, conn: u32) {
+        let before = self.portal_shots.asking.len();
+        self.portal_shots.asking.retain(|a| !(a.kind == Kind2::Remote && a.conn == conn));
+        if self.portal_shots.asking.len() != before {
+            self.portal_shots.armed = (!self.portal_shots.asking.is_empty()).then(Instant::now);
+            self.portal_shots.picture = None;
+            self.redraw_all();
+        }
+    }
+
     pub fn portal_asking(&self) -> bool {
         !self.portal_shots.asking.is_empty()
     }
@@ -212,6 +251,8 @@ impl Server {
                     }
                 }
             }
+            // Answered in portal_shot_answer; never carried out here.
+            Kind2::Remote => {}
             Kind2::Screenshot { interactive: true } | Kind2::Color => {
                 let color = a.kind == Kind2::Color;
                 // Opened first: opening the picker lets go of any older
@@ -290,6 +331,14 @@ impl Server {
         self.portal_shots.armed = (!self.portal_shots.asking.is_empty()).then(Instant::now);
         self.portal_shots.picture = None;
         self.redraw_all();
+        if a.kind == Kind2::Remote {
+            let yes = choice == 1;
+            tracing::info!("remote: {} ({}) {}", a.name, a.program, if yes { "allowed" } else { "not allowed" });
+            if !yes {
+                self.portal_shots.refused.insert(a.program.clone(), Instant::now());
+            }
+            return self.remote_answered(a.conn, yes);
+        }
         match choice {
             1 | 2 => {
                 if choice == 2 {
@@ -360,6 +409,7 @@ impl Server {
         scale: f64,
     ) -> Option<SceneElement> {
         let a = self.portal_shots.asking.front()?.clone();
+        let remote = a.kind == Kind2::Remote;
         let light = self.light_style();
         let accent = self.accent();
         let panel = Rectangle::<i32, Logical>::new(
@@ -375,7 +425,9 @@ impl Server {
         let y = H - PAD - BUTTON_H;
         let mut local = vec![(0u8, PAD, widths[0])];
         let mut x = W - PAD;
-        for i in [2usize, 1] {
+        // Remote: no Always; Allow once is the only yes.
+        let yeses: &[usize] = if remote { &[1] } else { &[2, 1] };
+        for &i in yeses {
             x -= widths[i];
             local.push((labels[i].0, x, widths[i]));
             x -= 8;
@@ -387,6 +439,7 @@ impl Server {
             .collect();
         let what = match a.kind {
             Kind2::Color => "pick a color from your screen",
+            Kind2::Remote => "see and use this screen",
             _ => "take a picture of your screen",
         };
         let title = format!("\u{201c}{}\u{201d} wants to {what}", a.name);
@@ -422,7 +475,9 @@ impl Server {
                 vergence_scene::Point::new(PAD as f32, PAD as f32 + m.ascent),
                 &title,
             );
-            let body = if a.kind == Kind2::Color {
+            let body = if remote {
+                "It would see your screens, and could type and click as you."
+            } else if a.kind == Kind2::Color {
                 "It gets the color of the pixel you click."
             } else {
                 "It gets the picture you take (or of every screen)."
@@ -444,11 +499,15 @@ impl Server {
                 12.0,
                 dim,
                 vergence_scene::Point::new(PAD as f32, PAD as f32 + m.ascent + 12.0 + m2.ascent + 20.0),
-                &format!("Program: {}", a.program),
+                &if remote {
+                    format!("Program: {} (not through SSH)", a.program)
+                } else {
+                    format!("Program: {}", a.program)
+                },
             );
             for &(c, bx, bw) in &local {
                 let r = vergence_scene::Rect::new(bx as f32, y as f32, bw as f32, BUTTON_H as f32);
-                let (bg, fg) = if c == 2 {
+                let (bg, fg) = if c == 2 || (remote && c == 1) {
                     (
                         vergence_scene::Color::rgb(accent.r, accent.g, accent.b),
                         vergence_scene::Color::rgb(255, 255, 255),
@@ -507,7 +566,8 @@ impl Server {
     /// A program's connection ended: its questions and picker go.
     pub fn portal_shots_forget(&mut self, conn: u32) {
         let before = self.portal_shots.asking.len();
-        self.portal_shots.asking.retain(|a| a.conn != conn);
+        // A remote question's number is a remote connection's, not a D-Bus one's.
+        self.portal_shots.asking.retain(|a| a.conn != conn || a.kind == Kind2::Remote);
         if self.portal_shots.asking.len() != before {
             self.portal_shots.armed = (!self.portal_shots.asking.is_empty()).then(Instant::now);
             self.portal_shots.picture = None;
