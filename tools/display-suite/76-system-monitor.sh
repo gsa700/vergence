@@ -1,23 +1,23 @@
-# Hardware: every page reached by its name (the tabs), each page's own picture taken, and the page shown said in
+# System Monitor: every page reached by its name (the tabs), each page's own picture taken, and the page shown said in
 # the meaning tree. The pictures are what a change to the layout is judged
 # by: look at them.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     vctl spawn "env PATH=$TARGET:/usr/local/bin:/usr/bin:/bin $TARGET/vergence-hw" >/dev/null
     i=0; while ! vctl windows | grep -q '"vergence-hw"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
-    check "$(yes_if "vctl windows | grep -q '\"vergence-hw\"'")" "Hardware opens"
+    check "$(yes_if "vctl windows | grep -q '\"vergence-hw\"'")" "System Monitor opens"
     # A few readings, so the charts have something in them.
     sleep 4
-    w=$(win_index Hardware)
+    w=$(win_index "System Monitor")
     check "$(yes_if "[ -n '$w' ]")" "its window is found by its title"
     # vctl find says "nothing at ..." when nothing is there.
     found() { vctl find "$1" | grep -q . && ! vctl find "$1" | grep -q '^nothing at'; }
     press() { n=$(vctl find "* > button:$1" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'); [ -n "$n" ] && vctl act "$w" "$n" press >/dev/null; sleep 1.5; }
-    picture Hardware opened >/dev/null
+    picture "System Monitor" opened >/dev/null
     for page in Processors Memory Storage Network Graphics; do
         press "$page"
         check "$(yes_if "found '* > scroll area:$page'")" "the $page page shows when its name is pressed"
-        picture Hardware "page-$page" >/dev/null
+        picture "System Monitor" "page-$page" >/dev/null
     done
     # The process list: under the graphs on the resource pages, alone on
     # All processes; none on Network (no per-process network count).
@@ -26,16 +26,16 @@ scenario() {
     check "$(yes_if "found '* > button:Sort by % CPU'")" "the list can be sorted by CPU"
     press "All processes"
     check "$(yes_if "found '* > scroll area:Processes'")" "All processes shows the list"
-    picture Hardware page-All >/dev/null
+    picture "System Monitor" page-All >/dev/null
     press "Tree view"
-    picture Hardware page-All-tree >/dev/null
+    picture "System Monitor" page-All-tree >/dev/null
     press "Tree view"
     # A process chosen, its details beside the list: this window's own.
     press "vergence-hw"
     press "Process details"
     check "$(yes_if "found '* > scroll area:Process details'")" "the details pane opens"
     check "$(yes_if "vctl tree | grep -q 'Threads ('")" "it lists the chosen process's threads"
-    picture Hardware page-All-details >/dev/null
+    picture "System Monitor" page-All-details >/dev/null
     # Ending a process of the person's own: one this test started (a copy
     # of sleep by a name of its own), found by searching, asked about,
     # ended; stopped by its pid afterwards whatever happened.
@@ -50,7 +50,7 @@ scenario() {
     press hwtarget
     press "Quit process"
     check "$(yes_if "found '* > button:Cancel'")" "Quit asks first"
-    picture Hardware page-All-asking >/dev/null
+    picture "System Monitor" page-All-asking >/dev/null
     press Quit
     sleep 1
     check "$(yes_if "! kill -0 $tpid 2>/dev/null")" "the process ends when the question is answered"
@@ -60,19 +60,19 @@ scenario() {
     press "Process details"
     press Network
     check "$(yes_if "! found '* > scroll area:Processes'")" "Network shows no process list"
-    # Force Quit's All Processes… opens Hardware on All processes.
+    # Force Quit's All Processes… opens System Monitor on All processes.
     vctl spawn "env PATH=$TARGET:/usr/local/bin:/usr/bin:/bin $TARGET/vergence-quit" >/dev/null
     i=0; while ! vctl windows | grep -q '"vergence-quit"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
     sleep 1.5
     q=$(vctl windows | grep '"vergence-quit"' | head -1 | cut -d' ' -f1)
     n=$(vctl find "Force Quit > button:All processes" | head -1 | sed -E 's/.*#([0-9]+).*/\1/')
     vctl act "$q" "$n" press >/dev/null
-    i=0; while [ "$(vctl windows | grep -c '"Hardware"')" -lt 2 ]; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
+    i=0; while [ "$(vctl windows | grep -c '"System Monitor"')" -lt 2 ]; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
     sleep 2
-    check "$(yes_if "[ \$(vctl windows | grep -c '\"Hardware\"') -ge 2 ] && vctl tree | grep -q 'button \"All processes\" = \"marked\"'")" "Force Quit's All Processes opens Hardware on All processes"
+    check "$(yes_if "[ \$(vctl windows | grep -c '\"System Monitor\"') -ge 2 ] && vctl tree | grep -q 'button \"All processes\" = \"marked\"'")" "Force Quit's All Processes opens System Monitor on All processes"
     # The whole screen, for the window with its bar.
     press Processors
     vctl pointer 2 2 >/dev/null; sleep 1
     shot MEM-1 screen >/dev/null
-    win_geo Hardware > "$OUT/window-geometry.txt"
+    win_geo "System Monitor" > "$OUT/window-geometry.txt"
 }

@@ -1,5 +1,5 @@
 //! A chart of the last samples of one or two readings (tools milestone 1:
-//! the Hardware app's load, memory and traffic; first the settings app's
+//! System Monitor's load, memory and traffic; first the settings app's
 //! Wi-Fi traffic): the newest at the right, the first series in the accent,
 //! the second a fainter accent, a baseline, a scale from zero to `top`
 //! (None: the largest sample, a tenth more). Drawn, so it is as sharp as the

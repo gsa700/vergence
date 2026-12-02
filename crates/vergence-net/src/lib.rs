@@ -1,7 +1,7 @@
 //! Vergence's networks: Wi-Fi through wpa_supplicant, and the machine's network interfaces.
 //!
 //! Settings milestone 1, step 3. Used by the settings app (the Wi-Fi page), the server (Wi-Fi
-//! follows the cable; the dock's network tile, through vergence-shell) and the Hardware app. No
+//! follows the cable; the dock's network tile, through vergence-shell) and System Monitor. No
 //! dependencies.
 //!
 //! - [`wpa`]: a client of wpa_supplicant's control socket, the text protocol wpa_cli speaks (see

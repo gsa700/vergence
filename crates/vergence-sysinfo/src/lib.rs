@@ -1,7 +1,7 @@
 //! What the machine is doing: processors, memory, file systems, disks, temperatures, its name and
 //! system.
 //!
-//! Tools milestone 1, the Hardware app. Used by the Hardware app (vergence-hw), the server and
+//! Tools milestone 1, System Monitor. Used by System Monitor (vergence-hw), the server and
 //! the terminal. Our own code, no dependencies, read the way each system offers it: Linux from
 //! /proc and /sys, FreeBSD from sysctls (sysctlbyname, from the C library every program links);
 //! how full each file system is from `df -kP`, which both systems have.
@@ -133,7 +133,7 @@ pub struct Section {
 }
 
 /// The chip's shape: Performance cores first, then Efficiency, then plain.
-/// Empty where the system says nothing; the Hardware app then draws the
+/// Empty where the system says nothing; System Monitor then draws the
 /// processors in a plain row.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Topology {

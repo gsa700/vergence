@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Hardware
-Comment=What this computer is and what it is doing now
+Name=System Monitor
+Comment=What this computer is doing and what is running on it
 Exec=vergence-hw
 Icon=vergence-hw
 Terminal=false
 Categories=System;Monitor;
-Keywords=hardware;cpu;processor;memory;ram;disk;storage;network;gpu;graphics;battery;temperature;
+Keywords=hardware;process;processes;task;activity;cpu;processor;memory;ram;disk;storage;network;gpu;graphics;battery;temperature;
 StartupWMClass=vergence-hw

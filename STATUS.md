@@ -27,11 +27,13 @@ sync.
   and the first part of step 6 built; paused for AlbumWall.
   Left: the desk login taking the monitorless session onto the monitors,
   and full screen for every app (proposed).
-- **The Hardware app** (hardware readings milestone 1, on branch
-  `hw-core-grid`, not merged): the per-core grid in the chip's real shape,
-  Details, the About summary, built; the readings
-  only root may read behind Advanced (a read lease through vdm) planned and
-  answered.
+- **System Monitor** (was Hardware; system tools milestone 1, done): tabs
+  for the machine's parts with the cores in the chip's real shape, a
+  process list under each resource's graphs (htop's columns, sort, tree,
+  search; the kind of core each process ran on, P or E; GPU use per
+  process where the kernel keeps it), a details pane, ending and
+  reprioritizing processes (another user's through the elevation prompt).
+  The readings only root may read behind Advanced remain planned.
 
 Closed since v0.3.0, all in 0.4.0:
 
@@ -113,7 +115,7 @@ Every tag gets a GitHub Release.
 | Archives | FileView extracts archives (zip, tar.*, 7z, rar and more) and compresses to .zip, through libarchive in a confined helper; nothing written outside, links only inside | archive-milestone-1 |
 | Settings | Grouped pages, displays, input, Wi-Fi, energy, notifications, apps | settings-milestone-1, -2; app-settings-milestone-1 |
 | Sound | OSS, ALSA and the PulseAudio protocol: outputs, volume, playback streams | sound-milestone-1 |
-| Apps | Edit, FileView (tabs, sidebar, drives, disk images, the Space preview), Reader (PDF on our own engine), Close-Up, Terminal, Calculator, Hardware, Force Quit, Screenshot | editor-, files-milestone-1..3, reader-, pdf-, tools-, screenshots-milestone-1 |
+| Apps | Edit, FileView (tabs, sidebar, drives, disk images, the Space preview), Reader (PDF on our own engine), Close-Up, Terminal, Calculator, System Monitor, Force Quit, Screenshot | editor-, files-milestone-1..3, reader-, pdf-, tools-, screenshots-milestone-1 |
 | Drives | One drive list kept by the server, eject that lets a stick go | drives-milestone-1 |
 | Preview | Space's window shaped for what it shows; Hymie (WAV, FLAC, MP3, ALAC, AAC) in Rust | preview-milestone-1 |
 | The tree | One format, files split by part, comments that keep the why, these documents | tree-milestone-1 |

@@ -1,4 +1,4 @@
-//! Vergence's Hardware app: a page for each part of the machine, what it is and what it is doing
+//! Vergence's System Monitor: a page for each part of the machine, what it is and what it is doing
 //! now.
 //!
 //! Tools milestone 1; details on the CPU, GPU, network, memory and
@@ -1275,7 +1275,7 @@ impl Program for Hardware {
     type Message = Msg;
 
     fn title(&self) -> String {
-        "Hardware".into()
+        "System Monitor".into()
     }
 
     fn app_id(&self) -> String {

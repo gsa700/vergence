@@ -322,7 +322,9 @@ pub fn program_shown(pid: u32) -> String {
         Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-settings") => {
             "System Settings".into()
         }
-        Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-hw") => "Hardware".into(),
+        Some(p) if installed_by_root(&p) && p.file_name().is_some_and(|n| n == "vergence-hw") => {
+            "System Monitor".into()
+        }
         Some(p) => format!("A program ({})", crate::proto::clean(&p.display().to_string())),
         None => format!("A program (process {pid})"),
     }

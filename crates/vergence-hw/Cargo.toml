@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Vergence's Hardware app: what the computer is and what it is doing now"
+description = "Vergence's System Monitor: what the computer is doing and what is running on it"
 
 # Our own throughout: the window on the toolkit, the readings from our own
 # crates (vergence-sysinfo, vergence-net, vergence-power).

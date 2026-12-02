@@ -224,7 +224,7 @@ impl App {
                     .padding(Padding::hv(4.0, 12.0))
                     .on_press(Message::CopySummary)
                     .name("Copy the summary"),
-                button(label("More in Hardware\u{2026}").size(12.0))
+                button(label("More in System Monitor\u{2026}").size(12.0))
                     .padding(Padding::hv(4.0, 12.0))
                     .on_press(Message::OpenHardware)
                     .name("Open Hardware"),

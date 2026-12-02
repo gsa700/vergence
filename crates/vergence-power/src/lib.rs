@@ -1,7 +1,7 @@
 //! Vergence's power: the batteries and mains power, and whether each GPU is awake.
 //!
 //! Used by the settings app's Battery page, the server (the battery's history, battery.rs),
-//! the dock's battery tile (vergence-shell's tiles.rs) and the Hardware app. No dependencies;
+//! the dock's battery tile (vergence-shell's tiles.rs) and System Monitor. No dependencies;
 //! [`history`] keeps the battery's longer history for the charts.
 //!
 //! Where the systems differ, and how:

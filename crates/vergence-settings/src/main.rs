@@ -180,7 +180,7 @@ enum Message {
     /// desktop.toml changed under the app (its own settings window wrote it).
     Reread,
     Go(Page),
-    /// About: the summary to the clipboard; the Hardware app.
+    /// About: the summary to the clipboard; System Monitor.
     CopySummary,
     OpenHardware,
     /// The Wi-Fi page (wifi.rs).

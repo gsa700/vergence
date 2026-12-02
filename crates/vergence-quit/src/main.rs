@@ -246,7 +246,7 @@ impl Program for ForceQuit {
                     .name("Force Quit");
                 row(vec![
                     // Everything else running, and more than ending it: the
-                    // Hardware app's process list.
+                    // process list, in System Monitor.
                     button(label("All Processes…").size(12.0))
                         .padding(Padding::hv(4.0, 12.0))
                         .on_press(Msg::AllProcesses)

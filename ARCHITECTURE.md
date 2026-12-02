@@ -449,7 +449,7 @@ of its entry file saying what it is for and where to start.
 | vergence-browser | Navigate, the web browser: tabs of web views shown by vergence-web, Protection's shield and settings, the start page (What changed, Trails, the Privacy Report) drawn with the toolkit | `src/main.rs`, `src/start.rs`, `src/settings.rs` |
 | vergence-calc | Calculator with exact decimal arithmetic | `src/main.rs`, `src/lib.rs` |
 | vergence-quit | Force Quit | `src/main.rs` |
-| vergence-hw | Hardware: what the machine is and is doing | `src/main.rs` |
+| vergence-hw | System Monitor: the machine and what runs on it (graphs, processes) | `src/main.rs` |
 
 **Helpers and file formats**
 

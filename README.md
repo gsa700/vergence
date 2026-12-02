@@ -25,7 +25,7 @@ and FreeBSD** platforms.
   overview, snapping, Alt+Tab.
 - **Apps on its own toolkit**: FileView (the file manager, with a Quick
   Look-style preview), Edit, Reader (PDF on its own engine), Close-Up
-  (pictures), Terminal, Settings, Calculator, Hardware, Force Quit and
+  (pictures), Terminal, Settings, Calculator, System Monitor, Force Quit and
   Screenshot.
 - **A login and lock screen** of its own (vdm).
 - **Agents as first-class users**: every widget publishes what it means, and
