@@ -1107,24 +1107,63 @@ pub fn size_words(n: u64) -> String {
     }
 }
 
-/// When a file changed, in words: "Today 14:03", "Yesterday 09:12",
-/// "Nov 3", "2025-11-03".
+/// When a file changed, in words, as the person's clock shows time
+/// (desktop.toml `[clock]` 24-hour): "Today 2:03 PM", "Yesterday 9:12 AM",
+/// "Nov 3", "Nov 3, 2025" on a 12-hour clock; "Today 14:03", "Yesterday
+/// 09:12", "Nov 3", "2025-11-03" on a 24-hour one.
 pub fn when(t: SystemTime) -> String {
+    when_with(t, SystemTime::now(), clock_24h())
+}
+
+/// [`when`] at a given now and clock (tested without the desktop's file).
+pub fn when_with(t: SystemTime, now: SystemTime, h24: bool) -> String {
     let secs = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let (Some(at), Some(now)) = (local(secs(t)), local(secs(SystemTime::now()))) else { return String::new() };
+    let (Some(at), Some(today)) = (local(secs(t)), local(secs(now))) else { return String::new() };
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let day = |d: &Local| (d.year, d.yday);
-    if day(&at) == day(&now) {
-        format!("Today {:02}:{:02}", at.hour, at.min)
-    } else if (at.year == now.year && at.yday + 1 == now.yday)
-        || local(secs(SystemTime::now()) - 86_400).is_some_and(|y| day(&y) == day(&at))
+    let time = |l: &Local| {
+        if h24 {
+            format!("{:02}:{:02}", l.hour, l.min)
+        } else {
+            format!("{}:{:02} {}", (l.hour + 11).rem_euclid(12) + 1, l.min, if l.hour < 12 { "AM" } else { "PM" })
+        }
+    };
+    let month = MONTHS[at.month.clamp(0, 11) as usize];
+    if day(&at) == day(&today) {
+        format!("Today {}", time(&at))
+    } else if (at.year == today.year && at.yday + 1 == today.yday)
+        || local(secs(now) - 86_400).is_some_and(|y| day(&y) == day(&at))
     {
-        format!("Yesterday {:02}:{:02}", at.hour, at.min)
-    } else if at.year == now.year {
-        format!("{} {}", MONTHS[at.month.min(11) as usize], at.mday)
-    } else {
+        format!("Yesterday {}", time(&at))
+    } else if at.year == today.year {
+        format!("{month} {}", at.mday)
+    } else if h24 {
         format!("{}-{:02}-{:02}", at.year, at.month + 1, at.mday)
+    } else {
+        format!("{month} {}, {}", at.mday, at.year)
     }
+}
+
+/// Whether the person's clock is 24-hour (desktop.toml `[clock]` 24-hour,
+/// on unless set off, as the dock's clock reads it). Read again at most
+/// every ten seconds: a folder's list asks once for each file.
+pub fn clock_24h() -> bool {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static SEEN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, h24)) = *seen
+        && at.elapsed().as_secs() < 10
+    {
+        return h24;
+    }
+    let h24 = vergence_config::effective_with(crate::prefs::desktop_path().as_deref())
+        .get("clock")
+        .and_then(|c| c.get("24-hour"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    *seen = Some((Instant::now(), h24));
+    h24
 }
 
 pub struct Local {
@@ -1468,6 +1507,30 @@ pub fn remember(app: &str, dir: &Path, file: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn when_follows_the_clock() {
+        use std::time::{Duration, UNIX_EPOCH};
+        // The same moment today, yesterday, this year and before, each way;
+        // local time at noon so the time zone cannot move the day.
+        let now = SystemTime::now();
+        let l = local(now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64).unwrap();
+        let noon = now - Duration::from_secs(((l.hour - 12) * 3600 + l.min * 60 + l.sec).rem_euclid(86_400) as u64);
+        let noon = if noon > now { noon - Duration::from_secs(86_400) } else { noon };
+        let at = local(noon.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64).unwrap();
+        let t = noon + Duration::from_secs(2 * 3600 + 3 * 60);
+        if local(t.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64).unwrap().yday == at.yday && t <= now + Duration::from_secs(86_400) {
+            assert_eq!(when_with(t, t, false), "Today 2:03 PM");
+            assert_eq!(when_with(t, t, true), "Today 14:03");
+        }
+        let y = noon - Duration::from_secs(86_400 - 9 * 60);
+        assert!(when_with(y, noon, false).starts_with("Yesterday 12:09 PM"), "{}", when_with(y, noon, false));
+        let old = noon - Duration::from_secs(400 * 86_400);
+        let o = local(old.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64).unwrap();
+        let w = when_with(old, noon, false);
+        assert!(w.ends_with(&format!(", {}", o.year)), "{w}");
+        assert!(when_with(old, noon, true).starts_with(&format!("{}-", o.year)));
+    }
+
     #[test]
     fn the_mount_table_tells_disks_from_the_network() {
         let linux = "/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /run/media/u/My\\040Disk vfat rw 0 0\nhost:/srv /mnt/srv nfs4 rw 0 0\nu@box:/home /home/u/box fuse.sshfs rw 0 0\n//nas/share /mnt/nas cifs rw 0 0\n";

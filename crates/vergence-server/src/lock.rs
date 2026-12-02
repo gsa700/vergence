@@ -909,7 +909,8 @@ impl Server {
         let (local, _) = vergence_shell::tiles::now_at(secs)?;
         // The clock changes by itself at the next minute (wake.rs).
         self.redraw_in_ms(crate::wake::until_next_step(secs.max(0) as u128 * 1000, 60_000));
-        let time = format!("{:02}:{:02}", local.hour, local.min);
+        // As the person's clock shows time (the dock's: 24-hour or AM/PM).
+        let time = vergence_shell::tiles::time_text(local.hour, local.min, crate::tiles::clock_look().h24);
         let user = std::env::var("USER").unwrap_or_default();
         let dots = self.lock.field.as_ref().map_or(0, |f| f.chars());
         let paused = self.lock_pause_left();

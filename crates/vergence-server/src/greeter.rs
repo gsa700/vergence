@@ -508,7 +508,9 @@ impl Server {
     ) -> Option<SceneElement> {
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let (local, _) = vergence_shell::tiles::now_at(secs)?;
-        let time = format!("{:02}:{:02}", local.hour, local.min);
+        // Before anyone logs in: the desktop's default clock (desktop.toml's
+        // defaults; the greeter's own account has no settings of its own).
+        let time = vergence_shell::tiles::time_text(local.hour, local.min, crate::tiles::clock_look().h24);
         let host = std::fs::read_to_string("/etc/hostname")
             .ok()
             .map(|h| h.trim().to_string())

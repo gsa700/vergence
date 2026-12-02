@@ -28,7 +28,7 @@ use crate::{Server, decor::SceneElement};
 
 /// desktop.toml `[clock]`: a 24-hour clock and the date under it, both on
 /// unless set off (the settings app's Date & Time page).
-fn clock_look() -> tiles::ClockLook {
+pub(crate) fn clock_look() -> tiles::ClockLook {
     let text = vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref());
     let table = text.parse::<toml::Table>().ok();
     let get = |k: &str| {

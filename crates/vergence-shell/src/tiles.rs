@@ -62,6 +62,16 @@ impl Default for ClockLook {
     }
 }
 
+/// A time of day as the person's clock shows it (desktop.toml `[clock]`
+/// 24-hour): "14:03", or "2:03 PM" on a 12-hour clock.
+pub fn time_text(hour: i32, min: i32, h24: bool) -> String {
+    if h24 {
+        format!("{hour:02}:{min:02}")
+    } else {
+        format!("{}:{min:02} {}", (hour + 11).rem_euclid(12) + 1, if hour < 12 { "AM" } else { "PM" })
+    }
+}
+
 /// The clock's tile for a local time and the same moment in UTC: the time
 /// on the dock with the day under it (or, without the date on a 12-hour
 /// clock, AM or PM); the card has the whole date, the time large, and UTC.
@@ -437,6 +447,10 @@ mod tests {
         assert_eq!((t.value.as_str(), t.label.as_str(), t.card.big.as_str()), ("6:05", "PM", "6:05 PM"));
         let midnight = Local { hour: 0, ..local };
         assert_eq!(clock(midnight, utc, ClockLook { h24: false, date: true }).value, "12:05");
+        assert_eq!(time_text(0, 5, false), "12:05 AM");
+        assert_eq!(time_text(12, 0, false), "12:00 PM");
+        assert_eq!(time_text(14, 3, false), "2:03 PM");
+        assert_eq!(time_text(14, 3, true), "14:03");
         assert_eq!(clock(local, utc, ClockLook { h24: true, date: false }).label, "");
         assert_eq!(t.card.title, "Monday, November 16, 2026");
         assert_eq!(t.card.rows, [("UTC".to_string(), "14:05".to_string())]);
