@@ -133,7 +133,7 @@ pub struct Shown<'a> {
     pub ending: Ending,
     /// The meters' needles (0 to about 1.05 of their arcs), and whether
     /// they are shown (Appearance › Show meters in the play controls).
-    pub needles: [f32; 2],
+    pub needles: std::rc::Rc<std::cell::Cell<[f32; 2]>>,
     pub meters: bool,
     /// The seek bar while it is dragged (seconds).
     pub scrub: Option<f64>,
@@ -229,7 +229,7 @@ pub fn bar(s: &Shown, p: &Palette, covers: Option<&Arc<Covers>>, scale: f32) -> 
     .width(Length::FILL);
     let mut parts = vec![face, words, controls, seek];
     if s.meters {
-        parts.push(crate::vumeter::pair(s.needles, METERS, HEIGHT - 20.0));
+        parts.push(crate::vumeter::pair(s.needles.clone(), METERS, HEIGHT - 20.0));
     }
     boxed(row(parts).spacing(18.0).align(Align::Center).width(Length::FILL).height(Length::FILL))
         .padding(Padding::hv(12.0, 18.0))

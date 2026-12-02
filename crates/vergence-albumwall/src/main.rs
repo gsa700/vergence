@@ -277,6 +277,9 @@ struct AlbumWall {
     /// The meters' needles and when they last moved. They move while music
     /// plays, in front or not, and rest, asking for nothing, when it stops or pauses.
     needles: [vumeter::Needle; 2],
+    /// Where the needles are drawn: read by the meters' drawing as it is
+    /// drawn, so their tick redraws without building the view again.
+    needles_at: Rc<std::cell::Cell<[f32; 2]>>,
     /// The playing song's words, the next one's read ahead.
     words: Words,
     /// Show Lyrics pressed and not Show Tracks since: kept as songs and
@@ -399,6 +402,7 @@ impl AlbumWall {
             played: std::collections::HashSet::new(),
             scrub: None,
             needles: [vumeter::Needle::default(); 2],
+            needles_at: Rc::default(),
             words: Words::default(),
             lyrics_on: false,
             lyrics_motion: Rc::default(),
@@ -755,7 +759,7 @@ impl AlbumWall {
                         length,
                         paused,
                         ending: self.settings.after,
-                        needles: [self.needles[0].x as f32, self.needles[1].x as f32],
+                        needles: self.needles_at.clone(),
                         meters: self.settings.meters,
                         scrub: self.scrub,
                     };
@@ -1463,6 +1467,7 @@ impl AlbumWall {
             n.level(d);
             n.step(dt);
         }
+        self.needles_at.set([self.needles[0].x as f32, self.needles[1].x as f32]);
         playing || self.needles.iter().any(|n| !n.resting())
     }
 
@@ -1916,6 +1921,12 @@ impl AlbumWall {
     /// (or as soon as a hand leaves it, for a change waiting): the playing
     /// album opened, or, open but scrolled out of sight, brought back. Not
     /// with the play mode at Stop, nor while paused.
+    /// What following the music may change (the open album, a glide, a
+    /// follow put off), to tell whether the view must be built again.
+    fn follow_mark(&self) -> (Option<usize>, bool, bool, bool) {
+        (self.opened.as_ref().map(|o| o.index), self.glide.is_some(), self.follow_pending, self.strayed)
+    }
+
     fn follow(&mut self) {
         if self.settings.after == AfterAlbum::Stop {
             self.follow_pending = false;
@@ -2489,7 +2500,10 @@ impl Program for AlbumWall {
             if self.pulsing {
                 window.wake_after(timer::PULSE, PULSE_TICK);
             }
-            return true;
+            // The mark's breath is worked out as it is drawn (panelview):
+            // a redraw is enough, not the whole view built again.
+            window.redraw();
+            return false;
         }
         if id == timer::RETRY && self.unreachable.is_some() {
             self.read(false);
@@ -2502,8 +2516,12 @@ impl Program for AlbumWall {
             if self.step_meters() {
                 window.wake_after(timer::METERS, METER_TICK);
             }
+            // The needles are read as they are drawn: a redraw is enough,
+            // unless following the music changed what the wall shows.
+            let before = self.follow_mark();
             self.follow();
-            return true;
+            window.redraw();
+            return self.follow_mark() != before;
         }
         if id == timer::POLL {
             self.read(false);

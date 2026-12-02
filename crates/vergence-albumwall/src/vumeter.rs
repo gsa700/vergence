@@ -204,9 +204,13 @@ fn draw(scene: &mut Scene, fonts: &mut Fonts, r: Rect, x: f32, mono: &str, sans:
     scene.stroke(face, 10.0 * k, 1.0, RIM);
 }
 
-/// The pair of meters, `w` x `h`, needles at `x`.
-pub fn pair(x: [f32; 2], w: f32, h: f32) -> Element<Msg> {
+/// The pair of meters, `w` x `h`, the needles where `x` says when drawn:
+/// the window moves them thirty times a second by redrawing alone, not by
+/// building and laying out the whole window again (that cost AlbumWall 40%
+/// of a core while music played).
+pub fn pair(x: std::rc::Rc<std::cell::Cell<[f32; 2]>>, w: f32, h: f32) -> Element<Msg> {
     drawing(move |scene, fonts, r: Rect, theme| {
+        let x = x.get();
         let gap = 8.0;
         let each = (r.w - gap) / 2.0;
         draw(scene, fonts, Rect::new(r.x, r.y, each, r.h), x[0], &theme.mono, &theme.font);
