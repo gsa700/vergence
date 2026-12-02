@@ -58,7 +58,11 @@ impl Server {
                         && i.height == APP_ICON as u32
                         && i.rgba.len() == (APP_ICON as usize).pow(2) * 4
                 });
+            let mut pids: Vec<u32> = windows.iter().filter_map(|w| self.window_pid(w)).collect();
+            pids.sort_unstable();
+            pids.dedup();
             out.push(AppInfo {
+                pids,
                 key: item.key.clone(),
                 name: item.name.clone(),
                 icon_side: if icon.is_some() { APP_ICON } else { 0 },
@@ -68,6 +72,31 @@ impl Server {
             });
         }
         out
+    }
+
+    /// The server's own GPU statistics, for the process list: it refuses
+    /// debuggers (vergence-dm's no_debugger), which also closes its /proc
+    /// fdinfo to its own user, so only it can read them.
+    pub fn own_gpu(&self) -> Vec<vergence_protocol::bus::GpuClient> {
+        use vergence_protocol::bus::{GpuClient, GpuEngine};
+        use vergence_sysinfo::drm::Counter;
+        vergence_sysinfo::drm::own_clients()
+            .into_iter()
+            .map(|c| GpuClient {
+                driver: c.driver,
+                id: c.id,
+                pdev: c.pdev,
+                resident: c.resident,
+                engines: c
+                    .engines
+                    .into_iter()
+                    .map(|(name, counter, capacity)| match counter {
+                        Counter::Ns(n) => GpuEngine { name, cycles: false, busy: n, total: 0, capacity },
+                        Counter::Cycles { busy, total } => GpuEngine { name, cycles: true, busy, total, capacity },
+                    })
+                    .collect(),
+            })
+            .collect()
     }
 
     /// Whether a window's client answers: asked now if nothing is pending,

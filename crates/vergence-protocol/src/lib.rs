@@ -258,6 +258,7 @@ pub fn reply_serial(m: &ServerMsg) -> Option<u32> {
         | ServerMsg::Inputs { serial, .. }
         | ServerMsg::Places { serial, .. }
         | ServerMsg::Apps { serial, .. }
+        | ServerMsg::ServerGpu { serial, .. }
         | ServerMsg::Grants { serial, .. } => *serial,
         ServerMsg::Drives { serial, .. } | ServerMsg::DriveDone { serial, .. } => *serial,
         ServerMsg::Window(w) => return w.reply_serial(),

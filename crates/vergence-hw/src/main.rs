@@ -106,6 +106,70 @@ fn push(h: &mut VecDeque<f64>, v: f64) {
     }
 }
 
+/// What the bus thread has heard since the window last looked.
+#[derive(Default)]
+struct BusNews {
+    server_gpu: Option<(u32, Vec<vergence_sysinfo::drm::Client>)>,
+    apps: Option<Vec<vergence_protocol::bus::AppInfo>>,
+}
+
+/// The server's GPU statistics once a second and the apps every five, while
+/// the window lives; nothing outside a Vergence session.
+fn bus_thread(news: Arc<Mutex<BusNews>>, waker: Waker) {
+    use vergence_protocol::bus::{ClientMsg, ServerMsg};
+    use vergence_sysinfo::drm::{Client, Counter};
+    std::thread::spawn(move || {
+        let Ok(mut bus) = vergence_protocol::Client::connect(APP_ID) else { return };
+        let mut n = 0u64;
+        loop {
+            match bus.request(|serial| ClientMsg::ServerGpu { serial }) {
+                Ok(ServerMsg::ServerGpu { pid, clients, .. }) => {
+                    let clients = clients
+                        .into_iter()
+                        .map(|c| Client {
+                            driver: c.driver,
+                            id: c.id,
+                            pdev: c.pdev,
+                            resident: c.resident,
+                            engines: c
+                                .engines
+                                .into_iter()
+                                .map(|e| {
+                                    let counter = if e.cycles {
+                                        Counter::Cycles { busy: e.busy, total: e.total }
+                                    } else {
+                                        Counter::Ns(e.busy)
+                                    };
+                                    (e.name, counter, e.capacity)
+                                })
+                                .collect(),
+                        })
+                        .collect();
+                    if let Ok(mut o) = news.lock() {
+                        o.server_gpu = Some((pid, clients));
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => return,
+            }
+            if n.is_multiple_of(5) {
+                match bus.request(|serial| ClientMsg::ListApps { serial }) {
+                    Ok(ServerMsg::Apps { apps, .. }) => {
+                        if let Ok(mut o) = news.lock() {
+                            o.apps = Some(apps);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => return,
+                }
+            }
+            n += 1;
+            waker.wake();
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
 struct Hardware {
     page: Page,
     model: String,
@@ -138,6 +202,11 @@ struct Hardware {
     /// The processes, read once a second on a thread of their own.
     procs_in: Arc<Mutex<Option<Vec<vergence_sysinfo::procs::Process>>>>,
     procs: Vec<vergence_sysinfo::procs::Process>,
+    /// From the display server over the bus: its own GPU statistics (its
+    /// /proc entries are closed to others) and the apps with their icons.
+    bus_in: Arc<Mutex<BusNews>>,
+    server_gpu: Option<(u32, vergence_sysinfo::drm::Meter, Option<vergence_sysinfo::drm::GpuUse>)>,
+    icons: Rc<HashMap<u32, Arc<vergence_scene::Image>>>,
     sorts: HashMap<procview::List, (procview::Col, bool)>,
     search: String,
     selected: Option<u32>,
@@ -187,6 +256,9 @@ impl Hardware {
             desktop,
             procs_in: Arc::new(Mutex::new(None)),
             procs: Vec::new(),
+            bus_in: Arc::new(Mutex::new(BusNews::default())),
+            server_gpu: None,
+            icons: Rc::new(HashMap::new()),
             sorts: HashMap::new(),
             search: String::new(),
             selected: None,
@@ -324,7 +396,7 @@ impl Hardware {
         let rows = procview::rows(&self.procs, &shown);
         let n = rows.len();
         let head = procview::head(&cols, sort, Msg::Sort);
-        let body = procview::body(Rc::new(rows), Rc::new(cols), self.selected, Msg::Select);
+        let body = procview::body(Rc::new(rows), Rc::new(cols), self.icons.clone(), self.selected, Msg::Select);
         let list =
             procview::section(head, body, procview::status(&self.procs, n, self.kernel, !self.search.is_empty()), t);
         if !self.show_details {
@@ -335,6 +407,42 @@ impl Hardware {
         let d = self.proc_details.as_ref().filter(|(pid, _)| Some(*pid) == self.selected).map(|(_, d)| d);
         let pane = procview::pane(p, d, parent, self.hybrid(), Msg::Select, t);
         row(vec![list, pane]).spacing(8.0).width(Length::FILL).height(Length::FILL)
+    }
+
+    /// What the bus thread heard: the server's GPU use (metered here, as the
+    /// reader meters the others') put on its row, and the apps' icons by
+    /// their processes.
+    fn hear_bus(&mut self) {
+        let (gpu, apps) = match self.bus_in.lock() {
+            Ok(mut o) => (o.server_gpu.take(), o.apps.take()),
+            Err(_) => return,
+        };
+        if let Some((pid, clients)) = gpu {
+            let mut meter = match self.server_gpu.take() {
+                Some((p, m, _)) if p == pid => Some(m),
+                _ => None,
+            };
+            let secs = meter.is_some().then_some(1.0);
+            let m = meter.get_or_insert_with(Default::default);
+            let used = m.update(&clients, secs);
+            self.server_gpu = meter.map(|m| (pid, m, used));
+        }
+        if let Some((pid, _, Some(used))) = &self.server_gpu
+            && let Some(p) = self.procs.iter_mut().find(|p| p.pid == *pid && p.gpu.is_none())
+        {
+            p.gpu = Some(used.clone());
+        }
+        if let Some(apps) = apps {
+            let mut icons = HashMap::new();
+            for a in apps.iter().filter(|a| a.icon_side > 0) {
+                let side = a.icon_side as u32;
+                let img = Arc::new(vergence_scene::Image { width: side, height: side, rgba: a.icon.clone() });
+                for p in &a.pids {
+                    icons.insert(*p, img.clone());
+                }
+            }
+            self.icons = Rc::new(icons);
+        }
     }
 
     /// The selected process's details, while the pane shows.
@@ -1104,6 +1212,7 @@ impl Program for Hardware {
     /// The processes are read there too (a busy machine's take some
     /// milliseconds), handed over, and the window woken.
     fn waker(&mut self, waker: Waker) {
+        bus_thread(self.bus_in.clone(), waker.clone());
         let topo = self.topo.clone();
         let out = self.procs_in.clone();
         std::thread::spawn(move || {
@@ -1124,6 +1233,7 @@ impl Program for Hardware {
         if let Some(list) = self.procs_in.lock().ok().and_then(|mut o| o.take()) {
             self.procs = list;
         }
+        self.hear_bus();
         if self.tick.is_multiple_of(3) {
             self.read_details();
         }

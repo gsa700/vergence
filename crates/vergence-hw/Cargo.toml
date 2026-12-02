@@ -10,6 +10,7 @@ description = "Vergence's Hardware app: what the computer is and what it is doin
 # crates (vergence-sysinfo, vergence-net, vergence-power).
 [dependencies]
 vergence-config.workspace = true
+vergence-protocol.workspace = true
 vergence-sysinfo.workspace = true
 vergence-net.workspace = true
 vergence-power.workspace = true

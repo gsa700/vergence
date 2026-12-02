@@ -351,6 +351,10 @@ impl Server {
                 let apps = self.running_apps();
                 self.bus_send(id, ServerMsg::Apps { serial, apps });
             }
+            ClientMsg::ServerGpu { serial } => {
+                let clients = self.own_gpu();
+                self.bus_send(id, ServerMsg::ServerGpu { serial, pid: std::process::id(), clients });
+            }
             ClientMsg::ForceQuit { serial, app } => match self.force_quit(&app) {
                 Ok(_) => self.bus_send(id, ServerMsg::Done { serial }),
                 Err(message) => self.bus_send(

@@ -123,11 +123,16 @@
 //! when that speaker is clicked.
 //! Version 55: `WinRequest::CaptureBar`, an app's Take Screenshot: the
 //! capture bar opens with Window chosen and the asking window the one taken.
+//! Version 56 (system tools milestone 1): `AppInfo::pids`, the processes of
+//! an app's windows (the process list's icons); `ClientMsg::ServerGpu` and
+//! `ServerMsg::ServerGpu`, the display server's own GPU statistics, which no
+//! other process may read (the server refuses debuggers, which closes its
+//! /proc entries to its own user too).
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks.
-pub const VERSION: u32 = 55;
+pub const VERSION: u32 = 56;
 
 /// Something a client can subscribe to. Values are fixed on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -513,6 +518,10 @@ pub enum ClientMsg {
     ListApps {
         serial: u32,
     },
+    /// The server's own GPU statistics (answered by `ServerMsg::ServerGpu`).
+    ServerGpu {
+        serial: u32,
+    },
     /// End an application at once: every process of its windows is sent
     /// SIGKILL (the user's own processes only). Reply: Done, or an error.
     ForceQuit {
@@ -607,6 +616,30 @@ pub struct AppInfo {
     pub icon: Vec<u8>,
     pub responding: bool,
     pub quitting: bool,
+    /// The processes of its windows.
+    pub pids: Vec<u32>,
+}
+
+/// One of the server's GPU clients, as the kernel's DRM statistics give it
+/// (vergence-sysinfo's drm::Client, without the dependency).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GpuClient {
+    pub driver: String,
+    pub id: u64,
+    pub pdev: String,
+    pub resident: u64,
+    pub engines: Vec<GpuEngine>,
+}
+
+/// One engine's counter: busy nanoseconds (`total` 0), or busy cycles
+/// against the GPU's total cycles.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GpuEngine {
+    pub name: String,
+    pub cycles: bool,
+    pub busy: u64,
+    pub total: u64,
+    pub capacity: u32,
 }
 
 /// The icon side Apps carries (points; drawn sharp at scale 1, smooth above).
@@ -700,6 +733,13 @@ pub enum ServerMsg {
         serial: u32,
         apps: Vec<AppInfo>,
     },
+    /// The server's process and its GPU clients (none where the system
+    /// keeps no statistics).
+    ServerGpu {
+        serial: u32,
+        pid: u32,
+        clients: Vec<GpuClient>,
+    },
     /// Is this client's loop running? Answer with [`ClientMsg::Alive`] (the
     /// toolkit does, from its loop): a client that has not answered for a
     /// few seconds is "not responding" in Force Quit.
@@ -752,6 +792,7 @@ mod op {
     pub const REVOKE_GRANTS: u16 = 18;
     pub const SCREENSHOT_BAR: u16 = 19;
     pub const DRIVE: u16 = 20;
+    pub const SERVER_GPU: u16 = 21;
     // Server to client.
     pub const WELCOME: u16 = 1;
     pub const PONG: u16 = 2;
@@ -773,6 +814,7 @@ mod op {
     pub const GRANTS: u16 = 18;
     pub const DRIVES: u16 = 19;
     pub const DRIVE_DONE: u16 = 20;
+    pub const SERVER_GPU_INFO: u16 = 21;
 }
 
 fn put_setting_value(e: &mut Encoder, v: &SettingValue) {
@@ -878,6 +920,11 @@ impl ClientMsg {
             }
             ClientMsg::ListApps { serial } => {
                 let mut e = Encoder::frame(op::LIST_APPS);
+                e.u32(*serial);
+                e
+            }
+            ClientMsg::ServerGpu { serial } => {
+                let mut e = Encoder::frame(op::SERVER_GPU);
                 e.u32(*serial);
                 e
             }
@@ -1024,6 +1071,7 @@ impl ClientMsg {
                 Ok(ClientMsg::ForgetPlaces { serial, app })
             }
             op::LIST_APPS => Ok(ClientMsg::ListApps { serial: d.u32().map_err(|e| bad(0, e))? }),
+            op::SERVER_GPU => Ok(ClientMsg::ServerGpu { serial: d.u32().map_err(|e| bad(0, e))? }),
             op::SCREENSHOT_BAR => Ok(ClientMsg::ScreenshotBar { serial: d.u32().map_err(|e| bad(0, e))? }),
             op::DRIVE => {
                 let serial = d.u32().map_err(|e| bad(0, e))?;
@@ -1168,6 +1216,21 @@ impl ServerMsg {
                 e.u32(*serial).count(apps.len());
                 for a in apps {
                     e.str(&a.key).str(&a.name).u16(a.icon_side).bytes(&a.icon).bool(a.responding).bool(a.quitting);
+                    e.count(a.pids.len());
+                    for p in &a.pids {
+                        e.u32(*p);
+                    }
+                }
+                e
+            }
+            ServerMsg::ServerGpu { serial, pid, clients } => {
+                let mut e = Encoder::frame(op::SERVER_GPU_INFO);
+                e.u32(*serial).u32(*pid).count(clients.len());
+                for c in clients {
+                    e.str(&c.driver).u64(c.id).str(&c.pdev).u64(c.resident).count(c.engines.len());
+                    for g in &c.engines {
+                        e.str(&g.name).bool(g.cycles).u64(g.busy).u64(g.total).u32(g.capacity);
+                    }
                 }
                 e
             }
@@ -1324,10 +1387,38 @@ impl ServerMsg {
                     if !icon.is_empty() && icon.len() != icon_side as usize * icon_side as usize * 4 {
                         return Err(WireError::BadValue("app icon"));
                     }
-                    let responding = d.bool()?;
-                    apps.push(AppInfo { key, name, icon_side, icon, responding, quitting: d.bool()? });
+                    let (responding, quitting) = (d.bool()?, d.bool()?);
+                    let np = d.count(4)?;
+                    let mut pids = Vec::with_capacity(np);
+                    for _ in 0..np {
+                        pids.push(d.u32()?);
+                    }
+                    apps.push(AppInfo { key, name, icon_side, icon, responding, quitting, pids });
                 }
                 ServerMsg::Apps { serial, apps }
+            }
+            op::SERVER_GPU_INFO => {
+                let (serial, pid) = (d.u32()?, d.u32()?);
+                // Each client: two strings, two u64 and a count, at least.
+                let n = d.count(28)?;
+                let mut clients = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let (driver, id, pdev, resident) = (d.str()?, d.u64()?, d.str()?, d.u64()?);
+                    // Each engine: a string, a bool, two u64 and a u32.
+                    let m = d.count(25)?;
+                    let mut engines = Vec::with_capacity(m);
+                    for _ in 0..m {
+                        engines.push(GpuEngine {
+                            name: d.str()?,
+                            cycles: d.bool()?,
+                            busy: d.u64()?,
+                            total: d.u64()?,
+                            capacity: d.u32()?,
+                        });
+                    }
+                    clients.push(GpuClient { driver, id, pdev, resident, engines });
+                }
+                ServerMsg::ServerGpu { serial, pid, clients }
             }
             op::PLACES => {
                 let serial = d.u32()?;
@@ -1551,6 +1642,7 @@ mod tests {
             ClientMsg::ForgetPlaces { serial: 18, app: "vergence-term".into() },
             ClientMsg::ForgetPlaces { serial: 19, app: String::new() },
             ClientMsg::ListApps { serial: 22 },
+            ClientMsg::ServerGpu { serial: 27 },
             ClientMsg::ForceQuit { serial: 23, app: "firefox".into() },
             ClientMsg::ScreenshotBar { serial: 24 },
             ClientMsg::Drive { serial: 25, action: DriveAction::Eject, path: "/media/USB".into() },
@@ -1648,6 +1740,7 @@ mod tests {
                         icon: vec![9; 16],
                         responding: true,
                         quitting: false,
+                        pids: vec![4242, 4243],
                     },
                     AppInfo {
                         key: "firefox".into(),
@@ -1656,9 +1749,25 @@ mod tests {
                         icon: Vec::new(),
                         responding: false,
                         quitting: true,
+                        pids: Vec::new(),
                     },
                 ],
             },
+            ServerMsg::ServerGpu {
+                serial: 27,
+                pid: 1234,
+                clients: vec![GpuClient {
+                    driver: "i915".into(),
+                    id: 8835,
+                    pdev: "0000:00:02.0".into(),
+                    resident: 1 << 20,
+                    engines: vec![
+                        GpuEngine { name: "render".into(), cycles: false, busy: 147_689_828, total: 0, capacity: 1 },
+                        GpuEngine { name: "rcs".into(), cycles: true, busy: 1000, total: 10_000, capacity: 2 },
+                    ],
+                }],
+            },
+            ServerMsg::ServerGpu { serial: 28, pid: 1, clients: Vec::new() },
             ServerMsg::Settings {
                 serial: 0,
                 complete: true,

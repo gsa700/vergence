@@ -10,11 +10,14 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use vergence_scene::{Color, Rect};
+use std::sync::Arc;
+
+use vergence_scene::{Color, Image, Rect};
 use vergence_sysinfo::bytes_text;
 use vergence_sysinfo::procs::{Details, Process};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Theme, button, column, drawing, grid, label, panel, row, scroll, space,
+    Align, ButtonLook, Element, Length, Padding, Theme, button, column, drawing, grid, label, panel, picture, row,
+    scroll, space,
 };
 
 /// Which list a page shows.
@@ -152,7 +155,7 @@ const NAME_MIN: f32 = 150.0;
 /// The columns that fit `width` beside a name of at least NAME_MIN: the
 /// least telling dropped first, never the page's own first column.
 pub fn fit(mut cols: Vec<Col>, width: f32) -> Vec<Col> {
-    let need = |c: &[Col]| NAME_MIN + 2.0 * PAD + c.iter().map(|c| c.width() + GAP).sum::<f32>();
+    let need = |c: &[Col]| NAME_MIN + ICON + 6.0 + 2.0 * PAD + c.iter().map(|c| c.width() + GAP).sum::<f32>();
     while cols.len() > 1 && need(&cols) > width {
         let (k, _) = cols.iter().enumerate().skip(1).max_by_key(|(i, c)| (c.drop_rank(), *i)).unwrap();
         cols.remove(k);
@@ -346,6 +349,7 @@ const GAP: f32 = 10.0;
 const PAD: f32 = 8.0;
 const ROW_H: f32 = 22.0;
 const INDENT: f32 = 14.0;
+const ICON: f32 = 16.0;
 
 /// The headings: each pressed sorts by its column (pressed again, the
 /// other way).
@@ -365,7 +369,7 @@ pub fn head<M: Clone + 'static>(cols: &[Col], sort: (Col, bool), by: impl Fn(Col
         .width(w)
         .name(format!("Sort by {}", c.words()))
     };
-    let mut items = vec![heading(Col::Name, Length::FILL)];
+    let mut items = vec![space().width(Length::Fixed(ICON + 6.0)), heading(Col::Name, Length::FILL)];
     for &c in cols {
         items.push(space().width(Length::Fixed(GAP)));
         items.push(heading(c, Length::Fixed(c.width())));
@@ -377,6 +381,7 @@ pub fn head<M: Clone + 'static>(cols: &[Col], sort: (Col, bool), by: impl Fn(Col
 pub fn body<M: Clone + 'static>(
     rows: Rc<Vec<Row>>,
     cols: Rc<Vec<Col>>,
+    icons: Rc<HashMap<u32, Arc<Image>>>,
     selected: Option<u32>,
     select: impl Fn(u32) -> M + 'static,
 ) -> Element<M> {
@@ -389,6 +394,13 @@ pub fn body<M: Clone + 'static>(
         if r.depth > 0 {
             cells.push(space().width(Length::Fixed(INDENT * r.depth as f32)));
         }
+        // An app's icon before its name; the same room left empty for the
+        // rest, so the names line up.
+        cells.push(match icons.get(&r.pid) {
+            Some(i) => picture(i.clone()).width(Length::Fixed(ICON)).height(Length::Fixed(ICON)),
+            None => space().width(Length::Fixed(ICON)),
+        });
+        cells.push(space().width(Length::Fixed(6.0)));
         cells.push(label(r.cells[0].clone()).size(12.0).elide().width(Length::FILL));
         for (k, &c) in cols.iter().enumerate() {
             cells.push(space().width(Length::Fixed(GAP)));

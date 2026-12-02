@@ -2322,6 +2322,7 @@ dependencies = [
  "vergence-config",
  "vergence-net",
  "vergence-power",
+ "vergence-protocol",
  "vergence-scene",
  "vergence-sysinfo",
  "vergence-ui",
