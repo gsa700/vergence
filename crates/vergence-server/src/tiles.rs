@@ -26,15 +26,16 @@ use vergence_shell::{Edge, Rect, tiles};
 
 use crate::{Server, decor::SceneElement};
 
-/// desktop.toml `[clock]`: a 24-hour clock and the date under it, both on
-/// unless set off (the settings app's Date & Time page).
+/// desktop.toml `[clock]`: a 12-hour clock unless 24-hour is set, the date
+/// under it unless set off (the settings app's Date & Time page; the
+/// defaults file says the same).
 pub(crate) fn clock_look() -> tiles::ClockLook {
     let text = vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref());
     let table = text.parse::<toml::Table>().ok();
-    let get = |k: &str| {
-        table.as_ref().and_then(|t| t.get("clock")).and_then(|c| c.get(k)).and_then(|v| v.as_bool()).unwrap_or(true)
+    let get = |k: &str, or: bool| {
+        table.as_ref().and_then(|t| t.get("clock")).and_then(|c| c.get(k)).and_then(|v| v.as_bool()).unwrap_or(or)
     };
-    tiles::ClockLook { h24: get("24-hour"), date: get("date") }
+    tiles::ClockLook { h24: get("24-hour", false), date: get("date", true) }
 }
 
 /// Who published a tile: the desktop itself, or a client of the bus.

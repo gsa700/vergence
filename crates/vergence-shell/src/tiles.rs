@@ -58,7 +58,7 @@ pub struct ClockLook {
 
 impl Default for ClockLook {
     fn default() -> Self {
-        ClockLook { h24: true, date: true }
+        ClockLook { h24: false, date: true }
     }
 }
 
@@ -441,7 +441,7 @@ mod tests {
         let local = Local { year: 2026, month: 10, mday: 16, wday: 1, hour: 8, min: 5, sec: 0 };
         let utc = Local { hour: 14, ..local };
         let t = clock(local, utc, ClockLook::default());
-        assert_eq!((t.value.as_str(), t.label.as_str()), ("08:05", "Mon 16"));
+        assert_eq!((t.value.as_str(), t.label.as_str()), ("8:05", "Mon 16"));
         let pm = Local { hour: 18, ..local };
         let t = clock(pm, utc, ClockLook { h24: false, date: false });
         assert_eq!((t.value.as_str(), t.label.as_str(), t.card.big.as_str()), ("6:05", "PM", "6:05 PM"));

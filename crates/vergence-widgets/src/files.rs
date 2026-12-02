@@ -1145,7 +1145,7 @@ pub fn when_with(t: SystemTime, now: SystemTime, h24: bool) -> String {
 }
 
 /// Whether the person's clock is 24-hour (desktop.toml `[clock]` 24-hour,
-/// on unless set off, as the dock's clock reads it). Read again at most
+/// off unless set on, as the dock's clock reads it). Read again at most
 /// every ten seconds: a folder's list asks once for each file.
 pub fn clock_24h() -> bool {
     use std::sync::Mutex;
@@ -1161,7 +1161,7 @@ pub fn clock_24h() -> bool {
         .get("clock")
         .and_then(|c| c.get("24-hour"))
         .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+        .unwrap_or(false);
     *seen = Some((Instant::now(), h24));
     h24
 }
