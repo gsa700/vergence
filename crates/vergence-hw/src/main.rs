@@ -480,7 +480,7 @@ impl Hardware {
         let rows = procview::rows(&self.procs, &shown);
         let n = rows.len();
         let head = procview::head(&cols, sort, Msg::Sort);
-        let body = procview::body(Rc::new(rows), Rc::new(cols), self.icons.clone(), self.selected, Msg::Select);
+        let body = procview::body(Rc::new(rows), Rc::new(cols), self.icons.clone(), t, self.selected, Msg::Select);
         let list =
             procview::section(head, body, procview::status(&self.procs, n, self.kernel, !self.search.is_empty()), t);
         if !self.show_details {
@@ -741,7 +741,7 @@ impl Hardware {
                     (p, 1) => format!("{p}{first}"),
                     (p, _) => format!("{p}{first}–{p}{n}"),
                 };
-                tiles.push(self.tile(t, &name, cl));
+                tiles.push(self.tile(t, &name, cl, sec.kind));
             }
             let threads: usize = sec.clusters.iter().flat_map(|c| &c.cores).map(|c| c.threads.len()).sum();
             // Like the Cores line: "Performance cores: 8 (Hyper-Threading), 16 Threads".
@@ -759,7 +759,7 @@ impl Hardware {
         out
     }
 
-    fn tile(&self, t: &Theme, name: &str, cl: &vergence_sysinfo::Cluster) -> Element<Msg> {
+    fn tile(&self, t: &Theme, name: &str, cl: &vergence_sysinfo::Cluster, kind: CoreKind) -> Element<Msg> {
         let load = |i: usize| self.loads.get(i).copied().unwrap_or(0.0) as f64 * 100.0;
         let all: Vec<usize> = cl.cores.iter().flat_map(|c| c.threads.iter().copied()).collect();
         let avg = all.iter().map(|&i| load(i)).sum::<f64>() / all.len().max(1) as f64;
@@ -811,7 +811,11 @@ impl Hardware {
         panel(
             column(vec![
                 row(vec![
-                    label(name.to_string()).size(11.0).weight(600).width(Length::FILL),
+                    // The kind's color: the grid is the list's legend.
+                    match procview::kind_color(kind, t) {
+                        Some(c) => label(name.to_string()).size(11.0).weight(700).color(c).width(Length::FILL),
+                        None => label(name.to_string()).size(11.0).weight(600).width(Length::FILL),
+                    },
                     label(format!("{avg:.0}%")).size(11.0).dim(),
                 ])
                 .width(Length::FILL),
@@ -831,7 +835,11 @@ impl Hardware {
         let cpu_now = self.cpu_hist.back().copied().unwrap_or(0.0);
         match self.page {
             Page::Processors => {
-                let mut v = vec![self.group(
+                // The cores first: on a chip with many, what the list must
+                // not cover; the graphs' height fits to their end (view()).
+                let mut v = self.core_grid(t);
+                v.push(self.fit_mark());
+                v.push(self.group(
                     t,
                     None,
                     vec![
@@ -851,10 +859,7 @@ impl Hardware {
                                 .width(Length::FILL),
                             ),
                         ],
-                )];
-                v.extend(self.core_grid(t));
-                // The graphs' height fits to here at first (view()).
-                v.push(self.fit_mark());
+                ));
                 v.push(self.group(t, Some("Details"), self.cpu_detail_rows()));
                 let tiled = self.tiled_temps();
                 let mut left: Vec<&Temp> = self.temps.iter().filter(|tp| !tiled.contains(&tp.what)).collect();

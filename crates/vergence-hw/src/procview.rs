@@ -20,6 +20,20 @@ use vergence_widgets::{
     scroll, space,
 };
 
+/// The kinds of core in color, the same in the core grid, the list and the
+/// details: green for Performance, orange for Efficiency (a little lighter
+/// on a dark ground, so both read).
+pub fn kind_color(k: vergence_sysinfo::CoreKind, t: &Theme) -> Option<Color> {
+    use vergence_sysinfo::CoreKind;
+    match (k, t.dark) {
+        (CoreKind::Performance, false) => Some(Color { r: 30, g: 150, b: 70, a: 255 }),
+        (CoreKind::Performance, true) => Some(Color { r: 90, g: 200, b: 120, a: 255 }),
+        (CoreKind::Efficiency, false) => Some(Color { r: 214, g: 120, b: 20, a: 255 }),
+        (CoreKind::Efficiency, true) => Some(Color { r: 250, g: 165, b: 70, a: 255 }),
+        (CoreKind::Plain, _) => None,
+    }
+}
+
 /// Which list a page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum List {
@@ -107,7 +121,7 @@ impl Col {
             Col::CpuTime | Col::GpuTime => 82.0,
             Col::Threads => 58.0,
             Col::Cores => 46.0,
-            Col::PShare => 46.0,
+            Col::PShare => 66.0,
             Col::Resident | Col::Virtual | Col::Shared | Col::GpuMem => 84.0,
             Col::Read | Col::Write => 84.0,
         }
@@ -278,6 +292,8 @@ pub fn compare(a: &Process, b: &Process, c: Col) -> Ordering {
 pub struct Row {
     pub pid: u32,
     pub depth: usize,
+    /// Its share of time on Performance cores (the On P column's bar).
+    pub p_share: Option<f32>,
     /// The name, then each column's words.
     pub cells: Vec<String>,
 }
@@ -314,6 +330,7 @@ pub fn rows(list: &[Process], s: &Shown) -> Vec<Row> {
     let make = |p: &Process, depth| Row {
         pid: p.pid,
         depth,
+        p_share: p.performance_share(),
         cells: std::iter::once(name_text(p)).chain(s.cols.iter().map(|&c| cell(p, c))).collect(),
     };
     if !s.tree || !s.search.is_empty() {
@@ -382,12 +399,15 @@ pub fn body<M: Clone + 'static>(
     rows: Rc<Vec<Row>>,
     cols: Rc<Vec<Col>>,
     icons: Rc<HashMap<u32, Arc<Image>>>,
+    t: &Theme,
     selected: Option<u32>,
     select: impl Fn(u32) -> M + 'static,
 ) -> Element<M> {
     // A gray that darkens a light ground and lightens a dark one alike.
     const STRIPE: Color = Color { r: 128, g: 128, b: 128, a: 18 };
     let n = rows.len();
+    let (pc, ec) =
+        (kind_color(vergence_sysinfo::CoreKind::Performance, t), kind_color(vergence_sysinfo::CoreKind::Efficiency, t));
     let build = move |i: usize, _w: f32| -> Element<M> {
         let r = &rows[i];
         let mut cells: Vec<Element<M>> = Vec::with_capacity(cols.len() * 2 + 2);
@@ -404,8 +424,50 @@ pub fn body<M: Clone + 'static>(
         cells.push(label(r.cells[0].clone()).size(12.0).elide().width(Length::FILL));
         for (k, &c) in cols.iter().enumerate() {
             cells.push(space().width(Length::Fixed(GAP)));
-            let l = label(r.cells[k + 1].clone()).size(12.0).elide().width(Length::Fixed(c.width()));
-            cells.push(if c.numeric() { l.align(Align::End) } else { l });
+            let words = r.cells[k + 1].clone();
+            let w = Length::Fixed(c.width());
+            cells.push(match c {
+                // P in green, E in orange; P+E each in its own.
+                Col::Cores => {
+                    let letter = |s: &str, col: Option<Color>| match col {
+                        Some(col) => label(s.to_string()).size(12.0).weight(600).color(col),
+                        None => label(s.to_string()).size(12.0),
+                    };
+                    match words.as_str() {
+                        "P" => letter("P", pc).width(w),
+                        "E" => letter("E", ec).width(w),
+                        "P+E" => row(vec![letter("P", pc), label("+").size(12.0).dim(), letter("E", ec)]).width(w),
+                        _ => label(words).size(12.0).width(w),
+                    }
+                }
+                // A bar of the split, green then orange, beside the share.
+                Col::PShare => match r.p_share {
+                    Some(share) => {
+                        let (pc, ec) = (pc, ec);
+                        row(vec![
+                            drawing(move |scene, _, b: Rect, _| {
+                                let (y, h) = (b.y + b.h / 2.0 - 2.5, 5.0);
+                                let pw = (b.w * share).round();
+                                if let Some(c) = pc {
+                                    scene.fill_rounded(Rect::new(b.x, y, pw, h), 1.5, c);
+                                }
+                                if let Some(c) = ec {
+                                    scene.fill_rounded(Rect::new(b.x + pw, y, b.w - pw, h), 1.5, c);
+                                }
+                            })
+                            .width(Length::Fixed(16.0))
+                            .height(Length::Fixed(ROW_H)),
+                            label(words).size(12.0).align(Align::End).width(Length::FILL),
+                        ])
+                        .spacing(4.0)
+                        .align(Align::Center)
+                        .width(w)
+                    }
+                    None => label(words).size(12.0).width(w),
+                },
+                c if c.numeric() => label(words).size(12.0).elide().width(w).align(Align::End),
+                _ => label(words).size(12.0).elide().width(w),
+            });
         }
         let look = if selected == Some(r.pid) {
             ButtonLook::Chosen
@@ -714,10 +776,14 @@ pub fn pane<M: Clone + 'static>(
                             (Some(c), false) => format!("CPU {c}"),
                             (None, _) => String::new(),
                         };
+                        let core_label = match kind_color(x.kind, t) {
+                            Some(col) if kinds_named => label(core).size(11.0).color(col),
+                            _ => label(core).size(11.0).dim(),
+                        };
                         parts.push(
                             row(vec![
                                 label(format!("{} {}", x.tid, x.name)).size(11.0).elide().width(Length::FILL),
-                                label(core).size(11.0).dim().width(Length::Fixed(76.0)),
+                                core_label.width(Length::Fixed(76.0)),
                                 label(time_text(x.cpu_ms))
                                     .size(11.0)
                                     .dim()
