@@ -59,13 +59,24 @@ impl Tls {
 struct Stream {
     pair: UnixStream,
     child: std::process::Child,
+    /// A copy of the TCP socket the helper reads: the client sets its read
+    /// deadline there (vergence-http, before each read), and the clear end
+    /// follows it. Without it a server that went quiet after the handshake
+    /// held the reader for ever (the helper waits in poll, with no limit).
+    tcp: Option<TcpStream>,
 }
 
 impl Read for Stream {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        if let Some(t) = self.tcp.as_ref().and_then(|t| t.read_timeout().ok()) {
+            self.pair.set_read_timeout(t.or(Some(DEFAULT_READ)))?;
+        }
         self.pair.read(b)
     }
 }
+
+/// A read's limit when the client set none: a quiet server is let go.
+const DEFAULT_READ: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl io::Write for Stream {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
@@ -94,6 +105,7 @@ impl vergence_http::Connector for Tls {
         }
         // The read timeout the client sets on the socket is on the clear end now.
         let timeout = socket.read_timeout().ok().flatten();
+        let tcp = socket.try_clone().ok();
         let child = cmd
             .stdin(Stdio::from(OwnedFd::from(socket)))
             .stdout(Stdio::from(OwnedFd::from(theirs)))
@@ -102,7 +114,7 @@ impl vergence_http::Connector for Tls {
         // The Command holds the helper's ends until dropped: without this the
         // program never sees the stream close if the helper dies.
         drop(cmd);
-        let mut stream = Stream { pair: mine, child };
+        let mut stream = Stream { pair: mine, child, tcp };
         stream.pair.set_read_timeout(timeout.or(Some(std::time::Duration::from_secs(30))))?;
         // The verdict on the handshake: "+" or "-why", one line.
         let mut line = Vec::new();

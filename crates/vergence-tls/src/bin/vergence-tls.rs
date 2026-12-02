@@ -172,7 +172,15 @@ fn main() {
     }
     vergence_decode::confine_allowing(24 * 3600, &[7, 39, 271]);
     // The handshake, confined.
-    let name = CString::new(host.clone()).unwrap_or_default();
+    // A name the check can be made against, or no connection: an empty or
+    // cut name would be no check at all.
+    let name = match CString::new(host.clone()) {
+        Ok(n) if !host.is_empty() => n,
+        _ => {
+            say("-no host name to check the certificate against");
+            std::process::exit(3);
+        }
+    };
     let is_ip = host.parse::<std::net::IpAddr>().is_ok();
     let ssl = unsafe { SSL_new(ctx) };
     if ssl.is_null() || unsafe { SSL_set_fd(ssl, 0) } != 1 {
@@ -180,12 +188,18 @@ fn main() {
         std::process::exit(3);
     }
     unsafe {
-        if is_ip {
+        // The name or address check is set, or nothing goes on: a failure
+        // here would otherwise let any trusted certificate through.
+        let checked = if is_ip {
             // An address is checked as one; no SNI for an address.
-            X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), name.as_ptr());
+            X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), name.as_ptr()) == 1
         } else {
-            SSL_set1_host(ssl, name.as_ptr());
-            SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME, 0, name.as_ptr() as *mut c_void);
+            SSL_set1_host(ssl, name.as_ptr()) == 1
+                && SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME, 0, name.as_ptr() as *mut c_void) == 1
+        };
+        if !checked {
+            say(&format!("-the certificate's name check could not be set: {}", ssl_error()));
+            std::process::exit(3);
         }
         if SSL_connect(ssl) != 1 {
             let v = SSL_get_verify_result(ssl);
