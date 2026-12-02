@@ -83,6 +83,7 @@ const CMD_TREE: u32 = 30;
 const CMD_KERNEL: u32 = 31;
 const CMD_DETAILS: u32 = 32;
 const CMD_HTOP: u32 = 33;
+const CMD_FIT: u32 = 34;
 /// Where each page's line between graphs and list was pulled to:
 /// ~/.local/state/vergence/hardware-splits, "Processors 0.62" a line.
 fn splits_path() -> Option<std::path::PathBuf> {
@@ -435,6 +436,13 @@ impl Hardware {
         Topology { sections: vec![vergence_sysinfo::Section { kind: CoreKind::Plain, clusters }] }
     }
 
+    fn save_splits(&self) {
+        if let Some(p) = splits_path() {
+            let _ = p.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(p, splits_text(&self.splits));
+        }
+    }
+
     /// A point that says where it is drawn: the end of what the graphs
     /// must show.
     fn fit_mark(&self) -> Element<Msg> {
@@ -451,9 +459,9 @@ impl Hardware {
         }
         let top = vergence_widgets::toolbar::HEIGHT + t.top;
         let most = (room - LIST_MIN).max(60.0);
-        // Measured again each frame: a mark not drawn this time is below
-        // what shows, so the graphs take all they may.
-        match self.fit_at.take() {
+        // Until measured (a new page, a new width), all they may: the mark
+        // is then drawn where it is and the graphs fit to it.
+        match self.fit_at.get() {
             // The mark's place in the graphs' own content, plus the
             // page's bottom padding.
             Some(y) => (y - top + self.graphs_scrolled + 16.0).clamp(60.0, most),
@@ -810,13 +818,19 @@ impl Hardware {
             + 2.0 * TILE_PAD;
         panel(
             column(vec![
+                // One graph wide (a core of one thread): the name alone, its
+                // load already under the graph (the two did not fit).
                 row(vec![
                     // The kind's color: the grid is the list's legend.
                     match procview::kind_color(kind, t) {
                         Some(c) => label(name.to_string()).size(11.0).weight(700).color(c).width(Length::FILL),
                         None => label(name.to_string()).size(11.0).weight(600).width(Length::FILL),
                     },
-                    label(format!("{avg:.0}%")).size(11.0).dim(),
+                    if all.len() > 1 {
+                        label(format!("{avg:.0}%")).size(11.0).dim()
+                    } else {
+                        vergence_widgets::space()
+                    },
                 ])
                 .width(Length::FILL),
                 row(cores).spacing(CORE_GAP),
@@ -836,9 +850,9 @@ impl Hardware {
         match self.page {
             Page::Processors => {
                 // The cores first: on a chip with many, what the list must
-                // not cover; the graphs' height fits to their end (view()).
+                // not cover; then the processor's box, the graphs' height
+                // fitting to just under it (view()); the details below.
                 let mut v = self.core_grid(t);
-                v.push(self.fit_mark());
                 v.push(self.group(
                     t,
                     None,
@@ -860,6 +874,7 @@ impl Hardware {
                             ),
                         ],
                 ));
+                v.push(self.fit_mark());
                 v.push(self.group(t, Some("Details"), self.cpu_detail_rows()));
                 let tiled = self.tiled_temps();
                 let mut left: Vec<&Temp> = self.temps.iter().filter(|tp| !tiled.contains(&tp.what)).collect();
@@ -1389,12 +1404,7 @@ impl Program for Hardware {
                             self.splits.insert(self.page, (s0 + (at + y - y0) / room).clamp(0.0, 0.85));
                         }
                     }
-                    Touch::Release { .. } | Touch::Leave if self.pull.take().is_some() => {
-                        if let Some(p) = splits_path() {
-                            let _ = p.parent().map(std::fs::create_dir_all);
-                            let _ = std::fs::write(p, splits_text(&self.splits));
-                        }
-                    }
+                    Touch::Release { .. } | Touch::Leave if self.pull.take().is_some() => self.save_splits(),
                     _ => {}
                 }
             }
@@ -1448,6 +1458,10 @@ impl Program for Hardware {
     }
 
     fn resized(&mut self, width: f32, height: f32) {
+        // Another width wraps the core grid otherwise: measure again.
+        if width != self.win_w {
+            self.fit_at.set(None);
+        }
         self.win_w = width;
         self.win_h = height;
     }
@@ -1461,6 +1475,9 @@ impl Program for Hardware {
         all.push(C::own(CMD_TREE, "View", "Tree View", "Ctrl+T").checked(self.tree));
         all.push(C::own(CMD_KERNEL, "View", "Kernel Threads", "Ctrl+K").checked(self.kernel));
         all.push(C::own(CMD_DETAILS, "View", "Process Details", "Ctrl+I").checked(self.show_details));
+        // The line between graphs and list back where it starts: just under
+        // what the page's graphs must show (forgetting where it was pulled).
+        all.push(C::own(CMD_FIT, "View", "Fit Graphs", ""));
         // htop, where it is installed: the terminal's process viewer, for
         // what this list does not do.
         if self.htop {
@@ -1475,6 +1492,12 @@ impl Program for Hardware {
             vergence_widgets::about::open_vergence_about();
         } else if id == CMD_TREE {
             self.tree = !self.tree;
+            window.redraw();
+        } else if id == CMD_FIT {
+            if self.splits.remove(&self.page).is_some() {
+                self.save_splits();
+            }
+            self.fit_at.set(None);
             window.redraw();
         } else if id == CMD_HTOP {
             if let Err(e) = std::process::Command::new("vergence-term").args(["-e", "htop"]).spawn() {
