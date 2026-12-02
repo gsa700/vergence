@@ -349,7 +349,22 @@ impl Server {
             }
             ClientMsg::ListApps { serial } => {
                 let apps = self.running_apps();
-                self.bus_send(id, ServerMsg::Apps { serial, apps });
+                let m = ServerMsg::Apps { serial, apps };
+                // Past the frame limit bus_send could only log it, and the
+                // asking app would wait for ever: it hears why instead.
+                if let Err(e) = m.encode_with_fds() {
+                    tracing::warn!("bus: the apps list does not fit a frame: {e}");
+                    self.bus_send(
+                        id,
+                        ServerMsg::Error {
+                            serial,
+                            code: ErrorCode::Failed,
+                            message: "the list of running apps is too large to send".into(),
+                        },
+                    );
+                } else {
+                    self.bus_send(id, m);
+                }
             }
             ClientMsg::ServerGpu { serial } => {
                 let clients = self.own_gpu();

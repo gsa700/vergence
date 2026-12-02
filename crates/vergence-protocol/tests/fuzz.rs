@@ -4,7 +4,8 @@
 //! long run: `FUZZ_ITERS=2000000 cargo test --release -p vergence-protocol`.
 
 use vergence_protocol::bus::{
-    ClientMsg, ErrorCode, InputInfo, InputKind, OutputInfo, ServerMsg, Setting, SettingValue, Topic,
+    AppInfo, ClientMsg, ErrorCode, GpuClient, GpuEngine, InputInfo, InputKind, OutputInfo, ServerMsg, Setting,
+    SettingValue, Topic,
 };
 use vergence_protocol::wire::{FrameReader, MAX_FRAME};
 
@@ -84,7 +85,9 @@ fn topic(rng: &mut Rng) -> Topic {
 
 fn client(rng: &mut Rng) -> ClientMsg {
     let serial = rng.next() as u32;
-    match rng.below(10) {
+    match rng.below(12) {
+        10 => ClientMsg::ListApps { serial },
+        11 => ClientMsg::ServerGpu { serial },
         8 => ClientMsg::ListPlaces { serial },
         9 => ClientMsg::ForgetPlaces { serial, app: rng.string(40) },
         0 => ClientMsg::Hello { version: rng.next() as u32, app_id: rng.string(60) },
@@ -149,7 +152,43 @@ fn setting(rng: &mut Rng) -> Setting {
 
 fn server(rng: &mut Rng) -> ServerMsg {
     let serial = rng.next() as u32;
-    match rng.below(11) {
+    match rng.below(13) {
+        11 => ServerMsg::Apps {
+            serial,
+            apps: (0..rng.below(4))
+                .map(|_| AppInfo {
+                    key: rng.string(30),
+                    name: rng.string(30),
+                    // No icon: one is 4 KiB and the frame 64.
+                    icon_side: 0,
+                    icon: Vec::new(),
+                    responding: rng.below(2) == 1,
+                    quitting: rng.below(2) == 1,
+                    pids: (0..rng.below(20)).map(|_| rng.next() as u32).collect(),
+                })
+                .collect(),
+        },
+        12 => ServerMsg::ServerGpu {
+            serial,
+            pid: rng.next() as u32,
+            clients: (0..rng.below(4))
+                .map(|_| GpuClient {
+                    driver: rng.string(12),
+                    id: rng.next(),
+                    pdev: rng.string(20),
+                    resident: rng.next(),
+                    engines: (0..rng.below(5))
+                        .map(|_| GpuEngine {
+                            name: rng.string(12),
+                            cycles: rng.below(2) == 1,
+                            busy: rng.next(),
+                            total: rng.next(),
+                            capacity: rng.next() as u32,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        },
         9 => {
             ServerMsg::Places { serial, apps: (0..rng.below(6)).map(|_| (rng.string(30), rng.next() as u32)).collect() }
         }

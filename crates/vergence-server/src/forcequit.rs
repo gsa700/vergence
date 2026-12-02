@@ -21,6 +21,9 @@ use std::collections::BTreeSet;
 
 use vergence_protocol::bus::{APP_ICON, AppInfo, MAX_APP_ICONS};
 
+/// The most process numbers one app's entry carries.
+const MAX_APP_PIDS: usize = 64;
+
 use crate::{Server, win::Win};
 
 unsafe extern "C" {
@@ -61,6 +64,9 @@ impl Server {
             let mut pids: Vec<u32> = windows.iter().filter_map(|w| self.window_pid(w)).collect();
             pids.sort_unstable();
             pids.dedup();
+            // Enough to name an app's processes; a reply past the frame
+            // limit would not be sent at all.
+            pids.truncate(MAX_APP_PIDS);
             out.push(AppInfo {
                 pids,
                 key: item.key.clone(),
@@ -77,7 +83,26 @@ impl Server {
     /// The server's own GPU statistics, for the process list: it refuses
     /// debuggers (vergence-dm's no_debugger), which also closes its /proc
     /// fdinfo to its own user, so only it can read them.
+    /// Kept for a second: reading them walks every descriptor the server
+    /// holds, on its loop, and any client may ask (System Monitor asks once
+    /// a second); one asking in a loop must not cost frames.
     pub fn own_gpu(&self) -> Vec<vergence_protocol::bus::GpuClient> {
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        type Kept = Option<(Instant, Vec<vergence_protocol::bus::GpuClient>)>;
+        static KEPT: Mutex<Kept> = Mutex::new(None);
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, c)) = kept.as_ref()
+            && at.elapsed() < Duration::from_millis(900)
+        {
+            return c.clone();
+        }
+        let c = Self::read_own_gpu();
+        *kept = Some((Instant::now(), c.clone()));
+        c
+    }
+
+    fn read_own_gpu() -> Vec<vergence_protocol::bus::GpuClient> {
         use vergence_protocol::bus::{GpuClient, GpuEngine};
         use vergence_sysinfo::drm::Counter;
         vergence_sysinfo::drm::own_clients()
