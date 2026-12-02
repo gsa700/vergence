@@ -21,7 +21,9 @@ scenario() {
     p=$!
     sleep 1.5
     vctl tiles > "$OUT/tiles.txt"
-    check "$(yes_if "grep -q 'Control is viewing this computer' '$OUT/tiles.txt'")" "the tile names the viewer"
+    # Its own name, and where it came from (an SSH client's address, or a
+    # program here).
+    check "$(yes_if "grep -q 'Control ([^)]*) is viewing this computer' '$OUT/tiles.txt'")" "the tile names the viewer and where it came from"
     move Remote 200 150
     move Remote 700 400
     sleep 0.5

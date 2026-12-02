@@ -239,6 +239,18 @@ fn through_ssh(pid: u32) -> Option<String> {
     Some(from.unwrap_or_else(|| "SSH".into()))
 }
 
+/// Local connections let in unasked: only in a session started without
+/// monitors (a test session, or one a test started for its viewer) whose
+/// environment said so when it started (`VERGENCE_REMOTE_LOCAL=allow`: the
+/// display suite's). Read once, at start: no program can turn it on for a
+/// running session, and a session on monitors never honors it.
+fn local_allowed() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        crate::headless() && std::env::var("VERGENCE_REMOTE_LOCAL").as_deref() == Ok("allow")
+    })
+}
+
 /// A viewer's name as the tile shows it: no control or format characters
 /// (bidi overrides, invisible ones), at most 40 characters.
 fn clean_name(name: &str) -> String {
@@ -327,7 +339,7 @@ impl Server {
                     ready: false,
                     seq: 0,
                     program,
-                    allowed: ssh.is_some(),
+                    allowed: ssh.is_some() || local_allowed(),
                     ssh,
                     waiting: None,
                     keys_down: Vec::new(),

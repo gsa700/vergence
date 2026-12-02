@@ -34,6 +34,10 @@ mkdir -p "$BASE"
 # the test session alone, not a real monitorless session the person left
 # running (it looks in that place always).
 export VERGENCE_MONITORLESS_DIR=$HOME/.cache/vergence-headless/monitorless
+# Vergence Remote asks at the desk for a connection that did not come
+# through SSH; the suite's sessions have no desk, so they let local ones in
+# (honored only by sessions started without monitors).
+export VERGENCE_REMOTE_LOCAL=allow
 
 if [ $# -gt 0 ]; then
     list=$(for n in "$@"; do ls "$ROOT"/tools/display-suite/"$n"*.sh; done)
