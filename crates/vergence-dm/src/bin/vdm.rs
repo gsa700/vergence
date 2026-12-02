@@ -1507,6 +1507,51 @@ fn lock_all(sessions: &mut Vec<(u32, UnixStream)>) -> String {
 /// log out failed to start.
 static SERVER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
+/// A helper vdm keeps running: vdm-wifi.
+struct KeptChild {
+    pid: c_int,
+    next: std::time::Instant,
+    quick: u32,
+    started: std::time::Instant,
+}
+
+impl KeptChild {
+    /// libexec/vergence/vdm-wifi beside vdm's prefix (sbin or bin).
+    fn program() -> Option<std::path::PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let p = exe.parent()?.parent()?.join("libexec/vergence/vdm-wifi");
+        p.is_file().then_some(p)
+    }
+
+    fn start(&mut self) {
+        let Some(program) = Self::program() else {
+            // Not installed: looked for again in a minute.
+            self.next = std::time::Instant::now() + Duration::from_secs(60);
+            return;
+        };
+        match std::process::Command::new(&program).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").spawn() {
+            // Reaped by the loop's waitpid, never by the Child.
+            Ok(child) => {
+                self.pid = child.id() as c_int;
+                self.started = std::time::Instant::now();
+                std::mem::forget(child);
+            }
+            Err(e) => {
+                log(&format!("vdm-wifi: could not start: {e}"));
+                self.next = std::time::Instant::now() + Duration::from_secs(60);
+            }
+        }
+    }
+
+    fn ended(&mut self, status: c_int) {
+        self.pid = 0;
+        self.quick = if self.started.elapsed() < Duration::from_secs(30) { self.quick + 1 } else { 0 };
+        let pause = 1u64 << self.quick.min(8);
+        log(&format!("vdm-wifi ended (status {status:#x}); started again in {pause} s"));
+        self.next = std::time::Instant::now() + Duration::from_secs(pause);
+    }
+}
+
 fn main() {
     let _ = SERVER.set(
         std::env::current_exe()
@@ -1726,6 +1771,11 @@ fn main() {
     // Each registered server's pid, by its connection's descriptor (an
     // asker must run below one of its person's: finding 3).
     let mut session_pids: HashMap<c_int, u32> = HashMap::new();
+    // vdm-wifi (vergence_dm::wifi): wpa_supplicant's sockets with only
+    // Vergence's commands passed on; started now, again if it ends (after
+    // a pause that grows while it keeps ending).
+    let mut wifi_run =
+        KeptChild { pid: 0, next: std::time::Instant::now(), quick: 0, started: std::time::Instant::now() };
     let mut greeter_run = Greeter {
         on: at_boot,
         pid: 0,
@@ -1860,6 +1910,10 @@ fn main() {
             let pid = unsafe { waitpid(-1, &mut status, WNOHANG) };
             if pid <= 0 {
                 break;
+            }
+            if pid == wifi_run.pid {
+                wifi_run.ended(status);
+                continue;
             }
             if pid == greeter_run.pid {
                 greeter_run.pid = 0;
@@ -2000,6 +2054,9 @@ fn main() {
             {
                 devd = Some((s, Vec::new()));
             }
+        }
+        if wifi_run.pid == 0 && std::time::Instant::now() >= wifi_run.next {
+            wifi_run.start();
         }
         let mut fds: Vec<PollFd> =
             [Some(&listener), Some(&session_listener), Some(&control), Some(&power), Some(&elevate), greeter.as_ref()]

@@ -37,6 +37,8 @@
 #   libexec/vergence/vergence-pdf            PDF documents read and drawn apart, confined the same way
 #   libexec/vergence/vergence-unpack         archives read apart for FileView, confined the same way
 #   libexec/vergence/vergence-tls            HTTPS through the system's OpenSSL, confined the same way
+#   libexec/vergence/vdm-wifi                run as root by vdm: wpa_supplicant's control socket with only
+#                                            Vergence's commands passed on, for the wheel group
 #   libexec/vergence/vergence-web            the web service: web views in programs' windows (WebKit, the wpewebkit package, loaded when a page is shown)
 #   libexec/vergence/media-eject             FreeBSD only: the root helper that unmounts a drive
 #                                            under /media (setuid root, group vergence, mode 4750)
@@ -125,7 +127,7 @@ if [ -n "$uninstall" ]; then
     # acpid's handler as it was (the power key's guard taken out).
     [ -z "$destdir" ] && [ -f /etc/acpi/handler.sh.vergence-orig ] && mv -f /etc/acpi/handler.sh.vergence-orig /etc/acpi/handler.sh
     rm -f "$libexec/ups-tile" "$libexec/vtile-demo"
-    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vergence-web" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
+    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vergence-web" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
     # The service files and hooks it wrote, never a package's (the service's
     # link in /var/service, the person's choice, is left).
     if [ -z "$destdir" ]; then
@@ -305,6 +307,10 @@ install -m 755 "$release/vergence-pdf" "$libexec/vergence-pdf"
 install -m 755 "$release/vergence-unpack" "$libexec/vergence-unpack"
 [ -x "$release/vergence-tls" ] || { echo "install.sh: $release/vergence-tls is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-tls" "$libexec/vergence-tls"
+# vdm-wifi (security fixes milestone 1): wpa_supplicant's control socket with
+# only Vergence's commands passed on; vdm runs it as root.
+[ -x "$release/vdm-wifi" ] || { echo "install.sh: $release/vdm-wifi is missing; run cargo build --release first" >&2; exit 1; }
+install -m 755 "$release/vdm-wifi" "$libexec/vdm-wifi"
 # The web service (web milestone 2): started by the first program that shows a page.
 [ -x "$release/vergence-web" ] || { echo "install.sh: $release/vergence-web is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-web" "$libexec/vergence-web"
@@ -564,9 +570,15 @@ elif [ "$(uname -s)" = FreeBSD ]; then
         dev=${devs%% *}
         conf=/etc/wpa_supplicant.conf
         if [ ! -e "$conf" ]; then
-            printf 'ctrl_interface=/var/run/wpa_supplicant\nctrl_interface_group=wheel\nupdate_config=1\n' > "$conf"
+            printf 'ctrl_interface=/var/run/wpa_supplicant\nupdate_config=1\n' > "$conf"
             chmod 600 "$conf"
-            echo "wifi: wrote $conf (control socket for the wheel group, networks saved there)"
+            echo "wifi: wrote $conf (control socket root's: Settings goes through vdm-wifi; networks saved there)"
+        elif grep -q '^ctrl_interface_group=wheel' "$conf"; then
+            # wpa_supplicant's socket takes commands that load code as root:
+            # the wheel group's no more (vdm-wifi passes on Vergence's own).
+            sed -i '' '/^ctrl_interface_group=wheel/d' "$conf"
+            [ -d /var/run/wpa_supplicant ] && chgrp 0 /var/run/wpa_supplicant && chmod 700 /var/run/wpa_supplicant
+            echo "wifi: wpa_supplicant's control socket is root's again (Settings goes through vdm-wifi)"
         fi
         if [ -z "$(sysrc -n "wlans_$dev" 2>/dev/null || true)" ]; then
             sysrc "wlans_$dev=wlan0" >/dev/null

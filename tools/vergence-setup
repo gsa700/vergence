@@ -217,13 +217,23 @@ if [ -n "$runit" ] && [ ! -d /run/NetworkManager ]; then
         echo "wifi: no Wi-Fi card; nothing to do"
     elif [ -e /var/service/wpa_supplicant ]; then
         echo "wifi: wpa_supplicant is enabled"
-    elif [ -d /etc/sv/wpa_supplicant ] && ask "wifi: enable wpa_supplicant for$cards (its control socket for the wheel group, so Settings can join networks)?"; then
+    elif [ -d /etc/sv/wpa_supplicant ] && ask "wifi: enable wpa_supplicant for$cards (Settings joins networks through vdm)?"; then
         conf=/etc/wpa_supplicant/wpa_supplicant.conf
         [ -e "$conf" ] || { mkdir -p /etc/wpa_supplicant; : > "$conf"; chmod 600 "$conf"; }
         grep -q '^ctrl_interface=' "$conf" || echo 'ctrl_interface=/run/wpa_supplicant' >> "$conf"
-        grep -q '^ctrl_interface_group=' "$conf" || echo 'ctrl_interface_group=wheel' >> "$conf"
         grep -q '^update_config=' "$conf" || echo 'update_config=1' >> "$conf"
         runit_enable wpa_supplicant && echo "wifi: wpa_supplicant enabled"
+    fi
+    # wpa_supplicant's own socket takes commands that load code as root
+    # (SET pkcs11_module_path), so the wheel group had root without a
+    # password: it is root's again, and vdm-wifi passes Settings' commands on.
+    conf=/etc/wpa_supplicant/wpa_supplicant.conf
+    if [ -n "$cards" ] && [ -f "$conf" ] && grep -q '^ctrl_interface_group=' "$conf" \
+        && ask "wifi: take wpa_supplicant's control socket back from the $(sed -n 's/^ctrl_interface_group=//p' "$conf" | head -1) group (Settings goes through vdm now)?"; then
+        sed -i '/^ctrl_interface_group=/d' "$conf"
+        # Now, not at wpa_supplicant's next start: its socket directory.
+        [ -d /run/wpa_supplicant ] && chgrp 0 /run/wpa_supplicant && chmod 700 /run/wpa_supplicant
+        echo "wifi: wpa_supplicant's control socket is root's"
     fi
     if [ -n "$cards" ] && [ -n "$user" ] && ! in_group "$user" wheel; then
         echo "wifi: $user is not in wheel, so Settings cannot use Wi-Fi (add them to wheel to allow it)"

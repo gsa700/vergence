@@ -1,10 +1,11 @@
 //! A client of wpa_supplicant's control socket (settings milestone 1,
 //! step 3): the text protocol wpa_cli speaks, over a Unix datagram socket.
 //!
-//! wpa_supplicant keeps one socket per interface in its control directory:
-//! `/run/wpa_supplicant/<iface>` on Void (its default config), and
-//! `/var/run/wpa_supplicant/<iface>` on FreeBSD, both for the `wheel`
-//! group, so a member of it needs no root. A client binds a socket of its
+//! wpa_supplicant keeps one socket per interface in its control directory
+//! (`/run/wpa_supplicant/<iface>` on Void, `/var/run/wpa_supplicant/<iface>`
+//! on FreeBSD), root's alone; vdm-wifi offers one in the same protocol in
+//! `/run/vdm/wifi` (`/var/run/vdm/wifi`) for the `wheel` group, passing on
+//! only the commands sent here ([`DIRS`]). A client binds a socket of its
 //! own (wpa_supplicant answers to the sender's address), sends a command,
 //! and reads the reply. Events come to a client that sent `ATTACH`, on a
 //! socket of their own here ([`Events`]), as wpa_cli does, so a reply is
@@ -22,8 +23,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-/// Where wpa_supplicant keeps its control sockets: Void's, then FreeBSD's.
-pub const DIRS: [&str; 2] = ["/run/wpa_supplicant", "/var/run/wpa_supplicant"];
+/// Where the control sockets are: vdm-wifi's first (wpa_supplicant's
+/// protocol with only Vergence's commands passed on: wpa_supplicant's own
+/// socket takes commands that load code as root), then wpa_supplicant's
+/// own, Void's and FreeBSD's, for a machine not yet set up that way.
+pub const DIRS: [&str; 4] = ["/run/vdm/wifi", "/var/run/vdm/wifi", "/run/wpa_supplicant", "/var/run/wpa_supplicant"];
 
 /// How long a command may take: a scan's results come as an event, so
 /// every command answers at once; this is for a wpa_supplicant that hangs.
@@ -101,6 +105,10 @@ fn sockets_in(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
             .filter_map(|e| Some((e.file_name().to_str()?.to_string(), e.path())))
             // Its global socket and Wi-Fi Direct's (p2p-dev-wlp4s0) are no interface's.
             .filter(|(n, _)| !n.starts_with("global") && !n.starts_with("p2p-"))
+            // One nothing listens on (left by a program that ended) would hide
+            // the next directory's: passed over. Refused for want of the
+            // group is kept, so the reason is said.
+            .filter(|(_, p)| answers(p))
             .collect();
         found.sort();
         for (n, p) in found {
@@ -110,6 +118,14 @@ fn sockets_in(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
         }
     }
     out
+}
+
+/// Something listens on the datagram socket at `path` (or it may not be
+/// told, as for a socket of another group's).
+fn answers(path: &Path) -> bool {
+    UnixDatagram::unbound()
+        .and_then(|s| s.connect(path))
+        .map_or_else(|e| e.kind() != io::ErrorKind::ConnectionRefused, |_| true)
 }
 
 /// An interface's control socket, if wpa_supplicant runs for it.
@@ -1150,5 +1166,14 @@ mod tests {
         let _p2p = UnixDatagram::bind(f.dir.join("p2p-dev-wlan0")).unwrap();
         let found = sockets_in(&[f.dir.clone()]);
         assert_eq!(found, vec![("wlan0".to_string(), f.path.clone())]);
+        // vdm-wifi's directory first, its socket left by a run that ended:
+        // passed over, so the live one behind it is found.
+        let relay = f.dir.join("relay");
+        std::fs::create_dir_all(&relay).unwrap();
+        drop(UnixDatagram::bind(relay.join("wlan0")).unwrap());
+        assert_eq!(sockets_in(&[relay.clone(), f.dir.clone()]), vec![("wlan0".to_string(), f.path.clone())]);
+        // A live one there is taken first.
+        let _live = UnixDatagram::bind(relay.join("wlan1")).unwrap();
+        assert_eq!(sockets_in(&[relay.clone()]), vec![("wlan1".to_string(), relay.join("wlan1"))]);
     }
 }

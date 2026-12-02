@@ -29,6 +29,19 @@ pub const ELEVATE_SOCKET: &str = "/run/vdm/elevate";
 #[cfg(not(target_os = "linux"))]
 pub const ELEVATE_SOCKET: &str = "/var/run/vdm/elevate";
 
+/// vdm-wifi's sockets, one per interface (wifi.rs): wpa_supplicant's
+/// control protocol with only Vergence's commands passed on. Group wheel.
+#[cfg(target_os = "linux")]
+pub const WIFI_DIR: &str = "/run/vdm/wifi";
+#[cfg(not(target_os = "linux"))]
+pub const WIFI_DIR: &str = "/var/run/vdm/wifi";
+
+/// vdm-wifi's own sockets towards wpa_supplicant, one per client: root's.
+#[cfg(target_os = "linux")]
+pub const WIFI_UP_DIR: &str = "/run/vdm/wifi-up";
+#[cfg(not(target_os = "linux"))]
+pub const WIFI_UP_DIR: &str = "/var/run/vdm/wifi-up";
+
 /// The PAM service the elevation prompt's check runs.
 pub const ELEVATE_SERVICE: &str = "vdm-elevate";
 
