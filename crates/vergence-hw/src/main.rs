@@ -42,7 +42,7 @@ const THREAD_GAP: f32 = 3.0;
 const CORE_GAP: f32 = 9.0;
 const TILE_PAD: f32 = 8.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Page {
     Processors,
     Memory,
@@ -83,8 +83,38 @@ const CMD_TREE: u32 = 30;
 const CMD_KERNEL: u32 = 31;
 const CMD_DETAILS: u32 = 32;
 const CMD_HTOP: u32 = 33;
-/// The graphs' share of the height above a list, at first.
-const SPLIT: f32 = 0.42;
+/// Where each page's line between graphs and list was pulled to:
+/// ~/.local/state/vergence/hardware-splits, "Processors 0.62" a line.
+fn splits_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state")))?;
+    Some(base.join("vergence/hardware-splits"))
+}
+
+fn parse_splits(text: &str) -> HashMap<Page, f32> {
+    text.lines()
+        .filter_map(|l| {
+            let (name, v) = l.rsplit_once(' ')?;
+            let p = PAGES.iter().find(|(_, n)| *n == name)?.0;
+            Some((p, v.parse::<f32>().ok().filter(|f| (0.0..=0.85).contains(f))?))
+        })
+        .collect()
+}
+
+fn splits_text(s: &HashMap<Page, f32>) -> String {
+    PAGES.iter().filter_map(|(p, n)| s.get(p).map(|f| format!("{n} {f:.3}\n"))).collect()
+}
+
+/// The graphs' share of the height above a list, at first: Processors'
+/// core grid needs more than the other pages' charts.
+fn first_split(p: Page) -> f32 {
+    match p {
+        Page::Processors => 0.62,
+        _ => 0.42,
+    }
+}
 
 /// The View menu's commands: one per page, after About's 1.
 const CMD_PAGE: u32 = 10;
@@ -233,7 +263,7 @@ struct Hardware {
     htop: bool,
     /// The graphs' share of the height above a list, the window's height,
     /// and where a pull of the line between them started.
-    split: f32,
+    splits: HashMap<Page, f32>,
     win_h: f32,
     win_w: f32,
     pull: Option<(f32, f32)>,
@@ -286,7 +316,9 @@ impl Hardware {
             htop: std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("htop").is_file())),
             proc_details: None,
             kinds: vergence_sysinfo::procs::Processes::new(&vergence_sysinfo::Topology::default()),
-            split: SPLIT,
+            splits: splits_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map_or_else(HashMap::new, |t| parse_splits(&t)),
             win_h: 720.0,
             win_w: 980.0,
             pull: None,
@@ -394,6 +426,11 @@ impl Hardware {
             .map(|i| vergence_sysinfo::Cluster { cores: vec![vergence_sysinfo::Core { threads: vec![i], id: None }] })
             .collect();
         Topology { sections: vec![vergence_sysinfo::Section { kind: CoreKind::Plain, clusters }] }
+    }
+
+    /// This page's line between graphs and list, as pulled or at first.
+    fn split(&self) -> f32 {
+        self.splits.get(&self.page).copied().unwrap_or_else(|| first_split(self.page))
     }
 
     fn sort_of(&self, l: procview::List) -> (procview::Col, bool) {
@@ -1231,7 +1268,7 @@ impl Program for Hardware {
                 } else {
                     // The graphs above, the list below, the line between pulled.
                     let room = (self.win_h - vergence_widgets::toolbar::HEIGHT - t.top - 9.0).max(120.0);
-                    let h = (room * self.split).round().max(60.0);
+                    let h = (room * self.split()).round().max(60.0);
                     column(vec![
                         graphs().width(Length::FILL).height(Length::Fixed(h)),
                         procview::divider(self.divider_at.clone(), |touch| Some(Msg::Grip(touch))),
@@ -1298,13 +1335,18 @@ impl Program for Hardware {
                 let at = self.divider_at.get().y;
                 let room = (self.win_h - vergence_widgets::toolbar::HEIGHT - 9.0).max(120.0);
                 match touch {
-                    Touch::Press { y, .. } => self.pull = Some((at + y, self.split)),
+                    Touch::Press { y, .. } => self.pull = Some((at + y, self.split())),
                     Touch::Move { y, pressed: true, .. } => {
                         if let Some((y0, s0)) = self.pull {
-                            self.split = (s0 + (at + y - y0) / room).clamp(0.0, 0.85);
+                            self.splits.insert(self.page, (s0 + (at + y - y0) / room).clamp(0.0, 0.85));
                         }
                     }
-                    Touch::Release { .. } | Touch::Leave => self.pull = None,
+                    Touch::Release { .. } | Touch::Leave if self.pull.take().is_some() => {
+                        if let Some(p) = splits_path() {
+                            let _ = p.parent().map(std::fs::create_dir_all);
+                            let _ = std::fs::write(p, splits_text(&self.splits));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1430,6 +1472,18 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_kept() {
+        let mut s = HashMap::new();
+        s.insert(Page::Processors, 0.7);
+        s.insert(Page::All, 0.1);
+        let t = splits_text(&s);
+        assert_eq!(t, "Processors 0.700\nAll processes 0.100\n");
+        assert_eq!(parse_splits(&t), s);
+        // Nonsense left out.
+        assert!(parse_splits("Processors 9\nNowhere 0.5\nMemory x\n").is_empty());
+    }
 
     #[test]
     fn caches_in_words() {
