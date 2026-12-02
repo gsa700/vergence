@@ -78,6 +78,9 @@ use vergence_seat::keyboard::Mods;
 
 /// Most windows one client may have open.
 const MAX_WINDOWS: usize = 64;
+/// The most windows and embedded views one client has (a web service
+/// serves every tab of every browser window).
+const MAX_EMBEDS: usize = 256;
 /// The most regions one window may have for others to fill (a browser's
 /// tabs each keep one; a tab in back's is of no size and costs nothing drawn).
 const MAX_REGIONS: usize = 256;
@@ -921,6 +924,16 @@ impl Server {
                         format!("window id {window} is 0 or in use"),
                     );
                 }
+                // Counted as Create's are, with room for a web service's
+                // many tabs: unbounded, one connection could join thousands.
+                if self.natives.keys().filter(|(c, _)| *c == client).count() >= MAX_EMBEDS {
+                    return self.native_refuse(
+                        client,
+                        serial,
+                        ErrorCode::Denied,
+                        format!("at most {MAX_EMBEDS} windows and embedded views"),
+                    );
+                }
                 // A token is 32 hex digits and works once.
                 let found = (token.len() == 32)
                     .then(|| {
@@ -1018,6 +1031,14 @@ impl Server {
             // window's request is answered (fullscreen.rs).
             WinRequest::Fullscreen { window, on } => {
                 let Some(w) = self.natives.get(&(client, window)).cloned() else { return };
+                // Over everything only from the program the person is in: one
+                // in the background would cover the screen (and, with
+                // CaptureKeys, everything typed).
+                if on && !self.native_has_keyboard(client) {
+                    return tracing::info!(
+                        "fullscreen: refused for client {client} (not the window with the keyboard)"
+                    );
+                }
                 if on {
                     self.enter_fullscreen(&w, None);
                 } else {
@@ -1367,7 +1388,9 @@ impl Server {
             // Vergence Remote's viewer): the seat decides (vergence-seat's
             // capture_keys); the window hears the answer.
             WinRequest::CaptureKeys { window, on } => {
-                if let Some(w) = self.natives.get(&(client, window)).cloned() {
+                if on && !self.native_has_keyboard(client) {
+                    tracing::info!("keys: capture refused for client {client} (not the window with the keyboard)");
+                } else if let Some(w) = self.natives.get(&(client, window)).cloned() {
                     let id = self.win_id(&w);
                     self.input.seat.capture_keys(id, on);
                     tracing::info!("keys: {client}/{window} {} every key", if on { "takes" } else { "gives back" });

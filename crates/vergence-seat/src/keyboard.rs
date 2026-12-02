@@ -295,6 +295,11 @@ impl Seat {
     }
 }
 
+/// Super+L, or Ctrl+Super+Q: lock the screen.
+fn is_lock(key: Key, mods: Mods) -> bool {
+    mods.logo && !mods.alt && !mods.shift && ((key == Key::L && !mods.ctrl) || (key == Key::Q && mods.ctrl))
+}
+
 impl Seat {
     /// A key went down or up.
     pub fn key(&mut self, key: Key, pressed: bool, mods: Mods) -> KeyOut {
@@ -315,9 +320,16 @@ impl Seat {
                 _ => KeyOut::Locked,
             };
         }
+        // Locking is always this machine's, a window that captures the
+        // keyboard or not: one that kept Super+L could draw a lock screen of
+        // its own and take the password typed into it.
+        if pressed && is_lock(key, mods) {
+            self.keyboard.super_alone = false;
+            return KeyOut::Lock;
+        }
         // A window that captures the keyboard (remote milestone 1) has every
         // key while it has the keyboard, the server's own shortcuts included;
-        // only switching consoles stays this machine's. Ctrl+Alt pressed and
+        // only switching consoles and locking stay this machine's. Ctrl+Alt pressed and
         // let go with nothing else gives the keyboard back (the release
         // itself still goes to the window, so no key stays down there).
         if let Some(w) = self.keyboard.captured.filter(|w| self.keyboard.focus == Some(*w)) {
@@ -370,15 +382,6 @@ impl Seat {
         }
         if self.menu == Some(Menu::Capture) {
             return if pressed && !is_super { KeyOut::CaptureKey } else { KeyOut::Swallow };
-        }
-        if pressed
-            && mods.logo
-            && !mods.alt
-            && !mods.shift
-            && ((key == Key::L && !mods.ctrl) || (key == Key::Q && mods.ctrl))
-        {
-            self.keyboard.super_alone = false;
-            return KeyOut::Lock;
         }
         if pressed {
             if mods.ctrl && mods.alt && key == Key::BackSpace {
@@ -560,7 +563,8 @@ mod tests {
     }
 
     /// Remote milestone 1: a window that captures the keyboard has every key
-    /// while it has the keyboard; consoles still switch here; Ctrl+Alt
+    /// while it has the keyboard; consoles still switch and Super+L still
+    /// locks here; Ctrl+Alt
     /// pressed and let go alone gives the keyboard back, Ctrl+Alt with
     /// another key does not.
     #[test]
@@ -574,7 +578,10 @@ mod tests {
         let ctrl_alt = Mods { ctrl: true, alt: true, ..none() };
         assert_eq!(seat.key(Key::Super, true, logo), KeyOut::Forward(Some(W1)));
         assert_eq!(seat.key(Key::Super, false, none()), KeyOut::Forward(Some(W1)), "no launcher on Super's tap");
-        assert_eq!(seat.key(Key::L, true, logo), KeyOut::Forward(Some(W1)), "Super+L goes over");
+        // Locking stays this machine's: a window keeping Super+L could fake
+        // the lock screen.
+        assert_eq!(seat.key(Key::L, true, logo), KeyOut::Lock, "Super+L locks this machine");
+        seat.key(Key::L, false, logo);
         assert_eq!(seat.key(Key::Tab, true, alt), KeyOut::Forward(Some(W1)), "Alt+Tab goes over");
         assert_eq!(seat.key(Key::Tab, false, alt), KeyOut::Forward(Some(W1)));
         assert_eq!(seat.key(Key::Alt, false, none()), KeyOut::Forward(Some(W1)));
