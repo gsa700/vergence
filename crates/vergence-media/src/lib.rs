@@ -211,6 +211,12 @@ fn removable_disk(provider: &str) -> Option<String> {
 /// nothing mounts it again until it is plugged in again. A disk that will
 /// not eject stays unmounted (the server's ejected note hides it).
 fn eject_disk(disk: &str, table: &str, run: &dyn Fn(&str, &[&str]) -> std::io::Result<std::process::Output>) {
+    // Never a disk the system uses: a boot or backup disk on USB, or SAS
+    // disks, are "da" too, and this runs as root for the vergence group.
+    if let Some(why) = disk_busy(disk, table, run) {
+        eprintln!("media-eject: {disk} is not ejected: {why}");
+        return;
+    }
     for l in table.lines() {
         let mut f = l.split_whitespace();
         let (Some(dev), Some(at)) = (f.next(), f.next()) else { continue };
@@ -221,6 +227,43 @@ fn eject_disk(disk: &str, table: &str, run: &dyn Fn(&str, &[&str]) -> std::io::R
         }
     }
     let _ = run("/sbin/camcontrol", &["eject", disk]);
+}
+
+/// Why `disk` is in use beyond /media, if it is: a partition (or a label
+/// on it) mounted anywhere else, swap on it, or a ZFS pool on it.
+fn disk_busy(
+    disk: &str,
+    table: &str,
+    run: &dyn Fn(&str, &[&str]) -> std::io::Result<std::process::Output>,
+) -> Option<String> {
+    let on_disk = |dev: &str| dev.starts_with("/dev/") && disk_of(dev, run).as_deref() == Some(disk);
+    for l in table.lines() {
+        let mut f = l.split_whitespace();
+        let (Some(dev), Some(at)) = (f.next(), f.next()) else { continue };
+        let at = at.replace("\\040", " ");
+        if on_disk(dev) && !at.starts_with("/media/") {
+            return Some(format!("{dev} is mounted at {at}"));
+        }
+    }
+    let out = |program: &str, args: &[&str]| {
+        run(program, args).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    };
+    for dev in devices_in(&out("/sbin/swapctl", &["-l"])) {
+        if on_disk(&dev) {
+            return Some(format!("{dev} is swap"));
+        }
+    }
+    for dev in devices_in(&out("/sbin/zpool", &["status", "-P"])) {
+        if on_disk(&dev) {
+            return Some(format!("{dev} is in a ZFS pool"));
+        }
+    }
+    None
+}
+
+/// Every "/dev/..." word in a tool's listing.
+fn devices_in(listing: &str) -> Vec<String> {
+    listing.split_whitespace().filter(|w| w.starts_with("/dev/")).map(str::to_string).collect()
 }
 
 /// The attach: the checks, mdconfig, the mount point, mount_cd9660; the md
@@ -299,6 +342,34 @@ fn attach(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_disk_the_system_uses_is_not_ejected() {
+        use std::os::unix::process::ExitStatusExt;
+        let fake = |swap: &'static str, pool: &'static str| {
+            move |program: &str, _: &[&str]| -> std::io::Result<std::process::Output> {
+                let stdout = match program {
+                    "/sbin/swapctl" => swap,
+                    "/sbin/zpool" => pool,
+                    _ => "",
+                };
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: stdout.as_bytes().to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+        };
+        let stick = "/dev/da1s1 /media/STICK msdosfs rw 0 0\n/dev/ada0p2 / ufs rw 1 1\n";
+        assert_eq!(super::disk_busy("da1", stick, &fake("", "")), None, "a stick under /media only");
+        let boot = "/dev/da0p2 / ufs rw 1 1\n/dev/da0p3 /media/data ufs rw 0 0\n";
+        assert!(super::disk_busy("da0", boot, &fake("", "")).is_some_and(|w| w.contains("mounted at /")));
+        let swap = "Device:       1024-blocks     Used:\n/dev/da0p3      2097152        0\n";
+        assert!(super::disk_busy("da0", "", &fake(swap, "")).is_some_and(|w| w.contains("swap")));
+        let pool = "  pool: backup\n config:\n\tbackup\tONLINE\n\t  /dev/da2p1\tONLINE\n";
+        assert!(super::disk_busy("da2", "", &fake("", pool)).is_some_and(|w| w.contains("ZFS")));
+        assert_eq!(super::disk_busy("da1", "", &fake(swap, pool)), None, "another disk's swap and pool");
+    }
+
     #[test]
     fn the_helper_takes_only_a_plain_name_under_media() {
         for ok in ["/media/VTEST", "/media/da0s1", "/media/My Stick", "/media/a.b-c_d"] {
