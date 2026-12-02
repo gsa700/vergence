@@ -102,6 +102,22 @@ few") would replace these; until then they are the default.
 The OFL lets them be shipped with the software and modified under another
 name; it forbids selling them alone.
 
+### A public-domain photograph, in the optional wallpapers' previews
+
+Where: `data/wallpaper-previews/1/desert-flash.jpg` (384 x 216), the
+preview of a picture in the optional wallpaper collection 1 (its own
+package, built from github.com/gsa700/vergence-wallpapers, which records
+every picture's origin in `1/CREDITS`). That picture is re-rendered at 16:9
+and 8K from a photograph of Operation Buster-Jangle's "Easy" shot, Nevada
+Test Site, 1951: US government work (Defense Threat Reduction Agency
+records, RG 374), public domain ("Unrestricted" at the National Archives,
+catalog.archives.gov/id/146765030). The collection's other pictures, and
+their previews here, were made for Vergence with image generation tools
+and are under Vergence's own terms.
+
+Review: none needed; a public-domain work carries no terms. Collections are
+frozen once shipped, so this entry changes only with a new collection.
+
 ### drm-rs 0.14.1 (MIT), patched
 
 Where: `third_party/drm-rs` (about 4,700 lines of Rust), our patch in

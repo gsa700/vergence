@@ -5,6 +5,7 @@
 //! state and helpers) is in main.rs.
 
 use super::*;
+use vergence_dm::collections;
 
 const FITS: [&str; 4] = ["Fill", "Fit", "Center", "Stretch"];
 
@@ -163,6 +164,9 @@ impl App {
             );
         }
         items.push(row(tiles_out).spacing(8.0).wrap().width(Length::FILL));
+        if let Some(more) = self.collections_group() {
+            items.push(more);
+        }
         // Your pictures.
         let (folders, files) = wall::sources(&self.desktop);
         let mut yours: Vec<Element<Message>> = Vec::new();
@@ -191,6 +195,64 @@ impl App {
         items.push(self.group(Some("Your pictures"), yours));
         items.push(self.status_line());
         self.page_layout("Wallpaper", &description, items)
+    }
+
+    /// The optional collections (collections.rs): each this release offers,
+    /// with its previews until it is installed, and each installed one, to
+    /// remove. None when there are neither.
+    fn collections_group(&self) -> Option<Element<Message>> {
+        let mut numbers: Vec<u32> = collections::OFFERED.iter().map(|c| c.number).collect();
+        for n in collections::all_installed() {
+            if !numbers.contains(&n) {
+                numbers.push(n);
+            }
+        }
+        if numbers.is_empty() {
+            return None;
+        }
+        let card = self.card_color();
+        let mut rows: Vec<Element<Message>> = Vec::new();
+        for n in numbers {
+            let offered = collections::offered(n);
+            let installed = collections::installed(n).is_some();
+            let title = match offered {
+                Some(c) => format!("Wallpapers {n}: {}", c.name),
+                None => format!("Wallpapers {n}"),
+            };
+            let detail = match (self.wall_job, offered) {
+                (Some((j, true)), _) if j == n => "Installing\u{2026}".to_string(),
+                (Some((j, false)), _) if j == n => "Removing\u{2026}".to_string(),
+                _ if installed => "Installed: its pictures are among those above.".to_string(),
+                (_, Some(c)) => format!(
+                    "{} pictures, a {} MB download. Installing asks for an administrator's password.",
+                    c.pictures.len(),
+                    c.megabytes
+                ),
+                (_, None) => String::new(),
+            };
+            let mut b = button(label(if installed { "Remove\u{2026}" } else { "Install\u{2026}" }).size(12.0))
+                .padding(Padding::hv(4.0, 12.0))
+                .name(format!("{} Wallpapers {n}", if installed { "Remove" } else { "Install" }));
+            if self.wall_job.is_none() {
+                b = b.on_press(Message::Collection(n, !installed));
+            }
+            rows.push(setting(&title, &detail, b));
+            // A collection not yet installed is seen before it is downloaded.
+            if !installed && let Some(c) = offered {
+                let mut strip = Vec::new();
+                for path in previews(c) {
+                    let (w, h) = (thumbs::GRID_W * 0.6, thumbs::GRID_H * 0.6);
+                    strip.push(match self.grid.get(&path) {
+                        Some(img) => picture(img.clone()).width(Length::Fixed(w)).height(Length::Fixed(h)),
+                        None => panel(space()).color(card).radius(0.0).width(Length::Fixed(w)).height(Length::Fixed(h)),
+                    });
+                }
+                if !strip.is_empty() {
+                    rows.push(row(strip).spacing(6.0).wrap().width(Length::FILL));
+                }
+            }
+        }
+        Some(self.group(Some("More wallpapers"), rows))
     }
 
     pub(crate) fn browser_page(&self) -> Element<Message> {
@@ -366,9 +428,68 @@ impl App {
                 }
             }
             Message::BrowseCancel => self.browser = None,
+            Message::Collection(n, install) => {
+                if self.wall_job.is_some() {
+                    return;
+                }
+                self.wall_job = Some((n, install));
+                self.status = "Waiting for your answer at the prompt\u{2026}".into();
+                let mail = self.mail.clone();
+                let words =
+                    [if install { "wallpapers.install" } else { "wallpapers.remove" }.to_string(), n.to_string()];
+                let _ = std::thread::Builder::new().name("collection".into()).spawn(move || {
+                    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+                    mail.send(Message::CollectionAsked(n, vergence_dm::elevate::request(&w)));
+                });
+            }
+            Message::CollectionAsked(n, Ok(_)) => {
+                let install = self.wall_job.is_none_or(|(_, i)| i);
+                self.status = format!("{} Wallpapers {n}\u{2026}", if install { "Installing" } else { "Removing" });
+                // vdm writes how it went when the package manager ends
+                // (minutes for a download on a slow line).
+                let mail = self.mail.clone();
+                let _ = std::thread::Builder::new().name("collection".into()).spawn(move || {
+                    for _ in 0..JOB_WAIT_SECS {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        if let Some((ok, words)) = std::fs::read_to_string(collections::RESULT_FILE)
+                            .ok()
+                            .and_then(|t| collections::result_of(&t, n))
+                        {
+                            mail.send(Message::CollectionEnded(n, ok, words));
+                            return;
+                        }
+                    }
+                    mail.send(Message::CollectionEnded(n, false, "no word from the package manager".into()));
+                });
+            }
+            Message::CollectionAsked(_, Err(e)) => {
+                self.wall_job = None;
+                self.status = format!("Wallpapers: {e}");
+            }
+            Message::CollectionEnded(n, ok, words) => {
+                if self.wall_job.is_some_and(|(j, _)| j == n) {
+                    self.wall_job = None;
+                }
+                self.status = if ok { words } else { format!("Wallpapers: not done: {words}") };
+                self.load_pictures();
+            }
             _ => {}
         }
     }
+}
+
+/// How long the page waits for an install or removal to end.
+const JOB_WAIT_SECS: u32 = 15 * 60;
+
+/// A collection's previews that are there (they ship with Vergence).
+fn previews(c: &collections::Collection) -> Vec<PathBuf> {
+    let Some(dir) = collections::previews_dir(c.number) else { return Vec::new() };
+    c.pictures.iter().map(|p| dir.join(format!("{p}.jpg"))).filter(|p| p.is_file()).collect()
+}
+
+/// Every offered collection's previews, for the thumbnails to be drawn.
+pub(crate) fn collection_previews() -> Vec<PathBuf> {
+    collections::OFFERED.iter().flat_map(previews).collect()
 }
 
 /// A folder's sub-folders, then its pictures.

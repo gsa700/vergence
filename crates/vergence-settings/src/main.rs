@@ -328,6 +328,11 @@ enum Message {
     BrowseUp,
     BrowseAdd,
     BrowseCancel,
+    /// A wallpaper collection to install (true) or remove; the prompt's
+    /// answer; how the package manager's work ended.
+    Collection(u32, bool),
+    CollectionAsked(u32, Result<String, String>),
+    CollectionEnded(u32, bool, String),
 }
 
 /// How other threads (the bus, the preview drawers) reach the window.
@@ -448,6 +453,9 @@ struct App {
     asked: HashSet<PathBuf>,
     bg_text: String,
     browser: Option<Browser>,
+    /// The wallpaper collection being installed or removed (its number,
+    /// and whether it installs).
+    wall_job: Option<(u32, bool)>,
     // Keyboard: the sliders while they move (saved on release), and the test box.
     repeat_delay: f32,
     /// The wallpaper tint's amount in percent, as the slider shows it (0: off).
@@ -584,6 +592,7 @@ impl App {
             asked: HashSet::new(),
             bg_text: String::new(),
             browser: None,
+            wall_job: None,
             repeat_delay: 0.0,
             tint_pct: 0.0,
             repeat_rate: 0.0,
@@ -665,7 +674,8 @@ impl App {
     fn load_pictures(&mut self) {
         let (folders, files) = wall::sources(&self.desktop);
         self.files = wall::pictures(&folders, &files);
-        let list = self.files.clone();
+        let mut list = self.files.clone();
+        list.extend(wallpaper::collection_previews());
         self.ask_thumbs(list);
     }
 
@@ -1027,7 +1037,10 @@ impl App {
             | Message::BrowseOpen(..)
             | Message::BrowseUp
             | Message::BrowseAdd
-            | Message::BrowseCancel) => self.wallpaper_message(m),
+            | Message::BrowseCancel
+            | Message::Collection(..)
+            | Message::CollectionAsked(..)
+            | Message::CollectionEnded(..)) => self.wallpaper_message(m),
         }
     }
 

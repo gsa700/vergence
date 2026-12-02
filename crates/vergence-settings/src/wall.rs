@@ -201,6 +201,8 @@ fn ours() -> Vec<PathBuf> {
     }
     dirs.push("/usr/local/share/backgrounds/vergence".into());
     dirs.push("/usr/share/backgrounds/vergence".into());
+    // The optional collections installed (vergence-dm's collections.rs).
+    dirs.extend(vergence_dm::collections::all_installed().into_iter().filter_map(vergence_dm::collections::installed));
     // One folder by two names (beside the program and /usr/local) must not
     // list its pictures twice: the real path of each, once.
     let mut real: Vec<PathBuf> = dirs.into_iter().filter_map(|d| std::fs::canonicalize(d).ok()).collect();

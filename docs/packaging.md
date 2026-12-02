@@ -20,6 +20,25 @@ against:
 A key change is announced here first; an import prompt with any other
 fingerprint should be declined.
 
+## The optional wallpaper collections
+
+Each collection is a package of its own, `vergence-wallpapers-<number>`
+(packaging/void/srcpkgs/vergence-wallpapers-1), built from
+github.com/gsa700/vergence-wallpapers and published in the same signed
+repository. Its pictures go in `share/backgrounds/vergence-wallpapers-<number>/`;
+the vergence package carries only their previews
+(`share/vergence/wallpaper-previews/<number>/`) and the list of collections
+its release offers (crates/vergence-dm/src/collections.rs). The Wallpaper
+page offers them; vdm installs or removes one (`wallpapers.install`,
+`wallpapers.remove`) with the system's package manager after the
+administrator's password, the package's name made from the number. A
+collection is frozen once shipped: new pictures make the next one. A
+collection left off the list is retired: no longer offered or installed,
+kept by whoever has it.
+
+On FreeBSD the same packages are to come with the FreeBSD repository; until
+then vdm's `pkg install` finds none and the page says so.
+
 ## FreeBSD: the package
 
 `tools/freebsd/make-pkg.sh` makes `dist/vergence-<version>.pkg` from a

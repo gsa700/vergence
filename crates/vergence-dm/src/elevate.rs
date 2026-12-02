@@ -32,6 +32,11 @@ pub enum Action {
         started: u64,
         nice: i32,
     },
+    /// An optional wallpaper collection installed from Vergence's package
+    /// repository: one this release offers, by its number (collections.rs).
+    WallpapersInstall(u32),
+    /// An installed collection removed, offered or not.
+    WallpapersRemove(u32),
 }
 
 /// The signals a process list sends, by name (their numbers differ between
@@ -154,6 +159,12 @@ impl Action {
                 started: started.parse().map_err(|_| "a start time".to_string())?,
                 nice: nice.parse::<i32>().ok().filter(|n| (-20..=19).contains(n)).ok_or("nice is -20 to 19")?,
             }),
+            ["wallpapers.install", n] => {
+                let n = collection_arg(n)?;
+                crate::collections::offered(n).ok_or("this release offers no such collection")?;
+                Ok(Action::WallpapersInstall(n))
+            }
+            ["wallpapers.remove", n] => Ok(Action::WallpapersRemove(collection_arg(n)?)),
             [name, ..] => Err(format!("no such action: {name}")),
             [] => Err("no action".into()),
         }
@@ -166,6 +177,12 @@ impl Action {
         match self {
             Action::ProcessSignal { pid, started, .. } | Action::ProcessNice { pid, started, .. } => {
                 process_refused(*pid, *started)
+            }
+            Action::WallpapersInstall(n) => {
+                crate::collections::installed(*n).map(|_| "that collection is installed already".to_string())
+            }
+            Action::WallpapersRemove(n) => {
+                crate::collections::installed(*n).is_none().then(|| "that collection is not installed".to_string())
             }
             _ => None,
         }
@@ -203,6 +220,19 @@ impl Action {
             Action::ProcessNice { pid, started, nice } => {
                 format!("Set the priority of {} to nice {nice} (-20 first, 19 last)", process_words(*pid, *started))
             }
+            Action::WallpapersInstall(n) => match crate::collections::offered(*n) {
+                Some(c) => format!(
+                    "Install Wallpapers {n}, \u{201c}{}\u{201d}: {} pictures, a {} MB download from Vergence's package repository",
+                    c.name,
+                    c.pictures.len(),
+                    c.megabytes
+                ),
+                None => format!("Install Wallpapers {n}"),
+            },
+            Action::WallpapersRemove(n) => match crate::collections::offered(*n) {
+                Some(c) => format!("Remove Wallpapers {n}, \u{201c}{}\u{201d}, from this machine", c.name),
+                None => format!("Remove Wallpapers {n} from this machine"),
+            },
         }
     }
 
@@ -214,6 +244,7 @@ impl Action {
                 format!("{} {pid} {started} {}", self.name(), signal.word())
             }
             Action::ProcessNice { pid, started, nice } => format!("{} {pid} {started} {nice}", self.name()),
+            Action::WallpapersInstall(n) | Action::WallpapersRemove(n) => format!("{} {n}", self.name()),
             _ => self.name().to_string(),
         }
     }
@@ -229,6 +260,8 @@ impl Action {
             Action::LoginWallpaperDefault => "login-wallpaper.default",
             Action::ProcessSignal { .. } => "process.signal",
             Action::ProcessNice { .. } => "process.nice",
+            Action::WallpapersInstall(_) => "wallpapers.install",
+            Action::WallpapersRemove(_) => "wallpapers.remove",
         }
     }
 }
@@ -266,6 +299,12 @@ fn shortened(s: &str, max: usize) -> String {
 /// A process number a program may name: a number above 1 (never init).
 fn pid_arg(s: &str) -> Result<u32, String> {
     s.parse::<u32>().ok().filter(|p| *p > 1 && *p < i32::MAX as u32).ok_or_else(|| "a process number".to_string())
+}
+
+/// A collection's number as a program may name it: digits only, 1 to
+/// collections::MAX_NUMBER (the package's name is made from it, never sent).
+fn collection_arg(s: &str) -> Result<u32, String> {
+    crate::collections::number_of(&format!("vergence-wallpapers-{s}")).ok_or_else(|| "a collection number".to_string())
 }
 
 /// Why vdm will not act on a process, if it will not: it has ended or is
@@ -467,6 +506,15 @@ mod tests {
         assert!(Action::parse(&w(&["process.signal", "42", "x", "quit"])).is_err());
         assert!(Action::parse(&w(&["process.nice", "42", "0", "-21"])).is_err());
         assert!(Action::parse(&w(&["process.nice", "42", "0", "20"])).is_err());
+        assert_eq!(Action::parse(&w(&["wallpapers.install", "1"])), Ok(Action::WallpapersInstall(1)));
+        assert_eq!(Action::parse(&w(&["wallpapers.remove", "7"])), Ok(Action::WallpapersRemove(7)));
+        // Only a collection this release offers is installed; nothing but a
+        // number names one.
+        assert!(Action::parse(&w(&["wallpapers.install", "99"])).is_err());
+        for bad in ["", "01", "1 x", "-1", "vergence", "1;rm", "1000"] {
+            assert!(Action::parse(&w(&["wallpapers.remove", bad])).is_err(), "{bad:?}");
+        }
+        assert!(Action::WallpapersInstall(1).describe().contains("Focal Point"));
         for s in Signal::ALL {
             assert_eq!(Signal::from_word(s.word()), Some(s));
         }

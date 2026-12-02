@@ -1229,6 +1229,8 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
                 Err(std::io::Error::last_os_error().to_string())
             }
         }
+        Action::WallpapersInstall(n) => wallpapers_job(*n, true),
+        Action::WallpapersRemove(n) => wallpapers_job(*n, false),
         Action::ProcessNice { pid, started, nice } => {
             if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
                 return Err(why);
@@ -1244,6 +1246,66 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             }
         }
     }
+}
+
+/// The wallpaper collection being installed or removed: its package
+/// manager's pid, the collection, and whether it installs.
+static WALL_JOB: std::sync::Mutex<Option<(i32, u32, bool)>> = std::sync::Mutex::new(None);
+
+/// A collection installed or removed by the system's package manager, as a
+/// child vdm does not wait for (a download may take minutes; vdm keeps
+/// answering): the loop reaps it and wallpapers_ended writes how it went.
+/// The package's name is made from the number (collections.rs); the command
+/// runs with a fixed PATH and no environment of the asker's.
+fn wallpapers_job(number: u32, install: bool) -> Result<String, String> {
+    use vergence_dm::collections;
+    let mut job = WALL_JOB.lock().unwrap_or_else(|e| e.into_inner());
+    if job.is_some() {
+        return Err("a wallpaper collection is being installed or removed already".into());
+    }
+    let _ = std::fs::remove_file(collections::RESULT_FILE);
+    let (prog, args) = collections::command(number, install);
+    let log_path = std::path::Path::new(paths::STATE_DIR).join("wallpapers.log");
+    let out = std::fs::OpenOptions::new().create(true).append(true).open(&log_path).map_err(|e| e.to_string())?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let child = std::process::Command::new(prog)
+        .args(&args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .stdin(std::process::Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .spawn()
+        .map_err(|e| format!("{prog}: {e}"))?;
+    // Reaped by the loop's waitpid, never by the Child.
+    *job = Some((child.id() as i32, number, install));
+    Ok(format!("{} Wallpapers {number}", if install { "installing" } else { "removing" }))
+}
+
+/// If `pid` was the collection's package manager: how it went, written to
+/// collections::RESULT_FILE for the Wallpaper page, and the words to log.
+fn wallpapers_ended(pid: i32, status: c_int) -> Option<String> {
+    use vergence_dm::collections;
+    let mut job = WALL_JOB.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, number, install) = job.filter(|(p, ..)| *p == pid)?;
+    *job = None;
+    let code = if status & 0x7f == 0 { (status >> 8) & 0xff } else { -1 };
+    // Whether the pictures are there decides, not the exit code alone (an
+    // install of a package already present may say so and fail).
+    let there = collections::installed(number).is_some();
+    let (what, words) = match (install, there) {
+        (true, true) => ("installed", format!("Wallpapers {number} is installed")),
+        (false, false) => ("removed", format!("Wallpapers {number} is removed")),
+        _ => {
+            ("failed", format!("the package manager ended with status {code}; see {}/wallpapers.log", paths::STATE_DIR))
+        }
+    };
+    let _ = std::fs::write(collections::RESULT_FILE, format!("{number} {what} {words}\n"));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(collections::RESULT_FILE, std::fs::Permissions::from_mode(0o644));
+    }
+    Some(format!("wallpapers: {words}"))
 }
 
 /// The most a login screen picture may be (an 8K JPEG is about 20 MB).
@@ -1913,6 +1975,10 @@ fn main() {
             }
             if pid == wifi_run.pid {
                 wifi_run.ended(status);
+                continue;
+            }
+            if let Some(words) = wallpapers_ended(pid, status) {
+                log(&words);
                 continue;
             }
             if pid == greeter_run.pid {

@@ -27,6 +27,8 @@
 #   share/vergence/defaults/desktop.toml     every account's defaults: wallpaper, the dock's apps, energy (data/defaults)
 #   share/vergence/zshrc                     the zsh setup a person's ~/.zshrc loads (data/shell; vergence-setup writes that ~/.zshrc)
 #   share/backgrounds/vergence/              Vergence's wallpapers (data/backgrounds, drawn by the project)
+#   share/vergence/wallpaper-previews/N/     small previews of the optional collections (data/wallpaper-previews; the
+#                                            collections are packages of their own, never installed by this script)
 #   share/vergence/icons/{places,kinds}/     Vergence's own icons for places and files (data/icons)
 #   share/icons/Vergence/                    the Vergence icon theme: our apps, places, kinds of files, and the pointers (drawn at install)
 #   libexec/vergence/ups-tile, vtile-demo  lab tiles on the dock from scripts (tools/lab; not with --no-lab, as packages)
@@ -97,6 +99,7 @@ fonts=$destdir$prefix/share/vergence/fonts
 syntax=$destdir$prefix/share/vergence/syntax
 defaults=$destdir$prefix/share/vergence/defaults
 backgrounds=$destdir$prefix/share/backgrounds/vergence
+previews=$destdir$prefix/share/vergence/wallpaper-previews
 # Vergence's own icons for places and kinds of files (tools/make-icons.py).
 ownicons=$destdir$prefix/share/vergence/icons
 # Vergence's pointers, an Xcursor theme (vergence-harness cursors).
@@ -138,7 +141,7 @@ if [ -n "$uninstall" ]; then
         [ -f /etc/sv/vdm/run ] && grep -q "$prefix/sbin/vdm" /etc/sv/vdm/run && rm -rf /etc/sv/vdm/run /etc/sv/vdm/log
     fi
     rm -f "$fonts"/InterVariable*.ttf "$fonts"/JetBrainsMono-Variable*.ttf "$fonts"/Liberation*.ttf "$fonts"/Inter-OFL.txt "$fonts"/JetBrainsMono-OFL.txt "$fonts"/Liberation-OFL.txt
-    rm -rf "$ownicons" "$cursortheme" "$backgrounds" "$syntax"
+    rm -rf "$ownicons" "$cursortheme" "$backgrounds" "$previews" "$syntax"
     rm -f "$defaults/desktop.toml"; rmdir "$defaults" 2>/dev/null || true
     rm -f "$destdir$prefix/share/vergence/zshrc"
     rmdir "$words" "$fonts" "$destdir$prefix/share/vergence" 2>/dev/null || true
@@ -225,6 +228,12 @@ for f in "$root"/data/syntax/*.toml; do install -m 644 "$f" "$syntax/"; done
 mkdir -p "$defaults" "$backgrounds"
 sed "s#@PREFIX@#$prefix#g" "$root/data/defaults/desktop.toml" > "$defaults/desktop.toml" && chmod 644 "$defaults/desktop.toml"
 for f in "$root"/data/backgrounds/*.svg; do install -m 644 "$f" "$backgrounds/"; done
+rm -rf "$previews"
+for d in "$root"/data/wallpaper-previews/*/; do
+    n=$(basename "$d")
+    mkdir -p "$previews/$n"
+    for f in "$d"*.jpg; do install -m 644 "$f" "$previews/$n/"; done
+done
 # The zsh setup (data/shell/zshrc), loaded by one line in a person's ~/.zshrc.
 install -m 644 "$root/data/shell/zshrc" "$destdir$prefix/share/vergence/zshrc"
 # Every app on the machine may use them (GTK, Qt, Firefox find fonts through
