@@ -82,6 +82,7 @@ fn list_of(p: Page) -> Option<procview::List> {
 const CMD_TREE: u32 = 30;
 const CMD_KERNEL: u32 = 31;
 const CMD_DETAILS: u32 = 32;
+const CMD_HTOP: u32 = 33;
 /// The graphs' share of the height above a list, at first.
 const SPLIT: f32 = 0.42;
 
@@ -228,6 +229,8 @@ struct Hardware {
     said_in: Arc<Mutex<Option<String>>>,
     waker: Option<Waker>,
     my_uid: u32,
+    /// Whether htop is installed (the View menu offers it).
+    htop: bool,
     /// The graphs' share of the height above a list, the window's height,
     /// and where a pull of the line between them started.
     split: f32,
@@ -280,6 +283,7 @@ impl Hardware {
             said_in: Arc::new(Mutex::new(None)),
             waker: None,
             my_uid: vergence_sysinfo::euid_of(std::process::id()).unwrap_or(u32::MAX),
+            htop: std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("htop").is_file())),
             proc_details: None,
             kinds: vergence_sysinfo::procs::Processes::new(&vergence_sysinfo::Topology::default()),
             split: SPLIT,
@@ -1359,6 +1363,11 @@ impl Program for Hardware {
         all.push(C::own(CMD_TREE, "View", "Tree View", "Ctrl+T").checked(self.tree));
         all.push(C::own(CMD_KERNEL, "View", "Kernel Threads", "Ctrl+K").checked(self.kernel));
         all.push(C::own(CMD_DETAILS, "View", "Process Details", "Ctrl+I").checked(self.show_details));
+        // htop, where it is installed: the terminal's process viewer, for
+        // what this list does not do.
+        if self.htop {
+            all.push(C::own(CMD_HTOP, "View", "Open in htop", ""));
+        }
         Some((false, all))
     }
 
@@ -1369,6 +1378,10 @@ impl Program for Hardware {
         } else if id == CMD_TREE {
             self.tree = !self.tree;
             window.redraw();
+        } else if id == CMD_HTOP {
+            if let Err(e) = std::process::Command::new("vergence-term").args(["-e", "htop"]).spawn() {
+                eprintln!("vergence-hw: vergence-term: {e}");
+            }
         } else if id == CMD_DETAILS {
             self.show_details = !self.show_details;
             self.read_details();
@@ -1400,7 +1413,15 @@ fn main() {
         println!("vergence-hw {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if let Err(e) = vergence_widgets::run(Hardware::new(), (980, 720)) {
+    let mut hw = Hardware::new();
+    // --page all (Force Quit's All Processes…), processors, memory, ...
+    if let Some(name) = std::env::args().skip_while(|a| a != "--page").nth(1) {
+        match PAGES.iter().find(|(_, n)| n.to_lowercase().starts_with(&name.to_lowercase())) {
+            Some(&(p, _)) => hw.page = p,
+            None => eprintln!("vergence-hw: no page {name:?}"),
+        }
+    }
+    if let Err(e) = vergence_widgets::run(hw, (980, 720)) {
         eprintln!("vergence-hw: {e}");
         std::process::exit(1);
     }

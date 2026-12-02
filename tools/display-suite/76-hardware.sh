@@ -60,6 +60,16 @@ scenario() {
     press "Process details"
     press Network
     check "$(yes_if "! found '* > scroll area:Processes'")" "Network shows no process list"
+    # Force Quit's All Processes… opens Hardware on All processes.
+    vctl spawn "env PATH=$TARGET:/usr/local/bin:/usr/bin:/bin $TARGET/vergence-quit" >/dev/null
+    i=0; while ! vctl windows | grep -q '"vergence-quit"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
+    sleep 1.5
+    q=$(vctl windows | grep '"vergence-quit"' | head -1 | cut -d' ' -f1)
+    n=$(vctl find "Force Quit > button:All processes" | head -1 | sed -E 's/.*#([0-9]+).*/\1/')
+    vctl act "$q" "$n" press >/dev/null
+    i=0; while [ "$(vctl windows | grep -c '"Hardware"')" -lt 2 ]; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
+    sleep 2
+    check "$(yes_if "[ \$(vctl windows | grep -c '\"Hardware\"') -ge 2 ] && vctl tree | grep -q 'button \"All processes\" = \"marked\"'")" "Force Quit's All Processes opens Hardware on All processes"
     # The whole screen, for the window with its bar.
     press Processors
     vctl pointer 2 2 >/dev/null; sleep 1

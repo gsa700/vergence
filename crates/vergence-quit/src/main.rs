@@ -33,6 +33,7 @@ enum Msg {
     Ask,
     Cancel,
     Quit,
+    AllProcesses,
 }
 
 /// What the bus thread mails back.
@@ -244,6 +245,12 @@ impl Program for ForceQuit {
                     .padding(Padding::hv(4.0, 14.0))
                     .name("Force Quit");
                 row(vec![
+                    // Everything else running, and more than ending it: the
+                    // Hardware app's process list.
+                    button(label("All Processes…").size(12.0))
+                        .padding(Padding::hv(4.0, 12.0))
+                        .on_press(Msg::AllProcesses)
+                        .name("All processes"),
                     label(self.status.clone()).size(11.0).dim().wrap().width(Length::FILL),
                     if self.picked.is_some() { quit.on_press(Msg::Ask) } else { quit },
                 ])
@@ -262,6 +269,11 @@ impl Program for ForceQuit {
 
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
+            Msg::AllProcesses => {
+                if let Err(e) = std::process::Command::new("vergence-hw").args(["--page", "all"]).spawn() {
+                    self.status = format!("Hardware did not start: {e}");
+                }
+            }
             Msg::Pick(key) => {
                 self.picked = Some(key);
                 self.asking = false;

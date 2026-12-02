@@ -336,6 +336,8 @@ if [ "$os" = Linux ]; then
     done
 fi
 command -v nc >/dev/null 2>&1 || echo "vctl: needs nc (Void: xbps-install openbsd-netcat)" >&2
+# Suggested, not needed: Hardware's View menu opens htop where it is installed.
+command -v htop >/dev/null 2>&1 || echo "htop: suggested, for the terminal (Void: xbps-install htop; FreeBSD: pkg install htop); Hardware's View menu opens it"
 if [ -f "$state/login-screen" ]; then
     echo "start: choose Vergence at the login screen, or 'vergence' from a text console"
 else
