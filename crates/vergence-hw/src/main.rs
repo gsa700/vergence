@@ -18,13 +18,12 @@ use std::time::Duration;
 
 use vergence_scene::{Color, Point, Rect};
 use vergence_sysinfo::{
-    CoreKind, CpuDetails, DiskIo, FileSystem, GpuDetails, Machine, Memory, Temp, Ticks, Topology, bytes_text,
+    CoreKind, CpuDetails, DiskIo, FileSystem, GpuDetails, Memory, Temp, Ticks, Topology, bytes_text,
 };
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::chart::{chart, meter};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, column, drawing, label, panel,
-    row, rule, scroll, space, vrule,
+    Align, Element, Length, Padding, Program, Theme, Waker, Window, column, drawing, label, panel, row, rule, scroll,
 };
 
 const APP_ID: &str = "vergence-hw";
@@ -40,7 +39,6 @@ const TILE_PAD: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
-    Computer,
     Processors,
     Memory,
     Storage,
@@ -49,8 +47,9 @@ enum Page {
     Power,
 }
 
-const PAGES: [(Page, &str); 7] = [
-    (Page::Computer, "This computer"),
+// The machine's summary (name, system, board, firmware) is Settings ›
+// About's; these are the pages beyond it, as tabs across the top.
+const PAGES: [(Page, &str); 6] = [
     (Page::Processors, "Processors"),
     (Page::Memory, "Memory"),
     (Page::Storage, "Storage"),
@@ -58,6 +57,9 @@ const PAGES: [(Page, &str); 7] = [
     (Page::Graphics, "Graphics"),
     (Page::Power, "Power"),
 ];
+
+/// The View menu's commands: one per page, after About's 1.
+const CMD_PAGE: u32 = 10;
 
 #[derive(Debug, Clone)]
 enum Msg {
@@ -73,8 +75,6 @@ fn push(h: &mut VecDeque<f64>, v: f64) {
 
 struct Hardware {
     page: Page,
-    host: String,
-    system: String,
     model: String,
     mhz: Option<u32>,
     ticks: Vec<Ticks>,
@@ -84,10 +84,9 @@ struct Hardware {
     thread_hist: Vec<VecDeque<f64>>,
     /// The chip's shape (read once: cores do not move).
     topo: Topology,
-    /// What the processor and the machine are (read once) and each GPU's
+    /// What the processor is (read once) and each GPU's
     /// details (read only while the Graphics page shows: mind the battery).
     details: CpuDetails,
-    machine: Machine,
     gpu_info: Vec<GpuDetails>,
     temps: Vec<Temp>,
     mem: Memory,
@@ -107,12 +106,9 @@ struct Hardware {
 
 impl Hardware {
     fn new() -> Hardware {
-        let (host, system) = vergence_sysinfo::system();
         let desktop = vergence_config::effective_text_with(vergence_widgets::prefs::desktop_path().as_deref());
         let mut h = Hardware {
-            page: Page::Computer,
-            host,
-            system,
+            page: Page::Processors,
             model: String::new(),
             mhz: None,
             ticks: Vec::new(),
@@ -121,7 +117,6 @@ impl Hardware {
             thread_hist: Vec::new(),
             topo: vergence_sysinfo::topology(),
             details: CpuDetails::default(),
-            machine: vergence_sysinfo::machine(),
             gpu_info: Vec::new(),
             temps: Vec::new(),
             mem: Memory::default(),
@@ -240,25 +235,13 @@ impl Hardware {
         Topology { sections: vec![vergence_sysinfo::Section { kind: CoreKind::Plain, clusters }] }
     }
 
-    fn board_text(&self) -> String {
-        let m = &self.machine;
-        let t = format!("{} {}", m.board_maker, m.board);
-        if t.trim().is_empty() { "—".into() } else { t.trim().to_string() }
-    }
-
-    /// "American Megatrends Inc. 1201, 2024-03-15" (the firmware's date
-    /// comes as MM/DD/YYYY).
-    fn firmware_text(&self) -> String {
-        let m = &self.machine;
-        let date = match m.bios_date.split('/').collect::<Vec<_>>()[..] {
-            [mm, dd, yyyy] if yyyy.len() == 4 => format!("{yyyy}-{mm}-{dd}"),
-            _ => m.bios_date.clone(),
-        };
-        let mut t = format!("{} {}", m.bios_vendor, m.bios).trim().to_string();
-        if !date.is_empty() {
-            t = format!("{t}, {date}");
-        }
-        if t.is_empty() { "—".into() } else { t }
+    /// The pages this machine has: Power only with a battery or a mains
+    /// reading.
+    fn pages(&self) -> Vec<(Page, &'static str)> {
+        PAGES
+            .into_iter()
+            .filter(|&(p, _)| p != Page::Power || !self.power.batteries.is_empty() || self.power.on_mains.is_some())
+            .collect()
     }
 
     /// CPU-Z's first page, as far as any user may read it.
@@ -476,33 +459,6 @@ impl Hardware {
     fn page_view(&self, t: &Theme) -> Vec<Element<Msg>> {
         let cpu_now = self.cpu_hist.back().copied().unwrap_or(0.0);
         match self.page {
-            Page::Computer => {
-                vec![self.group(
-                    t,
-                    None,
-                    vec![
-                            Hardware::line("Name", self.host.clone()),
-                            Hardware::line("System", self.system.clone()),
-                            Hardware::line(
-                                "Processor",
-                                if self.model.is_empty() { "—".into() } else { self.model.clone() },
-                            ),
-                            Hardware::line("Cores", self.cores_text()),
-                            Hardware::line("Memory", bytes_text(self.mem.total)),
-                            Hardware::line("Computer", self.machine.name()),
-                            Hardware::line("Board", self.board_text()),
-                            Hardware::line("Firmware", self.firmware_text()),
-                            Hardware::line(
-                                "Graphics",
-                                self.gpus
-                                    .iter()
-                                    .map(|g| format!("{} ({})", g.vendor, g.driver))
-                                    .collect::<Vec<_>>()
-                                    .join(", "),
-                            ),
-                        ],
-                )]
-            }
             Page::Processors => {
                 let mut v = vec![self.group(
                     t,
@@ -927,45 +883,21 @@ impl Program for Hardware {
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
-        let mut side: Vec<Element<Msg>> = Vec::new();
-        for (p, name) in PAGES {
-            if p == Page::Power && self.power.batteries.is_empty() && self.power.on_mains.is_none() {
-                continue;
-            }
-            let here = p == self.page;
-            side.push(
-                button(label(name).width(Length::FILL))
-                    .look(if here { ButtonLook::Accent } else { ButtonLook::Plain })
-                    .padding(Padding::hv(6.0, 10.0))
-                    .on_press(Msg::Go(p))
-                    .width(Length::FILL)
-                    .name(name),
-            );
-        }
-        let sidebar = panel(column(side).spacing(2.0).width(Length::FILL))
-            .color(t.sidebar)
-            .padding(Padding { top: 12.0 + t.top, bottom: 12.0, left: 10.0, right: 10.0 })
-            .radius(0.0)
-            .width(Length::Fixed(190.0))
-            .height(Length::FILL);
-        let title = PAGES.iter().find(|(p, _)| *p == self.page).map_or("", |(_, n)| n);
-        let mut all = vec![label(title).size(18.0).weight(700)];
-        all.extend(self.page_view(t));
+        use vergence_widgets::toolbar::{flexible, tabs, toolbar};
+        let pages = self.pages();
+        let chosen = pages.iter().position(|(p, _)| *p == self.page).unwrap_or(0);
+        let bar = toolbar(
+            vec![flexible(), tabs(pages.iter().map(|&(p, n)| (n, Msg::Go(p))).collect(), chosen, t), flexible()],
+            t,
+        );
+        let title = pages.get(chosen).map_or("", |&(_, n)| n);
         let page = scroll(
-            panel(column(all).spacing(16.0).width(Length::FILL))
-                .padding(Padding { top: 18.0 + t.top, bottom: 22.0, left: 22.0, right: 22.0 })
+            panel(column(self.page_view(t)).spacing(16.0).width(Length::FILL))
+                .padding(Padding { top: 16.0, bottom: 22.0, left: 22.0, right: 22.0 })
                 .width(Length::FILL),
         )
         .name(title);
-        row(vec![
-            sidebar,
-            vrule().color(t.line),
-            page.width(Length::FILL).height(Length::FILL),
-            space().width(Length::Fixed(0.0)),
-        ])
-        .width(Length::FILL)
-        .height(Length::FILL)
-        .into()
+        column(vec![bar, page.width(Length::FILL).height(Length::FILL)]).width(Length::FILL).height(Length::FILL)
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
@@ -991,13 +923,21 @@ impl Program for Hardware {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        Some((false, vec![C::role(1, Role::About).labeled("About Vergence")]))
+        let mut all = vec![C::role(1, Role::About).labeled("About Vergence")];
+        for (i, (p, name)) in self.pages().into_iter().enumerate() {
+            let keys = if i < 9 { format!("Ctrl+{}", i + 1) } else { String::new() };
+            all.push(C::own(CMD_PAGE + i as u32, "View", name, &keys).checked(p == self.page));
+        }
+        Some((false, all))
     }
 
-    fn command(&mut self, id: u32, _window: &mut Window) {
+    fn command(&mut self, id: u32, window: &mut Window) {
         // A core app: its version is Vergence's, in Settings › About.
         if id == 1 {
             vergence_widgets::about::open_vergence_about();
+        } else if let Some((p, _)) = id.checked_sub(CMD_PAGE).and_then(|i| self.pages().get(i as usize).copied()) {
+            self.page = p;
+            window.redraw();
         }
     }
 
@@ -1006,11 +946,11 @@ impl Program for Hardware {
     }
 
     fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style { kind: vergence_ui::WinKind::Sidebar, min: (640.0, 420.0), ..Default::default() }
+        vergence_ui::Style { min: (640.0, 420.0), ..Default::default() }
     }
 
     fn bar(&self) -> Option<vergence_ui::Bar> {
-        Some(vergence_ui::Bar::Tools { buttons: Vec::new(), from: 190.0 })
+        Some(vergence_ui::Bar::Plain)
     }
 }
 

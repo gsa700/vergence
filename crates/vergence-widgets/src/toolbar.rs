@@ -367,6 +367,38 @@ pub fn flexible<M: 'static>() -> Element<M> {
     space().width(Length::FILL)
 }
 
+/// Tabs: the window's sections as words side by side, joined in one
+/// rounded frame, the chosen one in the accent (a window's pages, where a
+/// sidebar would take too much room). Each is named by its word for the
+/// screen reader; the chosen one is said to be marked.
+pub fn tabs<M: Clone + 'static>(items: Vec<(&str, M)>, chosen: usize, t: &Theme) -> Element<M> {
+    let n = items.len();
+    let cells: Vec<Element<M>> = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, (word, m))| {
+            let b = button(crate::label(word).size(13.0))
+                .look(if i == chosen { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .padding(Padding::hv(4.0, 14.0))
+                .height(Length::Fixed(TOOL - 4.0))
+                .on_press(m)
+                .name(word);
+            if i == chosen { b.value("marked") } else { b }
+        })
+        .collect();
+    let mut joined = Vec::with_capacity(n * 2);
+    for (i, c) in cells.into_iter().enumerate() {
+        joined.push(c);
+        if i + 1 < n {
+            joined.push(space().width(Length::Fixed(2.0)));
+        }
+    }
+    panel(row(joined).align(Align::Center))
+        .edge(Color { a: if t.dark { 60 } else { 40 }, ..t.text }, 1.0)
+        .radius(8.0)
+        .padding(Padding::all(2.0))
+}
+
 /// The strip itself, the first thing in a window that draws under its bar
 /// (`Program::under_bar`): reaching up under the bar by `t.top`, so its
 /// color and the bar's frost are one band, then `HEIGHT` of tools.
