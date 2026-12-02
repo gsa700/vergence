@@ -627,13 +627,19 @@ impl Pulse {
             .find(|(p, _)| p.name == port)
             .map(|(_, f)| f.name.clone())
             .ok_or_else(unknown)?;
+        // The card's sinks before: the old one may linger a moment after
+        // the switch, and must not be taken for the new one.
+        let before: Vec<u32> = self.sinks()?.into_iter().filter(|s| s.card == card.index).map(|s| s.index).collect();
         self.ask(SET_CARD_PROFILE, |t| {
             t.u32(card.index).str(None).str(Some(&profile));
         })?;
-        // The new sink comes as the server builds it: a moment.
+        // The new sink comes as the server builds it: a moment. The one
+        // with the chosen port, else any new one on the card.
         let start = std::time::Instant::now();
         let sink = loop {
-            let found = self.sinks()?.into_iter().find(|s| s.card == card.index);
+            let fresh: Vec<Sink> =
+                self.sinks()?.into_iter().filter(|s| s.card == card.index && !before.contains(&s.index)).collect();
+            let found = fresh.iter().find(|s| s.port_name.as_deref() == Some(port)).or_else(|| fresh.first()).cloned();
             match found {
                 Some(s) => break s,
                 None if start.elapsed() > Duration::from_secs(3) => {
