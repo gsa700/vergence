@@ -6,6 +6,20 @@ these things on a machine by hand today; a package (an xbps template, a
 FreeBSD port, a Fedora spec) has to do the same through its own means:
 dependencies, files it owns, and steps after installing.
 
+## Void: the signed package repository
+
+Test builds are published as a signed xbps repository at
+https://gsa700.github.io/vergence-repo/current (`vergence` and the
+`wpewebkit` its browser uses). xbps asks to import the signing key the first
+time; the key's fingerprint is stated here, apart from the repository, so a
+repository that was tampered with cannot also change what to check it
+against:
+
+    20:9f:56:80:a5:63:e3:f1:dd:71:07:76:fb:a9:f2:02
+
+A key change is announced here first; an import prompt with any other
+fingerprint should be declined.
+
 ## FreeBSD: the package
 
 `tools/freebsd/make-pkg.sh` makes `dist/vergence-<version>.pkg` from a
