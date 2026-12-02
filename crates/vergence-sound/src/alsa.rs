@@ -261,6 +261,7 @@ impl Sound for Alsa {
                     volume,
                     adjustable,
                     muted,
+                    locked: false,
                     default: (card, dev) == default,
                 });
             }

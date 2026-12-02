@@ -40,6 +40,11 @@ pub struct Output {
     /// Whether the volume can be set here (an HDMI output's is the monitor's).
     pub adjustable: bool,
     pub muted: bool,
+    /// Volume and mute both fixed at full: a digital output (optical
+    /// S/PDIF) sends the music untouched and the receiving device's knob is
+    /// the only one (the session's sound server locks it; see
+    /// vergence-server's soundserver.rs). Implies not [`Output::adjustable`].
+    pub locked: bool,
     /// Where sound goes when a program does not choose.
     pub default: bool,
 }
@@ -52,7 +57,9 @@ pub trait Sound {
     /// 0 to 100; more is taken as 100.
     fn set_volume(&mut self, id: &str, volume: u8) -> io::Result<()>;
     fn set_muted(&mut self, id: &str, muted: bool) -> io::Result<()>;
-    /// Where sound goes from now on. On FreeBSD this needs root.
+    /// Where sound goes from now on. On FreeBSD this needs root. An output
+    /// the system offers but has not opened yet (a card's other profile)
+    /// is opened first.
     fn set_default(&mut self, id: &str) -> io::Result<()>;
     /// A test tone ([`tone_samples`]) on the output, in a stream of
     /// `channels` channels, heard on those numbered in `on` (from 1).

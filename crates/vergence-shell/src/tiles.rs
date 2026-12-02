@@ -116,6 +116,8 @@ pub struct SoundNow {
     pub volume: u8,
     pub muted: bool,
     pub adjustable: bool,
+    /// Volume and mute both fixed (a digital output): no controls.
+    pub locked: bool,
 }
 
 /// The Sound tile: the volume, or Muted; the card has the output, a
@@ -131,7 +133,9 @@ pub fn sound(now: Option<&SoundNow>) -> Option<Tile> {
             kind: ControlKind::Slider { value: o.volume as f64, min: 0.0, max: 100.0, step: 5.0 },
         });
     }
-    controls.push(Control { id: "mute".into(), label: "Mute".into(), kind: ControlKind::Switch(o.muted) });
+    if !o.locked {
+        controls.push(Control { id: "mute".into(), label: "Mute".into(), kind: ControlKind::Switch(o.muted) });
+    }
     Some(Tile {
         id: "sound".into(),
         value: if o.muted {
@@ -465,7 +469,7 @@ mod tests {
 
     #[test]
     fn the_sound_tile_says_the_volume_or_muted() {
-        let mut o = SoundNow { name: "Speakers".into(), volume: 65, muted: false, adjustable: true };
+        let mut o = SoundNow { name: "Speakers".into(), volume: 65, muted: false, adjustable: true, locked: false };
         let t = sound(Some(&o)).unwrap();
         assert_eq!((t.value.as_str(), t.label.as_str(), t.card.controls.len()), ("65%", "Sound", 2));
         o.muted = true;
@@ -474,6 +478,9 @@ mod tests {
         o.muted = false;
         let t = sound(Some(&o)).unwrap();
         assert_eq!((t.value.as_str(), t.card.controls.len()), ("On", 1), "only mute where the device sets the volume");
+        o.locked = true;
+        let t = sound(Some(&o)).unwrap();
+        assert_eq!((t.value.as_str(), t.card.controls.len()), ("On", 0), "nothing to set on a locked output");
         assert!(sound(None).is_none());
     }
 

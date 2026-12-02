@@ -60,7 +60,13 @@ impl App {
         if let Some(o) = self.sound_outputs.iter().find(|o| o.default) {
             let (vol_id, mute_id, tone_id) = (o.id.clone(), o.id.clone(), o.id.clone());
             let twin = label_for(o);
-            let volume = if o.adjustable {
+            let volume = if o.locked {
+                setting(
+                    "Volume",
+                    "Fixed at full: the music goes out untouched. Set the level on the device it plays into.",
+                    space(),
+                )
+            } else if o.adjustable {
                 setting(
                     "Volume",
                     &format!("{}%", o.volume),
@@ -72,31 +78,32 @@ impl App {
             } else {
                 setting("Volume", "Set on the monitor or device itself.", space())
             };
-            groups.push(self.group(
-                Some(&o.name),
-                vec![
-                    setting(
-                        "Sound goes here",
-                        if twin.is_empty() { "Programs that do not choose play here." } else { twin.as_str() },
-                        space(),
-                    ),
-                    volume,
-                    setting(
-                        "Mute",
-                        "",
-                        switch(o.muted, move |on| Message::SoundMute(mute_id.clone(), on))
-                            .name(&format!("Mute {}", o.name)),
-                    ),
-                    setting(
-                        "Test sound",
-                        "A short tone, quiet.",
-                        button(label("Play").size(12.0))
-                            .padding(Padding::hv(4.0, 12.0))
-                            .on_press(Message::SoundTone(tone_id))
-                            .name(&format!("Test {}", o.name)),
-                    ),
-                ],
+            let mut rows = vec![
+                setting(
+                    "Sound goes here",
+                    if twin.is_empty() { "Programs that do not choose play here." } else { twin.as_str() },
+                    space(),
+                ),
+                volume,
+            ];
+            // A locked output has no mute either: the device's own knob does it.
+            if !o.locked {
+                rows.push(setting(
+                    "Mute",
+                    "",
+                    switch(o.muted, move |on| Message::SoundMute(mute_id.clone(), on))
+                        .name(&format!("Mute {}", o.name)),
+                ));
+            }
+            rows.push(setting(
+                "Test sound",
+                "A short tone, quiet.",
+                button(label("Play").size(12.0))
+                    .padding(Padding::hv(4.0, 12.0))
+                    .on_press(Message::SoundTone(tone_id))
+                    .name(&format!("Test {}", o.name)),
             ));
+            groups.push(self.group(Some(&o.name), rows));
         }
         let others: Vec<Element<Message>> = self
             .sound_outputs

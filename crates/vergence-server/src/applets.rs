@@ -42,7 +42,7 @@ impl Live {
 fn sound_now() -> Option<tiles::SoundNow> {
     let mut s = vergence_sound::open()?;
     let o = s.outputs().ok()?.into_iter().find(|o| o.default)?;
-    Some(tiles::SoundNow { name: o.name, volume: o.volume, muted: o.muted, adjustable: o.adjustable })
+    Some(tiles::SoundNow { name: o.name, volume: o.volume, muted: o.muted, adjustable: o.adjustable, locked: o.locked })
 }
 
 fn read(tx: channel::Sender<Found>, live: Live) {

@@ -43,6 +43,8 @@ impl Server {
             return tracing::debug!("volume key: no default output");
         };
         let result = match step {
+            // A locked output (digital): the keys only say so.
+            _ if out.locked => Ok(()),
             0 => sound.set_muted(&out.id, !out.muted),
             _ if !out.adjustable => Ok(()),
             s => sound
@@ -55,6 +57,8 @@ impl Server {
         let now = sound.outputs().ok().and_then(|o| o.into_iter().find(|o| o.id == out.id)).unwrap_or(out);
         let summary = if now.muted {
             "Muted".to_string()
+        } else if now.locked {
+            "Volume is fixed; set it on the receiving device".to_string()
         } else if now.adjustable {
             format!("Volume {}%", now.volume)
         } else {

@@ -9,7 +9,19 @@
 //!   socket. The cookie (`~/.config/pulse/cookie`) is sent when there is
 //!   one; pipewire-pulse does not ask for it.
 //! - **Outputs** are the server's sinks: a sink's active port names it
-//!   ("Speakers", "Headphones"), its description says the rest.
+//!   ("Speakers", "Headphones"), its description says the rest. A card
+//!   plays through one profile at a time, so an output on another profile
+//!   has no sink (optical S/PDIF while the card plays to HDMI): the cards'
+//!   output ports not in their active profile are listed too, unless the
+//!   port says nothing is plugged in (the clutter: unplugged jacks, a
+//!   monitor's spare HDMI pins). A port that cannot tell (optical has no
+//!   jack sense) is listed. Choosing one switches its card to the best
+//!   profile that has it (`SET_CARD_PROFILE`), then makes the new sink the
+//!   default; the server remembers both.
+//! - **A locked sink** (`channelmix.lock-volumes`, set on digital outputs by
+//!   the session's WirePlumber rule) plays at full volume whatever is asked
+//!   of it; the level the server reports for it is stale, so it is shown
+//!   as fixed and never set.
 //! - **Volume** is the sink's, one value for every channel; 100 is the
 //!   server's normal volume (no boost past it here). **Mute** and **the
 //!   default** are the server's own (`SET_SINK_MUTE`, `SET_DEFAULT_SINK`),
@@ -55,6 +67,18 @@ const CORK_PLAYBACK_STREAM: u32 = 41;
 const FLUSH_PLAYBACK_STREAM: u32 = 42;
 const SET_DEFAULT_SINK: u32 = 44;
 const REQUEST: u32 = 61;
+const GET_CARD_INFO_LIST: u32 = 89;
+const SET_CARD_PROFILE: u32 = 90;
+const SET_SINK_PORT: u32 = 96;
+
+/// A port's availability (pa_port_available_t): plugged in or not, or no
+/// way to tell.
+const PORT_NO: u32 = 1;
+/// A port's direction (pa_direction_t).
+const DIRECTION_OUTPUT: u8 = 1;
+/// What an output on a card's other profile is called in an [`Output`]'s id:
+/// `port:<card name>:<port name>`.
+const PORT_ID: &str = "port:";
 
 /// Signed 16-bit little-endian samples (PA_SAMPLE_S16LE).
 const S16LE: u8 = 3;
@@ -289,6 +313,12 @@ pub(crate) struct Sink {
     pub(crate) muted: bool,
     /// The active port's description ("Speakers", "Headphones").
     pub(crate) port: Option<String>,
+    /// The active port's name ("iec958-stereo-output").
+    pub(crate) port_name: Option<String>,
+    /// The card it plays on (INVALID for one on no card).
+    pub(crate) card: u32,
+    /// Volume and mute locked (`channelmix.lock-volumes`).
+    pub(crate) locked: bool,
 }
 
 /// One sink's entry, from where it starts in a reply.
@@ -300,8 +330,10 @@ pub(crate) fn read_sink(g: &mut Get) -> io::Result<Sink> {
     let volume = g.cvolume()?;
     let muted = g.bool()?;
     g.skip_n(5)?; // monitor source and its name, latency, driver, flags
-    g.skip_n(2)?; // (13) properties, configured latency
-    g.skip_n(4)?; // (15) base volume, state, volume steps, card
+    let props = g.props()?; // (13)
+    let locked = props.iter().any(|(k, v)| k == "channelmix.lock-volumes" && v == "true");
+    g.skip_n(4)?; // configured latency, (15) base volume, state, volume steps
+    let card = g.u32()?;
     // (16) ports: name, description, priority, (24) available; the active one's name.
     let ports = g.u32()?;
     let mut list = Vec::new();
@@ -312,11 +344,104 @@ pub(crate) fn read_sink(g: &mut Get) -> io::Result<Sink> {
         list.push((pname, pdesc));
     }
     let active = g.str()?;
-    let port = active.and_then(|a| list.into_iter().find(|(n, _)| *n == a).map(|(_, d)| d)).filter(|d| !d.is_empty());
+    let port =
+        active.as_ref().and_then(|a| list.into_iter().find(|(n, _)| n == a).map(|(_, d)| d)).filter(|d| !d.is_empty());
     // (21) formats.
     let formats = g.u8()?;
     g.skip_n(formats as usize)?;
-    Ok(Sink { index, name, description, volume, muted, port })
+    Ok(Sink { index, name, description, volume, muted, port, port_name: active, card, locked })
+}
+
+/// A card's profile, as the card list gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Profile {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) priority: u32,
+    pub(crate) available: bool,
+}
+
+/// A card's port.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Port {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) available: u32,
+    pub(crate) output: bool,
+    /// The profiles that have it, by name.
+    pub(crate) profiles: Vec<String>,
+}
+
+/// A card as the list gives it (protocol version 32).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Card {
+    pub(crate) index: u32,
+    pub(crate) name: String,
+    /// What people call it ("Built-in Audio").
+    pub(crate) description: String,
+    pub(crate) profiles: Vec<Profile>,
+    pub(crate) active: String,
+    pub(crate) ports: Vec<Port>,
+}
+
+/// One card's entry, from where it starts in a reply.
+pub(crate) fn read_card(g: &mut Get) -> io::Result<Card> {
+    let index = g.u32()?;
+    let name = g.str()?.unwrap_or_default();
+    g.skip_n(2)?; // owner module, driver
+    let n = g.u32()?;
+    let mut profiles = Vec::new();
+    for _ in 0..n {
+        let pname = g.str()?.unwrap_or_default();
+        let description = g.str()?.unwrap_or_default();
+        g.skip_n(2)?; // sinks, sources
+        let priority = g.u32()?;
+        let available = g.u32()? != 0; // (29)
+        profiles.push(Profile { name: pname, description, priority, available });
+    }
+    let active = g.str()?.unwrap_or_default();
+    let props = g.props()?;
+    let description = props.iter().find(|(k, _)| k == "device.description").map(|(_, v)| v.clone()).unwrap_or_default();
+    // (26) ports.
+    let n = g.u32()?;
+    let mut ports = Vec::new();
+    for _ in 0..n {
+        let pname = g.str()?.unwrap_or_default();
+        let pdesc = g.str()?.unwrap_or_default();
+        g.skip()?; // priority
+        let available = g.u32()?;
+        let output = g.u8()? == DIRECTION_OUTPUT;
+        g.skip()?; // properties
+        let m = g.u32()?;
+        let names = (0..m).map(|_| g.str().map(Option::unwrap_or_default)).collect::<io::Result<Vec<_>>>()?;
+        g.skip()?; // (27) latency offset
+        ports.push(Port { name: pname, description: pdesc, available, output, profiles: names });
+    }
+    Ok(Card { index, name, description, profiles, active, ports })
+}
+
+/// The outputs a card offers beyond its active profile: (port, the profile
+/// to switch to), the port's best available profile by priority. Ports
+/// that say nothing is plugged in are left out; so is the profile in use
+/// (its outputs are sinks already).
+pub(crate) fn other_outputs(card: &Card) -> Vec<(&Port, &Profile)> {
+    card.ports
+        .iter()
+        .filter(|p| p.output && p.available != PORT_NO && !p.profiles.contains(&card.active))
+        .filter_map(|p| {
+            let best = card
+                .profiles
+                .iter()
+                .filter(|f| f.available && f.name != card.active && p.profiles.contains(&f.name))
+                .max_by_key(|f| f.priority)?;
+            Some((p, best))
+        })
+        .collect()
+}
+
+/// A locked output's refusal.
+fn fixed() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "this output's volume is fixed; set it on the receiving device")
 }
 
 /// 0..100 from a sink's channel volumes (their mean against the normal).
@@ -480,6 +605,54 @@ impl Pulse {
         Ok(out)
     }
 
+    pub(crate) fn cards(&mut self) -> io::Result<Vec<Card>> {
+        let r = self.ask(GET_CARD_INFO_LIST, |_| {})?;
+        let mut g = Get::new(&r);
+        let mut out = Vec::new();
+        while !g.done() {
+            out.push(read_card(&mut g)?);
+        }
+        Ok(out)
+    }
+
+    /// An output on a card's other profile made the default: the card
+    /// switched to the profile, the port chosen on its new sink if the sink
+    /// has others, the sink made the default.
+    fn open_port(&mut self, id: &str) -> io::Result<()> {
+        let unknown = || io::Error::new(io::ErrorKind::NotFound, format!("no output {id}"));
+        let (card_name, port) = id.strip_prefix(PORT_ID).and_then(|r| r.split_once(':')).ok_or_else(unknown)?;
+        let card = self.cards()?.into_iter().find(|c| c.name == card_name).ok_or_else(unknown)?;
+        let profile = other_outputs(&card)
+            .into_iter()
+            .find(|(p, _)| p.name == port)
+            .map(|(_, f)| f.name.clone())
+            .ok_or_else(unknown)?;
+        self.ask(SET_CARD_PROFILE, |t| {
+            t.u32(card.index).str(None).str(Some(&profile));
+        })?;
+        // The new sink comes as the server builds it: a moment.
+        let start = std::time::Instant::now();
+        let sink = loop {
+            let found = self.sinks()?.into_iter().find(|s| s.card == card.index);
+            match found {
+                Some(s) => break s,
+                None if start.elapsed() > Duration::from_secs(3) => {
+                    return Err(io::Error::other(format!("{card_name} took profile {profile} but made no output")));
+                }
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
+        if sink.port_name.as_deref() != Some(port) {
+            self.ask(SET_SINK_PORT, |t| {
+                t.u32(sink.index).str(None).str(Some(port));
+            })?;
+        }
+        self.ask(SET_DEFAULT_SINK, |t| {
+            t.str(Some(&sink.name));
+        })?;
+        Ok(())
+    }
+
     fn sink(&mut self, name: &str) -> io::Result<Sink> {
         let r = self.ask(GET_SINK_INFO, |t| {
             t.u32(INVALID).str(Some(name));
@@ -495,23 +668,44 @@ impl Sound for Pulse {
 
     fn outputs(&mut self) -> io::Result<Vec<Output>> {
         let (_, _, default) = self.server_info()?;
-        Ok(self
+        let mut out: Vec<Output> = self
             .sinks()?
             .into_iter()
             .map(|s| Output {
                 name: s.port.clone().unwrap_or_else(|| s.description.clone()),
                 detail: s.description.clone(),
-                volume: percent(&s.volume),
-                adjustable: true,
-                muted: s.muted,
+                // A locked sink plays at full; what the server says of it is stale.
+                volume: if s.locked { 100 } else { percent(&s.volume) },
+                adjustable: !s.locked,
+                muted: s.muted && !s.locked,
+                locked: s.locked,
                 default: s.name == default,
                 id: s.name,
             })
-            .collect())
+            .collect();
+        // A server without cards to list (PulseAudio's null sink only) is no error.
+        for card in self.cards().unwrap_or_default() {
+            for (port, profile) in other_outputs(&card) {
+                out.push(Output {
+                    id: format!("{PORT_ID}{}:{}", card.name, port.name),
+                    name: port.description.clone(),
+                    detail: format!("{} {}", card.description, profile.description).trim().to_string(),
+                    volume: 0,
+                    adjustable: false,
+                    muted: false,
+                    locked: false,
+                    default: false,
+                });
+            }
+        }
+        Ok(out)
     }
 
     fn set_volume(&mut self, id: &str, volume: u8) -> io::Result<()> {
         let s = self.sink(id)?;
+        if s.locked {
+            return Err(fixed());
+        }
         let v = (volume.min(100) as u64 * NORM as u64 / 100) as u32;
         let channels = s.volume.len().clamp(1, 32) as u8;
         self.ask(SET_SINK_VOLUME, |t| {
@@ -522,6 +716,9 @@ impl Sound for Pulse {
 
     fn set_muted(&mut self, id: &str, muted: bool) -> io::Result<()> {
         let s = self.sink(id)?;
+        if s.locked {
+            return Err(fixed());
+        }
         self.ask(SET_SINK_MUTE, |t| {
             t.u32(s.index).str(None).bool(muted);
         })?;
@@ -529,6 +726,9 @@ impl Sound for Pulse {
     }
 
     fn set_default(&mut self, id: &str) -> io::Result<()> {
+        if id.starts_with(PORT_ID) {
+            return self.open_port(id);
+        }
         self.ask(SET_DEFAULT_SINK, |t| {
             t.str(Some(id));
         })?;
@@ -684,6 +884,111 @@ mod tests {
             let mut g = Get::new(&bytes);
             while g.skip().is_ok() && !g.done() {}
         }
+    }
+
+    /// A card entry as pipewire-pulse sends it at version 32: a desktop board's
+    /// Realtek ALC897, playing to HDMI, with the optical out unplugged as
+    /// far as it can tell (no jack sense) and the analog jacks empty.
+    fn card_bytes(active: &str) -> Vec<u8> {
+        let mut t = Put::default();
+        t.u32(2).str(Some("alsa_card.pci-0000_00_1f.3")).u32(INVALID).str(Some("alsa"));
+        let profiles = [
+            ("off", "Off", 0, true),
+            ("output:analog-stereo", "Analog Stereo Output", 6500, false),
+            (
+                "output:hdmi-stereo+input:analog-stereo",
+                "Digital Stereo (HDMI) Output + Analog Stereo Input",
+                5965,
+                true,
+            ),
+            ("output:hdmi-stereo", "Digital Stereo (HDMI) Output", 5900, true),
+            ("output:hdmi-stereo-extra1", "Digital Stereo (HDMI 2) Output", 5700, false),
+            (
+                "output:iec958-stereo+input:analog-stereo",
+                "Digital Stereo (IEC958) Output + Analog Stereo Input",
+                5565,
+                true,
+            ),
+            ("output:iec958-stereo", "Digital Stereo (IEC958) Output", 5500, true),
+            ("pro-audio", "Pro Audio", 1, true),
+        ];
+        t.u32(profiles.len() as u32);
+        for (name, desc, prio, avail) in profiles {
+            t.str(Some(name)).str(Some(desc)).u32(1).u32(0).u32(prio).u32(avail as u32);
+        }
+        t.str(Some(active)).props(&[("device.description", "Built-in Audio")]);
+        let ports: [(&str, &str, u32, u8, &[&str]); 5] = [
+            ("analog-input-front-mic", "Front Microphone", 1, 2, &["output:hdmi-stereo+input:analog-stereo"]),
+            ("analog-output-lineout", "Line Out", 1, 1, &["output:analog-stereo"]),
+            (
+                "iec958-stereo-output",
+                "Digital Output (S/PDIF)",
+                0,
+                1,
+                &["output:iec958-stereo", "output:iec958-stereo+input:analog-stereo"],
+            ),
+            (
+                "hdmi-output-0",
+                "HDMI / DisplayPort",
+                2,
+                1,
+                &["output:hdmi-stereo", "output:hdmi-stereo+input:analog-stereo"],
+            ),
+            ("hdmi-output-1", "HDMI / DisplayPort 2", 1, 1, &["output:hdmi-stereo-extra1"]),
+        ];
+        t.u32(ports.len() as u32);
+        for (name, desc, avail, dir, profiles) in ports {
+            t.str(Some(name)).str(Some(desc)).u32(100).u32(avail).u8(dir).props(&[("port.type", "x")]);
+            t.u32(profiles.len() as u32);
+            for p in profiles {
+                t.str(Some(p));
+            }
+            t.0.push(T_S64);
+            t.0.extend_from_slice(&0i64.to_be_bytes());
+        }
+        t.0
+    }
+
+    #[test]
+    fn a_card_is_read_and_its_other_outputs_offered() {
+        let b = card_bytes("output:hdmi-stereo+input:analog-stereo");
+        let mut g = Get::new(&b);
+        let c = read_card(&mut g).unwrap();
+        assert!(g.done(), "the whole entry read");
+        assert_eq!((c.index, c.description.as_str(), c.profiles.len(), c.ports.len()), (2, "Built-in Audio", 8, 5));
+        // Playing to HDMI: the optical out is offered (it cannot tell whether
+        // a cable is in), on its best profile, the one that keeps the input.
+        // Not the HDMI in use (a sink already), nor the empty jacks, nor the
+        // microphone.
+        let other: Vec<_> = other_outputs(&c).into_iter().map(|(p, f)| (p.name.as_str(), f.name.as_str())).collect();
+        assert_eq!(other, vec![("iec958-stereo-output", "output:iec958-stereo+input:analog-stereo")]);
+        // Playing to optical: HDMI is offered back.
+        let c = read_card(&mut Get::new(&card_bytes("output:iec958-stereo+input:analog-stereo"))).unwrap();
+        let other: Vec<_> = other_outputs(&c).into_iter().map(|(p, f)| (p.name.as_str(), f.name.as_str())).collect();
+        assert_eq!(other, vec![("hdmi-output-0", "output:hdmi-stereo+input:analog-stereo")]);
+        // Off: both.
+        let c = read_card(&mut Get::new(&card_bytes("off"))).unwrap();
+        assert_eq!(other_outputs(&c).len(), 2);
+        // Cut short anywhere: an error, never a panic.
+        for cut in 0..b.len() {
+            let _ = read_card(&mut Get::new(&b[..cut]));
+        }
+    }
+
+    #[test]
+    fn a_locked_sink_is_read_as_locked() {
+        let b = sink_bytes();
+        let s = read_sink(&mut Get::new(&b)).unwrap();
+        assert!(!s.locked);
+        assert_eq!((s.card, s.port_name.as_deref()), (57, Some("analog-output-speaker")));
+        let locked = b.windows(5).position(|w| w == b"sound").unwrap();
+        let mut t = Put::default();
+        t.props(&[("device.class", "sound"), ("channelmix.lock-volumes", "true")]);
+        // The same entry with the lock among its properties.
+        let start = b[..locked].iter().rposition(|x| *x == T_PROPS).unwrap();
+        let end = start + Put::default().props(&[("device.class", "sound")]).0.len();
+        let with = [&b[..start], &t.0[..], &b[end..]].concat();
+        assert!(read_sink(&mut Get::new(&with)).unwrap().locked);
     }
 
     #[test]

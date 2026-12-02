@@ -230,6 +230,7 @@ impl Sound for Oss {
                 volume,
                 adjustable: true,
                 muted,
+                locked: false,
                 default: unit as i32 == default,
             });
         }

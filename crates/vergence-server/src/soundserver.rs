@@ -25,7 +25,20 @@
 // other session. A rate list in the person's own PipeWire configuration is
 // left as it is; desktop.toml `[sound] native-rates = false` asks for none
 // (whitepaper principle 8: the system's own tool, the person's own
-// configuration first). For tests,
+// configuration first).
+//
+// A digital output's volume locked at full (`[sound] fixed-digital`, on
+// unless set false): optical S/PDIF goes into a DAC or receiver that has
+// its own knob, so the stream stays bit-perfect and there is one knob, not
+// two in series (a software level left at 40% is -24 dB nobody sees), as
+// macOS does for such outputs. HDMI and analog outputs keep their volume.
+// The WirePlumber started here is given a rule (PipeWire's
+// `channelmix.lock-volumes` on every ALSA sink named *iec958*) through a
+// configuration directory of the session's own in the runtime directory,
+// put ahead in its XDG_CONFIG_DIRS: gone with the session, nothing in the
+// person's home, and their own ~/.config/wireplumber still read first (a
+// rule of theirs setting it false wins). A WirePlumber that PipeWire's own
+// configuration starts does not get it; the log says so. For tests,
 // VERGENCE_SOUND_SERVER=on starts it in any session (a headless one too) and
 // =off never.
 
@@ -59,7 +72,7 @@ pub fn start() {
         return tracing::info!("sound server: PipeWire is not installed; programs that need one get no sound");
     }
     std::thread::spawn(move || {
-        keep("pipewire");
+        keep("pipewire", Vec::new());
         // The companions once PipeWire answers, unless its own configuration
         // starts them (Void's documented setup links them into
         // pipewire.conf.d, and PipeWire then runs them itself).
@@ -71,11 +84,19 @@ pub fn start() {
             std::thread::sleep(Duration::from_millis(100));
         }
         std::thread::sleep(Duration::from_millis(1500));
+        let rules = session_rules(&dir, fixed_digital(&text));
         for program in ["wireplumber", "pipewire-pulse"] {
             if running_for_me(program) {
                 tracing::info!("sound server: {program} runs already (PipeWire's configuration starts it)");
+                if program == "wireplumber" && rules.is_some() {
+                    tracing::info!("sound server: digital outputs' volume not locked (not our WirePlumber)");
+                }
             } else if which(program).is_some() {
-                keep(program);
+                let env = match (program, &rules) {
+                    ("wireplumber", Some(d)) => vec![("XDG_CONFIG_DIRS", config_dirs(d))],
+                    _ => Vec::new(),
+                };
+                keep(program, env);
             } else {
                 tracing::warn!("sound server: {program} is not installed");
             }
@@ -142,6 +163,53 @@ fn allow_rates() {
     }
 }
 
+/// `[sound] fixed-digital`, true unless set false.
+fn fixed_digital(text: &str) -> bool {
+    text.parse::<toml::Table>().ok().and_then(|t| t.get("sound")?.get("fixed-digital")?.as_bool()).unwrap_or(true)
+}
+
+/// The rule locking digital outputs' volume and mute, in WirePlumber's
+/// configuration language.
+const FIXED_DIGITAL: &str = "\
+# Written by Vergence for this session ([sound] fixed-digital in desktop.toml).
+# Digital outputs (optical S/PDIF) play at full volume, untouched; the
+# receiving device's knob sets the level.
+monitor.alsa.rules = [
+  {
+    matches = [ { node.name = \"~alsa_output.*iec958.*\" } ]
+    actions = { update-props = { channelmix.lock-volumes = true } }
+  }
+]
+";
+
+/// The session's own WirePlumber configuration directory, under the runtime
+/// directory, with the rule in it when wanted (and none when not, so an old
+/// session's rule does not linger). None when there is no rule.
+fn session_rules(runtime: &std::path::Path, wanted: bool) -> Option<std::path::PathBuf> {
+    let dir = runtime.join("vergence/xdg");
+    let conf = dir.join("wireplumber/wireplumber.conf.d");
+    let file = conf.join("50-vergence-fixed-digital.conf");
+    if !wanted {
+        let _ = std::fs::remove_file(&file);
+        tracing::info!("sound server: digital outputs keep their volume ([sound] fixed-digital = false)");
+        return None;
+    }
+    match std::fs::create_dir_all(&conf).and_then(|_| std::fs::write(&file, FIXED_DIGITAL)) {
+        Ok(()) => Some(dir),
+        Err(e) => {
+            tracing::warn!("sound server: the digital outputs' rule not written ({e}); their volume stays free");
+            None
+        }
+    }
+}
+
+/// XDG_CONFIG_DIRS with ours first, the system's after (the spec's default
+/// when unset).
+fn config_dirs(ours: &std::path::Path) -> String {
+    let rest = std::env::var("XDG_CONFIG_DIRS").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "/etc/xdg".into());
+    format!("{}:{rest}", ours.display())
+}
+
 /// `[sound] pipewire`, true unless set false.
 fn wanted(text: &str) -> bool {
     text.parse::<toml::Table>().ok().and_then(|t| t.get("sound")?.get("pipewire")?.as_bool()).unwrap_or(true)
@@ -149,7 +217,7 @@ fn wanted(text: &str) -> bool {
 
 /// A program kept running on a thread of its own: started again when it
 /// exits, at most five times a minute (as the desktop's icons are).
-fn keep(program: &'static str) {
+fn keep(program: &'static str, env: Vec<(&'static str, String)>) {
     std::thread::spawn(move || {
         let mut starts: Vec<Instant> = Vec::new();
         while !STOPPING.load(Ordering::Relaxed) {
@@ -159,6 +227,7 @@ fn keep(program: &'static str) {
             }
             starts.push(Instant::now());
             let mut cmd = std::process::Command::new(program);
+            cmd.envs(env.iter().map(|(k, v)| (k, v)));
             ends_with_us(&mut cmd);
             let mut child = match crate::spawn_child(&mut cmd) {
                 Ok(c) => c,
@@ -250,6 +319,22 @@ mod tests {
         let mine = "update: id:0 key:'clock.allowed-rates' value:'[ 44100, 48000, 88200, 96000 ]' type:''";
         assert_eq!(listed_rates(mine), Some(vec![44100, 48000, 88200, 96000]));
         assert_eq!(listed_rates("nothing here"), None);
+    }
+
+    #[test]
+    fn digital_outputs_locked_unless_switched_off() {
+        assert!(fixed_digital(""));
+        assert!(!fixed_digital("[sound]\nfixed-digital = false\n"));
+        let dir = std::env::temp_dir().join(format!("vergence-rules-{}", std::process::id()));
+        let ours = session_rules(&dir, true).unwrap();
+        let file = ours.join("wireplumber/wireplumber.conf.d/50-vergence-fixed-digital.conf");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("channelmix.lock-volumes = true") && text.contains("iec958"));
+        assert!(config_dirs(&ours).starts_with(&format!("{}:", ours.display())));
+        // Switched off: the old session's rule goes.
+        assert!(session_rules(&dir, false).is_none());
+        assert!(!file.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
