@@ -325,10 +325,20 @@ impl Client {
     /// 6 GHz access points can be used. The ids changed come back (saved).
     pub fn upgrade_known(&self, in_range: &[Bss]) -> Result<Vec<u32>> {
         let nets = by_network(in_range.to_vec());
+        // Only the network joined now (its password just worked with what
+        // it is): anyone nearby can name an access point after a saved
+        // network and advertise anything. And only to transition mode, WPA2
+        // and WPA3 both, never WPA3 alone: a stranger's WPA3-only beacon
+        // must not keep the saved network from joining a WPA2 router later.
+        let status = self.status()?;
+        let joined = (status.state == "COMPLETED").then_some(status.id).flatten();
         let mut changed = Vec::new();
         for k in self.networks()? {
+            if Some(k.id) != joined {
+                continue;
+            }
             let Some(b) = nets.iter().find(|b| b.ssid_raw == k.ssid_raw) else { continue };
-            let Some((mgmt, pmf)) = b.keys.settings() else { continue };
+            let Some((mgmt, pmf)) = b.keys.settings().map(|_| ("WPA-PSK SAE", "1")) else { continue };
             let now = self.request(&format!("GET_NETWORK {} key_mgmt", k.id))?;
             // An open network (NONE) or one already with SAE is left alone.
             if now.contains("SAE") || now.contains("NONE") || now.starts_with("FAIL") {
@@ -1086,6 +1096,7 @@ mod tests {
         assert_eq!(Keys { psk: false, sae: true }.settings(), Some(("SAE", "2")));
         let f = fake(
             vec![
+                ("STATUS", "wpa_state=COMPLETED\nid=0\nssid=Lumen\n"),
                 ("LIST_NETWORKS", "network id / ssid / bssid / flags\n0\tLumen\tany\t[CURRENT]\n1\tOld\tany\t\n"),
                 ("GET_NETWORK 0 key_mgmt", "WPA-PSK WPA-EAP\n"),
                 ("GET_NETWORK 1 key_mgmt", "WPA-PSK WPA-EAP\n"),
