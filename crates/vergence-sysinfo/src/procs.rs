@@ -464,13 +464,17 @@ struct Kept {
     name: String,
     command: String,
     gpu: drm::Meter,
-    /// Its GPU device file descriptors, looked for every few readings.
+    /// Its GPU device file descriptors, looked for every few readings
+    /// (Linux: elsewhere the system keeps no per-process GPU counters).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     gpu_fds: Option<Vec<u32>>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     gpu_look: u32,
 }
 
 /// How many readings apart a process's file descriptors are looked through
 /// for GPU devices (a program opens its GPU once, near its start).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const GPU_LOOK_EVERY: u32 = 5;
 
 #[cfg(target_os = "linux")]
