@@ -269,6 +269,11 @@ struct Hardware {
     /// list starts just below it, however many cores there are.
     fit_at: Rc<Cell<Option<f32>>>,
     graphs_scrolled: f32,
+    /// The graphs' fitted height, once measured unscrolled: kept until the
+    /// page, the width or Fit Graphs changes it (measuring while scrolling
+    /// read the mark's last place against the new offset, and the list
+    /// jumped).
+    fitted: Cell<Option<f32>>,
     /// The room above the list and the graphs' height, as last laid out.
     room: Cell<f32>,
     graphs_h: Cell<f32>,
@@ -329,6 +334,7 @@ impl Hardware {
             divider_at: Rc::new(Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0))),
             fit_at: Rc::new(Cell::new(None)),
             graphs_scrolled: 0.0,
+            fitted: Cell::new(None),
             room: Cell::new(400.0),
             graphs_h: Cell::new(160.0),
         };
@@ -459,13 +465,20 @@ impl Hardware {
         }
         let top = vergence_widgets::toolbar::HEIGHT + t.top;
         let most = (room - LIST_MIN).max(60.0);
+        if let Some(h) = self.fitted.get() {
+            return h.clamp(60.0, most);
+        }
         // Until measured (a new page, a new width), all they may: the mark
-        // is then drawn where it is and the graphs fit to it.
+        // is then drawn where it is and the graphs fit to it, once, from an
+        // unscrolled place (its place in the graphs' content, plus the
+        // page's bottom padding).
         match self.fit_at.get() {
-            // The mark's place in the graphs' own content, plus the
-            // page's bottom padding.
-            Some(y) => (y - top + self.graphs_scrolled + 16.0).clamp(60.0, most),
-            None => most,
+            Some(y) if self.graphs_scrolled == 0.0 => {
+                let h = y - top + 16.0;
+                self.fitted.set(Some(h));
+                h.clamp(60.0, most)
+            }
+            _ => most,
         }
     }
 
@@ -1343,6 +1356,7 @@ impl Program for Hardware {
             Msg::Go(p) => {
                 if p != self.page {
                     self.fit_at.set(None);
+                    self.fitted.set(None);
                     self.graphs_scrolled = 0.0;
                 }
                 self.page = p;
@@ -1461,6 +1475,7 @@ impl Program for Hardware {
         // Another width wraps the core grid otherwise: measure again.
         if width != self.win_w {
             self.fit_at.set(None);
+            self.fitted.set(None);
         }
         self.win_w = width;
         self.win_h = height;
@@ -1498,6 +1513,7 @@ impl Program for Hardware {
                 self.save_splits();
             }
             self.fit_at.set(None);
+            self.fitted.set(None);
             window.redraw();
         } else if id == CMD_HTOP {
             if let Err(e) = std::process::Command::new("vergence-term").args(["-e", "htop"]).spawn() {
