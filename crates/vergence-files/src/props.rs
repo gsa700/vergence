@@ -150,6 +150,11 @@ impl Properties {
         if let Some(dir) = self.path.parent() {
             out.push(fact("Where", files::tilde(dir)));
         }
+        // A download, or something taken out of one (origin.rs).
+        if let Some(mark) = vergence_types::origin::read(&self.path) {
+            let from = if mark.url.is_empty() { "the web".to_string() } else { mark.url.clone() };
+            out.push(fact("Downloaded from", from));
+        }
         if m.file_type().is_symlink() {
             out.push(fact(
                 "Points to",
@@ -492,6 +497,11 @@ impl Program for Properties {
             Msg::Runs(on) => {
                 // Running follows reading: whoever may read it may run it.
                 self.set_mode(|mode| if on { mode | ((mode & 0o444) >> 2) } else { mode & !0o111 });
+                // Allowed here, with where it came from shown above: the
+                // person's own decision, so the desktop does not ask again.
+                if on {
+                    let _ = vergence_types::origin::clear(&self.path);
+                }
             }
         }
         window.redraw();

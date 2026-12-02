@@ -171,6 +171,10 @@ struct Saving {
     number: u32,
     program: u64,
     download: Download,
+    /// Where it came from, and the page that led to it: the file's mark
+    /// once it is saved (vergence_types::origin).
+    url: String,
+    page: String,
 }
 
 struct Service {
@@ -2030,6 +2034,25 @@ impl Service {
                             && m.is_file()
                         {
                             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+                            // Marked as from the web: the desktop asks before running
+                            // anything that comes of it, saying where it came from.
+                            if let Some(s) = self.downloads.get(d) {
+                                // A blob: or data: address names nothing; the page does.
+                                let url = if s.url.starts_with("blob:") || s.url.starts_with("data:") {
+                                    s.page.clone()
+                                } else {
+                                    s.url.clone()
+                                };
+                                let mark = vergence_types::origin::Mark {
+                                    url,
+                                    referrer: s.page.clone(),
+                                    when: vergence_types::origin::now(),
+                                    by: "navigate".into(),
+                                };
+                                if let Err(e) = vergence_types::origin::write(std::path::Path::new(path), &mark) {
+                                    eprintln!("vergence-web: the download's origin was not kept ({e})");
+                                }
+                            }
                         }
                     }
                     if let Some(s) = self.downloads.remove(d) {
@@ -2238,7 +2261,8 @@ impl Service {
                         program,
                         WebEvent::Download { view, download: number, uri: d.uri(), name: d.name.clone() },
                     ));
-                    self.downloads.insert(d.id(), Saving { number, program, download: d });
+                    let (url, page) = (d.uri(), v.web.uri());
+                    self.downloads.insert(d.id(), Saving { number, program, download: d, url, page });
                 }
                 Change::DownloadProgress(..) | Change::DownloadDone(..) | Change::WatchText(..) => {}
             }

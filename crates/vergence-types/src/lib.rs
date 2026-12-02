@@ -22,6 +22,7 @@
 //!
 //! Start reading: [`of_file`], then [`table`], then [`ancestors`] and [`apps_for`].
 
+pub mod origin;
 pub mod sha256;
 pub mod table;
 

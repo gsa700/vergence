@@ -2618,6 +2618,7 @@ dependencies = [
  "vergence-http",
  "vergence-protocol",
  "vergence-tls",
+ "vergence-types",
 ]
 
 [[package]]

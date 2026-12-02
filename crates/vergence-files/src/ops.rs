@@ -253,10 +253,18 @@ pub fn copy_tree(from: &Path, to: &Path, progress: &Progress) -> io::Result<()> 
         dst.write_all(&buf[..n])?;
         progress.done.fetch_add(n as u64, Ordering::Relaxed);
     }
-    dst.set_permissions(m.permissions())?;
+    // The modes without setuid, setgid or sticky: a copy is the person's own
+    // file, and a stick's setuid program must not become one here.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        dst.set_permissions(fs::Permissions::from_mode(m.permissions().mode() & 0o777))?;
+    }
     if let Ok(t) = m.modified() {
         let _ = dst.set_modified(t);
     }
+    // Where it came from goes with it (a download's mark: origin.rs).
+    drop(dst);
+    vergence_types::origin::copy(from, to);
     Ok(())
 }
 

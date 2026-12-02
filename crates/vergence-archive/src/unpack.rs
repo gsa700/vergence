@@ -527,6 +527,9 @@ fn write_all(
 ) -> Result<Written, Error> {
     let most_entries = entries.saturating_add(16);
     let args = vec![format!("--max-bytes={most}"), format!("--max-entries={most_entries}")];
+    // An archive from the web: every file taken out of it is marked as from
+    // there too (vergence_types::origin), so a launcher inside is asked about.
+    let mark = vergence_types::origin::read(archive);
     let mut run = Running::start(helper, archive, &args, p.stop.clone())?;
     let (mut skipped, mut written, mut seen) = (0u64, 0u64, 0u64);
     let mut files: HashSet<Parts> = HashSet::new();
@@ -544,6 +547,9 @@ fn write_all(
             // file whose execute bit is set without asking.
             let perm = if is_launcher(&path) { h.perm & 0o644 } else { h.perm & 0o755 };
             fs::set_permissions(&path, fs::Permissions::from_mode(perm | 0o600))?;
+            if let Some(m) = &mark {
+                let _ = vergence_types::origin::write(&path, m);
+            }
         }
         Ok(())
     };

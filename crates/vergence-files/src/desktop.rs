@@ -374,7 +374,13 @@ impl Desktop {
 
     /// A launcher's entry, read.
     fn entry_of(e: &Entry) -> Option<vergence_shell::desktop::Entry> {
-        let text = std::fs::read_to_string(&e.path).ok()?;
+        // A plain file of launcher size only: one named *.desktop may be a
+        // pipe or a device (from a stick), which a whole read would hang on.
+        let bytes = vergence_types::read_regular(&e.path, 64 * 1024).ok()?;
+        if bytes.len() > 64 * 1024 {
+            return None;
+        }
+        let text = String::from_utf8(bytes).ok()?;
         vergence_shell::desktop::parse(e.name.trim_end_matches(".desktop"), &text)
     }
 
@@ -497,7 +503,10 @@ impl Desktop {
         }
         if Desktop::launcher(&e) {
             use std::os::unix::fs::PermissionsExt;
-            let trusted = std::fs::metadata(&e.path).is_ok_and(|m| m.permissions().mode() & 0o100 != 0);
+            // Trusted: made runnable here, and not marked as from the web
+            // (a download, or something taken out of one, always asks).
+            let trusted = std::fs::metadata(&e.path).is_ok_and(|m| m.permissions().mode() & 0o100 != 0)
+                && vergence_types::origin::read(&e.path).is_none();
             if !trusted {
                 self.ask = Some(Ask::Trust(e.path.clone()));
                 return;
@@ -639,15 +648,26 @@ impl Desktop {
         };
         let items: Vec<Element<Msg>> = match (&self.ask, &self.notice) {
             (Some(Ask::Trust(p)), _) => vec![
-                label(format!(
-                    "Allow “{}” to start a program? This launcher came from elsewhere; allow it only if you trust it.",
-                    self.entries
-                        .iter()
-                        .find(|e| &e.path == p)
-                        .and_then(Desktop::entry_of)
-                        .map(|x| x.name)
-                        .unwrap_or_else(|| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
-                ))
+                label({
+                    // Its own name is its own word (a launcher can call itself
+                    // "Invoice.pdf"): the file's real name, the program it
+                    // starts, and where it came from are said too.
+                    let entry = self.entries.iter().find(|e| &e.path == p).and_then(Desktop::entry_of);
+                    let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let shown = entry.as_ref().map_or(file.clone(), |x| x.name.clone());
+                    let program = entry
+                        .as_ref()
+                        .and_then(|x| x.exec.first().cloned())
+                        .map_or("a program".to_string(), |x| format!("“{x}”"));
+                    let from = match vergence_types::origin::read(p) {
+                        Some(m) if !m.host().is_empty() => format!("It was downloaded from {}.", m.host()),
+                        Some(_) => "It was downloaded.".to_string(),
+                        None => "It came from elsewhere.".to_string(),
+                    };
+                    format!(
+                        "Allow “{shown}” (the file {file}) to start {program}? {from} Allow it only if you trust it."
+                    )
+                })
                 .size(12.0)
                 .wrap()
                 .width(Length::Fixed(380.0)),
@@ -912,6 +932,8 @@ impl Program for Desktop {
             Msg::Allow => {
                 if let Some(Ask::Trust(p)) = self.ask.take() {
                     use std::os::unix::fs::PermissionsExt;
+                    // Allowed: not from the web any more, and runnable.
+                    let _ = vergence_types::origin::clear(&p);
                     let _ = std::fs::metadata(&p).and_then(|m| {
                         let mut perm = m.permissions();
                         perm.set_mode(perm.mode() | 0o100);
