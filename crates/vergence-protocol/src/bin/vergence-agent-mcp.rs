@@ -5,10 +5,16 @@
 // name; every app is asked about in the desktop's own question first, and
 // the person sees a ring where the agent acts (agents.rs, the server's).
 //
-//   vergence-agent-mcp [--name NAME]     NAME is shown to the person ("Claude" by default)
+//   vergence-agent-mcp [--name NAME] [--key-file FILE]
+//
+// NAME is shown to the person ("Claude" by default). FILE holds the agent's
+// key (made on first use, owner only): lasting grants (until log out,
+// always) are tied to it, so another program giving the same name cannot
+// use them; without one, only short grants are offered. Give each agent a
+// file of its own, named only in its own configuration.
 //
 // For Claude Code, in a Vergence session:
-//   claude mcp add vergence -- vergence-agent-mcp --name Claude
+//   claude mcp add vergence -- vergence-agent-mcp --name Claude --key-file ~/.config/vergence/claude-agent.key
 // From another machine over SSH (the session's bus by its runtime directory):
 //   claude mcp add vergence -- ssh HOST env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 vergence-agent-mcp --name Claude
 //
@@ -489,6 +495,8 @@ fn tools() -> J {
 
 struct Bus {
     name: String,
+    /// The agent's key (empty: none).
+    key: String,
     client: Option<Client>,
 }
 
@@ -497,7 +505,9 @@ impl Bus {
         if self.client.is_none() {
             let mut c = Client::connect("vergence-agent-mcp").map_err(|e| format!("no Vergence session bus: {e}"))?;
             match c
-                .request(|serial| ClientMsg::Agent(AgentRequest::Hello { serial, name: self.name.clone() }))
+                .request(|serial| {
+                    ClientMsg::Agent(AgentRequest::Hello { serial, name: self.name.clone(), key: self.key.clone() })
+                })
                 .map_err(|e| e.to_string())?
             {
                 ServerMsg::Done { .. } => {}
@@ -909,7 +919,17 @@ fn main() {
         .and_then(|i| args.get(i + 1))
         .cloned()
         .unwrap_or_else(|| "Claude".into());
-    let mut bus = Bus { name, client: None };
+    let key = match args.iter().position(|a| a == "--key-file").and_then(|i| args.get(i + 1)) {
+        Some(f) => match vergence_protocol::agent::key_from_file(std::path::Path::new(f)) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("vergence-agent-mcp: {e}");
+                std::process::exit(2);
+            }
+        },
+        None => String::new(),
+    };
+    let mut bus = Bus { name, key, client: None };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     let mut line = String::new();
@@ -976,7 +996,7 @@ mod tests {
 
     #[test]
     fn the_protocol_without_a_bus() {
-        let mut bus = Bus { name: "Test".into(), client: None };
+        let mut bus = Bus { name: "Test".into(), key: String::new(), client: None };
         let init = handle(&mut bus, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#).unwrap();
         let v = parse(&init).unwrap();
         assert_eq!(

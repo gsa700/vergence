@@ -23,6 +23,57 @@ pub type Rect4 = (f64, f64, f64, f64);
 pub const MAX_LISTED: usize = 512;
 /// The longest agent name, and path.
 pub const MAX_NAME: usize = 40;
+/// The longest agent key (bytes).
+pub const MAX_KEY: usize = 128;
+
+/// An agent's key from its own file (the agent's configuration names it:
+/// `--key-file`), made on first use: 32 random bytes as hex, owner only.
+/// The display server ties lasting grants to it, so a program that only
+/// gives the same name cannot use them. A file others may read, or one of
+/// another user's, is refused (anyone who reads it can pose as the agent).
+pub fn key_from_file(path: &std::path::Path) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let shown = path.display();
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => {
+            // SAFETY: getuid has no preconditions.
+            unsafe extern "C" {
+                fn getuid() -> u32;
+            }
+            if !m.is_file() || m.uid() != unsafe { getuid() } || m.mode() & 0o077 != 0 {
+                return Err(format!(
+                    "{shown}: a key file must be a plain file of yours, readable by you alone (chmod 600)"
+                ));
+            }
+            let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
+            let key = text.trim().to_string();
+            if key.len() < 32 || key.len() > MAX_KEY || !key.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(format!("{shown}: not a key (32 to {MAX_KEY} printable characters)"));
+            }
+            Ok(key)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut random = [0u8; 32];
+            std::fs::File::open("/dev/urandom")
+                .and_then(|mut f| f.read_exact(&mut random))
+                .map_err(|e| format!("no randomness: {e}"))?;
+            let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .and_then(|mut f| f.write_all(format!("{key}\n").as_bytes()))
+                .map_err(|e| format!("{shown}: {e}"))?;
+            Ok(key)
+        }
+        Err(e) => Err(format!("{shown}: {e}")),
+    }
+}
 pub const MAX_PATH: usize = 1024;
 
 /// A window as an agent sees it.
@@ -94,8 +145,11 @@ pub enum AgentChange {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentRequest {
-    /// Who the agent is. Reply: Done, or an error (agents are off).
-    Hello { serial: u32, name: String },
+    /// Who the agent is: its name, and its key (a secret from its own
+    /// configuration, at most [`MAX_KEY`] bytes; empty for none). Lasting
+    /// grants are only for an agent with a key. Reply: Done, or an error
+    /// (agents are off).
+    Hello { serial: u32, name: String, key: String },
     /// Every window. Reply: [`AgentEvent::Windows`].
     Windows { serial: u32 },
     /// A native window's tree. Reply: [`AgentEvent::Tree`].
@@ -248,9 +302,9 @@ fn listed(d: &mut Decoder, min: usize) -> Result<usize, WireError> {
 impl AgentRequest {
     pub fn encode(&self) -> Result<Vec<u8>, WireError> {
         let e = match self {
-            AgentRequest::Hello { serial, name } => {
+            AgentRequest::Hello { serial, name, key } => {
                 let mut e = Encoder::frame(op::HELLO);
-                e.u32(*serial).str(name);
+                e.u32(*serial).str(name).str(key);
                 e
             }
             AgentRequest::Windows { serial } => {
@@ -310,7 +364,11 @@ impl AgentRequest {
                     if name.chars().count() > MAX_NAME {
                         return Err(WireError::TooLong(name.len()));
                     }
-                    AgentRequest::Hello { serial, name }
+                    let key = d.str()?;
+                    if key.len() > MAX_KEY {
+                        return Err(WireError::TooLong(key.len()));
+                    }
+                    AgentRequest::Hello { serial, name, key }
                 }
                 op::WINDOWS => AgentRequest::Windows { serial },
                 op::TREE => AgentRequest::Tree { serial, client: d.u32()?, window: d.u32()? },
@@ -586,9 +644,28 @@ mod tests {
     }
 
     #[test]
+    fn a_key_file_is_made_once_and_kept_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("vergence-agent-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = dir.join("claude.key");
+        let k = key_from_file(&f).unwrap();
+        assert_eq!(k.len(), 64);
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(key_from_file(&f).unwrap(), k, "the same key the next time");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(key_from_file(&f).is_err(), "a key others may read is refused");
+        std::fs::write(&f, "short").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(key_from_file(&f).is_err(), "not a key");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn requests_round_trip() {
         for r in [
-            AgentRequest::Hello { serial: 1, name: "Claude".into() },
+            AgentRequest::Hello { serial: 1, name: "Claude".into(), key: "0123456789abcdef0123456789abcdef".into() },
+            AgentRequest::Hello { serial: 1, name: "Claude".into(), key: String::new() },
             AgentRequest::Windows { serial: 2 },
             AgentRequest::Tree { serial: 3, client: 4, window: 1 },
             AgentRequest::Find { serial: 4, path: "Calculator > button:7".into() },

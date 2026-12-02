@@ -128,11 +128,15 @@
 //! `ServerMsg::ServerGpu`, the display server's own GPU statistics, which no
 //! other process may read (the server refuses debuggers, which closes its
 //! /proc entries to its own user too).
+//! Version 57 (security fixes milestone 1): the agent interface's Hello
+//! carries the agent's key, a secret from its own configuration (empty for
+//! none); lasting grants are tied to it, so another program giving the same
+//! name cannot use them.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks.
-pub const VERSION: u32 = 56;
+pub const VERSION: u32 = 57;
 
 /// Something a client can subscribe to. Values are fixed on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

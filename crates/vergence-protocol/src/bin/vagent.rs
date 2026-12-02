@@ -42,7 +42,22 @@ fn main() {
         name = n;
         args.drain(i..i + 2);
     }
-    match run(&name, &args) {
+    // The agent's key (vergence-agent-mcp's --key-file): lasting grants are
+    // tied to it; without one, only short grants are offered.
+    let mut key = String::new();
+    if let Some(i) = args.iter().position(|a| a == "--key-file")
+        && let Some(f) = args.get(i + 1).cloned()
+    {
+        key = match vergence_protocol::agent::key_from_file(std::path::Path::new(&f)) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("vagent: {e}");
+                std::process::exit(2);
+            }
+        };
+        args.drain(i..i + 2);
+    }
+    match run(&name, &key, &args) {
         Ok(out) => println!("{out}"),
         Err(e) => {
             eprintln!("vagent: {e}");
@@ -104,11 +119,11 @@ fn acted(e: AgentEvent) -> Result<String, String> {
     }
 }
 
-fn run(name: &str, args: &[String]) -> Result<String, String> {
+fn run(name: &str, key: &str, args: &[String]) -> Result<String, String> {
     let Some(cmd) = args.first() else { return Err(usage()) };
     let mut c = Client::connect("vagent").map_err(|e| format!("no Vergence session bus: {e}"))?;
     match c
-        .request(|serial| ClientMsg::Agent(AgentRequest::Hello { serial, name: name.into() }))
+        .request(|serial| ClientMsg::Agent(AgentRequest::Hello { serial, name: name.into(), key: key.into() }))
         .map_err(|e| e.to_string())?
     {
         ServerMsg::Done { .. } => {}

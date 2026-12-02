@@ -437,7 +437,7 @@ impl Server {
             // Windows on the native protocol (native milestone 1, native.rs).
             ClientMsg::Window(req) => self.native_request(id, req),
             // The agent interface (meaning milestone 1, step 3; meaning.rs).
-            ClientMsg::Agent(vergence_protocol::agent::AgentRequest::Hello { serial, name }) => {
+            ClientMsg::Agent(vergence_protocol::agent::AgentRequest::Hello { serial, name, key }) => {
                 let name = crate::agents::clean_agent_name(&name);
                 if !crate::meaning::agents_allowed() {
                     // Off by default (defaults milestone 1):
@@ -494,8 +494,18 @@ impl Server {
                         .and_then(vergence_dm::elevate::program_path)
                         .map(|p| p.display().to_string())
                         .unwrap_or_default();
-                    tracing::info!("bus: client {id} is the agent {name:?} ({program})");
-                    c.agent = Some(crate::agents::Who { name, program });
+                    // Only the key's hash is kept (agents.tsv too): the key stays the agent's.
+                    let key = key.trim();
+                    let key = if key.len() >= 32 && key.bytes().all(|b| b.is_ascii_graphic()) {
+                        vergence_types::sha256::hex(&vergence_types::sha256::sha256(key.as_bytes()))
+                    } else {
+                        String::new()
+                    };
+                    tracing::info!(
+                        "bus: client {id} is the agent {name:?} ({program}, {})",
+                        if key.is_empty() { "no key: short grants only" } else { "with a key" }
+                    );
+                    c.agent = Some(crate::agents::Who { name, program, key });
                 }
                 self.bus_send(id, ServerMsg::Done { serial });
             }

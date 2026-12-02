@@ -22,6 +22,7 @@
 //!
 //! Start reading: [`of_file`], then [`table`], then [`ancestors`] and [`apps_for`].
 
+pub mod sha256;
 pub mod table;
 
 use std::path::{Path, PathBuf};

@@ -90,14 +90,25 @@ fn read_agents_settings() -> (bool, u64) {
         .map_or(TIMED_MINUTES, |m| m.clamp(15, 24 * 60) as u64);
     (enabled, minutes)
 }
-/// Who an agent is: the name it gave (cleaned) and the program the server
-/// saw run it (its executable, from the bus socket's peer). Under one user
-/// this is attribution, not proof (whitepaper §7.4): a program can run the
-/// same executable; but a name alone no longer carries anyone's grants.
+/// Who an agent is: the name it gave (cleaned), the program the server saw
+/// run it (its executable, from the bus socket's peer), and its key's
+/// SHA-256 (hex; empty when it gave none). The program is shared (vagent,
+/// vergence-agent-mcp), so the key is what tells one agent from another
+/// program giving its name: lasting grants (until log out, always) are only
+/// for an agent with a key. Under one user this is still not proof
+/// (whitepaper §7.4): a program that reads the agent's key file can pose.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Who {
     pub name: String,
     pub program: String,
+    pub key: String,
+}
+
+impl Who {
+    /// Whether it may hold a grant that outlasts the hour: it has a key.
+    pub fn keyed(&self) -> bool {
+        !self.key.is_empty()
+    }
 }
 
 /// An agent's name as shown: printable, no format or direction marks, at
@@ -344,9 +355,10 @@ struct Question {
 }
 
 impl Question {
-    /// The buttons this question offers.
+    /// The buttons this question offers: a shell tab's, and an agent's
+    /// without a key, never outlast the hour.
     fn buttons(&self) -> &'static [(Button, &'static str)] {
-        if self.scope.is_some() { &SHELL_BUTTONS } else { &BUTTONS }
+        if self.scope.is_some() || !self.agent.keyed() { &SHELL_BUTTONS } else { &BUTTONS }
     }
 
     /// What its waiting requests and refusal are kept under.
@@ -452,14 +464,16 @@ fn clean(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
-/// The file's lines: agent's name, its program, app, and always, never or
-/// until `<seconds>`. (Lines of three fields, from before programs were
-/// kept, are dropped: those agents are asked again.)
+/// The file's lines: agent's name, its program, its key's SHA-256, app, and
+/// always, never or until `<seconds>`. (Lines of fewer fields, from before
+/// programs or keys were kept, are dropped: those agents are asked again.)
 fn parse(text: &str) -> HashMap<(Who, String), Span> {
     let mut out = HashMap::new();
     for line in text.lines().take(10_000) {
         let mut f = line.split('\t');
-        let (Some(agent), Some(program), Some(app), Some(v)) = (f.next(), f.next(), f.next(), f.next()) else {
+        let (Some(agent), Some(program), Some(key), Some(app), Some(v)) =
+            (f.next(), f.next(), f.next(), f.next(), f.next())
+        else {
             continue;
         };
         let span = match v.split_once(' ') {
@@ -471,7 +485,12 @@ fn parse(text: &str) -> HashMap<(Who, String), Span> {
             },
             _ => continue,
         };
-        out.insert((Who { name: agent.to_string(), program: program.to_string() }, app.to_string()), span);
+        let who = Who { name: agent.to_string(), program: program.to_string(), key: key.to_string() };
+        // A lasting grant without a key is no one's (none is ever made).
+        if !who.keyed() && span == Span::Always {
+            continue;
+        }
+        out.insert((who, app.to_string()), span);
     }
     out
 }
@@ -486,7 +505,7 @@ fn render(grants: &HashMap<(Who, String), Span>) -> String {
                 Span::Until(t) => format!("until {t}"),
                 _ => return None,
             };
-            Some(format!("{}\t{}\t{}\t{v}", clean(&a.name), clean(&a.program), clean(p)))
+            Some(format!("{}\t{}\t{}\t{}\t{v}", clean(&a.name), clean(&a.program), clean(&a.key), clean(p)))
         })
         .collect();
     lines.sort();
@@ -546,6 +565,8 @@ impl Agents {
             None if self.refused.get(&key).is_some_and(|t| t.elapsed().as_secs() < COOL_DOWN_SECS) => May::No,
             None => May::Ask,
             Some(Span::Never) => May::No,
+            // Never made for an agent without a key; never honored for one.
+            Some(Span::Always | Span::Session) if !agent.keyed() => May::Ask,
             Some(Span::Always | Span::Session) => May::Yes,
             Some(Span::Connection(c)) if c == client => May::Yes,
             Some(Span::Connection(_)) => May::Ask,
@@ -1886,7 +1907,7 @@ mod tests {
     use super::*;
 
     fn who(name: &str) -> Who {
-        Who { name: name.into(), program: "/usr/local/bin/vergence-agent-mcp".into() }
+        Who { name: name.into(), program: "/usr/local/bin/vergence-agent-mcp".into(), key: "k1".into() }
     }
 
     #[test]
@@ -1908,9 +1929,10 @@ mod tests {
             "a tab in a name cannot split its line"
         );
         assert!(
-            parse("junk\nClaude\tapp\talways\nClaude\tp\tapp\tsometimes\n").is_empty(),
-            "old three-field lines and nonsense are dropped"
+            parse("junk\nClaude\tapp\talways\nClaude\tp\tapp\tsometimes\nClaude\tp\tapp\talways\n").is_empty(),
+            "old three- and four-field lines (no key) and nonsense are dropped"
         );
+        assert!(parse("Claude\tp\t\tapp\talways\n").is_empty(), "always without a key is no one's");
     }
 
     #[test]
@@ -1921,9 +1943,17 @@ mod tests {
         a.grants.insert((c.clone(), "calc".into()), Span::Connection(3));
         assert_eq!(a.may(&c, 3, "calc"), May::Yes);
         assert_eq!(a.may(&c, 4, "calc"), May::Ask, "another connection is asked again");
-        let impostor = Who { name: "Claude".into(), program: "/tmp/evil".into() };
+        let impostor = Who { name: "Claude".into(), program: "/tmp/evil".into(), key: "k1".into() };
         a.grants.insert((c.clone(), "calc".into()), Span::Always);
         assert_eq!(a.may(&impostor, 4, "calc"), May::Ask, "the same name from another program has nothing");
+        // The same name and program without the key (any script running vagent
+        // --name Claude): nothing of Claude's lasting grants.
+        let poser = Who { key: String::new(), ..c.clone() };
+        assert_eq!(a.may(&poser, 4, "calc"), May::Ask, "no key, no Always");
+        let other_key = Who { key: "k2".into(), ..c.clone() };
+        assert_eq!(a.may(&other_key, 4, "calc"), May::Ask, "another key is another agent");
+        a.grants.insert((poser.clone(), "calc".into()), Span::Session);
+        assert_eq!(a.may(&poser, 4, "calc"), May::Ask, "a lasting grant is never honored without a key");
         a.grants.insert((c.clone(), "calc".into()), Span::Until(now_secs() + 600));
         assert_eq!(a.may(&c, 4, "calc"), May::Yes);
         assert_eq!(a.minutes_left(&c, "calc"), Some(10));
