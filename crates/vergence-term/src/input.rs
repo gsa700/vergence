@@ -483,8 +483,11 @@ impl Terminal {
             Input::Paste(text) => {
                 let Some(session) = self.front_mut() else { return };
                 let bracketed = lock(&session.screen).grid.bracketed_paste;
-                // A pasted line end is the Return key; and the paste cannot end its own brackets.
-                let text = text.replace("\r\n", "\r").replace('\n', "\r").replace("\x1b[201~", "");
+                // A pasted line end is the Return key; no control character but
+                // the tab and Return goes in, so the paste cannot end its own
+                // brackets (a one-pass removal of the end marker rebuilt it
+                // from a nested one) or send keys of its own.
+                let text = crate::agent::clean_typed(&text).replace('\n', "\r");
                 let bytes = if bracketed { format!("\x1b[200~{text}\x1b[201~") } else { text };
                 session.pty.write(bytes.as_bytes());
             }
