@@ -107,14 +107,8 @@ fn splits_text(s: &HashMap<Page, f32>) -> String {
     PAGES.iter().filter_map(|(p, n)| s.get(p).map(|f| format!("{n} {f:.3}\n"))).collect()
 }
 
-/// The graphs' share of the height above a list, at first: Processors'
-/// core grid needs more than the other pages' charts.
-fn first_split(p: Page) -> f32 {
-    match p {
-        Page::Processors => 0.62,
-        _ => 0.42,
-    }
-}
+/// The room the list keeps when the graphs fit themselves.
+const LIST_MIN: f32 = 180.0;
 
 /// The View menu's commands: one per page, after About's 1.
 const CMD_PAGE: u32 = 10;
@@ -268,6 +262,15 @@ struct Hardware {
     win_w: f32,
     pull: Option<(f32, f32)>,
     divider_at: Rc<Cell<Rect>>,
+    /// Where, in the window, what the graphs must show ends (Processors:
+    /// the core grid; other pages: all of it), measured as it is drawn,
+    /// and how far the graphs are scrolled: the line between graphs and
+    /// list starts just below it, however many cores there are.
+    fit_at: Rc<Cell<Option<f32>>>,
+    graphs_scrolled: f32,
+    /// The room above the list and the graphs' height, as last laid out.
+    room: Cell<f32>,
+    graphs_h: Cell<f32>,
 }
 
 impl Hardware {
@@ -323,6 +326,10 @@ impl Hardware {
             win_w: 980.0,
             pull: None,
             divider_at: Rc::new(Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0))),
+            fit_at: Rc::new(Cell::new(None)),
+            graphs_scrolled: 0.0,
+            room: Cell::new(400.0),
+            graphs_h: Cell::new(160.0),
         };
         h.details = vergence_sysinfo::cpu_details(&h.topo);
         h.kinds = vergence_sysinfo::procs::Processes::new(&h.topo);
@@ -428,9 +435,30 @@ impl Hardware {
         Topology { sections: vec![vergence_sysinfo::Section { kind: CoreKind::Plain, clusters }] }
     }
 
-    /// This page's line between graphs and list, as pulled or at first.
-    fn split(&self) -> f32 {
-        self.splits.get(&self.page).copied().unwrap_or_else(|| first_split(self.page))
+    /// A point that says where it is drawn: the end of what the graphs
+    /// must show.
+    fn fit_mark(&self) -> Element<Msg> {
+        let at = self.fit_at.clone();
+        drawing(move |_, _, r: Rect, _| at.set(Some(r.y))).width(Length::FILL).height(Length::Fixed(1.0))
+    }
+
+    /// The graphs' height above the list: as pulled; else just enough for
+    /// what they must show (measured as last drawn), the list keeping
+    /// LIST_MIN; when it is not in sight, as much as that allows.
+    fn graphs_height(&self, room: f32, t: &Theme) -> f32 {
+        if let Some(s) = self.splits.get(&self.page) {
+            return room * s;
+        }
+        let top = vergence_widgets::toolbar::HEIGHT + t.top;
+        let most = (room - LIST_MIN).max(60.0);
+        // Measured again each frame: a mark not drawn this time is below
+        // what shows, so the graphs take all they may.
+        match self.fit_at.take() {
+            // The mark's place in the graphs' own content, plus the
+            // page's bottom padding.
+            Some(y) => (y - top + self.graphs_scrolled + 16.0).clamp(60.0, most),
+            None => most,
+        }
     }
 
     fn sort_of(&self, l: procview::List) -> (procview::Col, bool) {
@@ -825,6 +853,8 @@ impl Hardware {
                         ],
                 )];
                 v.extend(self.core_grid(t));
+                // The graphs' height fits to here at first (view()).
+                v.push(self.fit_mark());
                 v.push(self.group(t, Some("Details"), self.cpu_detail_rows()));
                 let tiled = self.tiled_temps();
                 let mut left: Vec<&Temp> = self.temps.iter().filter(|tp| !tiled.contains(&tp.what)).collect();
@@ -1250,8 +1280,12 @@ impl Program for Hardware {
         );
         let title = pages.get(chosen).map_or("", |&(_, n)| n);
         let graphs = || {
+            let mut parts = self.page_view(t);
+            if self.page != Page::Processors {
+                parts.push(self.fit_mark());
+            }
             scroll(
-                panel(column(self.page_view(t)).spacing(16.0).width(Length::FILL))
+                panel(column(parts).spacing(16.0).width(Length::FILL))
                     .padding(Padding { top: 16.0, bottom: 16.0, left: 22.0, right: 22.0 })
                     .width(Length::FILL),
             )
@@ -1268,7 +1302,9 @@ impl Program for Hardware {
                 } else {
                     // The graphs above, the list below, the line between pulled.
                     let room = (self.win_h - vergence_widgets::toolbar::HEIGHT - t.top - 9.0).max(120.0);
-                    let h = (room * self.split()).round().max(60.0);
+                    let h = self.graphs_height(room, t).round().max(60.0);
+                    self.room.set(room);
+                    self.graphs_h.set(h);
                     column(vec![
                         graphs().width(Length::FILL).height(Length::Fixed(h)),
                         procview::divider(self.divider_at.clone(), |touch| Some(Msg::Grip(touch))),
@@ -1284,7 +1320,13 @@ impl Program for Hardware {
 
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
-            Msg::Go(p) => self.page = p,
+            Msg::Go(p) => {
+                if p != self.page {
+                    self.fit_at.set(None);
+                    self.graphs_scrolled = 0.0;
+                }
+                self.page = p;
+            }
             Msg::Sort(c) => {
                 if let Some(l) = list_of(self.page) {
                     let now = self.sort_of(l);
@@ -1333,9 +1375,10 @@ impl Program for Hardware {
             Msg::Grip(touch) => {
                 use vergence_widgets::Touch;
                 let at = self.divider_at.get().y;
-                let room = (self.win_h - vergence_widgets::toolbar::HEIGHT - 9.0).max(120.0);
+                let room = self.room.get();
                 match touch {
-                    Touch::Press { y, .. } => self.pull = Some((at + y, self.split())),
+                    // From the height the graphs have now, fitted or pulled.
+                    Touch::Press { y, .. } => self.pull = Some((at + y, self.graphs_h.get() / room)),
                     Touch::Move { y, pressed: true, .. } => {
                         if let Some((y0, s0)) = self.pull {
                             self.splits.insert(self.page, (s0 + (at + y - y0) / room).clamp(0.0, 0.85));
@@ -1389,6 +1432,14 @@ impl Program for Hardware {
             self.read_details();
         }
         true
+    }
+
+    /// The graphs' own scrolling, so the mark's place is read in their
+    /// content.
+    fn scrolled(&mut self, name: &str, offset: f32) {
+        if self.pages().iter().any(|&(p, n)| p == self.page && n == name) {
+            self.graphs_scrolled = offset;
+        }
     }
 
     fn resized(&mut self, width: f32, height: f32) {
