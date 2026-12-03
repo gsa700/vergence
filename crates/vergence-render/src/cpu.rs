@@ -480,6 +480,25 @@ impl Prepared<'_> {
                     0.5 - ((ex * ex + ey * ey).sqrt() - half)
                 });
             }
+            Shape::Glyph { x: gx, y: gy, bitmap, curve: _ } if bitmap.color.is_some() => {
+                // A color glyph (an emoji): its own colors, at the ink's alpha.
+                let (w, rgba) = (bitmap.width as usize, bitmap.color.as_deref().unwrap_or_default());
+                let Some(line) = rgba.get((y - gy) as usize * w * 4..((y - gy) as usize + 1) * w * 4) else { return };
+                for x in x0.max(*gx)..x1.min(gx + w as i32) {
+                    let px = &line[(x - gx) as usize * 4..][..4];
+                    let mut a = mul255(px[3] as u32, p.color[3] as u32);
+                    if a != 0 && !chain.is_empty() {
+                        a = to255(a as f32 / 255.0 * chain_cover(chain, x, y));
+                    }
+                    if a != 0 {
+                        let c = match self.order {
+                            Order::Rgba => [px[0], px[1], px[2], 255],
+                            Order::Bgra => [px[2], px[1], px[0], 255],
+                        };
+                        blend(&mut row[x as usize * 4..], c, a);
+                    }
+                }
+            }
             Shape::Glyph { x: gx, y: gy, bitmap, curve } => {
                 let w = bitmap.width as usize;
                 let line = &bitmap.alpha[(y - gy) as usize * w..][..w];

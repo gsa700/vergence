@@ -227,6 +227,17 @@ impl FontDb {
     }
 }
 
+impl FontDb {
+    /// A face whose glyphs for `c` are color pictures (an emoji font), the
+    /// nearest in weight to `base`.
+    pub fn fallback_color(&self, c: char, base: usize) -> Option<usize> {
+        let weight = self.faces.get(base)?.info.weight;
+        let mut color: Vec<usize> = (0..self.faces.len()).filter(|i| self.faces[*i].info.color).collect();
+        color.sort_by_key(|i| weight_distance(&self.faces[*i].info, weight));
+        color.into_iter().find(|i| self.faces[*i].coverage().contains(c))
+    }
+}
+
 /// A face whose glyphs are turned for vertical text ("Noto Fangsong KSS
 /// Rotated", "... Vertical"): it covers ideographs, but drawn on their sides,
 /// so it never stands in for upright text.

@@ -1,7 +1,8 @@
 //! What vergence-text finds on this machine, for checking one over SSH:
 //! `cargo run --release -p vergence-text --example fonts [text]`.
 //! Prints how long the font directories took to index, the faces the generic
-//! names resolve to, and which face draws each character of the text.
+//! names resolve to, which face draws each character of the text, and the
+//! emoji glyph of each of its clusters.
 
 use std::time::Instant;
 
@@ -54,6 +55,24 @@ fn main() {
             n.family,
             n.weight,
             took.as_secs_f64() * 1e3
+        );
+    }
+
+    for cluster in vergence_text::unicode::clusters(&text) {
+        let (face, glyph) = fonts.emoji(mono, cluster);
+        let n = fonts.name(face);
+        let look = match fonts.raster(face, glyph, 16.0, 0) {
+            Some(b) if b.color.is_some() => {
+                format!("color {}x{} at 16, left {} top {}", b.width, b.height, b.left, b.top)
+            }
+            Some(b) => format!("{}x{} at 16", b.width, b.height),
+            None => "nothing to draw".into(),
+        };
+        println!(
+            "{cluster} ({} chars, {} cells): {} glyph {glyph} ({look})",
+            cluster.chars().count(),
+            vergence_text::unicode::cluster_width(cluster),
+            n.family
         );
     }
 }

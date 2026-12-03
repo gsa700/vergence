@@ -111,6 +111,27 @@ pub fn mark(c: char) -> bool {
         && !matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
+/// Whether a cluster is drawn as an emoji (a color picture) rather than as
+/// text: a character emoji by default (😀) unless VS15 asks for text, one
+/// with both forms when VS16 asks for the emoji, a pictograph with a skin
+/// tone or joined to another, and a flag.
+pub fn shown_as_emoji(cluster: &str) -> bool {
+    let mut chars = cluster.chars();
+    let Some(first) = chars.next() else { return false };
+    let second = chars.next();
+    if has_variation(first) {
+        match second {
+            Some(VS16) => return true,
+            Some(VS15) => return false,
+            _ => {}
+        }
+    }
+    if gcb(first) == Gcb::RegionalIndicator {
+        return second.is_some_and(|c| gcb(c) == Gcb::RegionalIndicator);
+    }
+    emoji_presentation(first) || (pictographic(first) && cluster.chars().any(|c| emoji_modifier(c) || c == '\u{200D}'))
+}
+
 /// Whether a cluster ends before each character, fed one character at a time (UAX #29's
 /// extended grapheme clusters).
 #[derive(Debug, Default, Clone, Copy)]
@@ -254,5 +275,15 @@ mod tests {
         assert_eq!(cluster_width("🇬"), 1);
         assert_eq!(clusters("a\u{FE0F}").count(), 1, "a selector stays with any character");
         assert_eq!(cluster_width("a\u{FE0F}"), 1, "but widens only those with an emoji form");
+    }
+
+    #[test]
+    fn what_is_drawn_as_an_emoji() {
+        for e in ["😀", "👍🏽", "👨\u{200D}👩\u{200D}👧", "❤\u{FE0F}", "🇺🇸", "⛹🏽", "⌚"] {
+            assert!(shown_as_emoji(e), "{e:?}");
+        }
+        for t in ["a", "❤", "⌚\u{FE0E}", "🇺", "漢", "#", "─"] {
+            assert!(!shown_as_emoji(t), "{t:?}");
+        }
     }
 }

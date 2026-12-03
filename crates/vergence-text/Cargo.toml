@@ -11,3 +11,6 @@ publish.workspace = true
 # and coverage, fallback, layout and the cache are ours.
 [dependencies]
 ab_glyph = "0.2"
+# Emoji fonts keep their color glyphs as PNG pictures (CBDT, sbix): the png
+# crate decodes them (borrowed, as the renderer and server already use it).
+png = "0.18"

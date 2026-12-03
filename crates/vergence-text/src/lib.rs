@@ -38,6 +38,7 @@
 //! the fuzz tests (fuzz.rs) feed it damage.
 
 pub mod db;
+pub mod gsub;
 pub mod hint;
 pub mod kern;
 pub mod sfnt;
@@ -52,7 +53,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ab_glyph::{Font, FontVec, GlyphId, PxScale, VariableFont, point};
+use ab_glyph::{Font, FontVec, GlyphId, GlyphImageFormat, PxScale, VariableFont, point};
 
 use crate::db::FontDb;
 
@@ -115,6 +116,10 @@ pub struct Bitmap {
     pub left: i32,
     pub top: i32,
     pub alpha: Vec<u8>,
+    /// A color glyph (an emoji's picture): its own colors, red, green,
+    /// blue and alpha a pixel (alpha not multiplied in), drawn as they are
+    /// rather than in the text's color. `alpha` is its alpha.
+    pub color: Option<Vec<u8>>,
 }
 
 struct Loaded {
@@ -133,6 +138,10 @@ struct Loaded {
     /// one, and the setting this instance is drawn at (0 for the default).
     opsz_axis: Option<(f32, f32, f32)>,
     opsz: u16,
+    /// Its glyphs are color pictures (an emoji font), and the ligatures that
+    /// make one glyph of a sequence (read for those fonts only).
+    color: bool,
+    ligatures: Option<gsub::Ligatures>,
 }
 
 impl Loaded {
@@ -165,6 +174,10 @@ pub struct Fonts {
     by_entry: HashMap<(usize, u16, u16), Option<FaceId>>,
     /// The face and glyph that stand in for a character a face lacks.
     fallbacks: HashMap<(FaceId, char), (FaceId, u32)>,
+    /// The emoji font that draws a character, for text in a face (None: none has it).
+    color_faces: HashMap<(FaceId, char), Option<FaceId>>,
+    /// The glyph each cluster asked for as an emoji was found to be.
+    clusters: HashMap<(FaceId, Box<str>), (FaceId, u32)>,
     cache: HashMap<GlyphKey, Option<Arc<Bitmap>>>,
     /// The glyphs asked for most lately, each at the one place its key
     /// maps to: a frame of text asks for the same few hundred again and
@@ -191,6 +204,8 @@ impl Fonts {
             loaded: Vec::new(),
             by_entry: HashMap::new(),
             fallbacks: HashMap::new(),
+            color_faces: HashMap::new(),
+            clusters: HashMap::new(),
             cache: HashMap::new(),
             front: vec![None; FRONT],
             cache_bytes: 0,
@@ -227,6 +242,8 @@ impl Fonts {
             return false;
         }
         self.fallbacks.retain(|_, (_, glyph)| *glyph != 0);
+        self.color_faces.retain(|_, face| face.is_some());
+        self.clusters.clear();
         true
     }
 
@@ -275,6 +292,8 @@ impl Fonts {
             font.set_variation(tag, *value);
         }
         let units = font.units_per_em().filter(|u| *u > 0.0)?;
+        let color = e.info.color;
+        let ligatures = if color { gsub::Ligatures::read(font.as_slice(), e.info.index) } else { None };
         Some(Loaded {
             entry,
             weight,
@@ -284,6 +303,8 @@ impl Fonts {
             x_height,
             opsz_axis,
             opsz: if opsz_axis.is_some() { opsz } else { 0 },
+            color,
+            ligatures,
         })
     }
 
@@ -346,6 +367,54 @@ impl Fonts {
         let found = self.search_fallback(face, c);
         let found = if found.1 == 0 && self.look_for_new_fonts() { self.search_fallback(face, c) } else { found };
         self.fallbacks.insert((face, c), found);
+        found
+    }
+
+    /// The glyph for a grapheme cluster (an emoji with its skin tone, a
+    /// family joined by zero-width joiners, a flag) set in `face`, drawn as
+    /// an emoji: the emoji font's one glyph for the whole sequence (its
+    /// ligature), else its glyph for the first character. Without an emoji
+    /// font that has it, the first character's glyph as [`Fonts::glyph`]
+    /// finds it.
+    pub fn emoji(&mut self, face: FaceId, cluster: &str) -> (FaceId, u32) {
+        let Some(first) = cluster.chars().next() else { return (face, 0) };
+        if let Some(known) = self.clusters.get(&(face, cluster.into())) {
+            return *known;
+        }
+        let found = match self.color_face(face, first) {
+            Some(color) => {
+                let l = &self.loaded[color.0 as usize];
+                // Characters the font has no glyph for (a variation selector, often) are left out.
+                let mut glyphs: Vec<u16> =
+                    cluster.chars().map(|c| l.font.glyph_id(c).0).filter(|g| *g != 0).take(64).collect();
+                if let Some(lig) = &l.ligatures {
+                    lig.apply(&mut glyphs);
+                }
+                match glyphs.first() {
+                    Some(g) => (color, *g as u32),
+                    None => self.glyph(face, first),
+                }
+            }
+            None => self.glyph(face, first),
+        };
+        if self.clusters.len() >= 4096 {
+            self.clusters.clear();
+        }
+        self.clusters.insert((face, cluster.into()), found);
+        found
+    }
+
+    /// The emoji font that has `c`, for text in `face`.
+    fn color_face(&mut self, face: FaceId, c: char) -> Option<FaceId> {
+        if self.loaded[face.0 as usize].color {
+            return Some(face);
+        }
+        if let Some(known) = self.color_faces.get(&(face, c)) {
+            return *known;
+        }
+        let (entry, weight) = (self.loaded[face.0 as usize].entry, self.loaded[face.0 as usize].weight);
+        let found = self.db.fallback_color(c, entry).and_then(|other| self.load(other, weight));
+        self.color_faces.insert((face, c), found);
         found
     }
 
@@ -424,7 +493,8 @@ impl Fonts {
                     self.front.fill(None);
                     self.cache_bytes = 0;
                 }
-                self.cache_bytes += bitmap.as_ref().map_or(0, |b| b.alpha.len()) + 64;
+                self.cache_bytes +=
+                    bitmap.as_ref().map_or(0, |b| b.alpha.len() + b.color.as_ref().map_or(0, Vec::len)) + 64;
                 self.cache.insert(key, bitmap.clone());
                 bitmap
             }
@@ -435,6 +505,9 @@ impl Fonts {
 
     fn rasterize(&self, face: FaceId, glyph: u32, em_px: f32, sub_x: u8) -> Option<Bitmap> {
         let l = self.loaded.get(face.0 as usize)?;
+        if l.color {
+            return color_glyph(l, glyph, em_px);
+        }
         // ab_glyph's scale is the height from ascent to descent, not the em.
         let s = em_px * l.font.height_unscaled() / l.units;
         // Small text: the x-height on a whole pixel, strokes a little wider (hint.rs).
@@ -454,13 +527,99 @@ impl Fonts {
             }
         });
         let (alpha, w) = hint::dilate(&alpha, w, hint::darkening(em_px));
-        Some(Bitmap { width: w as u32, height: h as u32, left: b.min.x as i32, top: b.min.y as i32, alpha })
+        Some(Bitmap {
+            width: w as u32,
+            height: h as u32,
+            left: b.min.x as i32,
+            top: b.min.y as i32,
+            alpha,
+            color: None,
+        })
     }
 
     /// How many glyph bitmaps are kept (tests, and curiosity).
     pub fn cached(&self) -> usize {
         self.cache.len()
     }
+}
+
+/// A color glyph (an emoji font's PNG picture, `CBDT` or `sbix`) scaled to
+/// `em_px`: from the font's nearest larger picture, made smaller by
+/// averaging the pixels each new one covers (alpha multiplied in while
+/// they are mixed, so a clear pixel's color does not bleed).
+fn color_glyph(l: &Loaded, glyph: u32, em_px: f32) -> Option<Bitmap> {
+    let image = l.font.glyph_raster_image2(glyph_id(glyph), em_px.ceil().clamp(1.0, u16::MAX as f32) as u16)?;
+    if !matches!(image.format, GlyphImageFormat::Png) || image.pixels_per_em == 0 {
+        return None;
+    }
+    let (rgba, sw, sh) = png_rgba(image.data)?;
+    let scale = em_px / image.pixels_per_em as f32;
+    let (w, h) = (((sw as f32 * scale).round() as usize).max(1), ((sh as f32 * scale).round() as usize).max(1));
+    if w.checked_mul(h)? > MAX_BITMAP / 4 {
+        return None;
+    }
+    let (fx, fy) = (sw as f32 / w as f32, sh as f32 / h as f32);
+    let mut color = vec![0u8; w * h * 4];
+    let mut alpha = vec![0u8; w * h];
+    for y in 0..h {
+        let (y0, y1) = (y as f32 * fy, (y + 1) as f32 * fy);
+        for x in 0..w {
+            let (x0, x1) = (x as f32 * fx, (x + 1) as f32 * fx);
+            let mut sum = [0f32; 4];
+            let mut area = 0.0;
+            for sy in y0 as usize..(y1.ceil() as usize).min(sh) {
+                let wy = (y1.min(sy as f32 + 1.0) - y0.max(sy as f32)).max(0.0);
+                for sx in x0 as usize..(x1.ceil() as usize).min(sw) {
+                    let wgt = wy * (x1.min(sx as f32 + 1.0) - x0.max(sx as f32)).max(0.0);
+                    let p = &rgba[(sy * sw + sx) * 4..][..4];
+                    let a = p[3] as f32 * wgt;
+                    sum[0] += p[0] as f32 * a;
+                    sum[1] += p[1] as f32 * a;
+                    sum[2] += p[2] as f32 * a;
+                    sum[3] += a;
+                    area += wgt;
+                }
+            }
+            if area <= 0.0 || sum[3] <= 0.0 {
+                continue;
+            }
+            let out = &mut color[(y * w + x) * 4..][..4];
+            for i in 0..3 {
+                out[i] = (sum[i] / sum[3]).round().clamp(0.0, 255.0) as u8;
+            }
+            out[3] = (sum[3] / area).round().clamp(0.0, 255.0) as u8;
+            alpha[y * w + x] = out[3];
+        }
+    }
+    // The picture's offset: its left edge from the origin, and its bottom
+    // above the baseline (y up), in the picture's own pixels.
+    let left = (image.origin.x * scale).round() as i32;
+    let top = -((image.origin.y + sh as f32) * scale).round() as i32;
+    Some(Bitmap { width: w as u32, height: h as u32, left, top, alpha, color: Some(color) })
+}
+
+/// A PNG's pixels as 8-bit red, green, blue and alpha (alpha not multiplied
+/// in), and its size. The picture is from a font file, so untrusted: its
+/// size and the memory decoding takes are bounded.
+fn png_rgba(data: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
+    let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(data), png::Limits { bytes: 4 << 20 });
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let (w, h) = (reader.info().width as usize, reader.info().height as usize);
+    if w == 0 || h == 0 || w > 1024 || h > 1024 {
+        return None;
+    }
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut buf).ok()?;
+    let px = &buf[..frame.buffer_size()];
+    let rgba: Vec<u8> = match frame.color_type {
+        png::ColorType::Rgba => px.to_vec(),
+        png::ColorType::Rgb => px.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => px.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => px.iter().flat_map(|g| [*g, *g, *g, 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    (rgba.len() == w * h * 4).then_some((rgba, w, h))
 }
 
 /// A scene's glyph number as ab_glyph's (fonts have at most 65,535 glyphs;

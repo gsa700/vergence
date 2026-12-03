@@ -248,7 +248,9 @@ X11 route, or drop X11 entirely; an X server of our own is not planned.
 ### ab_glyph, owned_ttf_parser, ab_glyph_rasterizer (Apache-2.0)
 
 Glyph outlines and rasterizing, in the server's title bars and in
-vergence-text. Small. Review: our own font reading and rasterizer is a
+vergence-text; in vergence-text also an emoji font's color pictures (the
+PNG `CBDT`/`sbix` holds for a glyph, through owned_ttf_parser), decoded by
+png and scaled by our own code. Small. Review: our own font reading and rasterizer is a
 contained project; text shaping is a separate, larger question (whitepaper
 §10, item 8).
 
@@ -270,7 +272,8 @@ used, directly: the PDF reader needs a JPEG's CMYK samples as stored, and
 negative). No new code came in, only the direct use. Review: the image
 decoders read untrusted files, so they belong to the isolation work in
 whitepaper §6.10 whichever way this goes; png and xcursor are small enough
-to replace.
+to replace. vergence-text uses png too, for emoji fonts' pictures (a font
+file is untrusted: the decode is bounded in size and memory there).
 
 ### toml, serde, bitflags, tracing, tracing-subscriber
 

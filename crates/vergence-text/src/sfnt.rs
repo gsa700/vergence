@@ -60,6 +60,8 @@ pub struct FaceInfo {
     pub weight_axis: Option<(u16, u16)>,
     /// Where the character map is in the file: offset and length.
     pub cmap: Option<(u64, u32)>,
+    /// Its glyphs are color pictures (`CBDT` or `sbix`): an emoji font.
+    pub color: bool,
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
@@ -134,7 +136,8 @@ fn face(src: &mut dyn Source, at: u64, index: u32) -> Option<FaceInfo> {
     let monospace = post || panose;
     let weight_axis = tables.load(src, b"fvar", 1 << 16).and_then(|t| weight_axis(&t));
     let cmap = tables.find(b"cmap").map(|(o, l)| (o as u64, l));
-    Some(FaceInfo { family, weight, width, italic, monospace, index, weight_axis, cmap })
+    let color = tables.find(b"CBDT").is_some() || tables.find(b"sbix").is_some();
+    Some(FaceInfo { family, weight, width, italic, monospace, index, weight_axis, cmap, color })
 }
 
 /// The family from a `name` table: the typographic family (name 16) if there

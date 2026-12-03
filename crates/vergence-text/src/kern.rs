@@ -22,7 +22,7 @@ const MAX_LOOKUPS: usize = 256;
 const MAX_SUBTABLES: usize = 1024;
 const MAX_REGIONS: usize = 4096;
 
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
 }
 
@@ -30,7 +30,7 @@ fn i16_at(b: &[u8], at: usize) -> Option<i16> {
     u16_at(b, at).map(|v| v as i16)
 }
 
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
@@ -267,7 +267,7 @@ fn value_size(format: u16) -> usize {
 }
 
 /// The glyph's index in a coverage table, if it is covered.
-fn covered(b: &[u8], at: usize, glyph: u16) -> Option<usize> {
+pub(crate) fn covered(b: &[u8], at: usize, glyph: u16) -> Option<usize> {
     let n = u16_at(b, at + 2)? as usize;
     match u16_at(b, at)? {
         1 => {

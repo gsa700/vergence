@@ -323,6 +323,8 @@ fn draw_pane(
     // The font and glyph of each plain character, regular and bold, found once
     // a frame: a screen of text asks for the same hundred some thousands of times.
     let mut plain: [[Option<(u32, u32)>; 128]; 4] = [[None; 128]; 4];
+    // A cell's whole text, when it may be an emoji.
+    let mut cluster = String::new();
     // Lines drawn as shapes after the cells: row, first and last column, what, color.
     let mut lines: Vec<(usize, usize, usize, Line, Color)> = Vec::new();
     let mut blinking = false;
@@ -389,7 +391,20 @@ fn draw_pane(
             }
             blinking |= st.blink;
             let hidden = st.conceal || (st.blink && !look.text_blink_on);
-            if cell.width != 0 && cell.c != ' ' && !hidden {
+            // An emoji (in color, its whole cluster one glyph): the emoji font's.
+            let more = s.grid.more(cell);
+            let emoji = (!more.is_empty() || !cell.c.is_ascii()) && {
+                cluster.clear();
+                s.grid.push_cell(cell, &mut cluster);
+                vergence_text::unicode::shown_as_emoji(&cluster)
+            };
+            if emoji && cell.width != 0 && !hidden {
+                let variant = st.bold as usize | (st.italic as usize) << 1;
+                let own = [mt.regular, mt.bold, mt.italic, mt.bold_italic][variant];
+                let (face, glyph) = fonts.emoji(own, &cluster);
+                let font = font_number(scene, fonts, numbers, face);
+                (out.glyph, out.font, out.flags) = (glyph, font as u16, out.flags | CELL_GLYPH);
+            } else if cell.width != 0 && cell.c != ' ' && !hidden {
                 let variant = st.bold as usize | (st.italic as usize) << 1;
                 let own = [mt.regular, mt.bold, mt.italic, mt.bold_italic][variant];
                 let (font, glyph) = match plain[variant].get_mut(cell.c as usize) {
@@ -407,7 +422,7 @@ fn draw_pane(
                 // Fonts make marks one of two ways: with no advance, drawn back over
                 // what came before the pen (so the pen goes after the character), or as
                 // wide as a cell, drawn in place (so it goes where the character's did).
-                for mark in s.grid.more(cell).chars().filter(|m| vergence_text::unicode::mark(*m)) {
+                for mark in more.chars().filter(|m| vergence_text::unicode::mark(*m)) {
                     let (face, glyph) = fonts.glyph(own, mark);
                     let font = font_number(scene, fonts, numbers, face);
                     let after = fonts.advance(face, glyph, size) < cw * 0.5;

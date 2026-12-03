@@ -91,6 +91,7 @@ const KIND_STROKE: f32 = 1.0;
 const KIND_LINE: f32 = 2.0;
 const KIND_GLYPH: f32 = 3.0;
 const KIND_IMAGE: f32 = 4.0;
+const KIND_COLOR_GLYPH: f32 = 5.0;
 
 const VERTEX: &str = r#"#version 300 es
 precision highp float;
@@ -134,6 +135,7 @@ precision highp float;
 precision highp int;
 uniform highp sampler2D u_atlas;
 uniform highp sampler2D u_image;
+uniform highp sampler2D u_color_atlas;
 flat in vec4 v_shape;
 flat in vec4 v_inner;
 flat in vec4 v_param;
@@ -182,6 +184,11 @@ void main() {
         c = 0.5 - (length(q - d * t) - v_param.y);
     } else if (kind == 3) {
         c = text_cover(texelFetch(u_atlas, ivec2(p - v_uv.zw + v_uv.xy), 0).r, color.rgb);
+    } else if (kind == 5) {
+        // A color glyph (an emoji): its own colors, at the ink's alpha.
+        vec4 t = texelFetch(u_color_atlas, ivec2(p - v_uv.zw + v_uv.xy), 0);
+        color = vec4(t.rgb, t.a * color.a);
+        c = 1.0;
     } else {
         // A picture stretched to v_shape: between four of its pixels, mixed
         // with alpha multiplied in so a clear one's color does not bleed.
@@ -218,9 +225,11 @@ void main() {
 }
 "#;
 
-/// One texture of glyph coverage, filled in rows.
+/// One texture of glyph coverage (or of color glyphs' pixels), filled in rows.
 struct Atlas {
     texture: u32,
+    /// Color glyphs (four bytes a pixel, `Bitmap::color`) rather than coverage.
+    color: bool,
     size: i32,
     /// Where the next glyph goes, and the height of the row being filled.
     x: i32,
@@ -278,7 +287,13 @@ impl Atlas {
             return None;
         }
         let at = (self.x, self.y);
-        // SAFETY: the bitmap holds width x height bytes, and rows are read one byte apart.
+        let (format, pixels) = match (&bitmap.color, self.color) {
+            (Some(rgba), true) if rgba.len() == bitmap.alpha.len() * 4 => (gl::GL_RGBA, rgba.as_ptr()),
+            (_, false) => (gl::GL_RED, bitmap.alpha.as_ptr()),
+            _ => return None,
+        };
+        // SAFETY: the bitmap holds width x height pixels (checked above for a color one's four
+        // bytes each), and rows are read one byte apart.
         unsafe {
             (gl.glBindTexture)(gl::GL_TEXTURE_2D, self.texture);
             (gl.glPixelStorei)(gl::GL_UNPACK_ALIGNMENT, 1);
@@ -289,9 +304,9 @@ impl Atlas {
                 at.1,
                 w,
                 h,
-                gl::GL_RED,
+                format,
                 gl::GL_UNSIGNED_BYTE,
-                bitmap.alpha.as_ptr() as *const c_void,
+                pixels as *const c_void,
             );
         }
         self.x += w + 1;
@@ -345,6 +360,8 @@ pub struct Gpu {
     buffer: u32,
     size_uniform: i32,
     atlas: Atlas,
+    /// Color glyphs (emoji), on texture unit 3.
+    color_atlas: Atlas,
     /// The texture drawn into and its framebuffer, at the last size used.
     target: Option<(u32, u32, u32, u32)>,
     /// A one-pixel texture, bound where no picture is needed.
@@ -422,6 +439,7 @@ impl Gpu {
             (gl.glUniform1i)((gl.glGetUniformLocation)(program, c"u_image".as_ptr()), 1);
             // Glyph coverage by the ink (textlook.rs): the CPU's tables, as a texture on unit 2.
             (gl.glUniform1i)((gl.glGetUniformLocation)(program, c"u_curves".as_ptr()), 2);
+            (gl.glUniform1i)((gl.glGetUniformLocation)(program, c"u_color_atlas".as_ptr()), 3);
             let size_uniform = (gl.glGetUniformLocation)(program, c"u_size".as_ptr());
 
             let (mut vertex_array, mut buffer) = (0, 0);
@@ -453,6 +471,9 @@ impl Gpu {
                 t
             };
             let atlas_texture = texture(gl::GL_R8, gl::GL_RED, size, size, std::ptr::null());
+            // Emoji are few on a screen and large: a quarter of the coverage atlas's area.
+            let color_size = (size / 2).max(256);
+            let color_texture = texture(gl::GL_RGBA8, gl::GL_RGBA, color_size, color_size, std::ptr::null());
             let blank = texture(gl::GL_RGBA8, gl::GL_RGBA, 1, 1, [0u8; 4].as_ptr() as *const c_void);
             let (gamma, contrast) = crate::textlook::look();
             let curves = texture(
@@ -480,7 +501,18 @@ impl Gpu {
                 size_uniform,
                 atlas: Atlas {
                     texture: atlas_texture,
+                    color: false,
                     size,
+                    x: 0,
+                    y: 0,
+                    row: 0,
+                    places: HashMap::default(),
+                    held: Vec::new(),
+                },
+                color_atlas: Atlas {
+                    texture: color_texture,
+                    color: true,
+                    size: color_size,
                     x: 0,
                     y: 0,
                     row: 0,
@@ -902,6 +934,7 @@ impl Gpu {
         let mut built = self.instances(&prepared, scene, fonts, scale);
         if matches!(built, Err(GpuError::Unsupported("atlas full"))) {
             self.atlas.clear();
+            self.color_atlas.clear();
             built = self.instances(&prepared, scene, fonts, scale);
         }
         let (mut data, batches) = built?;
@@ -943,6 +976,8 @@ impl Gpu {
             (gl.glBindTexture)(gl::GL_TEXTURE_2D, self.atlas.texture);
             (gl.glActiveTexture)(gl::GL_TEXTURE0 + 2);
             (gl.glBindTexture)(gl::GL_TEXTURE_2D, self.curves);
+            (gl.glActiveTexture)(gl::GL_TEXTURE0 + 3);
+            (gl.glBindTexture)(gl::GL_TEXTURE_2D, self.color_atlas.texture);
             (gl.glActiveTexture)(gl::GL_TEXTURE1);
             (gl.glBindTexture)(gl::GL_TEXTURE_2D, self.blank);
             let stride = (FLOATS * 4) as i32;
@@ -1088,9 +1123,13 @@ impl Gpu {
                     param = [KIND_LINE, *half, 0.0, 0.0];
                 }
                 Shape::Glyph { x, y, bitmap, .. } => {
-                    let at = self.atlas.place(&self.gl, bitmap).ok_or(GpuError::Unsupported("atlas full"))?;
+                    let (atlas, kind) = match bitmap.color {
+                        Some(_) => (&mut self.color_atlas, KIND_COLOR_GLYPH),
+                        None => (&mut self.atlas, KIND_GLYPH),
+                    };
+                    let at = atlas.place(&self.gl, bitmap).ok_or(GpuError::Unsupported("atlas full"))?;
                     uv = [at.0 as f32, at.1 as f32, *x as f32, *y as f32];
-                    param = [KIND_GLYPH, 0.0, 0.0, 0.0];
+                    param = [kind, 0.0, 0.0, 0.0];
                 }
                 Shape::Image { to, image: index, opacity } => {
                     shape = rect(to);
@@ -1134,7 +1173,7 @@ impl Gpu {
                     // is the glyph's, its font's and its quarter-pixel's; another glyph
                     // that maps there takes it.
                     const MEMO: usize = 1024;
-                    let mut memo: Vec<Option<(u64, Option<[i32; 6]>)>> = vec![None; MEMO];
+                    let mut memo: Vec<Option<(u64, Option<[i32; 7]>)>> = vec![None; MEMO];
                     for (r, row) in cells.chunks_exact(columns).enumerate() {
                         let top = origin.y + r as f32 * cell_h;
                         let mut x = 0;
@@ -1212,8 +1251,9 @@ impl Gpu {
                                 _ => {
                                     let known = match fonts.raster(face, cell.glyph, size * scale, sub) {
                                         Some(bitmap) => {
-                                            let at = self
-                                                .atlas
+                                            let color = bitmap.color.is_some();
+                                            let atlas = if color { &mut self.color_atlas } else { &mut self.atlas };
+                                            let at = atlas
                                                 .place(&self.gl, &bitmap)
                                                 .ok_or(GpuError::Unsupported("atlas full"))?;
                                             Some([
@@ -1223,6 +1263,7 @@ impl Gpu {
                                                 bitmap.top,
                                                 bitmap.width as i32,
                                                 bitmap.height as i32,
+                                                color as i32,
                                             ])
                                         }
                                         None => None,
@@ -1231,7 +1272,7 @@ impl Gpu {
                                     known
                                 }
                             };
-                            let Some([u, v, left, up, w, h]) = known else { continue };
+                            let Some([u, v, left, up, w, h, color_glyph]) = known else { continue };
                             let (px, py) = (whole_x as i32 + left, line + up);
                             let bounds = intersect([px, py, px + w, py + h], scissor);
                             if bounds[0] < bounds[2] && bounds[1] < bounds[3] {
@@ -1243,7 +1284,7 @@ impl Gpu {
                                         whole(bounds),
                                         [0.0; 4],
                                         [0.0; 4],
-                                        [KIND_GLYPH, 0.0, 0.0, 0.0],
+                                        [if color_glyph != 0 { KIND_COLOR_GLYPH } else { KIND_GLYPH }, 0.0, 0.0, 0.0],
                                         color([ink.r, ink.g, ink.b, ink.a]),
                                         [u as f32, v as f32, px as f32, py as f32],
                                         clip,
@@ -1292,6 +1333,7 @@ impl Drop for Gpu {
                     (gl.glDeleteTextures)(1, &t);
                 }
                 (gl.glDeleteTextures)(1, &self.atlas.texture);
+                (gl.glDeleteTextures)(1, &self.color_atlas.texture);
                 (gl.glDeleteTextures)(1, &self.blank);
                 (gl.glDeleteTextures)(1, &self.curves);
                 for (_, texture) in self.pictures.values() {
