@@ -61,7 +61,11 @@ fn modes_are_reported() {
         assert_eq!(mode(&mut g, m), format!("\x1b[?{m};2$y"), "{m} reset");
     }
     // Modes the terminal does not have: "not recognized", never a guess.
-    for m in [2027, 2031, 1005, 1015] {
+    // Grapheme clusters: on from the start.
+    assert_eq!(mode(&mut g, 2027), "\x1b[?2027;1$y");
+    feed(&mut g, "\x1b[?2027l");
+    assert_eq!(mode(&mut g, 2027), "\x1b[?2027;2$y");
+    for m in [2031, 1005, 1015] {
         assert_eq!(mode(&mut g, m), format!("\x1b[?{m};0$y"), "{m}");
     }
     assert_eq!(ask(&mut g, "\x1b[4$p"), "\x1b[4;0$y", "an ANSI mode");

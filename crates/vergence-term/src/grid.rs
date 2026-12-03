@@ -2,7 +2,9 @@
 // alternate screen, scrolling regions, and the subset of xterm a shell, vim,
 // less and htop need (TERM=xterm-256color). Driven by the parser (vt.rs).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+
+use vergence_text::unicode::{self, Breaker};
 
 use crate::vt::Perform;
 
@@ -139,34 +141,23 @@ pub struct Cell {
     pub style: Style,
     /// 2: the left half of a double-width character; 0: its right half.
     pub width: u8,
-    /// Combining marks on the character (the accent of an `e` sent as two
-    /// characters), in the order they came; '\0' where there is none. A
-    /// third mark on one character is dropped.
-    pub marks: [char; 2],
+    /// What joins the character to make one a reader sees (a grapheme
+    /// cluster: the accent of an `e` sent as two characters, a skin tone, the
+    /// rest of an emoji joined by zero-width joiners, a variation selector):
+    /// an index into the grid's clusters plus one, 0 for nothing.
+    pub more: u16,
     /// The link a program marked it with (OSC 8): an index into the grid's
     /// links, 0 for none.
     pub link: u16,
 }
 
-const NO_MARKS: [char; 2] = ['\0'; 2];
-
-impl Cell {
-    /// The cell's text: its character and the marks on it.
-    pub fn push_to(&self, out: &mut String) {
-        out.push(self.c);
-        out.extend(self.marks.iter().filter(|m| **m != '\0'));
-    }
-}
-
-/// A mark that is drawn on the character before it.
-fn combining(c: char) -> bool {
-    let u = c as u32;
-    (0x0300..=0x036f).contains(&u) || (0x1ab0..=0x1aff).contains(&u) || (0x20d0..=0x20ff).contains(&u)
-}
+/// The most different clusters a grid keeps (Cell::more is a u16); past
+/// it, what would join a character is dropped.
+const MOST_CLUSTERS: usize = u16::MAX as usize;
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { c: ' ', style: Style::default(), width: 1, marks: NO_MARKS, link: 0 }
+        Cell { c: ' ', style: Style::default(), width: 1, more: 0, link: 0 }
     }
 }
 
@@ -222,6 +213,21 @@ pub struct Grid {
     frozen: Option<Box<Frozen>>,
     /// The last character printed, for REP.
     last_printed: Option<char>,
+    /// What joins characters (Cell::more), each once, and where each is.
+    /// Kept while the screen and its scrollback may hold them (a reset lets
+    /// them go), as links are.
+    clusters: Vec<Box<str>>,
+    cluster_index: HashMap<Box<str>, u16>,
+    /// Grapheme clusters (mode 2027, on unless a program turns it off): an
+    /// emoji with its skin tone, a family joined by zero-width joiners, a
+    /// flag, a heart with VS16 each take one character's cells, as wide as
+    /// the cluster is (vergence_text::unicode). Off, every character takes
+    /// its own width, and only what takes no cell joins the one before.
+    pub graphemes: bool,
+    breaker: Breaker,
+    /// The cell the last character printed went to, while what comes next
+    /// may join it (anything but printing ends that).
+    cluster_at: Option<(usize, usize)>,
     /// The links programs marked text with (OSC 8), each once; a cell's
     /// `link` is its place here plus one. Kept while the screen and its
     /// scrollback may hold them (a reset lets them go).
@@ -263,37 +269,6 @@ pub struct Grid {
     pub out: Vec<u8>,
     /// Something changed since the last look.
     pub dirty: bool,
-}
-
-/// How many columns a character takes: 2 for wide East Asian characters and
-/// emoji, 0 for combining marks, else 1.
-pub fn width(c: char) -> usize {
-    let u = c as u32;
-    if (0x0300..=0x036f).contains(&u)
-        || (0x200b..=0x200f).contains(&u)
-        || (0xfe00..=0xfe0f).contains(&u)
-        || (0x1ab0..=0x1aff).contains(&u)
-        || (0x20d0..=0x20ff).contains(&u)
-    {
-        return 0;
-    }
-    let wide = [
-        (0x1100, 0x115f),
-        (0x2e80, 0x303e),
-        (0x3041, 0x33ff),
-        (0x3400, 0x4dbf),
-        (0x4e00, 0x9fff),
-        (0xa000, 0xa4cf),
-        (0xac00, 0xd7a3),
-        (0xf900, 0xfaff),
-        (0xfe30, 0xfe4f),
-        (0xff00, 0xff60),
-        (0xffe0, 0xffe6),
-        (0x1f300, 0x1f64f),
-        (0x1f900, 0x1f9ff),
-        (0x20000, 0x3fffd),
-    ];
-    if wide.iter().any(|(a, b)| (*a..=*b).contains(&u)) { 2 } else { 1 }
 }
 
 /// OSC 7's `file://host/path` (path percent-encoded) as (host, path); None for
@@ -353,6 +328,11 @@ impl Grid {
             alt_scroll: true,
             frozen: None,
             last_printed: None,
+            clusters: Vec::new(),
+            cluster_index: HashMap::new(),
+            graphemes: true,
+            breaker: Breaker::default(),
+            cluster_at: None,
             links: Vec::new(),
             pen_link: 0,
             bell: false,
@@ -534,6 +514,7 @@ impl Grid {
             1007 => on(self.alt_scroll),
             2004 => on(self.bracketed_paste),
             2026 => on(self.frozen.is_some()),
+            2027 => on(self.graphemes),
             _ => 0,
         }
     }
@@ -547,8 +528,9 @@ impl Grid {
     }
 
     /// A blank cell in the current background (erasing uses the pen's background).
-    /// A combining mark goes on the character printed last: the one before
-    /// the cursor, or under it when the line is full. It takes no cell.
+    /// A character that takes no cell and starts no cluster of its own (a
+    /// mark after a cursor move): it goes on the character before the
+    /// cursor, or under it when the line is full; with nothing there, nowhere.
     fn mark(&mut self, c: char) {
         let y = self.cy;
         let mut x = if self.wrap_next {
@@ -562,21 +544,109 @@ impl Grid {
             // The right half of a double-width character: the mark is on the character.
             x -= 1;
         }
-        let cell = &mut self.lines[y][x];
-        if cell.c == ' ' {
+        if self.lines[y][x].c != ' ' {
+            self.join(x, y, c);
+        }
+    }
+
+    /// The cell's text: its character and what joins it.
+    pub fn push_cell(&self, cell: &Cell, out: &mut String) {
+        out.push(cell.c);
+        out.push_str(self.more(cell));
+    }
+
+    /// What joins the cell's character ("" for nothing).
+    pub fn more(&self, cell: &Cell) -> &str {
+        cell.more.checked_sub(1).and_then(|i| self.clusters.get(i as usize)).map_or("", |m| m)
+    }
+
+    /// The index (plus one) of `more` in the clusters; None once they are full.
+    fn intern(&mut self, more: &str) -> Option<u16> {
+        if let Some(i) = self.cluster_index.get(more) {
+            return Some(*i);
+        }
+        if self.clusters.len() >= MOST_CLUSTERS {
+            return None;
+        }
+        self.clusters.push(more.into());
+        let i = self.clusters.len() as u16;
+        self.cluster_index.insert(more.into(), i);
+        Some(i)
+    }
+
+    /// `c` joins the character at (x, y). With grapheme clusters on, the
+    /// cell grows to two columns (VS16, a skin tone, a flag's second letter)
+    /// or shrinks to one (VS15) as the cluster's width says, and the cursor
+    /// with it; a cluster grown at the last column moves to the next line,
+    /// as a wide character printed there would.
+    fn join(&mut self, x: usize, y: usize, c: char) {
+        let Some(&cell) = self.lines.get(y).and_then(|l| l.get(x)) else { return };
+        let mut text = String::new();
+        self.push_cell(&cell, &mut text);
+        text.push(c);
+        let Some(more) = self.intern(&text[cell.c.len_utf8()..]) else { return };
+        self.lines[y][x].more = more;
+        self.dirty = true;
+        if !self.graphemes {
             return;
         }
-        if let Some(slot) = cell.marks.iter_mut().find(|m| **m == '\0') {
-            *slot = c;
-            self.dirty = true;
+        let was = cell.width.max(1) as usize;
+        let now = unicode::cluster_width(&text).clamp(1, 2);
+        // Whether the cursor sits just after the cell (it does unless a mark came by mark()).
+        let after = if self.wrap_next { self.cx == x + was - 1 } else { self.cx == x + was } && self.cy == y;
+        if now == 2 && was == 1 {
+            if x + 1 < self.cols {
+                let joined = self.lines[y][x];
+                self.lines[y][x + 1] = Cell { c: ' ', width: 0, more: 0, ..joined };
+                self.lines[y][x].width = 2;
+                if after {
+                    self.advance(x, 2);
+                }
+            } else if after && self.autowrap {
+                // No room for its second column: the cluster goes on the next line.
+                let mut moved = self.lines[y][x];
+                self.lines[y][x] = self.blank();
+                self.cx = 0;
+                self.linefeed();
+                moved.width = 2;
+                let y = self.cy;
+                self.lines[y][0] = moved;
+                self.lines[y][1] = Cell { c: ' ', width: 0, more: 0, ..moved };
+                self.advance(0, 2);
+                self.cluster_at = Some((0, y));
+            }
+        } else if now == 1 && was == 2 {
+            self.lines[y][x].width = 1;
+            self.lines[y][x + 1] = self.blank();
+            if after {
+                self.advance(x, 1);
+            }
         }
+    }
+
+    /// The cursor after a character of `w` columns at column `x`.
+    fn advance(&mut self, x: usize, w: usize) {
+        if x + w >= self.cols {
+            self.cx = self.cols - 1;
+            self.wrap_next = true;
+        } else {
+            self.cx = x + w;
+            self.wrap_next = false;
+        }
+    }
+
+    /// Anything but printing: what comes next starts a new cluster.
+    fn end_cluster(&mut self) {
+        self.cluster_at = None;
+        self.breaker = Breaker::default();
     }
 
     fn blank(&self) -> Cell {
-        Cell { c: ' ', style: Style { bg: self.pen.bg, ..Style::default() }, width: 1, marks: NO_MARKS, link: 0 }
+        Cell { c: ' ', style: Style { bg: self.pen.bg, ..Style::default() }, width: 1, more: 0, link: 0 }
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
+        self.end_cluster();
         let (cols, rows) = (cols.max(2), rows.max(1));
         if (cols, rows) == (self.cols, self.rows) {
             return;
@@ -817,6 +887,7 @@ impl Grid {
                 (true, 1004) => self.focus_events = on,
                 (true, 1007) => self.alt_scroll = on,
                 (true, 2026) => self.set_sync(on),
+                (true, 2027) => self.graphemes = on,
                 (true, 9 | 1000 | 1002 | 1003) => {
                     let m = match p {
                         9 => MouseMode::Press,
@@ -844,11 +915,14 @@ impl Perform for Grid {
     fn print(&mut self, c: char) {
         self.last_printed = Some(c);
         let c = if self.charsets[self.shift_out as usize] { special_graphics(c) } else { c };
-        let w = width(c);
+        let w = unicode::width(c);
+        let joins = self.graphemes && !self.breaker.breaks_before(c);
+        if let (true, Some((x, y))) = (joins, self.cluster_at) {
+            self.join(x, y, c);
+            return;
+        }
         if w == 0 {
-            if combining(c) {
-                self.mark(c);
-            }
+            self.mark(c);
             return;
         }
         if self.wrap_next {
@@ -866,24 +940,22 @@ impl Perform for Grid {
                 self.cx = 0;
                 self.linefeed();
             } else {
+                self.cluster_at = None;
                 return;
             }
         }
         let (x, y) = (self.cx, self.cy);
-        self.lines[y][x] = Cell { c, style: self.pen, width: w as u8, marks: NO_MARKS, link: self.pen_link };
+        self.lines[y][x] = Cell { c, style: self.pen, width: w as u8, more: 0, link: self.pen_link };
         if w == 2 {
-            self.lines[y][x + 1] = Cell { c: ' ', style: self.pen, width: 0, marks: NO_MARKS, link: self.pen_link };
+            self.lines[y][x + 1] = Cell { c: ' ', style: self.pen, width: 0, more: 0, link: self.pen_link };
         }
-        if x + w >= self.cols {
-            self.cx = self.cols - 1;
-            self.wrap_next = true;
-        } else {
-            self.cx = x + w;
-        }
+        self.advance(x, w);
+        self.cluster_at = Some((x, y));
         self.dirty = true;
     }
 
     fn execute(&mut self, b: u8) {
+        self.end_cluster();
         match b {
             0x07 => self.bell = true,
             0x08 => {
@@ -911,6 +983,7 @@ impl Perform for Grid {
     }
 
     fn csi(&mut self, private: Option<u8>, params: &[u16], subs: u32, intermediates: &[u8], last: char) {
+        self.end_cluster();
         let p = |i: usize, d: usize| params.get(i).map(|v| *v as usize).filter(|v| *v != 0).unwrap_or(d);
         let raw = |i: usize| params.get(i).map(|v| *v as usize).unwrap_or(0);
         if intermediates == b"$" && last == 'p' {
@@ -1118,6 +1191,7 @@ impl Perform for Grid {
     }
 
     fn esc(&mut self, intermediates: &[u8], last: u8) {
+        self.end_cluster();
         // Designating a character set: ESC ( for G0, ESC ) for G1; "0" is DEC
         // Special Graphics (line drawing), anything else ("B", "A", "U") ASCII.
         // Other intermediates (ESC # 8 and the like): not yet.
@@ -1162,6 +1236,7 @@ impl Perform for Grid {
     }
 
     fn osc(&mut self, data: &[u8]) {
+        self.end_cluster();
         let s = String::from_utf8_lossy(data);
         if let Some((code, text)) = s.split_once(';')
             && (code == "0" || code == "2")
@@ -1253,7 +1328,7 @@ impl Grid {
             .iter()
             .map(|l| {
                 let mut text = String::new();
-                l.iter().filter(|c| c.width != 0).for_each(|c| c.push_to(&mut text));
+                l.iter().filter(|c| c.width != 0).for_each(|c| self.push_cell(c, &mut text));
                 text.trim_end().to_string()
             })
             .collect::<Vec<_>>()
@@ -1269,7 +1344,7 @@ impl Grid {
     pub fn cursor_line_text(&self) -> String {
         let Some(l) = self.lines.get(self.cy) else { return String::new() };
         let mut text = String::new();
-        l.iter().take(self.cx.min(l.len())).filter(|c| c.width != 0).for_each(|c| c.push_to(&mut text));
+        l.iter().take(self.cx.min(l.len())).filter(|c| c.width != 0).for_each(|c| self.push_cell(c, &mut text));
         text
     }
 
@@ -1281,7 +1356,7 @@ impl Grid {
         let mut bytes = 0;
         for l in self.scrollback.iter().rev().take(max_lines) {
             let mut text = String::new();
-            l.iter().filter(|c| c.width != 0).for_each(|c| c.push_to(&mut text));
+            l.iter().filter(|c| c.width != 0).for_each(|c| self.push_cell(c, &mut text));
             let text = text.trim_end().to_string();
             if bytes + text.len() + 1 > max_bytes {
                 break;
@@ -1437,23 +1512,76 @@ mod tests {
     fn combining_marks_stay_on_their_character() {
         let mut g = Grid::new(6, 2);
         feed(&mut g, "e\u{301}a\u{308}x");
-        assert_eq!((g.line(0)[0].c, g.line(0)[0].marks), ('e', ['\u{301}', '\0']));
-        assert_eq!(g.line(0)[1].marks[0], '\u{308}');
+        assert_eq!((g.line(0)[0].c, g.more(&g.line(0)[0])), ('e', "\u{301}"));
+        assert_eq!(g.more(&g.line(0)[1]), "\u{308}");
         assert_eq!((g.line(0)[2].c, g.cx), ('x', 3), "a mark takes no cell");
         assert_eq!(g.text(), "e\u{301}a\u{308}x");
-        // Two marks are kept, a third is dropped; a mark with nothing before it too.
+        // Any number of marks; a mark with nothing before it is dropped.
         let mut g = Grid::new(6, 2);
         feed(&mut g, "\u{301}e\u{323}\u{302}\u{301}");
-        assert_eq!(g.line(0)[0].marks, ['\u{323}', '\u{302}']);
-        assert_eq!(g.text(), "e\u{323}\u{302}");
+        assert_eq!(g.more(&g.line(0)[0]), "\u{323}\u{302}\u{301}");
+        assert_eq!(g.text(), "e\u{323}\u{302}\u{301}");
         // On the last column (the cursor waits there) and on a wide character.
         let mut g = Grid::new(4, 2);
         feed(&mut g, "abcd\u{301}日\u{301}");
-        assert_eq!(g.line(0)[3].marks[0], '\u{301}');
-        assert_eq!((g.line(1)[0].c, g.line(1)[0].marks[0]), ('日', '\u{301}'));
+        assert_eq!(g.more(&g.line(0)[3]), "\u{301}");
+        assert_eq!((g.line(1)[0].c, g.more(&g.line(1)[0])), ('日', "\u{301}"));
         // Written over, the marks go with the character.
         feed(&mut g, "\rz");
-        assert_eq!((g.line(1)[0].c, g.line(1)[0].marks), ('z', NO_MARKS));
+        assert_eq!((g.line(1)[0].c, g.line(1)[0].more), ('z', 0));
+        // After a cursor move a mark still goes on the character before the cursor.
+        let mut g = Grid::new(6, 2);
+        feed(&mut g, "ab\x1b[1D\x1b[C\u{301}");
+        assert_eq!(g.text(), "ab\u{301}");
+    }
+
+    /// The probe's rows: each emoji one character of its own width, so what
+    /// follows lines up (Claude Code counts them so).
+    #[test]
+    fn emoji_are_one_character_as_wide_as_they_say() {
+        for (text, cols) in [
+            ("👍🏽|", 2),
+            ("👨\u{200D}👩\u{200D}👧\u{200D}👦|", 2),
+            ("❤\u{FE0F}|", 2),
+            ("❤|", 1),
+            ("⌚\u{FE0E}|", 1),
+            ("🇺🇸|", 2),
+            ("漢|", 2),
+        ] {
+            let mut g = Grid::new(10, 2);
+            feed(&mut g, text);
+            let l = g.line(0);
+            assert_eq!(l[cols].c, '|', "{text:?}");
+            assert_eq!(g.cx, cols + 1, "{text:?}");
+            assert_eq!(l[0].width as usize, cols, "{text:?}");
+            assert_eq!(g.text(), text, "the text is kept whole");
+        }
+        // A cluster that grows at the last column moves to the next line, as a wide character would.
+        let mut g = Grid::new(4, 3);
+        feed(&mut g, "abc❤\u{FE0F}x");
+        assert_eq!(g.text(), "abc\n❤\u{FE0F}x");
+        assert_eq!((g.line(1)[0].width, g.line(1)[2].c), (2, 'x'));
+        // VS15 makes an emoji text: one column, and the cursor comes back.
+        let mut g = Grid::new(6, 2);
+        feed(&mut g, "⌚\u{FE0E}y");
+        assert_eq!((g.line(0)[0].width, g.line(0)[1].c), (1, 'y'));
+        // Something between ends a cluster: a cursor move, a color.
+        let mut g = Grid::new(8, 2);
+        feed(&mut g, "👍\x1b[31m🏽");
+        assert_eq!((g.line(0)[0].width, g.line(0)[2].c), (2, '🏽'));
+        // Two flags are two characters; three letters a flag and one more.
+        let mut g = Grid::new(8, 2);
+        feed(&mut g, "🇺🇸🇬🇧🇫");
+        assert_eq!(g.cx, 5);
+    }
+
+    /// Mode 2027 off: each character its own width, as before clusters.
+    #[test]
+    fn grapheme_clusters_can_be_turned_off() {
+        let mut g = Grid::new(10, 2);
+        feed(&mut g, "\x1b[?2027l👍🏽❤\u{FE0F}|");
+        assert_eq!(g.cx, 6, "2 + 2 + 1 + 1");
+        assert_eq!(g.text(), "👍🏽❤\u{FE0F}|");
     }
 
     #[test]

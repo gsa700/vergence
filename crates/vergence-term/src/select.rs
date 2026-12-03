@@ -121,7 +121,7 @@ impl Selection {
             let text: String = match self.span(row, line.len()) {
                 Some((a, b)) => {
                     let mut text = String::new();
-                    line[a..=b].iter().filter(|c| c.width != 0).for_each(|c| c.push_to(&mut text));
+                    line[a..=b].iter().filter(|c| c.width != 0).for_each(|c| grid.push_cell(c, &mut text));
                     text
                 }
                 None => String::new(),

@@ -407,7 +407,7 @@ fn draw_pane(
                 // Fonts make marks one of two ways: with no advance, drawn back over
                 // what came before the pen (so the pen goes after the character), or as
                 // wide as a cell, drawn in place (so it goes where the character's did).
-                for mark in cell.marks.into_iter().filter(|m| *m != '\0') {
+                for mark in s.grid.more(cell).chars().filter(|m| vergence_text::unicode::mark(*m)) {
                     let (face, glyph) = fonts.glyph(own, mark);
                     let font = font_number(scene, fonts, numbers, face);
                     let after = fonts.advance(face, glyph, size) < cw * 0.5;

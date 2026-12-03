@@ -41,6 +41,7 @@ pub mod db;
 pub mod hint;
 pub mod kern;
 pub mod sfnt;
+pub mod unicode;
 
 #[cfg(test)]
 mod fuzz;

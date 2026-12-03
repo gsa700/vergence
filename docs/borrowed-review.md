@@ -73,6 +73,20 @@ Review: none needed for the code. Writing our own list of English words is
 not a sensible project; other languages would come the same way, from
 lists under terms like these.
 
+### The Unicode Character Database (Unicode License v3), as data
+
+Where: `crates/vergence-text/src/unicode/tables.rs` (each code point's
+width in a terminal's cells, grapheme cluster break property,
+Extended_Pictographic, Indic_Conjunct_Break, emoji presentation and
+variation, as 2,464 runs) and `break_tests.rs` (Unicode's grapheme break
+test cases), made by `tools/make-unicode-tables.py` from the UCD 18.0.0's
+files; the license in `data/unicode/Unicode-LICENSE.txt`, printed in
+THIRD-PARTY-NOTICES.md. The code reading them, the UAX #29 rules and the
+cluster widths are ours (crates/vergence-text/src/unicode.rs).
+
+Review: none needed for the code. The properties are Unicode's definitions;
+a newer Unicode is the generator run again.
+
 ### Inter and JetBrains Mono (SIL Open Font License 1.1), as data
 
 Where: `data/fonts/` (about 2.4 MB): Inter 4.1's variable fonts

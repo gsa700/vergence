@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Writes crates/vergence-text/src/unicode/tables.rs (the properties text needs
+of every code point: its width in a terminal's cells, its grapheme cluster
+break property, Extended_Pictographic, Indic_Conjunct_Break, emoji
+presentation, and whether it has an emoji/text variation) and
+crates/vergence-text/src/unicode/break_tests.rs (Unicode's own grapheme break
+test cases), from the Unicode Character Database's files.
+
+    python3 tools/make-unicode-tables.py [folder]
+
+The folder holds the files (default ~/.cache/vergence-lab/unicode/VERSION);
+those missing are fetched from unicode.org first.
+"""
+import os
+import re
+import sys
+import urllib.request
+
+VERSION = "18.0.0"
+FILES = {
+    "EastAsianWidth.txt": "ucd/EastAsianWidth.txt",
+    "DerivedCoreProperties.txt": "ucd/DerivedCoreProperties.txt",
+    "GraphemeBreakProperty.txt": "ucd/auxiliary/GraphemeBreakProperty.txt",
+    "GraphemeBreakTest.txt": "ucd/auxiliary/GraphemeBreakTest.txt",
+    "emoji-data.txt": "ucd/emoji/emoji-data.txt",
+    "emoji-variation-sequences.txt": "ucd/emoji/emoji-variation-sequences.txt",
+    "DerivedGeneralCategory.txt": "ucd/extracted/DerivedGeneralCategory.txt",
+}
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "..", "crates", "vergence-text", "src", "unicode")
+
+# Grapheme_Cluster_Break values, in the order of unicode.rs's `Gcb`.
+GCB = ["Other", "CR", "LF", "Control", "Extend", "ZWJ", "Regional_Indicator", "Prepend", "SpacingMark",
+       "L", "V", "T", "LV", "LVT"]
+INCB = ["None", "Consonant", "Extend", "Linker"]
+
+folder = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser(f"~/.cache/vergence-lab/unicode/{VERSION}")
+os.makedirs(folder, exist_ok=True)
+for name, path in FILES.items():
+    target = os.path.join(folder, name)
+    if not os.path.exists(target):
+        url = f"https://www.unicode.org/Public/{VERSION}/{path}"
+        print(f"fetching {url}", file=sys.stderr)
+        with urllib.request.urlopen(url) as r, open(target + ".part", "wb") as f:
+            f.write(r.read())
+        os.rename(target + ".part", target)
+
+
+def rows(name):
+    """(first, last, fields) for each line of a UCD file."""
+    with open(os.path.join(folder, name), encoding="utf-8") as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            fields = [x.strip() for x in line.split(";")]
+            # A sequence's line (emoji-variation-sequences.txt): its first code point.
+            a, _, b = fields[0].split(" ")[0].partition("..")
+            yield int(a, 16), int(b or a, 16), fields[1:]
+
+
+N = 0x110000
+width_class = ["N"] * N
+# The defaults EastAsianWidth.txt's header gives for unassigned code points.
+for a, b in [(0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x2FFFD), (0x30000, 0x3FFFD)]:
+    for u in range(a, b + 1):
+        width_class[u] = "W"
+for a, b, f in rows("EastAsianWidth.txt"):
+    for u in range(a, b + 1):
+        width_class[u] = f[0]
+
+category = ["Cn"] * N
+for a, b, f in rows("DerivedGeneralCategory.txt"):
+    for u in range(a, b + 1):
+        category[u] = f[0]
+
+gcb = [0] * N
+for a, b, f in rows("GraphemeBreakProperty.txt"):
+    for u in range(a, b + 1):
+        gcb[u] = GCB.index(f[0])
+
+ignorable = [False] * N
+incb = [0] * N
+for a, b, f in rows("DerivedCoreProperties.txt"):
+    if f[0] == "Default_Ignorable_Code_Point":
+        for u in range(a, b + 1):
+            ignorable[u] = True
+    elif f[0] == "InCB":
+        for u in range(a, b + 1):
+            incb[u] = INCB.index(f[1])
+
+pictographic = [False] * N
+presentation = [False] * N
+for a, b, f in rows("emoji-data.txt"):
+    for u in range(a, b + 1):
+        if f[0] == "Extended_Pictographic":
+            pictographic[u] = True
+        elif f[0] == "Emoji_Presentation":
+            presentation[u] = True
+
+variation = [False] * N
+for a, _, f in rows("emoji-variation-sequences.txt"):
+    variation[a] = True
+
+
+def width(u):
+    """Cells the code point takes on its own."""
+    g = GCB[gcb[u]]
+    if g in ("V", "T"):
+        # Hangul medial vowels and final consonants join the syllable before.
+        return 0
+    if g == "L":
+        return 2 if width_class[u] in "WF" else 1
+    if u == 0xAD:
+        # The soft hyphen: drawn as a hyphen, as other terminals do.
+        return 1
+    if category[u] in ("Mn", "Me") or ignorable[u]:
+        return 0
+    if category[u] == "Cf":
+        # The prepended concatenation marks (Arabic number sign...) are seen.
+        return 1 if g == "Prepend" else 0
+    if category[u] == "Cc":
+        return 0
+    return 2 if width_class[u] in ("W", "F") else 1
+
+
+def props(u):
+    return (width(u) | gcb[u] << 2 | pictographic[u] << 6 | incb[u] << 7 | presentation[u] << 9
+            | variation[u] << 10)
+
+
+runs = []
+last = None
+for u in range(N):
+    p = props(u)
+    if p != last:
+        runs.append((u, p))
+        last = p
+
+header = f"""// Generated by tools/make-unicode-tables.py from the Unicode Character
+// Database {VERSION} (Unicode License v3); not edited by hand.
+"""
+with open(os.path.join(OUT, "tables.rs"), "w") as out:
+    out.write(header)
+    out.write(f'\npub(super) const VERSION: &str = "{VERSION}";\n\n')
+    out.write("/// From each first code point to the next one's, the properties packed as\n")
+    out.write("/// unicode.rs reads them.\n")
+    out.write(f"pub(super) static RUNS: [(u32, u16); {len(runs)}] = [\n")
+    for i in range(0, len(runs), 6):
+        out.write("    " + " ".join(f"(0x{u:x}, {p})," for u, p in runs[i:i + 6]) + "\n")
+    out.write("];\n")
+
+cases = []
+with open(os.path.join(folder, "GraphemeBreakTest.txt"), encoding="utf-8") as f:
+    for line in f:
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        clusters = [[]]
+        for tok in line.split()[1:]:
+            if tok == "÷":
+                clusters.append([])
+            elif tok != "×":
+                clusters[-1].append(int(tok, 16))
+        clusters = [c for c in clusters if c]
+        cases.append(clusters)
+
+with open(os.path.join(OUT, "break_tests.rs"), "w") as out:
+    out.write(header)
+    out.write("\n/// Each case: its clusters, each the code points in it.\n")
+    out.write(f"pub(super) static CASES: [&[&[u32]]; {len(cases)}] = [\n")
+    for c in cases:
+        out.write("    &[" + ", ".join("&[" + ", ".join(f"0x{u:x}" for u in cl) + "]" for cl in c) + "],\n")
+    out.write("];\n")
+
+print(f"{len(runs)} runs, {len(cases)} break test cases", file=sys.stderr)

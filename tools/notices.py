@@ -33,6 +33,8 @@ VENDORED = [
      "crates/vergence-server started from it on 2026-11-07 (per-file attribution in the source)."),
     ("SCOWL (Spell Checker Oriented Word Lists), the spelling list", "data/words/SCOWL-COPYRIGHT.txt",
      "data/words/en_US.txt is made from SCOWL 2020.12.07 by tools/make-words.py (editor milestone 1); data, not code."),
+    ("The Unicode Character Database, the tables of character widths and grapheme breaks (Unicode License v3)", "data/unicode/Unicode-LICENSE.txt",
+     "crates/vergence-text/src/unicode/tables.rs and break_tests.rs are made from the Unicode Character Database 18.0.0 by tools/make-unicode-tables.py; data, not code."),
     ("Inter, the interface font (SIL Open Font License 1.1)", "data/fonts/Inter-OFL.txt",
      "data/fonts/InterVariable.ttf and InterVariable-Italic.ttf, Inter 4.1 from rsms/inter's release, unchanged; installed in share/vergence/fonts."),
     ("JetBrains Mono, the monospace font (SIL Open Font License 1.1)", "data/fonts/JetBrainsMono-OFL.txt",
