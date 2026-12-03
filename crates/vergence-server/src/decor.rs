@@ -127,6 +127,8 @@ pub struct Decor {
     round: crate::backdrop::ShadedSlot,
     /// The line showing where a dragged tab would land in this bar.
     mark: Id,
+    /// White under each of a glass window's regions (one id a region).
+    ground: Vec<Id>,
     /// The shade over a parent a modal dialog blocks (dialogs.rs).
     dim: Id,
     /// The outline a modal dialog flashes when its parent is pressed, and its
@@ -197,6 +199,7 @@ impl Decor {
             frost: Default::default(),
             round: Default::default(),
             mark: Id::new(),
+            ground: Vec::new(),
             dim: Id::new(),
             flash: std::array::from_fn(|_| Id::new()),
             flash_corners: Default::default(),
@@ -267,6 +270,37 @@ impl Frame {
 /// A color channel from 0-255 to 0.0-1.0.
 fn unit(c: u8) -> f32 {
     c as f32 / 255.0
+}
+
+/// `rect` in pieces that stay clear of a window's round corners (`rounded`: its
+/// body, and whether its top corners are round too): a strip as wide as it
+/// where it meets the body's top or bottom corner rows, cut in by `radius` at
+/// each side there. Without round corners, `rect` whole.
+fn inside_corners(
+    rect: Rectangle<i32, Physical>,
+    rounded: Option<(Rectangle<i32, Physical>, bool)>,
+    radius: i32,
+) -> Vec<Rectangle<i32, Physical>> {
+    let Some((body, round_top)) = rounded else { return vec![rect] };
+    let (x0, x1, y0, y1) = (rect.loc.x, rect.loc.x + rect.size.w, rect.loc.y, rect.loc.y + rect.size.h);
+    let (bx0, bx1) = (body.loc.x + radius, body.loc.x + body.size.w - radius);
+    // The rows where the body's corners are round, as far as `rect` reaches them.
+    let top_band = if round_top { body.loc.y + radius } else { i32::MIN };
+    let bottom_band = body.loc.y + body.size.h - radius;
+    let mut out = Vec::new();
+    let mut push = |xa: i32, xb: i32, ya: i32, yb: i32| {
+        if xb > xa && yb > ya {
+            out.push(Rectangle::new((xa, ya).into(), (xb - xa, yb - ya).into()));
+        }
+    };
+    let mid_top = y0.max(top_band);
+    let mid_bottom = y1.min(bottom_band);
+    // The corner rows: only between the corners.
+    push(x0.max(bx0), x1.min(bx1), y0, mid_top.min(y1));
+    // The middle: whole width.
+    push(x0, x1, mid_top, mid_bottom);
+    push(x0.max(bx0), x1.min(bx1), mid_bottom.max(y0), y1);
+    out
 }
 
 fn physical(r: Rectangle<f64, Logical>, output_loc: Point<i32, Logical>, scale: f64) -> Rectangle<i32, Physical> {
@@ -1885,6 +1919,14 @@ impl Server {
                 // frost, the program having left them clear.
                 let top = Point::<i32, Logical>::from((loc.x, loc.y - n.inset()));
                 // Its corners, as its picture's below: cut unless maximized.
+                // (Kept for the white under its regions, below: square, it must
+                // stay inside the round corners.)
+                let rounded: Option<(Rectangle<i32, Physical>, bool)> = match (&round, n.picture()) {
+                    (Some(_), Some(p)) if !self.restore.contains_key(&w) && self.frame_of(&w).is_some() => {
+                        Some((edges_px(top - out.loc, p.logical, scale), n.inset() > 0))
+                    }
+                    _ => None,
+                };
                 let corners = match (round.clone(), n.picture()) {
                     (Some(program), Some(p)) if !self.restore.contains_key(&w) && self.frame_of(&w).is_some() => {
                         Some(Corners {
@@ -1901,6 +1943,33 @@ impl Server {
                 let mut behind_picture = Vec::new();
                 if glass_h > 0 {
                     behind_picture = embeds;
+                    // White under its regions, behind their pictures: a page not
+                    // drawn yet (a tab just opened, the start page just left: Navigate
+                    // shows WebKit's pages this way) shows white, not the desktop
+                    // through the window.
+                    // Where the window's corners are round, the white steps in from
+                    // them (square, it would show past the rounding).
+                    let d = self.decor.entry(w.clone()).or_insert_with(Decor::new);
+                    let sized = n.regions().into_iter().filter(|r| r.rect.size.w > 0 && r.rect.size.h > 0);
+                    let radius = (vergence_look::RADIUS as f64 * scale).ceil() as i32;
+                    let mut k = 0;
+                    for r in sized {
+                        let rect =
+                            physical(Rectangle::new((top + r.rect.loc).to_f64(), r.rect.size.to_f64()), out.loc, scale);
+                        for piece in inside_corners(rect, rounded, radius) {
+                            if d.ground.len() <= k {
+                                d.ground.push(Id::new());
+                            }
+                            behind_picture.push(SceneElement::Solid(SolidColorRenderElement::new(
+                                d.ground[k].clone(),
+                                piece,
+                                d.commit,
+                                [1.0, 1.0, 1.0, 1.0],
+                                Kind::Unspecified,
+                            )));
+                            k += 1;
+                        }
+                    }
                 } else {
                     elements.extend(embeds);
                 }
@@ -2438,6 +2507,29 @@ fn glass_bar_strength(desktop: f32) -> f32 {
 
 #[cfg(test)]
 mod glass_bar_tests {
+    use super::{Physical, Rectangle, inside_corners};
+
+    /// The white under a glass window's regions never reaches past its round corners.
+    #[test]
+    fn white_stays_inside_round_corners() {
+        let r = |x: i32, y: i32, w: i32, h: i32| Rectangle::<i32, Physical>::new((x, y).into(), (w, h).into());
+        let body = r(0, 0, 100, 80);
+        // A page filling the window below its toolbar: cut in at the bottom corners only.
+        let pieces = inside_corners(r(0, 20, 100, 60), Some((body, false)), 10);
+        assert_eq!(pieces, vec![r(0, 20, 100, 50), r(10, 70, 80, 10)]);
+        // Round top corners too (drawn under its bar): cut in at both ends.
+        let pieces = inside_corners(r(0, 0, 100, 80), Some((body, true)), 10);
+        assert_eq!(pieces, vec![r(10, 0, 80, 10), r(0, 10, 100, 60), r(10, 70, 80, 10)]);
+        // Maximized (square corners): whole.
+        assert_eq!(inside_corners(r(0, 20, 100, 60), None, 10), vec![r(0, 20, 100, 60)]);
+        // No piece covers a corner pixel.
+        for p in inside_corners(r(0, 0, 100, 80), Some((body, true)), 10) {
+            for (cx, cy) in [(0, 0), (99, 0), (0, 79), (99, 79)] {
+                assert!(!p.contains((cx, cy)), "{p:?} covers corner ({cx}, {cy})");
+            }
+        }
+    }
+
     #[test]
     fn a_glass_bar_is_half_a_step_heavier() {
         let standard = vergence_look::FROST_STRENGTH;
