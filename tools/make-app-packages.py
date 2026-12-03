@@ -35,7 +35,8 @@ CORE_MIN = "0.5.1pre8"
 # Package (= crate = program), what it is, extra run-time dependencies.
 APPS = [
     ("vergence-term", "Vergence Terminal", ""),
-    ("vergence-browser", "Navigate, Vergence's web browser", ""),
+    # WebKit: the pages are drawn by the core's web service with it (wpewebkit).
+    ("vergence-browser", "Navigate, Vergence's web browser", "wpewebkit"),
     ("vergence-edit", "Edit, Vergence's text editor", ""),
     ("vergence-calc", "Vergence Calculator", ""),
     ("vergence-closeup", "Close-Up, Vergence's picture viewer", ""),
@@ -47,7 +48,10 @@ APPS = [
 ]
 
 # An app rebuilt without a new version: its revision here (default 1).
-REVISIONS = {}
+REVISIONS = {
+    # 0.5.0_2: wpewebkit added to its dependencies (a fresh install's Navigate showed no pages).
+    "vergence-browser": 2,
+}
 
 
 def field(text, name):
