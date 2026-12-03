@@ -92,6 +92,15 @@ fn keys_send_what_xterm_sends() {
     assert_eq!(k(0x20, Some(" "), ctrl), Some(vec![0]));
     assert_eq!(k('x' as u32, Some("x"), alt), Some(b"\x1bx".to_vec()));
     assert_eq!(k('d' as u32, None, Modifiers { ctrl: true, alt: true, ..NONE }), Some(vec![0x1b, 4]));
+    // Keys that are not text, with modifiers, as xterm sends them (Ctrl+Left: a word back).
+    assert_eq!(k(sym::LEFT, None, ctrl), Some(b"\x1b[1;5D".to_vec()));
+    assert_eq!(
+        Terminal::key_bytes(sym::UP, None, Modifiers { shift: true, ..NONE }, true),
+        Some(b"\x1b[1;2A".to_vec())
+    );
+    assert_eq!(k(sym::DELETE, None, ctrl), Some(b"\x1b[3;5~".to_vec()));
+    assert_eq!(k(0xffbe, None, alt), Some(b"\x1b[1;3P".to_vec()), "Alt+F1");
+    assert_eq!(k(0xffc9, None, Modifiers { shift: true, ..NONE }), Some(b"\x1b[24;2~".to_vec()), "Shift+F12");
     // A modifier by itself, or a key that types nothing, sends nothing.
     assert_eq!(k(0xffe1, None, NONE), None);
     assert_eq!(k(0xffeb, None, NONE), None);

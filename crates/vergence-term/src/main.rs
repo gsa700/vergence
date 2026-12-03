@@ -46,6 +46,7 @@ mod fuzz;
 #[allow(dead_code)]
 mod grid;
 mod input;
+mod keys;
 mod links;
 mod meaning;
 mod menu;
@@ -258,6 +259,9 @@ struct Terminal {
     shift: bool,
     /// Ctrl is down: addresses in the text under the pointer show as links.
     ctrl: bool,
+    /// Keys whose press went to the program in the kitty keyboard protocol's
+    /// form: their release goes too, if it asked for releases.
+    kitty_down: std::collections::HashSet<u32>,
     /// Where the pointer last was over the window, and the link under it
     /// (with its pane), if there is one to show.
     pointer_at: Option<(f32, f32)>,
@@ -389,6 +393,7 @@ impl Terminal {
             dragged_lines: 0,
             finger_pointer: None,
             ctrl: false,
+            kitty_down: std::collections::HashSet::new(),
             pointer_at: None,
             link: None,
             drag_from: None,

@@ -175,15 +175,44 @@ fn what_it_does_not_know_is_swallowed() {
         "\x1b[>4;2m",
         "\x1b[=1;1u",
         "\x1b[2 q",
-        "\x1b[?u",
-        "\x1b[>1u",
-        "\x1b[<u",
         "\x1b[?4m",
         "\x1b[?12345h",
     ] {
         assert_eq!(ask(&mut g, seq), "", "{seq:?} answered");
         assert_eq!((g.text(), g.cx, g.cy), (String::new(), 0, 0), "{seq:?} printed");
     }
+}
+
+#[test]
+fn kitty_keyboard_flags() {
+    let mut g = grid();
+    assert_eq!(ask(&mut g, "\x1b[?u"), "\x1b[?0u", "none at first");
+    feed(&mut g, "\x1b[>1u");
+    assert_eq!((ask(&mut g, "\x1b[?u"), g.kitty_flags()), ("\x1b[?1u".into(), 1), "pushed");
+    feed(&mut g, "\x1b[>31u");
+    assert_eq!(g.kitty_flags(), 31);
+    feed(&mut g, "\x1b[=4;3u");
+    assert_eq!(g.kitty_flags(), 27, "set with mode 3 takes flags away");
+    feed(&mut g, "\x1b[=4;2u");
+    assert_eq!(g.kitty_flags(), 31, "mode 2 adds them");
+    feed(&mut g, "\x1b[<u");
+    assert_eq!(g.kitty_flags(), 1, "popped back to the first");
+    // Flags it does not know are not kept.
+    feed(&mut g, "\x1b[>255u");
+    assert_eq!(g.kitty_flags(), 31);
+    // Each screen has its own stack: a full-screen program's flags go with it.
+    feed(&mut g, "\x1b[<9u\x1b[>1u\x1b[?1049h");
+    assert_eq!(g.kitty_flags(), 0, "the alternate screen's own");
+    feed(&mut g, "\x1b[>8u\x1b[?1049l");
+    assert_eq!(g.kitty_flags(), 1, "the main screen's again");
+    // Popping more than there are leaves none; a reset clears them.
+    feed(&mut g, "\x1b[<5u");
+    assert_eq!(g.kitty_flags(), 0);
+    feed(&mut g, "\x1b[>1u\x1bc");
+    assert_eq!(g.kitty_flags(), 0);
+    // CSI u with no marker is still restore cursor.
+    feed(&mut g, "\x1b[3;3H\x1b[s\x1b[H\x1b[u");
+    assert_eq!((g.cx, g.cy), (2, 2));
 }
 
 #[test]

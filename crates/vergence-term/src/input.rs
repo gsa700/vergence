@@ -74,8 +74,30 @@ impl Terminal {
 
     /// What a key sends to the program (xterm's sequences).
     pub(crate) fn key_bytes(sym_: u32, text: Option<&str>, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
-        let csi = |s: &str| Some(format!("\x1b[{s}").into_bytes());
-        let cursor = |c: char| Some(if app_cursor { format!("\x1bO{c}") } else { format!("\x1b[{c}") }.into_bytes());
+        // xterm's modifiers for the keys that are not text: 1 + Shift 1, Alt 2, Ctrl 4.
+        let held = 1 + m.shift as u32 + 2 * m.alt as u32 + 4 * m.ctrl as u32;
+        let csi = |s: &str| {
+            Some(
+                match s.strip_suffix('~') {
+                    Some(n) if held > 1 => format!("\x1b[{n};{held}~"),
+                    _ => format!("\x1b[{s}"),
+                }
+                .into_bytes(),
+            )
+        };
+        // With a modifier (Ctrl+Left, a word back), CSI 1 ; m and the letter.
+        let cursor = |c: char| {
+            Some(
+                if held > 1 {
+                    format!("\x1b[1;{held}{c}")
+                } else if app_cursor {
+                    format!("\x1bO{c}")
+                } else {
+                    format!("\x1b[{c}")
+                }
+                .into_bytes(),
+            )
+        };
         const KP_ENTER: u32 = 0xff8d;
         const BACK_TAB: u32 = 0xfe20;
         const INSERT: u32 = 0xff63;
@@ -103,6 +125,9 @@ impl Terminal {
             sym::PAGE_DOWN => return csi("6~"),
             INSERT => return csi("2~"),
             sym::DELETE => return csi("3~"),
+            s if (F1..F1 + 4).contains(&s) && held > 1 => {
+                return Some(format!("\x1b[1;{held}{}", (b'P' + (s - F1) as u8) as char).into_bytes());
+            }
             s if (F1..F1 + 4).contains(&s) => return Some(vec![0x1b, b'O', b'P' + (s - F1) as u8]),
             s if (F1 + 4..F1 + 12).contains(&s) => {
                 return csi(["15~", "17~", "18~", "19~", "20~", "21~", "23~", "24~"][(s - F1 - 4) as usize]);
@@ -394,7 +419,20 @@ impl Terminal {
                 }
                 _ => {}
             },
-            Input::Key { sym: key, text, pressed: true, composing: false, modifiers, .. } => {
+            // A key let go: told to a program that asked for releases (kitty
+            // keyboard protocol), for a key whose press it was sent.
+            Input::Key { sym: key, pressed: false, modifiers, .. } => {
+                if self.kitty_down.remove(key)
+                    && let Some(session) = self.front_mut()
+                {
+                    let flags = lock(&session.screen).grid.kitty_flags();
+                    if let Some(bytes) = crate::keys::encode(flags, *key, None, *modifiers, crate::keys::Event::Release)
+                    {
+                        session.pty.write(&bytes);
+                    }
+                }
+            }
+            Input::Key { sym: key, text, pressed: true, composing: false, modifiers, repeat, .. } => {
                 let m = *modifiers;
                 // Typing shows the cursor at once; it blinks again from there.
                 if self.blink && !self.blink_on {
@@ -468,34 +506,51 @@ impl Terminal {
                     }
                     return window.redraw();
                 }
-                let Some(session) = self.front_mut() else { return };
-                let mut s = lock(&session.screen);
-                // The scrollback: with Shift, PageUp and PageDown a page, Home and End
-                // its two ends. On the alternate screen there is none, and the keys
-                // are the program's.
-                if m.shift
-                    && !m.ctrl
-                    && !m.alt
-                    && !s.grid.alt
-                    && matches!(*key, sym::PAGE_UP | sym::PAGE_DOWN | sym::HOME | sym::END)
-                {
-                    let page = s.grid.rows.saturating_sub(1).max(1) as isize;
-                    s.scroll_by(match *key {
-                        sym::PAGE_UP => page,
-                        sym::PAGE_DOWN => -page,
-                        sym::HOME => isize::MAX,
-                        _ => isize::MIN,
-                    });
-                } else if m.ctrl && m.shift && !m.alt && !s.grid.alt && matches!(*key, sym::UP | sym::DOWN) {
-                    // The prompt before or after the one at the top (OSC 133 marks, sent by
-                    // Vergence's zsh setup): Ctrl+Shift+Up and Down.
-                    s.jump_to_prompt(*key == sym::UP);
-                } else if let Some(bytes) = Terminal::key_bytes(*key, text.as_deref(), m, s.grid.app_cursor) {
-                    // Typing goes to the live screen, and what was selected is let go.
-                    s.scroll = 0;
-                    s.selection = None;
-                    drop(s);
-                    session.pty.write(&bytes);
+                // The screen's lock is let go before the key is noted (below).
+                let kitty_sent = {
+                    let mut kitty_sent = false;
+                    let Some(session) = self.front_mut() else { return };
+                    let mut s = lock(&session.screen);
+                    // The scrollback: with Shift, PageUp and PageDown a page, Home and End
+                    // its two ends. On the alternate screen there is none, and the keys
+                    // are the program's.
+                    if m.shift
+                        && !m.ctrl
+                        && !m.alt
+                        && !s.grid.alt
+                        && matches!(*key, sym::PAGE_UP | sym::PAGE_DOWN | sym::HOME | sym::END)
+                    {
+                        let page = s.grid.rows.saturating_sub(1).max(1) as isize;
+                        s.scroll_by(match *key {
+                            sym::PAGE_UP => page,
+                            sym::PAGE_DOWN => -page,
+                            sym::HOME => isize::MAX,
+                            _ => isize::MIN,
+                        });
+                    } else if m.ctrl && m.shift && !m.alt && !s.grid.alt && matches!(*key, sym::UP | sym::DOWN) {
+                        // The prompt before or after the one at the top (OSC 133 marks, sent by
+                        // Vergence's zsh setup): Ctrl+Shift+Up and Down.
+                        s.jump_to_prompt(*key == sym::UP);
+                    } else if let Some(bytes) = {
+                        // A program that asked for the kitty keyboard protocol gets its
+                        // form; a key that protocol leaves as it was goes as xterm sends it.
+                        let flags = s.grid.kitty_flags();
+                        let event = if *repeat { crate::keys::Event::Repeat } else { crate::keys::Event::Press };
+                        let kitty =
+                            (flags != 0).then(|| crate::keys::encode(flags, *key, text.as_deref(), m, event)).flatten();
+                        kitty_sent = kitty.is_some();
+                        kitty.or_else(|| Terminal::key_bytes(*key, text.as_deref(), m, s.grid.app_cursor))
+                    } {
+                        // Typing goes to the live screen, and what was selected is let go.
+                        s.scroll = 0;
+                        s.selection = None;
+                        drop(s);
+                        session.pty.write(&bytes);
+                    }
+                    kitty_sent
+                };
+                if kitty_sent {
+                    self.kitty_down.insert(*key);
                 }
                 window.redraw();
             }

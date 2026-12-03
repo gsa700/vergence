@@ -222,6 +222,9 @@ pub struct Grid {
     pen_link: u16,
     /// A bell (BEL) since the window last looked.
     pub bell: bool,
+    /// The kitty keyboard protocol's flags each screen's programs pushed
+    /// (keys.rs), the main screen's and the alternate's: the top is in use.
+    kitty: [Vec<u8>; 2],
     /// Mouse reporting (modes 9/1000/1002/1003) and its encoding (1006 = SGR).
     pub mouse: MouseMode,
     pub mouse_sgr: bool,
@@ -333,6 +336,7 @@ impl Grid {
             links: Vec::new(),
             pen_link: 0,
             bell: false,
+            kitty: [Vec::new(), Vec::new()],
             mouse: MouseMode::Off,
             mouse_sgr: false,
             title: String::new(),
@@ -438,6 +442,50 @@ impl Grid {
             }
         };
         self.pen_link = at as u16 + 1;
+    }
+
+    /// The kitty keyboard flags in use on the screen shown (0: keys as xterm sends them).
+    pub fn kitty_flags(&self) -> u8 {
+        self.kitty[self.alt as usize].last().copied().unwrap_or(0)
+    }
+
+    /// CSI > flags u, CSI < n u, CSI = flags ; mode u, CSI ? u: the kitty
+    /// keyboard protocol's push, pop, set and query (a stack of at most 16,
+    /// the oldest let go past that, as the protocol has it).
+    fn kitty_keys(&mut self, marker: u8, params: &[u16]) {
+        const MOST: usize = 16;
+        let first = params.first().copied().unwrap_or(0);
+        let stack = &mut self.kitty[self.alt as usize];
+        match marker {
+            b'>' => {
+                if stack.len() == MOST {
+                    stack.remove(0);
+                }
+                stack.push(first as u8 & crate::keys::KNOWN);
+            }
+            b'<' => {
+                let n = (first.max(1) as usize).min(stack.len());
+                stack.truncate(stack.len() - n);
+            }
+            b'=' => {
+                let flags = first as u8 & crate::keys::KNOWN;
+                let now = stack.last().copied().unwrap_or(0);
+                let new = match params.get(1).copied().unwrap_or(1) {
+                    2 => now | flags,
+                    3 => now & !flags,
+                    _ => flags,
+                };
+                match stack.last_mut() {
+                    Some(top) => *top = new,
+                    None => stack.push(new),
+                }
+            }
+            b'?' => {
+                let flags = self.kitty_flags();
+                self.out.extend_from_slice(format!("\x1b[?{flags}u").as_bytes());
+            }
+            _ => {}
+        }
     }
 
     /// A mode's state for DECRQM: 1 set, 2 reset, 0 not one the terminal has.
@@ -979,6 +1027,7 @@ impl Perform for Grid {
             'l' => self.mode(private_q, params, false),
             's' if private.is_none() => self.save_cursor(),
             'u' if private.is_none() => self.restore_cursor(),
+            'u' => self.kitty_keys(private.unwrap_or(0), params),
             'n' if private.is_none() => match raw(0) {
                 5 => self.out.extend_from_slice(b"\x1b[0n"),
                 6 => self.out.extend_from_slice(format!("\x1b[{};{}R", self.cy + 1, self.cx + 1).as_bytes()),
