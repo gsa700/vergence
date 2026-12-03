@@ -30,9 +30,16 @@ package of its own, named after its program: `vergence-term`,
 `vergence-browser` (Navigate), `vergence-edit`, `vergence-calc`,
 `vergence-closeup`, `vergence-reader`, `vergence-disks`, `vergence-hw`
 (System Monitor), `vergence-albumwall`, `vergence-remote-viewer`. An app
-carries its own version (its crate's) and needs a `vergence-core` whose bus
-takes it (the bus's window of versions, crates/vergence-protocol), so an app
+carries its own version (its crate's; how mature it is, below) and needs a
+`vergence-core` whose bus takes it (the bus's window of versions, crates/vergence-protocol), so an app
 updates alone, and a newer core keeps older apps working.
+
+An app's version says how far along it is toward done, not how much work
+went in: the minor number on a scale (0.1 to 0.2 works but misses basics;
+0.3 to 0.4 usable with gaps you hit; 0.5 to 0.6 everyday use, the gaps are
+extras; 0.7 to 0.8 complete for its purpose; 0.9 polish; 1.0 when the
+maintainer says it is done), a step up the scale a judgment; milestones and
+fixes within a step move the patch number.
 
 `tools/make-app-packages.py` writes the apps' templates and `vergence`'s from
 its list, taking the commit and core version from `vergence-core`'s template:
