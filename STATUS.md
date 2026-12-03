@@ -12,28 +12,38 @@ sync.
 
 ## In progress
 
-- **v0.4.1 released 2026-11-26**, two fixes on v0.4.0 (released the same
-  evening, the AlbumWall release): on FreeBSD every Wayland program's window
-  was marked as the superuser's (the server now reads each client's user
-  and process from the socket itself); Terminal's Shift+Return sends Escape
-  then Return (a new line in Claude Code).
-- **AlbumWall milestone 2** (albumwall milestone 2): steps 1 to 4
-  built: HTTP and TLS (vergence-http, vergence-tls through
-  the system's OpenSSL), a Navidrome server as a library, playing from it,
-  lyrics; matched to the Avalonia app's layout. Bus v43:
-  blurred groups in scenes and opacity for any toolkit element. Next: step
-  5, MPRIS.
-- **Vergence Remote** (remote milestone 1, for 0.5.0): steps 1 to 5
-  and the first part of step 6 built; paused for AlbumWall.
+- **Vergence Remote** (remote milestone 1, for a later release): steps 1
+  to 5 and the first part of step 6 built; paused for AlbumWall and the web.
   Left: the desk login taking the monitorless session onto the monitors,
   and full screen for every app (proposed).
-- **System Monitor** (was Hardware; system tools milestone 1, done): tabs
+
+**v0.5.0 released 2026-12-02**, after a day's soak as the lab build
+0.4.2pre72. Closed since v0.4.1, all in 0.5.0:
+
+- **Navigate and the web** (web milestones 1 and 2): WPE WebKit in a
+  service process of our own, web views inside any toolkit window, and
+  Navigate, the browser: tabs, bookmarks and history, trails, the start
+  page, Protection (filter lists, scriptlets, the Privacy Report), video
+  and sound, cookies and permissions per site, a site's own certificate.
+- **AlbumWall milestone 2**: a Navidrome server as a library, lyrics, Now
+  Playing for the whole desktop (every MPRIS player) and the media keys.
+- **System Monitor** (was Hardware; system tools milestone 1): tabs
   for the machine's parts with the cores in the chip's real shape, a
   process list under each resource's graphs (htop's columns, sort, tree,
   search; the kind of core each process ran on, P or E; GPU use per
   process where the kernel keeps it), a details pane, ending and
   reprioritizing processes (another user's through the elevation prompt).
   The readings only root may read behind Advanced remain planned.
+- **Disks** (disks milestone 1, step 1): the disk utility's seeing part,
+  on Linux and FreeBSD, with ZFS pools.
+- **Brightness** (brightness milestone 1): panels through vdm, external
+  screens over DDC/CI, the brightness keys and a Display tile.
+- **Security passes** on the web service and on the rest of Vergence:
+  Wi-Fi through vdm-wifi, Remote connections asked about at the desk,
+  agent grants tied to a key, downloads marked with where they came from.
+- Variable refresh for full-screen apps; drawing on change, not on a
+  timer; a second GPU asleep until a screen is on it; optional wallpaper
+  collections.
 
 Closed since v0.3.0, all in 0.4.0:
 
@@ -77,7 +87,7 @@ Every tag gets a GitHub Release.
 
 ## Next
 
-1. **Vergence Remote** (for 0.5.0), the rest of it (remote milestone 1, redrafted): an app to use a Vergence machine from another as if at it
+1. **Vergence Remote**, the rest of it (remote milestone 1, redrafted): an app to use a Vergence machine from another as if at it
    (a KVM for use, not hardware), over SSH (WireGuard as the path), our own
    protocol only: display lists and compressed pixels, input, clipboard,
    files by SFTP, the login screen, the Dockworker's "viewing" tile, no
