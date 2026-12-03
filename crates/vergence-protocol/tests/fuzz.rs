@@ -90,7 +90,7 @@ fn client(rng: &mut Rng) -> ClientMsg {
         11 => ClientMsg::ServerGpu { serial },
         8 => ClientMsg::ListPlaces { serial },
         9 => ClientMsg::ForgetPlaces { serial, app: rng.string(40) },
-        0 => ClientMsg::Hello { version: rng.next() as u32, app_id: rng.string(60) },
+        0 => ClientMsg::Hello { version: rng.next() as u32, app_id: rng.string(60), oldest: rng.next() as u32 },
         1 => ClientMsg::Ping { serial },
         2 => ClientMsg::Subscribe { serial, topic: topic(rng) },
         3 => ClientMsg::Unsubscribe { serial, topic: topic(rng) },

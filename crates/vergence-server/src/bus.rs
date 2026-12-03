@@ -56,6 +56,9 @@ struct Conn {
     fds: std::collections::VecDeque<std::os::fd::OwnedFd>,
     /// Set by Hello: the app id the client gave (recorded, not trusted, §7.4).
     app_id: Option<String>,
+    /// Set by Hello: the bus version it and the server speak (version 59's
+    /// window); nothing newer is sent to it. 0 before Hello.
+    version: u32,
     /// Set by the agent interface's Hello: the name the agent gave (cleaned)
     /// and the program the server saw run it (agents.rs); once only.
     agent: Option<crate::agents::Who>,
@@ -155,6 +158,7 @@ impl Server {
                 reader: FrameReader::new(),
                 fds: Default::default(),
                 app_id: None,
+                version: 0,
                 agent: None,
                 agent_tokens: (AGENT_BURST, std::time::Instant::now()),
                 uid,
@@ -241,27 +245,39 @@ impl Server {
         let Some(c) = self.bus.clients.get_mut(&id) else { return };
         let hello = c.app_id.is_some();
         match m {
-            ClientMsg::Hello { version, app_id } => {
+            ClientMsg::Hello { version, app_id, oldest } => {
                 if hello {
                     return self.bus_send(
                         id,
                         ServerMsg::Error { serial: 0, code: ErrorCode::BadMessage, message: "second Hello".into() },
                     );
                 }
-                if version != VERSION {
+                // The version both speak (bus version 59): from the floor up to ours,
+                // a newer client taken at ours when it can work with it.
+                let Some(agreed) = vergence_protocol::bus::agreed(version, oldest) else {
+                    let floor = vergence_protocol::bus::FLOOR;
                     self.bus_send(
                         id,
                         ServerMsg::Error {
                             serial: 0,
                             code: ErrorCode::Version,
-                            message: format!("this server speaks version {VERSION}"),
+                            message: if oldest > VERSION {
+                                format!(
+                                    "this program needs a newer Vergence (bus version {oldest}; this one speaks up to {VERSION})"
+                                )
+                            } else {
+                                format!(
+                                    "this program is too old for this Vergence (bus version {version}; it speaks {floor} to {VERSION})"
+                                )
+                            },
                         },
                     );
                     return self.bus_close(id);
-                }
-                tracing::info!("bus: client {id} is {app_id:?} (uid {})", c.uid);
+                };
+                tracing::info!("bus: client {id} is {app_id:?} (uid {}, bus version {agreed})", c.uid);
                 c.app_id = Some(app_id);
-                self.bus_send(id, ServerMsg::Welcome { version: VERSION, client_id: id });
+                c.version = agreed;
+                self.bus_send(id, ServerMsg::Welcome { version: agreed, client_id: id });
             }
             _ if !hello => {
                 self.bus_send(
@@ -565,6 +581,13 @@ impl Server {
 
     /// Queue a message for a client and write what the socket takes now.
     pub(crate) fn bus_send(&mut self, id: u32, m: ServerMsg) {
+        // Nothing newer than the version agreed with the client (bus version 59).
+        if let Some(c) = self.bus.clients.get(&id)
+            && c.version != 0
+            && m.since() > c.version
+        {
+            return tracing::debug!("bus: not sent to client {id} (bus version {}): {m:?}", c.version);
+        }
         let (bytes, raw) = match m.encode_with_fds() {
             Ok(b) => b,
             Err(e) => return tracing::warn!("bus: can't encode {m:?}: {e}"),

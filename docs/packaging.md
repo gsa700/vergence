@@ -71,9 +71,10 @@ package.
 
 ## One rule for every platform
 
-- **The server and the apps are one version.** They speak one exact bus
-  protocol version and refuse any other (CLAUDE.md), so they are one
-  package, or packages that each require the other at the same version.
+- **An app needs a core at least as new as its bus version.** The server
+  takes apps from `bus::FLOOR` to its own bus version (version 59's window),
+  so a package of an app requires the core (`vergence`) at the bus version
+  it was built for or later; older apps keep working with a newer core.
 - **Two setuid helpers** (FreeBSD only): `libexec/vergence/sound-default`
   and `libexec/vergence/media-eject`, owner root, group video, mode 4750.
 - `libexec/vergence/vergence-decode` (the confined picture helper) and

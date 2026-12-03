@@ -617,6 +617,54 @@ pub enum WinRequest {
     },
 }
 
+impl WinRequest {
+    /// The bus version that brought this window request (version 59's window: a client
+    /// sends none newer than the version agreed with the server). Every kind
+    /// is listed: a new one doesn't compile until it says its version.
+    pub fn since(&self) -> u32 {
+        match self {
+            WinRequest::Create { .. }
+            | WinRequest::Destroy { .. }
+            | WinRequest::Title { .. }
+            | WinRequest::AckConfigure { .. }
+            | WinRequest::Attach { .. }
+            | WinRequest::Cursor { .. }
+            | WinRequest::Maximize { .. }
+            | WinRequest::Minimize { .. }
+            | WinRequest::Place { .. }
+            | WinRequest::Meaning { .. }
+            | WinRequest::Copy { .. }
+            | WinRequest::Paste { .. }
+            | WinRequest::Bar { .. }
+            | WinRequest::UnderBar { .. }
+            | WinRequest::Style { .. }
+            | WinRequest::Commands { .. }
+            | WinRequest::BarStyle { .. }
+            | WinRequest::Size { .. }
+            | WinRequest::DragStart { .. }
+            | WinRequest::DragAccept { .. }
+            | WinRequest::Activate { .. }
+            | WinRequest::Attention { .. }
+            | WinRequest::CaptureBar { .. }
+            | WinRequest::ContextMenu { .. }
+            | WinRequest::Menu { .. }
+            | WinRequest::GroundClicked { .. }
+            | WinRequest::Acted { .. }
+            | WinRequest::RevokeAgent { .. }
+            | WinRequest::Fullscreen { .. }
+            | WinRequest::Embed { .. }
+            | WinRequest::EmbedRemove { .. }
+            | WinRequest::EmbedJoin { .. }
+            | WinRequest::Glass { .. }
+            | WinRequest::EmbedFocus { .. }
+            | WinRequest::EmbedCover { .. }
+            | WinRequest::CaptureKeys { .. }
+            | WinRequest::TextPage { .. }
+            | WinRequest::Scene { .. } => 58,
+        }
+    }
+}
+
 /// A line of a window's right-click menu ([`WinRequest::Menu`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuLine {
@@ -1190,6 +1238,61 @@ pub enum WinEvent {
         offset: u32,
         len: u32,
     },
+}
+
+impl WinEvent {
+    /// The bus version that brought this window event (version 59's window: the
+    /// server sends none newer than the version agreed with a client). Every
+    /// kind is listed: a new one doesn't compile until it says its version.
+    pub fn since(&self) -> u32 {
+        match self {
+            WinEvent::Created { .. }
+            | WinEvent::Configure { .. }
+            | WinEvent::Close { .. }
+            | WinEvent::Frame { .. }
+            | WinEvent::PointerEnter { .. }
+            | WinEvent::PointerLeave { .. }
+            | WinEvent::PointerMotion { .. }
+            | WinEvent::PointerButton { .. }
+            | WinEvent::PointerAxis { .. }
+            | WinEvent::Keymap { .. }
+            | WinEvent::KeyboardEnter { .. }
+            | WinEvent::KeyboardLeave { .. }
+            | WinEvent::Key { .. }
+            | WinEvent::Modifiers { .. }
+            | WinEvent::Repeat { .. }
+            | WinEvent::Touch { .. }
+            | WinEvent::ClipboardOffer { .. }
+            | WinEvent::ClipboardSend { .. }
+            | WinEvent::ClipboardData { .. }
+            | WinEvent::TabChosen { .. }
+            | WinEvent::TabClose { .. }
+            | WinEvent::TabCloseOthers { .. }
+            | WinEvent::TabMute { .. }
+            | WinEvent::TabNew { .. }
+            | WinEvent::TabMoved { .. }
+            | WinEvent::TabOut { .. }
+            | WinEvent::TabJoin { .. }
+            | WinEvent::TabMenu { .. }
+            | WinEvent::BarButton { .. }
+            | WinEvent::Tint { .. }
+            | WinEvent::Command { .. }
+            | WinEvent::DragOver { .. }
+            | WinEvent::DragLeave { .. }
+            | WinEvent::DragDrop { .. }
+            | WinEvent::DragEnded { .. }
+            | WinEvent::Act { .. }
+            | WinEvent::ScenesOff { .. }
+            | WinEvent::SessionEnding { .. }
+            | WinEvent::AgentActing { .. }
+            | WinEvent::AgentTabs { .. }
+            | WinEvent::KeysCaptured { .. }
+            | WinEvent::Seen { .. }
+            | WinEvent::EmbedToken { .. }
+            | WinEvent::EmbedState { .. }
+            | WinEvent::ReadText { .. } => 58,
+        }
+    }
 }
 
 /// The most characters a page of text carries ([`WinEvent::ReadText`]): with

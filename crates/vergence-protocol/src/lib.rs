@@ -17,10 +17,10 @@
 //! version history), [`Client`] (connecting and the Hello), then [`window`] and [`sock`]
 //! (descriptors beside the bytes).
 //!
-//! Rules: **the server and the apps speak one exact bus protocol version** (`bus::VERSION`; the
-//! server refuses any other), so any change to a message bumps it, and the server and the apps
-//! are installed together (each package requires the other at the same version). Every frame
-//! from a peer is untrusted: decoding never panics (the fuzz tests run with `cargo test`).
+//! Rules: **the bus grows by addition** (since version 59): the server takes clients from
+//! `bus::FLOOR` to `bus::VERSION`, Hello and Welcome agree on the version both speak, and a change
+//! is a new message or a new field at a message's end (see [`bus`]'s notes). Every frame from a
+//! peer is untrusted: decoding never panics (the fuzz tests run with `cargo test`).
 
 pub mod agent;
 pub mod bus;
@@ -87,6 +87,9 @@ pub enum ClientError {
     Unexpected(ServerMsg),
     /// No bus socket could be found from the environment.
     NoSocket,
+    /// The message came in bus version .0; the server speaks .1 with this
+    /// client (bus version 59): a newer program on an older server.
+    NotSpoken(u32, u32),
 }
 
 impl std::fmt::Display for ClientError {
@@ -97,6 +100,9 @@ impl std::fmt::Display for ClientError {
             ClientError::Refused(code, msg) => write!(f, "refused ({code:?}): {msg}"),
             ClientError::Unexpected(m) => write!(f, "unexpected reply {m:?}"),
             ClientError::NoSocket => write!(f, "no bus: set {BUS_ENV} or WAYLAND_DISPLAY and XDG_RUNTIME_DIR"),
+            ClientError::NotSpoken(needs, speaks) => {
+                write!(f, "this needs bus version {needs}; the server speaks {speaks} (a newer Vergence has it)")
+            }
         }
     }
 }
@@ -125,6 +131,9 @@ pub struct Client {
     serial: u32,
     events: std::collections::VecDeque<ServerMsg>,
     pub client_id: u32,
+    /// The bus version this client and the server speak (Welcome's, bus
+    /// version 59): what newer than it is not asked of the server.
+    pub version: u32,
 }
 
 impl Client {
@@ -143,14 +152,21 @@ impl Client {
             serial: 0,
             events: Default::default(),
             client_id: 0,
+            version: 0,
         };
-        c.send(&ClientMsg::Hello { version: VERSION, app_id: app_id.into() })?;
+        c.send(&ClientMsg::Hello { version: VERSION, app_id: app_id.into(), oldest: bus::OLDEST_SERVER })?;
         match c.read()? {
-            ServerMsg::Welcome { client_id, .. } => c.client_id = client_id,
+            ServerMsg::Welcome { client_id, version } => (c.client_id, c.version) = (client_id, version),
             ServerMsg::Error { code, message, .. } => return Err(ClientError::Refused(code, message)),
             other => return Err(ClientError::Unexpected(other)),
         }
         Ok(c)
+    }
+
+    /// Whether the server speaks bus version `v` with this client: a
+    /// message or field that came in `v` may be used (bus version 59).
+    pub fn speaks(&self, v: u32) -> bool {
+        self.version >= v
     }
 
     pub fn next_serial(&mut self) -> u32 {
@@ -159,6 +175,12 @@ impl Client {
     }
 
     pub fn send(&mut self, m: &ClientMsg) -> Result<(), ClientError> {
+        // Nothing newer than the server speaks with us (bus version 59): said
+        // here, where the program can do without it, rather than the server
+        // closing the connection.
+        if self.version != 0 && m.since() > self.version {
+            return Err(ClientError::NotSpoken(m.since(), self.version));
+        }
         let (bytes, fds) = m.encode_with_fds()?;
         sock::send_all(&self.stream, &bytes, &fds)?;
         Ok(())

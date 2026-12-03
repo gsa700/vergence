@@ -235,9 +235,11 @@ descriptors travel beside them. Clients subscribe to topics (`Outputs`,
 make requests: notifications, opening files with the right application,
 live tiles on the dock, Force Quit's list, ejecting a drive, and more.
 
-The server and the apps speak **one exact protocol version**,
-`vergence_protocol::bus::VERSION`. The server refuses any other, so they are
-built and installed together. Changing a message means raising the version.
+The server and the apps speak a **window of protocol versions**
+(`vergence_protocol::bus::FLOOR` to `VERSION`, since version 59): each
+client's Hello and the server's Welcome agree on one, the server sends a
+client nothing newer, and the protocol grows only by addition, so an app
+built for an older version keeps working with a newer server.
 
 **The D-Bus edge.** Programs that expect a D-Bus session bus get one from the
 server, written by the project (`vergence-dbus` for the wire format,

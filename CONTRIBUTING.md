@@ -118,9 +118,9 @@ the machine.
   daemon under /usr/local (`--prefix`, `--destdir` for packages,
   `--uninstall`). Log in on a text console and run `vergence`. The login
   screen at boot is a choice: `sudo tools/install.sh --vdm` turns it on
-  (or `sudo vdm login-screen on`, from vdm's next start), `--no-vdm` off. The server and the apps speak one exact bus
-  protocol version, so they are always installed together; packages must
-  require each other at the same version, or be one package.
+  (or `sudo vdm login-screen on`, from vdm's next start), `--no-vdm` off. The server takes apps
+  from `bus::FLOOR` to its own bus version, so an app needs a core at least
+  as new as the bus version it was built for, and older apps keep working.
 - **From the checkout:** `tools/vergence-session` starts a development
   session (the control socket on, so `tools/vctl` can drive it).
 - **Headless:** `tools/vergence-headless start|env|stop` runs a session with
@@ -188,9 +188,13 @@ A change is done when it builds and passes its tests on FreeBSD and on Void.
   (0600). Untrusted files are parsed in confined helpers, never in an app's
   own process (whitepaper §6.10; vergence-decode's `confine`: Capsicum on
   FreeBSD, seccomp on Linux).
-- **One bus protocol version.** `vergence_protocol::bus::VERSION` changes
-  with any change to the wire; the server refuses any other. Note the change
-  at the top of crates/vergence-protocol/src/bus.rs and extend the
+- **The bus grows by addition.** `vergence_protocol::bus::VERSION` changes
+  with any change to the wire, and the server takes every client from
+  `bus::FLOOR` up (version 59's window). So a change is an addition: a new
+  message (its `since`), or a new field at a message's end, read as its
+  default when an older peer leaves it off; nothing changes meaning. A change
+  that can't be one waits for a release, which may raise `FLOOR`. Note the
+  change at the top of crates/vergence-protocol/src/bus.rs and extend the
   round-trip and fuzz tests.
 - **No compatibility layers.** Vergence runs natively; no Linux emulation on
   FreeBSD and no shims for other desktops' internals.

@@ -8,7 +8,7 @@ and apps, Void Linux first and FreeBSD second. Start here:
   design. **docs/borrowed-review.md**: every part not written here.
 - **CONTRIBUTING.md**: building, running, testing, and the rules the code
   keeps: Rust throughout; our own parts unless borrowing is necessary and
-  the maintainer agrees; the license; security; one bus protocol version;
+  the maintainer agrees; the license; security; the bus grows by addition;
   comments that explain why (not who decided, or when: git keeps that);
   American spelling; rustfmt at width 120.
 

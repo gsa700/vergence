@@ -135,11 +135,54 @@
 //! Version 58: a tab's attention (`Tab::attention`: a terminal's bell in a
 //! tab not in front), which the server marks, and `WinRequest::Attention`,
 //! the dock asking for attention for a window without its coming forward.
+//!
+//! **Version 59 (app packages milestone 1): a window of versions.** Until 58
+//! a client had to speak the server's version exactly, so every change to
+//! the bus meant every program rebuilt and the session restarted. From 59
+//! the server takes any client from [`FLOOR`] to its own [`VERSION`], and a
+//! client may also be newer than the server: its Hello says the newest it
+//! speaks and the oldest server it can work with (`oldest`, a field 58's
+//! Hello did not have: read as its `version`), and Welcome answers with the
+//! version both speak ([`agreed`]). Each side then speaks that version:
+//!
+//! - **The protocol only grows by addition.** A new message is a new
+//!   opcode, said when it came ([`ServerMsg::since`],
+//!   [`crate::window::WinEvent::since`]; the server never sends a client
+//!   one newer than the version they agreed on, and a client asks the
+//!   server only for what [`crate::Client::speaks`]). A new field goes at a
+//!   message's end: an older reader ignores trailing bytes, and a newer one
+//!   reads a field an older peer left off as its default
+//!   ([`crate::wire::Decoder::at_end`]). A new value of an enum sent to a
+//!   client is mapped to one the agreed version knows, or the message is not
+//!   sent. Nothing changes meaning.
+//! - **A change that can't be made by addition** waits for a release, which
+//!   may raise [`FLOOR`]: the floor moves only at releases, so every program
+//!   built since the last release keeps working until the next.
+//! - **The one number:** a program's package needs a core whose bus version
+//!   is at least the oldest it can work with; a server capability programs
+//!   rely on (one with no message of its own, as color glyphs were) moves
+//!   the version too.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
-/// The protocol version this crate speaks.
-pub const VERSION: u32 = 58;
+/// The protocol version this crate speaks: the newest.
+pub const VERSION: u32 = 59;
+
+/// The oldest client version the server takes (see the module's notes:
+/// it moves only at releases). 58 was the last version spoken exactly: its
+/// programs are taken as they are.
+pub const FLOOR: u32 = 58;
+
+/// The oldest server a client built with this crate can work with: the
+/// first that had the window (an older one takes only its own version).
+pub const OLDEST_SERVER: u32 = 59;
+
+/// The version a client and this server speak, from the client's Hello
+/// (the newest it speaks, the oldest server it can work with); None if they
+/// share none.
+pub fn agreed(client_newest: u32, client_oldest: u32) -> Option<u32> {
+    (client_newest >= FLOOR && client_oldest <= VERSION).then(|| client_newest.min(VERSION))
+}
 
 /// Something a client can subscribe to. Values are fixed on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -468,8 +511,12 @@ pub enum ClientMsg {
     /// same id its windows carry); the server records it but does not trust
     /// it for permissions (§7.4).
     Hello {
+        /// The newest version the client speaks.
         version: u32,
         app_id: String,
+        /// The oldest server version it can work with (version 59; a 58
+        /// client sends none, read as its `version`).
+        oldest: u32,
     },
     Ping {
         serial: u32,
@@ -592,6 +639,40 @@ pub enum ClientMsg {
     Window(crate::window::WinRequest),
     /// An agent's request (agent.rs; meaning milestone 1, step 3).
     Agent(crate::agent::AgentRequest),
+}
+
+impl ClientMsg {
+    /// The bus version that brought this request (version 59's window: a client
+    /// sends none newer than the version agreed with the server). Every kind
+    /// is listed: a new one doesn't compile until it says its version.
+    pub fn since(&self) -> u32 {
+        match self {
+            // A window's request: its own.
+            ClientMsg::Window(r) => r.since(),
+            ClientMsg::Hello { .. }
+            | ClientMsg::Ping { .. }
+            | ClientMsg::Subscribe { .. }
+            | ClientMsg::Unsubscribe { .. }
+            | ClientMsg::GetOutputs { .. }
+            | ClientMsg::GetSettings { .. }
+            | ClientMsg::Notify { .. }
+            | ClientMsg::CloseNotification { .. }
+            | ClientMsg::ListPlaces { .. }
+            | ClientMsg::ForgetPlaces { .. }
+            | ClientMsg::ListApps { .. }
+            | ClientMsg::ServerGpu { .. }
+            | ClientMsg::ForceQuit { .. }
+            | ClientMsg::Alive { .. }
+            | ClientMsg::Open { .. }
+            | ClientMsg::SetTile { .. }
+            | ClientMsg::RemoveTile { .. }
+            | ClientMsg::ListGrants { .. }
+            | ClientMsg::RevokeGrants { .. }
+            | ClientMsg::ScreenshotBar { .. }
+            | ClientMsg::Drive { .. }
+            | ClientMsg::Agent { .. } => 58,
+        }
+    }
 }
 
 /// An agent's grant for one app, as Privacy > Agents lists it (bus v27).
@@ -777,6 +858,40 @@ pub enum ServerMsg {
     Agent(crate::agent::AgentEvent),
 }
 
+impl ServerMsg {
+    /// The bus version that brought this message (version 59's window: the
+    /// server sends none newer than the version agreed with a client). Every
+    /// kind is listed: a new one doesn't compile until it says its version.
+    pub fn since(&self) -> u32 {
+        match self {
+            // A window's event: its own.
+            ServerMsg::Window(e) => e.since(),
+            ServerMsg::Welcome { .. }
+            | ServerMsg::Pong { .. }
+            | ServerMsg::Done { .. }
+            | ServerMsg::Error { .. }
+            | ServerMsg::Outputs { .. }
+            | ServerMsg::Settings { .. }
+            | ServerMsg::Notified { .. }
+            | ServerMsg::NotificationClosed { .. }
+            | ServerMsg::ActionInvoked { .. }
+            | ServerMsg::Inputs { .. }
+            | ServerMsg::Drives { .. }
+            | ServerMsg::DriveDone { .. }
+            | ServerMsg::Places { .. }
+            | ServerMsg::Grants { .. }
+            | ServerMsg::Apps { .. }
+            | ServerMsg::ServerGpu { .. }
+            | ServerMsg::Alive { .. }
+            | ServerMsg::CardOpened { .. }
+            | ServerMsg::CardClosed { .. }
+            | ServerMsg::TileClicked { .. }
+            | ServerMsg::TileAction { .. }
+            | ServerMsg::Agent { .. } => 58,
+        }
+    }
+}
+
 mod op {
     // Client to server.
     pub const HELLO: u16 = 1;
@@ -866,9 +981,9 @@ fn topic(d: &mut Decoder) -> Result<Topic, (u16, WireError)> {
 impl ClientMsg {
     pub fn encode(&self) -> Result<Vec<u8>, WireError> {
         let e = match self {
-            ClientMsg::Hello { version, app_id } => {
+            ClientMsg::Hello { version, app_id, oldest } => {
                 let mut e = Encoder::frame(op::HELLO);
-                e.u32(*version).str(app_id);
+                e.u32(*version).str(app_id).u32(*oldest);
                 e
             }
             ClientMsg::Ping { serial } => {
@@ -1017,7 +1132,9 @@ impl ClientMsg {
             op::HELLO => {
                 let version = d.u32().map_err(|e| bad(0, e))?;
                 let app_id = d.str().map_err(|e| bad(0, e))?;
-                Ok(ClientMsg::Hello { version, app_id })
+                // Version 58's Hello ends here: it works only with a server of its own version.
+                let oldest = if d.at_end() { version } else { d.u32().map_err(|e| bad(0, e))? };
+                Ok(ClientMsg::Hello { version, app_id, oldest })
             }
             op::PING => Ok(ClientMsg::Ping { serial: d.u32().map_err(|e| bad(0, e))? }),
             op::SUBSCRIBE | op::UNSUBSCRIBE => {
@@ -1492,6 +1609,46 @@ impl ServerMsg {
 }
 
 #[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    /// Version 59's window: the version a client and this server speak.
+    #[test]
+    fn the_version_both_speak() {
+        assert_eq!(agreed(VERSION, OLDEST_SERVER), Some(VERSION));
+        assert_eq!(agreed(FLOOR, FLOOR), Some(FLOOR), "the oldest taken");
+        assert_eq!(agreed(FLOOR - 1, FLOOR - 1), None, "older than the floor");
+        assert_eq!(agreed(VERSION + 3, VERSION), Some(VERSION), "a newer client that can work with us: ours");
+        assert_eq!(agreed(VERSION + 3, VERSION + 1), None, "a newer client that needs more");
+    }
+
+    /// A 58 client's Hello (no `oldest`) reads as working only with its own version.
+    #[test]
+    fn a_58_hello_still_reads() {
+        let mut e = Encoder::frame(op::HELLO);
+        e.u32(58).str("vergence-term");
+        let bytes = e.finish().unwrap();
+        let frame = Frame { opcode: op::HELLO, payload: bytes[6..].to_vec() };
+        let m = ClientMsg::decode(&frame).unwrap();
+        assert_eq!(m, ClientMsg::Hello { version: 58, app_id: "vergence-term".into(), oldest: 58 });
+        assert_eq!(agreed(58, 58), Some(58));
+    }
+
+    /// Nothing today is newer than the floor, so a 58 client is sent everything it was.
+    #[test]
+    fn every_message_today_is_old_enough_for_58() {
+        let msgs = [
+            ServerMsg::Welcome { version: 58, client_id: 1 },
+            ServerMsg::Pong { serial: 1 },
+            ServerMsg::Window(crate::window::WinEvent::Close { window: 1 }),
+        ];
+        for m in msgs {
+            assert!(m.since() <= FLOOR, "{m:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::wire::FrameReader;
@@ -1621,7 +1778,7 @@ mod tests {
     #[test]
     fn client_messages_round_trip() {
         for m in [
-            ClientMsg::Hello { version: VERSION, app_id: "vergence-settings".into() },
+            ClientMsg::Hello { version: VERSION, app_id: "vergence-settings".into(), oldest: OLDEST_SERVER },
             ClientMsg::Ping { serial: 9 },
             ClientMsg::Subscribe { serial: 10, topic: Topic::Outputs },
             ClientMsg::Unsubscribe { serial: 11, topic: Topic::Outputs },
