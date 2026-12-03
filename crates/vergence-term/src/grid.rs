@@ -14,6 +14,18 @@ pub enum Color {
     Rgb(u8, u8, u8),
 }
 
+/// How a cell is underlined (SGR 4, 4:n, 21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Underline {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Style {
     pub fg: Color,
@@ -21,8 +33,80 @@ pub struct Style {
     pub bold: bool,
     pub dim: bool,
     pub italic: bool,
-    pub underline: bool,
+    pub underline: Underline,
+    /// The underline's own color (SGR 58); Default: the text's.
+    pub underline_color: Color,
     pub inverse: bool,
+    pub strike: bool,
+    pub overline: bool,
+    /// Hidden (SGR 8): drawn as blank, still there to copy.
+    pub conceal: bool,
+    pub blink: bool,
+}
+
+/// The colors a program may ask for (OSC 10, 11, 12 and 4): the theme's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Colors {
+    pub fg: (u8, u8, u8),
+    pub bg: (u8, u8, u8),
+    pub cursor: (u8, u8, u8),
+    pub ansi: [(u8, u8, u8); 16],
+}
+
+impl Default for Colors {
+    /// xterm's own, until the window gives its palette.
+    fn default() -> Self {
+        let hex = |v: u32| ((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        let ansi = [
+            0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x7f7f7f, 0xff0000,
+            0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
+        ]
+        .map(hex);
+        Colors { fg: (0xe5, 0xe5, 0xe5), bg: (0, 0, 0), cursor: (0xe5, 0xe5, 0xe5), ansi }
+    }
+}
+
+impl Colors {
+    /// Color `i` of the 256: the 16 named, the 6x6x6 cube, the grays.
+    pub fn indexed(&self, i: u8) -> (u8, u8, u8) {
+        match i {
+            0..=15 => self.ansi[i as usize],
+            16..=231 => {
+                let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+                let i = i - 16;
+                (level(i / 36), level(i / 6 % 6), level(i % 6))
+            }
+            _ => {
+                let v = 8 + (i - 232) * 10;
+                (v, v, v)
+            }
+        }
+    }
+}
+
+/// The theme's colors, the same for every tab of the process: the window
+/// sets them as its palette changes.
+static COLORS: std::sync::Mutex<Option<Colors>> = std::sync::Mutex::new(None);
+
+pub fn set_colors(c: Colors) {
+    *COLORS.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+}
+
+fn colors() -> Colors {
+    COLORS.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default()
+}
+
+/// How long a program may hold the screen with synchronized output (mode
+/// 2026) before what it has drawn is shown anyway.
+pub const SYNC_MAX: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// What was on the screen when a program began a synchronized update: shown
+/// instead of the screen until it ends (or SYNC_MAX passes).
+struct Frozen {
+    lines: Vec<Vec<Cell>>,
+    pushed: usize,
+    cursor: (usize, usize, bool),
+    since: std::time::Instant,
 }
 
 /// Which mouse events the program asked for (xterm's DEC private modes).
@@ -118,6 +202,17 @@ pub struct Grid {
     pub cursor_visible: bool,
     pub app_cursor: bool,
     pub bracketed_paste: bool,
+    /// Focus reporting (1004): CSI I and CSI O as the pane gains and loses the keys.
+    pub focus_events: bool,
+    /// Alternate scroll (1007, on unless a program turns it off): the wheel
+    /// on the alternate screen sends arrow keys.
+    pub alt_scroll: bool,
+    /// Synchronized output (2026): the screen as it was when it began.
+    frozen: Option<Box<Frozen>>,
+    /// The last character printed, for REP.
+    last_printed: Option<char>,
+    /// A bell (BEL) since the window last looked.
+    pub bell: bool,
     /// Mouse reporting (modes 9/1000/1002/1003) and its encoding (1006 = SGR).
     pub mouse: MouseMode,
     pub mouse_sgr: bool,
@@ -222,6 +317,11 @@ impl Grid {
             cursor_visible: true,
             app_cursor: false,
             bracketed_paste: false,
+            focus_events: false,
+            alt_scroll: true,
+            frozen: None,
+            last_printed: None,
+            bell: false,
             mouse: MouseMode::Off,
             mouse_sgr: false,
             title: String::new(),
@@ -250,6 +350,86 @@ impl Grid {
         } else {
             self.lines.get(n - self.pushed).map(|l| l.as_slice())
         }
+    }
+
+    /// The screen as it is to be shown: while a synchronized update is
+    /// under way (for at most SYNC_MAX), as it was when the update began.
+    fn shown_frozen(&self) -> Option<&Frozen> {
+        self.frozen.as_deref().filter(|f| f.since.elapsed() < SYNC_MAX)
+    }
+
+    /// A line by absolute number as it is to be shown (abs_line, or the
+    /// screen as it was while a synchronized update is under way).
+    pub fn view_line(&self, n: usize) -> Option<&[Cell]> {
+        let Some(f) = self.shown_frozen() else { return self.abs_line(n) };
+        if n >= f.pushed {
+            return f.lines.get(n - f.pushed).map(|l| l.as_slice());
+        }
+        // Lines above the frozen screen were in the scrollback then, and still are.
+        let first = self.pushed - self.scrollback.len();
+        n.checked_sub(first).and_then(|i| self.scrollback.get(i)).map(|l| l.as_slice())
+    }
+
+    /// The first screen line's absolute number as shown.
+    pub fn view_pushed(&self) -> usize {
+        self.shown_frozen().map_or(self.pushed, |f| f.pushed)
+    }
+
+    /// The cursor as shown: column, row, and whether it shows.
+    pub fn view_cursor(&self) -> (usize, usize, bool) {
+        self.shown_frozen().map_or((self.cx, self.cy, self.cursor_visible), |f| f.cursor)
+    }
+
+    /// How long until a synchronized update under way is shown anyway, if
+    /// one is (the window wakes then).
+    pub fn sync_left(&self) -> Option<std::time::Duration> {
+        self.shown_frozen().map(|f| SYNC_MAX.saturating_sub(f.since.elapsed()))
+    }
+
+    fn set_sync(&mut self, on: bool) {
+        if on && self.frozen.is_none() {
+            self.frozen = Some(Box::new(Frozen {
+                lines: self.lines.clone(),
+                pushed: self.pushed,
+                cursor: (self.cx, self.cy, self.cursor_visible),
+                since: std::time::Instant::now(),
+            }));
+        } else if !on {
+            self.frozen = None;
+        }
+    }
+
+    /// A mode's state for DECRQM: 1 set, 2 reset, 0 not one the terminal has.
+    fn mode_state(&self, private: bool, mode: u16) -> u8 {
+        let on = |b: bool| if b { 1 } else { 2 };
+        if !private {
+            return 0;
+        }
+        match mode {
+            1 => on(self.app_cursor),
+            6 => on(self.origin),
+            7 => on(self.autowrap),
+            25 => on(self.cursor_visible),
+            47 | 1047 | 1049 => on(self.alt),
+            9 => on(self.mouse == MouseMode::Press),
+            1000 => on(self.mouse == MouseMode::Click),
+            1002 => on(self.mouse == MouseMode::Drag),
+            1003 => on(self.mouse == MouseMode::Motion),
+            1004 => on(self.focus_events),
+            1006 => on(self.mouse_sgr),
+            1007 => on(self.alt_scroll),
+            2004 => on(self.bracketed_paste),
+            2026 => on(self.frozen.is_some()),
+            _ => 0,
+        }
+    }
+
+    /// The reply to a color query: OSC `code` ; rgb:rrrr/gggg/bbbb, ended
+    /// with ST.
+    fn color_reply(&mut self, code: &str, (r, g, b): (u8, u8, u8)) {
+        self.out.extend_from_slice(
+            format!("\x1b]{code};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\").as_bytes(),
+        );
     }
 
     /// A blank cell in the current background (erasing uses the pen's background).
@@ -316,6 +496,8 @@ impl Grid {
         self.cx = self.cx.min(cols - 1);
         self.cy = self.cy.min(rows - 1);
         self.wrap_next = false;
+        // A held update was drawn for the old size.
+        self.frozen = None;
         self.dirty = true;
     }
 
@@ -400,62 +582,100 @@ impl Grid {
         }
     }
 
-    fn sgr(&mut self, params: &[u16]) {
+    fn sgr(&mut self, params: &[u16], subs: u32) {
         if params.is_empty() {
             self.pen = Style::default();
             return;
         }
+        let is_sub = |i: usize| i < 32 && subs & (1 << i) != 0;
         let mut i = 0;
         while i < params.len() {
             let p = params[i];
+            // The sub-parameters after this one (4:3, 38:2::r:g:b).
+            let mut end = i + 1;
+            while end < params.len() && is_sub(end) {
+                end += 1;
+            }
+            let sub = &params[i + 1..end];
             match p {
                 0 => self.pen = Style::default(),
                 1 => self.pen.bold = true,
                 2 => self.pen.dim = true,
                 3 => self.pen.italic = true,
-                4 => self.pen.underline = true,
+                4 => {
+                    self.pen.underline = match sub.first() {
+                        None | Some(1) => Underline::Single,
+                        Some(0) => Underline::None,
+                        Some(2) => Underline::Double,
+                        Some(3) => Underline::Curly,
+                        Some(4) => Underline::Dotted,
+                        Some(5) => Underline::Dashed,
+                        Some(_) => Underline::Single,
+                    }
+                }
+                5 | 6 => self.pen.blink = true,
                 7 => self.pen.inverse = true,
-                21 | 22 => {
+                8 => self.pen.conceal = true,
+                9 => self.pen.strike = true,
+                // 21 is a double underline (ECMA-48), as xterm and others take it.
+                21 => self.pen.underline = Underline::Double,
+                22 => {
                     self.pen.bold = false;
                     self.pen.dim = false;
                 }
                 23 => self.pen.italic = false,
-                24 => self.pen.underline = false,
+                24 => self.pen.underline = Underline::None,
+                25 => self.pen.blink = false,
                 27 => self.pen.inverse = false,
+                28 => self.pen.conceal = false,
+                29 => self.pen.strike = false,
                 30..=37 => self.pen.fg = Color::Indexed((p - 30) as u8),
                 39 => self.pen.fg = Color::Default,
                 40..=47 => self.pen.bg = Color::Indexed((p - 40) as u8),
                 49 => self.pen.bg = Color::Default,
+                53 => self.pen.overline = true,
+                55 => self.pen.overline = false,
+                59 => self.pen.underline_color = Color::Default,
                 90..=97 => self.pen.fg = Color::Indexed((p - 90 + 8) as u8),
                 100..=107 => self.pen.bg = Color::Indexed((p - 100 + 8) as u8),
-                38 | 48 => {
-                    let c = match params.get(i + 1) {
-                        Some(5) => {
-                            let c = params.get(i + 2).map(|n| Color::Indexed(*n as u8));
-                            i += 2;
-                            c
+                38 | 48 | 58 => {
+                    let c = if !sub.is_empty() {
+                        // Colons: 5:n, or 2:r:g:b with or without the color space
+                        // before them (2::r:g:b, 2:cs:r:g:b).
+                        match sub {
+                            [5, n, ..] => Some(Color::Indexed(*n as u8)),
+                            [2, _, r, g, b, ..] | [2, r, g, b] => Some(Color::Rgb(*r as u8, *g as u8, *b as u8)),
+                            _ => None,
                         }
-                        Some(2) => {
-                            let c = (params.get(i + 2), params.get(i + 3), params.get(i + 4));
-                            i += 4;
-                            match c {
-                                (Some(r), Some(g), Some(b)) => Some(Color::Rgb(*r as u8, *g as u8, *b as u8)),
-                                _ => None,
+                    } else {
+                        match params.get(i + 1) {
+                            Some(5) => {
+                                let c = params.get(i + 2).map(|n| Color::Indexed(*n as u8));
+                                end = (i + 3).min(params.len());
+                                c
                             }
+                            Some(2) => {
+                                let c = (params.get(i + 2), params.get(i + 3), params.get(i + 4));
+                                end = (i + 5).min(params.len());
+                                match c {
+                                    (Some(r), Some(g), Some(b)) => Some(Color::Rgb(*r as u8, *g as u8, *b as u8)),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
                         }
-                        _ => None,
                     };
                     if let Some(c) = c {
-                        if p == 38 {
-                            self.pen.fg = c;
-                        } else {
-                            self.pen.bg = c;
+                        match p {
+                            38 => self.pen.fg = c,
+                            48 => self.pen.bg = c,
+                            _ => self.pen.underline_color = c,
                         }
                     }
                 }
                 _ => {}
             }
-            i += 1;
+            i = end;
         }
     }
 
@@ -480,6 +700,9 @@ impl Grid {
                     }
                 }
                 (true, 2004) => self.bracketed_paste = on,
+                (true, 1004) => self.focus_events = on,
+                (true, 1007) => self.alt_scroll = on,
+                (true, 2026) => self.set_sync(on),
                 (true, 9 | 1000 | 1002 | 1003) => {
                     let m = match p {
                         9 => MouseMode::Press,
@@ -504,6 +727,7 @@ impl Grid {
 
 impl Perform for Grid {
     fn print(&mut self, c: char) {
+        self.last_printed = Some(c);
         let c = if self.charsets[self.shift_out as usize] { special_graphics(c) } else { c };
         let w = width(c);
         if w == 0 {
@@ -546,6 +770,7 @@ impl Perform for Grid {
 
     fn execute(&mut self, b: u8) {
         match b {
+            0x07 => self.bell = true,
             0x08 => {
                 self.cx = self.cx.saturating_sub(1);
                 self.wrap_next = false;
@@ -570,9 +795,18 @@ impl Perform for Grid {
         self.dirty = true;
     }
 
-    fn csi(&mut self, private: Option<u8>, params: &[u16], intermediates: &[u8], last: char) {
+    fn csi(&mut self, private: Option<u8>, params: &[u16], subs: u32, intermediates: &[u8], last: char) {
         let p = |i: usize, d: usize| params.get(i).map(|v| *v as usize).filter(|v| *v != 0).unwrap_or(d);
         let raw = |i: usize| params.get(i).map(|v| *v as usize).unwrap_or(0);
+        if intermediates == b"$" && last == 'p' {
+            // DECRQM: is a mode set? (Programs ask before they use 2026, 2004...)
+            let private = private == Some(b'?');
+            let mode = params.first().copied().unwrap_or(0);
+            let state = self.mode_state(private, mode);
+            let q = if private { "?" } else { "" };
+            self.out.extend_from_slice(format!("\x1b[{q}{mode};{state}$y").as_bytes());
+            return;
+        }
         if !intermediates.is_empty() {
             return; // DECSCUSR (cursor shape) and the like: not yet.
         }
@@ -676,7 +910,30 @@ impl Perform for Grid {
                     self.goto(0, 0);
                 }
             }
-            'm' if private.is_none() => self.sgr(params),
+            'm' if private.is_none() => self.sgr(params, subs),
+            // REP: the last character printed, again.
+            'b' if private.is_none() => {
+                if let Some(c) = self.last_printed {
+                    for _ in 0..p(0, 1).min(self.cols * self.rows) {
+                        self.print(c);
+                    }
+                }
+            }
+            // CHT and CBT: on to the nth tab stop, back to the nth (every 8 columns).
+            'I' if private.is_none() => {
+                for _ in 0..p(0, 1).min(self.cols) {
+                    self.cx = ((self.cx / 8 + 1) * 8).min(self.cols - 1);
+                }
+            }
+            'Z' if private.is_none() => {
+                for _ in 0..p(0, 1).min(self.cols) {
+                    self.cx = self.cx.saturating_sub(1) / 8 * 8;
+                }
+            }
+            // XTVERSION: the terminal's name and version.
+            'q' if private == Some(b'>') => self
+                .out
+                .extend_from_slice(format!("\x1bP>|vergence-term {}\x1b\\", env!("CARGO_PKG_VERSION")).as_bytes()),
             'h' => self.mode(private_q, params, true),
             'l' => self.mode(private_q, params, false),
             's' if private.is_none() => self.save_cursor(),
@@ -686,11 +943,17 @@ impl Perform for Grid {
                 6 => self.out.extend_from_slice(format!("\x1b[{};{}R", self.cy + 1, self.cx + 1).as_bytes()),
                 _ => {}
             },
+            // Dark or light (CSI ? 996 n): 1 dark, 2 light, by the theme's ground.
+            'n' if private_q && raw(0) == 996 => {
+                let (r, g, b) = colors().bg;
+                let light = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32 > 127.0;
+                self.out.extend_from_slice(if light { b"\x1b[?997;2n" } else { b"\x1b[?997;1n" });
+            }
             'c' if private.is_none() => self.out.extend_from_slice(b"\x1b[?62;22c"),
             'c' if private == Some(b'>') => self.out.extend_from_slice(b"\x1b[>1;10;0c"),
             _ => {}
         }
-        if !matches!(last, 'm' | 'n' | 'c' | 's') {
+        if !matches!(last, 'm' | 'n' | 'c' | 's' | 'b' | 'q') {
             self.wrap_next = false;
         }
         self.dirty = true;
@@ -755,6 +1018,25 @@ impl Perform for Grid {
                 let line = self.pushed + self.cy;
                 if self.prompts.back().is_none_or(|p| *p < line) {
                     self.prompts.push_back(line);
+                }
+            }
+        } else if let Some((code @ ("10" | "11" | "12"), "?")) = s.split_once(';') {
+            let theme = colors();
+            let c = match code {
+                "10" => theme.fg,
+                "11" => theme.bg,
+                _ => theme.cursor,
+            };
+            self.color_reply(code, c);
+        } else if let Some(("4", pairs)) = s.split_once(';') {
+            // OSC 4 ; n ; ? (several pairs at once): the palette's color n. Setting one: not yet.
+            let (theme, parts) = (colors(), pairs.split(';').collect::<Vec<_>>());
+            for pair in parts.chunks(2) {
+                if let [n, "?"] = pair
+                    && let Ok(n) = n.parse::<u8>()
+                {
+                    let c = theme.indexed(n);
+                    self.color_reply(&format!("4;{n}"), c);
                 }
             }
         } else if let Some(("52", rest)) = s.split_once(';')

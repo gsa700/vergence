@@ -11,6 +11,7 @@ use vergence_text::{FaceId, Fonts};
 use vergence_ui::Frame;
 use vergence_ui::bar::{self, BAR_H, Layout};
 
+use crate::grid::{Color as CellColor, Underline};
 use crate::palette::{Palette, readable_cached};
 use crate::session::{NEWS_DRAW, Screen, Tab, lock};
 use crate::settings::CursorShape;
@@ -20,6 +21,9 @@ use crate::{EDGE_TICK, Held, PAD, RIGHT_GUTTER, Terminal, scrollbar};
 pub(crate) struct Metrics {
     regular: FaceId,
     bold: FaceId,
+    /// Italic and bold italic (the regular and bold faces where the font has none).
+    italic: FaceId,
+    bold_italic: FaceId,
     /// The bar's font, if the machine has one.
     ui: Option<FaceId>,
     pub(crate) cell_w: f32,
@@ -66,6 +70,10 @@ impl Terminal {
                 fonts.face(mono, 400, false).or_else(|| fonts.face("monospace", 400, false)).map(|regular| {
                     let bold =
                         fonts.face(mono, 700, false).or_else(|| fonts.face("monospace", 700, false)).unwrap_or(regular);
+                    let italic =
+                        fonts.face(mono, 400, true).or_else(|| fonts.face("monospace", 400, true)).unwrap_or(regular);
+                    let bold_italic =
+                        fonts.face(mono, 700, true).or_else(|| fonts.face("monospace", 700, true)).unwrap_or(bold);
                     let ui = fonts
                         .face(&self.settings.ui_family, 400, false)
                         .or_else(|| fonts.face("sans-serif", 400, false));
@@ -74,6 +82,8 @@ impl Terminal {
                     Metrics {
                         regular,
                         bold,
+                        italic,
+                        bold_italic,
                         ui,
                         cell_w: fonts.advance(face, glyph, size),
                         cell_h: (m.ascent + m.descent + m.line_gap).ceil(),
@@ -192,8 +202,9 @@ impl Terminal {
                 above,
                 cursor: self.cursor_shape,
                 cursor_on: !self.blink || self.blink_on,
+                text_blink_on: self.text_blink_on || self.reduced_motion,
             };
-            draw_pane(&mut scene, fonts, &mut numbers, s, *area, &look);
+            self.text_blink_seen |= draw_pane(&mut scene, fonts, &mut numbers, s, *area, &look) && !self.reduced_motion;
         }
         // The lines between panes; the one held, in the accent.
         for d in &dividers {
@@ -234,6 +245,13 @@ impl Terminal {
             self.agents.mark = Some((r, tab));
         }
         self.last_commands = scene.commands.len();
+        // Blinking text on the screen: the window is woken to set its timer.
+        if self.text_blink_seen
+            && !self.text_blink_set
+            && let Some(w) = &self.waker
+        {
+            w.wake();
+        }
         scene
     }
 }
@@ -263,6 +281,18 @@ struct PaneLook<'a> {
     /// The cursor's shape, and whether it shows now (it blinks).
     cursor: CursorShape,
     cursor_on: bool,
+    /// Blinking text shows now (always, under Reduce motion).
+    text_blink_on: bool,
+}
+
+/// A line drawn over a run of cells: an underline that is not the plain
+/// one in the text's color, a strikethrough, an overline. The renderer
+/// draws only the plain underline; these are drawn as shapes.
+#[derive(Clone, Copy, PartialEq)]
+enum Line {
+    Under(Underline),
+    Strike,
+    Over,
 }
 
 /// Draws one terminal in its room.
@@ -273,14 +303,17 @@ fn draw_pane(
     s: &Screen,
     area: Rect,
     look: &PaneLook,
-) {
+) -> bool {
     let (p, mt, size) = (look.palette, look.metrics, look.size);
     let (cw, ch) = (mt.cell_w, mt.cell_h);
     let (left, first) = (area.x + PAD, area.y + PAD);
     let (selection, top_line) = (s.selection, s.top_line());
     // The font and glyph of each plain character, regular and bold, found once
     // a frame: a screen of text asks for the same hundred some thousands of times.
-    let mut plain: [[Option<(u32, u32)>; 128]; 2] = [[None; 128]; 2];
+    let mut plain: [[Option<(u32, u32)>; 128]; 4] = [[None; 128]; 4];
+    // Lines drawn as shapes after the cells: row, first and last column, what, color.
+    let mut lines: Vec<(usize, usize, usize, Line, Color)> = Vec::new();
+    let mut blinking = false;
     // Under the window's bar, above the top row: the lines before it, as many
     // as reach into the strip (look milestone 1). The alternate screen has none.
     let extra =
@@ -315,16 +348,39 @@ fn draw_pane(
             if st.dim {
                 ink.a = 153;
             }
+            // The plain underline in the text's color is the renderer's; any
+            // other is drawn as a shape, with strikethrough and overline.
+            let plain_line = st.underline == Underline::Single && st.underline_color == CellColor::Default;
             let mut out = SceneCell {
                 ground: if ground == p.bg { Color::rgba(0, 0, 0, 0) } else { ground },
                 ink,
                 glyph: 0,
                 font: 0,
-                flags: if st.underline { CELL_UNDERLINE } else { 0 },
+                flags: if plain_line { CELL_UNDERLINE } else { 0 },
             };
-            if cell.width != 0 && cell.c != ' ' {
-                let own = if st.bold { mt.bold } else { mt.regular };
-                let (font, glyph) = match plain[st.bold as usize].get_mut(cell.c as usize) {
+            let mut add_line = |what: Line, color: Color| match lines.last_mut() {
+                Some(last) if last.0 == r && last.2 + 1 == col && last.3 == what && last.4 == color => last.2 = col,
+                _ => lines.push((r, col, col, what, color)),
+            };
+            if st.underline != Underline::None && !plain_line {
+                let color = match st.underline_color {
+                    CellColor::Default => ink,
+                    c => p.resolve(c, ink, false),
+                };
+                add_line(Line::Under(st.underline), color);
+            }
+            if st.strike {
+                add_line(Line::Strike, ink);
+            }
+            if st.overline {
+                add_line(Line::Over, ink);
+            }
+            blinking |= st.blink;
+            let hidden = st.conceal || (st.blink && !look.text_blink_on);
+            if cell.width != 0 && cell.c != ' ' && !hidden {
+                let variant = st.bold as usize | (st.italic as usize) << 1;
+                let own = [mt.regular, mt.bold, mt.italic, mt.bold_italic][variant];
+                let (font, glyph) = match plain[variant].get_mut(cell.c as usize) {
                     Some(Some(known)) => *known,
                     slot => {
                         let (face, glyph) = fonts.glyph(own, cell.c);
@@ -378,6 +434,50 @@ fn draw_pane(
     for (_, font, ink, origin, glyph) in marks.into_iter().filter(|m| m.0 >= extra) {
         scene.glyphs(font, size, ink, origin, vec![glyph]);
     }
+    // The lines drawn as shapes, a point thick, in each run's color.
+    for (r, a, b, what, color) in lines {
+        if r < extra {
+            continue;
+        }
+        let top = first + (r - extra) as f32 * ch;
+        let (x0, x1) = (left + a as f32 * cw, left + (b + 1) as f32 * cw);
+        let mut bar = |y: f32, from: f32, to: f32| {
+            scene.fill(Rect::new(from, top + y, to - from, 1.0), color);
+        };
+        match what {
+            Line::Strike => bar((mt.baseline * 0.68).round(), x0, x1),
+            Line::Over => bar(0.0, x0, x1),
+            Line::Under(Underline::Double) => {
+                bar(ch - 3.0, x0, x1);
+                bar(ch - 1.0, x0, x1);
+            }
+            Line::Under(Underline::Dotted) => {
+                // A dot every two points, counted from the pane's edge so runs line up.
+                let mut x = left + ((x0 - left) / 2.0).ceil() * 2.0;
+                while x < x1 {
+                    bar(ch - 2.0, x, (x + 1.0).min(x1));
+                    x += 2.0;
+                }
+            }
+            Line::Under(Underline::Dashed) => {
+                let mut x = left + ((x0 - left) / 6.0).floor() * 6.0;
+                while x < x1 {
+                    bar(ch - 2.0, x.max(x0), (x + 4.0).min(x1));
+                    x += 6.0;
+                }
+            }
+            Line::Under(Underline::Curly) => {
+                // A wave a cell wide, as steps a point long.
+                let mut x = x0;
+                while x < x1 {
+                    let phase = (x - left) / cw * std::f32::consts::TAU;
+                    bar(ch - 2.5 + 1.25 * phase.sin(), x, (x + 1.0).min(x1));
+                    x += 1.0;
+                }
+            }
+            Line::Under(_) => bar(ch - 2.0, x0, x1),
+        }
+    }
     // What is selected, tinted over its text.
     for r in 0..s.grid.rows {
         if let Some((a, b)) = selection.and_then(|sel| sel.span(top_line + r, s.grid.cols)) {
@@ -389,9 +489,12 @@ fn draw_pane(
     }
     // The cursor: a block where the keys go, an outline elsewhere. It moves down with the
     // screen while scrolled back, out of sight past the bottom.
-    let cursor_row = s.grid.cy + s.scroll;
-    if s.grid.cursor_visible && cursor_row < s.grid.rows {
-        let at = Rect::new(left + s.grid.cx as f32 * cw, first + cursor_row as f32 * ch, cw, ch);
+    // While a program holds the screen (synchronized output), where it was.
+    let (cx, cy, cursor_visible) =
+        if s.scroll == 0 { s.grid.view_cursor() } else { (s.grid.cx, s.grid.cy, s.grid.cursor_visible) };
+    let cursor_row = cy + s.scroll;
+    if cursor_visible && cursor_row < s.grid.rows {
+        let at = Rect::new(left + cx as f32 * cw, first + cursor_row as f32 * ch, cw, ch);
         // Its shape as the settings say: a block, a bar before the cell, a line under it.
         let shape = match look.cursor {
             CursorShape::Block => at,
@@ -453,4 +556,5 @@ fn draw_pane(
         scene.glyphs(font, size, p.bg, Point::new(at.x + 8.0, at.y + 2.0 + mt.baseline), glyphs);
     }
     scene.pop_clip();
+    blinking
 }

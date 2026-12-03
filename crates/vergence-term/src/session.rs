@@ -31,6 +31,8 @@ pub(crate) struct Screen {
     pub(crate) selection: Option<Selection>,
     /// Output read so far, by pieces: the meaning tree is made again when it moves.
     pub(crate) output: u64,
+    /// The program rang the bell since the window last looked.
+    pub(crate) bell: bool,
 }
 
 impl Screen {
@@ -57,8 +59,15 @@ impl Screen {
     }
 
     /// The line shown at row `r` (from the scrollback while scrolled back).
+    /// While a program holds the screen for a synchronized update, the
+    /// screen as it was when it began (scrolled back, the scrollback as is).
     pub(crate) fn shown(&self, r: usize) -> &[Cell] {
-        self.grid.abs_line(self.top_line() + r).unwrap_or(&[])
+        if self.scroll == 0 {
+            self.grid.view_line(self.top_line() + r)
+        } else {
+            self.grid.abs_line(self.top_line() + r)
+        }
+        .unwrap_or(&[])
     }
 
     /// The scrollbar of a terminal that has this room, if there is anything
@@ -70,7 +79,7 @@ impl Screen {
 
     /// The absolute number of the line shown in the top row.
     pub(crate) fn top_line(&self) -> usize {
-        self.grid.pushed - self.scroll
+        if self.scroll == 0 { self.grid.view_pushed() } else { self.grid.pushed - self.scroll }
     }
 
     /// The cell under a point of the window, as a selection counts it, for
@@ -267,10 +276,14 @@ impl Session {
             copied: None,
             selection: None,
             output: 0,
+            bell: false,
         }));
         let shared = screen.clone();
         let news = Arc::new(AtomicU8::new(0));
         let said = news.clone();
+        // A synchronized update not ended by the end of what was read: the
+        // screen is shown anyway once SYNC_MAX has passed (one timer at a time).
+        let sync_timer = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Named, so that a look at the threads says which is parsing.
         std::thread::Builder::new().name("parse".into()).spawn(move || {
             pty::read_loop(reader, |bytes| {
@@ -301,9 +314,24 @@ impl Session {
                         s.scroll += s.grid.pushed - before;
                     }
                     s.clamp_scroll();
+                    if std::mem::take(&mut s.grid.bell) {
+                        s.bell = true;
+                        bits |= NEWS_STATE;
+                    }
                     if let Some(text) = s.grid.clipboard.take() {
                         s.copied = Some(text);
                         bits |= NEWS_STATE;
+                    }
+                    if let Some(left) = s.grid.sync_left()
+                        && !sync_timer.swap(true, Ordering::SeqCst)
+                    {
+                        let (timer, said, waker) = (sync_timer.clone(), said.clone(), waker.clone());
+                        let _ = std::thread::Builder::new().name("sync".into()).spawn(move || {
+                            std::thread::sleep(left + std::time::Duration::from_millis(2));
+                            timer.store(false, Ordering::SeqCst);
+                            said.fetch_or(NEWS_DRAW, Ordering::SeqCst);
+                            waker.wake();
+                        });
                     }
                     (std::mem::take(&mut s.grid.out), bits)
                 };

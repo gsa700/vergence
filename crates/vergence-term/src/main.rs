@@ -38,6 +38,8 @@
 mod agent;
 mod commands;
 mod confirm;
+#[cfg(test)]
+mod conformance;
 mod draw;
 #[cfg(test)]
 mod fuzz;
@@ -184,6 +186,13 @@ struct Terminal {
     ask_close: bool,
     /// The blinking cursor shows now; since when the keys last moved it.
     blink_on: bool,
+    /// Blinking text shows now; the last frame drew some (so the timer is
+    /// set again); a timer for it is set.
+    text_blink_on: bool,
+    text_blink_seen: bool,
+    text_blink_set: bool,
+    /// The desktop's Reduce motion: blinking text stays on.
+    reduced_motion: bool,
     /// Text size for a while (app settings milestone 1): the font's size
     /// times this, from the app menu's Text size row or Ctrl+= / Ctrl+- /
     /// Ctrl+0; not kept (the lasting size is the terminal's settings').
@@ -335,6 +344,10 @@ impl Terminal {
             blink: term_flag(&config("desktop.toml"), "blink", true),
             ask_close: term_flag(&config("desktop.toml"), "ask-close", true),
             blink_on: true,
+            text_blink_on: true,
+            text_blink_seen: false,
+            text_blink_set: false,
+            reduced_motion: reduced_motion(&config("desktop.toml")),
             bar_style: vergence_ui::bar_style_setting(
                 &config("desktop.toml"),
                 "[terminal]",
@@ -397,6 +410,10 @@ const BLINK: Duration = Duration::from_millis(530);
 const TIMER_BLINK: u64 = 4;
 /// An agent's typing at its pace, and its mark's time (agent.rs).
 pub(crate) const TIMER_AGENT: u64 = 5;
+/// Blinking text (SGR 5): slower than the cursor, on and off this long;
+/// never under Reduce motion.
+const TEXT_BLINK: Duration = Duration::from_millis(800);
+const TIMER_TEXT_BLINK: u64 = 6;
 
 /// Text size for a while: steps of a tenth, from half to three times.
 const ZOOM_STEP: f32 = 0.1;
@@ -640,6 +657,11 @@ impl App for Terminal {
     }
 
     fn woken(&mut self, window: &mut Window) {
+        // Blinking text was drawn: its next turn.
+        if std::mem::take(&mut self.text_blink_seen) && !self.text_blink_set {
+            self.text_blink_set = true;
+            window.wake_after(TIMER_TEXT_BLINK, TEXT_BLINK);
+        }
         // The close question answered Close.
         if self.close_now.replace(false) {
             window.close();
@@ -671,6 +693,7 @@ impl App for Terminal {
             self.cursor_shape = CursorShape::of(&desktop);
             (self.blink, self.ask_close) = (term_flag(&desktop, "blink", true), term_flag(&desktop, "ask-close", true));
             grid::set_scrollback(scrollback_of(&desktop));
+            self.reduced_motion = reduced_motion(&desktop);
             set_scroll_on_output(&desktop);
             if self.blink && self.focused {
                 window.wake_after(TIMER_BLINK, BLINK);
@@ -732,6 +755,11 @@ impl App for Terminal {
     fn scene(&mut self, frame: &Frame, fonts: &mut Fonts) -> Scene {
         self.on_scene(frame, fonts)
     }
+}
+
+/// The desktop's Reduce motion (`[appearance] reduced-motion`).
+fn reduced_motion(desktop: &str) -> bool {
+    vergence_ui::table_value(desktop, "[appearance]", "reduced-motion").is_some_and(|v| v == "true")
 }
 
 /// Numbers for terminals (panes) and tabs, unique in the process, so a tab

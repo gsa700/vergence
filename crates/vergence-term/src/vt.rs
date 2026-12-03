@@ -10,7 +10,9 @@ pub trait Perform {
     /// A C0 control (BEL, BS, HT, LF, CR...).
     fn execute(&mut self, byte: u8);
     /// A control sequence: ESC [ (private marker) params (intermediates) final.
-    fn csi(&mut self, private: Option<u8>, params: &[u16], intermediates: &[u8], last: char);
+    /// Bit i of `subs` is set where `params[i]` came after a colon: a
+    /// sub-parameter of the one before it (`4:3`, `38:2::r:g:b`).
+    fn csi(&mut self, private: Option<u8>, params: &[u16], subs: u32, intermediates: &[u8], last: char);
     /// An escape sequence: ESC (intermediates) final.
     fn esc(&mut self, intermediates: &[u8], last: u8);
     /// An operating system command: ESC ] data (BEL or ST).
@@ -40,6 +42,10 @@ pub struct Parser {
     state: State,
     params: Vec<u16>,
     param: Option<u32>,
+    /// Which params came after a colon (bit i for params[i]).
+    subs: u32,
+    /// The param being read came after a colon.
+    in_sub: bool,
     intermediates: Vec<u8>,
     private: Option<u8>,
     osc: Vec<u8>,
@@ -61,6 +67,8 @@ impl Parser {
             state: State::Ground,
             params: Vec::new(),
             param: None,
+            subs: 0,
+            in_sub: false,
             intermediates: Vec::new(),
             private: None,
             osc: Vec::new(),
@@ -79,15 +87,21 @@ impl Parser {
     fn clear(&mut self) {
         self.params.clear();
         self.param = None;
+        self.subs = 0;
+        self.in_sub = false;
         self.intermediates.clear();
         self.private = None;
     }
 
     fn push_param(&mut self) {
         if self.params.len() < MAX_PARAMS {
+            if self.in_sub {
+                self.subs |= 1 << self.params.len();
+            }
             self.params.push(self.param.unwrap_or(0).min(u16::MAX as u32) as u16);
         }
         self.param = None;
+        self.in_sub = false;
     }
 
     fn byte(&mut self, p: &mut impl Perform, b: u8) {
@@ -178,9 +192,10 @@ impl Parser {
                     self.param = Some(self.param.unwrap_or(0).saturating_mul(10).saturating_add((b - b'0') as u32));
                     self.state = State::CsiParam;
                 }
-                // Colon sub-parameters (38:2:r:g:b) are taken as separators too.
+                // A colon starts a sub-parameter of the param before it (38:2:r:g:b).
                 b';' | b':' => {
                     self.push_param();
+                    self.in_sub = b == b':';
                     self.state = State::CsiParam;
                 }
                 b'<'..=b'?' if self.state == State::CsiEntry => {
@@ -199,7 +214,7 @@ impl Parser {
                     if self.param.is_some() || !self.params.is_empty() {
                         self.push_param();
                     }
-                    p.csi(self.private, &self.params, &self.intermediates, b as char);
+                    p.csi(self.private, &self.params, self.subs, &self.intermediates, b as char);
                     self.state = State::Ground;
                 }
                 _ => {}
@@ -209,7 +224,7 @@ impl Parser {
                 0x20..=0x2f => self.intermediates.push(b),
                 0x30..=0x3f => self.state = State::CsiIgnore,
                 0x40..=0x7e => {
-                    p.csi(self.private, &self.params, &self.intermediates, b as char);
+                    p.csi(self.private, &self.params, self.subs, &self.intermediates, b as char);
                     self.state = State::Ground;
                 }
                 _ => {}
@@ -285,9 +300,10 @@ mod tests {
         fn execute(&mut self, b: u8) {
             self.0.push(format!("x{b}"));
         }
-        fn csi(&mut self, private: Option<u8>, params: &[u16], inter: &[u8], last: char) {
+        fn csi(&mut self, private: Option<u8>, params: &[u16], subs: u32, inter: &[u8], last: char) {
+            let subs = if subs == 0 { String::new() } else { format!("/{subs:b}") };
             self.0.push(format!(
-                "csi{}{:?}{}{last}",
+                "csi{}{:?}{subs}{}{last}",
                 private.map(|p| p as char).unwrap_or(' '),
                 params,
                 String::from_utf8_lossy(inter)
@@ -321,7 +337,9 @@ mod tests {
         assert_eq!(run(b"\x1b[H"), ["csi []H"]);
         assert_eq!(run(b"\x1b[;5H"), ["csi [0, 5]H"]);
         assert_eq!(run(b"\x1b[?1049h"), ["csi?[1049]h"]);
-        assert_eq!(run(b"\x1b[38:2:1:2:3m"), ["csi [38, 2, 1, 2, 3]m"]);
+        // Colons mark sub-parameters (bits from the right: params 1 to 4 here).
+        assert_eq!(run(b"\x1b[38:2:1:2:3m"), ["csi [38, 2, 1, 2, 3]/11110m"]);
+        assert_eq!(run(b"\x1b[4:3;58:2::9:8:7m"), ["csi [4, 3, 58, 2, 0, 9, 8, 7]/11111010m"]);
         assert_eq!(run(b"\x1b[2 q"), ["csi [2] q"]);
         // ESC inside a sequence starts a new one.
         assert_eq!(run(b"\x1b[12\x1b[3m"), ["csi [3]m"]);

@@ -48,6 +48,9 @@ impl Terminal {
         let Some(session) = self.session_mut(id) else { return };
         let mut s = lock(&session.screen);
         if s.grid.alt {
+            if !s.grid.alt_scroll {
+                return;
+            }
             let key = if s.grid.app_cursor { "\x1bO" } else { "\x1b[" }.to_string() + if lines > 0 { "A" } else { "B" };
             drop(s);
             session.pty.write(key.repeat(lines.unsigned_abs().min(60)).as_bytes());
@@ -137,6 +140,11 @@ impl Terminal {
         let now = Instant::now();
         match id {
             crate::TIMER_AGENT => self.on_agent_timer(window),
+            crate::TIMER_TEXT_BLINK => {
+                self.text_blink_set = false;
+                self.text_blink_on = !self.text_blink_on;
+                window.redraw();
+            }
             // The cursor blinks while the window has the keyboard.
             TIMER_BLINK => {
                 if self.focused && self.blink {
@@ -508,7 +516,11 @@ impl Terminal {
                 let Some(session) = self.session_mut(id) else { return };
                 let mut s = lock(&session.screen);
                 if s.grid.alt {
-                    // A full-screen program has no scrollback: the wheel is its arrow keys.
+                    // A full-screen program has no scrollback: the wheel is its arrow
+                    // keys, unless it turned that off (mode 1007).
+                    if !s.grid.alt_scroll {
+                        return;
+                    }
                     let key = if s.grid.app_cursor { "\x1bO" } else { "\x1b[" }.to_string()
                         + if notches < 0 { "A" } else { "B" };
                     drop(s);
@@ -520,6 +532,17 @@ impl Terminal {
             }
             Input::Focus(on) => {
                 self.focused = *on;
+                // A program that asked (mode 1004) is told the keys came or went.
+                let shown = self.shown;
+                if let Some(session) = self.tabs.get_mut(shown).and_then(|t| {
+                    let active = t.active;
+                    t.session_mut(active)
+                }) {
+                    let tell = lock(&session.screen).grid.focus_events;
+                    if tell {
+                        session.pty.write(if *on { b"\x1b[I" } else { b"\x1b[O" });
+                    }
+                }
                 self.blink_on = true;
                 if *on && self.blink {
                     window.wake_after(TIMER_BLINK, BLINK);

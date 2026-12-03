@@ -165,7 +165,16 @@ pub(crate) fn palette_from(text: &str) -> Palette {
 }
 
 pub(crate) fn palette() -> Palette {
-    palette_from(&config("desktop.toml"))
+    let p = palette_from(&config("desktop.toml"));
+    // For programs that ask (OSC 10, 11, 12, 4): light or dark themes of their own.
+    let three = |c: Color| (c.r, c.g, c.b);
+    crate::grid::set_colors(crate::grid::Colors {
+        fg: three(p.fg),
+        bg: three(p.bg),
+        cursor: three(p.accent),
+        ansi: p.ansi.map(|v| ((v >> 16) as u8, (v >> 8) as u8, v as u8)),
+    });
+    p
 }
 
 impl Palette {
