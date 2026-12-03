@@ -120,7 +120,7 @@ write(os.path.join(SRCPKGS, "vergence", "template"), f"""# Template file for 've
 pkgname=vergence
 version={core_version}
 revision=1
-build_style=meta
+metapackage=yes
 depends="vergence-core>={core_version} {names}"
 short_desc="Desktop with its own display server, toolkit and applications"
 maintainer={maintainer}

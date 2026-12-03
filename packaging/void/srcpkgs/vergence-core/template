@@ -1,11 +1,15 @@
-# Template file for 'vergence'
-pkgname=vergence
-version=0.5.1pre7
+# Template file for 'vergence-core'
+# The core: the server, the login screen, Settings, Files, Force Quit, the web
+# service and the helpers. Each app is a package of its own
+# (tools/make-app-packages.py writes theirs, and `vergence`, which brings in
+# the core and the apps); _apps are the programs left to them.
+pkgname=vergence-core
+version=0.5.1pre8
 revision=1
 # A lab build after the 0.5.0 release, from a commit: xbps orders
 # 0.5.1pre1 after 0.5.0 and before 0.5.1. GitHub serves a commit's tarball
 # as it serves a tag's.
-_commit=51f72489f52802d621777a50d67f982648396d84
+_commit=f217435e5187f632be84b7ee38f1f83254a029c0
 build_style=cargo
 hostmakedepends="pkg-config"
 makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
@@ -18,7 +22,8 @@ makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel li
 depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
  noto-fonts-cjk-sans-variable noto-fonts-emoji"
-short_desc="Desktop with its own display server, toolkit and applications"
+short_desc="Vergence's core: its display server, login screen, settings and file manager"
+_apps="vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer"
 maintainer="David Erickson <gsa700@gmail.com>"
 # The code is Apache-2.0 OR GPL-2.0-or-later; the AAC helper GPL-2.0-or-later
 # alone (FAAD2's code); the fonts OFL-1.1; the spelling list SCOWL's own;
@@ -26,7 +31,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later, GPL-2.0-or-later, OFL-1.1, custom:SCOWL, Unicode-3.0"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=dadbd3daa116c6fa12c52963ecb27954f336a4b79af018e68533e49d3498c9bf
+checksum=2f65ea74ba8eb367a6915e6143a67969244f7e1a6dcca6fc8c6e43936ee3e9ad
 
 # The login screen's account: owns nothing, logs in nowhere, may use the seat.
 system_accounts="_vdm"
@@ -52,6 +57,11 @@ do_install() {
 	# vergence-setup go in /usr/bin (vdm finds the server beside it).
 	mv "${DESTDIR}"/usr/sbin/* "${DESTDIR}/usr/bin/"
 	rmdir "${DESTDIR}/usr/sbin"
+	# The apps' programs, desktop entries and icons are their own packages'.
+	for a in ${_apps}; do
+		rm -f "${DESTDIR}/usr/bin/${a}" "${DESTDIR}/usr/share/applications/${a}.desktop" \
+			"${DESTDIR}/usr/share/icons/hicolor/scalable/apps/${a}.svg"
+	done
 
 	for f in vdm vdm-unlock vdm-elevate vdm-greeter vdm-autologin; do
 		vinstall "${FILESDIR}/pam.d/${f}" 644 etc/pam.d

@@ -9,8 +9,8 @@ dependencies, files it owns, and steps after installing.
 ## Void: the signed package repository
 
 Test builds are published as a signed xbps repository at
-https://gsa700.github.io/vergence-repo/current (`vergence` and the
-`wpewebkit` its browser uses). xbps asks to import the signing key the first
+https://gsa700.github.io/vergence-repo/current (`vergence` with its core
+and apps, below, and the `wpewebkit` its browser uses). xbps asks to import the signing key the first
 time; the key's fingerprint is stated here, apart from the repository, so a
 repository that was tampered with cannot also change what to check it
 against:
@@ -19,6 +19,25 @@ against:
 
 A key change is announced here first; an import prompt with any other
 fingerprint should be declined.
+
+### The packages
+
+`vergence` is what to install: it brings in `vergence-core` and every app,
+and holds no files of its own. `vergence-core` is the core: the server (with
+the bar, the dock and the desktop), the login screen, Settings, Files, Force
+Quit, the web service, the helpers, the icon theme and fonts. Each app is a
+package of its own, named after its program: `vergence-term`,
+`vergence-browser` (Navigate), `vergence-edit`, `vergence-calc`,
+`vergence-closeup`, `vergence-reader`, `vergence-disks`, `vergence-hw`
+(System Monitor), `vergence-albumwall`, `vergence-remote-viewer`. An app
+carries its own version (its crate's) and needs a `vergence-core` whose bus
+takes it (the bus's window of versions, crates/vergence-protocol), so an app
+updates alone, and a newer core keeps older apps working.
+
+`tools/make-app-packages.py` writes the apps' templates and `vergence`'s from
+its list, taking the commit and core version from `vergence-core`'s template:
+bump that, run it, and bump an app's crate version (or its revision in the
+script, for a rebuild that changes nothing of its own) when it changed.
 
 ## The optional wallpaper collections
 
