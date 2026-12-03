@@ -17,6 +17,31 @@ sync.
   Left: the desk login taking the monitorless session onto the monitors,
   and full screen for every app (proposed).
 
+**Since v0.5.0** (lab builds 0.5.1pre1 to pre8, toward the next release):
+
+- **App packages** (app packages milestone 1): the bus became a window of
+  versions (bus version 59: the server takes programs from `bus::FLOOR` up,
+  and Hello and Welcome agree on a version, so an app built for an older bus
+  keeps working with a newer server, and the protocol grows only by
+  addition); a program can say the oldest bus it needs; a compatibility
+  test replays frames recorded from real sessions; and Vergence ships as a
+  package per app (`vergence-core`, ten apps, and `vergence`, which brings
+  them all in), each app with its own version saying how mature it is.
+  An app-only change is now one small package and no session restart.
+- **Terminal standards** (terminal standards milestone 1): what Claude
+  Code, Codex and curses programs expect: mode reports, colors asked for,
+  styled and colored underlines, blink, the bell, links (OSC 8 and
+  addresses, Ctrl+click), the kitty keyboard protocol, cursor shapes,
+  titles kept and put back, sizes in pixels.
+- **Emoji and every script** (terminal emoji milestone 1): grapheme
+  clusters with widths from Unicode 18's own tables, color emoji (an
+  emoji's sequence one glyph, in both renderers), the CJK and emoji fonts
+  installed with Vergence.
+- Fixes: AlbumWall picks up where it was after any session end; a file
+  opened from elsewhere goes to the running Navigate as a tab; the lock
+  screen goes dark again 30 seconds after waking there; white under a web
+  page while it first draws.
+
 **v0.5.0 released 2026-12-02**, after a day's soak as the lab build
 0.4.2pre72. Closed since v0.4.1, all in 0.5.0:
 
@@ -94,24 +119,24 @@ Every tag gets a GitHub Release.
    prompt for the same user. The Vergence viewer first, then the Mac through
    the toolkit's portable build. Sound and video later, with the recording
    milestone's encoder. Answered (all leans); building.
-2. **AlbumWall milestone 2**: Navidrome (the TLS borrowing question),
-   lyrics, MPRIS and the media keys, compact mode, the other meters, the
-   equalizer (albumwall milestone 1, "Later").
-3. **The web component** (web milestone 1, -2.md): WebKit (WPE)
-   behind a platform of our own, as the session's web service; programs
-   place web views in regions of their windows, which the server
-   composites. Milestone 1 done; milestone 2 building (regions, the glass
-   band, the service and its protocol in; the toolkit's `web_view` and
-   Navigate, the browser, next); Mail after.
-4. **The Vergence system** (release pathway §4): our installer and ISO on a
-   Void base, after the package; then a FreeBSD port.
+2. **The Vergence system** (live ISO milestone 1, answered): try Vergence
+   live from a USB stick, our own installer on a Void base (LUKS2 root),
+   which also decides what a base install holds; then a FreeBSD port.
+3. **Disks**, the rest of milestone 1: health behind Advanced, erasing a
+   stick, writing an image to one (FileView's "Write to USB drive…"), then
+   burning one to a disc.
+4. **AlbumWall**, what milestone 2 left: compact mode (the mini player), the
+   other meters, the equalizer.
+5. **Media**, a player of its own for video and sound (through the
+   system's GStreamer, as Navigate plays them); Mail on the web component
+   after that.
 
 ## Built
 
 | Area | What | Plan |
 |---|---|---|
 | Server | The display server: DRM/KMS, GPU rendering with a CPU fallback, every screen at its own scale, several GPUs, headless screens | server-, gpus-, headless-milestone-1 |
-| Protocol | The session bus and native window protocol (one exact version shared by server and apps), the control socket for tests | bus-, native-milestone-1 |
+| Protocol | The session bus and native window protocol (a window of versions, grown by addition, with a compatibility test), the control socket for tests | bus-, native-, app-packages-milestone-1 |
 | Display lists | Toolkit windows sent as scenes and drawn by the server; the magnifier sharp | display-lists-milestone-1 |
 | Toolkit | vergence-ui and vergence-widgets: text, widgets, the Open/Save dialog, text areas, spelling | toolkit-milestone-1, -2; editor-milestone-1 |
 | Windows | The server-drawn bar with tabs, window memory, snapping, Alt+Tab, styles (dialogs, palettes, sidebar windows), full screen | bar-, windows-, window-styles-milestone-1 |
