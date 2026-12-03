@@ -135,6 +135,9 @@ pub struct Cell {
     /// characters), in the order they came; '\0' where there is none. A
     /// third mark on one character is dropped.
     pub marks: [char; 2],
+    /// The link a program marked it with (OSC 8): an index into the grid's
+    /// links, 0 for none.
+    pub link: u16,
 }
 
 const NO_MARKS: [char; 2] = ['\0'; 2];
@@ -155,7 +158,7 @@ fn combining(c: char) -> bool {
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { c: ' ', style: Style::default(), width: 1, marks: NO_MARKS }
+        Cell { c: ' ', style: Style::default(), width: 1, marks: NO_MARKS, link: 0 }
     }
 }
 
@@ -211,6 +214,12 @@ pub struct Grid {
     frozen: Option<Box<Frozen>>,
     /// The last character printed, for REP.
     last_printed: Option<char>,
+    /// The links programs marked text with (OSC 8), each once; a cell's
+    /// `link` is its place here plus one. Kept while the screen and its
+    /// scrollback may hold them (a reset lets them go).
+    links: Vec<String>,
+    /// The link text being printed now is marked with (0: none).
+    pen_link: u16,
     /// A bell (BEL) since the window last looked.
     pub bell: bool,
     /// Mouse reporting (modes 9/1000/1002/1003) and its encoding (1006 = SGR).
@@ -321,6 +330,8 @@ impl Grid {
             alt_scroll: true,
             frozen: None,
             last_printed: None,
+            links: Vec::new(),
+            pen_link: 0,
             bell: false,
             mouse: MouseMode::Off,
             mouse_sgr: false,
@@ -399,6 +410,36 @@ impl Grid {
         }
     }
 
+    /// The address of a cell's link (OSC 8), if it has one.
+    pub fn link_url(&self, link: u16) -> Option<&str> {
+        link.checked_sub(1).and_then(|i| self.links.get(i as usize)).map(String::as_str)
+    }
+
+    /// OSC 8 ; params ; address: what is printed from here is marked with
+    /// the address, or with none if it is empty. An address too long, or
+    /// with a control character in it, marks nothing; past the most links
+    /// a grid keeps, new ones mark nothing either.
+    fn osc_link(&mut self, address: &str) {
+        const MOST_LINKS: usize = 4096;
+        const LONGEST: usize = 2048;
+        if address.is_empty() || address.len() > LONGEST || address.chars().any(char::is_control) {
+            self.pen_link = 0;
+            return;
+        }
+        let at = match self.links.iter().rposition(|l| l == address) {
+            Some(i) => i,
+            None if self.links.len() < MOST_LINKS => {
+                self.links.push(address.to_string());
+                self.links.len() - 1
+            }
+            None => {
+                self.pen_link = 0;
+                return;
+            }
+        };
+        self.pen_link = at as u16 + 1;
+    }
+
     /// A mode's state for DECRQM: 1 set, 2 reset, 0 not one the terminal has.
     fn mode_state(&self, private: bool, mode: u16) -> u8 {
         let on = |b: bool| if b { 1 } else { 2 };
@@ -459,7 +500,7 @@ impl Grid {
     }
 
     fn blank(&self) -> Cell {
-        Cell { c: ' ', style: Style { bg: self.pen.bg, ..Style::default() }, width: 1, marks: NO_MARKS }
+        Cell { c: ' ', style: Style { bg: self.pen.bg, ..Style::default() }, width: 1, marks: NO_MARKS, link: 0 }
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -755,9 +796,9 @@ impl Perform for Grid {
             }
         }
         let (x, y) = (self.cx, self.cy);
-        self.lines[y][x] = Cell { c, style: self.pen, width: w as u8, marks: NO_MARKS };
+        self.lines[y][x] = Cell { c, style: self.pen, width: w as u8, marks: NO_MARKS, link: self.pen_link };
         if w == 2 {
-            self.lines[y][x + 1] = Cell { c: ' ', style: self.pen, width: 0, marks: NO_MARKS };
+            self.lines[y][x + 1] = Cell { c: ' ', style: self.pen, width: 0, marks: NO_MARKS, link: self.pen_link };
         }
         if x + w >= self.cols {
             self.cx = self.cols - 1;
@@ -1010,6 +1051,10 @@ impl Perform for Grid {
         {
             self.title = text.chars().take(200).collect();
             self.dirty = true;
+        } else if let Some(("8", rest)) = s.split_once(';') {
+            // OSC 8 ; params ; address (the params, such as id=, are not needed).
+            let address = rest.split_once(';').map_or("", |(_, a)| a);
+            self.osc_link(address);
         } else if let Some(("7", url)) = s.split_once(';') {
             self.folder = parse_folder_url(url);
         } else if let Some(("133", mark)) = s.split_once(';') {

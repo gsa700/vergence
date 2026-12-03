@@ -206,6 +206,8 @@ impl Terminal {
                 cursor: self.cursor_shape,
                 cursor_on: !self.blink || self.blink_on,
                 text_blink_on: self.text_blink_on || self.reduced_motion,
+                link: self.link.as_ref().filter(|(pane, _)| pane == id).map(|(_, l)| l),
+                ctrl: self.ctrl,
             };
             self.text_blink_seen |= draw_pane(&mut scene, fonts, &mut numbers, s, *area, &look) && !self.reduced_motion;
         }
@@ -286,6 +288,10 @@ struct PaneLook<'a> {
     cursor_on: bool,
     /// Blinking text shows now (always, under Reduce motion).
     text_blink_on: bool,
+    /// The link under the pointer in this pane, and whether Ctrl is held
+    /// (Ctrl+click opens it).
+    link: Option<&'a crate::links::Link>,
+    ctrl: bool,
 }
 
 /// A line drawn over a run of cells: an underline that is not the plain
@@ -483,6 +489,41 @@ fn draw_pane(
                 }
             }
             Line::Under(_) => bar(ch - 2.0, x0, x1),
+        }
+    }
+    // The link under the pointer: underlined in the accent, solid while
+    // Ctrl is held (a click opens it), dotted for a marked link before that.
+    // A marked link's address is shown at the foot of the pane, since its
+    // text may say something else.
+    if let Some(link) = look.link {
+        for &(line, a, b) in &link.spans {
+            let Some(r) = line.checked_sub(top_line).filter(|r| *r < s.grid.rows) else { continue };
+            let top = first + r as f32 * ch;
+            let (x0, x1) = (left + a as f32 * cw, left + (b + 1) as f32 * cw);
+            if look.ctrl {
+                scene.fill(Rect::new(x0, top + ch - 2.0, x1 - x0, 1.0), p.accent);
+            } else {
+                let mut x = left + ((x0 - left) / 2.0).ceil() * 2.0;
+                while x < x1 {
+                    scene.fill(Rect::new(x, top + ch - 2.0, (x + 1.0).min(x1) - x, 1.0), p.accent);
+                    x += 2.0;
+                }
+            }
+        }
+        if link.marked {
+            let words: String = link.url.chars().take(160).collect();
+            let width = (words.chars().count() as f32 * cw + 16.0).min(area.w - 2.0 * PAD);
+            let at = Rect::new(area.x + PAD, area.y + area.h - ch - 8.0 - PAD, width, ch + 4.0);
+            scene.fill_rounded(at, bar::RADIUS, Color::rgba(p.accent.r, p.accent.g, p.accent.b, 235));
+            let font = font_number(scene, fonts, numbers, mt.regular);
+            scene.push_clip(at, bar::RADIUS);
+            let glyphs = words
+                .chars()
+                .enumerate()
+                .map(|(i, c)| Glyph { id: fonts.glyph(mt.regular, c).1, x: i as f32 * cw, y: 0.0 })
+                .collect();
+            scene.glyphs(font, size, p.bg, Point::new(at.x + 8.0, at.y + 2.0 + mt.baseline), glyphs);
+            scene.pop_clip();
         }
     }
     // What is selected, tinted over its text.

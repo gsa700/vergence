@@ -203,12 +203,22 @@ impl Terminal {
     pub(crate) fn on_input(&mut self, input: &Input, window: &mut Window) {
         const SHIFT_L: u32 = 0xffe1;
         const SHIFT_R: u32 = 0xffe2;
+        const CONTROL_L: u32 = 0xffe3;
+        const CONTROL_R: u32 = 0xffe4;
+        let ctrl = self.ctrl;
         match input {
             // The key itself says Shift went down or up; a button says how things stand.
             Input::Key { sym: SHIFT_L | SHIFT_R, pressed, repeat: false, .. } => self.shift = *pressed,
-            Input::Button { modifiers, .. } => self.shift = modifiers.shift,
-            Input::Focus(false) => self.shift = false,
+            Input::Key { sym: CONTROL_L | CONTROL_R, pressed, repeat: false, .. } => self.ctrl = *pressed,
+            Input::Button { modifiers, .. } => (self.shift, self.ctrl) = (modifiers.shift, modifiers.ctrl),
+            Input::Focus(false) => (self.shift, self.ctrl) = (false, false),
             _ => {}
+        }
+        // Ctrl down or up with the pointer still: the addresses under it show or go.
+        if self.ctrl != ctrl
+            && let Some((x, y)) = self.pointer_at
+        {
+            self.find_link(x, y, window);
         }
         // An agent's stop keys and the person's typing (agent.rs) come first.
         if self.agent_input(input, window) {
@@ -326,7 +336,8 @@ impl Terminal {
             Input::PointerMoved { x, y } => self.hover(*x, *y, window),
             Input::PointerLeft => {
                 self.over = None;
-                if self.hover.take().is_some() {
+                self.pointer_at = None;
+                if self.hover.take().is_some() | self.link.take().is_some() {
                     window.redraw();
                 }
             }

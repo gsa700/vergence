@@ -46,6 +46,7 @@ mod fuzz;
 #[allow(dead_code)]
 mod grid;
 mod input;
+mod links;
 mod meaning;
 mod menu;
 mod mouse;
@@ -255,6 +256,12 @@ struct Terminal {
     edge_tick: Instant,
     /// Shift is down: the mouse selects even where a program has asked for it.
     shift: bool,
+    /// Ctrl is down: addresses in the text under the pointer show as links.
+    ctrl: bool,
+    /// Where the pointer last was over the window, and the link under it
+    /// (with its pane), if there is one to show.
+    pointer_at: Option<(f32, f32)>,
+    link: Option<(u64, links::Link)>,
     /// The pane and screen cell a program was last told the pointer is on.
     reported_cell: Option<(u64, (usize, usize))>,
     /// The right-click menu, while it is open, and the line of it under the pointer.
@@ -381,6 +388,9 @@ impl Terminal {
             dragged: 0.0,
             dragged_lines: 0,
             finger_pointer: None,
+            ctrl: false,
+            pointer_at: None,
+            link: None,
             drag_from: None,
             flick: None,
             presses: None,

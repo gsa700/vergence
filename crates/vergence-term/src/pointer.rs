@@ -9,6 +9,7 @@ use vergence_ui::{Button, Cursor, Edges, Input, Modifiers, Window, sym};
 
 use crate::commands::command_of;
 use crate::grid::MouseMode;
+use crate::links;
 use crate::menu::{self, Menu};
 use crate::panes::Axis;
 use crate::scrollbar::Scrollbar;
@@ -169,9 +170,46 @@ impl Terminal {
         self.edge = edge;
     }
 
+    /// The link under the pointer to show: one a program marked (OSC 8)
+    /// always, an address found in the text while Ctrl is held. The window
+    /// is drawn again when it changes.
+    pub(crate) fn find_link(&mut self, x: f32, y: f32, window: &mut Window) -> bool {
+        self.pointer_at = Some((x, y));
+        let found = self.link_under(x, y).filter(|(_, l)| l.marked || self.ctrl);
+        let shown = found.is_some();
+        if found != self.link {
+            self.link = found;
+            window.redraw();
+        }
+        if shown && self.ctrl {
+            window.set_cursor(Cursor::Pointer);
+        }
+        shown
+    }
+
+    /// The link at a point of a pane's text, with the pane.
+    fn link_under(&self, x: f32, y: f32) -> Option<(u64, links::Link)> {
+        let (id, area) = self.pane_at(x, y).filter(|_| y >= self.bar_h)?;
+        let cell = self.cell()?;
+        let session = self.session(id)?;
+        let s = lock(&session.screen);
+        let pos = s.cell_at(x, y, area, cell);
+        links::link_at(&s.grid, pos).map(|l| (id, l))
+    }
+
+    /// Opens a link with the default application, if it may be opened.
+    fn open_link(&self, link: &links::Link) {
+        if links::openable(&link.url, &crate::program::hostname()) {
+            let _ = std::process::Command::new("vergence-open").arg(&link.url).spawn();
+        }
+    }
+
     /// The pointer moved with nothing held: what it is over, the shape it
     /// takes, and word of it to a program that asked to hear.
     pub(crate) fn hover(&mut self, x: f32, y: f32, window: &mut Window) {
+        if self.find_link(x, y, window) && self.ctrl {
+            return;
+        }
         let part = self.bar_at(x, y);
         let pane = if part.is_none() && y >= self.bar_h { self.pane_at(x, y) } else { None };
         self.over = pane.map(|(id, _)| id);
@@ -215,6 +253,14 @@ impl Terminal {
             && let Some(d) = self.areas().1.into_iter().find(|d| d.holds(x, y))
         {
             self.held = Some(Held::Divider(d.path));
+            return;
+        }
+        // Ctrl+click on a link opens it, even where a program has the mouse.
+        if button == Button::Left
+            && m.ctrl
+            && let Some((_, link)) = self.link_under(x, y)
+        {
+            self.open_link(&link);
             return;
         }
         let Some((id, area)) = self.pane_at(x, y) else { return };
