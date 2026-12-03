@@ -103,7 +103,15 @@ mod timer {
     pub const PASTE: u64 = 5;
     /// The playing track's mark breathing (twelve steps a second, only while it shows).
     pub const PULSE: u64 = 6;
+    /// Where it is, written down while it plays (KEEP_EVERY).
+    pub const KEEP: u64 = 7;
 }
+
+/// How often the place is written down while music plays. The session's
+/// end tells AlbumWall to keep it, but a session can end without telling
+/// (`vctl restart`, a crash, the machine turned off): then the next session
+/// would pick up from the last pause, often the album before.
+const KEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The playing mark's step (MainWindow.Pulse: twelve a second, not the display's rate).
 const PULSE_TICK: Duration = Duration::from_millis(83);
@@ -272,6 +280,9 @@ struct AlbumWall {
     scrub: Option<f64>,
     /// Where it was left last time, to pick up from once the library is read.
     resume: Option<Session>,
+    /// The place last written down (album and track), and whether KEEP is set.
+    kept: Option<(usize, usize)>,
+    keeping: bool,
     /// A word for the status line for a moment (the play mode just chosen).
     said: Option<(String, std::time::Instant)>,
     /// The meters' needles and when they last moved. They move while music
@@ -419,6 +430,8 @@ impl AlbumWall {
             meters_wanted: false,
             said: None,
             resume: Session::load(),
+            kept: None,
+            keeping: false,
             query: String::new(),
             order: std::cell::RefCell::new(None),
             before_search: None,
@@ -965,6 +978,21 @@ impl AlbumWall {
     fn keep_session(&self) {
         if let Some(s) = self.session() {
             s.save();
+        }
+    }
+
+    /// While it plays: a new album or track written down at once, and the
+    /// place every KEEP_EVERY (the timer keeps itself going while it plays).
+    fn keep_while_playing(&mut self, window: &mut Window) {
+        let now = self.player.as_ref().and_then(|p| p.state().now).filter(|n| !n.paused);
+        let Some(n) = now else { return };
+        if self.kept != Some((n.tag, n.track)) {
+            self.kept = Some((n.tag, n.track));
+            self.keep_session();
+        }
+        if !self.keeping {
+            self.keeping = true;
+            window.wake_after(timer::KEEP, KEEP_EVERY);
         }
     }
 
@@ -1710,22 +1738,15 @@ impl AlbumWall {
     }
 
     /// Where the wall scrolls to for an open panel, as the Avalonia app's
-    /// TargetOffset: the panel itself centered in what can be seen (the play
-    /// bar's height left out), its top at the top when it is taller than
-    /// that; a panel pointing down at the row under it is centered together
-    /// with that row, and when both cannot fit the row wins, at the bottom.
-    /// Centering the album and its panel as one block left the panel low,
-    /// still to be scrolled up a bit.
+    /// TargetOffset: the panel itself (the track list) centered in what can
+    /// be seen (the play bar's height left out), its top at the top when it
+    /// is taller than that, whether it opens below its album or above it,
+    /// pointing down at it. Centering the album and its panel as one block
+    /// left the panel off the middle (low below the album, high above it).
     fn panel_target(&self, row_top: f32, tile_h: f32, full: f32, down: bool) -> f32 {
         let view = self.view_height();
-        let target = if down {
-            let panel_top = row_top - wall::GAP - full;
-            let unit = full + wall::GAP + tile_h;
-            if unit > view { panel_top + unit - view } else { panel_top - (view - unit) / 2.0 }
-        } else {
-            let panel_top = row_top + tile_h + wall::GAP;
-            if full > view { panel_top } else { panel_top - (view - full) / 2.0 }
-        };
+        let panel_top = if down { row_top - wall::GAP - full } else { row_top + tile_h + wall::GAP };
+        let target = if full > view { panel_top } else { panel_top - (view - full) / 2.0 };
         target.max(0.0)
     }
 
@@ -2468,6 +2489,7 @@ impl Program for AlbumWall {
         }
         self.album_ended();
         self.follow_shuffle();
+        self.keep_while_playing(window);
         self.words_for_playing();
         self.tell_link();
         self.tell_mpris();
@@ -2493,6 +2515,16 @@ impl Program for AlbumWall {
                 window.paste();
             }
             return true;
+        }
+        if id == timer::KEEP {
+            self.keeping = false;
+            let playing = self.player.as_ref().and_then(|p| p.state().now).is_some_and(|n| !n.paused);
+            if playing {
+                self.keep_session();
+                self.keeping = true;
+                window.wake_after(timer::KEEP, KEEP_EVERY);
+            }
+            return false;
         }
         if id == timer::PULSE {
             // One step of the breath; stopped (the mark back at full) once it should not run.
