@@ -370,8 +370,24 @@ fn window_messages_with_descriptors() {
             window: 1,
             bar: Bar::Tabs {
                 tabs: vec![
-                    Tab { id: 1, title: "a".into(), closable: true, alert: false, edited: true, sound: None },
-                    Tab { id: 2, title: "b".into(), closable: false, alert: true, edited: false, sound: Some(true) },
+                    Tab {
+                        id: 1,
+                        title: "a".into(),
+                        closable: true,
+                        alert: false,
+                        edited: true,
+                        sound: None,
+                        attention: false,
+                    },
+                    Tab {
+                        id: 2,
+                        title: "b".into(),
+                        closable: false,
+                        alert: true,
+                        edited: false,
+                        sound: Some(true),
+                        attention: true,
+                    },
                 ],
                 front: 2,
                 plus: true,

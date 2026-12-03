@@ -114,6 +114,7 @@ impl Terminal {
             tree: Node::Leaf(id),
             panes: vec![(id, session)],
             active: id,
+            bell: false,
         })
     }
 
@@ -234,6 +235,7 @@ impl Terminal {
                 tree: Node::Leaf(id),
                 panes: vec![(id, session)],
                 active: id,
+                bell: false,
             });
             self.shown = self.tabs.len() - 1;
             self.retitle(window);

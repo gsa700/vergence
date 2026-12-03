@@ -175,7 +175,7 @@ struct Terminal {
     /// The superuser check's timer is running.
     root_timer: bool,
     /// The bar as last described to the server: each tab's id and title, the front one.
-    bar_told: Option<(Vec<(u32, String, bool)>, u32, u32)>,
+    bar_told: Option<(Vec<(u32, String, bool, bool)>, u32, u32)>,
     /// The app menu's commands as last sent (app settings milestone 1).
     commands_told: Option<Vec<vergence_ui::AppCommand>>,
     /// The settings window, if open (app settings milestone 1).
@@ -191,6 +191,8 @@ struct Terminal {
     text_blink_on: bool,
     text_blink_seen: bool,
     text_blink_set: bool,
+    /// A bell is heard as well as marked (the terminal's Bell sound).
+    bell_sound: bool,
     /// The desktop's Reduce motion: blinking text stays on.
     reduced_motion: bool,
     /// Text size for a while (app settings milestone 1): the font's size
@@ -348,6 +350,7 @@ impl Terminal {
             text_blink_seen: false,
             text_blink_set: false,
             reduced_motion: reduced_motion(&config("desktop.toml")),
+            bell_sound: term_flag(&config("desktop.toml"), "bell-sound", false),
             bar_style: vergence_ui::bar_style_setting(
                 &config("desktop.toml"),
                 "[terminal]",
@@ -538,8 +541,14 @@ impl App for Terminal {
     }
 
     fn bar(&mut self) -> Option<vergence_ui::Bar> {
-        let tabs: Vec<(u32, String, bool)> =
-            self.tabs.iter().map(|t| (t.id, self.agent_title(t.id, t.label()), t.as_root())).collect();
+        // The tab in front of a window with the keyboard has been seen: its bell mark goes.
+        if self.focused
+            && let Some(t) = self.tabs.get_mut(self.shown)
+        {
+            t.bell = false;
+        }
+        let tabs: Vec<(u32, String, bool, bool)> =
+            self.tabs.iter().map(|t| (t.id, self.agent_title(t.id, t.label()), t.as_root(), t.bell)).collect();
         let front = self.tabs.get(self.shown).map_or(0, |t| t.id);
         // The tab in front is the page's color (look milestone 1): our ground.
         let bg = self.palette.bg;
@@ -550,13 +559,14 @@ impl App for Terminal {
         let bar = vergence_ui::Bar::Tabs {
             tabs: tabs
                 .iter()
-                .map(|(id, title, root)| vergence_ui::BarTab {
+                .map(|(id, title, root, bell)| vergence_ui::BarTab {
                     id: *id,
                     title: title.chars().take(200).collect(),
                     closable: true,
                     alert: *root,
                     edited: false,
                     sound: None,
+                    attention: *bell,
                 })
                 .collect(),
             front,
@@ -638,6 +648,7 @@ impl App for Terminal {
                     tree: Node::Leaf(id),
                     panes: vec![(id, session)],
                     active: id,
+                    bell: false,
                 }),
                 None => std::process::exit(1),
             }
@@ -694,6 +705,7 @@ impl App for Terminal {
             (self.blink, self.ask_close) = (term_flag(&desktop, "blink", true), term_flag(&desktop, "ask-close", true));
             grid::set_scrollback(scrollback_of(&desktop));
             self.reduced_motion = reduced_motion(&desktop);
+            self.bell_sound = term_flag(&desktop, "bell-sound", false);
             set_scroll_on_output(&desktop);
             if self.blink && self.focused {
                 window.wake_after(TIMER_BLINK, BLINK);
@@ -708,6 +720,7 @@ impl App for Terminal {
         let mut ended = false;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             let active = tab.active;
+            let mut rang = false;
             for (id, session) in tab.panes.iter_mut() {
                 // "Draw" is left up: the frame that draws the terminal takes it down.
                 let news = session.news.fetch_and(!NEWS_STATE, Ordering::SeqCst);
@@ -720,6 +733,9 @@ impl App for Terminal {
                 }
                 let mut s = lock(&session.screen);
                 ended |= s.exited;
+                // A bell: the tab is marked if it is not the one being looked at,
+                // and the dock asks for attention if the window is not.
+                rang |= std::mem::take(&mut s.bell);
                 if let Some(text) = s.copied.take() {
                     window.copy(&text);
                 }
@@ -730,6 +746,18 @@ impl App for Terminal {
                     if index == shown && *id == active {
                         window.set_title(if session.title.is_empty() { "Terminal" } else { &session.title });
                     }
+                }
+            }
+            if rang {
+                if index != shown || !self.focused {
+                    tab.bell = true;
+                    window.redraw();
+                }
+                if !self.focused {
+                    window.request_attention();
+                }
+                if self.bell_sound {
+                    crate::bell_sound();
                 }
             }
         }
@@ -755,6 +783,41 @@ impl App for Terminal {
     fn scene(&mut self, frame: &Frame, fonts: &mut Fonts) -> Scene {
         self.on_scene(frame, fonts)
     }
+}
+
+/// The bell's sound: a short soft tone, made here (no sound file), on a
+/// thread of its own; at most one every quarter second however fast a
+/// program rings (a flood of bells would otherwise queue up seconds of them).
+fn bell_sound() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let _ = std::thread::Builder::new().name("bell".into()).spawn(|| {
+        let Ok(mut s) = vergence_sound::named_stream(48_000, 2, "Terminal bell") else { return };
+        let _ = s.write(&bell_samples(48_000));
+    });
+}
+
+/// The bell's samples, stereo at `rate`: two soft partials (E6 and its
+/// fifth below) under a quick rise and a falling tail, 180 ms in all.
+fn bell_samples(rate: u32) -> Vec<i16> {
+    let n = (rate * 180 / 1000) as usize;
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let t = i as f32 / rate as f32;
+        let rise = (t / 0.004).min(1.0);
+        let fall = (-t / 0.05).exp();
+        let tone = (std::f32::consts::TAU * 1318.5 * t).sin() * 0.7 + (std::f32::consts::TAU * 880.0 * t).sin() * 0.3;
+        let v = (tone * rise * fall * 0.22 * i16::MAX as f32) as i16;
+        out.push(v);
+        out.push(v);
+    }
+    out
 }
 
 /// The desktop's Reduce motion (`[appearance] reduced-motion`).

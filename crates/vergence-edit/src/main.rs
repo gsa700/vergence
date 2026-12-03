@@ -239,6 +239,7 @@ impl Program for EditWindow {
                 alert: false,
                 edited: t.modified(),
                 sound: None,
+                attention: false,
             })
             .collect();
         // The tab in front is the page's color, as the terminal's: joined to

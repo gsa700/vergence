@@ -2560,6 +2560,7 @@ dependencies = [
  "vergence-look",
  "vergence-render",
  "vergence-scene",
+ "vergence-sound",
  "vergence-sysinfo",
  "vergence-text",
  "vergence-ui",

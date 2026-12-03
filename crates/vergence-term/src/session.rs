@@ -495,6 +495,8 @@ pub(crate) struct Tab {
     pub(crate) panes: Vec<(u64, Session)>,
     /// The one the keys go to.
     pub(crate) active: u64,
+    /// A bell rang in it while it was not in front: marked on its tab until seen.
+    pub(crate) bell: bool,
 }
 
 impl Tab {

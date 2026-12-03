@@ -136,6 +136,7 @@ impl Terminal {
         if !frame.bar_by_server {
             let titles: Vec<String> = self.tabs.iter().map(Tab::label).collect();
             let alerts: Vec<bool> = self.tabs.iter().map(Tab::as_root).collect();
+            let bells: Vec<bool> = self.tabs.iter().map(|t| t.bell).collect();
             let layout =
                 Layout::new(frame.width, self.tabs.len(), self.shown, &self.settings.left, &self.settings.right);
             bar::draw(
@@ -154,6 +155,8 @@ impl Terminal {
                     alerts: &alerts,
                     edited: &[],
                     sounds: &[],
+                    attention: &bells,
+                    accent: p.accent,
                     grants: &[],
                     title: "",
                     shown: self.shown,
@@ -441,8 +444,12 @@ fn draw_pane(
         }
         let top = first + (r - extra) as f32 * ch;
         let (x0, x1) = (left + a as f32 * cw, left + (b + 1) as f32 * cw);
+        // A piece cut to nothing at a run's end is left out: the server
+        // refuses a scene with an empty or backward rectangle.
         let mut bar = |y: f32, from: f32, to: f32| {
-            scene.fill(Rect::new(from, top + y, to - from, 1.0), color);
+            if to > from {
+                scene.fill(Rect::new(from, top + y, to - from, 1.0), color);
+            }
         };
         match what {
             Line::Strike => bar((mt.baseline * 0.68).round(), x0, x1),

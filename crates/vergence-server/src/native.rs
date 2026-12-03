@@ -1152,6 +1152,16 @@ impl Server {
                     self.window_activate(&w);
                 }
             }
+            // The dock asks for attention for it (bus v58), unless it has the keyboard.
+            WinRequest::Attention { window } => {
+                if let Some(w) = self.natives.get(&(client, window)).cloned()
+                    && self.keyboard_window().as_ref() != Some(&w)
+                    && !self.shelf.attention.contains(&w)
+                {
+                    self.shelf.attention.push(w);
+                    self.redraw_all();
+                }
+            }
             // Drag and drop (drag.rs, bus v16).
             WinRequest::DragStart { window, label, items } => {
                 if let Some(w) = self.natives.get(&(client, window)).cloned() {

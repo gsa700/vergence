@@ -170,6 +170,8 @@ struct Tabs {
     edited: Vec<bool>,
     /// Which tabs play sound: Some(false) playing, Some(true) muted (bus v54).
     sounds: Vec<Option<bool>>,
+    /// Which tabs ask to be looked at (bus v58: a terminal's bell).
+    attention: Vec<bool>,
     /// Which tabs an agent holds a grant for (the server's own record, never
     /// the program's word: terminal agent milestone 1).
     grants: Vec<Option<vergence_bar::TabGrant>>,
@@ -1447,6 +1449,8 @@ impl Server {
                 {
                     reinset.push(w.clone());
                 }
+                // A bell's dot on a tab is in the desktop's accent.
+                let desktop_accent = self.accent();
                 let d = self.decor.get_mut(&w).unwrap();
                 // A native window with a frosted ground (bus v36; preview milestone
                 // 1, step 6b, to look like the Mac's; preview milestone 1): one frost of what is
@@ -1485,6 +1489,7 @@ impl Server {
                     let alerts = f.tabs.as_ref().map(|t| t.alerts.clone()).unwrap_or_default();
                     let edited = f.tabs.as_ref().map(|t| t.edited.clone()).unwrap_or_default();
                     let sounds = f.tabs.as_ref().map(|t| t.sounds.clone()).unwrap_or_default();
+                    let attention = f.tabs.as_ref().map(|t| t.attention.clone()).unwrap_or_default();
                     let grants = f.tabs.as_ref().map(|t| t.grants.clone()).unwrap_or_default();
                     // A tab being dragged (dispatch.rs): left in its place, faint; its
                     // ghost follows the pointer and a line shows where it would land
@@ -1505,7 +1510,7 @@ impl Server {
                         active,
                         hover,
                         format!(
-                            "{layout_text}{tools:?}{tool_names:?}{menu_open}{} h{}{grants:?}{}{brand:?}",
+                            "{layout_text}{tools:?}{tool_names:?}{menu_open}{} h{}{grants:?}{}{brand:?}{attention:?}{desktop_accent:?}",
                             app_icon.is_some(),
                             f.title.size.h,
                             brand_of(&w)
@@ -1566,6 +1571,8 @@ impl Server {
                             alerts: &alerts,
                             edited: &edited,
                             sounds: &sounds,
+                            attention: &attention,
+                            accent: desktop_accent,
                             grants: &grants,
                             // A program's lettering in place of its title (the title is still what is read).
                             title: brand.as_ref().map(|l| l.mark.as_str()).filter(|m| !m.is_empty()).unwrap_or(&title),
@@ -2302,6 +2309,7 @@ fn tabs_of(w: &Win) -> Option<Tabs> {
             alerts: tabs.iter().map(|t| t.alert).collect(),
             edited: tabs.iter().map(|t| t.edited).collect(),
             sounds: tabs.iter().map(|t| t.sound).collect(),
+            attention: tabs.iter().map(|t| t.attention).collect(),
             grants: vec![None; tabs.len()],
             ids: tabs.iter().map(|t| t.id).collect(),
             accent,

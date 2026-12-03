@@ -181,6 +181,10 @@ pub struct Tab {
     /// muted. The server draws a speaker before its title (struck through
     /// while muted); clicked, it sends [`WinEvent::TabMute`].
     pub sound: Option<bool>,
+    /// Something in it asked to be looked at while it was not in front (bus
+    /// v58: a terminal's bell): the server marks it until the program says
+    /// it has been seen.
+    pub attention: bool,
 }
 
 /// An entry of a tab's menu that the program adds: an id it chose and a label.
@@ -456,6 +460,13 @@ pub enum WinRequest {
     /// File Viewer going to the running Text Editor). The server grants it
     /// by the rule a new window takes the keyboard by (opened.rs).
     Activate {
+        window: u32,
+    },
+    /// Something in the window wants the person (bus v58: a terminal's bell
+    /// in the background): the dock asks for attention for it, as for a
+    /// window opened behind the focused one, until it has had the keyboard.
+    /// Nothing comes forward and the keyboard stays where it is.
+    Attention {
         window: u32,
     },
     /// The person asked this window's app to take a screenshot (bus v55):
@@ -1286,6 +1297,7 @@ pub(crate) mod op {
     pub const EMBED_STATE: u16 = 143;
     pub const TAB_MUTE: u16 = 144;
     pub const CAPTURE_BAR: u16 = 145;
+    pub const ATTENTION: u16 = 146;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -1444,7 +1456,7 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
                     Some(false) => 1,
                     Some(true) => 2,
                 };
-                e.u32(t.id).str(&t.title).bool(t.closable).bool(t.alert).bool(t.edited).u8(sound);
+                e.u32(t.id).str(&t.title).bool(t.closable).bool(t.alert).bool(t.edited).u8(sound).bool(t.attention);
             }
             e.u32(*front).bool(*plus);
             match accent {
@@ -1517,10 +1529,11 @@ fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
                     2 => Some(true),
                     _ => return Err(WireError::BadValue("tab sound")),
                 };
+                let attention = d.bool()?;
                 if id == 0 || tabs.iter().any(|x| x.id == id) {
                     return Err(WireError::BadValue("tab id"));
                 }
-                tabs.push(Tab { id, title: t, closable, alert, edited, sound });
+                tabs.push(Tab { id, title: t, closable, alert, edited, sound, attention });
             }
             let (front, plus) = (d.u32()?, d.bool()?);
             if (tabs.is_empty() && front != 0) || (!tabs.is_empty() && !tabs.iter().any(|t| t.id == front)) {
@@ -1755,6 +1768,11 @@ impl WinRequest {
             }
             WinRequest::Activate { window } => {
                 let mut e = Encoder::frame(op::ACTIVATE);
+                e.u32(*window);
+                e
+            }
+            WinRequest::Attention { window } => {
+                let mut e = Encoder::frame(op::ATTENTION);
                 e.u32(*window);
                 e
             }
@@ -2024,6 +2042,7 @@ impl WinRequest {
             }
             op::ACTIVATE => WinRequest::Activate { window: d.u32()? },
             op::CAPTURE_BAR => WinRequest::CaptureBar { window: d.u32()? },
+            op::ATTENTION => WinRequest::Attention { window: d.u32()? },
             op::CONTEXT_MENU => {
                 WinRequest::ContextMenu { window: d.u32()?, x: finite(d.f64()?, "x")?, y: finite(d.f64()?, "y")? }
             }
@@ -2643,7 +2662,15 @@ mod tests {
             bar: Bar::Tabs {
                 tabs: ids
                     .iter()
-                    .map(|&id| Tab { id, title: "t".into(), closable: true, alert: false, edited: false, sound: None })
+                    .map(|&id| Tab {
+                        id,
+                        title: "t".into(),
+                        closable: true,
+                        alert: false,
+                        edited: false,
+                        sound: None,
+                        attention: false,
+                    })
                     .collect(),
                 front,
                 plus: true,
@@ -2673,6 +2700,7 @@ mod tests {
                     alert: false,
                     edited: false,
                     sound: Some(false),
+                    attention: false,
                 }],
                 front: 1,
                 plus: false,
@@ -2842,6 +2870,7 @@ mod tests {
             },
             WinRequest::DragAccept { window: 1, action: DROP_MOVE },
             WinRequest::Activate { window: 1 },
+            WinRequest::Attention { window: 1 },
             WinRequest::CaptureBar { window: 1 },
             WinRequest::ContextMenu { window: 1, x: 40.0, y: 60.5 },
             WinRequest::GroundClicked { window: 1 },
@@ -2902,7 +2931,15 @@ mod tests {
                 window: 1,
                 bar: Bar::Tabs {
                     tabs: vec![
-                        Tab { id: 4, title: "~/src".into(), closable: true, alert: false, edited: true, sound: None },
+                        Tab {
+                            id: 4,
+                            title: "~/src".into(),
+                            closable: true,
+                            alert: false,
+                            edited: true,
+                            sound: None,
+                            attention: false,
+                        },
                         Tab {
                             id: 9,
                             title: "htop".into(),
@@ -2910,6 +2947,7 @@ mod tests {
                             alert: true,
                             edited: false,
                             sound: Some(true),
+                            attention: true,
                         },
                     ],
                     front: 9,

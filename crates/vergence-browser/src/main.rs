@@ -2503,6 +2503,7 @@ impl Program for Navigate {
                         let f = t.web.facts();
                         f.playing.then_some(f.muted)
                     },
+                    attention: false,
                 })
                 .collect(),
             front: self.front,

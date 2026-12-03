@@ -727,6 +727,11 @@ pub struct Look<'a> {
     /// Which tabs play sound: Some(false) playing, Some(true) muted (their
     /// speakers are where [`Layout::mark_sounds`] put them).
     pub sounds: &'a [Option<bool>],
+    /// Which tabs ask to be looked at (a terminal's bell in a tab not in
+    /// front): a dot in the accent before the title.
+    pub attention: &'a [bool],
+    /// The desktop's accent, for those dots.
+    pub accent: Color,
     /// Which tabs an agent holds a grant for (the server's, terminal agent
     /// milestone 1): the agent's own color, and whether it may type there.
     /// Reading: the tab outlined in that color. Typing: tinted as well, and a
@@ -955,6 +960,14 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
             let muted = look.sounds.get(i).copied().flatten().unwrap_or(false);
             speaker(scene, &s, muted, tab_ink);
             text_from = text_from.max(s.x + s.w + 4.0);
+        }
+        // A bell in it: a dot before the title, in the accent (white on a
+        // root tab's red), where the tab has room for it and some title.
+        if look.attention.get(i).copied().unwrap_or(false) && text_to - text_from > 30.0 {
+            let dot = if alert { Color::rgb(255, 255, 255) } else { look.accent };
+            let d = 7.0;
+            scene.fill_rounded(Rect::new(text_from, (tab.y + (tab.h - d) / 2.0).round(), d, d), d / 2.0, dot);
+            text_from += d + 6.0;
         }
         if let (Some(face), Some(title)) = (look.font, look.titles.get(i))
             && text_to - text_from > 10.0
@@ -1431,6 +1444,8 @@ mod tests {
                     alerts: &[],
                     edited: &[],
                     sounds: &[],
+                    attention: &[],
+                    accent: Color::rgb(114, 159, 207),
                     grants: &[],
                     title: "sudo",
                     shown: 0,

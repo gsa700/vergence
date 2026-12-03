@@ -514,6 +514,7 @@ enum Command {
     Drag(String, Vec<(String, Vec<u8>)>),
     /// Forward with the keyboard, if the server agrees.
     Activate,
+    Attention,
     /// The server's capture bar for this window (bus v55).
     CaptureBar,
     /// The server's menu with the window's commands, at this point in it.
@@ -577,6 +578,13 @@ impl Window {
     /// keyboard anyway: no stealing focus.
     pub fn activate(&mut self) {
         self.commands.push(Command::Activate);
+    }
+
+    /// Something in the window wants the person (a terminal's bell): the
+    /// dock asks for attention for it until it has the keyboard. Nothing
+    /// comes forward. The native road only.
+    pub fn request_attention(&mut self) {
+        self.commands.push(Command::Attention);
     }
 
     /// Take Screenshot: the server's capture bar opens (Super+Shift+5's),
@@ -1622,6 +1630,7 @@ impl<'a> Runner<'a> {
                 // activation: xdg-activation, later.
                 Command::Drag(..)
                 | Command::Activate
+                | Command::Attention
                 | Command::CaptureBar
                 | Command::ContextMenu(..)
                 | Command::Menu(..)
@@ -2136,6 +2145,8 @@ impl<'a> Runner<'a> {
             alerts: &[],
             edited: &[],
             sounds: &[],
+            attention: &[],
+            accent: Color::rgb(vergence_look::ACCENT.0, vergence_look::ACCENT.1, vergence_look::ACCENT.2),
             grants: &[],
             title,
             shown: 0,

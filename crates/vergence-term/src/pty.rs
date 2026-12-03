@@ -115,7 +115,8 @@ impl Pty {
             .stderr(Stdio::from(slave))
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
-            .env("TERM_PROGRAM", "vergence-term");
+            .env("TERM_PROGRAM", "vergence-term")
+            .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
         unsafe {
             cmd.pre_exec(|| {
                 // The signals a terminal's programs are ended and interrupted by are

@@ -132,11 +132,14 @@
 //! carries the agent's key, a secret from its own configuration (empty for
 //! none); lasting grants are tied to it, so another program giving the same
 //! name cannot use them.
+//! Version 58: a tab's attention (`Tab::attention`: a terminal's bell in a
+//! tab not in front), which the server marks, and `WinRequest::Attention`,
+//! the dock asking for attention for a window without its coming forward.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks.
-pub const VERSION: u32 = 57;
+pub const VERSION: u32 = 58;
 
 /// Something a client can subscribe to. Values are fixed on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
