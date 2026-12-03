@@ -22,6 +22,10 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
   target directory of their own (`CARGO_TARGET_DIR=target-check`): a
   rebuilt target/release under a running session can break it.
 - After a new crate, dependency or version, commit Cargo.lock.
+- **What to test**: what a change reaches. `tools/lab/test-scope.py
+  [--run] <host>` follows the crate graph from the changed files to the
+  programs built from them: their tests and scenarios alone, or the full
+  run when the server, the shared toolkit or the build changed.
 - **The display suite** (`sh tools/display-suite/run.sh [scenario...]`):
   each scenario in a headless session of its own (`tools/vergence-headless`),
   never touching the session on the monitors. Before pushing anything that
