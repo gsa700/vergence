@@ -1,11 +1,11 @@
 # Template file for 'vergence'
 pkgname=vergence
-version=0.5.1pre6
+version=0.5.1pre7
 revision=1
 # A lab build after the 0.5.0 release, from a commit: xbps orders
 # 0.5.1pre1 after 0.5.0 and before 0.5.1. GitHub serves a commit's tarball
 # as it serves a tag's.
-_commit=3b1c29f2f3a56fc0dda0b903f8c947293f9c99be
+_commit=51f72489f52802d621777a50d67f982648396d84
 build_style=cargo
 hostmakedepends="pkg-config"
 makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
@@ -26,7 +26,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later, GPL-2.0-or-later, OFL-1.1, custom:SCOWL, Unicode-3.0"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=323962f0c3c21387c1ed1073413c5f748a3957464fd9a5c17fa880a5a7a0ecae
+checksum=dadbd3daa116c6fa12c52963ecb27954f336a4b79af018e68533e49d3498c9bf
 
 # The login screen's account: owns nothing, logs in nowhere, may use the seat.
 system_accounts="_vdm"
