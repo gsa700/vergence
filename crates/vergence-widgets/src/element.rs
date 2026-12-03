@@ -201,6 +201,7 @@ pub(crate) enum Kind<M> {
         step: f32,
         value: f32,
         marks: Vec<f32>,
+        stops: bool,
         colors: Option<SliderColors>,
         on_change: Option<Box<dyn Fn(f32) -> M>>,
         on_release: Option<M>,
@@ -575,6 +576,15 @@ impl<M> Element<M> {
         self
     }
 
+    /// A slider that stops only at its marks: dragged it lands on the
+    /// nearest, and the arrow keys go from one mark to the next.
+    pub fn stops_only(mut self) -> Self {
+        if let Kind::Slider { stops, .. } = &mut self.kind {
+            *stops = true;
+        }
+        self
+    }
+
     /// A slider in the program's own colors (AlbumWall's seek bar, dark on
     /// the light tone taken from a cover), not the theme's accent.
     pub fn slider_colors(mut self, colors: SliderColors) -> Self {
@@ -793,6 +803,7 @@ pub fn slider<M>(min: f32, max: f32, value: f32, on_change: impl Fn(f32) -> M + 
             step: 0.0,
             value: value.clamp(min, max),
             marks: Vec::new(),
+            stops: false,
             colors: None,
             on_change: Some(Box::new(on_change)),
             on_release: None,

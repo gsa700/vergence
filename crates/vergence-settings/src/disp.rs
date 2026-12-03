@@ -179,24 +179,12 @@ pub fn clean_scales(w: u32, h: u32, lo: f64, hi: f64) -> Vec<f64> {
     (first..=last).filter(|k| w % k == 0 && h % k == 0).map(|k| k as f64 / 120.0).collect()
 }
 
-/// Where a dragged scale settles: a strong mark (whole number, the default)
-/// within 6%, else a clean scale within 2% (they are close together, so
-/// they hold lightly), else where it is.
-pub fn snap_scale(v: f64, strong: &[f64], clean: &[f64]) -> f64 {
-    stick(v, strong, 0.06).or_else(|| stick(v, clean, 0.02)).unwrap_or(v)
-}
-
 /// Every mark the slider shows: the strong ones and the clean ones, once.
 pub fn all_marks(strong: &[f64], clean: &[f64]) -> Vec<f64> {
     let mut m: Vec<f64> = strong.iter().chain(clean).copied().collect();
     m.sort_by(f64::total_cmp);
     m.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     m
-}
-
-/// The mark `v` is close enough to stick to, if any.
-pub fn stick(v: f64, detents: &[f64], within: f64) -> Option<f64> {
-    detents.iter().copied().filter(|d| (d - v).abs() <= within).min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()))
 }
 
 /// Set a screen's viewing distance and hand scale (None: calculated).
@@ -328,10 +316,6 @@ mod tests {
     fn scale_marks() {
         assert_eq!(detents(3.0, 5.0), [1.0, 2.0, 3.0, 4.0, 5.0]);
         assert_eq!(detents(1.5, 3.0), [1.0, 1.5, 2.0, 3.0]);
-        let d = detents(1.5, 3.0);
-        assert_eq!(stick(1.96, &d, 0.06), Some(2.0));
-        assert_eq!(stick(1.8, &d, 0.06), None);
-        assert_eq!(stick(1.53, &d, 0.06), Some(1.5));
     }
 
     #[test]
@@ -352,16 +336,17 @@ mod tests {
         // 1920x1080 has the same stops but 106⅔%.
         assert_eq!(k(&clean_scales(1920, 1080, 0.75, 2.0)), [90, 96, 100, 120, 144, 150, 160, 180, 192, 200, 225, 240]);
         assert!(clean_scales(0, 1080, 0.75, 2.0).is_empty());
+        // 5120x2880, a 27-inch 5K: 125%, 133⅓%, 160%, 166⅔%, 200%, 213⅓%...
+        assert_eq!(
+            k(&clean_scales(5120, 2880, 0.75, 3.0)),
+            [96, 100, 120, 128, 150, 160, 192, 200, 240, 256, 300, 320]
+        );
     }
 
     #[test]
-    fn strong_marks_win_and_clean_ones_hold_lightly() {
+    fn marks_are_the_strong_and_clean_scales_once() {
         let strong = detents(2.0, 4.0);
         let clean = clean_scales(3840, 2160, 0.75, 4.0);
-        assert_eq!(snap_scale(1.97, &strong, &clean), 2.0);
-        assert_eq!(snap_scale(1.49, &strong, &clean), 1.5);
-        assert_eq!(snap_scale(1.26, &strong, &clean), 1.25);
-        assert_eq!(snap_scale(1.40, &strong, &clean), 1.40);
         let all = all_marks(&strong, &clean);
         assert_eq!(all.iter().filter(|m| **m == 2.0).count(), 1);
         assert!(all.windows(2).all(|w| w[0] < w[1]));

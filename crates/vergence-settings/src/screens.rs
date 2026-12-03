@@ -236,11 +236,12 @@ impl App {
         let o = self.current_output();
         let title = o.map(screen_label).unwrap_or_else(|| "Screens".into());
         // What the slider's marks are (without it, nothing said that the
-        // ticks are the evenly dividing scales, or which is recommended).
+        // ticks are the evenly dividing scales, or which is recommended) and
+        // that it stops only there.
         let description = if multi {
-            "Its scale and where it sits, drawn at the screen's own pixels. The marks on the slider are the sharp scales: tall at whole numbers and the recommended one, short where the screen's pixels divide evenly."
+            "Its scale and where it sits, drawn at the screen's own pixels. The slider stops only at the sharp scales: tall marks at whole numbers and the recommended one, short ones where the screen's pixels divide evenly."
         } else {
-            "Its scale, drawn at the screen's own pixels. The marks on the slider are the sharp scales: tall at whole numbers and the recommended one, short where the screen's pixels divide evenly."
+            "Its scale, drawn at the screen's own pixels. The slider stops only at the sharp scales: tall marks at whole numbers and the recommended one, short ones where the screen's pixels divide evenly."
         };
         let mut items: Vec<Element<Message>> = Vec::new();
         if multi && let Page::Screen(i) = self.page {
@@ -441,15 +442,8 @@ impl App {
                 }
             }
             Message::SameSize(on) => self.save(|d| disp::set_same_size(d, on)),
-            Message::Scale(v) => {
-                self.scale = match self.current_output() {
-                    Some(o) => {
-                        let (strong, clean) = scale_detents(o);
-                        disp::snap_scale(v as f64, &strong, &clean) as f32
-                    }
-                    None => v,
-                };
-            }
+            // The slider stops only at its marks, so `v` is one of them.
+            Message::Scale(v) => self.scale = v,
             Message::ScaleDone => {
                 if let Some(o) = self.current_output() {
                     let v = (self.scale as f64 * 120.0).round() / 120.0;
@@ -459,9 +453,7 @@ impl App {
                 }
             }
             Message::ScaleOf(i, v) => {
-                if let Some(o) = self.outputs.get(i) {
-                    let (strong, clean) = scale_detents(o);
-                    let v = disp::snap_scale(v as f64, &strong, &clean) as f32;
+                if i < self.outputs.len() {
                     self.scale_drag = Some((i, v));
                 }
             }
@@ -531,6 +523,7 @@ fn scale_slider(v: f32, o: &OutputInfo, marks: &[f64]) -> Element<Message> {
         slider(0.75, max, v, Message::Scale)
             .step(0.01)
             .marks(marks)
+            .stops_only()
             .on_release(Message::ScaleDone)
             .width(Length::Fixed(260.0))
             .name("Scale"),
@@ -548,6 +541,7 @@ fn scale_slider_of(i: usize, v: f32, o: &OutputInfo, marks: &[f64]) -> Element<M
         slider(0.75, max, v, move |x| Message::ScaleOf(i, x))
             .step(0.01)
             .marks(marks)
+            .stops_only()
             .on_release(Message::ScaleOfDone(i))
             .width(Length::Fixed(220.0))
             .name("Scale"),

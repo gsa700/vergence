@@ -484,6 +484,36 @@ fn a_slider_is_dragged_and_keyed() {
     assert_eq!(ui.input(&f(Phase::Up, r.x + 8.0 + 40.0)).messages, vec![Msg::Done]);
 }
 
+#[test]
+fn a_slider_that_stops_at_its_marks() {
+    let page = |v: f32| {
+        column(vec![
+            slider(0.0, 100.0, v, Msg::Value)
+                .marks(vec![10.0, 25.0, 50.0, 90.0])
+                .stops_only()
+                .on_release(Msg::Done)
+                .width(Length::Fixed(116.0))
+                .name("Scale"),
+        ])
+    };
+    let mut ui = laid(page(50.0), 300.0, 100.0);
+    let r = bounds(&ui, "Scale");
+    let y = r.y + r.h / 2.0;
+    assert_eq!(press(&mut ui, r.x + 8.0 + 33.0, y, true), vec![Msg::Value(25.0)], "the nearest mark");
+    let moved = ui.input(&Input::PointerMoved { x: r.x + 8.0 + 72.0, y }).messages;
+    assert_eq!(moved, vec![Msg::Value(90.0)]);
+    assert_eq!(press(&mut ui, r.x + 8.0 + 72.0, y, false), vec![Msg::Done]);
+    // The keys go mark to mark, from the value the program gave.
+    assert_eq!(key(&mut ui, sym::RIGHT, false), vec![Msg::Value(90.0), Msg::Done]);
+    assert_eq!(key(&mut ui, sym::LEFT, false), vec![Msg::Value(25.0), Msg::Done]);
+    assert_eq!(key(&mut ui, sym::HOME, false), vec![Msg::Value(10.0), Msg::Done]);
+    assert_eq!(key(&mut ui, sym::PAGE_UP, false), vec![Msg::Value(90.0), Msg::Done], "held at the last");
+    // A value between marks (saved before) goes to the next one each way.
+    ui.layout(page(40.0), 300.0, 100.0, &mut Fixed, 10.0);
+    assert_eq!(key(&mut ui, sym::RIGHT, false), vec![Msg::Value(50.0), Msg::Done]);
+    assert_eq!(key(&mut ui, sym::LEFT, false), vec![Msg::Value(25.0), Msg::Done]);
+}
+
 fn form(text: &str) -> Element<Msg> {
     column(vec![
         field(text, Msg::Text).on_submit(Msg::Submit).name("Accent"),

@@ -473,6 +473,24 @@ fn slider_value(min: f32, max: f32, step: f32, f: f32) -> f32 {
     v.clamp(min, max)
 }
 
+/// The mark nearest `v`, for a slider that stops only at its marks.
+fn slider_stop(marks: &[f32], v: f32) -> f32 {
+    marks.iter().copied().min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs())).unwrap_or(v)
+}
+
+/// The mark `n` marks on from `v` (back where `n` is negative), held at the
+/// first and last; `marks` in order.
+fn slider_stop_from(marks: &[f32], v: f32, n: i32) -> f32 {
+    const NEAR: f32 = 1e-4;
+    let at = if n > 0 {
+        marks.iter().rposition(|m| *m <= v + NEAR).map_or(-1, |i| i as i32)
+    } else {
+        marks.iter().position(|m| *m >= v - NEAR).map_or(marks.len() as i32, |i| i as i32)
+    };
+    let to = (at + n).clamp(0, marks.len() as i32 - 1);
+    marks.get(to as usize).copied().unwrap_or(v)
+}
+
 /// Where a slider's thumb travels: inset by its radius.
 fn slider_track(r: &Rect) -> (f32, f32) {
     (r.x + THUMB / 2.0, (r.w - THUMB).max(1.0))
@@ -1290,12 +1308,13 @@ impl<M: Clone> Ui<M> {
                     }
                     r.redraw = true;
                 }
-                What::Slider { min, max, on_change: Some(f), on_release, .. } if usable => {
+                What::Slider { min, max, marks, stops, on_change: Some(f), on_release, .. } if usable => {
                     let v: f32 = value.trim().parse().map_err(|_| "a slider's value is a number")?;
                     if !v.is_finite() {
                         return Err("a slider's value is a number".into());
                     }
-                    r.messages.push(f(v.clamp(min.min(*max), max.max(*min))));
+                    let v = v.clamp(min.min(*max), max.max(*min));
+                    r.messages.push(f(if *stops { slider_stop(marks, v) } else { v }));
                     r.messages.extend(on_release.clone());
                     r.redraw = true;
                 }
@@ -1402,9 +1421,10 @@ impl<M: Clone> Ui<M> {
 
     /// A slider's value at `x`.
     fn slider_at(&self, i: usize, x: f32) -> Option<f32> {
-        let What::Slider { min, max, step, .. } = self.nodes[i].what else { return None };
+        let What::Slider { min, max, step, ref marks, stops, .. } = self.nodes[i].what else { return None };
         let (x0, w) = slider_track(&self.shown(i));
-        Some(slider_value(min, max, step, (x - x0) / w))
+        let v = slider_value(min, max, step, (x - x0) / w);
+        Some(if stops { slider_stop(marks, v) } else { v })
     }
 
     fn slider_send(&mut self, id: Id, value: f32, r: &mut Response<M>) {
@@ -2506,6 +2526,23 @@ impl<M: Clone> Ui<M> {
                     self.activate(id, r);
                     r.used = true;
                     return;
+                }
+                What::Slider { min, max, marks, stops: true, value, .. } if plain && !marks.is_empty() => {
+                    let (min, max, value) = (*min, *max, *value);
+                    let to = match key {
+                        sym::LEFT | sym::DOWN => Some(slider_stop_from(marks, value, -1)),
+                        sym::RIGHT | sym::UP => Some(slider_stop_from(marks, value, 1)),
+                        sym::PAGE_DOWN => Some(slider_stop_from(marks, value, -3)),
+                        sym::PAGE_UP => Some(slider_stop_from(marks, value, 3)),
+                        sym::HOME => marks.first().copied(),
+                        sym::END => marks.last().copied(),
+                        _ => None,
+                    };
+                    if let Some(v) = to {
+                        self.slider_send(id, v.clamp(min, max), r);
+                        self.slider_release(id, r);
+                        return;
+                    }
                 }
                 What::Slider { min, max, step, value, .. } if plain => {
                     let (min, max, value) = (*min, *max, *value);
