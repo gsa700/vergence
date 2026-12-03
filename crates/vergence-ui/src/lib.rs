@@ -781,6 +781,14 @@ pub trait App {
     /// The program's name to the desktop (window memory, the shelf).
     fn app_id(&self) -> String;
 
+    /// The oldest bus version the program can work with (app packages
+    /// milestone 1's one number: its package needs a core at least this new).
+    /// Raise it only for a message the program can't do without; one used
+    /// where [`vergence_protocol::Client::speaks`] says so needs no more.
+    fn bus_needs(&self) -> u32 {
+        vergence_protocol::bus::OLDEST_SERVER
+    }
+
     /// True if the window draws its own bar; false asks the server for one.
     /// On the native road the server draws every bar: the window is told so
     /// by [`Frame::bar_by_server`] and leaves its own out.

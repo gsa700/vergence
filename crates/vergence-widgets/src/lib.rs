@@ -79,6 +79,12 @@ pub trait Program {
     /// The program's name to the desktop (window memory, the shelf).
     fn app_id(&self) -> String;
 
+    /// The oldest bus version the program can work with: its package needs a
+    /// core at least this new ([`vergence_ui::App::bus_needs`]).
+    fn bus_needs(&self) -> u32 {
+        vergence_protocol::bus::OLDEST_SERVER
+    }
+
     /// The look to draw with. Asked each time the tree is built.
     fn theme(&self) -> Theme {
         Theme::default()
@@ -432,6 +438,10 @@ impl<P: Program> vergence_ui::App for Host<P> {
 
     fn app_id(&self) -> String {
         self.program.app_id()
+    }
+
+    fn bus_needs(&self) -> u32 {
+        self.program.bus_needs()
     }
 
     fn style(&self) -> vergence_ui::Style {

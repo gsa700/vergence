@@ -39,6 +39,10 @@ const MAX_WAITING_FDS: usize = 64;
 #[derive(Default)]
 pub struct Bus {
     clients: HashMap<u32, Conn>,
+    /// Frames kept for the compatibility test when VERGENCE_BUS_RECORD names a
+    /// folder (vergence_protocol::record); looked for once.
+    recorder: Option<vergence_protocol::record::Recorder>,
+    recorder_looked: bool,
     next_id: u32,
     /// The monitors as last sent, so unchanged layouts aren't re-sent.
     last_outputs: Option<Vec<OutputInfo>>,
@@ -208,8 +212,17 @@ impl Server {
                 break;
             }
             match c.reader.next_frame() {
-                Ok(Some(frame)) => match ClientMsg::decode_with_fds(&frame, &mut c.fds) {
-                    Ok(m) => self.bus_handle(id, m),
+                Ok(Some(frame)) => match {
+                    let had = c.fds.len();
+                    ClientMsg::decode_with_fds(&frame, &mut c.fds).map(|m| (m, had == c.fds.len()))
+                } {
+                    Ok((m, no_fds)) => {
+                        // Kept for the compatibility test (none that carry descriptors).
+                        if no_fds && let Some(r) = self.bus_recorder() {
+                            r.record(vergence_protocol::record::Dir::FromClient, frame.opcode, &frame.payload);
+                        }
+                        self.bus_handle(id, m)
+                    }
                     // A window message that does not add up (its descriptors may
                     // be out of step with its frames): the connection ends.
                     Err(u) if vergence_protocol::window::is_window_opcode(frame.opcode) => {
@@ -580,6 +593,15 @@ impl Server {
     }
 
     /// Queue a message for a client and write what the socket takes now.
+    /// The frame recorder, if VERGENCE_BUS_RECORD asked for one.
+    fn bus_recorder(&mut self) -> Option<&mut vergence_protocol::record::Recorder> {
+        if !self.bus.recorder_looked {
+            self.bus.recorder_looked = true;
+            self.bus.recorder = vergence_protocol::record::Recorder::from_env();
+        }
+        self.bus.recorder.as_mut()
+    }
+
     pub(crate) fn bus_send(&mut self, id: u32, m: ServerMsg) {
         // Nothing newer than the version agreed with the client (bus version 59).
         if let Some(c) = self.bus.clients.get(&id)
@@ -592,6 +614,13 @@ impl Server {
             Ok(b) => b,
             Err(e) => return tracing::warn!("bus: can't encode {m:?}: {e}"),
         };
+        // Kept for the compatibility test: the frame's opcode and payload past its header.
+        if raw.is_empty()
+            && bytes.len() >= 6
+            && let Some(r) = self.bus_recorder()
+        {
+            r.record(vergence_protocol::record::Dir::ToClient, u16::from_le_bytes([bytes[4], bytes[5]]), &bytes[6..]);
+        }
         // Our own copies of the message's descriptors, kept until written:
         // the message (and the files it names) may be dropped before then.
         // SAFETY: each raw descriptor belongs to `m`, alive for this statement.

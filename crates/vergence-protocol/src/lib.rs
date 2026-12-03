@@ -25,6 +25,7 @@
 pub mod agent;
 pub mod bus;
 pub mod commands;
+pub mod record;
 pub mod shm;
 pub mod sock;
 pub mod tile;
@@ -139,11 +140,23 @@ pub struct Client {
 impl Client {
     /// Connect to the bus named by the environment and say hello.
     pub fn connect(app_id: &str) -> Result<Client, ClientError> {
+        Self::connect_needing(app_id, bus::OLDEST_SERVER)
+    }
+
+    /// Connect, needing a server that speaks at least bus version `oldest`:
+    /// the one number a program's package asks of the core (app packages
+    /// milestone 1). A program that only uses newer messages where
+    /// [`Client::speaks`] says so needs no more than [`bus::OLDEST_SERVER`].
+    pub fn connect_needing(app_id: &str, oldest: u32) -> Result<Client, ClientError> {
         let path = socket_path().ok_or(ClientError::NoSocket)?;
-        Self::connect_to(&path, app_id)
+        Self::connect_to_needing(&path, app_id, oldest)
     }
 
     pub fn connect_to(path: &std::path::Path, app_id: &str) -> Result<Client, ClientError> {
+        Self::connect_to_needing(path, app_id, bus::OLDEST_SERVER)
+    }
+
+    pub fn connect_to_needing(path: &std::path::Path, app_id: &str, oldest: u32) -> Result<Client, ClientError> {
         let stream = UnixStream::connect(path)?;
         let mut c = Client {
             stream,
@@ -154,7 +167,7 @@ impl Client {
             client_id: 0,
             version: 0,
         };
-        c.send(&ClientMsg::Hello { version: VERSION, app_id: app_id.into(), oldest: bus::OLDEST_SERVER })?;
+        c.send(&ClientMsg::Hello { version: VERSION, app_id: app_id.into(), oldest: oldest.max(bus::OLDEST_SERVER) })?;
         match c.read()? {
             ServerMsg::Welcome { client_id, version } => (c.client_id, c.version) = (client_id, version),
             ServerMsg::Error { code, message, .. } => return Err(ClientError::Refused(code, message)),
