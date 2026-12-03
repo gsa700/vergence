@@ -2554,7 +2554,7 @@ version = "0.5.0"
 
 [[package]]
 name = "vergence-term"
-version = "0.4.1"
+version = "0.5.1"
 dependencies = [
  "base64",
  "vergence-look",

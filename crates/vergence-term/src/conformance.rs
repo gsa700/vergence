@@ -258,3 +258,64 @@ fn focus_scroll_and_bell_are_noted() {
     feed(&mut g, "\x1b]0;title\x07");
     assert!(!g.bell);
 }
+
+#[test]
+fn the_main_screen_comes_back_after_the_alternate_one() {
+    // As the probe did it: text, 1049h, clear, home, something drawn, 1049l.
+    let mut g = grid();
+    feed(&mut g, "earlier text\r\nsecond line");
+    feed(&mut g, "\x1b[?1049h\x1b[2J\x1b[Hfull screen");
+    assert_eq!(g.text(), "full screen");
+    feed(&mut g, "\x1b[?1049l");
+    assert_eq!(g.text(), "earlier text\nsecond line");
+    assert_eq!((g.cx, g.cy), (11, 1), "the cursor where it was");
+}
+
+#[test]
+fn the_main_screen_comes_back_the_second_time_too() {
+    // The probe used the alternate screen twice in one run, the second time
+    // with the main screen scrolled: its text must come back each time.
+    let mut g = grid();
+    for i in 0..10 {
+        feed(&mut g, &format!("line {i}\r\n"));
+    }
+    feed(&mut g, "\x1b[?1049h\x1b[?1000h\x1b[?1006hmouse\x1b[?1006l\x1b[?1000l\x1b[?1049l");
+    feed(&mut g, "question? y\r\n");
+    let before = g.text();
+    feed(&mut g, "\x1b[?1049h\x1b[2J\x1b[Hanother? y\r\n\x1b[?1049l");
+    assert_eq!(g.text(), before);
+}
+
+#[test]
+fn cursor_shape_title_stack_and_sizes() {
+    use crate::grid::CursorStyle;
+    let mut g = grid();
+    assert_eq!(g.cursor_style, None, "the setting's at first");
+    for (n, want) in [
+        (1, Some((CursorStyle::Block, true))),
+        (2, Some((CursorStyle::Block, false))),
+        (3, Some((CursorStyle::Underline, true))),
+        (4, Some((CursorStyle::Underline, false))),
+        (5, Some((CursorStyle::Bar, true))),
+        (6, Some((CursorStyle::Bar, false))),
+        (0, None),
+    ] {
+        feed(&mut g, &format!("\x1b[{n} q"));
+        assert_eq!(g.cursor_style, want, "DECSCUSR {n}");
+    }
+    // The title saved and put back, as a program does around its run.
+    feed(&mut g, "\x1b]2;shell\x07\x1b[22;0t\x1b]2;vim file\x07");
+    assert_eq!(g.title, "vim file");
+    feed(&mut g, "\x1b[23;0t");
+    assert_eq!(g.title, "shell");
+    assert_eq!(ask(&mut g, "\x1b[21t"), "", "the title is never read back");
+    // Sizes: cells, a cell in pixels, the text area in pixels.
+    g.cell_px = (9, 18);
+    assert_eq!(ask(&mut g, "\x1b[18t"), "\x1b[8;6;40t");
+    assert_eq!(ask(&mut g, "\x1b[16t"), "\x1b[6;18;9t");
+    assert_eq!(ask(&mut g, "\x1b[14t"), "\x1b[4;108;360t");
+    // Pixel mouse reports, a mode it has now.
+    assert_eq!(ask(&mut g, "\x1b[?1016$p"), "\x1b[?1016;2$y");
+    feed(&mut g, "\x1b[?1016h");
+    assert!(g.mouse_pixels);
+}

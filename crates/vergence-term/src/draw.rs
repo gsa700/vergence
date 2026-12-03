@@ -11,7 +11,7 @@ use vergence_text::{FaceId, Fonts};
 use vergence_ui::Frame;
 use vergence_ui::bar::{self, BAR_H, Layout};
 
-use crate::grid::{Color as CellColor, Underline};
+use crate::grid::{Color as CellColor, CursorStyle, Underline};
 use crate::palette::{Palette, readable_cached};
 use crate::session::{NEWS_DRAW, Screen, Tab, lock};
 use crate::settings::CursorShape;
@@ -119,6 +119,9 @@ impl Terminal {
         // The tabs behind are fitted as well, whenever the window's or the cells'
         // size changes: a program in a tab nobody is looking at is told its real
         // size all the same (it was left at the size it started with until shown).
+        // A cell in the monitor's pixels, for programs that ask (size reports, TIOCGWINSZ).
+        self.px_scale = frame.scale;
+        let cell_px = ((cw * frame.scale).round() as u16, (ch * frame.scale).round() as u16);
         let fitted = (frame.width, frame.height, cw, ch);
         if self.fitted != fitted {
             self.fitted = fitted;
@@ -127,7 +130,7 @@ impl Terminal {
                 for (id, area) in tab.tree.layout(room).0 {
                     if let Some(session) = tab.session(id) {
                         let (cols, rows) = fit(area.w, area.h);
-                        session.fit(&mut lock(&session.screen), cols, rows);
+                        session.fit(&mut lock(&session.screen), cols, rows, cell_px);
                     }
                 }
             }
@@ -185,7 +188,7 @@ impl Terminal {
             let s = &mut *guard;
             // The terminal's grid follows its room, and its program is told.
             let (cols, rows) = fit(area.w, area.h);
-            session.fit(s, cols, rows);
+            session.fit(s, cols, rows, cell_px);
             if active && let Some((up, col)) = scroll_edge {
                 s.scroll_by(if up { 1 } else { -1 });
                 let row = s.top_line() + if up { 0 } else { s.grid.rows - 1 };
@@ -543,25 +546,33 @@ fn draw_pane(
     let cursor_row = cy + s.scroll;
     if cursor_visible && cursor_row < s.grid.rows {
         let at = Rect::new(left + cx as f32 * cw, first + cursor_row as f32 * ch, cw, ch);
-        // Its shape as the settings say: a block, a bar before the cell, a line under it.
-        let shape = match look.cursor {
+        // Its shape as the settings say, or as the program asked (DECSCUSR): a
+        // block, a bar before the cell, a line under it. A steady one asked for
+        // never blinks; a blinking one blinks where the setting lets it.
+        let (kind, on) = match s.grid.cursor_style {
+            Some((style, blinks)) => (
+                match style {
+                    CursorStyle::Block => CursorShape::Block,
+                    CursorStyle::Underline => CursorShape::Underline,
+                    CursorStyle::Bar => CursorShape::Bar,
+                },
+                !blinks || look.cursor_on,
+            ),
+            None => (look.cursor, look.cursor_on),
+        };
+        let shape = match kind {
             CursorShape::Block => at,
             CursorShape::Bar => Rect::new(at.x, at.y, 2.0, at.h),
             CursorShape::Underline => Rect::new(at.x, at.y + at.h - 2.0, at.w, 2.0),
         };
         if look.keyboard {
-            if look.cursor_on {
+            if on {
                 scene.fill(
                     shape,
-                    Color::rgba(
-                        p.accent.r,
-                        p.accent.g,
-                        p.accent.b,
-                        if look.cursor == CursorShape::Block { 178 } else { 230 },
-                    ),
+                    Color::rgba(p.accent.r, p.accent.g, p.accent.b, if kind == CursorShape::Block { 178 } else { 230 }),
                 );
             }
-        } else if look.cursor == CursorShape::Block {
+        } else if kind == CursorShape::Block {
             scene.stroke(at, 0.0, 1.0, p.accent);
         } else {
             scene.fill(shape, Color::rgba(p.accent.r, p.accent.g, p.accent.b, 140));

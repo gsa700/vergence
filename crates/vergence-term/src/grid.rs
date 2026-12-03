@@ -44,6 +44,14 @@ pub struct Style {
     pub blink: bool,
 }
 
+/// A cursor shape a program may ask for (DECSCUSR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorStyle {
+    Block,
+    Underline,
+    Bar,
+}
+
 /// The colors a program may ask for (OSC 10, 11, 12 and 4): the theme's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Colors {
@@ -222,6 +230,18 @@ pub struct Grid {
     pen_link: u16,
     /// A bell (BEL) since the window last looked.
     pub bell: bool,
+    /// The cursor's shape a program asked for (DECSCUSR): None for the
+    /// terminal's setting; else block, underline or bar, and whether it
+    /// blinks (a steady one never does; a blinking one blinks where the
+    /// setting lets the cursor blink).
+    pub cursor_style: Option<(CursorStyle, bool)>,
+    /// Titles saved by CSI 22 t, put back by CSI 23 t (at most 10).
+    titles: Vec<String>,
+    /// A cell's size in pixels, as the window draws it (size reports, the
+    /// pixel mouse mode, TIOCGWINSZ).
+    pub cell_px: (u16, u16),
+    /// Mouse reports in pixels (1016, with SGR's form) rather than cells.
+    pub mouse_pixels: bool,
     /// The kitty keyboard protocol's flags each screen's programs pushed
     /// (keys.rs), the main screen's and the alternate's: the top is in use.
     kitty: [Vec<u8>; 2],
@@ -337,6 +357,10 @@ impl Grid {
             pen_link: 0,
             bell: false,
             kitty: [Vec::new(), Vec::new()],
+            cursor_style: None,
+            titles: Vec::new(),
+            cell_px: (0, 0),
+            mouse_pixels: false,
             mouse: MouseMode::Off,
             mouse_sgr: false,
             title: String::new(),
@@ -506,6 +530,7 @@ impl Grid {
             1003 => on(self.mouse == MouseMode::Motion),
             1004 => on(self.focus_events),
             1006 => on(self.mouse_sgr),
+            1016 => on(self.mouse_pixels),
             1007 => on(self.alt_scroll),
             2004 => on(self.bracketed_paste),
             2026 => on(self.frozen.is_some()),
@@ -807,6 +832,7 @@ impl Grid {
                     }
                 }
                 (true, 1006) => self.mouse_sgr = on,
+                (true, 1016) => self.mouse_pixels = on,
                 _ => {}
             }
         }
@@ -896,8 +922,23 @@ impl Perform for Grid {
             self.out.extend_from_slice(format!("\x1b[{q}{mode};{state}$y").as_bytes());
             return;
         }
+        if intermediates == b" " && last == 'q' && private.is_none() {
+            // DECSCUSR: 0 the terminal's own; 1-6 block, underline, bar, each
+            // blinking (odd) or steady (even).
+            self.cursor_style = match raw(0) {
+                1 => Some((CursorStyle::Block, true)),
+                2 => Some((CursorStyle::Block, false)),
+                3 => Some((CursorStyle::Underline, true)),
+                4 => Some((CursorStyle::Underline, false)),
+                5 => Some((CursorStyle::Bar, true)),
+                6 => Some((CursorStyle::Bar, false)),
+                _ => None,
+            };
+            self.dirty = true;
+            return;
+        }
         if !intermediates.is_empty() {
-            return; // DECSCUSR (cursor shape) and the like: not yet.
+            return;
         }
         let private_q = private == Some(b'?');
         match last {
@@ -1019,6 +1060,33 @@ impl Perform for Grid {
                     self.cx = self.cx.saturating_sub(1) / 8 * 8;
                 }
             }
+            // Window operations: the title saved and put back (22, 23), and the
+            // sizes asked for (14 the text area in pixels, 16 a cell, 18 the
+            // text area in cells). Reading the title back (21) is refused, as
+            // in most terminals: a title a program set could be typed back.
+            't' if private.is_none() => match raw(0) {
+                22 => {
+                    if self.titles.len() == 10 {
+                        self.titles.remove(0);
+                    }
+                    self.titles.push(self.title.clone());
+                }
+                23 => {
+                    if let Some(t) = self.titles.pop() {
+                        self.title = t;
+                    }
+                }
+                14 => {
+                    let (w, h) = (self.cell_px.0 as usize * self.cols, self.cell_px.1 as usize * self.rows);
+                    self.out.extend_from_slice(format!("\x1b[4;{h};{w}t").as_bytes());
+                }
+                16 => {
+                    let (w, h) = self.cell_px;
+                    self.out.extend_from_slice(format!("\x1b[6;{h};{w}t").as_bytes());
+                }
+                18 => self.out.extend_from_slice(format!("\x1b[8;{};{}t", self.rows, self.cols).as_bytes()),
+                _ => {}
+            },
             // XTVERSION: the terminal's name and version.
             'q' if private == Some(b'>') => self
                 .out
@@ -1043,7 +1111,7 @@ impl Perform for Grid {
             'c' if private == Some(b'>') => self.out.extend_from_slice(b"\x1b[>1;10;0c"),
             _ => {}
         }
-        if !matches!(last, 'm' | 'n' | 'c' | 's' | 'b' | 'q') {
+        if !matches!(last, 'm' | 'n' | 'c' | 's' | 'b' | 'q' | 't') {
             self.wrap_next = false;
         }
         self.dirty = true;
@@ -1083,9 +1151,9 @@ impl Perform for Grid {
             }
             b'c' => {
                 let (c, r) = (self.cols, self.rows);
-                let title = std::mem::take(&mut self.title);
+                let (title, cell_px) = (std::mem::take(&mut self.title), self.cell_px);
                 *self = Grid::new(c, r);
-                self.title = title;
+                (self.title, self.cell_px) = (title, cell_px);
             }
             _ => {}
         }

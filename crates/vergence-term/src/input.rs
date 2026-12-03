@@ -111,7 +111,11 @@ impl Terminal {
             // Shift+Return was once a plain Return here.
             sym::RETURN | KP_ENTER if (m.shift || m.alt) && !m.ctrl => return Some(b"\x1b\r".to_vec()),
             sym::RETURN | KP_ENTER => return Some(b"\r".to_vec()),
-            sym::BACKSPACE => return Some(if m.ctrl { vec![0x08] } else { vec![0x7f] }),
+            // Alt+Backspace: Escape then the key, a word back in shells and Claude Code.
+            sym::BACKSPACE => {
+                let key = if m.ctrl { 0x08 } else { 0x7f };
+                return Some(if m.alt { vec![0x1b, key] } else { vec![key] });
+            }
             sym::TAB => return Some(if m.shift { b"\x1b[Z".to_vec() } else { b"\t".to_vec() }),
             BACK_TAB => return Some(b"\x1b[Z".to_vec()),
             sym::ESCAPE => return Some(vec![0x1b]),
@@ -490,6 +494,11 @@ impl Terminal {
                     let n = self.tabs.len().max(1);
                     return self
                         .show_tab(if forward { (self.shown + 1) % n } else { (self.shown + n - 1) % n }, window);
+                }
+                // Shift+Insert pastes, as it has in terminals for decades.
+                const INSERT: u32 = 0xff63;
+                if *key == INSERT && m.shift && !m.ctrl && !m.alt {
+                    return window.paste();
                 }
                 // Ctrl+V pastes, with Shift or without (toolkit milestone 1). The control
                 // character it used to send (the shell's "take the next key as it is") is

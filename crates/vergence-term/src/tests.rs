@@ -77,6 +77,7 @@ fn keys_send_what_xterm_sends() {
     assert_eq!(k(sym::RETURN, None, ctrl), Some(b"\r".to_vec()));
     assert_eq!(k(sym::BACKSPACE, None, NONE), Some(vec![0x7f]));
     assert_eq!(k(sym::BACKSPACE, None, ctrl), Some(vec![0x08]));
+    assert_eq!(k(sym::BACKSPACE, None, alt), Some(vec![0x1b, 0x7f]), "Alt+Backspace: a word back");
     assert_eq!(k(sym::TAB, None, Modifiers { shift: true, ..NONE }), Some(b"\x1b[Z".to_vec()));
     assert_eq!(k(sym::UP, None, NONE), Some(b"\x1b[A".to_vec()));
     assert_eq!(Terminal::key_bytes(sym::UP, None, NONE, true), Some(b"\x1bOA".to_vec()), "application cursor keys");

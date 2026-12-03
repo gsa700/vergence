@@ -129,7 +129,7 @@ impl Terminal {
     /// event was the program's.
     pub(crate) fn report(&mut self, id: u64, area: Rect, action: mouse::Action, x: f32, y: f32, m: Modifiers) -> bool {
         let Some(cell) = self.cell() else { return false };
-        let last = self.reported_cell;
+        let (last, scale) = (self.reported_cell, self.px_scale);
         let Some(session) = self.session_mut(id) else { return false };
         let s = lock(&session.screen);
         if s.grid.mouse == MouseMode::Off || s.scroll > 0 {
@@ -137,6 +137,11 @@ impl Terminal {
             return false;
         }
         let at = s.screen_cell(x, y, area, cell);
+        // In pixels (1016, SGR's form) the position is the pointer's own in the
+        // text area, counted from 0 at its top left corner.
+        let pixels = s.grid.mouse_pixels && s.grid.mouse_sgr;
+        let px = |v: f32| (v.max(0.0) * scale).round() as usize;
+        let at = if pixels { (px(x - area.x - PAD), px(y - area.y - PAD)) } else { at };
         if matches!(action, mouse::Action::Motion(_)) && last == Some((id, at)) {
             return true;
         }

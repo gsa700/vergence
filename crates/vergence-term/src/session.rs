@@ -471,18 +471,21 @@ impl Session {
         }
     }
 
-    /// Makes the terminal's grid cols x rows, if it is not, and tells its program.
-    pub(crate) fn fit(&self, s: &mut Screen, cols: usize, rows: usize) {
-        if (cols, rows) == (s.grid.cols, s.grid.rows) {
+    /// Makes the terminal's grid cols x rows, if it is not, and tells its
+    /// program, with the text area's size in pixels (cells of `cell_px`).
+    pub(crate) fn fit(&self, s: &mut Screen, cols: usize, rows: usize, cell_px: (u16, u16)) {
+        if (cols, rows, cell_px) == (s.grid.cols, s.grid.rows, s.grid.cell_px) {
             return;
         }
+        s.grid.cell_px = cell_px;
         if cols != s.grid.cols {
             // Lines are cut or padded: the selection's cells are not what they were.
             s.selection = None;
         }
         s.grid.resize(cols, rows);
         s.clamp_scroll();
-        self.pty.resize(cols as u16, rows as u16);
+        let px = |n: usize, c: u16| (n * c as usize).min(u16::MAX as usize) as u16;
+        self.pty.resize(cols as u16, rows as u16, (px(cols, cell_px.0), px(rows, cell_px.1)));
     }
 }
 

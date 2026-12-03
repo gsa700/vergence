@@ -228,6 +228,9 @@ struct Terminal {
     fits: (usize, usize),
     /// The window's and the cells' sizes the tabs behind were last fitted to.
     fitted: (f32, f32, f32, f32),
+    /// Pixels to the point on the window's monitor at the last frame (the
+    /// pixel mouse mode, 1016).
+    px_scale: f32,
     hover: Option<Part>,
     /// The pane whose scroll bar the pointer is over (it is drawn wide).
     bar_near: Option<u64>,
@@ -382,6 +385,7 @@ impl Terminal {
             height: 520.0,
             fits: (80, 24),
             fitted: (0.0, 0.0, 0.0, 0.0),
+            px_scale: 1.0,
             hover: None,
             bar_near: None,
             over: None,

@@ -103,7 +103,7 @@ impl Pty {
         // launcher that called setsid), opening the slave would make it OUR
         // controlling terminal, and the shell's TIOCSCTTY would then fail (EPERM).
         let slave = std::fs::OpenOptions::new().read(true).write(true).custom_flags(O_NOCTTY).open(&name)?;
-        set_size(fd, cols, rows);
+        set_size(fd, cols, rows, (0, 0));
         let mut cmd = Command::new(program);
         // Where it starts: a restored tab's directory, if it is still there.
         if let Some(dir) = cwd.filter(|d| std::path::Path::new(d).is_dir()) {
@@ -185,8 +185,10 @@ impl Pty {
         let _ = self.master.write_all(bytes);
     }
 
-    pub fn resize(&self, cols: u16, rows: u16) {
-        set_size(self.master.as_raw_fd(), cols, rows);
+    /// The size the program is told: cells, and the text area in pixels
+    /// (0 where not known), as TIOCGWINSZ reads it.
+    pub fn resize(&self, cols: u16, rows: u16, px: (u16, u16)) {
+        set_size(self.master.as_raw_fd(), cols, rows, px);
     }
 }
 
@@ -197,8 +199,8 @@ impl Drop for Pty {
     }
 }
 
-fn set_size(fd: i32, cols: u16, rows: u16) {
-    let ws = Winsize { rows, cols, xpixel: 0, ypixel: 0 };
+fn set_size(fd: i32, cols: u16, rows: u16, (xpixel, ypixel): (u16, u16)) {
+    let ws = Winsize { rows, cols, xpixel, ypixel };
     unsafe { ioctl(fd, TIOCSWINSZ, &ws as *const Winsize) };
 }
 
