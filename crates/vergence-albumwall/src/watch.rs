@@ -11,7 +11,7 @@
 //! here (FreeBSD for now: kqueue needs a descriptor per folder), and also
 //! when the window comes to the front (simple on purpose: enough for a library that changes now and then).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -110,7 +110,7 @@ mod imp {
             .then(|| i64::from_ne_bytes(buf[..8].try_into().unwrap_or([0; 8])))
     }
 
-    fn add(fd: i32, dir: &Path, watched: &mut std::collections::HashMap<i32, PathBuf>) -> bool {
+    fn add(fd: i32, dir: &Path, watched: &mut std::collections::HashMap<i32, std::path::PathBuf>) -> bool {
         let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else { return true };
         // SAFETY: inotify_add_watch(2) on our descriptor with a valid C string.
         let wd = unsafe { inotify_add_watch(fd, c.as_ptr(), MASK) };
@@ -123,7 +123,7 @@ mod imp {
 
     /// `dir` and every folder under it watched (hidden ones skipped, links
     /// not followed, as the scan does). False if the watches ran out.
-    fn add_tree(fd: i32, dir: &Path, watched: &mut std::collections::HashMap<i32, PathBuf>) -> bool {
+    fn add_tree(fd: i32, dir: &Path, watched: &mut std::collections::HashMap<i32, std::path::PathBuf>) -> bool {
         let mut todo = vec![dir.to_path_buf()];
         while let Some(d) = todo.pop() {
             if watched.len() >= MOST_FOLDERS || !add(fd, &d, watched) {
