@@ -27,6 +27,11 @@
 // draws everything afresh. Apps cannot ask to keep the screens on yet: that
 // arrives with the session bus's inhibit (whitepaper §6.8).
 //
+// While the lock screen shows, the screens go off after LOCKED_SCREENS_OFF
+// without input (or the setting's time, if shorter): woken to the lock and
+// left there, they go dark again soon, as macOS's do, rather than after the
+// whole idle time. Typing at the lock is input, so trying to log in keeps them on.
+//
 // Both files are re-read within a second of a change (settings.rs), so the
 // settings app's choices apply live. Nothing here runs in a nested session.
 
@@ -44,6 +49,9 @@ use smithay::{
 };
 
 use crate::state::Server;
+
+/// The screens' idle time while the lock screen shows.
+const LOCKED_SCREENS_OFF: Duration = Duration::from_secs(30);
 use crate::wake::InsertMarked;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,8 +266,18 @@ impl Server {
         {
             self.lock_for_idle("the screens went off, and the grace passed");
         }
-        if !screens_off.is_zero() && !self.energy.screens_off && idle >= screens_off {
-            tracing::info!("energy: no input for {}; screens off", minutes(idle));
+        // At the lock screen: dark again soon (LOCKED_SCREENS_OFF).
+        let screens_off_now = if self.lock.on {
+            if screens_off.is_zero() { LOCKED_SCREENS_OFF } else { screens_off.min(LOCKED_SCREENS_OFF) }
+        } else {
+            screens_off
+        };
+        if !screens_off_now.is_zero() && !self.energy.screens_off && idle >= screens_off_now {
+            tracing::info!(
+                "energy: no input for {}{}; screens off",
+                minutes(idle),
+                if self.lock.on { " at the lock screen" } else { "" }
+            );
             // Locked first (VDM milestone 1): the screens come back to the lock;
             // or, with a grace set, once it has passed (below).
             if c.lock_on_screens_off && c.lock_grace.is_zero() {
