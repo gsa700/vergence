@@ -323,6 +323,10 @@ struct Navigate {
     mark_item: Option<u64>,
     /// Save As dialogs' answers.
     picked: Picked,
+    /// Addresses another start of Navigate handed over (opened as tabs here),
+    /// and the socket they come in on, until its thread is started (handoff).
+    handed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    listener: Option<std::os::unix::net::UnixListener>,
     press_at: (f32, f32),
     /// The front page is fullscreen: the window is, showing the page alone.
     fullscreen: bool,
@@ -392,6 +396,8 @@ impl Navigate {
             mark_lines: Vec::new(),
             mark_item: None,
             picked: Default::default(),
+            handed: Default::default(),
+            listener: None,
             press_at: (0.0, 0.0),
             fullscreen: false,
             fullscreen_tab: 0,
@@ -1861,7 +1867,7 @@ impl Navigate {
         let page = web.facts().uri;
         let new_window = |uri: &str| {
             if let Ok(me) = std::env::current_exe() {
-                let _ = std::process::Command::new(me).arg(uri).spawn();
+                let _ = std::process::Command::new(me).args([handoff::NEW_WINDOW, uri]).spawn();
             }
         };
         // A download to ask the service for: what it is for, and its address.
@@ -2759,6 +2765,305 @@ impl Program for Navigate {
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
+        // Addresses another start handed over: each a new tab in front, the window brought forward.
+        let handed: Vec<String> = std::mem::take(&mut *self.handed.lock().unwrap_or_else(|e| e.into_inner()));
+        for uri in &handed {
+            self.open_tab(Some(uri));
+        }
+        if !handed.is_empty() {
+            window.activate();
+        }
+        self.woken_pages(window) || !handed.is_empty()
+    }
+
+    /// Protection's panel closes when the window lets go of the keyboard
+    /// (a click in the page, another window), as a menu would, and at a
+    /// click anywhere in the window but the panel and the shield.
+    fn saw(&mut self, input: &Input) {
+        // Where the last press was: a bookmarks toolbar folder's menu opens there.
+        if let Input::Button { pressed: true, x, y, .. } = input {
+            self.press_at = (*x, *y);
+        }
+        match input {
+            // Closed in the state alone, the panel stayed drawn until something
+            // else made the view again: it is made again now.
+            // The mouse's side buttons over the start page (the page's own
+            // are the page's): Forward to the page kept behind it.
+            Input::Button { button: vergence_ui::Button::Other(0x114), pressed: true, .. }
+                if self.front_tab().is_some_and(|t| t.start && t.start_ahead) =>
+            {
+                self.side_forward = true;
+            }
+            // Where a right click was: a menu it opens is put there.
+            Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } => {
+                self.right_at = (*x, *y);
+            }
+            Input::Focus(false) if self.panel => {
+                self.panel = false;
+                self.site_panel = false;
+                self.panel_closed = true;
+            }
+            Input::Button { pressed: true, x, y, .. } if self.editing.is_some() => {
+                let (w, bar) = (self.size.0, self.top.get() + self.glass_h());
+                let under = *y >= bar && *x >= w - 10.0 - PANEL_W && *x <= w - 10.0;
+                if !under {
+                    self.close_editor(true);
+                    if *y < bar {
+                        self.editing_closed_at = Some(std::time::Instant::now());
+                    }
+                    self.panel_closed = true;
+                }
+            }
+            Input::Button { pressed: true, x, y, .. } if self.panel => {
+                let (w, bar) = (self.size.0, self.top.get() + BAR_H);
+                let shield_x = w - start::SHIELD_FROM_RIGHT;
+                let on_shield = *y < bar && (*x - shield_x).abs() <= TOOL / 2.0;
+                let under = *y >= bar && *x >= w - 10.0 - PANEL_W && *x <= w - 10.0;
+                if !on_shield && !under {
+                    self.panel = false;
+                    self.site_panel = false;
+                    self.panel_closed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
+    fn timer(&mut self, id: u64, window: &mut Window) -> bool {
+        if id == timer::UNLOAD {
+            self.unload_armed = false;
+            self.look_to_unload();
+            self.arm_unload(window);
+            return false;
+        }
+        if id == timer::KEEP {
+            let _ = self.keep(false);
+            return false;
+        }
+        matches!(id, timer::ALLOW | timer::NOTICE | timer::WARNING)
+    }
+
+    fn saw_changed(&mut self) -> bool {
+        if std::mem::take(&mut self.side_forward) {
+            self.go_forward();
+            return true;
+        }
+        std::mem::take(&mut self.panel_closed)
+    }
+
+    fn waker(&mut self, waker: vergence_widgets::Waker) {
+        if let Some(l) = self.listener.take() {
+            handoff::listen(l, self.handed.clone(), waker.clone());
+        }
+        self.library.borrow_mut().browser = Some(waker.clone());
+        self.link.borrow_mut().browser = Some(waker);
+    }
+
+    fn session_ending(&mut self) {
+        self.ending = Some(std::time::Instant::now());
+        let _ = self.keep(true);
+    }
+
+    /// Closed by the person: the next start is a new tab, not these.
+    fn closed(&mut self) {
+        if !vergence_widgets::session::ending(self.ending)
+            && let Some(p) = session_path()
+        {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Its bar in its own style, so the glass and what stands on it agree.
+    fn bar_style(&self) -> Option<vergence_ui::BarStyle> {
+        Some(if self.theme().dark { vergence_ui::BarStyle::Dark } else { vergence_ui::BarStyle::Light })
+    }
+
+    fn animating(&self) -> bool {
+        // The throbber; the fullscreen notice's time; a permission bar's Allow
+        // coming alive.
+        self.throb.moving()
+            || self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE)
+            || self.front_tab().and_then(|t| t.asks.first()).is_some_and(|a| a.at.elapsed() < ALLOW_AFTER)
+    }
+
+    fn resized(&mut self, width: f32, height: f32) {
+        self.size = (width, height);
+    }
+
+    fn commands(&self) -> Option<(bool, Vec<C>)> {
+        Some((
+            false,
+            vec![
+                C::role(cmd::NEW_TAB, Role::NewTab).featured(),
+                C::role(cmd::NEW_WINDOW, Role::NewWindow).featured(),
+                C::role(cmd::CLOSE_TAB, Role::CloseTab),
+                // Both of the usual keys, where Navigate has the keyboard or a
+                // page does.
+                C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab) },
+                C { keys: "Ctrl+Page Up, Ctrl+Shift+Tab".into(), ..C::role(cmd::PREVIOUS_TAB, Role::PreviousTab) },
+                C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
+                C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
+                C::own(cmd::WATCH, "View", "Watch This Page", ""),
+                C::own(cmd::BOOKMARK, "View", "Bookmark This Page", "Ctrl+D"),
+                C::own(cmd::LIBRARY, "View", "Bookmarks", "Ctrl+Shift+O").featured(),
+                C::own(cmd::HISTORY, "View", "History", "Ctrl+H").featured(),
+                C::role(cmd::ZOOM_IN, Role::ZoomIn),
+                C::role(cmd::ZOOM_OUT, Role::ZoomOut),
+                C::role(cmd::ZOOM_RESET, Role::ZoomReset),
+                C::role(cmd::SETTINGS, Role::Settings),
+                C::role(cmd::FULLSCREEN, Role::FullScreen),
+                C::role(cmd::ABOUT, Role::About),
+            ],
+        ))
+    }
+
+    fn command(&mut self, id: u32, window: &mut Window) {
+        match id {
+            cmd::NEW_TAB => self.open_tab(None),
+            cmd::CLOSE_TAB => self.close_tab(self.front, window),
+            cmd::OPEN_PAGE => {
+                if let Some((_, uri)) = self.page_menu.take() {
+                    let front = self.front;
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
+                        tab.leave_start();
+                        tab.web.load(&uri);
+                        tab.web.take_keys(true);
+                    }
+                    self.show_front_address();
+                }
+            }
+            cmd::OPEN_PAGE_TAB => {
+                if let Some((_, uri)) = self.page_menu.take() {
+                    self.open_tab(Some(&uri));
+                }
+            }
+            cmd::REMOVE_BRANCH => {
+                if let Some((trail, uri)) = self.page_menu.take()
+                    && let Some(t) = self.front_tab()
+                {
+                    t.web.remove_branch(trail, &uri);
+                    t.web.trails(&self.trail_query);
+                }
+            }
+            cmd::BOOKMARK => self.star(),
+            cmd::MARK_OPEN_TAB => {
+                let uri = self.mark_item.take().and_then(|id| {
+                    self.front_tab().and_then(|t| t.web.facts().bookmarks?.get(id).map(|b| b.uri.clone()))
+                });
+                if let Some(uri) = uri {
+                    self.open_tab(Some(&uri));
+                }
+            }
+            cmd::MARK_EDIT => {
+                if let Some(id) = self.mark_item.take() {
+                    self.open_editor(id);
+                }
+            }
+            cmd::MARK_REMOVE => {
+                if let Some(id) = self.mark_item.take()
+                    && let Some(t) = self.front_tab()
+                {
+                    t.web.remove_bookmark(id);
+                }
+            }
+            id if id >= cmd::MARK_LINES => match self.mark_lines.get((id - cmd::MARK_LINES) as usize).cloned() {
+                Some(MarkChoice::Open(uri)) => self.open_here(&uri),
+                Some(MarkChoice::Folder(folder)) => self.mark_menu(folder, window),
+                None => {}
+            },
+            cmd::NEXT_TAB => self.step_tab(1),
+            cmd::PREVIOUS_TAB => self.step_tab(-1),
+            cmd::NEW_WINDOW => {
+                if let Ok(me) = std::env::current_exe() {
+                    let _ = std::process::Command::new(me).arg(handoff::NEW_WINDOW).spawn();
+                }
+            }
+            cmd::RELOAD => {
+                if let Some(t) = self.front_tab() {
+                    t.web.reload();
+                }
+            }
+            // F11 (and Escape's command while a page holds the keyboard): out
+            // of a page's fullscreen.
+            cmd::FULLSCREEN => {
+                if self.fullscreen {
+                    if let Some(t) = self.front_tab() {
+                        t.web.leave_fullscreen();
+                    }
+                    self.set_fullscreen(false, window);
+                }
+            }
+            cmd::ZOOM_IN => self.zoom_front(Some(true)),
+            cmd::ZOOM_OUT => self.zoom_front(Some(false)),
+            cmd::ZOOM_RESET => self.zoom_front(None),
+            cmd::WATCH => {
+                if let Some(t) = self.front_tab().filter(|t| !t.start) {
+                    t.web.watch(false);
+                }
+            }
+            cmd::ADDRESS => {
+                if let Some(t) = self.front_tab() {
+                    t.web.take_keys(false);
+                }
+                self.to_address = true;
+            }
+            // One settings window: asked again while open, nothing more opens.
+            cmd::LIBRARY | cmd::HISTORY => {
+                if !self.library.borrow().open {
+                    self.library.borrow_mut().start_on_history = id == cmd::HISTORY;
+                    let l = library::Library::new(self.library.clone(), self.theme());
+                    window.open_window(vergence_widgets::window(l));
+                }
+            }
+            cmd::SETTINGS => {
+                if !self.link.borrow().open {
+                    let s = settings::Settings::new(self.link.clone(), self.theme());
+                    window.open_window(vergence_widgets::window(s));
+                }
+            }
+            cmd::ABOUT => {
+                let about = vergence_widgets::about::About::new(
+                    APP_ID,
+                    NAME,
+                    env!("CARGO_PKG_VERSION"),
+                    "Vergence's web browser: pages shown by vergence-web, WebKit kept out of the browser itself.",
+                    self.theme(),
+                );
+                window.open_window(vergence_widgets::window(about));
+            }
+            _ => {}
+        }
+        self.check_fullscreen(window);
+        self.show_front();
+        window.redraw();
+    }
+
+    fn style(&self) -> vergence_ui::Style {
+        let top = self.top.get();
+        vergence_ui::Style {
+            min: (480.0, 360.0),
+            // Known once the view has been built for the bar's height; none
+            // while a page is fullscreen (nothing over it to frost).
+            // While the fullscreen notice shows, one point: with any glass the
+            // server draws the window's pages behind its picture (else in
+            // front, and the notice would be hidden under the page).
+            glass: if self.fullscreen {
+                if self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE) { 1.0 } else { 0.0 }
+            } else if top > 0.0 {
+                (top + self.glass_h()) as f64
+            } else {
+                0.0
+            },
+            ..Default::default()
+        }
+    }
+}
+
+impl Navigate {
+    /// What the pages and the web service said since the last look (the
+    /// Program's woken, after what another start handed over).
+    fn woken_pages(&mut self, window: &mut Window) -> bool {
         let mut close = Vec::new();
         let mut open = Vec::new();
         let mut dialogs = Vec::new();
@@ -3070,296 +3375,102 @@ impl Program for Navigate {
         window.redraw();
         true
     }
-
-    /// Protection's panel closes when the window lets go of the keyboard
-    /// (a click in the page, another window), as a menu would, and at a
-    /// click anywhere in the window but the panel and the shield.
-    fn saw(&mut self, input: &Input) {
-        // Where the last press was: a bookmarks toolbar folder's menu opens there.
-        if let Input::Button { pressed: true, x, y, .. } = input {
-            self.press_at = (*x, *y);
-        }
-        match input {
-            // Closed in the state alone, the panel stayed drawn until something
-            // else made the view again: it is made again now.
-            // The mouse's side buttons over the start page (the page's own
-            // are the page's): Forward to the page kept behind it.
-            Input::Button { button: vergence_ui::Button::Other(0x114), pressed: true, .. }
-                if self.front_tab().is_some_and(|t| t.start && t.start_ahead) =>
-            {
-                self.side_forward = true;
-            }
-            // Where a right click was: a menu it opens is put there.
-            Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } => {
-                self.right_at = (*x, *y);
-            }
-            Input::Focus(false) if self.panel => {
-                self.panel = false;
-                self.site_panel = false;
-                self.panel_closed = true;
-            }
-            Input::Button { pressed: true, x, y, .. } if self.editing.is_some() => {
-                let (w, bar) = (self.size.0, self.top.get() + self.glass_h());
-                let under = *y >= bar && *x >= w - 10.0 - PANEL_W && *x <= w - 10.0;
-                if !under {
-                    self.close_editor(true);
-                    if *y < bar {
-                        self.editing_closed_at = Some(std::time::Instant::now());
-                    }
-                    self.panel_closed = true;
-                }
-            }
-            Input::Button { pressed: true, x, y, .. } if self.panel => {
-                let (w, bar) = (self.size.0, self.top.get() + BAR_H);
-                let shield_x = w - start::SHIELD_FROM_RIGHT;
-                let on_shield = *y < bar && (*x - shield_x).abs() <= TOOL / 2.0;
-                let under = *y >= bar && *x >= w - 10.0 - PANEL_W && *x <= w - 10.0;
-                if !on_shield && !under {
-                    self.panel = false;
-                    self.site_panel = false;
-                    self.panel_closed = true;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
-    fn timer(&mut self, id: u64, window: &mut Window) -> bool {
-        if id == timer::UNLOAD {
-            self.unload_armed = false;
-            self.look_to_unload();
-            self.arm_unload(window);
-            return false;
-        }
-        if id == timer::KEEP {
-            let _ = self.keep(false);
-            return false;
-        }
-        matches!(id, timer::ALLOW | timer::NOTICE | timer::WARNING)
-    }
-
-    fn saw_changed(&mut self) -> bool {
-        if std::mem::take(&mut self.side_forward) {
-            self.go_forward();
-            return true;
-        }
-        std::mem::take(&mut self.panel_closed)
-    }
-
-    fn waker(&mut self, waker: vergence_widgets::Waker) {
-        self.library.borrow_mut().browser = Some(waker.clone());
-        self.link.borrow_mut().browser = Some(waker);
-    }
-
-    fn session_ending(&mut self) {
-        self.ending = Some(std::time::Instant::now());
-        let _ = self.keep(true);
-    }
-
-    /// Closed by the person: the next start is a new tab, not these.
-    fn closed(&mut self) {
-        if !vergence_widgets::session::ending(self.ending)
-            && let Some(p) = session_path()
-        {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-
-    /// Its bar in its own style, so the glass and what stands on it agree.
-    fn bar_style(&self) -> Option<vergence_ui::BarStyle> {
-        Some(if self.theme().dark { vergence_ui::BarStyle::Dark } else { vergence_ui::BarStyle::Light })
-    }
-
-    fn animating(&self) -> bool {
-        // The throbber; the fullscreen notice's time; a permission bar's Allow
-        // coming alive.
-        self.throb.moving()
-            || self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE)
-            || self.front_tab().and_then(|t| t.asks.first()).is_some_and(|a| a.at.elapsed() < ALLOW_AFTER)
-    }
-
-    fn resized(&mut self, width: f32, height: f32) {
-        self.size = (width, height);
-    }
-
-    fn commands(&self) -> Option<(bool, Vec<C>)> {
-        Some((
-            false,
-            vec![
-                C::role(cmd::NEW_TAB, Role::NewTab).featured(),
-                C::role(cmd::NEW_WINDOW, Role::NewWindow).featured(),
-                C::role(cmd::CLOSE_TAB, Role::CloseTab),
-                // Both of the usual keys, where Navigate has the keyboard or a
-                // page does.
-                C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab) },
-                C { keys: "Ctrl+Page Up, Ctrl+Shift+Tab".into(), ..C::role(cmd::PREVIOUS_TAB, Role::PreviousTab) },
-                C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
-                C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
-                C::own(cmd::WATCH, "View", "Watch This Page", ""),
-                C::own(cmd::BOOKMARK, "View", "Bookmark This Page", "Ctrl+D"),
-                C::own(cmd::LIBRARY, "View", "Bookmarks", "Ctrl+Shift+O").featured(),
-                C::own(cmd::HISTORY, "View", "History", "Ctrl+H").featured(),
-                C::role(cmd::ZOOM_IN, Role::ZoomIn),
-                C::role(cmd::ZOOM_OUT, Role::ZoomOut),
-                C::role(cmd::ZOOM_RESET, Role::ZoomReset),
-                C::role(cmd::SETTINGS, Role::Settings),
-                C::role(cmd::FULLSCREEN, Role::FullScreen),
-                C::role(cmd::ABOUT, Role::About),
-            ],
-        ))
-    }
-
-    fn command(&mut self, id: u32, window: &mut Window) {
-        match id {
-            cmd::NEW_TAB => self.open_tab(None),
-            cmd::CLOSE_TAB => self.close_tab(self.front, window),
-            cmd::OPEN_PAGE => {
-                if let Some((_, uri)) = self.page_menu.take() {
-                    let front = self.front;
-                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
-                        tab.leave_start();
-                        tab.web.load(&uri);
-                        tab.web.take_keys(true);
-                    }
-                    self.show_front_address();
-                }
-            }
-            cmd::OPEN_PAGE_TAB => {
-                if let Some((_, uri)) = self.page_menu.take() {
-                    self.open_tab(Some(&uri));
-                }
-            }
-            cmd::REMOVE_BRANCH => {
-                if let Some((trail, uri)) = self.page_menu.take()
-                    && let Some(t) = self.front_tab()
-                {
-                    t.web.remove_branch(trail, &uri);
-                    t.web.trails(&self.trail_query);
-                }
-            }
-            cmd::BOOKMARK => self.star(),
-            cmd::MARK_OPEN_TAB => {
-                let uri = self.mark_item.take().and_then(|id| {
-                    self.front_tab().and_then(|t| t.web.facts().bookmarks?.get(id).map(|b| b.uri.clone()))
-                });
-                if let Some(uri) = uri {
-                    self.open_tab(Some(&uri));
-                }
-            }
-            cmd::MARK_EDIT => {
-                if let Some(id) = self.mark_item.take() {
-                    self.open_editor(id);
-                }
-            }
-            cmd::MARK_REMOVE => {
-                if let Some(id) = self.mark_item.take()
-                    && let Some(t) = self.front_tab()
-                {
-                    t.web.remove_bookmark(id);
-                }
-            }
-            id if id >= cmd::MARK_LINES => match self.mark_lines.get((id - cmd::MARK_LINES) as usize).cloned() {
-                Some(MarkChoice::Open(uri)) => self.open_here(&uri),
-                Some(MarkChoice::Folder(folder)) => self.mark_menu(folder, window),
-                None => {}
-            },
-            cmd::NEXT_TAB => self.step_tab(1),
-            cmd::PREVIOUS_TAB => self.step_tab(-1),
-            cmd::NEW_WINDOW => {
-                if let Ok(me) = std::env::current_exe() {
-                    let _ = std::process::Command::new(me).spawn();
-                }
-            }
-            cmd::RELOAD => {
-                if let Some(t) = self.front_tab() {
-                    t.web.reload();
-                }
-            }
-            // F11 (and Escape's command while a page holds the keyboard): out
-            // of a page's fullscreen.
-            cmd::FULLSCREEN => {
-                if self.fullscreen {
-                    if let Some(t) = self.front_tab() {
-                        t.web.leave_fullscreen();
-                    }
-                    self.set_fullscreen(false, window);
-                }
-            }
-            cmd::ZOOM_IN => self.zoom_front(Some(true)),
-            cmd::ZOOM_OUT => self.zoom_front(Some(false)),
-            cmd::ZOOM_RESET => self.zoom_front(None),
-            cmd::WATCH => {
-                if let Some(t) = self.front_tab().filter(|t| !t.start) {
-                    t.web.watch(false);
-                }
-            }
-            cmd::ADDRESS => {
-                if let Some(t) = self.front_tab() {
-                    t.web.take_keys(false);
-                }
-                self.to_address = true;
-            }
-            // One settings window: asked again while open, nothing more opens.
-            cmd::LIBRARY | cmd::HISTORY => {
-                if !self.library.borrow().open {
-                    self.library.borrow_mut().start_on_history = id == cmd::HISTORY;
-                    let l = library::Library::new(self.library.clone(), self.theme());
-                    window.open_window(vergence_widgets::window(l));
-                }
-            }
-            cmd::SETTINGS => {
-                if !self.link.borrow().open {
-                    let s = settings::Settings::new(self.link.clone(), self.theme());
-                    window.open_window(vergence_widgets::window(s));
-                }
-            }
-            cmd::ABOUT => {
-                let about = vergence_widgets::about::About::new(
-                    APP_ID,
-                    NAME,
-                    env!("CARGO_PKG_VERSION"),
-                    "Vergence's web browser: pages shown by vergence-web, WebKit kept out of the browser itself.",
-                    self.theme(),
-                );
-                window.open_window(vergence_widgets::window(about));
-            }
-            _ => {}
-        }
-        self.check_fullscreen(window);
-        self.show_front();
-        window.redraw();
-    }
-
-    fn style(&self) -> vergence_ui::Style {
-        let top = self.top.get();
-        vergence_ui::Style {
-            min: (480.0, 360.0),
-            // Known once the view has been built for the bar's height; none
-            // while a page is fullscreen (nothing over it to frost).
-            // While the fullscreen notice shows, one point: with any glass the
-            // server draws the window's pages behind its picture (else in
-            // front, and the notice would be hidden under the page).
-            glass: if self.fullscreen {
-                if self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE) { 1.0 } else { 0.0 }
-            } else if top > 0.0 {
-                (top + self.glass_h()) as f64
-            } else {
-                0.0
-            },
-            ..Default::default()
-        }
-    }
 }
 
 fn main() -> std::io::Result<()> {
     // Addresses on the command line, each in a tab; a local path opens as a file.
-    let urls: Vec<String> = std::env::args()
-        .skip(1)
-        .map(|a| match std::fs::canonicalize(&a) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let new_window = args.iter().any(|a| a == handoff::NEW_WINDOW);
+    let urls: Vec<String> = args
+        .iter()
+        .filter(|a| *a != handoff::NEW_WINDOW)
+        .map(|a| match std::fs::canonicalize(a) {
             Ok(p) if !a.contains("://") => format!("file://{}", p.display()),
-            _ => to_uri(&a),
+            _ => to_uri(a),
         })
         .collect();
-    vergence_widgets::run(Navigate::new(urls), (1100, 800))
+    // Something to open, and Navigate already running in this session: it opens them, as
+    // tabs in its window, and this start ends (a new window only when asked for one).
+    if !new_window && !urls.is_empty() && handoff::hand_over(&urls) {
+        return Ok(());
+    }
+    let mut navigate = Navigate::new(urls);
+    navigate.listener = handoff::claim();
+    vergence_widgets::run(navigate, (1100, 800))
+}
+
+/// One Navigate a session takes what is opened from elsewhere (FileView, the
+/// desktop, a link in Terminal): the first window started listens on a socket
+/// of the session's own (in XDG_RUNTIME_DIR, the person's alone); a later start
+/// with addresses hands them over and ends, and they open as tabs there. Its
+/// own New Window starts with NEW_WINDOW and keeps to itself.
+mod handoff {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    pub const NEW_WINDOW: &str = "--new-window";
+    /// At most this much is read from one start (a few addresses).
+    const MOST: u64 = 64 * 1024;
+
+    fn path() -> Option<std::path::PathBuf> {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+        // One a session: a headless test session beside the real one has its own.
+        let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default().replace('/', "_");
+        Some(std::path::Path::new(&dir).join(format!("vergence-navigate-{display}.sock")))
+    }
+
+    /// The addresses handed to the running Navigate; false if none is listening.
+    pub fn hand_over(urls: &[String]) -> bool {
+        let Some(p) = path() else { return false };
+        let Ok(mut s) = UnixStream::connect(&p) else { return false };
+        let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut text = urls.join("\n");
+        text.push('\n');
+        if s.write_all(text.as_bytes()).is_err() || s.shutdown(std::net::Shutdown::Write).is_err() {
+            return false;
+        }
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).is_ok() && answer.trim() == "ok"
+    }
+
+    /// The socket, if no other Navigate holds it (one left by a Navigate that
+    /// ended is taken over).
+    pub fn claim() -> Option<UnixListener> {
+        let p = path()?;
+        if UnixStream::connect(&p).is_ok() {
+            return None;
+        }
+        let _ = std::fs::remove_file(&p);
+        let l = UnixListener::bind(&p).ok()?;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        Some(l)
+    }
+
+    /// Each start's addresses, kept for the window and the window woken.
+    pub fn listen(l: UnixListener, handed: Arc<Mutex<Vec<String>>>, waker: vergence_widgets::Waker) {
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut urls = Vec::new();
+                for line in BufReader::new((&s).take(MOST)).lines() {
+                    let Ok(line) = line else { break };
+                    let u = line.trim();
+                    // Only what Navigate opens: web addresses and files.
+                    if ["http://", "https://", "file://"].iter().any(|p| u.starts_with(p)) && u.len() < 8192 {
+                        urls.push(u.to_string());
+                    }
+                }
+                let ok = !urls.is_empty();
+                if ok {
+                    handed.lock().unwrap_or_else(|e| e.into_inner()).extend(urls);
+                    waker.wake();
+                }
+                let _ = (&s).write_all(if ok { b"ok\n" } else { b"no\n" });
+            }
+        });
+    }
 }
