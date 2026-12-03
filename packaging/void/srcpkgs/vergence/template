@@ -1,11 +1,11 @@
 # Template file for 'vergence'
 pkgname=vergence
-version=0.5.1pre5
+version=0.5.1pre6
 revision=1
 # A lab build after the 0.5.0 release, from a commit: xbps orders
 # 0.5.1pre1 after 0.5.0 and before 0.5.1. GitHub serves a commit's tarball
 # as it serves a tag's.
-_commit=4c7f15e84268330f37b059fd20829b670c3eaf45
+_commit=3b1c29f2f3a56fc0dda0b903f8c947293f9c99be
 build_style=cargo
 hostmakedepends="pkg-config"
 makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
@@ -21,11 +21,12 @@ depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh
 short_desc="Desktop with its own display server, toolkit and applications"
 maintainer="David Erickson <gsa700@gmail.com>"
 # The code is Apache-2.0 OR GPL-2.0-or-later; the AAC helper GPL-2.0-or-later
-# alone (FAAD2's code); the fonts OFL-1.1; the spelling list SCOWL's own.
-license="Apache-2.0 OR GPL-2.0-or-later, GPL-2.0-or-later, OFL-1.1, custom:SCOWL"
+# alone (FAAD2's code); the fonts OFL-1.1; the spelling list SCOWL's own;
+# the character tables Unicode's.
+license="Apache-2.0 OR GPL-2.0-or-later, GPL-2.0-or-later, OFL-1.1, custom:SCOWL, Unicode-3.0"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=c8b0b651f54b18845fbbc4675460dcc70e094972dd13f61bd9c412396aa13a9e
+checksum=323962f0c3c21387c1ed1073413c5f748a3957464fd9a5c17fa880a5a7a0ecae
 
 # The login screen's account: owns nothing, logs in nowhere, may use the seat.
 system_accounts="_vdm"
@@ -68,4 +69,5 @@ do_install() {
 	vlicense data/fonts/JetBrainsMono-OFL.txt
 	vlicense data/fonts/Liberation-OFL.txt
 	vlicense data/words/SCOWL-COPYRIGHT.txt
+	vlicense data/unicode/Unicode-LICENSE.txt
 }
