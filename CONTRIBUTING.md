@@ -81,7 +81,7 @@ On Void, Vergence installs as one xbps package, `vergence`, under `/usr`
 (packaging/void/srcpkgs/vergence; docs/packaging.md). The
 package enables nothing, Void's way; afterwards run `sudo vergence-setup`
 once: it enables seatd, vdm, the system bus and polkitd, Wi-Fi and a system
-log, adds you to the seat's group, and asks before each change. Then log out
+log, adds you to the seat's group, listing every change and asking once. Then log out
 and back in, or reboot.
 
 Until the project has a repository of its own, build the package yourself:

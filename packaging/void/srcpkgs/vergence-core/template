@@ -18,10 +18,11 @@ makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel li
 # The font packages are for characters our own fonts lack: symbols
 # programs print in a terminal (Claude Code's ✻ ⏵ ⎿), other scripts,
 # Chinese, Japanese and Korean (the variable CJK package: half the size of
-# the static one), and emoji. A base Void has no fonts at all.
+# the static one), and emoji. A base Void has no fonts at all, and no
+# system log: socklog-void is what vergence-setup enables for vdm's log.
 depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
- noto-fonts-cjk-sans-variable noto-fonts-emoji"
+ noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void"
 short_desc="Vergence's core: its display server, login screen, settings and file manager"
 _apps="vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer"
 maintainer="David Erickson <gsa700@gmail.com>"
@@ -68,6 +69,7 @@ do_install() {
 	done
 	vsv vdm
 	vinstall "${FILESDIR}/50-vdm" 755 etc/zzz.d/suspend
+	vinstall "${FILESDIR}/vergence-setup.sh" 644 etc/profile.d
 	vinstall tools/linux/50-vergence-drives.rules 644 usr/share/polkit-1/rules.d
 	vinstall tools/linux/vergence-i2c.conf 644 usr/lib/modules-load.d
 	vinstall "${FILESDIR}/90-vergence-fonts.conf" 644 usr/share/fontconfig/conf.avail

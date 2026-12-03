@@ -55,18 +55,17 @@ defaults.
 
 ## Try it
 
-**On Void Linux (glibc)**, Vergence is one xbps package. Until it has a
-repository of its own, build it with Void's own tools:
+**On Void Linux (glibc)**, from Vergence's signed package repository. As
+root:
 
-    git clone --depth 1 https://github.com/void-linux/void-packages
-    cd void-packages && ./xbps-src binary-bootstrap
-    git clone https://github.com/gsa700/vergence /tmp/vergence
-    cp -r /tmp/vergence/packaging/void/srcpkgs/vergence srcpkgs/
-    ./xbps-src pkg vergence
-    sudo xbps-install --repository=hostdir/binpkgs vergence
-    sudo vergence-setup     # once: enables seatd, vdm and the rest, asking first
+    echo 'repository=https://gsa700.github.io/vergence-repo/current' > /etc/xbps.d/20-vergence.conf
+    xbps-install -S vergence
+    vergence-setup      # once: lists what it enables (seatd, vdm and the rest), asks once
 
-Then log out and back in, or reboot, and choose Vergence at the login screen.
+xbps asks to import the repository's key the first time: accept it only if
+its fingerprint is `20:9f:56:80:a5:63:e3:f1:dd:71:07:76:fb:a9:f2:02`
+(docs/packaging.md). The login screen starts when the setup is done.
+Updates come with the rest of the system (`xbps-install -Su`).
 
 **From the source** (development, or FreeBSD, whose port comes later):
 
