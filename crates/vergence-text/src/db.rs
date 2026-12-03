@@ -208,7 +208,7 @@ impl FontDb {
             .faces
             .iter()
             .enumerate()
-            .filter(|(i, _)| *i != base)
+            .filter(|(i, e)| *i != base && !sideways(&e.info.family))
             .map(|(i, e)| {
                 let rank = (e.info.monospace != like.monospace) as u32 * 4
                     + (e.info.family.split(' ').next() != Some(foundry)) as u32 * 2
@@ -225,6 +225,13 @@ impl FontDb {
         // Coverage is read from a face's file only when the search reaches it.
         order.into_iter().map(|(_, _, i)| i).find(|i| self.faces[*i].coverage().contains(c))
     }
+}
+
+/// A face whose glyphs are turned for vertical text ("Noto Fangsong KSS
+/// Rotated", "... Vertical"): it covers ideographs, but drawn on their sides,
+/// so it never stands in for upright text.
+fn sideways(family: &str) -> bool {
+    family.split(' ').any(|w| w.eq_ignore_ascii_case("Rotated") || w.eq_ignore_ascii_case("Vertical"))
 }
 
 /// How far a face is from a weight (0 if a variable font can be it exactly).
@@ -401,6 +408,17 @@ mod tests {
         // Box drawing: only one face has it.
         assert_eq!(name(&db, db.fallback('─', mono)).map(|n| n.0), Some("Other Symbols"));
         assert_eq!(db.fallback('漢', mono), None);
+        // Ideographs only in faces turned for vertical text: none, rather than one on its side.
+        let mut turned = self::db();
+        turned.faces.push(entry(Spec {
+            family: "Noto Fangsong KSS Rotated",
+            ranges: &[(0x4e00, 0x9fff)],
+            ..Spec::default()
+        }));
+        turned.faces.push(entry(Spec { family: "Example Vertical", ranges: &[(0x4e00, 0x9fff)], ..Spec::default() }));
+        assert_eq!(turned.fallback('漢', mono), None);
+        turned.faces.push(entry(Spec { family: "Noto Sans CJK JP", ranges: &[(0x4e00, 0x9fff)], ..Spec::default() }));
+        assert_eq!(name(&turned, turned.fallback('漢', mono)).map(|n| n.0), Some("Noto Sans CJK JP"));
         // The base itself is never the answer; its own bold is the nearest other face.
         assert_eq!(name(&db, db.fallback('A', mono)), Some(("Noto Sans Mono", 700, false)));
     }

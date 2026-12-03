@@ -132,7 +132,7 @@ For building: `base-devel pkg-config` and the `-devel` packages of
 `libseat libinput libxkbcommon MesaLib libgbm wayland eudev-libudev
 libdrm`. At run time: `seatd libinput libxkbcommon xkeyboard-config
 mesa-dri mesa-vulkan-intel wayland xorg-server-xwayland (only for X11
-apps, off by default) fontconfig noto-fonts-ttf adwaita-icon-theme
+apps, off by default) fontconfig noto-fonts-ttf noto-fonts-cjk-sans-variable noto-fonts-emoji adwaita-icon-theme
 linux-firmware-intel openbsd-netcat (vctl) xrdb (Xft.dpi for X apps)
 udisks2 polkit`; for screens on an NVIDIA GPU, `mesa-vulkan-nouveau
 vulkan-loader` (install.sh says so when it finds one).

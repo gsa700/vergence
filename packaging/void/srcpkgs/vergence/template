@@ -11,11 +11,13 @@ hostmakedepends="pkg-config"
 makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
  libdrm-devel eudev-libudev-devel wayland-devel wayland-protocols
  fontconfig-devel pam-devel"
-# The two font packages are for characters our own fonts lack: symbols
-# programs print in a terminal (Claude Code's ✻ ⏵ ⎿) and other scripts.
-# A base Void has no fonts at all.
+# The font packages are for characters our own fonts lack: symbols
+# programs print in a terminal (Claude Code's ✻ ⏵ ⎿), other scripts,
+# Chinese, Japanese and Korean (the variable CJK package: half the size of
+# the static one), and emoji. A base Void has no fonts at all.
 depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh
- pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf"
+ pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
+ noto-fonts-cjk-sans-variable noto-fonts-emoji"
 short_desc="Desktop with its own display server, toolkit and applications"
 maintainer="David Erickson <gsa700@gmail.com>"
 # The code is Apache-2.0 OR GPL-2.0-or-later; the AAC helper GPL-2.0-or-later
