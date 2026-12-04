@@ -74,6 +74,25 @@ scenario() {
         printf '%s\n' "$zshrc_before" > "$home/.zshrc"
     fi
 
+    # The person's own lines below the setup's win: those settings show as
+    # theirs, with the line, and no control (nothing in the file changes).
+    if [ -f /usr/share/vergence/zshrc ] && grep -q 'Login shell' "$OUT/tree-start.txt"; then
+        printf 'source /usr/share/vergence/zshrc\nalias rm='"'"'rm -I'"'"'\nalias mkdir='"'"'mkdir -pv'"'"'\nbindkey -A viins main\nfortune | cowsay\n' > "$home/.zshrc"
+        before=$(cat "$home/.zshrc")
+        kill "$(vctl windows | grep '"vergence-settings"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')" 2>/dev/null; sleep 1
+        vctl spawn "$TARGET/vergence-settings --page shell" >/dev/null
+        i=0; while [ -z "$(w_of)" ]; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
+        sleep 2
+        w=$(w_of)
+        vctl tree > "$OUT/tree-rc.txt"
+        check "$(yes_if "grep -q 'sets 4 of these settings itself' '$OUT/tree-rc.txt'")" "your ~/.zshrc: 4 settings counted (rm, mkdir, keys, fortune)"
+        check "$(yes_if "grep -q 'Set by line 4 of your ~/.zshrc: bindkey -A viins main' '$OUT/tree-rc.txt' && ! grep -q 'choice \"Editing keys\"' '$OUT/tree-rc.txt'")" "Editing keys: the line shown, no control"
+        check "$(yes_if "grep -q 'Set by line 3 of your ~/.zshrc' '$OUT/tree-rc.txt'")" "mkdir, theirs alone, listed"
+        check "$(yes_if "[ \"\$(cat '$home/.zshrc')\" = \"\$before\" ]")" "their ~/.zshrc unchanged"
+        shot MEM-1 rc >/dev/null
+        printf '%s\n' "$zshrc_before" > "$home/.zshrc"
+    fi
+
     kill "$(vctl windows | grep '"vergence-settings"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')" 2>/dev/null
     rm -rf "$themes"
     if [ -n "$had" ]; then printf '%s\n' "$kept" > "$conf"; else rm -f "$conf"; fi

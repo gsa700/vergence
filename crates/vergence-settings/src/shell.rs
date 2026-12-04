@@ -41,6 +41,10 @@ pub struct ShellState {
     /// The offered shells that are installed: name and path.
     shells: Vec<(&'static str, String)>,
     copied: bool,
+    /// The login shell's rc file ("~/.zshrc"), and its lines that set
+    /// what settings set, below the setup's line (they win there).
+    rc_label: String,
+    overrides: Vec<shellconf::Override>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +173,22 @@ impl App {
             .collect();
         s.confirm = None;
         s.copied = false;
+        // What the person's own rc file sets itself: shown, never changed.
+        s.overrides = Vec::new();
+        s.rc_label = String::new();
+        if let Some(shell) = s.login.as_deref().and_then(|l| Path::new(l).file_name()).and_then(|n| n.to_str()) {
+            let rc = match shell {
+                "zsh" => Some(".zshrc"),
+                "bash" => Some(".bashrc"),
+                _ => None,
+            };
+            if let (Some(rc), Some(setup)) = (rc, setup_file(shell)) {
+                s.rc_label = format!("~/{rc}");
+                if let Ok(text) = std::fs::read_to_string(home().join(rc)) {
+                    s.overrides = shellconf::overrides(&text, &setup);
+                }
+            }
+        }
     }
 
     /// A change to shell.conf, written at once; the open shells take it at
@@ -286,7 +306,12 @@ impl App {
             ShellMsg::AddAlias => {
                 let (name, command) =
                     (self.shell.alias_name.trim().to_string(), self.shell.alias_command.trim().to_string());
-                if !shellconf::valid_alias_name(&name) {
+                if let Some(o) = self.shell_override(&format!("alias.{name}")) {
+                    self.status = format!(
+                        "Line {} of your {} sets \u{201c}{name}\u{201d}; change it there.",
+                        o.line, self.shell.rc_label
+                    );
+                } else if !shellconf::valid_alias_name(&name) {
                     self.status = "An alias's name is letters, digits, '.', '_' and '-'.".into();
                 } else if command.is_empty() {
                     self.status = format!("Type the command \u{201c}{name}\u{201d} stands for.");
@@ -351,6 +376,15 @@ impl App {
             None => Conf::default(),
         };
         let mut items: Vec<Element<Message>> = self.shell_rc_group().into_iter().collect();
+        if !self.shell.overrides.is_empty() {
+            let n = self.shell.overrides.len();
+            let rc = &self.shell.rc_label;
+            items.push(self.group(None, vec![setting(
+                &format!("Your {rc} sets {n} of these {} itself", if n == 1 { "setting" } else { "settings" }),
+                &format!("Its lines below the one that loads Vergence's setup run after it, so they win in your shells. Those settings show here as yours: change them in your {rc}, or take a line out there and this page sets that again."),
+                space(),
+            )]));
+        }
         items.extend([
             self.group(None, vec![self.shell_preview(&conf)]),
             self.shell_theme_group(&conf),
@@ -358,7 +392,8 @@ impl App {
             self.shell_login_group(),
             self.shell_history_group(&conf),
             self.group(Some("Keys and completion"), vec![
-                setting(
+                self.shell_row(
+                    "keys.mode",
                     "Editing keys",
                     "How keys edit the command line: Emacs's (Ctrl+A, Ctrl+E) or vi's (Esc, then vi's keys).",
                     choice(
@@ -472,7 +507,8 @@ impl App {
                 .name("Prompt theme"),
         ];
         let mut rows = vec![
-            setting(
+            self.shell_row(
+                "prompt",
                 "Theme",
                 "The prompt's layout and colors. Vergence's themes stay as they are; change one, then save it under a name of yours.",
                 row(controls).spacing(8.0).align(Align::Center),
@@ -515,7 +551,8 @@ impl App {
         let tc = self.shell_term_colors();
         let classic = conf.value("prompt.layout").eq_ignore_ascii_case("classic");
         let mut rows = vec![
-            setting(
+            self.shell_row(
+                "prompt.layout",
                 "Layout",
                 if classic { "user@computer:folder$, # as root." } else { "user @ computer : folder :" },
                 choice(vec!["Vergence".into(), "Classic".into()], Some(usize::from(classic)), |i| {
@@ -540,7 +577,7 @@ impl App {
                     "As root your name and the separators take the color below, as Terminal's tab turns red.",
                 ));
             }
-            rows.push(setting(name, "", self.shell_swatches(conf, key, name, &tc)));
+            rows.push(self.shell_row(key, name, "", self.shell_swatches(conf, key, name, &tc)));
         }
         self.group(Some("Prompt look"), rows)
     }
@@ -691,7 +728,8 @@ impl App {
         self.group(
             Some("History"),
             vec![
-                setting(
+                self.shell_row(
+                    "history.size",
                     "Commands kept",
                     "How many of your commands the history file keeps.",
                     choice(labels, Some(at), |i| Message::Shell(ShellMsg::HistorySize(i)))
@@ -733,7 +771,13 @@ impl App {
                     .name(format!("Remove the alias {name}"))
             };
             let detail = if command.is_empty() { "Off.".to_string() } else { command.clone() };
-            rows.push(setting(&name, &detail, control));
+            rows.push(self.shell_row(&format!("alias.{name}"), &name, &detail, control));
+        }
+        // The person's own aliases the page has no line for: theirs, listed
+        // so a name in use is seen before one is added.
+        let listed: Vec<String> = conf.aliases().into_iter().map(|(n, ..)| format!("alias.{n}")).collect();
+        for o in self.shell.overrides.iter().filter(|o| o.key.starts_with("alias.") && !listed.contains(&o.key)) {
+            rows.push(self.shell_row(&o.key, &o.key["alias.".len()..], "", space()));
         }
         rows.push(setting(
             "Add",
@@ -754,6 +798,24 @@ impl App {
             .align(Align::Center),
         ));
         self.group(Some("Aliases"), rows)
+    }
+
+    /// The line of the person's rc file that sets a setting itself, if one does.
+    fn shell_override(&self, key: &str) -> Option<&shellconf::Override> {
+        self.shell.overrides.iter().find(|o| o.key == key || (o.key == "prompt" && key.starts_with("prompt")))
+    }
+
+    /// A setting's row; where the person's rc file sets it itself (and so
+    /// wins), the line that does, in place of a control that would not take.
+    fn shell_row(&self, key: &str, name: &str, detail: &str, control: Element<Message>) -> Element<Message> {
+        match self.shell_override(key) {
+            Some(o) => setting(
+                name,
+                &format!("Set by line {} of your {}: {}", o.line, self.shell.rc_label, short_name(&o.text, 70)),
+                label(format!("In your {}", self.shell.rc_label)).size(11.0).dim(),
+            ),
+            None => setting(name, detail, control),
+        }
     }
 
     /// A change that waits for a second click, as a row in its own group.
@@ -793,7 +855,8 @@ impl App {
     }
 
     fn shell_switch(&self, conf: &Conf, key: &'static str, name: &str, detail: &str) -> Element<Message> {
-        setting(
+        self.shell_row(
+            key,
             name,
             detail,
             switch(shellconf::yes(&conf.value(key)), move |on| Message::Shell(ShellMsg::Switch(key, on))).name(name),
@@ -808,7 +871,8 @@ impl App {
         key: &'static str,
         msg: fn(String) -> ShellMsg,
     ) -> Element<Message> {
-        setting(
+        self.shell_row(
+            key,
             name,
             detail,
             field(value.to_string(), move |s| Message::Shell(msg(s)))

@@ -453,6 +453,107 @@ pub fn start_fresh(path: &Path, text: &str) -> Result<PathBuf, String> {
     Ok(kept)
 }
 
+// ---- What the person's rc file sets itself -----------------------------------
+
+/// A line of the person's rc file, below the one that loads Vergence's
+/// setup, that sets what a setting sets: it runs after the setup, so it
+/// wins in their shells. `key` is a setting's ("alias.NAME", "keys.mode")
+/// or "prompt" for the prompt's look as a whole; `line` counts from 1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Override {
+    pub key: String,
+    pub line: usize,
+    pub text: String,
+}
+
+/// The person's lines that win over settings (read only, never changed).
+/// Only simple lines at the top level are read: what a function, a
+/// condition or a loop does depends on more than its text.
+pub fn overrides(rc: &str, setup: &str) -> Vec<Override> {
+    let lines: Vec<&str> = rc.lines().collect();
+    let Some(start) = lines.iter().position(|l| !l.trim_start().starts_with('#') && l.contains(setup)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Override> = Vec::new();
+    let mut depth: i32 = 0;
+    for (i, raw) in lines.iter().enumerate().skip(start + 1) {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == ';').filter(|w| !w.is_empty()).collect();
+        let opens = words
+            .iter()
+            .filter(|w| matches!(**w, "if" | "case" | "for" | "while" | "until" | "select") || w.ends_with('{'))
+            .count() as i32;
+        let closes =
+            words.iter().filter(|w| matches!(**w, "fi" | "esac" | "done") || w.starts_with('}')).count() as i32;
+        let top = depth == 0 && opens == 0 && closes == 0;
+        depth = (depth + opens - closes).max(0);
+        if !top {
+            continue;
+        }
+        for key in keys_set_by(t, &words) {
+            out.retain(|o| o.key != key);
+            out.push(Override { key, line: i + 1, text: t.to_string() });
+        }
+    }
+    out
+}
+
+/// The settings one simple line sets.
+fn keys_set_by(t: &str, words: &[&str]) -> Vec<String> {
+    let first = words.first().copied().unwrap_or("");
+    let one = |k: &str| vec![k.to_string()];
+    match first {
+        "alias" => {
+            let rest = words.iter().skip(1).find(|w| !w.starts_with('-')).copied().unwrap_or("");
+            let name = rest.split('=').next().unwrap_or("").trim_matches(|c| c == '\'' || c == '"');
+            if rest.contains('=') && valid_alias_name(name) { one(&format!("alias.{name}")) } else { Vec::new() }
+        }
+        "fortune" => one("welcome.fortune"),
+        "date" => one("welcome.date"),
+        "prompt" => one("prompt"),
+        "bindkey" if matches!(words, ["bindkey", "-v" | "-e"] | ["bindkey", "-A", _, "main"]) => one("keys.mode"),
+        "set" if matches!(words, ["set", "-o", "vi" | "emacs"]) => one("keys.mode"),
+        "setopt" | "unsetopt" => words[1..]
+            .iter()
+            .filter_map(|w| {
+                let o = w.to_ascii_lowercase().replace('_', "");
+                let o = o
+                    .strip_prefix("no")
+                    .filter(|r| r.starts_with("hist") || r.starts_with("share"))
+                    .unwrap_or(&o)
+                    .to_string();
+                match o.as_str() {
+                    "sharehistory" => Some("history.share".to_string()),
+                    "histignorealldups" | "histignoredups" => Some("history.ignore_dups".to_string()),
+                    _ => None,
+                }
+            })
+            .collect(),
+        "zstyle" if t.contains(":completion:") && t.contains("matcher-list") => one("completion.ignore_case"),
+        "zstyle" if t.contains(":completion:") && words.get(2) == Some(&"menu") => one("completion.menu"),
+        _ => {
+            // NAME=value, after export or typeset if any.
+            let w = if matches!(first, "export" | "typeset" | "declare" | "local") {
+                words.iter().skip(1).find(|w| !w.starts_with('-')).copied().unwrap_or("")
+            } else {
+                first
+            };
+            match w.split_once('=').map(|(n, _)| n).unwrap_or("") {
+                "EDITOR" => one("editor.terminal"),
+                "VISUAL" => one("editor.visual"),
+                "PROMPT" | "PS1" => one("prompt"),
+                "HISTSIZE" | "SAVEHIST" | "HISTFILESIZE" => one("history.size"),
+                "HISTFILE" => one("history.file"),
+                "HISTCONTROL" => one("history.ignore_dups"),
+                _ => Vec::new(),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +742,62 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "linked\n");
         assert!(!std::fs::symlink_metadata(&rc).unwrap().file_type().is_symlink());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_the_person_s_rc_sets_itself() {
+        let rc = "export EDITOR=vi
+alias ll='ls -l'
+# Vergence's zsh setup.
+source /usr/share/vergence/zshrc
+
+codex() {
+  EDITOR=x command codex \"$@\"
+}
+if [ -n \"$SSH\" ]; then
+  PROMPT='ssh> '
+fi
+alias rm='rm -I'
+alias ls='ls -AFGhl --color --group-directories-first'
+alias -g G='| grep'
+export EDITOR=nano
+bindkey -A viins main
+bindkey '^R' history-incremental-search-backward
+setopt SHARE_HISTORY no_hist_ignore_all_dups
+HISTSIZE=100000
+fortune | cowsay
+echo \"\"
+date && date -u
+alias rm='rm -i'
+";
+        let o = overrides(rc, "/usr/share/vergence/zshrc");
+        let keys: Vec<(&str, usize)> = o.iter().map(|o| (o.key.as_str(), o.line)).collect();
+        assert_eq!(
+            keys,
+            [
+                ("alias.ls", 13),
+                ("alias.G", 14),
+                ("editor.terminal", 15),
+                ("keys.mode", 16),
+                ("history.share", 18),
+                ("history.ignore_dups", 18),
+                ("history.size", 19),
+                ("welcome.fortune", 20),
+                ("welcome.date", 22),
+                ("alias.rm", 23),
+            ],
+            "above the setup's line, in a function or a condition: not counted; the last line wins"
+        );
+        assert_eq!(o.last().unwrap().text, "alias rm='rm -i'");
+        assert!(overrides("alias rm='rm -I'\n", "/usr/share/vergence/zshrc").is_empty(), "no setup line");
+        let bash = overrides(
+            "source /usr/share/vergence/bashrc\nset -o vi\nPS1='\\u$ '\nexport HISTCONTROL=ignoreboth\n",
+            "/usr/share/vergence/bashrc",
+        );
+        assert_eq!(
+            bash.iter().map(|o| o.key.as_str()).collect::<Vec<_>>(),
+            ["keys.mode", "prompt", "history.ignore_dups"]
+        );
     }
 
     #[test]
