@@ -66,7 +66,8 @@ pub enum ShellMsg {
     Theme(usize),
     ThemeName(String),
     SaveTheme,
-    DeleteTheme,
+    /// One of the person's themes, by name (asks first).
+    DeleteTheme(String),
     /// The waiting change done (true) or dropped.
     Confirm(bool),
     Layout(usize),
@@ -211,10 +212,9 @@ impl App {
                     Err(e) => self.status = format!("Not saved: {e}."),
                 }
             }
-            ShellMsg::DeleteTheme => {
-                let conf = self.shell_conf();
-                if let Some(t) = self.shell.themes.iter().find(|t| !t.builtin && t.shown_by(&conf)) {
-                    self.shell.confirm = Some(Confirm::DeleteTheme(t.name.clone()));
+            ShellMsg::DeleteTheme(name) => {
+                if self.shell.themes.iter().any(|t| !t.builtin && t.name == name) {
+                    self.shell.confirm = Some(Confirm::DeleteTheme(name));
                 }
             }
             ShellMsg::Confirm(yes) => match self.shell.confirm.take() {
@@ -394,9 +394,6 @@ impl App {
                 .width(Length::FILL),
             self.status_line(),
         ]);
-        if let Some(c) = &self.shell.confirm {
-            items.insert(0, self.shell_confirm(c));
-        }
         self.page_layout(
             "Shell",
             "Your shell's prompt, history, keys and aliases, for zsh and bash alike. Open terminals take a change at their next prompt.",
@@ -469,20 +466,12 @@ impl App {
             names.push("Your own (not saved)".into());
             names.len() - 1
         });
-        let own_shown = shown.map(|i| &self.shell.themes[i]).filter(|t| !t.builtin);
-        let mut controls = vec![
+        let controls = vec![
             choice(names, Some(at), |i| Message::Shell(ShellMsg::Theme(i)))
                 .width(Length::Fixed(200.0))
                 .name("Prompt theme"),
         ];
-        if let Some(t) = own_shown {
-            controls.push(
-                button(label("Delete").size(12.0))
-                    .on_press(Message::Shell(ShellMsg::DeleteTheme))
-                    .name(format!("Delete the theme {}", t.name)),
-            );
-        }
-        self.group(Some("Prompt theme"), vec![
+        let mut rows = vec![
             setting(
                 "Theme",
                 "The prompt's layout and colors. Vergence's themes stay as they are; change one, then save it under a name of yours.",
@@ -504,7 +493,22 @@ impl App {
                 .spacing(8.0)
                 .align(Align::Center),
             ),
-        ])
+        ];
+        // The person's own themes, each deletable without applying it first.
+        for (i, t) in self.shell.themes.iter().enumerate().filter(|(_, t)| !t.builtin) {
+            if self.shell.confirm == Some(Confirm::DeleteTheme(t.name.clone())) {
+                rows.push(self.shell_confirm_row(&Confirm::DeleteTheme(t.name.clone())));
+                continue;
+            }
+            rows.push(setting(
+                &t.name,
+                if shown == Some(i) { "Your theme, shown now." } else { "Your theme." },
+                button(label("Delete").size(12.0))
+                    .on_press(Message::Shell(ShellMsg::DeleteTheme(t.name.clone())))
+                    .name(format!("Delete the theme {}", t.name)),
+            ));
+        }
+        self.group(Some("Prompt theme"), rows)
     }
 
     fn shell_look_group(&self, conf: &Conf) -> Element<Message> {
@@ -645,15 +649,19 @@ impl App {
                     ),
                     copy,
                 ),
-                setting(
-                    "Or start fresh",
-                    &format!(
-                        "Your ~/{n} is kept as ~/{n}.pre-vergence, and a new one loads Vergence's setup. Copy what you want from the old one into the new one, below its line."
-                    ),
-                    button(label("Start Fresh").size(12.0))
-                        .on_press(Message::Shell(ShellMsg::StartFresh))
-                        .name("Start fresh"),
-                ),
+                if self.shell.confirm == Some(Confirm::StartFresh) {
+                    self.shell_confirm_row(&Confirm::StartFresh)
+                } else {
+                    setting(
+                        "Or start fresh",
+                        &format!(
+                            "Your ~/{n} is kept as ~/{n}.pre-vergence, and a new one loads Vergence's setup. Copy what you want from the old one into the new one, below its line."
+                        ),
+                        button(label("Start Fresh").size(12.0))
+                            .on_press(Message::Shell(ShellMsg::StartFresh))
+                            .name("Start fresh"),
+                    )
+                },
             ]
         } else {
             vec![setting(
@@ -690,6 +698,10 @@ impl App {
                         .width(Length::Fixed(120.0))
                         .name("Commands kept"),
                 ),
+                match &self.shell.confirm {
+                    Some(c @ Confirm::HistorySize(_)) => self.shell_confirm_row(c),
+                    _ => space(),
+                },
                 self.shell_switch(
                     conf,
                     "history.share",
@@ -744,7 +756,8 @@ impl App {
         self.group(Some("Aliases"), rows)
     }
 
-    fn shell_confirm(&self, c: &Confirm) -> Element<Message> {
+    /// A change that waits for a second click, as a row in its own group.
+    fn shell_confirm_row(&self, c: &Confirm) -> Element<Message> {
         let (what, yes) = match c {
             Confirm::DeleteTheme(n) => {
                 (format!("Delete your theme \u{201c}{n}\u{201d}? Your prompt keeps its look."), "Delete")
@@ -763,19 +776,14 @@ impl App {
                 "Keep fewer",
             ),
         };
-        self.group(
-            None,
-            vec![setting(
-                &what,
-                "",
-                row(vec![
-                    button(label("Cancel").size(12.0))
-                        .on_press(Message::Shell(ShellMsg::Confirm(false)))
-                        .name("Cancel"),
-                    button(label(yes).size(12.0)).on_press(Message::Shell(ShellMsg::Confirm(true))).name(yes),
-                ])
-                .spacing(8.0),
-            )],
+        setting(
+            &what,
+            "",
+            row(vec![
+                button(label("Cancel").size(12.0)).on_press(Message::Shell(ShellMsg::Confirm(false))).name("Cancel"),
+                button(label(yes).size(12.0)).on_press(Message::Shell(ShellMsg::Confirm(true))).name(yes),
+            ])
+            .spacing(8.0),
         )
     }
 

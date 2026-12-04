@@ -36,12 +36,17 @@ scenario() {
     vctl act "$w" "$(node 'button:Save the theme')" press >/dev/null; sleep 1
     check "$(yes_if "grep -qx 'prompt.dir_color=14' '$themes/Cyan path.conf'")" "saved as a theme file"
     vctl tree > "$OUT/tree-saved.txt"
-    check "$(yes_if "grep -q 'Delete the theme Cyan path' '$OUT/tree-saved.txt'")" "the saved theme is the one shown, deletable"
+    check "$(yes_if "grep -q 'Delete the theme Cyan path' '$OUT/tree-saved.txt'")" "the saved theme is listed, deletable"
 
     # Back to Vergence's: every prompt line goes, the person's stay.
     vctl act "$w" "$(node 'choice:Prompt theme')" choose Vergence >/dev/null; sleep 1.2
     check "$(yes_if "! grep -q '^prompt\.' '$conf' && grep -q 'alias.rm = rm -I' '$conf'")" "Vergence's theme: no prompt lines, the rest kept"
     check "$(yes_if "[ \"\$(cat '$home/.zshrc' 2>/dev/null)\" = '$zshrc_before' ]")" "~/.zshrc untouched"
+    # Deleted without applying it first, after asking.
+    vctl act "$w" "$(node 'button:Delete the theme Cyan path')" press >/dev/null; sleep 1
+    check "$(yes_if "[ -f '$themes/Cyan path.conf' ]")" "Delete asks first"
+    vctl act "$w" "$(node 'button:Delete')" press >/dev/null; sleep 1
+    check "$(yes_if "[ ! -e '$themes/Cyan path.conf' ] && ! grep -q '^prompt\.' '$conf'")" "deleted; the prompt as it was"
     shot MEM-1 vergence >/dev/null
     vctl act "$w" "$(node 'button:Add the alias')" reveal >/dev/null; sleep 1.5
     shot MEM-1 lower >/dev/null
