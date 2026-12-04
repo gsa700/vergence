@@ -33,7 +33,9 @@
 // two in series (a software level left at 40% is -24 dB nobody sees), as
 // macOS does for such outputs. HDMI and analog outputs keep their volume.
 // The WirePlumber started here is given a rule (PipeWire's
-// `channelmix.lock-volumes` on every ALSA sink named *iec958*) through a
+// `channelmix.lock-volumes` on every ALSA sink named *iec958*, or *SPDIF*
+// where the card is described by an ALSA UCM profile, as USB codecs such as
+// Realtek's ALC4080 are: "HiFi__SPDIF__sink") through a
 // configuration directory of the session's own in the runtime directory,
 // put ahead in its XDG_CONFIG_DIRS: gone with the session, nothing in the
 // person's home, and their own ~/.config/wireplumber still read first (a
@@ -176,7 +178,7 @@ const FIXED_DIGITAL: &str = "\
 # receiving device's knob sets the level.
 monitor.alsa.rules = [
   {
-    matches = [ { node.name = \"~alsa_output.*iec958.*\" } ]
+    matches = [ { node.name = \"~alsa_output.*iec958.*\" }, { node.name = \"~alsa_output.*SPDIF.*\" } ]
     actions = { update-props = { channelmix.lock-volumes = true } }
   }
 ]
@@ -330,6 +332,8 @@ mod tests {
         let file = ours.join("wireplumber/wireplumber.conf.d/50-vergence-fixed-digital.conf");
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("channelmix.lock-volumes = true") && text.contains("iec958"));
+        // A UCM card's optical output is named for S/PDIF, not IEC958.
+        assert!(text.contains("~alsa_output.*SPDIF.*"));
         assert!(config_dirs(&ours).starts_with(&format!("{}:", ours.display())));
         // Switched off: the old session's rule goes.
         assert!(session_rules(&dir, false).is_none());

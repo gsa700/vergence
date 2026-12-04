@@ -109,7 +109,8 @@ keeps system accounts). Members of the seat's group (`_seatd`) may mount,
 eject and power off removable drives and attach disk images (polkit's rule,
 `/usr/share/polkit-1/rules.d/50-vergence-drives.rules`; a file of the same
 name in `/etc/polkit-1/rules.d` replaces it): add only the people who sit at
-the machine.
+the machine. The same group may have real-time priority from RealtimeKit,
+which sound needs (`50-vergence-realtime.rules` beside it).
 
 ## Run
 

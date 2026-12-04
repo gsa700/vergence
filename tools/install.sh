@@ -135,7 +135,7 @@ if [ -n "$uninstall" ]; then
     # link in /var/service, the person's choice, is left).
     if [ -z "$destdir" ]; then
         for f in /etc/fonts/conf.d/90-vergence-fonts.conf /usr/local/etc/fonts/conf.d/90-vergence-fonts.conf \
-            /etc/zzz.d/suspend/50-vdm /etc/polkit-1/rules.d/50-vergence-drives.rules /etc/modules-load.d/vergence-i2c.conf; do
+            /etc/zzz.d/suspend/50-vdm /etc/polkit-1/rules.d/50-vergence-drives.rules /etc/polkit-1/rules.d/50-vergence-realtime.rules /etc/modules-load.d/vergence-i2c.conf; do
             ours "$f" && rm -f "$f"
         done
         [ -f /etc/sv/vdm/run ] && grep -q "$prefix/sbin/vdm" /etc/sv/vdm/run && rm -rf /etc/sv/vdm/run /etc/sv/vdm/log
@@ -549,6 +549,11 @@ elif command -v udisksctl >/dev/null || [ -x /usr/libexec/udisks2/udisksd ] || [
         sed "s/\"_seatd\"/\"$group\"/" "$here/linux/50-vergence-drives.rules" > /etc/polkit-1/rules.d/50-vergence-drives.rules
         chmod 644 /etc/polkit-1/rules.d/50-vergence-drives.rules
         echo "drives: polkit lets the $group group mount removable drives (/etc/polkit-1/rules.d/50-vergence-drives.rules)"
+        # The same for RealtimeKit: sound's real-time priority (the session
+        # bus's realtime portal asks it for programs such as PipeWire).
+        sed "s/\"_seatd\"/\"$group\"/" "$here/linux/50-vergence-realtime.rules" > /etc/polkit-1/rules.d/50-vergence-realtime.rules
+        chmod 644 /etc/polkit-1/rules.d/50-vergence-realtime.rules
+        echo "sound: polkit lets the $group group have real-time priority (/etc/polkit-1/rules.d/50-vergence-realtime.rules)"
         dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig 2>/dev/null || true
     fi
 fi

@@ -36,6 +36,7 @@
 mod capture;
 mod drives;
 mod handlers;
+mod portal_realtime;
 mod portal_shot;
 
 mod actions;

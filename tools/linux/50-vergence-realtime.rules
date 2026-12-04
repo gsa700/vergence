@@ -1,0 +1,19 @@
+// Vergence (packaging; tools/install.sh installs it as
+// /etc/polkit-1/rules.d/50-vergence-realtime.rules on a Linux with no logind,
+// such as Void with seatd): RealtimeKit gives a thread real-time or higher
+// priority only to an active local session, which polkit cannot see without
+// logind, so it refused every request and sound ran at ordinary priority.
+// The seat's users (the group seatd gives the seat to) may have it. RealtimeKit
+// keeps its own limits: how high, how much processor time a real-time thread
+// may take before it is taken back, and which threads (the asker's own).
+polkit.addRule(function(action, subject) {
+    var realtime = [
+        "org.freedesktop.RealtimeKit1.acquire-real-time",
+        "org.freedesktop.RealtimeKit1.acquire-high-priority"
+    ];
+    // Not the login screen's own account, which is in the seat's group only
+    // to draw the login screen.
+    if (realtime.indexOf(action.id) >= 0 && subject.isInGroup("_seatd") && subject.user != "_vdm") {
+        return polkit.Result.YES;
+    }
+});

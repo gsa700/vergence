@@ -17,8 +17,9 @@
 // Step 2c: the edge itself provides org.freedesktop.portal.Desktop's Settings
 // interface (ReadAll, Read, ReadOne, SettingChanged, version 2) from the
 // server's settings service (settings.rs), as the pseudo-connection ":1.0".
-// FileChooser and OpenURI (files milestone 1) are in portal.rs. Other
-// portal interfaces answer UnknownMethod, so apps fall back as before.
+// FileChooser and OpenURI (files milestone 1) are in portal.rs, Realtime
+// (passed on to RealtimeKit) in portal_realtime.rs. Other portal interfaces
+// answer UnknownMethod, so apps fall back as before.
 //
 // Step 3: org.freedesktop.Notifications (same pseudo-connection) translated
 // into the server's own notifications (notify.rs). NotificationClosed and
@@ -72,7 +73,7 @@ const NOTIFY_PATH: &str = "/org/freedesktop/Notifications";
 /// a player's network picture; SetApp, the application a player is of.
 const NOWPLAYING_NAME: &str = "org.vergence.NowPlaying";
 const NOWPLAYING_PATH: &str = "/org/vergence/NowPlaying";
-const EDGE_UNIQUE: &str = ":1.0";
+pub(crate) const EDGE_UNIQUE: &str = ":1.0";
 const EDGE: u32 = 0;
 
 // RequestName flags and replies.
@@ -98,6 +99,9 @@ pub struct DBus {
     /// The file descriptors the message being handled carried (closed when
     /// it has been handled).
     fds: Vec<std::os::fd::OwnedFd>,
+    /// Answers RealtimeKit gave off the main thread (portal_realtime.rs), to
+    /// send: (connection, reply).
+    realtime_tx: Option<channel::Sender<(u32, Message)>>,
 }
 
 struct Conn {
@@ -162,6 +166,16 @@ pub fn listen(state: &mut Server) {
         tracing::warn!("dbus: {e}");
     }
     state.dbus.names_tx = Some(tx);
+    let (tx, rx) = channel::channel::<(u32, Message)>();
+    let res = state.loop_handle.insert_marked(rx, |event, _, state| {
+        if let channel::Event::Msg((id, reply)) = event {
+            state.dbus_send_reply(id, reply);
+        }
+    });
+    match res {
+        Ok(_) => state.dbus.realtime_tx = Some(tx),
+        Err(e) => tracing::warn!("dbus: {e}"),
+    }
     state.dbus.guid = make_guid();
     let existing = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().filter(|a| !a.is_empty());
     if existing.is_none() || mode == "1" {
@@ -513,7 +527,7 @@ impl Server {
     }
 
     /// The program for logs, or its pid while the name is being looked up.
-    fn dbus_who(&self, id: u32) -> String {
+    pub(crate) fn dbus_who(&self, id: u32) -> String {
         match self.dbus.conns.get(&id) {
             Some(c) if !c.program.is_empty() => c.program.clone(),
             Some(c) => format!("pid {}", c.pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into())),
@@ -581,6 +595,23 @@ impl Server {
     }
 
     /// A message from the bus itself to connection `to`.
+    /// A reply from elsewhere in the server (the realtime portal), to a
+    /// connection that may have gone meanwhile.
+    pub(crate) fn dbus_send_reply(&mut self, to: u32, m: Message) {
+        if self.dbus.conns.contains_key(&to) {
+            self.dbus_reply(to, m);
+        }
+    }
+
+    /// The process at the other end of a connection (its socket's credentials).
+    pub(crate) fn dbus_peer_pid(&self, id: u32) -> Option<u32> {
+        self.dbus.conns.get(&id).and_then(|c| c.pid)
+    }
+
+    pub(crate) fn dbus_realtime_sender(&self) -> Option<channel::Sender<(u32, Message)>> {
+        self.dbus.realtime_tx.clone()
+    }
+
     fn dbus_reply(&mut self, to: u32, mut m: Message) {
         m.serial = self.dbus_next_serial();
         let bytes = m.serialize();
@@ -966,6 +997,13 @@ impl Server {
                 ok(&[])
             }
             (_, _) if !on_portal => err(E_UNKNOWN_METHOD, "no such object"),
+            // Passed on to RealtimeKit, answered when it replies (portal_realtime.rs).
+            (crate::portal_realtime::REALTIME, _) => return self.portal_realtime(id, m),
+            ("org.freedesktop.DBus.Properties", "Get" | "GetAll")
+                if s(0).as_deref() == Some(crate::portal_realtime::REALTIME) =>
+            {
+                return self.portal_realtime(id, m);
+            }
             (crate::portal::FILE_CHOOSER, "OpenFile" | "SaveFile" | "SaveFiles") => {
                 let unique = self.dbus.conns.get(&id).and_then(|c| c.unique.clone()).unwrap_or_default();
                 match self.portal_choose(id, &unique, member, &args) {
@@ -1279,6 +1317,14 @@ const PORTAL_INTROSPECTION: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD
   <interface name="org.freedesktop.portal.Screenshot">
     <method name="Screenshot"><arg type="s" name="parent_window" direction="in"/><arg type="a{sv}" name="options" direction="in"/><arg type="o" name="handle" direction="out"/></method>
     <method name="PickColor"><arg type="s" name="parent_window" direction="in"/><arg type="a{sv}" name="options" direction="in"/><arg type="o" name="handle" direction="out"/></method>
+    <property name="version" type="u" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.portal.Realtime">
+    <method name="MakeThreadRealtimeWithPID"><arg type="t" name="process" direction="in"/><arg type="t" name="thread" direction="in"/><arg type="u" name="priority" direction="in"/></method>
+    <method name="MakeThreadHighPriorityWithPID"><arg type="t" name="process" direction="in"/><arg type="t" name="thread" direction="in"/><arg type="i" name="priority" direction="in"/></method>
+    <property name="MaxRealtimePriority" type="i" access="read"/>
+    <property name="MinNiceLevel" type="i" access="read"/>
+    <property name="RTTimeUSecMax" type="x" access="read"/>
     <property name="version" type="u" access="read"/>
   </interface>
   <interface name="org.freedesktop.portal.OpenURI">

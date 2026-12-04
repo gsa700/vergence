@@ -20,8 +20,10 @@
 # wpa_supplicant (where there is a Wi-Fi card), acpid leaving the power key to
 # a running session, a system log for vdm, ALSA programs routed through
 # PipeWire (Linux, where alsa-pipewire is installed: the session starts
-# PipeWire), the person's shell (a ~/.zshrc loading Vergence's zsh setup when
-# they have none; zsh as their login shell is only suggested). Then hints for
+# PipeWire), rtkit for sound's real-time priority (where installed), the
+# person's shell (a ~/.zshrc loading Vergence's zsh setup when
+# they have none; zsh as their login shell, in the plan, never with --yes
+# alone). Then hints for
 # what it cannot do (packages to install), and vdm last. Linux with runit
 # (Void) or systemd, and FreeBSD.
 #
@@ -65,6 +67,8 @@ if [ "$os" = FreeBSD ]; then state=/var/db/vdm; else state=/var/lib/vdm; fi
 # step by step: it ends running sessions.
 dry=
 plan=
+# Set once the plan was shown and agreed (not with --yes alone).
+planned=
 ask() {
     if [ -n "$dry" ]; then
         printf '%s\n' "$1" | sed 's/?$//' >> "$plan"
@@ -267,6 +271,20 @@ steps() {
         echo "sound: ALSA programs will not go through PipeWire (Void: xbps-install alsa-pipewire, then run this again)" >&2
     fi
 
+    # ---- real-time priority for sound (Linux with runit) ----
+    # The session bus's realtime portal asks RealtimeKit for PipeWire's
+    # threads, on the system bus. The bus's rule for RealtimeKit names its
+    # account, which the package makes after the bus has read its rules: the
+    # bus reloads first, or RealtimeKit may not take its name until a reboot.
+    if [ -n "$runit" ] && [ -d /etc/sv/rtkit ]; then
+        if [ -e /var/service/rtkit ]; then
+            echo "sound: rtkit is enabled"
+        elif ask "sound: enable rtkit (real-time priority for sound, within the limits it keeps)?"; then
+            dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig 2>/dev/null || true
+            runit_enable rtkit && echo "sound: rtkit enabled"
+        fi
+    fi
+
     # ---- the person's shell: Vergence's zsh setup ----
     # A ~/.zshrc of one line loading share/vergence/zshrc (data/shell/zshrc), only
     # for a person who has none: theirs from then on, never written again; an
@@ -297,8 +315,13 @@ steps() {
         if [ -z "$zsh" ]; then
             echo "shell: zsh is not installed (Void: xbps-install zsh; FreeBSD: pkg install zsh)" >&2
         elif [ "$(basename "$shell")" != zsh ]; then
-            # A preference, not a need: never part of the plan, only said.
-            echo "shell: $user's login shell stays $shell (for zsh: chsh -s $zsh $user)"
+            # Vergence's shell setup is zsh's, so the plan makes zsh their login
+            # shell; --yes alone (scripts) never changes a person's shell.
+            if [ -n "$yes" ] && [ -z "$planned" ]; then
+                echo "shell: $user's login shell stays $shell (vergence-setup without --yes makes it zsh)"
+            elif ask "shell: make zsh the login shell for $user (now $shell; Vergence's shell setup is for zsh)?"; then
+                chsh -s "$zsh" "$user" && echo "shell: $user's login shell is now $zsh (from their next login)"
+            fi
         fi
     fi
 
@@ -363,6 +386,7 @@ if [ -z "$yes" ]; then
         login_screen=on
     fi
     yes=1
+    planned=1
 fi
 steps
 

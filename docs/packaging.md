@@ -125,6 +125,13 @@ The session mounts a USB stick or card when it is plugged in
   seat group (`_seatd` on Void) mount, eject and power off removable
   drives only; internal disks (udisks2's `*-system` actions) still need an
   administrator.
+- **Without logind**, RealtimeKit refuses real-time priority for the same
+  reason, and sound runs at ordinary priority: the session bus's realtime
+  portal (org.freedesktop.portal.Realtime, which PipeWire asks first) passes
+  requests on to RealtimeKit (`rtkit`, its service enabled by vergence-setup),
+  and `tools/linux/50-vergence-realtime.rules` lets the seat group have it.
+  RealtimeKit keeps its own limits; the portal raises only the asking
+  program's own threads.
 - **Without logind**, polkitd must run as a service (Void:
   `/var/service/polkitd`); udisksd starts on demand over D-Bus.
 - **After installing polkit**, the system bus has to reload its
