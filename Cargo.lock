@@ -2320,7 +2320,7 @@ version = "0.5.0"
 
 [[package]]
 name = "vergence-hw"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "vergence-config",
  "vergence-dm",
