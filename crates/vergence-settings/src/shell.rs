@@ -47,6 +47,18 @@ pub struct ShellState {
 enum Confirm {
     DeleteTheme(String),
     HistorySize(u64),
+    /// The rc file kept under another name and a starter written.
+    StartFresh,
+}
+
+/// Whether the login shell's own rc file loads Vergence's setup; nothing
+/// on the page reaches the shell where it does not.
+struct RcStatus {
+    shell: String,
+    rc_name: &'static str,
+    setup: String,
+    /// There is a file (or a link) by that name.
+    exists: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +82,10 @@ pub enum ShellMsg {
     AliasName(String),
     AliasCommand(String),
     AddAlias,
+    /// No rc file: the starter written.
+    MakeRc,
+    /// The rc file kept under another name, after asking.
+    StartFresh,
     /// A default alias on or off.
     AliasSwitch(String, bool),
     RemoveAlias(String),
@@ -215,6 +231,19 @@ impl App {
                     }
                 }
                 Some(Confirm::HistorySize(n)) if yes => self.shell_change(|c| c.set("history.size", &n.to_string())),
+                Some(Confirm::StartFresh) if yes => {
+                    if let Some(rc) = self.shell_rc_status().filter(|r| r.exists) {
+                        let path = home().join(rc.rc_name);
+                        self.status = match shellconf::start_fresh(&path, &shellconf::starter(&rc.shell, &rc.setup)) {
+                            Ok(kept) => format!(
+                                "Your old ~/{} is kept as ~/{}; the new one loads Vergence's setup. New terminals use it.",
+                                rc.rc_name,
+                                kept.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                            ),
+                            Err(e) => format!("Nothing changed: {e}."),
+                        };
+                    }
+                }
                 _ => {}
             },
             ShellMsg::Layout(i) => {
@@ -292,6 +321,20 @@ impl App {
                 };
             }
             ShellMsg::Copy(_) => self.shell.copied = true,
+            ShellMsg::MakeRc => {
+                if let Some(rc) = self.shell_rc_status().filter(|r| !r.exists) {
+                    let path = home().join(rc.rc_name);
+                    self.status = match shellconf::make_rc(&path, &shellconf::starter(&rc.shell, &rc.setup)) {
+                        Ok(()) => format!("Made ~/{}. New terminals load Vergence's setup.", rc.rc_name),
+                        Err(e) => format!("Not made: {e}."),
+                    };
+                }
+            }
+            ShellMsg::StartFresh => {
+                if self.shell_rc_status().is_some_and(|r| r.exists) {
+                    self.shell.confirm = Some(Confirm::StartFresh);
+                }
+            }
         }
     }
 
@@ -307,7 +350,8 @@ impl App {
             }
             None => Conf::default(),
         };
-        let mut items = vec![
+        let mut items: Vec<Element<Message>> = self.shell_rc_group().into_iter().collect();
+        items.extend([
             self.group(None, vec![self.shell_preview(&conf)]),
             self.shell_theme_group(&conf),
             self.shell_look_group(&conf),
@@ -349,9 +393,9 @@ impl App {
                 .wrap()
                 .width(Length::FILL),
             self.status_line(),
-        ];
+        ]);
         if let Some(c) = &self.shell.confirm {
-            items.insert(1, self.shell_confirm(c));
+            items.insert(0, self.shell_confirm(c));
         }
         self.page_layout(
             "Shell",
@@ -554,47 +598,79 @@ impl App {
             names.push(if login.is_empty() { "Unknown".into() } else { login.clone() });
             names.len() - 1
         });
-        let mut rows = vec![setting(
+        let rows = vec![setting(
             "Login shell",
             "The shell new terminals and logins start. Changing it asks for your password.",
             choice(names, Some(at), |i| Message::Shell(ShellMsg::LoginShell(i)))
                 .width(Length::Fixed(120.0))
                 .name("Login shell"),
         )];
-        // The setup reaches a shell only through the person's own rc file,
-        // which is theirs to change: the line to add, never added here.
-        if let (Some(rc_name), Some(setup)) = (
-            match login_name.as_str() {
-                "zsh" => Some(".zshrc"),
-                "bash" => Some(".bashrc"),
-                _ => None,
-            },
-            setup_file(&login_name),
-        ) {
-            let rc = home().join(rc_name);
-            let loads = std::fs::read_to_string(&rc).is_ok_and(|t| t.contains(&setup));
-            if !loads {
-                let line = format!("source {setup}");
-                let why = if rc.exists() {
-                    format!(
-                        "Your ~/{rc_name} does not load Vergence's setup, so these settings do not reach {login_name}. To use them, add this line{}:",
-                        if login_name == "bash" { " at its end" } else { "" }
-                    )
-                } else {
-                    format!(
-                        "You have no ~/{rc_name}, so these settings do not reach {login_name}. To use them, make one with this line:"
-                    )
-                };
-                rows.push(setting(
-                    &line,
-                    &why,
-                    button(label(if s.copied { "Copied" } else { "Copy" }).size(12.0))
-                        .on_press(Message::Shell(ShellMsg::Copy(line.clone())))
-                        .name("Copy the line"),
-                ));
-            }
-        }
         self.group(Some("Login shell"), rows)
+    }
+
+    /// The login shell's rc file and Vergence's setup, if it does not load it.
+    fn shell_rc_status(&self) -> Option<RcStatus> {
+        let login = self.shell.login.clone()?;
+        let shell = Path::new(&login).file_name()?.to_str()?.to_string();
+        let rc_name = match shell.as_str() {
+            "zsh" => ".zshrc",
+            "bash" => ".bashrc",
+            _ => return None,
+        };
+        let setup = setup_file(&shell)?;
+        let rc = home().join(rc_name);
+        if std::fs::read_to_string(&rc).is_ok_and(|t| t.contains(&setup)) {
+            return None;
+        }
+        Some(RcStatus { exists: std::fs::symlink_metadata(&rc).is_ok(), shell, rc_name, setup })
+    }
+
+    /// First on the page when the setup is not loaded: without it nothing
+    /// below reaches the shell. The person's file is never edited; it can
+    /// be kept under another name for a fresh one, after asking.
+    fn shell_rc_group(&self) -> Option<Element<Message>> {
+        let rc = self.shell_rc_status()?;
+        let line = format!("source {}", rc.setup);
+        let copy = button(label(if self.shell.copied { "Copied" } else { "Copy the line" }).size(12.0))
+            .on_press(Message::Shell(ShellMsg::Copy(line.clone())))
+            .name("Copy the line");
+        let (n, sh) = (rc.rc_name, rc.shell.as_str());
+        let rows = if rc.exists {
+            vec![
+                setting(
+                    &format!("Your ~/{n} does not load Vergence's setup"),
+                    &format!(
+                        "So these settings do not reach {sh}. Add this line {} your ~/{n}: {line}",
+                        if sh == "bash" { "at the end of" } else { "to" }
+                    ),
+                    copy,
+                ),
+                setting(
+                    "Or start fresh",
+                    &format!(
+                        "Your ~/{n} is kept as ~/{n}.pre-vergence, and a new one loads Vergence's setup. Copy what you want from the old one into the new one, below its line."
+                    ),
+                    button(label("Start Fresh").size(12.0))
+                        .on_press(Message::Shell(ShellMsg::StartFresh))
+                        .name("Start fresh"),
+                ),
+            ]
+        } else {
+            vec![setting(
+                &format!("You have no ~/{n}"),
+                &format!(
+                    "So these settings do not reach {sh}. Make one that loads Vergence's setup ({line}); it is yours to add to."
+                ),
+                row(vec![
+                    copy,
+                    button(label(format!("Make ~/{n}")).size(12.0))
+                        .on_press(Message::Shell(ShellMsg::MakeRc))
+                        .name(format!("Make ~/{n}")),
+                ])
+                .spacing(8.0),
+            )]
+        };
+        Some(self.group(None, rows))
     }
 
     fn shell_history_group(&self, conf: &Conf) -> Element<Message> {
@@ -672,6 +748,13 @@ impl App {
         let (what, yes) = match c {
             Confirm::DeleteTheme(n) => {
                 (format!("Delete your theme \u{201c}{n}\u{201d}? Your prompt keeps its look."), "Delete")
+            }
+            Confirm::StartFresh => {
+                let n = self.shell_rc_status().map(|r| r.rc_name).unwrap_or(".zshrc");
+                (
+                    format!("Keep your ~/{n} as ~/{n}.pre-vergence and start a new one? Nothing in it is deleted."),
+                    "Start Fresh",
+                )
             }
             Confirm::HistorySize(n) => (
                 format!(

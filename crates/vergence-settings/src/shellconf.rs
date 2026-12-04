@@ -406,6 +406,53 @@ pub fn write(path: &Path, conf: &Conf) -> Result<(), String> {
     result.map_err(|e| e.to_string())
 }
 
+// ---- The person's rc file --------------------------------------------------
+
+/// The one-line ~/.zshrc or ~/.bashrc that loads Vergence's setup (as
+/// tools/vergence-setup writes it): `shell` is "zsh" or "bash".
+pub fn starter(shell: &str, setup: &str) -> String {
+    format!(
+        "# Vergence's {shell} setup. Your choices go in ~/.config/vergence/shell.conf (Settings > Shell);\n\
+         # this file is yours: add your own lines below.\nsource {setup}\n"
+    )
+}
+
+/// A new rc file: written only where there is none.
+pub fn make_rc(path: &Path, text: &str) -> Result<(), String> {
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("{} is there already; it stays as it is", path.display()),
+        _ => e.to_string(),
+    })?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// The person's rc file kept under a new name (NAME.pre-vergence, or -2,
+/// -3 ... where that is taken: never over a file), then a starter in its
+/// place. The rename is a link made then the old name removed, so a name
+/// taken meanwhile is never written over; a link (a dotfiles tool's) moves
+/// as the link. Returns the name it is kept under.
+pub fn start_fresh(path: &Path, text: &str) -> Result<PathBuf, String> {
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or("no file name")?;
+    let dir = path.parent().ok_or("no folder")?;
+    let mut kept = None;
+    for n in 1..100 {
+        let candidate =
+            dir.join(if n == 1 { format!("{name}.pre-vergence") } else { format!("{name}.pre-vergence-{n}") });
+        match std::fs::hard_link(path, &candidate) {
+            Ok(()) => {
+                kept = Some(candidate);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let kept = kept.ok_or("too many earlier copies")?;
+    std::fs::remove_file(path).map_err(|e| e.to_string())?;
+    make_rc(path, text)?;
+    Ok(kept)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,6 +611,35 @@ mod tests {
         assert!(delete_theme(&dir, &builtin_themes()[0]).is_err());
         delete_theme(&dir, &own[0]).unwrap();
         assert!(own_themes(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_rc_file_is_kept_never_written_over() {
+        let dir = std::env::temp_dir().join(format!("vergence-shell-rc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rc = dir.join(".zshrc");
+        let text = starter("zsh", "/usr/share/vergence/zshrc");
+        assert!(text.ends_with("this file is yours: add your own lines below.\nsource /usr/share/vergence/zshrc\n"));
+        make_rc(&rc, &text).unwrap();
+        assert!(make_rc(&rc, "other").is_err(), "never over a file");
+        std::fs::write(&rc, "my own zshrc\n").unwrap();
+        std::fs::write(dir.join(".zshrc.pre-vergence"), "an older copy\n").unwrap();
+        let kept = start_fresh(&rc, &text).unwrap();
+        assert_eq!(kept, dir.join(".zshrc.pre-vergence-2"), "the older copy is not written over");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "my own zshrc\n");
+        assert_eq!(std::fs::read_to_string(dir.join(".zshrc.pre-vergence")).unwrap(), "an older copy\n");
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), text);
+        // A dotfiles link moves as the link; its target is untouched.
+        let target = dir.join("dotfiles-zshrc");
+        std::fs::write(&target, "linked\n").unwrap();
+        std::fs::remove_file(&rc).unwrap();
+        std::os::unix::fs::symlink(&target, &rc).unwrap();
+        let kept = start_fresh(&rc, &text).unwrap();
+        assert!(std::fs::symlink_metadata(&kept).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "linked\n");
+        assert!(!std::fs::symlink_metadata(&rc).unwrap().file_type().is_symlink());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

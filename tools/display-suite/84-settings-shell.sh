@@ -46,6 +46,18 @@ scenario() {
     vctl act "$w" "$(node 'button:Add the alias')" reveal >/dev/null; sleep 1.5
     shot MEM-1 lower >/dev/null
 
+    # The setup not loaded (the profile's ~/.zshrc is its own): Start
+    # Fresh keeps the file under another name, after asking. Only where the
+    # login shell is zsh and the setup is installed, as the page offers it.
+    if grep -q 'button "Start fresh"' "$OUT/tree-start.txt"; then
+        printf '# the tests own zshrc\n' > "$home/.zshrc"
+        vctl act "$w" "$(node 'button:Start fresh')" press >/dev/null; sleep 1
+        vctl act "$w" "$(node 'button:Start Fresh')" press >/dev/null; sleep 1
+        check "$(yes_if "grep -q '^source .*/share/vergence/zshrc' '$home/.zshrc' && [ \"\$(cat '$home/.zshrc.pre-vergence')\" = '# the tests own zshrc' ]")" "Start Fresh: the old ~/.zshrc kept as .zshrc.pre-vergence, a new one loads the setup"
+        rm -f "$home/.zshrc.pre-vergence"
+        printf '%s\n' "$zshrc_before" > "$home/.zshrc"
+    fi
+
     kill "$(vctl windows | grep '"vergence-settings"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')" 2>/dev/null
     rm -rf "$themes"
     if [ -n "$had" ]; then printf '%s\n' "$kept" > "$conf"; else rm -f "$conf"; fi
