@@ -39,6 +39,9 @@ WIDE = {"vergence-server", "vergence-ui", "vergence-widgets"}
 QUIET = ("docs/", "packaging/", "tools/lab/", "tools/notices.py", "tools/make-", "data/unicode/", "LICENSE",
          "THIRD-PARTY-NOTICES.md", "README.md", "ARCHITECTURE.md", "STATUS.md", "CONTRIBUTING.md", "CLAUDE.md",
          ".gitignore")
+# The shell setups: their own tests, and the scenario that runs one in Terminal.
+SHELL = ("data/shell/", "tools/shell-tests/")
+SHELL_SCENARIO = "34-term-shell"
 # Names scenarios use for a program besides its own.
 ALIASES = {"vweb": "vergence-web"}
 
@@ -102,6 +105,7 @@ def main():
     bins = {p["name"]: [t["name"] for t in p["targets"] if "bin" in t["kind"]] for p in meta["packages"]}
 
     crates, scenarios, full = set(), set(), []
+    shell = False
     lock_crates = set()
     for f in files:
         owner = next((n for n, d in dirs.items() if f.startswith(d + "/")), None)
@@ -116,6 +120,9 @@ def main():
                 lock_crates = lock
         elif m := re.match(r"tools/display-suite/(\d\d-[^/]+)\.sh$", f):
             scenarios.add(m.group(1))
+        elif f.startswith(SHELL):
+            shell = True
+            scenarios.add(SHELL_SCENARIO)
         elif f.startswith(QUIET) or f.endswith(".md"):
             continue
         else:
@@ -141,6 +148,8 @@ def main():
         print("  on each of hubble and techbench:")
         print("    CARGO_TARGET_DIR=target-check cargo test -q --workspace")
         print("    tools/lab/display-suite.sh <host>")
+        if shell:
+            print("    sh tools/shell-tests/run.sh")
         return
 
     known = {b for bs in bins.values() for b in bs} | set(ALIASES)
@@ -155,6 +164,8 @@ def main():
     tests = " ".join(f"-p {c}" for c in sorted(reach))
     lint = " ".join(f"-p {c}" for c in sorted(crates))
     steps = []
+    if shell:
+        steps.append("sh tools/shell-tests/run.sh")
     if tests:
         steps.append(f"CARGO_TARGET_DIR=target-check nice cargo test -q {tests}")
     if lint:

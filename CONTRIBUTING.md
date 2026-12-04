@@ -153,6 +153,10 @@ which sound needs (`50-vergence-realtime.rules` beside it).
   `~/.cache/vergence-lab/display-suite/`. Run it before pushing anything that draws. It
   builds what it needs in release into the checkout's `target-check/`
   (whatever `CARGO_TARGET_DIR` says), a few minutes the first time.
+- **The shell tests**, `sh tools/shell-tests/run.sh [case...]`: the zsh and
+  bash setups (data/shell) in throwaway homes, checking that a person's own
+  settings survive startup and live reload. Run them after changing either
+  file; scenario 34 shows the zsh setup in Terminal.
 - **The display check**, `sh tools/display-check.sh <screen> [scale...]` (or
   `--headless "<spec>"`): one-pixel seams at each scale on a running session.
 - **The agent check**, `tools/agent-check.sh`: an MCP agent against Edit,
