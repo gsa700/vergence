@@ -77,18 +77,36 @@ pub fn parse_reply(code: u8, r: &[u8]) -> Result<(u16, u16), &'static str> {
     Ok((now.min(max), max))
 }
 
-/// The I²C line of a connector with a monitor on it: `/dev/i2c-N` from its
-/// sysfs `ddc` link, under `root`.
+/// The I²C line of a connector with a monitor on it, under `root`.
+///
+/// A DisplayPort connector carries DDC/CI over its AUX channel, which the
+/// driver puts under the connector as its own `i2c-N` adapter: that one
+/// first. The `ddc` link is not always it: amdgpu points a DP connector's
+/// `ddc` at a hardware I²C bus no DP monitor answers on, while i915 points
+/// it at the AUX adapter anyway. HDMI and DVI have only the `ddc` link.
 pub fn bus_of(root: &Path, card_connector: &str) -> Option<PathBuf> {
     let dir = root.join("sys/class/drm").join(card_connector);
     let status = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
     if status.trim() != "connected" {
         return None;
     }
+    let number = |name: &str| name.strip_prefix("i2c-").and_then(|n| n.parse::<u32>().ok());
+    let aux = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            number(&name).map(|n| (n, name))
+        })
+        .min();
+    if let Some((_, name)) = aux {
+        return Some(root.join("dev").join(name));
+    }
     let link = std::fs::read_link(dir.join("ddc")).ok()?;
     let name = link.file_name()?.to_string_lossy().into_owned();
-    let n = name.strip_prefix("i2c-")?;
-    n.parse::<u32>().ok()?;
+    number(&name)?;
     Some(root.join("dev").join(name))
 }
 
@@ -226,6 +244,28 @@ mod tests {
         assert_eq!(bus_of(&root, "card0-DP-1"), Some(root.join("dev/i2c-9")));
         std::fs::write(dp.join("status"), "disconnected\n").unwrap();
         assert_eq!(bus_of(&root, "card0-DP-1"), None, "nothing on it");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dp_connectors_own_aux_bus_before_its_ddc_link() {
+        // amdgpu: `ddc` -> the hardware I²C bus (i2c-1), the AUX adapter
+        // (i2c-3) under the connector; DDC/CI answers on the AUX one.
+        let root = std::env::temp_dir().join(format!("vergence-ddc-aux-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dp = root.join("sys/class/drm/card0-DP-1");
+        std::fs::create_dir_all(dp.join("i2c-3")).unwrap();
+        std::fs::write(dp.join("status"), "connected\n").unwrap();
+        std::os::unix::fs::symlink("../../../i2c-1", dp.join("ddc")).unwrap();
+        assert_eq!(bus_of(&root, "card0-DP-1"), Some(root.join("dev/i2c-3")));
+        // A file named like one is not an adapter.
+        let hdmi = root.join("sys/class/drm/card0-HDMI-A-1");
+        std::fs::create_dir_all(&hdmi).unwrap();
+        std::fs::write(hdmi.join("status"), "connected\n").unwrap();
+        std::fs::write(hdmi.join("i2c-7"), "").unwrap();
+        std::os::unix::fs::symlink("../../../i2c-5", hdmi.join("ddc")).unwrap();
+        assert_eq!(bus_of(&root, "card0-HDMI-A-1"), Some(root.join("dev/i2c-5")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
