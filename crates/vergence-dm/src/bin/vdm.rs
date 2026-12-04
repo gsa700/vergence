@@ -2628,6 +2628,9 @@ fn main() {
                         finish(e.program, Err("declined at the prompt".into()));
                     }
                 }
+                // Unreadable (a word it doesn't take, or another version): said,
+                // not a closed connection the asker can only report as cut off.
+                (None, Some(_), Some(_)) => refuse_with(c, "vdm could not read the request"),
                 _ => {}
             }
         }

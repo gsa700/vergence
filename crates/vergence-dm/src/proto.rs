@@ -282,7 +282,7 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
             }
             Ok(ToVdm::Login { user: user.to_string(), session: b[0] })
         }
-        kind::ACT if (1..=256).contains(&len) => {
+        kind::ACT if (1..MAX_FRAME).contains(&len) => {
             let b = read_body(r, len)?;
             let t = std::str::from_utf8(&b).map_err(|_| ProtoError::Bad("act"))?;
             let words: Vec<String> = t.split('\t').map(str::to_string).collect();
@@ -291,7 +291,13 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
                     && !w.starts_with('-')
                     && w.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
             };
-            if words.len() > 8 || !words.iter().all(ok) {
+            // The one action that names a file: its path may hold any
+            // character a file name can; elevate::Action::parse checks it as
+            // a path (absolute, no control, invisible or reordering
+            // characters), as it is shown at the prompt and logged.
+            let picture = words.len() == 2 && words[0] == "login-wallpaper.set" && words[1].starts_with('/');
+            let fits = if picture { ok(&words[0]) } else { len <= 256 && words.len() <= 8 && words.iter().all(ok) };
+            if !fits {
                 return Err(ProtoError::Bad("act"));
             }
             Ok(ToVdm::Act(words))
@@ -456,6 +462,19 @@ mod tests {
         // An action's words: nothing a shell or a path could take.
         for bad in
             [vec!["a b".to_string()], vec!["-rf".into()], vec!["x/y".into()], vec![String::new()], vec!["w".into(); 9]]
+        {
+            let mut b = Vec::new();
+            send_to_vdm(&mut b, &ToVdm::Act(bad.clone())).unwrap();
+            assert!(read_to_vdm(&mut Cursor::new(b)).is_err(), "{bad:?}");
+        }
+        // A picture's path for the login screen gets through (Action::parse
+        // checks it as a path); a path anywhere else does not.
+        let path = "/usr/share/backgrounds/vergence-wallpapers-1/desert flash.webp".to_string();
+        let mut b = Vec::new();
+        send_to_vdm(&mut b, &ToVdm::Act(vec!["login-wallpaper.set".into(), path.clone()])).unwrap();
+        assert!(matches!(read_to_vdm(&mut Cursor::new(b)).unwrap(), ToVdm::Act(w) if w[1] == path));
+        for bad in
+            [vec!["autologin.on".to_string(), path.clone()], vec!["login-wallpaper.set".into(), "rel/a.png".into()]]
         {
             let mut b = Vec::new();
             send_to_vdm(&mut b, &ToVdm::Act(bad.clone())).unwrap();
