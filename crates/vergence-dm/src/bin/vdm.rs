@@ -2648,6 +2648,16 @@ fn main() {
                 // Unreadable (a word it doesn't take, or another version): said,
                 // not a closed connection the asker can only report as cut off.
                 (None, Some(_), Some(_)) => refuse_with(c, "vdm could not read the request"),
+                // A prompt's answer from what is not the session's display
+                // server at the machine: refused, and said in the log (it
+                // was silent, and the prompt only showed "could not be reached").
+                (Some(ToVdm::Answering(_) | ToVdm::Decline(_)), _, Some(pid)) => {
+                    let what = vergence_dm::elevate::program_path(pid)
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| format!("process {pid}"));
+                    log(&format!("elevation: an answer from {what}, not the display server at the console: refused"));
+                    refuse_with(c, "only the display server at the machine answers a prompt");
+                }
                 _ => {}
             }
         }

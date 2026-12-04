@@ -257,7 +257,7 @@ impl Action {
                 None => format!("Remove Wallpapers {n} from this machine"),
             },
             Action::LoginShell(sh) => {
-                format!("Make {sh} your login shell: new terminals and logins start it")
+                format!("Make {sh} your login shell, from your next login")
             }
         }
     }
@@ -381,7 +381,7 @@ fn valid_name(n: &str) -> bool {
 pub fn program_path(pid: u32) -> Option<std::path::PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| replaced_by_update(&p))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -405,6 +405,19 @@ pub fn program_path(pid: u32) -> Option<std::path::PathBuf> {
         buf.truncate(len);
         let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
         Some(std::path::PathBuf::from(String::from_utf8_lossy(&buf[..end]).into_owned()))
+    }
+}
+
+/// A running program's path as Linux gives it after its file was replaced
+/// (a package update: the session's server stays the old binary until the
+/// session restarts), "/usr/bin/vergence-server (deleted)", as the path it
+/// was started from. Only root can replace a file in a folder root owns,
+/// and installed_by_root checks the file there now.
+fn replaced_by_update(p: &std::path::Path) -> std::path::PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_suffix(" (deleted)") {
+        Some(started) => std::path::PathBuf::from(started),
+        None => p.to_path_buf(),
     }
 }
 
@@ -488,6 +501,20 @@ mod tests {
 
     fn w(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_program_replaced_by_an_update_is_the_one_it_was() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            replaced_by_update(Path::new("/usr/bin/vergence-server (deleted)")),
+            PathBuf::from("/usr/bin/vergence-server")
+        );
+        assert_eq!(
+            replaced_by_update(Path::new("/usr/bin/vergence-server")),
+            PathBuf::from("/usr/bin/vergence-server")
+        );
+        assert!(!installed_by_root(&replaced_by_update(Path::new("/tmp/x/vergence-server (deleted)"))));
     }
 
     #[test]
