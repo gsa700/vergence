@@ -524,14 +524,21 @@ fn sym(handle: *mut c_void, name: &str) -> Option<*mut c_void> {
     (!p.is_null()).then_some(p)
 }
 
-/// The card (primary node) a render node belongs to, from sysfs (Linux);
-/// None where there is no sysfs (FreeBSD: WebKit then finds it itself).
+/// The card (primary node) a render node belongs to: from sysfs on Linux;
+/// where there is no sysfs (FreeBSD), by DRM's numbering, a GPU's render node
+/// 128 above its card (renderD128 is card0's), as drm-kmod numbers them.
+/// WebKit's DRM device needs both nodes: without the card it asserts and
+/// pages get no GPU.
 fn primary_for(render: u32) -> Option<CString> {
-    let dir = std::fs::read_dir(format!("/sys/class/drm/renderD{render}/device/drm")).ok()?;
-    dir.flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with("card"))
-        .and_then(|n| CString::new(format!("/dev/dri/{n}")).ok())
+    if let Ok(dir) = std::fs::read_dir(format!("/sys/class/drm/renderD{render}/device/drm")) {
+        return dir
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|n| n.starts_with("card"))
+            .and_then(|n| CString::new(format!("/dev/dri/{n}")).ok());
+    }
+    let card = format!("/dev/dri/card{}", render.checked_sub(128)?);
+    std::path::Path::new(&card).exists().then(|| CString::new(card).ok()).flatten()
 }
 
 impl Gpu {
