@@ -30,6 +30,7 @@ pub(crate) enum Icon {
     Apps,
     Clock,
     Lock,
+    Shell,
 }
 
 impl Icon {
@@ -49,6 +50,8 @@ impl Icon {
             Icon::Screenshot => Color::rgb(0x3a, 0x42, 0x50),
             Icon::Clock => Color::rgb(0x70, 0x74, 0x7c),
             Icon::Lock => Color::rgb(0x3d, 0x6b, 0xb8),
+            // Tango's terminal ground.
+            Icon::Shell => Color::rgb(0x2e, 0x34, 0x36),
         }
     }
 }
@@ -211,6 +214,12 @@ pub(crate) fn icon_mark<M: 'static>(icon: Icon) -> Element<M> {
             Icon::Lock => {
                 scene.stroke(Rect::new(x + 6.8, y + 3.8, 6.4, 8.0), 3.2, 1.4, w);
                 scene.fill_rounded(Rect::new(x + 5.0, y + 9.0, 10.0, 7.5), 1.5, w);
+            }
+            // A prompt: >_
+            Icon::Shell => {
+                line(scene, (5.0, 6.5), (9.0, 10.0));
+                line(scene, (9.0, 10.0), (5.0, 13.5));
+                line(scene, (10.5, 14.0), (15.0, 14.0));
             }
             // An i.
             Icon::About => {

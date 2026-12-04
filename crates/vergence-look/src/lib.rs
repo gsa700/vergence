@@ -592,6 +592,30 @@ pub fn term_colors(desktop_toml: &str, light: bool) -> TermColors {
     c
 }
 
+/// The least contrast a light terminal's text keeps against its ground
+/// (WCAG's for body text): the 16 colors were tuned on black, and Tango's
+/// whites and brights all but vanish on white.
+pub const TERM_LIGHT_FLOOR: f32 = 4.5;
+
+/// `ink` made to keep `floor` against `ground`: as it is if it does, else
+/// mixed toward black on a light ground (white on a dark one), the least
+/// that reaches it. 0 keeps every color as it is.
+pub fn readable(ink: Rgb, ground: Rgb, floor: f32) -> Rgb {
+    if floor <= 0.0 || ink == ground || contrast(ink, ground) >= floor {
+        return ink;
+    }
+    let to = if luminance(ground) > 0.18 { 0.0 } else { 255.0 };
+    let mix = |v: u8, t: f32| (v as f32 + (to - v as f32) * t).round() as u8;
+    for step in 1..=20 {
+        let t = step as f32 / 20.0;
+        let c = Rgb(mix(ink.0, t), mix(ink.1, t), mix(ink.2, t));
+        if contrast(c, ground) >= floor {
+            return c;
+        }
+    }
+    Rgb(to as u8, to as u8, to as u8)
+}
+
 /// "#rrggbb" -> 0xrrggbb.
 fn parse_rgb_hex(s: &str) -> Option<u32> {
     let h = s.trim().strip_prefix('#')?;

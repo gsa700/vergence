@@ -106,6 +106,7 @@ impl App {
                 ("Lock Screen".into(), Page::LockScreen, Icon::Lock, "lock screen password idle sleep super l security"),
                 ("Login".into(), Page::Login, Icon::Lock, "login log in automatic autologin login screen boot password vdm"),
                 ("Session".into(), Page::Session, Icon::Apps, "session restore reopen restart start apps windows documents place page remember forget log out"),
+                ("Shell".into(), Page::Shell, Icon::Shell, "shell terminal zsh bash prompt theme color colors history aliases alias login editor editors vi emacs keys completion fortune"),
             ]
             .into_iter()
             .chain(self.has_battery().then(|| ("Battery".into(), Page::Battery, Icon::Battery, "battery charge power watts time left health gpu graphics nvidia")))

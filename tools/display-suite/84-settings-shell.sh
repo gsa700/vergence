@@ -1,0 +1,52 @@
+# Settings > Shell: the prompt preview, a theme picked from the list (its
+# prompt.* lines written to shell.conf, every other line of the file kept),
+# the person's own theme saved as a file, and the prompt's colors changed by
+# a swatch. The page never writes ~/.zshrc or ~/.bashrc.
+scenario() {
+    headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
+    home=$HOME/.cache/vergence-headless/home
+    conf=$home/.config/vergence/shell.conf
+    themes=$home/.config/vergence/shell-themes
+    # The profile is shared: whatever was there goes back at the end.
+    kept=$(cat "$conf" 2>/dev/null); had=$([ -e "$conf" ] && echo 1)
+    zshrc_before=$(cat "$home/.zshrc" 2>/dev/null)
+    rm -rf "$themes"
+    mkdir -p "$(dirname "$conf")"
+    printf '# my own notes\nalias.rm = rm -I\nnot a setting at all\n' > "$conf"
+    w_of() { vctl windows | grep '"vergence-settings"' | head -1 | cut -d' ' -f1; }
+    node() { vctl find "* > $1" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'; }
+    vctl spawn "$TARGET/vergence-settings --page shell" >/dev/null
+    i=0; while [ -z "$(w_of)" ]; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
+    sleep 2
+    w=$(w_of)
+    vctl tree > "$OUT/tree-start.txt"
+    check "$(yes_if "grep -q 'Prompt preview' '$OUT/tree-start.txt' && grep -q 'Login shell' '$OUT/tree-start.txt'")" "the page: preview, themes, login shell"
+    shot MEM-1 start >/dev/null
+
+    # A built-in theme: Classic.
+    vctl act "$w" "$(node 'choice:Prompt theme')" choose Classic >/dev/null; sleep 1.2
+    check "$(yes_if "grep -qx 'prompt.layout=classic' '$conf' && grep -qx 'prompt.blank_line=no' '$conf'")" "Classic: its lines in shell.conf"
+    check "$(yes_if "[ \"\$(head -3 '$conf')\" = \"\$(printf '# my own notes\nalias.rm = rm -I\nnot a setting at all')\" ]")" "the person's lines kept, in place"
+    shot MEM-1 classic >/dev/null
+
+    # A color of one's own, then saved as a theme.
+    vctl act "$w" "$(node 'button:Folder: bright cyan')" press >/dev/null; sleep 1
+    check "$(yes_if "grep -qx 'prompt.dir_color=14' '$conf'")" "a swatch: prompt.dir_color=14"
+    vctl act "$w" "$(node "text field:New theme's name")" set "Cyan path" >/dev/null; sleep 0.5
+    vctl act "$w" "$(node 'button:Save the theme')" press >/dev/null; sleep 1
+    check "$(yes_if "grep -qx 'prompt.dir_color=14' '$themes/Cyan path.conf'")" "saved as a theme file"
+    vctl tree > "$OUT/tree-saved.txt"
+    check "$(yes_if "grep -q 'Delete the theme Cyan path' '$OUT/tree-saved.txt'")" "the saved theme is the one shown, deletable"
+
+    # Back to Vergence's: every prompt line goes, the person's stay.
+    vctl act "$w" "$(node 'choice:Prompt theme')" choose Vergence >/dev/null; sleep 1.2
+    check "$(yes_if "! grep -q '^prompt\.' '$conf' && grep -q 'alias.rm = rm -I' '$conf'")" "Vergence's theme: no prompt lines, the rest kept"
+    check "$(yes_if "[ \"\$(cat '$home/.zshrc' 2>/dev/null)\" = '$zshrc_before' ]")" "~/.zshrc untouched"
+    shot MEM-1 vergence >/dev/null
+    vctl act "$w" "$(node 'button:Add the alias')" reveal >/dev/null; sleep 1.5
+    shot MEM-1 lower >/dev/null
+
+    kill "$(vctl windows | grep '"vergence-settings"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')" 2>/dev/null
+    rm -rf "$themes"
+    if [ -n "$had" ]; then printf '%s\n' "$kept" > "$conf"; else rm -f "$conf"; fi
+}

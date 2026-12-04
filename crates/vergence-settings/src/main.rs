@@ -36,12 +36,15 @@ mod disp;
 mod lockscreen;
 mod modes;
 mod notify;
+mod shell;
+mod shellconf;
 mod shots;
 mod single;
 mod theme;
 mod thumbs;
 mod wall;
 use notify::NotifyMsg;
+use shell::ShellMsg;
 use shots::ShotsMsg;
 /// Where the app was, for the next start (session milestone 1).
 mod keep;
@@ -155,6 +158,8 @@ enum Page {
     /// Which app opens each kind of file (defaults.rs, files milestone 1).
     DefaultApps,
     /// About's sub-pages: the license texts, and the code Vergence is built with.
+    /// Settings > Shell: the prompt's theme, the login shell, shell.conf (shell.rs).
+    Shell,
     LicenseText,
     Notices,
 }
@@ -163,6 +168,8 @@ enum Page {
 enum Message {
     /// The Notifications page (notify.rs).
     Notify(NotifyMsg),
+    /// Settings > Shell (shell.rs).
+    Shell(ShellMsg),
     Shots(ShotsMsg),
     Clock(datetime::ClockMsg),
     Lock(lockscreen::LockMsg),
@@ -366,6 +373,8 @@ struct App {
     battery: battery::BatteryPage,
     /// Apps that have sent cards, newest first (notify.rs, read when the page opens).
     notify_apps: Vec<(String, u64)>,
+    /// Settings > Shell (shell.rs).
+    shell: shell::ShellState,
     /// The programs allowed to take screenshots (shots.rs), read when the page opens.
     shot_grants: Vec<(String, String)>,
     /// What vdm said about logging in (the Login page), or why it could not be asked.
@@ -541,6 +550,7 @@ impl App {
             wifi: Default::default(),
             battery: Default::default(),
             notify_apps: Vec::new(),
+            shell: shell::ShellState::default(),
             shot_grants: Vec::new(),
             login: Err(String::new()),
             applets: Vec::new(),
@@ -848,6 +858,9 @@ impl App {
         if p == Page::DefaultApps {
             self.defaults_read();
         }
+        if p == Page::Shell {
+            self.shell_read();
+        }
         if p == Page::Login {
             self.login_read();
         }
@@ -879,6 +892,7 @@ impl App {
             Message::Wifi(m) => self.wifi_handle(m),
             Message::BatterySample => self.battery_sample(),
             Message::Notify(m) => self.notify_message(m),
+            Message::Shell(m) => self.shell_message(m),
             Message::Shots(m) => self.shots_message(m),
             Message::Clock(m) => self.clock_message(m),
             Message::Lock(m) => self.lock_message(m),
@@ -1079,6 +1093,7 @@ impl Program for App {
             Page::Sound => "Sound".into(),
             Page::Energy => "Energy".into(),
             Page::Notifications => "Notifications".into(),
+            Page::Shell => "Shell".into(),
             Page::Screenshots => "Screenshots".into(),
             Page::DateTime => "Date & Time".into(),
             Page::LockScreen => "Lock Screen".into(),
@@ -1161,6 +1176,7 @@ impl Program for App {
             Page::Touchscreen => self.touchscreen_page(),
             Page::Energy => self.energy(),
             Page::Notifications => self.notifications_page(),
+            Page::Shell => self.shell_page(),
             Page::Screenshots => self.screenshots_page(),
             Page::DateTime => self.datetime_page(),
             Page::LockScreen => self.lock_page(),
@@ -1241,6 +1257,9 @@ impl Program for App {
         let was = self.page;
         if matches!(m, Message::KeepMode(_)) {
             window.cancel_timer(modes::REVERT_TIMER);
+        }
+        if let Message::Shell(ShellMsg::Copy(line)) = &m {
+            window.copy(line);
         }
         if matches!(m, Message::CopySummary) {
             window.copy(&self.summary_text());

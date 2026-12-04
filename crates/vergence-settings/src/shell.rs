@@ -1,0 +1,746 @@
+// Settings > Shell: the prompt's theme (picked, designed, saved), the login
+// shell (zsh or bash), and the rest of shell.conf: history, keys,
+// completion, the welcome, editors and aliases. Both shell setups
+// (data/shell/zshrc, bashrc) read ~/.config/vergence/shell.conf and pick a
+// change up at their next prompt; this page writes only that file and the
+// person's own themes (shellconf.rs), never ~/.zshrc or ~/.bashrc. The
+// login shell goes through vdm's prompt (login-shell.set).
+
+use super::*;
+use crate::shellconf::{self, Conf, Theme as PromptTheme};
+
+/// The choices for history.size; a value set by hand is shown as it is.
+const HISTORY_SIZES: [(&str, u64); 5] =
+    [("1,000", 1000), ("10,000", 10_000), ("50,000", 50_000), ("100,000", 100_000), ("1,000,000", 1_000_000)];
+
+/// The colors a prompt theme picks from: the terminal's 16.
+const COLOR_KEYS: [(&str, &str); 5] = [
+    ("prompt.user_color", "Your name"),
+    ("prompt.host_color", "Computer"),
+    ("prompt.dir_color", "Folder"),
+    ("prompt.sep_color", "Separators"),
+    ("prompt.root_color", "As root"),
+];
+
+/// What the page holds between frames.
+#[derive(Default)]
+pub struct ShellState {
+    /// shell.conf as read, or why it is left alone.
+    conf: Option<Result<Conf, String>>,
+    themes: Vec<PromptTheme>,
+    theme_name: String,
+    /// A change waiting for a second click: a theme to delete, or a smaller history.
+    confirm: Option<Confirm>,
+    alias_name: String,
+    alias_command: String,
+    editor_terminal: String,
+    editor_visual: String,
+    history_file: String,
+    /// The login shell's path (/etc/passwd).
+    login: Option<String>,
+    /// The offered shells that are installed: name and path.
+    shells: Vec<(&'static str, String)>,
+    copied: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Confirm {
+    DeleteTheme(String),
+    HistorySize(u64),
+}
+
+#[derive(Debug, Clone)]
+pub enum ShellMsg {
+    Theme(usize),
+    ThemeName(String),
+    SaveTheme,
+    DeleteTheme,
+    /// The waiting change done (true) or dropped.
+    Confirm(bool),
+    Layout(usize),
+    Color(&'static str, Option<u8>),
+    Switch(&'static str, bool),
+    HistorySize(usize),
+    Keys(usize),
+    EditorTerminal(String),
+    EditorVisual(String),
+    HistoryFile(String),
+    /// A text setting's field submitted: its key.
+    Submit(&'static str),
+    AliasName(String),
+    AliasCommand(String),
+    AddAlias,
+    /// A default alias on or off.
+    AliasSwitch(String, bool),
+    RemoveAlias(String),
+    LoginShell(usize),
+    Elevated(Result<String, String>),
+    /// A line to the clipboard (main.rs's update has the window).
+    Copy(String),
+}
+
+fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".config"))
+        .join("vergence")
+}
+
+fn conf_path() -> PathBuf {
+    config_dir().join("shell.conf")
+}
+
+fn themes_dir() -> PathBuf {
+    config_dir().join("shell-themes")
+}
+
+/// The account's login shell, as /etc/passwd says.
+fn login_shell() -> Option<String> {
+    unsafe extern "C" {
+        fn getuid() -> u32;
+    }
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { getuid() };
+    passwd_shell(&std::fs::read_to_string("/etc/passwd").ok()?, uid)
+}
+
+fn passwd_shell(passwd: &str, uid: u32) -> Option<String> {
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() >= 7 && f[2].parse::<u32>().ok() == Some(uid)).then(|| f[6].trim().to_string())
+    })
+}
+
+/// The installed setup file a shell's rc loads (`zshrc` or `bashrc`).
+fn setup_file(shell: &str) -> Option<String> {
+    ["/usr/share/vergence", "/usr/local/share/vergence"]
+        .iter()
+        .map(|d| format!("{d}/{shell}rc"))
+        .find(|p| Path::new(p).is_file())
+}
+
+/// This computer's short name, as a prompt shows it.
+fn host_name() -> String {
+    let full = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .unwrap_or_default();
+    let short = full.trim().split('.').next().unwrap_or("").to_string();
+    if short.is_empty() { "computer".into() } else { short }
+}
+
+fn user_name() -> String {
+    std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "you".into())
+}
+
+impl App {
+    pub fn shell_read(&mut self) {
+        let conf = shellconf::read(&conf_path());
+        let s = &mut self.shell;
+        if let Ok(c) = &conf {
+            s.editor_terminal = c.value("editor.terminal");
+            s.editor_visual = c.value("editor.visual");
+            s.history_file = c.value("history.file");
+        }
+        s.conf = Some(conf);
+        s.themes = shellconf::builtin_themes();
+        s.themes.extend(shellconf::own_themes(&themes_dir()));
+        s.login = login_shell();
+        s.shells = vergence_dm::elevate::LOGIN_SHELLS
+            .iter()
+            .filter_map(|n| vergence_dm::elevate::login_shell_path(n).map(|p| (*n, p)))
+            .collect();
+        s.confirm = None;
+        s.copied = false;
+    }
+
+    /// A change to shell.conf, written at once; the open shells take it at
+    /// their next prompt.
+    fn shell_change(&mut self, f: impl FnOnce(&mut Conf)) {
+        let path = conf_path();
+        let Some(Ok(conf)) = &mut self.shell.conf else { return };
+        f(conf);
+        match shellconf::write(&path, conf) {
+            Ok(()) => self.status.clear(),
+            Err(e) => {
+                self.status = format!("Not saved: {e}.");
+                self.shell_read();
+            }
+        }
+    }
+
+    fn shell_conf(&self) -> Conf {
+        match &self.shell.conf {
+            Some(Ok(c)) => c.clone(),
+            _ => Conf::default(),
+        }
+    }
+
+    pub fn shell_message(&mut self, m: ShellMsg) {
+        match m {
+            ShellMsg::Theme(i) => {
+                if let Some(t) = self.shell.themes.get(i).cloned() {
+                    self.shell_change(|c| t.apply(c));
+                }
+            }
+            ShellMsg::ThemeName(n) => self.shell.theme_name = n,
+            ShellMsg::SaveTheme => {
+                let name = self.shell.theme_name.trim().to_string();
+                match shellconf::save_theme(&themes_dir(), &name, &self.shell_conf()) {
+                    Ok(_) => {
+                        self.shell.theme_name.clear();
+                        self.shell_read();
+                        self.status = format!("Saved the theme \u{201c}{name}\u{201d}.");
+                    }
+                    Err(e) => self.status = format!("Not saved: {e}."),
+                }
+            }
+            ShellMsg::DeleteTheme => {
+                let conf = self.shell_conf();
+                if let Some(t) = self.shell.themes.iter().find(|t| !t.builtin && t.shown_by(&conf)) {
+                    self.shell.confirm = Some(Confirm::DeleteTheme(t.name.clone()));
+                }
+            }
+            ShellMsg::Confirm(yes) => match self.shell.confirm.take() {
+                Some(Confirm::DeleteTheme(name)) if yes => {
+                    if let Some(t) = self.shell.themes.iter().find(|t| t.name == name && !t.builtin).cloned() {
+                        match shellconf::delete_theme(&themes_dir(), &t) {
+                            Ok(()) => {
+                                self.shell_read();
+                                self.status =
+                                    format!("Deleted the theme \u{201c}{name}\u{201d}; your prompt looks as it did.");
+                            }
+                            Err(e) => self.status = format!("Not deleted: {e}."),
+                        }
+                    }
+                }
+                Some(Confirm::HistorySize(n)) if yes => self.shell_change(|c| c.set("history.size", &n.to_string())),
+                _ => {}
+            },
+            ShellMsg::Layout(i) => {
+                let v = if i == 1 { "classic" } else { "vergence" };
+                self.shell_change(|c| c.set("prompt.layout", v));
+            }
+            ShellMsg::Color(key, i) => {
+                let v = i.map(|i| i.to_string()).unwrap_or_else(|| "default".into());
+                self.shell_change(|c| c.set(key, &v));
+            }
+            ShellMsg::Switch(key, on) => self.shell_change(|c| c.set(key, if on { "yes" } else { "no" })),
+            ShellMsg::HistorySize(i) => {
+                let Some((_, n)) = HISTORY_SIZES.get(i) else { return };
+                let now = self.shell_conf().value("history.size").parse::<u64>().unwrap_or(50_000);
+                // Fewer lines is the one change that loses something: the
+                // shells cut their history file down to the new size.
+                if *n < now {
+                    self.shell.confirm = Some(Confirm::HistorySize(*n));
+                } else {
+                    self.shell_change(|c| c.set("history.size", &n.to_string()));
+                }
+            }
+            ShellMsg::Keys(i) => self.shell_change(|c| c.set("keys.mode", if i == 1 { "vi" } else { "emacs" })),
+            ShellMsg::EditorTerminal(t) => self.shell.editor_terminal = t,
+            ShellMsg::EditorVisual(t) => self.shell.editor_visual = t,
+            ShellMsg::HistoryFile(t) => self.shell.history_file = t,
+            ShellMsg::Submit(key) => {
+                let v = match key {
+                    "editor.terminal" => self.shell.editor_terminal.clone(),
+                    "editor.visual" => self.shell.editor_visual.clone(),
+                    "history.file" => self.shell.history_file.clone(),
+                    _ => return,
+                };
+                let v = if v.trim().is_empty() { shellconf::default_of(key).unwrap_or("").to_string() } else { v };
+                self.shell_change(|c| c.set(key, &v));
+                self.shell_read();
+            }
+            ShellMsg::AliasName(t) => self.shell.alias_name = t,
+            ShellMsg::AliasCommand(t) => self.shell.alias_command = t,
+            ShellMsg::AddAlias => {
+                let (name, command) =
+                    (self.shell.alias_name.trim().to_string(), self.shell.alias_command.trim().to_string());
+                if !shellconf::valid_alias_name(&name) {
+                    self.status = "An alias's name is letters, digits, '.', '_' and '-'.".into();
+                } else if command.is_empty() {
+                    self.status = format!("Type the command \u{201c}{name}\u{201d} stands for.");
+                } else {
+                    self.shell_change(|c| c.set_alias(&name, Some(&command)));
+                    self.shell.alias_name.clear();
+                    self.shell.alias_command.clear();
+                }
+            }
+            ShellMsg::AliasSwitch(name, on) => {
+                let default = shellconf::ALIASES.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+                self.shell_change(|c| c.set_alias(&name, if on { default } else { None }));
+            }
+            ShellMsg::RemoveAlias(name) => self.shell_change(|c| c.set_alias(&name, None)),
+            ShellMsg::LoginShell(i) => {
+                let Some((name, path)) = self.shell.shells.get(i).cloned() else { return };
+                if self.shell.login.as_deref() == Some(path.as_str()) {
+                    return;
+                }
+                self.status = "Waiting for your answer at the prompt\u{2026}".into();
+                let mail = self.mail.clone();
+                let _ = std::thread::Builder::new().name("elevate".into()).spawn(move || {
+                    let r = vergence_dm::elevate::request(&["login-shell.set", name]);
+                    mail.send(Message::Shell(ShellMsg::Elevated(r)));
+                });
+            }
+            ShellMsg::Elevated(r) => {
+                self.shell.login = login_shell();
+                self.status = match r {
+                    Ok(t) => format!("Done: {t}. New terminals start it."),
+                    Err(t) => format!("Not done: {t}."),
+                };
+            }
+            ShellMsg::Copy(_) => self.shell.copied = true,
+        }
+    }
+
+    pub fn shell_page(&self) -> Element<Message> {
+        let conf = match &self.shell.conf {
+            Some(Ok(c)) => c.clone(),
+            Some(Err(e)) => {
+                return self.page_layout(
+                    "Shell",
+                    "Your shell's prompt, history, keys and aliases.",
+                    vec![self.group(None, vec![setting("Your settings could not be read", e, space())])],
+                );
+            }
+            None => Conf::default(),
+        };
+        let mut items = vec![
+            self.group(None, vec![self.shell_preview(&conf)]),
+            self.shell_theme_group(&conf),
+            self.shell_look_group(&conf),
+            self.shell_login_group(),
+            self.shell_history_group(&conf),
+            self.group(Some("Keys and completion"), vec![
+                setting(
+                    "Editing keys",
+                    "How keys edit the command line: Emacs's (Ctrl+A, Ctrl+E) or vi's (Esc, then vi's keys).",
+                    choice(
+                        vec!["Emacs".into(), "vi".into()],
+                        Some(usize::from(conf.value("keys.mode").eq_ignore_ascii_case("vi"))),
+                        |i| Message::Shell(ShellMsg::Keys(i)),
+                    )
+                    .width(Length::Fixed(120.0))
+                    .name("Editing keys"),
+                ),
+                self.shell_switch(&conf, "completion.ignore_case", "Completion ignores case", "Tab completes doc to Documents."),
+                self.shell_switch(&conf, "completion.menu", "Completion menu", "Tab twice shows a menu to move through with the arrows. zsh only."),
+            ]),
+            self.group(Some("When a terminal opens"), vec![
+                self.shell_switch(&conf, "welcome.fortune", "A fortune", "A saying from fortune, if it is installed (in cowsay's balloon if that is too)."),
+                self.shell_switch(&conf, "welcome.date", "The date", "Today's date and time here and in UTC."),
+            ]),
+            self.group(Some("Editors"), vec![
+                self.shell_field("Terminal editor", "EDITOR: what git and others open in the terminal. Used only if it is installed.", &self.shell.editor_terminal, "editor.terminal", ShellMsg::EditorTerminal),
+                self.shell_field("Window editor", "VISUAL: the editor in a window of its own. Used only if it is installed.", &self.shell.editor_visual, "editor.visual", ShellMsg::EditorVisual),
+            ]),
+            self.shell_alias_group(&conf),
+            self.advanced("shell", vec![self.shell_switch(
+                &conf,
+                "terminal.integration",
+                "Tell Terminal where you are",
+                "The folder (new tabs open there), where each prompt starts (Ctrl+Shift+Up and Down move between them) and the tab's title.",
+            )]),
+            label("A line in your own ~/.zshrc or ~/.bashrc below the line that loads Vergence's setup wins over these settings in the shells it runs in.")
+                .size(11.0)
+                .dim()
+                .wrap()
+                .width(Length::FILL),
+            self.status_line(),
+        ];
+        if let Some(c) = &self.shell.confirm {
+            items.insert(1, self.shell_confirm(c));
+        }
+        self.page_layout(
+            "Shell",
+            "Your shell's prompt, history, keys and aliases, for zsh and bash alike. Open terminals take a change at their next prompt.",
+            items,
+        )
+    }
+
+    /// The terminal's colors as Terminal draws them now (vergence-look).
+    fn shell_term_colors(&self) -> vergence_look::TermColors {
+        let text = toml::to_string(&self.desktop).unwrap_or_default();
+        vergence_look::term_colors(&text, vergence_ui::content_light(&text, "[terminal]", false))
+    }
+
+    /// The prompt as you and as root, in Terminal's colors and font.
+    fn shell_preview(&self, conf: &Conf) -> Element<Message> {
+        let tc = self.shell_term_colors();
+        let (user, host) = (user_name(), host_name());
+        let v = |k: &str| conf.value(k);
+        let blank = shellconf::yes(&conf.value("prompt.blank_line"));
+        let mine = shellconf::prompt_pieces(&v, false, &user, &host, "~/Projects");
+        let root = shellconf::prompt_pieces(&v, true, "root", &host, "/etc");
+        // "hello", (blank), your prompt, (blank), root's.
+        let rows = if blank { 5.0 } else { 3.0 };
+        let size = self.theme().mono_size.max(9.0);
+        let line_h = (size * 1.45).round();
+        let floor = if tc.light { vergence_look::TERM_LIGHT_FLOOR } else { 0.0 };
+        let rgb = |v: u32| vergence_look::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        let ink = move |c: Option<u8>| {
+            let r = match c {
+                Some(i) => vergence_look::readable(rgb(vergence_look::term_indexed(&tc, i)), rgb(tc.bg), floor),
+                None => rgb(tc.fg),
+            };
+            Color::rgb(r.0, r.1, r.2)
+        };
+        drawing(move |scene: &mut Scene, fonts: &mut Fonts, r: Rect, t: &Theme| {
+            let bg = rgb(tc.bg);
+            scene.fill_rounded(r, 8.0, Color::rgb(bg.0, bg.1, bg.2));
+            let Some(face) = fonts.face(&t.mono, 400, false).or_else(|| fonts.face("monospace", 400, false)) else {
+                return;
+            };
+            let m = fonts.metrics(face, size);
+            let mut y = r.y + 12.0;
+            for (pieces, after, earlier) in [(&mine, "ls", "hello"), (&root, "", "")] {
+                // A line of the last command's output, so the blank line shows.
+                if !earlier.is_empty() {
+                    text(scene, fonts, face, size, ink(None), Point::new(r.x + 14.0, (y + m.ascent).round()), earlier);
+                    y += line_h;
+                }
+                if blank {
+                    y += line_h;
+                }
+                let mut x = r.x + 14.0;
+                let base = (y + m.ascent).round();
+                for (s, c) in pieces.iter() {
+                    x += text(scene, fonts, face, size, ink(*c), Point::new(x.round(), base), s);
+                }
+                text(scene, fonts, face, size, ink(None), Point::new(x.round(), base), after);
+                y += line_h;
+            }
+        })
+        .width(Length::FILL)
+        .height(Length::Fixed(24.0 + rows * line_h))
+        .name("Prompt preview")
+    }
+
+    fn shell_theme_group(&self, conf: &Conf) -> Element<Message> {
+        let mut names: Vec<String> = self.shell.themes.iter().map(|t| t.name.clone()).collect();
+        let shown = self.shell.themes.iter().position(|t| t.shown_by(conf));
+        let at = shown.unwrap_or_else(|| {
+            names.push("Your own (not saved)".into());
+            names.len() - 1
+        });
+        let own_shown = shown.map(|i| &self.shell.themes[i]).filter(|t| !t.builtin);
+        let mut controls = vec![
+            choice(names, Some(at), |i| Message::Shell(ShellMsg::Theme(i)))
+                .width(Length::Fixed(200.0))
+                .name("Prompt theme"),
+        ];
+        if let Some(t) = own_shown {
+            controls.push(
+                button(label("Delete").size(12.0))
+                    .on_press(Message::Shell(ShellMsg::DeleteTheme))
+                    .name(format!("Delete the theme {}", t.name)),
+            );
+        }
+        self.group(Some("Prompt theme"), vec![
+            setting(
+                "Theme",
+                "The prompt's layout and colors. Vergence's themes stay as they are; change one, then save it under a name of yours.",
+                row(controls).spacing(8.0).align(Align::Center),
+            ),
+            setting(
+                "Save as",
+                "Your themes are files in ~/.config/vergence/shell-themes, to copy to other computers.",
+                row(vec![
+                    field(self.shell.theme_name.clone(), |s| Message::Shell(ShellMsg::ThemeName(s)))
+                        .placeholder("Name")
+                        .on_submit(Message::Shell(ShellMsg::SaveTheme))
+                        .width(Length::Fixed(160.0))
+                        .name("New theme's name"),
+                    button(label("Save").size(12.0))
+                        .on_press_if(!self.shell.theme_name.trim().is_empty(), Message::Shell(ShellMsg::SaveTheme))
+                        .name("Save the theme"),
+                ])
+                .spacing(8.0)
+                .align(Align::Center),
+            ),
+        ])
+    }
+
+    fn shell_look_group(&self, conf: &Conf) -> Element<Message> {
+        let tc = self.shell_term_colors();
+        let classic = conf.value("prompt.layout").eq_ignore_ascii_case("classic");
+        let mut rows = vec![
+            setting(
+                "Layout",
+                if classic { "user@computer:folder$, # as root." } else { "user @ computer : folder :" },
+                choice(vec!["Vergence".into(), "Classic".into()], Some(usize::from(classic)), |i| {
+                    Message::Shell(ShellMsg::Layout(i))
+                })
+                .width(Length::Fixed(120.0))
+                .name("Prompt layout"),
+            ),
+            self.shell_switch(
+                conf,
+                "prompt.blank_line",
+                "Blank line",
+                "An empty line before each prompt, between one command's output and the next.",
+            ),
+        ];
+        for (key, name) in COLOR_KEYS {
+            if key == "prompt.root_color" {
+                rows.push(self.shell_switch(
+                    conf,
+                    "prompt.root_red",
+                    "Red as root",
+                    "As root your name and the separators take the color below, as Terminal's tab turns red.",
+                ));
+            }
+            rows.push(setting(name, "", self.shell_swatches(conf, key, name, &tc)));
+        }
+        self.group(Some("Prompt look"), rows)
+    }
+
+    /// The terminal's 16 colors and "the terminal's own" for one setting.
+    fn shell_swatches(
+        &self,
+        conf: &Conf,
+        key: &'static str,
+        name: &str,
+        tc: &vergence_look::TermColors,
+    ) -> Element<Message> {
+        let now = shellconf::color_index(&conf.value(key), shellconf::default_of(key).unwrap_or("default"));
+        let edge = self.text_color();
+        let line = self.line_color();
+        let fg = Color::rgb((tc.fg >> 16) as u8, (tc.fg >> 8) as u8, tc.fg as u8);
+        let bg = Color::rgb((tc.bg >> 16) as u8, (tc.bg >> 8) as u8, tc.bg as u8);
+        let mut cells = vec![
+            button(label("Aa").size(9.0).color(fg))
+                .padding(0.0)
+                .width(Length::Fixed(26.0))
+                .height(Length::Fixed(16.0))
+                .look(ButtonLook::Custom {
+                    fill: Some(bg),
+                    edge: Some(if now.is_none() { (edge, 2.0) } else { (line, 1.0) }),
+                    radius: 4.0,
+                })
+                .on_press(Message::Shell(ShellMsg::Color(key, None)))
+                .name(format!("{name}: the terminal's own text color")),
+        ];
+        for i in 0..16u8 {
+            let v = tc.ansi[i as usize];
+            cells.push(
+                button(space())
+                    .padding(0.0)
+                    .width(Length::Fixed(16.0))
+                    .height(Length::Fixed(16.0))
+                    .look(ButtonLook::Custom {
+                        fill: Some(Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)),
+                        edge: Some(if now == Some(i) { (edge, 2.0) } else { (line, 1.0) }),
+                        radius: 4.0,
+                    })
+                    .on_press(Message::Shell(ShellMsg::Color(key, Some(i))))
+                    .name(format!("{name}: {}", color_word(i))),
+            );
+        }
+        if let Some(i) = now.filter(|i| *i >= 16) {
+            cells.push(label(format!("{i}")).size(11.0).dim());
+        }
+        row(cells).spacing(3.0).align(Align::Center)
+    }
+
+    fn shell_login_group(&self) -> Element<Message> {
+        let s = &self.shell;
+        let mut names: Vec<String> = s.shells.iter().map(|(n, _)| n.to_string()).collect();
+        let login = s.login.clone().unwrap_or_default();
+        let login_name = Path::new(&login).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let at = s.shells.iter().position(|(n, p)| *p == login || *n == login_name).unwrap_or_else(|| {
+            names.push(if login.is_empty() { "Unknown".into() } else { login.clone() });
+            names.len() - 1
+        });
+        let mut rows = vec![setting(
+            "Login shell",
+            "The shell new terminals and logins start. Changing it asks for your password.",
+            choice(names, Some(at), |i| Message::Shell(ShellMsg::LoginShell(i)))
+                .width(Length::Fixed(120.0))
+                .name("Login shell"),
+        )];
+        // The setup reaches a shell only through the person's own rc file,
+        // which is theirs to change: the line to add, never added here.
+        if let (Some(rc_name), Some(setup)) = (
+            match login_name.as_str() {
+                "zsh" => Some(".zshrc"),
+                "bash" => Some(".bashrc"),
+                _ => None,
+            },
+            setup_file(&login_name),
+        ) {
+            let rc = home().join(rc_name);
+            let loads = std::fs::read_to_string(&rc).is_ok_and(|t| t.contains(&setup));
+            if !loads {
+                let line = format!("source {setup}");
+                let why = if rc.exists() {
+                    format!(
+                        "Your ~/{rc_name} does not load Vergence's setup, so these settings do not reach {login_name}. To use them, add this line{}:",
+                        if login_name == "bash" { " at its end" } else { "" }
+                    )
+                } else {
+                    format!(
+                        "You have no ~/{rc_name}, so these settings do not reach {login_name}. To use them, make one with this line:"
+                    )
+                };
+                rows.push(setting(
+                    &line,
+                    &why,
+                    button(label(if s.copied { "Copied" } else { "Copy" }).size(12.0))
+                        .on_press(Message::Shell(ShellMsg::Copy(line.clone())))
+                        .name("Copy the line"),
+                ));
+            }
+        }
+        self.group(Some("Login shell"), rows)
+    }
+
+    fn shell_history_group(&self, conf: &Conf) -> Element<Message> {
+        let size = conf.value("history.size").parse::<u64>().unwrap_or(50_000);
+        let mut labels: Vec<String> = HISTORY_SIZES.iter().map(|(l, _)| l.to_string()).collect();
+        let at = HISTORY_SIZES.iter().position(|(_, n)| *n == size).unwrap_or_else(|| {
+            labels.push(size.to_string());
+            labels.len() - 1
+        });
+        self.group(
+            Some("History"),
+            vec![
+                setting(
+                    "Commands kept",
+                    "How many of your commands the history file keeps.",
+                    choice(labels, Some(at), |i| Message::Shell(ShellMsg::HistorySize(i)))
+                        .width(Length::Fixed(120.0))
+                        .name("Commands kept"),
+                ),
+                self.shell_switch(
+                    conf,
+                    "history.share",
+                    "Share between terminals",
+                    "Up arrow brings back commands typed in other terminals too. Off: each terminal's own, all saved.",
+                ),
+                self.shell_switch(conf, "history.ignore_dups", "Skip repeats", "A command typed again is kept once."),
+                self.shell_field(
+                    "History file",
+                    "zsh only; new terminals only. bash keeps ~/.bash_history.",
+                    &self.shell.history_file,
+                    "history.file",
+                    ShellMsg::HistoryFile,
+                ),
+            ],
+        )
+    }
+
+    fn shell_alias_group(&self, conf: &Conf) -> Element<Message> {
+        let mut rows: Vec<Element<Message>> = Vec::new();
+        for (name, command, default) in conf.aliases() {
+            let control = if default {
+                let n = name.clone();
+                switch(!command.is_empty(), move |on| Message::Shell(ShellMsg::AliasSwitch(n.clone(), on)))
+                    .name(format!("Alias {name}"))
+            } else {
+                button(label("Remove").size(12.0))
+                    .on_press(Message::Shell(ShellMsg::RemoveAlias(name.clone())))
+                    .name(format!("Remove the alias {name}"))
+            };
+            let detail = if command.is_empty() { "Off.".to_string() } else { command.clone() };
+            rows.push(setting(&name, &detail, control));
+        }
+        rows.push(setting(
+            "Add",
+            "A short word for a command. Adding one by a name in use changes it.",
+            row(vec![
+                field(self.shell.alias_name.clone(), |s| Message::Shell(ShellMsg::AliasName(s)))
+                    .placeholder("ll")
+                    .width(Length::Fixed(70.0))
+                    .name("Alias name"),
+                field(self.shell.alias_command.clone(), |s| Message::Shell(ShellMsg::AliasCommand(s)))
+                    .placeholder("ls -l")
+                    .on_submit(Message::Shell(ShellMsg::AddAlias))
+                    .width(Length::Fixed(160.0))
+                    .name("Alias command"),
+                button(label("Add").size(12.0)).on_press(Message::Shell(ShellMsg::AddAlias)).name("Add the alias"),
+            ])
+            .spacing(6.0)
+            .align(Align::Center),
+        ));
+        self.group(Some("Aliases"), rows)
+    }
+
+    fn shell_confirm(&self, c: &Confirm) -> Element<Message> {
+        let (what, yes) = match c {
+            Confirm::DeleteTheme(n) => {
+                (format!("Delete your theme \u{201c}{n}\u{201d}? Your prompt keeps its look."), "Delete")
+            }
+            Confirm::HistorySize(n) => (
+                format!(
+                    "Keep only {n} commands? Older ones are dropped from your history file the next time a shell saves it."
+                ),
+                "Keep fewer",
+            ),
+        };
+        self.group(
+            None,
+            vec![setting(
+                &what,
+                "",
+                row(vec![
+                    button(label("Cancel").size(12.0))
+                        .on_press(Message::Shell(ShellMsg::Confirm(false)))
+                        .name("Cancel"),
+                    button(label(yes).size(12.0)).on_press(Message::Shell(ShellMsg::Confirm(true))).name(yes),
+                ])
+                .spacing(8.0),
+            )],
+        )
+    }
+
+    fn shell_switch(&self, conf: &Conf, key: &'static str, name: &str, detail: &str) -> Element<Message> {
+        setting(
+            name,
+            detail,
+            switch(shellconf::yes(&conf.value(key)), move |on| Message::Shell(ShellMsg::Switch(key, on))).name(name),
+        )
+    }
+
+    fn shell_field(
+        &self,
+        name: &str,
+        detail: &str,
+        value: &str,
+        key: &'static str,
+        msg: fn(String) -> ShellMsg,
+    ) -> Element<Message> {
+        setting(
+            name,
+            detail,
+            field(value.to_string(), move |s| Message::Shell(msg(s)))
+                .placeholder(shellconf::default_of(key).unwrap_or(""))
+                .on_submit(Message::Shell(ShellMsg::Submit(key)))
+                .width(Length::Fixed(200.0))
+                .name(name),
+        )
+    }
+}
+
+/// A terminal color's name for people, 0 to 15.
+fn color_word(i: u8) -> String {
+    let base = shellconf::COLOR_NAMES[(i % 8) as usize];
+    if i < 8 { base.to_string() } else { format!("bright {base}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_login_shell_is_passwd_s() {
+        let p = "root:x:0:0::/root:/bin/bash\nalice:x:1000:1000:Alice:/home/alice:/bin/zsh\nshort:x:5\n";
+        assert_eq!(passwd_shell(p, 1000).as_deref(), Some("/bin/zsh"));
+        assert_eq!(passwd_shell(p, 0).as_deref(), Some("/bin/bash"));
+        assert_eq!(passwd_shell(p, 5), None);
+        assert_eq!(color_word(2), "green");
+        assert_eq!(color_word(13), "bright magenta");
+    }
+}

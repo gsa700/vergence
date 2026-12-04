@@ -22,27 +22,17 @@ pub(crate) struct Palette {
 }
 
 /// The floor of the light palettes: WCAG's for body text.
-pub(crate) const LIGHT_FLOOR: f32 = 4.5;
+pub(crate) const LIGHT_FLOOR: f32 = vergence_look::TERM_LIGHT_FLOOR;
 
-/// `ink` made to keep `floor` against `ground`: as it is if it does, else
-/// mixed toward black on a light ground (white on a dark one), the least
-/// that reaches it.
+/// `ink` made to keep `floor` against `ground` (vergence_look::readable,
+/// which Settings' prompt preview uses too), its alpha kept.
 pub(crate) fn readable(ink: Color, ground: Color, floor: f32) -> Color {
-    let rgb = |c: Color| vergence_look::Rgb(c.r, c.g, c.b);
-    let g = rgb(ground);
-    if floor <= 0.0 || ink == ground || vergence_look::contrast(rgb(ink), g) >= floor {
-        return ink;
-    }
-    let to = if vergence_look::luminance(g) > 0.18 { 0.0 } else { 255.0 };
-    let mix = |v: u8, t: f32| (v as f32 + (to - v as f32) * t).round() as u8;
-    for step in 1..=20 {
-        let t = step as f32 / 20.0;
-        let c = Color::rgba(mix(ink.r, t), mix(ink.g, t), mix(ink.b, t), ink.a);
-        if vergence_look::contrast(rgb(c), g) >= floor {
-            return c;
-        }
-    }
-    Color::rgba(to as u8, to as u8, to as u8, ink.a)
+    let c = vergence_look::readable(
+        vergence_look::Rgb(ink.r, ink.g, ink.b),
+        vergence_look::Rgb(ground.r, ground.g, ground.b),
+        floor,
+    );
+    Color::rgba(c.0, c.1, c.2, ink.a)
 }
 
 /// `readable`, remembered: every pair of colors a screen has worked out once
