@@ -21,9 +21,10 @@ zmodload zsh/parameter 2>/dev/null   # $aliases
 
 # ---- Built-in defaults ----------------------------------------------------
 # Every setting has a default here; shell.conf only holds what you changed.
-# Colors are terminal color numbers (0-255) or names (black red green yellow
-# blue magenta cyan white).
+# Colors are terminal color numbers (0-255), names (black red green yellow
+# blue magenta cyan white), or default: the terminal's own text color.
 typeset -gA VG_DEFAULTS=(
+  prompt.layout           vergence # or classic: user@host:~/path$
   prompt.blank_line       yes   # empty line before each prompt
   prompt.user_color       2     # green
   prompt.host_color       13    # pink (bright magenta)
@@ -91,13 +92,13 @@ _vg_load() {
 }
 
 # A color value that is not a number or a known name falls back to the default,
-# so a bad line can never break the prompt.
+# so a bad line can never break the prompt. REPLY: the color's prompt code.
 _vg_color() {
   emulate -L zsh
   setopt extendedglob
-  local v=${VG[$1]}
-  [[ $v == ([0-9](#c1,3)|black|red|green|yellow|blue|magenta|cyan|white) ]] || v=${VG_DEFAULTS[$1]}
-  REPLY=$v
+  local v=${VG[$1]:l}
+  [[ $v == ([0-9](#c1,3)|black|red|green|yellow|blue|magenta|cyan|white|default) ]] || v=${VG_DEFAULTS[$1]}
+  if [[ $v == default ]]; then REPLY=%f; else REPLY="%F{$v}"; fi
 }
 
 _vg_is_yes() { [[ ${VG[$1]:l} == (yes|on|true|1) ]] }
@@ -145,8 +146,14 @@ _vg_apply() {
     _vg_color prompt.root_color; u=$REPLY; s=$REPLY
   fi
 
-  # Layout: who @ where : working directory :   (full path, ~ for home)
-  local p="%F{$u}%n %F{$s}@ %F{$h}%m %F{$s}: %F{$d}%~%F{$s} : %f"
+  # Layout: who @ where : working directory :   (full path, ~ for home), or
+  # the classic user@host:~/path$ (# as root).
+  local p
+  if [[ ${VG[prompt.layout]:l} == classic ]]; then
+    p="$u%n$s@$h%m$s:$d%~$s%(!.#.\$) %f"
+  else
+    p="$u%n $s@ $h%m $s: $d%~$s : %f"
+  fi
   _vg_is_yes prompt.blank_line && p=$'\n'"$p"
   if _vg_is_yes terminal.integration && [[ $TERM != (linux|dumb) ]]; then
     # OSC 133 A/B: prompt start and end, so Terminal can jump between prompts.

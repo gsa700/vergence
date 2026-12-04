@@ -12,6 +12,13 @@ reload $'keys.mode=vi\nalias.ls=ls -l\nalias.df=\neditor.terminal=vi\nhistory.si
 ck "all follow" "$HISTSIZE/$HISTFILESIZE $EDITOR $(km) ${BASH_ALIASES[ls]} ${BASH_ALIASES[df]+set}" "1234/1234 vi vi ls -l "
 ck "color name, bad color falls back" "$([[ $PS1 == *'[36m\]\u'*'[95m\]\h'* ]] && echo y)" y
 ck "no blank line" "$([[ $PS1 != *'\n'* ]] && echo y)" y
+strip() { local p=${1@P}; p=${p//$'\e]133;'[AB]$'\a'/}; printf '%s' "$p" | tr -d '\001\002' | sed $'s/\e\\[[0-9;]*m//g'; }
+cd ~
+reload $'prompt.layout=classic\nprompt.blank_line=no\nprompt.user_color=default'
+ck "classic layout" "$(strip "$PS1")" "$(id -un)@${HOSTNAME%%.*}:~\$ "
+ck "default color: the terminal's own" "$([[ $PS1 == *'[39m\]\u'* ]] && echo y)" y
+reload $'prompt.layout=nonsense'
+ck "unknown layout: vergence's" "$(strip "$PS1")" $'\r\n'"$(id -un) @ ${HOSTNAME%%.*} : ~ : "
 rm $HOME/.config/vergence/shell.conf; _vg_prompt_command >/dev/null
 ck "conf removed: defaults back" "$HISTSIZE $EDITOR $(km) ${BASH_ALIASES[ls]} ${BASH_ALIASES[df]}" "50000 nano emacs ls --color=auto df -h"
 set -u; _vg_prompt_command >/dev/null; x=${PS0@P}; reload 'alias.df='; ck "works under set -u" "${BASH_ALIASES[df]+set}" ""

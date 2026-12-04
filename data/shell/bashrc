@@ -29,9 +29,11 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))
 
 # ---- Built-in defaults ----------------------------------------------------
 # Every setting has a default here; shell.conf only holds what you changed.
-# Colors are terminal color numbers (0-255) or names (black red green yellow
-# blue magenta cyan white). The same keys and defaults as the zsh setup.
+# Colors are terminal color numbers (0-255), names (black red green yellow
+# blue magenta cyan white), or default: the terminal's own text color. The
+# same keys and defaults as the zsh setup.
 declare -gA VG_DEFAULTS=(
+  [prompt.layout]=vergence       # or classic: user@host:~/path$
   [prompt.blank_line]=yes        # empty line before each prompt
   [prompt.user_color]=2          # green
   [prompt.host_color]=13         # pink (bright magenta)
@@ -117,10 +119,11 @@ _vg_load() {
 # A color value that is not a number or a known name falls back to the default,
 # so a bad line can never break the prompt. REPLY: the color's escape code.
 _vg_color() {
-  local v=${VG[$1]}
+  local v=${VG[$1],,}
   case $v in
     black) v=0 ;; red) v=1 ;; green) v=2 ;; yellow) v=3 ;;
     blue) v=4 ;; magenta) v=5 ;; cyan) v=6 ;; white) v=7 ;;
+    default) REPLY="\[\e[39m\]"; return ;;
   esac
   if ! [[ $v =~ ^[0-9]{1,3}$ ]] || (( 10#$v > 255 )); then v=${VG_DEFAULTS[$1]}; fi
   v=$(( 10#$v ))
@@ -188,8 +191,13 @@ _vg_apply() {
     _vg_color prompt.root_color; u=$REPLY; s=$REPLY
   fi
 
-  # Layout: who @ where : working directory :   (full path, ~ for home)
-  p="${u}\u ${s}@ ${h}\h ${s}: ${d}\w${s} : \[\e[39m\]"
+  # Layout: who @ where : working directory :   (full path, ~ for home), or
+  # the classic user@host:~/path$ (# as root).
+  if [[ ${VG[prompt.layout],,} == classic ]]; then
+    p="${u}\u${s}@${h}\h${s}:${d}\w${s}\\$ \[\e[39m\]"
+  else
+    p="${u}\u ${s}@ ${h}\h ${s}: ${d}\w${s} : \[\e[39m\]"
+  fi
   _vg_is_yes prompt.blank_line && p="\n$p"
   # OSC 133 A/B: prompt start and end, so Terminal can jump between prompts.
   _vg_integration && p="\[\e]133;A\a\]${p}\[\e]133;B\a\]"
