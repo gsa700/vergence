@@ -126,7 +126,7 @@ impl App {
         let t = table(&self.desktop);
         let dnd = t.and_then(|t| t.get("do-not-disturb")).and_then(|v| v.as_bool()).unwrap_or(false);
         let secs = t.and_then(|t| t.get("seconds")).and_then(|v| v.as_integer()).unwrap_or(5);
-        let corner = t.and_then(|t| t.get("corner")).and_then(|v| v.as_str()).unwrap_or("top-right");
+        let corner = t.and_then(|t| t.get("corner")).and_then(|v| v.as_str()).unwrap_or("top-center");
         let mut sec_labels: Vec<String> = SECONDS.iter().map(|(l, _)| l.to_string()).collect();
         let sec_at = match SECONDS.iter().position(|(_, s)| *s == secs) {
             Some(i) => i,
@@ -136,7 +136,8 @@ impl App {
                 sec_labels.len() - 1
             }
         };
-        let corner_at = CORNERS.iter().position(|(_, c)| *c == corner).unwrap_or(0);
+        // Anything unknown shows the default, top center (CORNERS[1]).
+        let corner_at = CORNERS.iter().position(|(_, c)| *c == corner).unwrap_or(1);
         self.page_layout(
             "Notifications",
             "Cards apps show for a moment: a download done, a message come in. A click on a card does what it offers; resting the pointer on one keeps it.",

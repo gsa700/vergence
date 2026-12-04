@@ -50,8 +50,8 @@ impl Rows for TermRows {
             .collect();
         let fonts: Vec<Choice> = self.monos.iter().map(|f| Choice::text(f, f)).collect();
         let desktop_colors = match vergence_ui::table_value(text, "[appearance]", "terminal-colors").as_deref() {
-            Some(c) if c.eq_ignore_ascii_case("tango") => "Tango",
-            _ => "Catppuccin",
+            Some(c) if c.eq_ignore_ascii_case("catppuccin") => "Catppuccin",
+            _ => "Tango",
         };
         let opacity = vergence_ui::opacity_setting(text, "[appearance]");
         let styles = vec![Choice::text("Dark", "dark"), Choice::text("Light", "light")];

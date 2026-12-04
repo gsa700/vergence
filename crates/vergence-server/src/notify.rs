@@ -26,7 +26,7 @@
 //                            the server's own, the volume level, still are)
 //   seconds = 5              how long a card stays when the app leaves it to the
 //                            desktop (a card with buttons at least 10 s)
-//   corner = "top-right"     top-right, top-left, top-center (as GNOME's),
+//   corner = "top-center"    top-center (as GNOME's), top-right, top-left,
 //                            bottom-right or bottom-left; at the bottom the
 //                            newest card is nearest the corner
 //   off = ["Firefox"]        apps whose cards are never shown, critical ones too
@@ -194,7 +194,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { do_not_disturb: false, timeout: DEFAULT_TIMEOUT, corner: Place::TopRight, off: Vec::new() }
+        Config { do_not_disturb: false, timeout: DEFAULT_TIMEOUT, corner: Place::TopCenter, off: Vec::new() }
     }
 }
 
@@ -217,7 +217,8 @@ pub fn parse(text: &str) -> Config {
             "top-center" => Place::TopCenter,
             "bottom-right" => Place::BottomRight,
             "bottom-left" => Place::BottomLeft,
-            _ => Place::TopRight,
+            "top-right" => Place::TopRight,
+            _ => d.corner,
         },
         off: t
             .get("off")
@@ -841,7 +842,10 @@ mod tests {
         assert_eq!(c.corner, super::Place::BottomLeft);
         assert_eq!(parse("[notifications]\ncorner = \"top-center\"\n").corner, super::Place::TopCenter);
         assert_eq!(parse("[notifications]\nseconds = 0\ncorner = \"middle\"\n").timeout, Duration::from_secs(2));
-        assert_eq!(parse("[notifications]\ncorner = \"middle\"\n").corner, super::Place::TopRight);
+        // Unknown or absent: the default, top center.
+        assert_eq!(parse("[notifications]\ncorner = \"middle\"\n").corner, super::Place::TopCenter);
+        assert_eq!(parse("").corner, super::Place::TopCenter);
+        assert_eq!(parse("[notifications]\ncorner = \"top-right\"\n").corner, super::Place::TopRight);
         assert_eq!(
             parse("[notifications]\noff = [\" Firefox \", \"notify-send\"]\n").off,
             vec!["firefox", "notify-send"]

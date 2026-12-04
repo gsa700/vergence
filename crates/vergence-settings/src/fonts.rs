@@ -17,8 +17,8 @@ fn term_scheme(d: &toml::Table) -> &'static str {
         .map(|s| s.trim().to_ascii_lowercase())
         .as_deref()
     {
-        Some("tango") => "Tango",
-        _ => "Catppuccin",
+        Some("catppuccin") => "Catppuccin",
+        _ => "Tango",
     }
 }
 

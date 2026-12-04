@@ -16,25 +16,28 @@ const NONE: Modifiers =
 #[test]
 fn colors_follow_the_desktop() {
     let same = |a: &Palette, b: &Palette| (a.bg, a.fg, a.accent, a.ansi) == (b.bg, b.fg, b.accent, b.ansi);
-    assert!(same(&palette_from(""), &CATPPUCCIN));
+    assert!(same(&palette_from(""), &TANGO));
+    assert!(same(&palette_from("[appearance]\nterminal-colors = \"catppuccin\"\n"), &CATPPUCCIN));
+    assert!(same(&palette_from("[terminal]\nscheme = \"Catppuccin\"\n"), &CATPPUCCIN));
     assert!(same(&palette_from("[terminal]\nscheme = \"Tango\"\n"), &TANGO));
-    assert!(same(&palette_from("[appearance]\ncolor-scheme = \"light\"\n"), &LATTE));
-    assert!(same(&palette_from("[appearance]\ncolor-scheme = \"default\"\n"), &CATPPUCCIN));
+    assert!(same(&palette_from("[appearance]\ncolor-scheme = \"light\"\n"), &TANGO_LIGHT));
+    assert!(same(&palette_from("[appearance]\ncolor-scheme = \"light\"\nterminal-colors = \"catppuccin\"\n"), &LATTE));
+    assert!(same(&palette_from("[appearance]\ncolor-scheme = \"default\"\n"), &TANGO));
     assert!(same(
         &palette_from("[appearance]\ncolor-scheme = \"light\"\n[terminal]\nscheme = \"tango\"\n"),
         &TANGO_LIGHT
     ));
     // A key of the same name in another section is not ours.
-    assert!(same(&palette_from("[wallpaper]\nscheme = \"tango\"\ncontrast = \"high\"\n"), &CATPPUCCIN));
+    assert!(same(&palette_from("[wallpaper]\nscheme = \"catppuccin\"\ncontrast = \"high\"\n"), &TANGO));
     // High contrast: the text on black or white; the 16 colors stay.
     let p = palette_from("[appearance]\ncontrast = \"high\"\naccent = \"#ff8800\"\n");
     assert_eq!((p.bg, p.fg, p.accent), (Color::rgb(0, 0, 0), Color::rgb(255, 255, 255), Color::rgb(0xff, 0x88, 0)));
-    assert_eq!(p.ansi, CATPPUCCIN.ansi);
+    assert_eq!(p.ansi, TANGO.ansi);
     let p = palette_from("[appearance]\ncolor-scheme = \"light\"\ncontrast = \"high\"\n");
     assert_eq!((p.bg, p.fg), (Color::rgb(255, 255, 255), Color::rgb(0, 0, 0)));
     // A broken accent is no accent.
     for bad in ["blue", "#12345", "#+12345", "#gggggg", ""] {
-        assert_eq!(palette_from(&format!("[appearance]\naccent = \"{bad}\"\n")).accent, CATPPUCCIN.accent, "{bad}");
+        assert_eq!(palette_from(&format!("[appearance]\naccent = \"{bad}\"\n")).accent, TANGO.accent, "{bad}");
     }
 }
 

@@ -14,7 +14,11 @@ scenario() {
     look() {
         headless "1920x1080 531x299@60" || return 1
         kept=$(cat "$cfg")
-        printf '\n[terminal]\nopacity = 0.8\nfrosted = %s\n' "$1" >> "$cfg"
+        # Catppuccin's near-black ground: the check below measures how much
+        # more of the ground covers the pattern behind; Tango's lighter grey
+        # (the default since 0.5.1pre13) is too near the pattern's average
+        # for that to show, though the frost itself is the same.
+        printf '\n[terminal]\nopacity = 0.8\nscheme = "catppuccin"\nfrosted = %s\n' "$1" >> "$cfg"
         pattern P --size 900 600 || return 1
         move P 100 100
         pattern Q --size 300 200 || return 1

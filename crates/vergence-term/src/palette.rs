@@ -87,7 +87,7 @@ pub(crate) const TANGO: Palette = Palette {
     floor: 0.0,
 };
 
-/// Catppuccin Mocha, the first terminal's default.
+/// Catppuccin Mocha, the first terminal's default (Tango since).
 pub(crate) const CATPPUCCIN: Palette = Palette {
     bg: rgb(0x1e1e2e),
     fg: rgb(0xcdd6f4),
@@ -122,14 +122,14 @@ fn parse_rgb(s: &str) -> Option<Color> {
 }
 
 /// The colors desktop.toml asks for, as the first terminal read it:
-/// `[terminal] scheme` chooses Tango or Catppuccin (Catppuccin if nothing
-/// does); under `[appearance]`, `color-scheme = "light"` the light one of
+/// `[terminal] scheme` chooses Tango or Catppuccin (Tango if nothing does:
+/// the set 16-color programs such as mc, htop and vim were tuned for); under `[appearance]`, `color-scheme = "light"` the light one of
 /// the pair, `contrast = "high"` the text on pure black or white, and
 /// `accent = "#rrggbb"` the color of the cursor, the selection and the
 /// highlights.
 pub(crate) fn palette_from(text: &str) -> Palette {
     // The terminal's own colors if its settings chose them, else the desktop's terminal colors.
-    let (mut tango, mut own, mut high, mut accent) = (false, None, false, None);
+    let (mut tango, mut own, mut high, mut accent) = (true, None, false, None);
     let mut section = "";
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -140,7 +140,7 @@ pub(crate) fn palette_from(text: &str) -> Palette {
         let value = value.trim().trim_matches('"');
         match (section, key.trim()) {
             ("[terminal]", "scheme") => own = Some(value.eq_ignore_ascii_case("tango")),
-            ("[appearance]", "terminal-colors") => tango = value.eq_ignore_ascii_case("tango"),
+            ("[appearance]", "terminal-colors") => tango = !value.eq_ignore_ascii_case("catppuccin"),
             ("[appearance]", "contrast") => high = value == "high",
             ("[appearance]", "accent") => accent = parse_rgb(value),
             _ => {}

@@ -367,10 +367,14 @@ mod tests {
         if nodes.is_empty() {
             return;
         }
-        // nouveau keeps no statistics; i915/amdgpu/xe do.
+        // nouveau keeps no statistics; i915/amdgpu/xe do. i915 and xe list
+        // every engine from the start; amdgpu lists only those a client has
+        // used, so a node just opened and given no work shows none there.
         for c in &own {
             assert!(!c.driver.is_empty());
-            assert!(!c.engines.is_empty(), "{} lists engines", c.driver);
+            if c.driver != "amdgpu" {
+                assert!(!c.engines.is_empty(), "{} lists engines", c.driver);
+            }
         }
         drop(nodes);
     }
