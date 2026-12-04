@@ -1,0 +1,381 @@
+# Vergence bash setup: <prefix>/share/vergence/bashrc (/usr/share/vergence/bashrc
+# from the package). The bash twin of the zsh setup beside it (zshrc).
+#
+# Loaded by one line in ~/.bashrc (vergence-setup writes that file for a
+# person who has none; in a ~/.bashrc that sets a prompt of its own, the line
+# goes at the END, or that prompt wins). Your choices live in
+# ~/.config/vergence/shell.conf (written by Settings > Shell, or by hand),
+# the same file the zsh setup reads.
+# This file is replaced on every Vergence update: do not edit it.
+#
+# Its parts: prompt and colors, red root, small defaults, shell.conf parsed
+# never run, live reload, Terminal's codes; repo source data/shell/bashrc.
+#
+# Nothing of the person's is taken away. ~/.bashrc is theirs: what its lines
+# set (an alias, the keys, an editor, a prompt, a history size, a
+# PROMPT_COMMAND) stays through a live reload, and a default here never
+# replaces what was already set when this file loads. Only a choice written
+# in shell.conf does, being theirs too. The history file is bash's own
+# (HISTFILE, ~/.bash_history): history.file names zsh's, in zsh's format,
+# and is not used here.
+#
+# Not in bash: the arrow-through completion menu (completion.menu) and the
+# running command as the tab's title.
+
+case $- in *i*) ;; *) return 0 ;; esac
+# Associative arrays and PS0 need bash 4.4: an older bash stays as it is.
+[ -n "${BASH_VERSION-}" ] || return 0
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then return 0; fi
+
+# ---- Built-in defaults ----------------------------------------------------
+# Every setting has a default here; shell.conf only holds what you changed.
+# Colors are terminal color numbers (0-255) or names (black red green yellow
+# blue magenta cyan white). The same keys and defaults as the zsh setup.
+declare -gA VG_DEFAULTS=(
+  [prompt.blank_line]=yes        # empty line before each prompt
+  [prompt.user_color]=2          # green
+  [prompt.host_color]=13         # pink (bright magenta)
+  [prompt.dir_color]=2           # green
+  [prompt.sep_color]=15          # white
+  [prompt.root_red]=yes          # as root: user name and separators turn red
+  [prompt.root_color]=9          # bright red
+  [history.file]='~/.zsh_history' # zsh's; not used by bash
+  [history.size]=50000
+  [history.share]=no             # yes: every open shell sees each other's commands
+  [history.ignore_dups]=yes
+  [keys.mode]=emacs              # or vi
+  [completion.ignore_case]=yes
+  [completion.menu]=yes          # zsh only
+  [welcome.fortune]=no           # fortune | cowsay at startup, if installed
+  [welcome.date]=no              # local and UTC date at startup
+  [terminal.integration]=yes     # folder, prompt marks and title for Terminal
+  [editor.terminal]=nano
+  [editor.visual]=vergence-edit
+)
+
+# Default aliases. The rule: a default may ADD a word or make output easier to
+# read, never change what a familiar command does (no rm -I, no ls -l, no
+# mkdir -p: those are personal choices for shell.conf).
+# shell.conf can add or change one (alias.ll=ls -l) or turn one off with an
+# empty value (alias.df=).
+declare -gA VG_ALIASES=(
+  [ls]='ls --color=auto'
+  [grep]='grep --color=auto'
+  [df]='df -h'
+  [..]='cd ..'
+  [...]='cd ../..'
+)
+# Feature tests, not OS checks: an ls without --color (older BSD) uses -G.
+command ls --color=auto -d / >/dev/null 2>&1 || VG_ALIASES[ls]='ls -G'
+
+declare -g VG_CONF=${XDG_CONFIG_HOME:-$HOME/.config}/vergence/shell.conf
+declare -gA VG=() VG_ALIAS_SET=() VG_EXPLICIT=()
+
+# ---- Reading shell.conf ---------------------------------------------------
+# The file's text, read by the shell itself (no program started: this runs
+# before every prompt). Nothing readable: empty.
+_vg_conf_read() {
+  local IFS=$'\n' lines=()
+  REPLY=
+  [[ -r $VG_CONF && -f $VG_CONF ]] || return 0
+  mapfile -t lines < "$VG_CONF" 2>/dev/null || return 0
+  REPLY="${lines[*]}"
+}
+
+# The file is PARSED, never run: each "key=value" line replaces one default;
+# blank lines and lines starting with # are skipped; anything else is ignored.
+# VG_EXPLICIT: the keys the file names (alias.NAME too): choices, not defaults.
+_vg_load() {
+  local k line key val
+  VG=() VG_ALIAS_SET=() VG_EXPLICIT=()
+  for k in "${!VG_DEFAULTS[@]}"; do VG[$k]=${VG_DEFAULTS[$k]}; done
+  for k in "${!VG_ALIASES[@]}"; do VG_ALIAS_SET[$k]=${VG_ALIASES[$k]}; done
+  _vg_conf_read
+  _vg_conf_text=$REPLY
+  [[ -n $REPLY ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line#"${line%%[![:space:]]*}"}
+    [[ -z $line || $line == \#* ]] && continue
+    [[ $line == *=* ]] || continue
+    key=${line%%=*}
+    key=${key//[[:space:]]/}
+    val=${line#*=}
+    val=${val#"${val%%[![:space:]]*}"}
+    val=${val%"${val##*[![:space:]]}"}
+    if [[ $key == alias.?* ]]; then
+      # A name bash can alias, and nothing that could be read as more.
+      [[ ${key#alias.} =~ ^[A-Za-z0-9_.,:@%+-]+$ ]] || continue
+      VG_ALIAS_SET[${key#alias.}]=$val
+      VG_EXPLICIT[$key]=1
+    elif [[ -n $key && -n ${VG_DEFAULTS[$key]+x} ]]; then
+      VG[$key]=$val
+      VG_EXPLICIT[$key]=1
+    fi
+  done <<< "$REPLY"
+}
+
+# A color value that is not a number or a known name falls back to the default,
+# so a bad line can never break the prompt. REPLY: the color's escape code.
+_vg_color() {
+  local v=${VG[$1]}
+  case $v in
+    black) v=0 ;; red) v=1 ;; green) v=2 ;; yellow) v=3 ;;
+    blue) v=4 ;; magenta) v=5 ;; cyan) v=6 ;; white) v=7 ;;
+  esac
+  if ! [[ $v =~ ^[0-9]{1,3}$ ]] || (( 10#$v > 255 )); then v=${VG_DEFAULTS[$1]}; fi
+  v=$(( 10#$v ))
+  # The first sixteen by their own codes (the Linux console knows no others).
+  if (( v < 8 )); then REPLY="\[\e[3${v}m\]"
+  elif (( v < 16 )); then REPLY="\[\e[9$(( v - 8 ))m\]"
+  else REPLY="\[\e[38;5;${v}m\]"
+  fi
+}
+
+_vg_is_yes() {
+  case ${VG[$1],,} in yes|on|true|1) return 0 ;; esac
+  return 1
+}
+
+# ---- Applying settings ----------------------------------------------------
+# Everything here can be redone while the shell runs (live reload).
+#
+# Theirs stays theirs, in three rules (the zsh setup's):
+# - At startup a DEFAULT leaves what is already there: an alias of that name,
+#   an EDITOR, the keys, a larger history. A choice in shell.conf is applied.
+# - A reload touches only what is still as this file left it: an alias, the
+#   keys, an editor or a prompt changed since is the person's, and stays.
+# - A reload applies history and completion settings only when their line in
+#   shell.conf changed.
+declare -g  _vg_started=0 _vg_ps1_set= _vg_ps0_set= _vg_ps0_theirs=${PS0-} _vg_keys_set= _vg_histcontrol_added=
+declare -g  _vg_conf_text= _vg_ran_command=0
+declare -ga _vg_none=()
+declare -gA _vg_alias_was=() _vg_alias_off=() _vg_env_was=() _vg_prev=()
+
+# True at startup, and on a reload when this setting's value changed.
+_vg_changed() { (( ! _vg_started )) || [[ ${VG[$1]} != "${_vg_prev[$1]-}" ]]; }
+
+# _vg_export NAME value key: export it, unless NAME holds something of the
+# person's (not this value, not what we exported last). At startup a choice
+# in shell.conf (key) is applied all the same.
+_vg_export() {
+  local cur=${!1-}
+  if [[ -n $cur && $cur != "$2" && $cur != "${_vg_env_was[$1]-}" ]]; then
+    (( ! _vg_started )) && [[ -n ${VG_EXPLICIT[$3]+x} ]] || return 0
+  fi
+  export "$1=$2"
+  _vg_env_was[$1]=$2
+}
+
+# Does the person's readline file set this variable? Then it is theirs.
+_vg_inputrc_names() {
+  local f=${INPUTRC:-$HOME/.inputrc} line
+  [[ -r $f && -f $f ]] || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == *"$1"* && $line != [[:space:]]#* && $line != \#* ]] && return 0
+  done < "$f"
+  return 1
+}
+
+_vg_integration() { _vg_is_yes terminal.integration && [[ ${TERM-} != linux && ${TERM-} != dumb ]]; }
+
+_vg_apply() {
+  local u s h d p n a cur
+  _vg_color prompt.user_color; u=$REPLY
+  _vg_color prompt.sep_color;  s=$REPLY
+  _vg_color prompt.host_color; h=$REPLY
+  _vg_color prompt.dir_color;  d=$REPLY
+  if (( EUID == 0 )) && _vg_is_yes prompt.root_red; then
+    _vg_color prompt.root_color; u=$REPLY; s=$REPLY
+  fi
+
+  # Layout: who @ where : working directory :   (full path, ~ for home)
+  p="${u}\u ${s}@ ${h}\h ${s}: ${d}\w${s} : \[\e[39m\]"
+  _vg_is_yes prompt.blank_line && p="\n$p"
+  # OSC 133 A/B: prompt start and end, so Terminal can jump between prompts.
+  _vg_integration && p="\[\e]133;A\a\]${p}\[\e]133;B\a\]"
+  if (( ! _vg_started )) || [[ ${PS1-} == "$_vg_ps1_set" ]]; then
+    PS1=$p
+    _vg_ps1_set=$p
+  fi
+
+  # OSC 133 C (command output starts here) goes out by PS0, before theirs.
+  # The array index is arithmetic, done in this shell: it notes that a
+  # command ran, for D at the next prompt, and stands for nothing.
+  if (( ! _vg_started )) || [[ ${PS0-} == "$_vg_ps0_set" ]]; then
+    if _vg_integration; then
+      PS0='${_vg_none[_vg_ran_command=1]-}'$'\e]133;C\a'"$_vg_ps0_theirs"
+    else
+      PS0=$_vg_ps0_theirs
+    fi
+    _vg_ps0_set=$PS0
+  fi
+
+  # History size. The default only ever raises: bash cuts the history file
+  # down the moment HISTFILESIZE is set below its length. A size that is not
+  # a plain number (negative, empty: no limit) is the person's, and larger.
+  if _vg_changed history.size; then
+    n=${VG[history.size]//[^0-9]/}
+    [[ -n $n ]] || n=${VG_DEFAULTS[history.size]}
+    n=$(( 10#$n ))
+    if [[ -n ${VG_EXPLICIT[history.size]+x} ]]; then
+      HISTSIZE=$n; HISTFILESIZE=$n
+    else
+      if [[ -z ${HISTSIZE+x} ]] || { [[ $HISTSIZE =~ ^[0-9]+$ ]] && (( 10#$HISTSIZE < n )); }; then HISTSIZE=$n; fi
+      if [[ -z ${HISTFILESIZE+x} ]] || { [[ $HISTFILESIZE =~ ^[0-9]+$ ]] && (( 10#$HISTFILESIZE < n )); }; then HISTFILESIZE=$n; fi
+    fi
+  fi
+  # Every shell adds to the history file and none writes over it: each
+  # command is saved at once (before the next prompt), whatever the sharing.
+  (( _vg_started )) || shopt -s histappend
+  # Repeats: our two words join HISTCONTROL's own, and only ours leave it.
+  if _vg_changed history.ignore_dups; then
+    local hc=":${HISTCONTROL-}:" w
+    for w in $_vg_histcontrol_added; do hc=${hc//:$w:/:}; done
+    _vg_histcontrol_added=
+    if _vg_is_yes history.ignore_dups; then
+      for w in ignoredups erasedups; do
+        [[ $hc == *:$w:* ]] && continue
+        [[ $w == ignoredups && $hc == *:ignoreboth:* ]] && continue
+        hc+="$w:"; _vg_histcontrol_added+="$w "
+      done
+    fi
+    hc=${hc#:}; hc=${hc%:}
+    while [[ $hc == *::* ]]; do hc=${hc//::/:}; done
+    HISTCONTROL=$hc
+  fi
+
+  # Keys. The default (emacs) is bash's own, so only a choice sets them at
+  # startup; `set -o vi` above the loading line stays.
+  cur=emacs; [[ -o vi ]] && cur=vi
+  if (( ! _vg_started )); then a=${VG_EXPLICIT[keys.mode]+set}
+  elif [[ $cur == "$_vg_keys_set" ]] && _vg_changed keys.mode; then a=set
+  else a=
+  fi
+  if [[ -n $a ]]; then
+    if [[ ${VG[keys.mode],,} == vi ]]; then set -o vi; else set -o emacs; fi
+  fi
+  if [[ -n $a ]] || (( ! _vg_started )); then
+    _vg_keys_set=emacs; [[ -o vi ]] && _vg_keys_set=vi
+  fi
+
+  # Completion: ignoring case, unless their own readline file says which.
+  if _vg_changed completion.ignore_case; then
+    if [[ -n ${VG_EXPLICIT[completion.ignore_case]+x} ]] || ! _vg_inputrc_names completion-ignore-case; then
+      if _vg_is_yes completion.ignore_case; then
+        bind 'set completion-ignore-case on' 2>/dev/null
+      else
+        bind 'set completion-ignore-case off' 2>/dev/null
+      fi
+    fi
+  fi
+
+  # Aliases: drop the ones we set last time that are still as we set them,
+  # then set the current list. One the person changed or removed since is
+  # forgotten here (theirs now). A name they use already for something else
+  # is theirs too: only a shell.conf line, read at startup, takes it.
+  for a in "${!_vg_alias_was[@]}"; do
+    if [[ -n ${BASH_ALIASES[$a]+x} && ${BASH_ALIASES[$a]} == "${_vg_alias_was[$a]}" ]]; then
+      unalias -- "$a" 2>/dev/null
+    elif [[ -z ${BASH_ALIASES[$a]+x} ]]; then
+      # Removed by hand (unalias df): not put back while the list still has it.
+      [[ -n ${VG_ALIAS_SET[$a]-} ]] && _vg_alias_off[$a]=1
+    fi
+  done
+  _vg_alias_was=()
+  for a in "${!_vg_alias_off[@]}"; do [[ -n ${VG_ALIAS_SET[$a]-} ]] || unset "_vg_alias_off[$a]"; done
+  for a in "${!VG_ALIAS_SET[@]}"; do
+    [[ -n ${VG_ALIAS_SET[$a]} ]] || continue
+    [[ -n ${_vg_alias_off[$a]+x} ]] && continue
+    if [[ -n ${BASH_ALIASES[$a]+x} && ${BASH_ALIASES[$a]} != "${VG_ALIAS_SET[$a]}" ]]; then
+      (( ! _vg_started )) && [[ -n ${VG_EXPLICIT[alias.$a]+x} ]] || continue
+    fi
+    alias -- "$a=${VG_ALIAS_SET[$a]}" 2>/dev/null || continue
+    _vg_alias_was[$a]=${VG_ALIAS_SET[$a]}
+  done
+
+  # Editors (only names that exist on this machine)
+  type -P -- "${VG[editor.terminal]%% *}" >/dev/null 2>&1 && _vg_export EDITOR "${VG[editor.terminal]}" editor.terminal
+  type -P -- "${VG[editor.visual]%% *}" >/dev/null 2>&1 && _vg_export VISUAL "${VG[editor.visual]}" editor.visual
+
+  _vg_prev=()
+  for a in "${!VG[@]}"; do _vg_prev[$a]=${VG[$a]}; done
+  _vg_started=1
+}
+
+# ---- Startup-only settings ------------------------------------------------
+_vg_load
+_vg_apply
+
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) [[ -d $HOME/.local/bin ]] && PATH=$HOME/.local/bin:$PATH ;;
+esac
+
+# ---- Live reload + Terminal integration -----------------------------------
+# Bytes, not characters: a folder's name goes out as the bytes it is stored as.
+_vg_urlencode() {
+  local LC_ALL=C s=$1 i c out=
+  for (( i = 0; i < ${#s}; i++ )); do
+    c=${s:i:1}
+    case $c in
+      [A-Za-z0-9/._~-]) out+=$c ;;
+      *) printf -v c '%%%02X' "'$c"; out+=$c ;;
+    esac
+  done
+  REPLY=$out
+}
+
+_vg_prompt_command() {
+  local st=$?
+  # Live reload: shell.conf's text is not what we read -> re-read, re-apply.
+  _vg_conf_read
+  if [[ $REPLY != "$_vg_conf_text" ]]; then
+    _vg_load
+    _vg_apply
+  fi
+
+  # Each command saved at once; with sharing, the other shells' read in.
+  history -a 2>/dev/null
+  _vg_is_yes history.share && history -n 2>/dev/null
+
+  if _vg_integration; then
+    # OSC 133 D: the command before this prompt finished, with its exit code.
+    (( _vg_ran_command )) && printf '\e]133;D;%s\a' "$st"
+    _vg_ran_command=0
+    # OSC 7: the folder we are in, so a new tab opens here.
+    _vg_urlencode "$PWD"
+    printf '\e]7;file://%s%s\e\\' "${HOSTNAME-}" "$REPLY"
+    # OSC 2: tab title = the folder.
+    local t=$PWD
+    [[ $t == "$HOME" || $t == "$HOME"/* ]] && t="~${t#"$HOME"}"
+    printf '\e]2;%s\a' "${t//[[:cntrl:]]/}"
+  fi
+  return $st
+}
+
+# Ours goes first (it needs the last command's exit code, and hands it on);
+# theirs stays, as a list or as a line, whichever they wrote.
+if [[ ${PROMPT_COMMAND@a} == *a* ]]; then
+  [[ " ${PROMPT_COMMAND[*]} " == *" _vg_prompt_command "* ]] || PROMPT_COMMAND=(_vg_prompt_command "${PROMPT_COMMAND[@]}")
+elif [[ ${PROMPT_COMMAND-} != *_vg_prompt_command* ]]; then
+  PROMPT_COMMAND="_vg_prompt_command${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+fi
+
+# ---- Welcome (off by default) ---------------------------------------------
+# fortune can be installed with no fortune files (FreeBSD base): show nothing then.
+_vg_welcome() {
+  local f
+  if _vg_is_yes welcome.fortune && type -P fortune >/dev/null 2>&1; then
+    if f=$(fortune 2>/dev/null) && [[ -n $f ]]; then
+      echo
+      if type -P cowsay >/dev/null 2>&1; then printf '%s\n' "$f" | cowsay; else printf '%s\n' "$f"; fi
+    fi
+  fi
+  if _vg_is_yes welcome.date; then
+    echo
+    date && date -u
+  fi
+  if _vg_is_yes welcome.fortune || _vg_is_yes welcome.date; then echo; fi
+}
+_vg_welcome
+unset -f _vg_welcome

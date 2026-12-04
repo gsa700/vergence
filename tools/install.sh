@@ -26,6 +26,7 @@
 #   share/vergence/syntax/                   languages described in files, for Edit's colors (data/syntax)
 #   share/vergence/defaults/desktop.toml     every account's defaults: wallpaper, the dock's apps, energy (data/defaults)
 #   share/vergence/zshrc                     the zsh setup a person's ~/.zshrc loads (data/shell; vergence-setup writes that ~/.zshrc)
+#   share/vergence/bashrc                    the bash setup, its twin, for a person's ~/.bashrc
 #   share/backgrounds/vergence/              Vergence's wallpapers (data/backgrounds, drawn by the project)
 #   share/vergence/wallpaper-previews/N/     small previews of the optional collections (data/wallpaper-previews; the
 #                                            collections are packages of their own, never installed by this script)
@@ -143,7 +144,7 @@ if [ -n "$uninstall" ]; then
     rm -f "$fonts"/InterVariable*.ttf "$fonts"/JetBrainsMono-Variable*.ttf "$fonts"/Liberation*.ttf "$fonts"/Inter-OFL.txt "$fonts"/JetBrainsMono-OFL.txt "$fonts"/Liberation-OFL.txt
     rm -rf "$ownicons" "$cursortheme" "$backgrounds" "$previews" "$syntax"
     rm -f "$defaults/desktop.toml"; rmdir "$defaults" 2>/dev/null || true
-    rm -f "$destdir$prefix/share/vergence/zshrc"
+    rm -f "$destdir$prefix/share/vergence/zshrc" "$destdir$prefix/share/vergence/bashrc"
     rmdir "$words" "$fonts" "$destdir$prefix/share/vergence" 2>/dev/null || true
     rmdir "$libexec" 2>/dev/null || true
     rmdir "$docs" 2>/dev/null || true
@@ -234,8 +235,10 @@ for d in "$root"/data/wallpaper-previews/*/; do
     mkdir -p "$previews/$n"
     for f in "$d"*.jpg; do install -m 644 "$f" "$previews/$n/"; done
 done
-# The zsh setup (data/shell/zshrc), loaded by one line in a person's ~/.zshrc.
+# The zsh setup (data/shell/zshrc), loaded by one line in a person's ~/.zshrc,
+# and the bash one (data/shell/bashrc) for their ~/.bashrc.
 install -m 644 "$root/data/shell/zshrc" "$destdir$prefix/share/vergence/zshrc"
+install -m 644 "$root/data/shell/bashrc" "$destdir$prefix/share/vergence/bashrc"
 # Every app on the machine may use them (GTK, Qt, Firefox find fonts through
 # fontconfig): its conf.d gets our directory, after the system's own.
 if [ -z "$destdir" ]; then

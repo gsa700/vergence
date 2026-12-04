@@ -22,7 +22,8 @@
 # PipeWire (Linux, where alsa-pipewire is installed: the session starts
 # PipeWire), rtkit for sound's real-time priority (where installed), the
 # person's shell (a ~/.zshrc loading Vergence's zsh setup when
-# they have none; zsh as their login shell, in the plan, never with --yes
+# they have none, a ~/.bashrc for bash the same way, neither ever written
+# over; zsh as their login shell, in the plan, never with --yes
 # alone). Then hints for
 # what it cannot do (packages to install), and vdm last. Linux with runit
 # (Void) or systemd, and FreeBSD.
@@ -309,6 +310,26 @@ steps() {
                 chown -h "$user:$(id -gn -- "$user")" "$home/.zshrc" && echo "shell: $home/.zshrc written"
             else
                 echo "shell: could not write $home/.zshrc" >&2
+            fi
+        fi
+        # Bash the same way (share/vergence/bashrc, data/shell/bashrc), for the
+        # person who stays with it or goes back to it. In a ~/.bashrc of their
+        # own the line belongs at the end: most set a prompt, and the last one
+        # set is the one shown.
+        bashrc=$(dirname "$zshrc")/bashrc
+        if [ ! -f "$bashrc" ] || [ -z "$home" ] || [ ! -d "$home" ]; then
+            :
+        elif [ -e "$home/.bashrc" ] || [ -L "$home/.bashrc" ]; then
+            grep -qF "$bashrc" "$home/.bashrc" 2>/dev/null \
+                || echo "shell: $home/.bashrc is $user's own and stays as it is; for Vergence's bash setup, put this line at its end: source $bashrc"
+        elif ask "shell: write $home/.bashrc for $user (one line loading Vergence's bash setup; theirs to change)?"; then
+            if ( set -C; umask 022; printf '%s\n' \
+                "# Vergence's bash setup. Your choices go in ~/.config/vergence/shell.conf (Settings > Shell);" \
+                "# this file is yours: add your own lines below." \
+                "source $bashrc" > "$home/.bashrc" ) 2>/dev/null; then
+                chown -h "$user:$(id -gn -- "$user")" "$home/.bashrc" && echo "shell: $home/.bashrc written"
+            else
+                echo "shell: could not write $home/.bashrc" >&2
             fi
         fi
         zsh=$(command -v zsh)
