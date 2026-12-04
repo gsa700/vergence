@@ -42,7 +42,8 @@ APPS = [
     ("vergence-closeup", "Close-Up, Vergence's picture viewer", ""),
     ("vergence-reader", "Reader, Vergence's PDF reader", ""),
     ("vergence-disks", "Disks, Vergence's disk utility", ""),
-    ("vergence-hw", "System Monitor for Vergence", ""),
+    # htop: its menus open a process (or all of them) in htop in a terminal.
+    ("vergence-hw", "System Monitor for Vergence", "htop"),
     ("vergence-albumwall", "AlbumWall for Vergence, a wall of every album you own", ""),
     ("vergence-remote-viewer", "Vergence Remote Viewer", ""),
 ]
@@ -51,6 +52,8 @@ APPS = [
 REVISIONS = {
     # 0.5.0_2: wpewebkit added to its dependencies (a fresh install's Navigate showed no pages).
     "vergence-browser": 2,
+    # 0.6.1_2: htop added to its dependencies (Watch in htop, View > Open in htop).
+    "vergence-hw": 2,
 }
 
 
