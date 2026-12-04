@@ -162,11 +162,15 @@
 //!   is at least the oldest it can work with; a server capability programs
 //!   rely on (one with no message of its own, as color glyphs were) moves
 //!   the version too.
+//!
+//! Version 60: `ClientMsg::LogOutDialog`, an app opens the Log Out dialog
+//! (Settings > Shell, after the login shell changes: it starts at the next
+//! login). The dialog is the person's to answer; no app logs anyone out.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 59;
+pub const VERSION: u32 = 60;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
@@ -627,6 +631,12 @@ pub enum ClientMsg {
     ScreenshotBar {
         serial: u32,
     },
+    /// Open the Log Out dialog (bus v60), as the menu's Log Out… does: the
+    /// person chooses there. Reply: Done, or an error (locked, at the login
+    /// screen).
+    LogOutDialog {
+        serial: u32,
+    },
     /// Do something with a drive (bus v34): eject or mount the one at
     /// `path`, or mount the disk image at `path`. Reply: DriveDone (where it
     /// is mounted, for a mount), or an error saying why not.
@@ -671,6 +681,7 @@ impl ClientMsg {
             | ClientMsg::ScreenshotBar { .. }
             | ClientMsg::Drive { .. }
             | ClientMsg::Agent { .. } => 58,
+            ClientMsg::LogOutDialog { .. } => 60,
         }
     }
 }
@@ -915,6 +926,7 @@ mod op {
     pub const SCREENSHOT_BAR: u16 = 19;
     pub const DRIVE: u16 = 20;
     pub const SERVER_GPU: u16 = 21;
+    pub const LOG_OUT_DIALOG: u16 = 22;
     // Server to client.
     pub const WELCOME: u16 = 1;
     pub const PONG: u16 = 2;
@@ -1047,6 +1059,11 @@ impl ClientMsg {
             }
             ClientMsg::ServerGpu { serial } => {
                 let mut e = Encoder::frame(op::SERVER_GPU);
+                e.u32(*serial);
+                e
+            }
+            ClientMsg::LogOutDialog { serial } => {
+                let mut e = Encoder::frame(op::LOG_OUT_DIALOG);
                 e.u32(*serial);
                 e
             }
@@ -1197,6 +1214,7 @@ impl ClientMsg {
             op::LIST_APPS => Ok(ClientMsg::ListApps { serial: d.u32().map_err(|e| bad(0, e))? }),
             op::SERVER_GPU => Ok(ClientMsg::ServerGpu { serial: d.u32().map_err(|e| bad(0, e))? }),
             op::SCREENSHOT_BAR => Ok(ClientMsg::ScreenshotBar { serial: d.u32().map_err(|e| bad(0, e))? }),
+            op::LOG_OUT_DIALOG => Ok(ClientMsg::LogOutDialog { serial: d.u32().map_err(|e| bad(0, e))? }),
             op::DRIVE => {
                 let serial = d.u32().map_err(|e| bad(0, e))?;
                 let action = DriveAction::from_wire(d.u8().map_err(|e| bad(serial, e))?)
@@ -1809,6 +1827,7 @@ mod tests {
             ClientMsg::ServerGpu { serial: 27 },
             ClientMsg::ForceQuit { serial: 23, app: "firefox".into() },
             ClientMsg::ScreenshotBar { serial: 24 },
+            ClientMsg::LogOutDialog { serial: 31 },
             ClientMsg::Drive { serial: 25, action: DriveAction::Eject, path: "/media/USB".into() },
             ClientMsg::Drive {
                 serial: 26,

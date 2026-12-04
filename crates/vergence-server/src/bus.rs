@@ -406,6 +406,24 @@ impl Server {
                     ServerMsg::Error { serial, code: vergence_protocol::bus::ErrorCode::Denied, message },
                 ),
             },
+            // An app opens the Log Out dialog (session_dialog.rs; bus v60):
+            // Settings after a login shell change. The person answers it.
+            ClientMsg::LogOutDialog { serial } => {
+                if self.session_locked() || crate::greeter() {
+                    self.bus_send(
+                        id,
+                        ServerMsg::Error {
+                            serial,
+                            code: vergence_protocol::bus::ErrorCode::Denied,
+                            message: "the screen is locked".into(),
+                        },
+                    );
+                } else {
+                    tracing::info!("session: the log out dialog, asked for by client {id}");
+                    self.session_dialog_open();
+                    self.bus_send(id, ServerMsg::Done { serial });
+                }
+            }
             // The Screenshot app opens the bar (capture.rs; bus v32).
             ClientMsg::ScreenshotBar { serial } => {
                 if self.session_locked() || crate::greeter() {
