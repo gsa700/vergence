@@ -13,6 +13,13 @@ ck "default color: the terminal's own" "$([[ $PROMPT == *'%f%n%F{15}@'* ]] && pr
 reload $'prompt.layout=nonsense\nprompt.dir_color=}evil'
 ck "unknown layout: vergence's" "$(strip "$PROMPT")" $'\n'"$(id -un) @ ${HOST%%.*} : ~ : "
 ck "bad color falls back" "$([[ $PROMPT == *'%F{2}%~'* ]] && print y)" y
+# The welcome: one empty line before the first prompt, the prompt's own or its.
+print -r -- $'welcome.date=yes' > $HOME/.config/vergence/shell.conf
+out="$(zsh -ic exit </dev/null 2>/dev/null; print -n X)"
+ck "welcome, then the prompt's blank line: no empty line of its own" "$([[ ${out: -3:1} != $'\n' && ${out: -2} == $'\nX' ]] && print y)" y
+print -r -- $'welcome.date=yes\nprompt.blank_line=no' > $HOME/.config/vergence/shell.conf
+out="$(zsh -ic exit </dev/null 2>/dev/null; print -n X)"
+ck "welcome without the prompt's blank line: one of its own" "$([[ ${out: -4:1} != $'\n' && ${out: -3} == $'\n\nX' ]] && print y)" y
 reload ''
 ck "plain: defaults back" "$HISTSIZE $EDITOR $(km) ${aliases[ls]} ${aliases[df]}" "10000 nano emacs ls --color=auto df -h"
 source ~/.zshrc

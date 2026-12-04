@@ -19,6 +19,13 @@ ck "classic layout" "$(strip "$PS1")" "$(id -un)@${HOSTNAME%%.*}:~\$ "
 ck "default color: the terminal's own" "$([[ $PS1 == *'[39m\]\u'* ]] && echo y)" y
 reload $'prompt.layout=nonsense'
 ck "unknown layout: vergence's" "$(strip "$PS1")" $'\r\n'"$(id -un) @ ${HOSTNAME%%.*} : ~ : "
+# The welcome: one empty line before the first prompt, the prompt's own or its.
+printf 'welcome.date=yes\n' > $HOME/.config/vergence/shell.conf
+out="$(bash -ic exit </dev/null 2>/dev/null; printf X)"
+ck "welcome, then the prompt's blank line: no empty line of its own" "$([[ ${out: -3:1} != $'\n' && ${out: -2} == $'\nX' ]] && echo y)" y
+printf 'welcome.date=yes\nprompt.blank_line=no\n' > $HOME/.config/vergence/shell.conf
+out="$(bash -ic exit </dev/null 2>/dev/null; printf X)"
+ck "welcome without the prompt's blank line: one of its own" "$([[ ${out: -4:1} != $'\n' && ${out: -3} == $'\n\nX' ]] && echo y)" y
 rm $HOME/.config/vergence/shell.conf; _vg_prompt_command >/dev/null
 ck "conf removed: defaults back" "$HISTSIZE $EDITOR $(km) ${BASH_ALIASES[ls]} ${BASH_ALIASES[df]}" "10000 nano emacs ls --color=auto df -h"
 set -u; _vg_prompt_command >/dev/null; x=${PS0@P}; reload 'alias.df='; ck "works under set -u" "${BASH_ALIASES[df]+set}" ""

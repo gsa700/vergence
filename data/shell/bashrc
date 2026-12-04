@@ -383,7 +383,8 @@ _vg_welcome() {
     echo
     date && date -u
   fi
-  if _vg_is_yes welcome.fortune || _vg_is_yes welcome.date; then echo; fi
+  # An empty line after it, unless the prompt brings its own.
+  if { _vg_is_yes welcome.fortune || _vg_is_yes welcome.date; } && ! _vg_is_yes prompt.blank_line; then echo; fi
 }
 _vg_welcome
 unset -f _vg_welcome

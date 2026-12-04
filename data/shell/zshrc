@@ -323,4 +323,5 @@ if _vg_is_yes welcome.date; then
   print
   date && date -u
 fi
-_vg_is_yes welcome.fortune || _vg_is_yes welcome.date && print
+# An empty line after it, unless the prompt brings its own.
+{ _vg_is_yes welcome.fortune || _vg_is_yes welcome.date } && ! _vg_is_yes prompt.blank_line && print

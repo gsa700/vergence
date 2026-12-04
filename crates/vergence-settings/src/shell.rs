@@ -422,11 +422,6 @@ impl App {
                 "Tell Terminal where you are",
                 "The folder (new tabs open there), where each prompt starts (Ctrl+Shift+Up and Down move between them) and the tab's title.",
             )]),
-            label("A line in your own ~/.zshrc or ~/.bashrc below the line that loads Vergence's setup wins over these settings in the shells it runs in.")
-                .size(11.0)
-                .dim()
-                .wrap()
-                .width(Length::FILL),
             self.status_line(),
         ]);
         self.page_layout(
