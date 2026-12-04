@@ -500,6 +500,121 @@ pub const fn syntax_palette(dark: bool) -> &'static SyntaxPalette {
     if dark { &SYNTAX_DARK } else { &SYNTAX_LIGHT }
 }
 
+/// A terminal's colors, as 0xrrggbb: its ground, its text, the cursor and
+/// highlights, and the 16 named colors. Terminal draws with them, and
+/// Settings shows a prompt in them (Settings > Shell), so both read one copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermColors {
+    pub bg: u32,
+    pub fg: u32,
+    pub accent: u32,
+    pub ansi: [u32; 16],
+    /// A light ground: the 16 colors, tuned on black, need darkening to read.
+    pub light: bool,
+}
+
+/// Tango: GNOME Terminal's palette, the look 16-color programs were tuned against.
+pub const TERM_TANGO: TermColors = TermColors {
+    bg: 0x2e3436,
+    fg: 0xd3d7cf,
+    accent: 0x729fcf,
+    ansi: [
+        0x2e3436, 0xcc0000, 0x4e9a06, 0xc4a000, 0x3465a4, 0x75507b, 0x06989a, 0xd3d7cf, 0x555753, 0xef2929, 0x8ae234,
+        0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2, 0xeeeeec,
+    ],
+    light: false,
+};
+
+/// Catppuccin Mocha.
+pub const TERM_CATPPUCCIN: TermColors = TermColors {
+    bg: 0x1e1e2e,
+    fg: 0xcdd6f4,
+    accent: 0x89b4fa,
+    ansi: [
+        0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de, 0x585b70, 0xf38ba8, 0xa6e3a1,
+        0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8,
+    ],
+    light: false,
+};
+
+/// Tango on white, for the light desktop.
+pub const TERM_TANGO_LIGHT: TermColors =
+    TermColors { bg: 0xffffff, fg: 0x2e3436, accent: 0x3465a4, ansi: TERM_TANGO.ansi, light: true };
+
+/// Catppuccin Latte, the light one.
+pub const TERM_LATTE: TermColors = TermColors {
+    bg: 0xeff1f5,
+    fg: 0x4c4f69,
+    accent: 0x1e66f5,
+    ansi: [
+        0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be, 0x6c6f85, 0xd20f39, 0x40a02b,
+        0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xbcc0cc,
+    ],
+    light: true,
+};
+
+/// The terminal colors desktop.toml asks for: `[terminal] scheme` chooses
+/// Tango or Catppuccin, else `[appearance] terminal-colors` (Tango if
+/// nothing does: the set 16-color programs such as mc, htop and vim were
+/// tuned for); `light` (the terminal's style, which the caller works out)
+/// the light one of the pair; `[appearance] contrast = "high"` the text on
+/// pure black or white; `accent = "#rrggbb"` the cursor's and highlights' color.
+pub fn term_colors(desktop_toml: &str, light: bool) -> TermColors {
+    let (mut tango, mut own, mut high, mut accent) = (true, None, false, None);
+    let mut section = "";
+    for line in desktop_toml.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let value = value.trim().trim_matches('"');
+        match (section, key.trim()) {
+            ("[terminal]", "scheme") => own = Some(value.eq_ignore_ascii_case("tango")),
+            ("[appearance]", "terminal-colors") => tango = !value.eq_ignore_ascii_case("catppuccin"),
+            ("[appearance]", "contrast") => high = value == "high",
+            ("[appearance]", "accent") => accent = parse_rgb_hex(value),
+            _ => {}
+        }
+    }
+    let mut c = match (own.unwrap_or(tango), light) {
+        (true, false) => TERM_TANGO,
+        (true, true) => TERM_TANGO_LIGHT,
+        (false, false) => TERM_CATPPUCCIN,
+        (false, true) => TERM_LATTE,
+    };
+    if high {
+        (c.bg, c.fg) = if light { (0xffffff, 0x000000) } else { (0x000000, 0xffffff) };
+    }
+    if let Some(a) = accent {
+        c.accent = a;
+    }
+    c
+}
+
+/// "#rrggbb" -> 0xrrggbb.
+fn parse_rgb_hex(s: &str) -> Option<u32> {
+    let h = s.trim().strip_prefix('#')?;
+    (h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(h, 16).unwrap_or(0))
+}
+
+/// A terminal color by its number, 0 to 255: the 16 named, then xterm's
+/// 6x6x6 cube and 24 grays.
+pub fn term_indexed(c: &TermColors, i: u8) -> u32 {
+    match i {
+        0..=15 => c.ansi[i as usize],
+        16..=231 => {
+            let n = i - 16;
+            let level = |v: u8| if v == 0 { 0u32 } else { 55 + v as u32 * 40 };
+            level(n / 36) << 16 | level((n / 6) % 6) << 8 | level(n % 6)
+        }
+        _ => {
+            let g = 8 + (i as u32 - 232) * 10;
+            g << 16 | g << 8 | g
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

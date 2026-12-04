@@ -75,93 +75,37 @@ pub(crate) const fn rgb(v: u32) -> Color {
     Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-/// Tango: GNOME Terminal's palette, the look 16-color programs were tuned against.
-pub(crate) const TANGO: Palette = Palette {
-    bg: rgb(0x2e3436),
-    fg: rgb(0xd3d7cf),
-    accent: rgb(0x729fcf),
-    ansi: [
-        0x2e3436, 0xcc0000, 0x4e9a06, 0xc4a000, 0x3465a4, 0x75507b, 0x06989a, 0xd3d7cf, 0x555753, 0xef2929, 0x8ae234,
-        0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2, 0xeeeeec,
-    ],
-    floor: 0.0,
-};
-
-/// Catppuccin Mocha, the first terminal's default (Tango since).
-pub(crate) const CATPPUCCIN: Palette = Palette {
-    bg: rgb(0x1e1e2e),
-    fg: rgb(0xcdd6f4),
-    accent: rgb(0x89b4fa),
-    ansi: [
-        0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de, 0x585b70, 0xf38ba8, 0xa6e3a1,
-        0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8,
-    ],
-    floor: 0.0,
-};
-
-/// Tango on white, for the light desktop.
-pub(crate) const TANGO_LIGHT: Palette =
-    Palette { bg: rgb(0xffffff), fg: rgb(0x2e3436), accent: rgb(0x3465a4), ansi: TANGO.ansi, floor: LIGHT_FLOOR };
-
-/// Catppuccin Latte, the light one.
-pub(crate) const LATTE: Palette = Palette {
-    bg: rgb(0xeff1f5),
-    fg: rgb(0x4c4f69),
-    accent: rgb(0x1e66f5),
-    ansi: [
-        0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be, 0x6c6f85, 0xd20f39, 0x40a02b,
-        0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xbcc0cc,
-    ],
-    floor: LIGHT_FLOOR,
-};
-
-/// "#rrggbb" -> a color.
-fn parse_rgb(s: &str) -> Option<Color> {
-    let h = s.trim().strip_prefix('#')?;
-    (h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| rgb(u32::from_str_radix(h, 16).unwrap_or(0)))
+/// The shared terminal colors (vergence-look, read by Settings' prompt
+/// preview too) as the terminal draws with them. The named ones are the
+/// tests'; the terminal itself goes by palette_from.
+const fn from_look(c: vergence_look::TermColors) -> Palette {
+    Palette {
+        bg: rgb(c.bg),
+        fg: rgb(c.fg),
+        accent: rgb(c.accent),
+        ansi: c.ansi,
+        floor: if c.light { LIGHT_FLOOR } else { 0.0 },
+    }
 }
 
-/// The colors desktop.toml asks for, as the first terminal read it:
-/// `[terminal] scheme` chooses Tango or Catppuccin (Tango if nothing does:
-/// the set 16-color programs such as mc, htop and vim were tuned for); under `[appearance]`, `color-scheme = "light"` the light one of
-/// the pair, `contrast = "high"` the text on pure black or white, and
-/// `accent = "#rrggbb"` the color of the cursor, the selection and the
-/// highlights.
+/// Tango: GNOME Terminal's palette, the look 16-color programs were tuned against.
+#[cfg(test)]
+pub(crate) const TANGO: Palette = from_look(vergence_look::TERM_TANGO);
+/// Catppuccin Mocha, the first terminal's default (Tango since).
+#[cfg(test)]
+pub(crate) const CATPPUCCIN: Palette = from_look(vergence_look::TERM_CATPPUCCIN);
+/// Tango on white, for the light desktop.
+#[cfg(test)]
+pub(crate) const TANGO_LIGHT: Palette = from_look(vergence_look::TERM_TANGO_LIGHT);
+/// Catppuccin Latte, the light one.
+#[cfg(test)]
+pub(crate) const LATTE: Palette = from_look(vergence_look::TERM_LATTE);
+
+/// The colors desktop.toml asks for (vergence_look::term_colors), with the
+/// terminal's own style if it chose one, else the desktop's (dark under
+/// App default).
 pub(crate) fn palette_from(text: &str) -> Palette {
-    // The terminal's own colors if its settings chose them, else the desktop's terminal colors.
-    let (mut tango, mut own, mut high, mut accent) = (true, None, false, None);
-    let mut section = "";
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            section = line;
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        let value = value.trim().trim_matches('"');
-        match (section, key.trim()) {
-            ("[terminal]", "scheme") => own = Some(value.eq_ignore_ascii_case("tango")),
-            ("[appearance]", "terminal-colors") => tango = !value.eq_ignore_ascii_case("catppuccin"),
-            ("[appearance]", "contrast") => high = value == "high",
-            ("[appearance]", "accent") => accent = parse_rgb(value),
-            _ => {}
-        }
-    }
-    let tango = own.unwrap_or(tango);
-    // The terminal's own style if it chose one, else the desktop's; dark under App default.
-    let light = vergence_ui::content_light(text, "[terminal]", false);
-    let mut p = match (tango, light) {
-        (true, false) => TANGO,
-        (true, true) => TANGO_LIGHT,
-        (false, false) => CATPPUCCIN,
-        (false, true) => LATTE,
-    };
-    if high {
-        (p.bg, p.fg) = if light { (rgb(0xffffff), rgb(0x000000)) } else { (rgb(0x000000), rgb(0xffffff)) };
-    }
-    if let Some(accent) = accent {
-        p.accent = accent;
-    }
-    p
+    from_look(vergence_look::term_colors(text, vergence_ui::content_light(text, "[terminal]", false)))
 }
 
 pub(crate) fn palette() -> Palette {
