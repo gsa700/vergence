@@ -58,6 +58,7 @@ defaults.
 **On Void Linux (glibc)**, from Vergence's signed package repository. As
 root:
 
+    xbps-install -Su    # the system up to date first (run it again if xbps updates itself)
     echo 'repository=https://gsa700.github.io/vergence-repo/current' > /etc/xbps.d/20-vergence.conf
     xbps-install -S vergence
     vergence-setup      # once: lists what it enables (seatd, vdm and the rest), asks once
