@@ -55,6 +55,8 @@ scenario() {
     vctl act "$w" "$(node 'choice:Commands kept')" choose 500 >/dev/null; sleep 1
     vctl tree > "$OUT/tree-history.txt"
     check "$(yes_if "! grep -q '^history.size' '$conf' && grep -q 'button \"Keep fewer\"' '$OUT/tree-history.txt'")" "fewer commands: asked first, nothing changed yet"
+    vctl act "$w" "$(node 'choice:Commands kept')" reveal >/dev/null; sleep 1
+    shot MEM-1 history-ask >/dev/null
     vctl act "$w" "$(node 'button:Keep fewer')" press >/dev/null; sleep 1
     check "$(yes_if "grep -qx 'history.size=500' '$conf'")" "Keep fewer: history.size=500"
     vctl act "$w" "$(node 'choice:Commands kept')" choose 10,000 >/dev/null; sleep 1

@@ -758,27 +758,32 @@ impl App {
 
     /// A change that waits for a second click, as a row in its own group.
     fn shell_confirm_row(&self, c: &Confirm) -> Element<Message> {
-        let (what, yes) = match c {
-            Confirm::DeleteTheme(n) => {
-                (format!("Delete your theme \u{201c}{n}\u{201d}? Your prompt keeps its look."), "Delete")
-            }
+        // A short question (a setting's name does not wrap), what it means below.
+        let (what, why, yes) = match c {
+            Confirm::DeleteTheme(n) => (
+                format!("Delete \u{201c}{n}\u{201d}?"),
+                "The theme's file goes; your prompt keeps its look.".to_string(),
+                "Delete",
+            ),
             Confirm::StartFresh => {
                 let n = self.shell_rc_status().map(|r| r.rc_name).unwrap_or(".zshrc");
                 (
-                    format!("Keep your ~/{n} as ~/{n}.pre-vergence and start a new one? Nothing in it is deleted."),
+                    "Start fresh?".to_string(),
+                    format!(
+                        "Your ~/{n} is kept as ~/{n}.pre-vergence, nothing in it deleted, and a new one loads Vergence's setup."
+                    ),
                     "Start Fresh",
                 )
             }
             Confirm::HistorySize(n) => (
-                format!(
-                    "Keep only {n} commands? Older ones are dropped from your history file the next time a shell saves it."
-                ),
+                format!("Keep only {n} commands?"),
+                "Older ones are dropped from your history file the next time a shell saves it.".to_string(),
                 "Keep fewer",
             ),
         };
         setting(
             &what,
-            "",
+            &why,
             row(vec![
                 button(label("Cancel").size(12.0)).on_press(Message::Shell(ShellMsg::Confirm(false))).name("Cancel"),
                 button(label(yes).size(12.0)).on_press(Message::Shell(ShellMsg::Confirm(true))).name(yes),
