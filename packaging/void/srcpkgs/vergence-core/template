@@ -22,7 +22,9 @@ makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel li
 # system log: socklog-void is what vergence-setup enables for vdm's log.
 # rtkit gives sound real-time priority (the session bus's realtime portal
 # asks it; tools/linux/50-vergence-realtime.rules lets the seat's users).
-depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh
+# nano is the zsh setup's default terminal editor (data/shell/zshrc sets
+# EDITOR only to a program that exists; a base Void has none of its own).
+depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh nano
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
  noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit"
 short_desc="Vergence's core: its display server, login screen, settings and file manager"
