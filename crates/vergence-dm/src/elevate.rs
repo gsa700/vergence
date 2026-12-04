@@ -37,6 +37,27 @@ pub enum Action {
     WallpapersInstall(u32),
     /// An installed collection removed, offered or not.
     WallpapersRemove(u32),
+    /// The asker's own login shell, by its name (LOGIN_SHELLS): the path
+    /// is the one /etc/shells lists, never one the program sends.
+    LoginShell(String),
+}
+
+/// The login shells Settings > Shell offers: the ones Vergence sets up.
+pub const LOGIN_SHELLS: [&str; 2] = ["zsh", "bash"];
+
+/// A shell's path as /etc/shells lists it: the first line naming a
+/// program of that name that is there and runnable.
+pub fn login_shell_path(name: &str) -> Option<String> {
+    shell_in(&std::fs::read_to_string("/etc/shells").ok()?, name, |p| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+fn shell_in(list: &str, name: &str, runnable: impl Fn(&str) -> bool) -> Option<String> {
+    list.lines().map(str::trim).filter(|l| l.starts_with('/') && !l.contains(char::is_whitespace)).find_map(|l| {
+        (std::path::Path::new(l).file_name().is_some_and(|n| n == name) && runnable(l)).then(|| l.to_string())
+    })
 }
 
 /// The signals a process list sends, by name (their numbers differ between
@@ -165,6 +186,7 @@ impl Action {
                 Ok(Action::WallpapersInstall(n))
             }
             ["wallpapers.remove", n] => Ok(Action::WallpapersRemove(collection_arg(n)?)),
+            ["login-shell.set", sh] if LOGIN_SHELLS.contains(sh) => Ok(Action::LoginShell(sh.to_string())),
             [name, ..] => Err(format!("no such action: {name}")),
             [] => Err("no action".into()),
         }
@@ -184,6 +206,7 @@ impl Action {
             Action::WallpapersRemove(n) => {
                 crate::collections::installed(*n).is_none().then(|| "that collection is not installed".to_string())
             }
+            Action::LoginShell(sh) => login_shell_path(sh).is_none().then(|| format!("{sh} is not installed")),
             _ => None,
         }
     }
@@ -233,6 +256,9 @@ impl Action {
                 Some(c) => format!("Remove Wallpapers {n}, \u{201c}{}\u{201d}, from this machine", c.name),
                 None => format!("Remove Wallpapers {n} from this machine"),
             },
+            Action::LoginShell(sh) => {
+                format!("Make {sh} your login shell: new terminals and logins start it")
+            }
         }
     }
 
@@ -245,6 +271,7 @@ impl Action {
             }
             Action::ProcessNice { pid, started, nice } => format!("{} {pid} {started} {nice}", self.name()),
             Action::WallpapersInstall(n) | Action::WallpapersRemove(n) => format!("{} {n}", self.name()),
+            Action::LoginShell(sh) => format!("{} {sh}", self.name()),
             _ => self.name().to_string(),
         }
     }
@@ -262,7 +289,15 @@ impl Action {
             Action::ProcessNice { .. } => "process.nice",
             Action::WallpapersInstall(_) => "wallpapers.install",
             Action::WallpapersRemove(_) => "wallpapers.remove",
+            Action::LoginShell(_) => "login-shell.set",
         }
+    }
+
+    /// Whether anyone logged in at the machine may ask, not administrators
+    /// alone: it changes only the asker's own account, as chsh lets anyone
+    /// with their own password.
+    pub fn own_account_only(&self) -> bool {
+        matches!(self, Action::LoginShell(_))
     }
 }
 
@@ -453,6 +488,31 @@ mod tests {
 
     fn w(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn a_login_shell_by_name_only() {
+        assert_eq!(Action::parse(&w(&["login-shell.set", "zsh"])), Ok(Action::LoginShell("zsh".into())));
+        assert_eq!(Action::parse(&w(&["login-shell.set", "bash"])), Ok(Action::LoginShell("bash".into())));
+        for bad in ["/bin/sh", "fish", "", "zsh;id", "../zsh"] {
+            assert!(Action::parse(&w(&["login-shell.set", bad])).is_err(), "{bad}");
+        }
+        assert!(Action::parse(&w(&["login-shell.set"])).is_err());
+        let a = Action::LoginShell("zsh".into());
+        assert!(a.own_account_only());
+        assert!(!Action::LoginScreenOn.own_account_only());
+        assert_eq!(a.logged(), "login-shell.set zsh");
+        assert!(a.describe().contains("zsh your login shell"));
+    }
+
+    #[test]
+    fn a_shell_s_path_is_the_one_etc_shells_lists() {
+        let list = "# comment\n/bin/sh\n/usr/local/bin/zsh-old\n/opt/zsh x\n/bin/zsh\n/usr/bin/zsh\n/bin/bash\n";
+        assert_eq!(shell_in(list, "zsh", |_| true).as_deref(), Some("/bin/zsh"));
+        assert_eq!(shell_in(list, "zsh", |p| p != "/bin/zsh").as_deref(), Some("/usr/bin/zsh"), "first runnable");
+        assert_eq!(shell_in(list, "bash", |_| true).as_deref(), Some("/bin/bash"));
+        assert_eq!(shell_in(list, "fish", |_| true), None);
+        assert_eq!(shell_in("zsh\n", "zsh", |_| true), None, "a relative line");
     }
 
     #[test]

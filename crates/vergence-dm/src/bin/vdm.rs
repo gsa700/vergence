@@ -1230,6 +1230,23 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             }
         }
         Action::WallpapersInstall(n) => wallpapers_job(*n, true),
+        Action::LoginShell(sh) => {
+            let a = asker.ok_or("no such account")?;
+            let path = vergence_dm::elevate::login_shell_path(sh).ok_or_else(|| format!("{sh} is not installed"))?;
+            // As root chsh asks nothing; a fixed PATH and no environment of the asker's.
+            let out = std::process::Command::new("chsh")
+                .args(["-s", &path, &a.name])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| format!("chsh: {e}"))?;
+            if out.status.success() {
+                Ok(format!("{}'s login shell is {path}", a.name))
+            } else {
+                Err(format!("chsh: {}", String::from_utf8_lossy(&out.stderr).trim()))
+            }
+        }
         Action::WallpapersRemove(n) => wallpapers_job(*n, false),
         Action::ProcessNice { pid, started, nice } => {
             if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
@@ -2491,7 +2508,7 @@ fn main() {
                         (Some(a), Ok(_)) if !may_log_in(a.uid, &a.shell) || !at_console => {
                             refuse_with(c, "only someone logged in at this machine can ask")
                         }
-                        (Some(a), Ok(_)) if !is_admin(&a.name, a.gid) => {
+                        (Some(a), Ok(action)) if !action.own_account_only() && !is_admin(&a.name, a.gid) => {
                             log(&format!("elevation: refused for {} (not in {})", a.name, paths::ADMIN_GROUP));
                             refuse_with(
                                 c,
