@@ -65,7 +65,7 @@ scenario() {
     # The setup not loaded (the profile's ~/.zshrc is its own): Start
     # Fresh keeps the file under another name, after asking. Only where the
     # login shell is zsh and the setup is installed, as the page offers it.
-    if grep -q 'button "Start fresh"' "$OUT/tree-start.txt"; then
+    if grep -q 'button "Start fresh"' "$OUT/tree-start.txt" && [ "$(getent passwd "$(id -un)" | cut -d: -f7 | sed 's#.*/##')" = zsh ]; then
         printf '# the tests own zshrc\n' > "$home/.zshrc"
         vctl act "$w" "$(node 'button:Start fresh')" press >/dev/null; sleep 1
         vctl act "$w" "$(node 'button:Start Fresh')" press >/dev/null; sleep 1
@@ -76,7 +76,8 @@ scenario() {
 
     # The person's own lines below the setup's win: those settings show as
     # theirs, with the line, and no control (nothing in the file changes).
-    if [ -f /usr/share/vergence/zshrc ] && grep -q 'Login shell' "$OUT/tree-start.txt"; then
+    # (The page reads the login shell's own file: zsh's here.)
+    if [ -f /usr/share/vergence/zshrc ] && [ "$(getent passwd "$(id -un)" | cut -d: -f7 | sed 's#.*/##')" = zsh ]; then
         printf 'source /usr/share/vergence/zshrc\nalias rm='"'"'rm -I'"'"'\nalias mkdir='"'"'mkdir -pv'"'"'\nbindkey -A viins main\nfortune | cowsay\n' > "$home/.zshrc"
         before=$(cat "$home/.zshrc")
         kill "$(vctl windows | grep '"vergence-settings"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')" 2>/dev/null; sleep 1
@@ -92,6 +93,20 @@ scenario() {
         shot MEM-1 rc >/dev/null
         printf '%s\n' "$zshrc_before" > "$home/.zshrc"
     fi
+
+    # After a login shell change: a dialog offers Log Out…, which opens the
+    # desktop's own Log Out dialog (bus v60); the session is not ended here.
+    vctl spawn "$TARGET/vergence-settings --login-shell-dialog bash" >/dev/null
+    i=0; while ! vctl windows | grep -q '"Login shell changed"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 40 ] && break; done
+    sleep 1
+    check "$(yes_if "vctl windows | grep -q '\"Login shell changed\"'")" "the login shell dialog opens"
+    shot MEM-1 login-shell-dialog >/dev/null
+    d=$(vctl windows | grep '"Login shell changed"' | head -1 | cut -d' ' -f1)
+    vctl act "$d" "$(node 'button:Log Out')" press >/dev/null; sleep 1.5
+    check "$(yes_if "grep -q 'the log out dialog, asked for by client' '$HOME/.cache/vergence-headless/server.log'")" "Log Out…: the desktop's Log Out dialog opens"
+    check "$(yes_if "! vctl windows | grep -q '\"Login shell changed\"'")" "the login shell dialog closes"
+    shot MEM-1 log-out-dialog >/dev/null
+    vctl key Escape >/dev/null; sleep 0.5
 
     kill "$(vctl windows | grep '"vergence-settings"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')" 2>/dev/null
     rm -rf "$themes"

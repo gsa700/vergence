@@ -756,6 +756,12 @@ impl App {
     /// the Windows page's list has come from the server), `--page <name>`,
     /// `--app <id>` (the app menu's Settings… for an app not ours).
     fn apply_args(&mut self, args: &[String]) {
+        // `--login-shell-dialog <shell>`: the dialog a login shell change
+        // opens, without the change (the display suite's way to it: a test
+        // session has no vdm to ask).
+        if let Some(i) = args.iter().position(|a| a == "--login-shell-dialog") {
+            self.shell.logout_ask = Some(args.get(i + 1).cloned().unwrap_or_else(|| "bash".into()));
+        }
         if let Some(i) = args.iter().position(|a| a == "--forget")
             && let Some(name) = args.get(i + 1)
         {
@@ -1276,6 +1282,7 @@ impl Program for App {
             }));
             window.wake_after(modes::REVERT_TIMER, modes::KEEP_FOR);
         }
+        self.login_shell_dialog(window);
         self.places_dialog(window);
         // The window is named after its page (Alt+Tab, the dock; the bar draws no title).
         if self.page != was {
@@ -1334,6 +1341,8 @@ impl Program for App {
             self.handle(m);
             any = true;
         }
+        // The login shell's change comes back by mail (the prompt's thread).
+        self.login_shell_dialog(window);
         // The dock's question, once the list it waited for has come.
         self.places_dialog(window);
         any

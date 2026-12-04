@@ -45,6 +45,9 @@ pub struct ShellState {
     /// what settings set, below the setup's line (they win there).
     rc_label: String,
     overrides: Vec<shellconf::Override>,
+    /// A login shell just changed: its name, for the dialog main.rs opens
+    /// (it has the window).
+    pub logout_ask: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +101,8 @@ pub enum ShellMsg {
     Elevated(Result<String, String>),
     /// A line to the clipboard (main.rs's update has the window).
     Copy(String),
+    /// The Log Out dialog could not be opened from the login shell's dialog: why.
+    LogOutFailed(String),
 }
 
 fn config_dir() -> PathBuf {
@@ -155,6 +160,17 @@ fn user_name() -> String {
 }
 
 impl App {
+    /// The login shell just changed (or a test asked): log out now, or later.
+    pub fn login_shell_dialog(&mut self, window: &mut Window) {
+        if let Some(shell) = self.shell.logout_ask.take() {
+            window.open_window(vergence_widgets::window(LoginShellDialog {
+                mail: self.mail.clone(),
+                theme: Program::theme(self),
+                shell,
+            }));
+        }
+    }
+
     pub fn shell_read(&mut self) {
         let conf = shellconf::read(&conf_path());
         let s = &mut self.shell;
@@ -341,6 +357,11 @@ impl App {
             ShellMsg::Elevated(r) => {
                 // The new shell's rc file, and what it sets, read at once.
                 self.shell_read();
+                if r.is_ok() {
+                    let name =
+                        self.shell.login.as_deref().and_then(|l| Path::new(l).file_name()).and_then(|n| n.to_str());
+                    self.shell.logout_ask = Some(name.unwrap_or("the new shell").to_string());
+                }
                 self.status = match r {
                     // Terminal starts $SHELL, which is set when the session begins.
                     Ok(t) => format!(
@@ -350,6 +371,7 @@ impl App {
                 };
             }
             ShellMsg::Copy(_) => self.shell.copied = true,
+            ShellMsg::LogOutFailed(why) => self.status = format!("Log out from the menu instead: {why}."),
             ShellMsg::MakeRc => {
                 if let Some(rc) = self.shell_rc_status().filter(|r| !r.exists) {
                     let path = home().join(rc.rc_name);
@@ -881,6 +903,99 @@ impl App {
                 .width(Length::Fixed(200.0))
                 .name(name),
         )
+    }
+}
+
+/// After the login shell changed: it starts at the next login (Terminal
+/// starts the $SHELL the session began with), so the dialog offers to log
+/// out now. Log Out… opens the desktop's own Log Out dialog (bus v60), where
+/// apps are asked to close first; Later closes this one.
+pub struct LoginShellDialog {
+    pub mail: Mail,
+    pub theme: Theme,
+    pub shell: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum LoginShellMsg {
+    LogOut,
+    Later,
+}
+
+impl Program for LoginShellDialog {
+    type Message = LoginShellMsg;
+    fn title(&self) -> String {
+        "Login shell changed".into()
+    }
+    fn app_id(&self) -> String {
+        "vergence-settings".into()
+    }
+    fn theme(&self) -> Theme {
+        self.theme.clone()
+    }
+    fn view(&self, _: &Theme) -> Element<LoginShellMsg> {
+        panel(
+            column(vec![
+                label(format!("Your login shell is now {}", self.shell)).size(15.0).weight(600),
+                label("It starts the next time you log in. Terminals open now keep the shell they have.")
+                    .dim()
+                    .wrap()
+                    .width(Length::FILL),
+                row(vec![
+                    space().width(Length::FILL),
+                    button(label("Later").size(12.0))
+                        .padding(Padding::hv(4.0, 12.0))
+                        .on_press(LoginShellMsg::Later)
+                        .name("Later"),
+                    button(label("Log Out\u{2026}").size(12.0))
+                        .look(ButtonLook::Accent)
+                        .padding(Padding::hv(4.0, 14.0))
+                        .on_press(LoginShellMsg::LogOut)
+                        .name("Log Out"),
+                ])
+                .spacing(8.0)
+                .width(Length::FILL),
+            ])
+            .spacing(10.0)
+            .width(Length::FILL),
+        )
+        .padding(20.0)
+        .radius(0.0)
+        .width(Length::FILL)
+        .height(Length::FILL)
+    }
+    fn update(&mut self, m: LoginShellMsg, window: &mut Window) {
+        if matches!(m, LoginShellMsg::LogOut) {
+            let mail = self.mail.clone();
+            let _ = std::thread::Builder::new().name("log-out".into()).spawn(move || {
+                let why = match vergence_protocol::Client::connect("vergence-settings") {
+                    Ok(mut c) if c.speaks(60) => match c.request(|serial| ClientMsg::LogOutDialog { serial }) {
+                        Ok(vergence_protocol::bus::ServerMsg::Done { .. }) => return,
+                        Ok(vergence_protocol::bus::ServerMsg::Error { message, .. }) => message,
+                        Ok(_) => "the desktop answered out of turn".into(),
+                        Err(e) => e.to_string(),
+                    },
+                    Ok(_) => "this desktop is older than Settings".into(),
+                    Err(e) => e.to_string(),
+                };
+                mail.send(Message::Shell(ShellMsg::LogOutFailed(why)));
+            });
+        }
+        window.close();
+    }
+    fn style(&self) -> vergence_ui::Style {
+        vergence_ui::Style {
+            kind: vergence_ui::WinKind::Dialog,
+            modal: true,
+            min: (380.0, 150.0),
+            max: (0.0, 0.0),
+            alone: false,
+            frosted: false,
+            glass: 0.0,
+        }
+    }
+    fn scale(&mut self, _: f32) -> bool {
+        false
     }
 }
 
