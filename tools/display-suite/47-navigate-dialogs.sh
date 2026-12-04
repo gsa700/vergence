@@ -76,5 +76,7 @@ else:
     vctl key ctrl+a >/dev/null; vctl key ctrl+c >/dev/null; sleep 0.3
     vctl key ctrl+l >/dev/null; sleep 0.3
     vctl key ctrl+v >/dev/null; sleep 0.5
-    check "$(yes_if 'vctl tree | grep -q qzxqkv')" "copied in the page, pasted in Navigate's address field"
+    # The address field itself (the whole tree holds the page's field too,
+    # where the text was typed, and would pass whether or not it pasted).
+    check "$(yes_if 'vctl tree | grep -F "field \"Address\"" | grep -q qzxqkv')" "copied in the page, pasted in Navigate's address field"
 }

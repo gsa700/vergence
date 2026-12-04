@@ -45,6 +45,9 @@ thread_local! {
     static OURS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What a page here offered last (the server's offer that follows is our own, echoed).
     static OFFERED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Our offer's echo from the server is still to come: taken once, while
+    /// the clipboard stays ours (other programs paste it from here).
+    static ECHO_DUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// An offer heard before the clipboard was made, told it when it is.
     static EARLY: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
@@ -132,6 +135,7 @@ unsafe extern "C" fn changed(clipboard: GPointer, formats: GPointer, is_local: G
         return;
     }
     OURS.with(|o| o.set(true));
+    ECHO_DUE.with(|e| e.set(true));
     OFFERED.with(|o| *o.borrow_mut() = list.clone());
     BACKEND.with(|b| {
         if let Some(b) = b.borrow_mut().as_mut() {
@@ -170,14 +174,16 @@ pub fn offered(kinds: &[String]) {
         return;
     }
     // The server tells everyone, the one that copied too: our own offer
-    // coming back changes nothing.
-    // Taken as the echo once: another program's copy in the same formats
-    // after it is a new copy, not ours again.
-    if OURS.with(|o| o.get()) && OFFERED.with(|o| *o.borrow() == kinds) {
-        OURS.with(|o| o.set(false));
+    // coming back changes nothing, and the clipboard stays ours (it was
+    // marked not ours here once, so nothing a page copied could be pasted in
+    // another program). Taken as the echo once: another program's copy in the
+    // same formats after it is a new copy, not ours again.
+    if OURS.with(|o| o.get()) && ECHO_DUE.with(|e| e.get()) && OFFERED.with(|o| *o.borrow() == kinds) {
+        ECHO_DUE.with(|e| e.set(false));
         return;
     }
     OURS.with(|o| o.set(false));
+    ECHO_DUE.with(|e| e.set(false));
     let Some(&f) = PARENT_CHANGED.get() else { return };
     let lib = lib();
     // SAFETY: a NULL-terminated GPtrArray of GLib's interned strings (WPE
