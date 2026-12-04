@@ -84,6 +84,22 @@ const CMD_KERNEL: u32 = 31;
 const CMD_DETAILS: u32 = 32;
 const CMD_HTOP: u32 = 33;
 const CMD_FIT: u32 = 34;
+/// A process row's right-click menu (row_menu): what the pane offers, and more,
+/// on the process the click chose.
+const ROW_QUIT: u32 = 100;
+const ROW_FORCE: u32 = 101;
+const ROW_PAUSE: u32 = 102;
+const ROW_RESUME: u32 = 103;
+const ROW_HANGUP: u32 = 104;
+const ROW_INTERRUPT: u32 = 105;
+/// The priorities: ROW_NICE + the index in procview::NICES.
+const ROW_NICE: u32 = 110;
+const ROW_DETAILS: u32 = 120;
+const ROW_COPY_PID: u32 = 121;
+const ROW_COPY_NAME: u32 = 122;
+const ROW_COPY_COMMAND: u32 = 123;
+const ROW_SHOW_FILE: u32 = 124;
+const ROW_HTOP: u32 = 125;
 /// Where each page's line between graphs and list was pulled to:
 /// ~/.local/state/vergence/hardware-splits, "Processors 0.62" a line.
 fn splits_path() -> Option<std::path::PathBuf> {
@@ -120,6 +136,8 @@ enum Msg {
     Sort(procview::Col),
     Search(String),
     Select(u32),
+    /// A row right-clicked (or held): its process chosen, its menu opened.
+    Menu(u32),
     Grip(vergence_widgets::Touch),
     Tree,
     Details,
@@ -256,6 +274,8 @@ struct Hardware {
     my_uid: u32,
     /// Whether htop is installed (the View menu offers it).
     htop: bool,
+    /// Where the last right click was, for the row's menu (window points).
+    menu_at: (f32, f32),
     /// The graphs' share of the height above a list, the window's height,
     /// and where a pull of the line between them started.
     splits: HashMap<Page, f32>,
@@ -322,6 +342,7 @@ impl Hardware {
             said_in: Arc::new(Mutex::new(None)),
             waker: None,
             my_uid: vergence_sysinfo::euid_of(std::process::id()).unwrap_or(u32::MAX),
+            menu_at: (0.0, 0.0),
             htop: std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("htop").is_file())),
             proc_details: None,
             kinds: vergence_sysinfo::procs::Processes::new(&vergence_sysinfo::Topology::default()),
@@ -501,7 +522,8 @@ impl Hardware {
         let rows = procview::rows(&self.procs, &shown);
         let n = rows.len();
         let head = procview::head(&cols, sort, Msg::Sort);
-        let body = procview::body(Rc::new(rows), Rc::new(cols), self.icons.clone(), t, self.selected, Msg::Select);
+        let body =
+            procview::body(Rc::new(rows), Rc::new(cols), self.icons.clone(), t, self.selected, Msg::Select, Msg::Menu);
         let list =
             procview::section(head, body, procview::status(&self.procs, n, self.kernel, !self.search.is_empty()), t);
         if !self.show_details {
@@ -561,6 +583,111 @@ impl Hardware {
     /// Does `a` to the chosen process: the person's own by this program
     /// (checked to be the same process still), anyone else's, or a priority
     /// above the one it has (only root may), through the elevation prompt.
+    /// A process row's right-click menu: what the details pane offers (the
+    /// signals, the priority) without finding the pane first, and what a
+    /// process list's menu has elsewhere (copy, its program's folder).
+    /// A kernel thread can only be looked at and copied.
+    fn row_menu(&self, pid: u32) -> Vec<vergence_protocol::window::MenuLine> {
+        use vergence_protocol::window::MenuLine as L;
+        use vergence_sysinfo::procs::State;
+        let Some(p) = self.procs.iter().find(|p| p.pid == pid) else { return Vec::new() };
+        let kernel = p.command.is_empty();
+        let mut v = Vec::new();
+        if !kernel {
+            v.push(L::item(ROW_QUIT, "Quit", ""));
+            v.push(L::item(ROW_FORCE, "Force Quit\u{2026}", ""));
+            v.push(if p.state == State::Stopped {
+                L::item(ROW_RESUME, "Resume", "")
+            } else {
+                L::item(ROW_PAUSE, "Pause", "")
+            });
+            v.push(L::Sub {
+                label: "Send Signal".into(),
+                lines: vec![L::item(ROW_HANGUP, "Hang Up", ""), L::item(ROW_INTERRUPT, "Interrupt", "")],
+            });
+            v.push(L::Sub {
+                label: "Priority".into(),
+                lines: procview::NICES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| L::item(ROW_NICE + i as u32, &procview::nice_words(*n), "").checked(*n == p.nice))
+                    .collect(),
+            });
+            v.push(L::Separator);
+        }
+        v.push(L::item(ROW_DETAILS, "Show Details", "Ctrl+I"));
+        if !kernel && vergence_dm::elevate::program_path(pid).is_some() {
+            v.push(L::item(ROW_SHOW_FILE, "Show Program in Files", ""));
+        }
+        if self.htop && !kernel {
+            v.push(L::item(ROW_HTOP, "Watch in htop", ""));
+        }
+        v.push(L::Separator);
+        let mut copy = vec![L::item(ROW_COPY_PID, "Process ID", ""), L::item(ROW_COPY_NAME, "Name", "")];
+        if !kernel {
+            copy.push(L::item(ROW_COPY_COMMAND, "Command Line", ""));
+        }
+        v.push(L::Sub { label: "Copy".into(), lines: copy });
+        v
+    }
+
+    /// A line of the row's menu, on the chosen process. What ends a process
+    /// asks first, in the details pane, which opens for it.
+    fn row_command(&mut self, id: u32, window: &mut Window) {
+        use procview::Act;
+        use vergence_dm::elevate::Signal;
+        let Some(p) = self.selected.and_then(|pid| self.procs.iter().find(|p| p.pid == pid)).cloned() else { return };
+        let act = match id {
+            ROW_QUIT => Some(Act::Signal(Signal::Quit)),
+            ROW_FORCE => Some(Act::Signal(Signal::ForceQuit)),
+            ROW_PAUSE => Some(Act::Signal(Signal::Pause)),
+            ROW_RESUME => Some(Act::Signal(Signal::Resume)),
+            ROW_HANGUP => Some(Act::Signal(Signal::HangUp)),
+            ROW_INTERRUPT => Some(Act::Signal(Signal::Interrupt)),
+            n if (ROW_NICE..ROW_NICE + procview::NICES.len() as u32).contains(&n) => {
+                Some(Act::Nice(procview::NICES[(n - ROW_NICE) as usize]))
+            }
+            _ => None,
+        };
+        if let Some(a) = act {
+            if a.ends() {
+                // The question shows in the pane: open it.
+                if !self.show_details {
+                    self.show_details = true;
+                    self.read_details();
+                }
+                self.asking = Some(a);
+            } else {
+                self.act(a);
+            }
+            return;
+        }
+        match id {
+            ROW_DETAILS => {
+                self.show_details = true;
+                self.read_details();
+            }
+            ROW_COPY_PID => window.copy(&p.pid.to_string()),
+            ROW_COPY_NAME => window.copy(&p.name),
+            ROW_COPY_COMMAND => window.copy(&p.command),
+            ROW_SHOW_FILE => {
+                if let Some(path) = vergence_dm::elevate::program_path(p.pid)
+                    && let Err(e) = std::process::Command::new("vergence-files").arg(&path).spawn()
+                {
+                    self.said = format!("Could not open Files: {e}.");
+                }
+            }
+            ROW_HTOP => {
+                if let Err(e) =
+                    std::process::Command::new("vergence-term").args(["-e", "htop", "-p", &p.pid.to_string()]).spawn()
+                {
+                    self.said = format!("Could not open Terminal: {e}.");
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn act(&mut self, a: procview::Act) {
         use procview::Act;
         let Some(p) = self.selected.and_then(|pid| self.procs.iter().find(|p| p.pid == pid)).cloned() else { return };
@@ -1406,6 +1533,18 @@ impl Program for Hardware {
                 self.show_details = !self.show_details;
                 self.read_details();
             }
+            Msg::Menu(pid) => {
+                if self.selected != Some(pid) {
+                    self.asking = None;
+                    self.said.clear();
+                }
+                self.selected = Some(pid);
+                self.read_details();
+                let lines = self.row_menu(pid);
+                if !lines.is_empty() {
+                    window.menu(self.menu_at.0, self.menu_at.1, lines);
+                }
+            }
             Msg::Grip(touch) => {
                 use vergence_widgets::Touch;
                 let at = self.divider_at.get().y;
@@ -1501,9 +1640,18 @@ impl Program for Hardware {
         Some((false, all))
     }
 
+    fn saw(&mut self, input: &vergence_widgets::Input) {
+        if let vergence_widgets::Input::Button { pressed: true, button: vergence_ui::Button::Right, x, y, .. } = input {
+            self.menu_at = (*x, *y);
+        }
+    }
+
     fn command(&mut self, id: u32, window: &mut Window) {
         // A core app: its version is Vergence's, in Settings › About.
-        if id == 1 {
+        if (ROW_QUIT..=ROW_HTOP).contains(&id) {
+            self.row_command(id, window);
+            window.redraw();
+        } else if id == 1 {
             vergence_widgets::about::open_vergence_about();
         } else if id == CMD_TREE {
             self.tree = !self.tree;

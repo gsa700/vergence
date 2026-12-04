@@ -56,6 +56,32 @@ scenario() {
     check "$(yes_if "! kill -0 $tpid 2>/dev/null")" "the process ends when the question is answered"
     kill "$tpid" 2>/dev/null
     wait "$tpid" 2>/dev/null
+    # The same from a row's right-click menu, without the pane: the row is
+    # chosen and the server shows the app's menu where the click was.
+    "$target" 600 &
+    tpid=$!
+    sleep 2.5
+    vctl act "$w" "$n" set hwtarget >/dev/null
+    sleep 2
+    press "Process details"
+    check "$(yes_if "! found '* > scroll area:Process details'")" "the pane closed before the right click"
+    at=$(vctl find "* > button:hwtarget" | head -1 | sed -E 's/.* at ([0-9-]+),([0-9-]+) ([0-9]+)x([0-9]+) .*/\1 \2 \3 \4/')
+    set -- $at
+    vctl pointer $(( $1 + $3 / 3 )) $(( $2 + $4 / 2 )) >/dev/null; sleep 0.3
+    vctl press right >/dev/null; vctl release right >/dev/null; sleep 1.2
+    shot MEM-1 row-menu >/dev/null
+    # The menu is the server's (not in the app's tree): its log says so.
+    check "$(yes_if "grep -q 'right-click menu: 11 lines' '$HOME/.cache/vergence-headless/server.log'")" "a row's right click opens its menu (11 lines)"
+    # Its first line, Quit, just below and right of the click: asked in the
+    # pane, which opens for it; answered, the process ends.
+    vctl pointer $(( $1 + $3 / 3 + 40 )) $(( $2 + $4 / 2 + 20 )) >/dev/null; sleep 0.3
+    vctl press left >/dev/null; vctl release left >/dev/null; sleep 1.2
+    check "$(yes_if "found '* > scroll area:Process details' && found '* > button:Cancel'")" "Quit from the menu: the pane opens and asks"
+    press Quit
+    sleep 1
+    check "$(yes_if "! kill -0 $tpid 2>/dev/null")" "the process ends when the question is answered"
+    kill "$tpid" 2>/dev/null
+    wait "$tpid" 2>/dev/null
     vctl act "$w" "$n" set "" >/dev/null
     press "Process details"
     press Network

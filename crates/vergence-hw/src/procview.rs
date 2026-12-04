@@ -402,6 +402,7 @@ pub fn body<M: Clone + 'static>(
     t: &Theme,
     selected: Option<u32>,
     select: impl Fn(u32) -> M + 'static,
+    menu: impl Fn(u32) -> M + 'static,
 ) -> Element<M> {
     // A gray that darkens a light ground and lightens a dark one alike.
     const STRIPE: Color = Color { r: 128, g: 128, b: 128, a: 18 };
@@ -480,6 +481,7 @@ pub fn body<M: Clone + 'static>(
             .look(look)
             .padding(Padding::hv(0.0, PAD))
             .on_press(select(r.pid))
+            .on_menu(menu(r.pid))
             .width(Length::FILL)
             .height(Length::Fixed(ROW_H))
             .name(r.cells[0].clone())
@@ -577,9 +579,9 @@ impl Act {
 
 /// The nice values the priority menu offers (the process's own is added
 /// where it is another).
-const NICES: [i32; 7] = [-20, -10, -5, 0, 5, 10, 19];
+pub const NICES: [i32; 7] = [-20, -10, -5, 0, 5, 10, 19];
 
-fn nice_words(n: i32) -> String {
+pub fn nice_words(n: i32) -> String {
     match n {
         -20 => "-20 (first)".into(),
         0 => "0 (normal)".into(),
