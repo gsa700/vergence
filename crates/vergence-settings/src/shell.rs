@@ -339,9 +339,13 @@ impl App {
                 });
             }
             ShellMsg::Elevated(r) => {
-                self.shell.login = login_shell();
+                // The new shell's rc file, and what it sets, read at once.
+                self.shell_read();
                 self.status = match r {
-                    Ok(t) => format!("Done: {t}. New terminals start it."),
+                    // Terminal starts $SHELL, which is set when the session begins.
+                    Ok(t) => format!(
+                        "Done: {t}. Log out and back in to start it; terminals open now keep the shell they have."
+                    ),
                     Err(t) => format!("Not done: {t}."),
                 };
             }
@@ -375,7 +379,8 @@ impl App {
             }
             None => Conf::default(),
         };
-        let mut items: Vec<Element<Message>> = self.shell_rc_group().into_iter().collect();
+        // Which shell, and whether it loads the setup, before all that needs it.
+        let mut items: Vec<Element<Message>> = vec![self.shell_login_group()];
         if !self.shell.overrides.is_empty() {
             let n = self.shell.overrides.len();
             let rc = &self.shell.rc_label;
@@ -389,7 +394,6 @@ impl App {
             self.group(None, vec![self.shell_preview(&conf)]),
             self.shell_theme_group(&conf),
             self.shell_look_group(&conf),
-            self.shell_login_group(),
             self.shell_history_group(&conf),
             self.group(Some("Keys and completion"), vec![
                 self.shell_row(
@@ -634,13 +638,14 @@ impl App {
             names.push(if login.is_empty() { "Unknown".into() } else { login.clone() });
             names.len() - 1
         });
-        let rows = vec![setting(
+        let mut rows = vec![setting(
             "Login shell",
-            "The shell new terminals and logins start. Changing it asks for your password.",
+            "The shell your terminals start. Changing it asks for your password, and takes effect the next time you log in.",
             choice(names, Some(at), |i| Message::Shell(ShellMsg::LoginShell(i)))
                 .width(Length::Fixed(120.0))
                 .name("Login shell"),
         )];
+        rows.extend(self.shell_rc_rows());
         self.group(Some("Login shell"), rows)
     }
 
@@ -661,11 +666,11 @@ impl App {
         Some(RcStatus { exists: std::fs::symlink_metadata(&rc).is_ok(), shell, rc_name, setup })
     }
 
-    /// First on the page when the setup is not loaded: without it nothing
-    /// below reaches the shell. The person's file is never edited; it can
+    /// Under the login shell, when its rc file does not load the setup:
+    /// without it nothing on the page reaches the shell. The person's file is never edited; it can
     /// be kept under another name for a fresh one, after asking.
-    fn shell_rc_group(&self) -> Option<Element<Message>> {
-        let rc = self.shell_rc_status()?;
+    fn shell_rc_rows(&self) -> Vec<Element<Message>> {
+        let Some(rc) = self.shell_rc_status() else { return Vec::new() };
         let line = format!("source {}", rc.setup);
         let copy = button(label(if self.shell.copied { "Copied" } else { "Copy the line" }).size(12.0))
             .on_press(Message::Shell(ShellMsg::Copy(line.clone())))
@@ -710,7 +715,7 @@ impl App {
                 .spacing(8.0),
             )]
         };
-        Some(self.group(None, rows))
+        rows
     }
 
     fn shell_history_group(&self, conf: &Conf) -> Element<Message> {
