@@ -9,8 +9,10 @@
 # Its parts: prompt and colors, red root, small defaults, shell.conf parsed
 # never run, live reload, Terminal's codes; repo source data/shell/zshrc.
 #
-# ~/.zshrc is the person's: what its lines below the loading one set (an
-# alias, the keys, an editor, a prompt) stays theirs through a live reload.
+# Nothing of the person's is taken away. ~/.zshrc is theirs: what its lines
+# set (an alias, the keys, an editor, a prompt, a history size) stays through
+# a live reload, and a default here never replaces what was already set when
+# this file loads. Only a choice written in shell.conf does, being theirs too.
 
 [[ -o interactive ]] || return 0
 
@@ -68,6 +70,8 @@ _vg_load() {
   setopt extendedglob
   typeset -gA VG=("${(@kv)VG_DEFAULTS}")
   typeset -gA VG_ALIAS_SET=("${(@kv)VG_ALIASES}")
+  # The keys shell.conf names (alias.NAME too): choices, not defaults.
+  typeset -gA VG_EXPLICIT=()
   [[ -r $VG_CONF ]] || return 0
   local line key val
   while IFS= read -r line || [[ -n $line ]]; do
@@ -78,8 +82,10 @@ _vg_load() {
     val=${val%%[[:space:]]#}
     if [[ $key == alias.?* ]]; then
       VG_ALIAS_SET[${key#alias.}]=$val
+      VG_EXPLICIT[$key]=1
     elif (( ${+VG_DEFAULTS[$key]} )); then
       VG[$key]=$val
+      VG_EXPLICIT[$key]=1
     fi
   done < $VG_CONF
 }
@@ -99,20 +105,32 @@ _vg_is_yes() { [[ ${VG[$1]:l} == (yes|on|true|1) ]] }
 # ---- Applying settings ----------------------------------------------------
 # Everything here can be redone while the shell runs (live reload).
 #
-# Theirs stays theirs: at startup this file sets everything, and ~/.zshrc's
-# lines after the loading one change what the person likes. A reload then
-# touches only what is still as this file left it: an alias, the keys, an
-# editor or a prompt changed since is the person's, and stays (a new shell
-# would end the same way, ~/.zshrc running after this file).
+# Theirs stays theirs, in three rules:
+# - At startup a DEFAULT leaves what is already there: an alias of that name,
+#   an EDITOR, a larger history. A choice in shell.conf is applied.
+# - A reload touches only what is still as this file left it: an alias, the
+#   keys, an editor or a prompt changed since (by ~/.zshrc's lines after the
+#   loading one, or by hand) is the person's, and stays.
+# - A reload applies history and completion settings only when their line in
+#   shell.conf changed: changing a color must not undo a setopt of theirs,
+#   and a smaller SAVEHIST would cut their history file down.
 typeset -g  _vg_started=0 _vg_prompt_set= _vg_keys_set=
-typeset -gA _vg_alias_was=() _vg_alias_off=() _vg_env_was=()
+typeset -gA _vg_alias_was=() _vg_alias_off=() _vg_env_was=() _vg_prev=()
 
 # The keymap "main" stands for: emacs, viins, or one of the person's own.
 _vg_main_keymap() { REPLY=${${(z)"$(bindkey -lL main 2>/dev/null)"}[3]} }
 
-# export NAME=value, unless the person set NAME to something else since.
+# True at startup, and on a reload when this setting's value changed.
+_vg_changed() { (( ! _vg_started )) || [[ ${VG[$1]} != ${_vg_prev[$1]-} ]] }
+
+# _vg_export NAME value key: export it, unless NAME holds something of the
+# person's (not this value, not what we exported last). At startup a choice
+# in shell.conf (key) is applied all the same.
 _vg_export() {
-  if (( _vg_started )) && [[ ${(P)1-} != ${_vg_env_was[$1]-} ]]; then return 0; fi
+  local cur=${(P)1-}
+  if [[ -n $cur && $cur != $2 && $cur != ${_vg_env_was[$1]-} ]]; then
+    (( ! _vg_started && ${+VG_EXPLICIT[$3]} )) || return 0
+  fi
   export $1=$2
   _vg_env_was[$1]=$2
 }
@@ -139,16 +157,28 @@ _vg_apply() {
     _vg_prompt_set=$p
   fi
 
-  # History size and sharing
-  HISTSIZE=${VG[history.size]//[^0-9]/}
-  SAVEHIST=$HISTSIZE
-  [[ -n $HISTSIZE ]] || { HISTSIZE=${VG_DEFAULTS[history.size]}; SAVEHIST=$HISTSIZE }
-  if _vg_is_yes history.share; then
-    setopt SHARE_HISTORY; unsetopt INC_APPEND_HISTORY
-  else
-    unsetopt SHARE_HISTORY; setopt INC_APPEND_HISTORY
+  # History size and sharing. The default size only ever raises: a SAVEHIST
+  # below the file's length cuts the file down at the next write.
+  if _vg_changed history.size; then
+    local n=${VG[history.size]//[^0-9]/}
+    [[ -n $n ]] || n=${VG_DEFAULTS[history.size]}
+    if (( ${+VG_EXPLICIT[history.size]} )); then
+      HISTSIZE=$n; SAVEHIST=$n
+    else
+      (( HISTSIZE < n )) && HISTSIZE=$n
+      (( SAVEHIST < n )) && SAVEHIST=$n
+    fi
   fi
-  if _vg_is_yes history.ignore_dups; then setopt HIST_IGNORE_ALL_DUPS; else unsetopt HIST_IGNORE_ALL_DUPS; fi
+  if _vg_changed history.share; then
+    if _vg_is_yes history.share; then
+      setopt SHARE_HISTORY; unsetopt INC_APPEND_HISTORY
+    else
+      unsetopt SHARE_HISTORY; setopt INC_APPEND_HISTORY
+    fi
+  fi
+  if _vg_changed history.ignore_dups; then
+    if _vg_is_yes history.ignore_dups; then setopt HIST_IGNORE_ALL_DUPS; else unsetopt HIST_IGNORE_ALL_DUPS; fi
+  fi
 
   # Keys
   _vg_main_keymap
@@ -158,20 +188,25 @@ _vg_apply() {
   fi
 
   # Completion
-  if _vg_is_yes completion.ignore_case; then
-    zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
-  else
-    zstyle -d ':completion:*' matcher-list
+  if _vg_changed completion.ignore_case; then
+    if _vg_is_yes completion.ignore_case; then
+      zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
+    else
+      zstyle -d ':completion:*' matcher-list
+    fi
   fi
-  if _vg_is_yes completion.menu; then
-    zstyle ':completion:*' menu select
-  else
-    zstyle -d ':completion:*' menu
+  if _vg_changed completion.menu; then
+    if _vg_is_yes completion.menu; then
+      zstyle ':completion:*' menu select
+    else
+      zstyle -d ':completion:*' menu
+    fi
   fi
 
   # Aliases: drop the ones we set last time that are still as we set them,
   # then set the current list. One the person changed or removed since is
-  # forgotten here (theirs now); on a reload, so is a name they use already.
+  # forgotten here (theirs now). A name they use already for something else
+  # is theirs too: only a shell.conf line, read at startup, takes it.
   local a
   for a in ${(k)_vg_alias_was}; do
     if (( ${+aliases[$a]} )) && [[ ${aliases[$a]} == ${_vg_alias_was[$a]} ]]; then
@@ -186,14 +221,17 @@ _vg_apply() {
   for a in ${(k)VG_ALIAS_SET}; do
     [[ -n ${VG_ALIAS_SET[$a]} ]] || continue
     (( ${+_vg_alias_off[$a]} )) && continue
-    (( _vg_started && ${+aliases[$a]} )) && continue
+    if (( ${+aliases[$a]} )) && [[ ${aliases[$a]} != ${VG_ALIAS_SET[$a]} ]]; then
+      (( ! _vg_started && ${+VG_EXPLICIT[alias.$a]} )) || continue
+    fi
     alias -- "$a=${VG_ALIAS_SET[$a]}"
     _vg_alias_was[$a]=${VG_ALIAS_SET[$a]}
   done
 
   # Editors (only names that exist on this machine)
-  (( $+commands[${VG[editor.terminal]%% *}] )) && _vg_export EDITOR ${VG[editor.terminal]}
-  (( $+commands[${VG[editor.visual]%% *}] ))   && _vg_export VISUAL ${VG[editor.visual]}
+  (( $+commands[${VG[editor.terminal]%% *}] )) && _vg_export EDITOR ${VG[editor.terminal]} editor.terminal
+  (( $+commands[${VG[editor.visual]%% *}] ))   && _vg_export VISUAL ${VG[editor.visual]} editor.visual
+  _vg_prev=("${(@kv)VG}")
   _vg_started=1
 }
 
@@ -201,7 +239,11 @@ _vg_apply() {
 _vg_load
 _vg_apply
 
-HISTFILE=${VG[history.file]/#\~/$HOME}
+# A history file already named (above the loading line, or by the system's
+# own zshrc) stays, unless shell.conf names one.
+if [[ -z ${HISTFILE-} ]] || (( ${+VG_EXPLICIT[history.file]} )); then
+  HISTFILE=${VG[history.file]/#\~/$HOME}
+fi
 setopt HIST_VERIFY EXTENDED_HISTORY NO_FLOW_CONTROL
 
 autoload -Uz compinit
