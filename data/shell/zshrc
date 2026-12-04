@@ -8,10 +8,14 @@
 #
 # Its parts: prompt and colors, red root, small defaults, shell.conf parsed
 # never run, live reload, Terminal's codes; repo source data/shell/zshrc.
+#
+# ~/.zshrc is the person's: what its lines below the loading one set (an
+# alias, the keys, an editor, a prompt) stays theirs through a live reload.
 
 [[ -o interactive ]] || return 0
 
 zmodload -F zsh/stat b:zstat 2>/dev/null
+zmodload zsh/parameter 2>/dev/null   # $aliases
 
 # ---- Built-in defaults ----------------------------------------------------
 # Every setting has a default here; shell.conf only holds what you changed.
@@ -94,6 +98,25 @@ _vg_is_yes() { [[ ${VG[$1]:l} == (yes|on|true|1) ]] }
 
 # ---- Applying settings ----------------------------------------------------
 # Everything here can be redone while the shell runs (live reload).
+#
+# Theirs stays theirs: at startup this file sets everything, and ~/.zshrc's
+# lines after the loading one change what the person likes. A reload then
+# touches only what is still as this file left it: an alias, the keys, an
+# editor or a prompt changed since is the person's, and stays (a new shell
+# would end the same way, ~/.zshrc running after this file).
+typeset -g  _vg_started=0 _vg_prompt_set= _vg_keys_set=
+typeset -gA _vg_alias_was=() _vg_alias_off=() _vg_env_was=()
+
+# The keymap "main" stands for: emacs, viins, or one of the person's own.
+_vg_main_keymap() { REPLY=${${(z)"$(bindkey -lL main 2>/dev/null)"}[3]} }
+
+# export NAME=value, unless the person set NAME to something else since.
+_vg_export() {
+  if (( _vg_started )) && [[ ${(P)1-} != ${_vg_env_was[$1]-} ]]; then return 0; fi
+  export $1=$2
+  _vg_env_was[$1]=$2
+}
+
 _vg_apply() {
   local u s h d
   _vg_color prompt.user_color; u=$REPLY
@@ -105,11 +128,15 @@ _vg_apply() {
   fi
 
   # Layout: who @ where : working directory :   (full path, ~ for home)
-  PROMPT="%F{$u}%n %F{$s}@ %F{$h}%m %F{$s}: %F{$d}%~%F{$s} : %f"
-  _vg_is_yes prompt.blank_line && PROMPT=$'\n'"$PROMPT"
+  local p="%F{$u}%n %F{$s}@ %F{$h}%m %F{$s}: %F{$d}%~%F{$s} : %f"
+  _vg_is_yes prompt.blank_line && p=$'\n'"$p"
   if _vg_is_yes terminal.integration && [[ $TERM != (linux|dumb) ]]; then
     # OSC 133 A/B: prompt start and end, so Terminal can jump between prompts.
-    PROMPT=$'%{\e]133;A\a%}'"$PROMPT"$'%{\e]133;B\a%}'
+    p=$'%{\e]133;A\a%}'"$p"$'%{\e]133;B\a%}'
+  fi
+  if (( ! _vg_started )) || [[ $PROMPT == $_vg_prompt_set ]]; then
+    PROMPT=$p
+    _vg_prompt_set=$p
   fi
 
   # History size and sharing
@@ -124,7 +151,11 @@ _vg_apply() {
   if _vg_is_yes history.ignore_dups; then setopt HIST_IGNORE_ALL_DUPS; else unsetopt HIST_IGNORE_ALL_DUPS; fi
 
   # Keys
-  if [[ ${VG[keys.mode]:l} == vi ]]; then bindkey -v; else bindkey -e; fi
+  _vg_main_keymap
+  if (( ! _vg_started )) || [[ $REPLY == $_vg_keys_set ]]; then
+    if [[ ${VG[keys.mode]:l} == vi ]]; then bindkey -v; else bindkey -e; fi
+    _vg_main_keymap; _vg_keys_set=$REPLY
+  fi
 
   # Completion
   if _vg_is_yes completion.ignore_case; then
@@ -138,19 +169,32 @@ _vg_apply() {
     zstyle -d ':completion:*' menu
   fi
 
-  # Aliases: drop the ones we set last time, then set the current list.
+  # Aliases: drop the ones we set last time that are still as we set them,
+  # then set the current list. One the person changed or removed since is
+  # forgotten here (theirs now); on a reload, so is a name they use already.
   local a
-  for a in ${_vg_aliases_set[@]}; do unalias -- $a 2>/dev/null; done
-  typeset -ga _vg_aliases_set=()
+  for a in ${(k)_vg_alias_was}; do
+    if (( ${+aliases[$a]} )) && [[ ${aliases[$a]} == ${_vg_alias_was[$a]} ]]; then
+      unalias -- $a 2>/dev/null
+    elif (( ! ${+aliases[$a]} )); then
+      # Removed by hand (unalias df): not put back while the list still has it.
+      [[ -n ${VG_ALIAS_SET[$a]-} ]] && _vg_alias_off[$a]=1
+    fi
+  done
+  _vg_alias_was=()
+  for a in ${(k)_vg_alias_off}; do [[ -n ${VG_ALIAS_SET[$a]-} ]] || unset "_vg_alias_off[$a]"; done
   for a in ${(k)VG_ALIAS_SET}; do
     [[ -n ${VG_ALIAS_SET[$a]} ]] || continue
+    (( ${+_vg_alias_off[$a]} )) && continue
+    (( _vg_started && ${+aliases[$a]} )) && continue
     alias -- "$a=${VG_ALIAS_SET[$a]}"
-    _vg_aliases_set+=($a)
+    _vg_alias_was[$a]=${VG_ALIAS_SET[$a]}
   done
 
   # Editors (only names that exist on this machine)
-  (( $+commands[${VG[editor.terminal]%% *}] )) && export EDITOR=${VG[editor.terminal]}
-  (( $+commands[${VG[editor.visual]%% *}] ))   && export VISUAL=${VG[editor.visual]}
+  (( $+commands[${VG[editor.terminal]%% *}] )) && _vg_export EDITOR ${VG[editor.terminal]}
+  (( $+commands[${VG[editor.visual]%% *}] ))   && _vg_export VISUAL ${VG[editor.visual]}
+  _vg_started=1
 }
 
 # ---- Startup-only settings ------------------------------------------------
