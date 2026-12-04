@@ -11,7 +11,7 @@ use crate::shellconf::{self, Conf, Theme as PromptTheme};
 
 /// The choices for history.size; a value set by hand is shown as it is.
 const HISTORY_SIZES: [(&str, u64); 5] =
-    [("1,000", 1000), ("10,000", 10_000), ("50,000", 50_000), ("100,000", 100_000), ("1,000,000", 1_000_000)];
+    [("500", 500), ("1,000", 1000), ("2,000", 2000), ("5,000", 5000), ("10,000", 10_000)];
 
 /// The colors a prompt theme picks from: the terminal's 16.
 const COLOR_KEYS: [(&str, &str); 5] = [
@@ -257,7 +257,7 @@ impl App {
             ShellMsg::Switch(key, on) => self.shell_change(|c| c.set(key, if on { "yes" } else { "no" })),
             ShellMsg::HistorySize(i) => {
                 let Some((_, n)) = HISTORY_SIZES.get(i) else { return };
-                let now = self.shell_conf().value("history.size").parse::<u64>().unwrap_or(50_000);
+                let now = self.shell_conf().value("history.size").parse::<u64>().unwrap_or(10_000);
                 // Fewer lines is the one change that loses something: the
                 // shells cut their history file down to the new size.
                 if *n < now {
@@ -682,7 +682,7 @@ impl App {
     }
 
     fn shell_history_group(&self, conf: &Conf) -> Element<Message> {
-        let size = conf.value("history.size").parse::<u64>().unwrap_or(50_000);
+        let size = conf.value("history.size").parse::<u64>().unwrap_or(10_000);
         let mut labels: Vec<String> = HISTORY_SIZES.iter().map(|(l, _)| l.to_string()).collect();
         let at = HISTORY_SIZES.iter().position(|(_, n)| *n == size).unwrap_or_else(|| {
             labels.push(size.to_string());

@@ -51,6 +51,15 @@ scenario() {
     vctl act "$w" "$(node 'button:Add the alias')" reveal >/dev/null; sleep 1.5
     shot MEM-1 lower >/dev/null
 
+    # Fewer commands kept asks first, beside the setting; more does not.
+    vctl act "$w" "$(node 'choice:Commands kept')" choose 500 >/dev/null; sleep 1
+    vctl tree > "$OUT/tree-history.txt"
+    check "$(yes_if "! grep -q '^history.size' '$conf' && grep -q 'button \"Keep fewer\"' '$OUT/tree-history.txt'")" "fewer commands: asked first, nothing changed yet"
+    vctl act "$w" "$(node 'button:Keep fewer')" press >/dev/null; sleep 1
+    check "$(yes_if "grep -qx 'history.size=500' '$conf'")" "Keep fewer: history.size=500"
+    vctl act "$w" "$(node 'choice:Commands kept')" choose 10,000 >/dev/null; sleep 1
+    check "$(yes_if "! grep -q '^history.size' '$conf'")" "more again, the default: no line, no question"
+
     # The setup not loaded (the profile's ~/.zshrc is its own): Start
     # Fresh keeps the file under another name, after asking. Only where the
     # login shell is zsh and the setup is installed, as the page offers it.

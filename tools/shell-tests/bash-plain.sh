@@ -2,7 +2,7 @@
 fail=0; ck() { if [[ "$2" == "$3" ]]; then echo "  ok   $1"; else echo "  FAIL $1: got [$2] want [$3]"; fail=1; fi; }
 reload() { printf "%s\n" "$1" > $HOME/.config/vergence/shell.conf; _vg_prompt_command >/dev/null; }
 km() { [[ -o vi ]] && echo vi || echo emacs; }
-ck "plain defaults" "$HISTSIZE/$HISTFILESIZE $EDITOR $(km) ${BASH_ALIASES[df]} ${BASH_ALIASES[..]}" "50000/50000 nano emacs df -h cd .."
+ck "plain defaults" "$HISTSIZE/$HISTFILESIZE $EDITOR $(km) ${BASH_ALIASES[df]} ${BASH_ALIASES[..]}" "10000/10000 nano emacs df -h cd .."
 ck "prompt text" "$(p=${PS1@P}; p=${p//[^[:print:]]/}; echo "${p##*133;B}" | sed 's/\[[0-9;]*m//g')" ""
 ck "histappend on" "$(shopt -q histappend && echo on)" on
 cd "$HOME/two words/é"; _vg_prompt_command > $HOME/out.txt
@@ -20,6 +20,6 @@ ck "default color: the terminal's own" "$([[ $PS1 == *'[39m\]\u'* ]] && echo y)"
 reload $'prompt.layout=nonsense'
 ck "unknown layout: vergence's" "$(strip "$PS1")" $'\r\n'"$(id -un) @ ${HOSTNAME%%.*} : ~ : "
 rm $HOME/.config/vergence/shell.conf; _vg_prompt_command >/dev/null
-ck "conf removed: defaults back" "$HISTSIZE $EDITOR $(km) ${BASH_ALIASES[ls]} ${BASH_ALIASES[df]}" "50000 nano emacs ls --color=auto df -h"
+ck "conf removed: defaults back" "$HISTSIZE $EDITOR $(km) ${BASH_ALIASES[ls]} ${BASH_ALIASES[df]}" "10000 nano emacs ls --color=auto df -h"
 set -u; _vg_prompt_command >/dev/null; x=${PS0@P}; reload 'alias.df='; ck "works under set -u" "${BASH_ALIASES[df]+set}" ""
 exit $fail

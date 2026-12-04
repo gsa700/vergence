@@ -33,7 +33,7 @@ typeset -gA VG_DEFAULTS=(
   prompt.root_red         yes   # as root: user name and separators turn red
   prompt.root_color       9     # bright red
   history.file            ~/.zsh_history
-  history.size            50000
+  history.size            10000
   history.share           no    # yes: every open shell sees each other's commands
   history.ignore_dups     yes
   keys.mode               emacs # or vi

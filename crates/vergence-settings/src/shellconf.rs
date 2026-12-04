@@ -24,7 +24,7 @@ pub const KEYS: [(&str, &str); 20] = [
     ("prompt.root_red", "yes"),
     ("prompt.root_color", "9"),
     ("history.file", "~/.zsh_history"),
-    ("history.size", "50000"),
+    ("history.size", "10000"),
     ("history.share", "no"),
     ("history.ignore_dups", "yes"),
     ("keys.mode", "emacs"),
