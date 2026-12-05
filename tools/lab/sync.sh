@@ -10,11 +10,22 @@
 # openrsync makes them but then fails setting their permissions (exit 23),
 # and a dev box builds from the checkout, never from packaging/.
 #
+# A box whose ~/src/vergence is a git checkout of its own is refused: work
+# done there would be overwritten or deleted without a word. Machines that
+# hold a checkout exchange work through the remote (a branch for work not
+# yet tested, main for what passed). SYNC_OVER_CHECKOUT=1 syncs anyway, when
+# the person at that machine asked for it.
+#
 # Usage: tools/lab/sync.sh host
 set -euo pipefail
 host=${1:?usage: tools/lab/sync.sh host}
 here=$(cd "$(dirname "$0")/../.." && pwd)
-ssh -o BatchMode=yes "$host" 'mkdir -p ~/src/vergence'
+kind=$(ssh -o BatchMode=yes "$host" 'mkdir -p ~/src/vergence; test -e ~/src/vergence/.git && echo checkout || echo copy')
+if [ "$kind" = checkout ] && [ "${SYNC_OVER_CHECKOUT:-}" != 1 ]; then
+    echo "$host:~/src/vergence is a git checkout of its own: not synced (push a branch and pull it there;" >&2
+    echo "SYNC_OVER_CHECKOUT=1 to overwrite it, only when asked)" >&2
+    exit 1
+fi
 rsync -a --delete \
     --exclude .git/ --exclude target/ --exclude /target-check/ --exclude /dist/ --exclude .DS_Store \
     --exclude tools/lab/sizebox/bin/ \

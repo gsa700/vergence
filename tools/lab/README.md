@@ -6,7 +6,8 @@ copy on one machine (a Mac with no Rust), the builds and tests on dev boxes
 reached over ssh by name. CLAUDE.md describes
 those machines.
 
-- `sync.sh [host]`: copy the working tree to a dev box (~/src/vergence).
+- `sync.sh [host]`: copy the working tree to a dev box (~/src/vergence);
+  refused when the box holds a git checkout of its own there.
 - `display-suite.sh <host> [scenario...]`: the display suite on a dev box.
   On your own machine: `tools/display-suite/run.sh`.
 - `display-check.sh <host> <screen> [scale...]`: the display check on a dev
