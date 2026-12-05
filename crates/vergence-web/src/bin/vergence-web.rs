@@ -2588,6 +2588,19 @@ fn tighten(dirs: &[std::path::PathBuf]) {
 }
 
 fn main() {
+    // For installers: whether this machine's WebKit can run the web service.
+    if std::env::args().nth(1).as_deref() == Some("--check-webkit") {
+        match vergence_web::webkit_check() {
+            Ok(()) => {
+                println!("WebKit: every call found");
+                std::process::exit(0);
+            }
+            Err(why) => {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+        }
+    }
     // Everything this service and WebKit make is the person's alone (the
     // socket from the moment it is bound, site data, cookies).
     // SAFETY: umask takes a mask and cannot fail.

@@ -3,6 +3,7 @@
 #
 #   sudo tools/install.sh                  under /usr/local
 #   sudo tools/install.sh --prefix /usr    another prefix
+#   sudo tools/install.sh --no-browser     without Navigate (left out by itself where WebKit can't run it)
 #   tools/install.sh --destdir DIR         stage under DIR (packaging; no root, no system setup)
 #   sudo tools/install.sh --uninstall      remove what an earlier run put there
 #   sudo tools/install.sh --vdm            also: the login screen at boot (VDM)
@@ -68,6 +69,7 @@ destdir=
 user=${SUDO_USER:-${DOAS_USER:-}}
 uninstall=
 login_screen=
+browser=
 no_lab=
 while [ $# -gt 0 ]; do
     case $1 in
@@ -78,6 +80,8 @@ while [ $# -gt 0 ]; do
         --uninstall) uninstall=1; shift ;;
         --vdm) login_screen=on; shift ;;
         --no-vdm) login_screen=off; shift ;;
+        --browser) browser=yes; shift ;;
+        --no-browser) browser=no; shift ;;
         -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
         *) echo "install.sh: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -156,6 +160,25 @@ fi
 # it (the xbps template: target/<triple>/release).
 release=${VERGENCE_RELEASE_DIR:-$root/target/release}
 case $release in /*) ;; *) release=$root/$release ;; esac
+# Navigate only where its WebKit works: the web service is asked whether it
+# can load every call it needs (a Raspberry Pi's Debian has a WebKit without
+# the WPE Platform API, so Navigate could only fail there). --browser and
+# --no-browser decide by hand; a package build (--destdir) installs it.
+if [ -z "${browser:-}" ]; then
+    if [ -n "$destdir" ]; then
+        browser=yes
+    elif why=$("$release/vergence-web" --check-webkit 2>&1); then
+        browser=yes
+    else
+        browser=no
+    fi
+fi
+if [ "$browser" = no ]; then
+    programs=$(printf '%s\n' $programs | grep -vx vergence-browser | tr '\n' ' ')
+    tools=$(printf '%s\n' $tools | grep -vx vergence-browser | tr '\n' ' ')
+    rm -f "$bin/vergence-browser" "$applications/vergence-browser.desktop" "$icons/vergence-browser.svg"
+    echo "browser: Navigate left out (${why:-asked with --no-browser}); links open in the system's own web browser"
+fi
 for p in $programs; do
     [ -x "$release/$p" ] || { echo "install.sh: $release/$p is missing; run cargo build --release first" >&2; exit 1; }
 done

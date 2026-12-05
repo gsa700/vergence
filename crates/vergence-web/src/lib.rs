@@ -837,3 +837,10 @@ mod tests {
         assert_eq!(pixels(800.0, 600.0, 1.3333), (1067, 800));
     }
 }
+
+/// Whether this machine's WebKit can be used: the library found and every
+/// call the web service needs read from it, or what is missing. For
+/// installers (`vergence-web --check-webkit`): Navigate only where it works.
+pub fn webkit_check() -> Result<(), String> {
+    ffi::Lib::open().map(|_| ())
+}
