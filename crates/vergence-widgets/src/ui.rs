@@ -35,11 +35,22 @@ pub struct Response<M> {
     pub copy: Option<String>,
     /// The clipboard's text is wanted (it comes back as `Input::Paste`).
     pub paste: bool,
+    /// Look at the pointer again after this (a scroll bar waiting to widen):
+    /// the runner repeats its last move then.
+    pub recheck: Option<std::time::Duration>,
 }
 
 impl<M> Default for Response<M> {
     fn default() -> Self {
-        Response { messages: Vec::new(), redraw: false, cursor: None, used: false, copy: None, paste: false }
+        Response {
+            messages: Vec::new(),
+            redraw: false,
+            cursor: None,
+            used: false,
+            copy: None,
+            paste: false,
+            recheck: None,
+        }
     }
 }
 
@@ -236,6 +247,9 @@ const BAR_W: f32 = 6.0;
 /// BAR_NEAR points of the place's right edge.
 const BAR_W_WIDE: f32 = 11.0;
 const BAR_NEAR: f32 = 18.0;
+/// How long the pointer stays near a scroll bar before it widens: one passing
+/// over it on the way somewhere leaves it as it was.
+const BAR_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
 /// The longest text a field holds, in bytes.
 pub(crate) const MAX_FIELD: usize = 4096;
 const ITEM_PAD: f32 = 4.0;
@@ -250,6 +264,8 @@ pub struct Ui<M> {
     pointer_pos: Option<(f32, f32)>,
     /// The scrolling place whose bar the pointer has come for (it is drawn wide).
     bar_near: Option<Id>,
+    /// A bar the pointer came near, and since when (BAR_SETTLE).
+    bar_wait: Option<(Id, std::time::Instant)>,
     pressed: Option<(Id, With)>,
     /// Where the pointer pressed it (a button pulled away starts a drag).
     pressed_at: (f32, f32),
@@ -329,6 +345,7 @@ impl<M> Default for Ui<M> {
             hover: None,
             pointer_pos: None,
             bar_near: None,
+            bar_wait: None,
             pressed: None,
             pressed_at: (0.0, 0.0),
             fingers: Vec::new(),
@@ -1074,6 +1091,51 @@ impl<M: Clone> Ui<M> {
 
     /// The scrolling place whose bar a pointer at (x, y) has come for: over
     /// the strip along its right edge, when it has a bar.
+    /// Whether a scroll bar shows wide now (tests).
+    #[cfg(test)]
+    pub(crate) fn bar_wide(&self) -> bool {
+        self.bar_near.is_some()
+    }
+
+    /// Where the pointer last was over the window, if it is.
+    pub fn pointer_at(&self) -> Option<(f32, f32)> {
+        self.pointer_pos
+    }
+
+    /// The bar to show wide now for one the pointer is near: one already
+    /// wide stays; another waits BAR_SETTLE (a recheck asked for then).
+    fn settled_bar(&mut self, want: Option<Id>, r: &mut Response<M>) -> Option<Id> {
+        let Some(id) = want else {
+            self.bar_wait = None;
+            return None;
+        };
+        let wide = self.bar_near == Some(id)
+            || self
+                .nodes
+                .iter()
+                .any(|n| n.id == id && matches!(&n.what, What::Area { doc, .. } if doc.borrow().bar_near));
+        if wide {
+            self.bar_wait = None;
+            return Some(id);
+        }
+        let now = std::time::Instant::now();
+        match self.bar_wait {
+            Some((w, since)) if w == id => {
+                let held = now.duration_since(since);
+                if held >= BAR_SETTLE {
+                    self.bar_wait = None;
+                    return Some(id);
+                }
+                r.recheck = Some(BAR_SETTLE - held);
+            }
+            _ => {
+                self.bar_wait = Some((id, now));
+                r.recheck = Some(BAR_SETTLE);
+            }
+        }
+        None
+    }
+
     fn bar_near_at(&self, x: f32, y: f32) -> Option<Id> {
         let s = self.scroller_at(x, y)?;
         let r = self.shown(s);
@@ -1917,8 +1979,26 @@ impl<M: Clone> Ui<M> {
             Input::PointerMoved { x, y } => self.pointer_moved(x, y, &mut r),
             Input::PointerLeft => {
                 self.pointer_pos = None;
+                self.bar_wait = None;
                 if self.bar_near.take().is_some() {
                     r.redraw = true;
+                }
+                // A text area's own bar narrows too (it stayed wide when the
+                // pointer left over it), unless its thumb is being dragged.
+                let area_drag = match self.drag {
+                    Some(Drag::AreaBar { id, .. }) => Some(id),
+                    _ => None,
+                };
+                for n in &self.nodes {
+                    if let What::Area { doc, .. } = &n.what
+                        && area_drag != Some(n.id)
+                    {
+                        let mut d = doc.borrow_mut();
+                        if d.bar_near {
+                            d.bar_near = false;
+                            r.redraw = true;
+                        }
+                    }
                 }
                 if self.hover.take().is_some() {
                     r.redraw = true;
@@ -1998,7 +2078,15 @@ impl<M: Clone> Ui<M> {
                     Some(Drag::Drawing { id, with: With::Pointer }) => {
                         self.tell_drawing(id, Touch::Release { x, y }, &mut r)
                     }
-                    Some(Drag::Select { .. } | Drag::Bar { .. } | Drag::AreaSelect { .. } | Drag::AreaBar { .. }) => {
+                    Some(Drag::Bar { .. } | Drag::AreaBar { .. }) => {
+                        r.used = true;
+                        r.redraw = true;
+                        // A thumb let go away from its bar (or outside the
+                        // window): the bars as the pointer now finds them, so
+                        // one held wide for the drag narrows.
+                        self.pointer_moved(x, y, &mut r);
+                    }
+                    Some(Drag::Select { .. } | Drag::AreaSelect { .. }) => {
                         r.used = true;
                         r.redraw = true;
                     }
@@ -2146,20 +2234,29 @@ impl<M: Clone> Ui<M> {
         self.pointer_pos = Some((x, y));
         // A scroll bar widens as the pointer comes for it, and narrows as it leaves;
         // a text area's own bar too (Edit), held wide while it is dragged.
-        let near = self.bar_near_at(x, y);
-        if near != self.bar_near {
-            self.bar_near = near;
-            r.redraw = true;
-        }
         let area_drag = match self.drag {
             Some(Drag::AreaBar { id, .. }) => Some(id),
             _ => None,
         };
-        for (i, n) in self.nodes.iter().enumerate() {
-            if let What::Area { doc, .. } = &n.what {
+        // The bar the pointer is near: a scroller's, or a text area's own.
+        // It widens once the pointer has stayed BAR_SETTLE, and narrows at once.
+        let scroller = self.bar_near_at(x, y);
+        let area = self.nodes.iter().enumerate().find_map(|(i, n)| match &n.what {
+            What::Area { .. } => {
                 let shown = self.shown(i);
-                let over = inside(&shown, x, y) && x >= shown.x + shown.w - BAR_NEAR;
-                let wide = area_drag == Some(n.id) || over;
+                (inside(&shown, x, y) && x >= shown.x + shown.w - BAR_NEAR).then_some(n.id)
+            }
+            _ => None,
+        });
+        let wide_now = self.settled_bar(scroller.or(area), r);
+        let near = scroller.filter(|s| wide_now == Some(*s));
+        if near != self.bar_near {
+            self.bar_near = near;
+            r.redraw = true;
+        }
+        for n in &self.nodes {
+            if let What::Area { doc, .. } = &n.what {
+                let wide = area_drag == Some(n.id) || (area == Some(n.id) && wide_now == Some(n.id));
                 let mut d = doc.borrow_mut();
                 if d.bar_near != wide {
                     d.bar_near = wide;

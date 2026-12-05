@@ -98,6 +98,8 @@ pub struct Search {
 /// The scroll bars, as the toolkit draws its own (vergence-widgets ui.rs):
 /// a thumb this wide, this far from the edge, at least this long.
 pub const BAR_W: f32 = 6.0;
+/// The thumb's width while the pointer rests on its bar or holds it.
+const BAR_W_WIDE: f32 = 10.0;
 const BAR_INSET: f32 = 2.0;
 const BAR_MIN: f32 = 24.0;
 /// How near the edge a press counts as on the bar.
@@ -912,7 +914,19 @@ impl Layout {
 
     /// Draws the pages in `r` and asks the worker for what is missing.
     #[allow(clippy::needless_range_loop)]
-    pub fn draw(&self, scene: &mut Scene, r: Rect, scale: f32, ground: Color, accent: Color, held: Option<Bar>) {
+    /// `wide`: the bar the pointer rests on, drawn wider (toward the pages),
+    /// as the toolkit's bars widen.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        scene: &mut Scene,
+        r: Rect,
+        scale: f32,
+        ground: Color,
+        accent: Color,
+        held: Option<Bar>,
+        wide: Option<Bar>,
+    ) {
         scene.push_clip(r, 0.0);
         scene.fill(r, ground);
         let z = self.zoom(r);
@@ -1064,7 +1078,12 @@ impl Layout {
             // A mid gray, seen on white paper and on the dark ground alike.
             if let Some(t) = self.bar(r, which) {
                 let a = if held == Some(which) { 240 } else { 170 };
-                scene.fill_rounded(t, BAR_W / 2.0, Color::rgba(0x8a, 0x8a, 0x8e, a));
+                let grow = if held == Some(which) || wide == Some(which) { BAR_W_WIDE - BAR_W } else { 0.0 };
+                let t = match which {
+                    Bar::Down => Rect::new(t.x - grow, t.y, t.w + grow, t.h),
+                    Bar::Across => Rect::new(t.x, t.y - grow, t.w, t.h + grow),
+                };
+                scene.fill_rounded(t, t.w.min(t.h) / 2.0, Color::rgba(0x8a, 0x8a, 0x8e, a));
             }
         }
         scene.pop_clip();

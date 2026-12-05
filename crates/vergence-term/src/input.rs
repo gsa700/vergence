@@ -169,6 +169,12 @@ impl Terminal {
         let now = Instant::now();
         match id {
             crate::TIMER_AGENT => self.on_agent_timer(window),
+            // The pointer stayed on a scrollbar (or moved on): looked at again.
+            crate::TIMER_BAR => {
+                if let Some((x, y)) = self.pointer_at {
+                    self.hover(x, y, window);
+                }
+            }
             crate::TIMER_TEXT_BLINK => {
                 self.text_blink_set = false;
                 self.text_blink_on = !self.text_blink_on;
@@ -384,7 +390,9 @@ impl Terminal {
             Input::PointerLeft => {
                 self.over = None;
                 self.pointer_at = None;
-                if self.hover.take().is_some() | self.link.take().is_some() {
+                self.bar_wait = None;
+                // The scrollbar narrows too: it stayed wide when the pointer left over it.
+                if self.hover.take().is_some() | self.link.take().is_some() | self.bar_near.take().is_some() {
                     window.redraw();
                 }
             }

@@ -56,8 +56,24 @@ impl Viewer {
                     Content::Pdf(d) => Some(d),
                     _ => None,
                 });
-                let over = pdf.is_some_and(|d| d.bar_at(r, r.x + x, r.y + y).is_some());
+                let bar = pdf.and_then(|d| d.bar_at(r, r.x + x, r.y + y));
+                let over = bar.is_some();
                 let link = !over && pdf.is_some_and(|d| d.link_at(r, r.x + x, r.y + y).is_some());
+                // The bar widens once the pointer has rested on it, narrows at once.
+                match bar {
+                    _ if bar == self.bar_wide => self.bar_wait = None,
+                    None => {
+                        self.bar_wide = None;
+                        self.bar_wait = None;
+                    }
+                    Some(b) => {
+                        self.bar_wide = None;
+                        if self.bar_wait.is_none_or(|(w, _)| w != b) {
+                            self.bar_wait = Some((b, std::time::Instant::now()));
+                            window.wake_after(crate::BAR_TIMER, crate::BAR_SETTLE);
+                        }
+                    }
+                }
                 if over == self.over_bar && link == self.over_link {
                     return;
                 }
@@ -65,6 +81,8 @@ impl Viewer {
                 self.over_link = link;
             }
             Msg::Touch(Touch::Leave) if self.bar_drag.is_none() && self.drag.is_none() => {
+                self.bar_wide = None;
+                self.bar_wait = None;
                 self.over_bar = false;
                 self.over_link = false;
                 self.press_at = None;
@@ -79,7 +97,11 @@ impl Viewer {
                 self.follow_thumb();
                 self.place_soon(window);
             }
-            Msg::Touch(Touch::Release { .. } | Touch::Leave) if self.bar_drag.is_some() => self.bar_drag = None,
+            // A thumb let go: narrow until the pointer rests on the bar again.
+            Msg::Touch(Touch::Release { .. } | Touch::Leave) if self.bar_drag.is_some() => {
+                self.bar_drag = None;
+                self.bar_wide = None;
+            }
             Msg::Touch(Touch::Press { x, y }) => {
                 // The Text tool selects; the Hand moves the pages.
                 self.drag = Some((x, y));

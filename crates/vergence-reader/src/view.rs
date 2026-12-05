@@ -21,6 +21,7 @@ impl Viewer {
             _ => Some(Color::rgb(0x2a, 0x2a, 0x2c)),
         };
         let held = self.bar_drag.map(|b| b.0);
+        let wide = self.bar_wide;
         drawing(move |scene, _, r, theme| {
             if area.get() != r {
                 area.set(r);
@@ -28,7 +29,7 @@ impl Viewer {
                     w.wake();
                 }
             }
-            layout.draw(scene, r, scale.max(0.25), ground.unwrap_or(theme.page), theme.accent, held);
+            layout.draw(scene, r, scale.max(0.25), ground.unwrap_or(theme.page), theme.accent, held, wide);
         })
         .on_touch(|t| Some(Msg::Touch(t)))
         .cursor(match (self.hand, self.drag.is_some() && !self.selecting) {

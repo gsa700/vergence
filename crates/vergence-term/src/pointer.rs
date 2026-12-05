@@ -231,11 +231,29 @@ impl Terminal {
         } else if let Some((id, area)) = pane {
             // The scrollbar's edge and a program that has the mouse get the arrow; text, the text bar.
             let on_bar = self.scrollbar(id, area).is_some_and(|bar| bar.holds(x, y));
-            // The bar widens under the pointer, as the toolkit's do.
+            // The bar widens under the pointer, as the toolkit's do: once the
+            // pointer has stayed BAR_SETTLE (one passing over it leaves it
+            // narrow), and narrows at once when it goes.
             let near = on_bar.then_some(id);
-            if near != self.bar_near {
-                self.bar_near = near;
-                window.redraw();
+            match near {
+                _ if near == self.bar_near => self.bar_wait = None,
+                None => {
+                    self.bar_near = None;
+                    self.bar_wait = None;
+                    window.redraw();
+                }
+                Some(id) => match self.bar_wait {
+                    Some((w, since)) if w == id && since.elapsed() >= crate::BAR_SETTLE => {
+                        self.bar_near = near;
+                        self.bar_wait = None;
+                        window.redraw();
+                    }
+                    Some((w, _)) if w == id => {}
+                    _ => {
+                        self.bar_wait = Some((id, std::time::Instant::now()));
+                        window.wake_after(crate::TIMER_BAR, crate::BAR_SETTLE);
+                    }
+                },
             }
             let theirs = !on_bar
                 && !self.shift

@@ -392,6 +392,8 @@ struct Host<P: Program> {
 
 /// The toolkit's timer for touch and hold, and how long a finger is held.
 const HOLD_TIMER: u64 = (1 << 63) + 1;
+/// A scroll bar's settle time is up: the pointer looked at again.
+const BAR_TIMER: u64 = (1 << 63) + 2;
 const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The toolkit's own timer (the caret's blink).
@@ -774,6 +776,13 @@ impl<P: Program> vergence_ui::App for Host<P> {
             }
             return;
         }
+        if id == BAR_TIMER {
+            // A scroll bar the pointer stayed near widens now (or not, if it moved on).
+            if let Some((x, y)) = self.ui.pointer_at() {
+                self.input(&Input::PointerMoved { x, y }, window);
+            }
+            return;
+        }
         if id == TOOLKIT_TIMER {
             // The caret blinks.
             window.redraw();
@@ -790,6 +799,9 @@ impl<P: Program> Host<P> {
     fn respond(&mut self, r: ui::Response<P::Message>, window: &mut Window) {
         if let Some(c) = r.cursor {
             window.set_cursor(c);
+        }
+        if let Some(after) = r.recheck {
+            window.wake_after(BAR_TIMER, after);
         }
         if r.redraw {
             window.redraw();

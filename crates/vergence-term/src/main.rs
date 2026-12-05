@@ -239,6 +239,8 @@ struct Terminal {
     hover: Option<Part>,
     /// The pane whose scroll bar the pointer is over (it is drawn wide).
     bar_near: Option<u64>,
+    /// The pane whose scrollbar the pointer came on, and since when.
+    bar_wait: Option<(u64, std::time::Instant)>,
     /// The pane the pointer is over, if it is over one.
     over: Option<u64>,
     maximized: bool,
@@ -395,6 +397,7 @@ impl Terminal {
             px_scale: 1.0,
             hover: None,
             bar_near: None,
+            bar_wait: None,
             over: None,
             maximized: false,
             bar_press: None,
@@ -443,6 +446,10 @@ pub(crate) const TIMER_AGENT: u64 = 5;
 /// never under Reduce motion.
 const TEXT_BLINK: Duration = Duration::from_millis(800);
 const TIMER_TEXT_BLINK: u64 = 6;
+/// A scrollbar the pointer stayed on widens (pointer.rs `hover`).
+const TIMER_BAR: u64 = 7;
+/// How long the pointer stays on a scrollbar before it widens.
+const BAR_SETTLE: Duration = Duration::from_millis(120);
 
 /// Text size for a while: steps of a tenth, from half to three times.
 const ZOOM_STEP: f32 = 0.1;

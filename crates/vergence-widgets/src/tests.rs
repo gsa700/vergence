@@ -733,6 +733,28 @@ fn a_page_scrolls() {
     assert_eq!(ui.scroll_offset(), 700.0);
 }
 
+/// A scroll bar widens once the pointer stays near it, not for one passing
+/// over it, and narrows when the pointer leaves the window.
+#[test]
+fn a_scroll_bar_widens_for_a_pointer_that_stays() {
+    let mut ui = laid(long_page(), 200.0, 100.0);
+    let at_bar = 200.0 - 2.0 - 3.0;
+    let r = ui.input(&Input::PointerMoved { x: at_bar, y: 50.0 });
+    assert!(!ui.bar_wide(), "not at once");
+    assert!(r.recheck.is_some(), "a look again asked for");
+    // Passing on: never widened.
+    ui.input(&Input::PointerMoved { x: 20.0, y: 50.0 });
+    assert!(!ui.bar_wide());
+    // Staying: wide after the settle time.
+    ui.input(&Input::PointerMoved { x: at_bar, y: 50.0 });
+    std::thread::sleep(std::time::Duration::from_millis(130));
+    ui.input(&Input::PointerMoved { x: at_bar, y: 51.0 });
+    assert!(ui.bar_wide(), "the pointer stayed");
+    // Leaving the window over it: narrow again.
+    ui.input(&Input::PointerLeft);
+    assert!(!ui.bar_wide(), "the pointer left");
+}
+
 #[test]
 fn a_finger_scrolls_and_flicks() {
     let mut ui = laid(long_page(), 200.0, 100.0);

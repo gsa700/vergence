@@ -58,6 +58,11 @@ const SECTION: &str = "[reader]";
 const PLACE_TIMER: u64 = 2;
 /// Open files looked at for changes this often (as Edit does).
 const WATCH_TIMER: u64 = 3;
+/// A scroll bar the pointer rests on widens (update.rs).
+pub(crate) const BAR_TIMER: u64 = 4;
+/// How long the pointer rests on a scroll bar before it widens: one passing
+/// over it leaves it as it was.
+pub(crate) const BAR_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What all windows share (one thread).
@@ -146,6 +151,10 @@ struct Viewer {
     /// The pointer is over a link: the pointing hand, as Preview and
     /// browsers show.
     over_link: bool,
+    /// The scroll bar drawn wide (the pointer rested on it), and the one the
+    /// pointer came on and since when (it widens after BAR_SETTLE).
+    pub(crate) bar_wide: Option<pdf::Bar>,
+    pub(crate) bar_wait: Option<(pdf::Bar, std::time::Instant)>,
 }
 
 #[derive(Debug, Clone)]
@@ -205,6 +214,8 @@ impl Viewer {
             bar_drag: None,
             thumb_bar_drag: None,
             hand: hand_remembered(),
+            bar_wide: None,
+            bar_wait: None,
             over_bar: false,
             over_link: false,
         }
@@ -461,6 +472,16 @@ impl Program for Viewer {
         if id == WATCH_TIMER {
             self.watch();
             window.wake_after(WATCH_TIMER, WATCH_EVERY);
+        }
+        // The pointer stayed on a scroll bar: drawn wide (a move off it since
+        // took the wait away).
+        if id == BAR_TIMER
+            && let Some((b, since)) = self.bar_wait
+            && since.elapsed() >= BAR_SETTLE
+        {
+            self.bar_wait = None;
+            self.bar_wide = Some(b);
+            return true;
         }
         false
     }
