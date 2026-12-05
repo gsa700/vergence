@@ -64,6 +64,17 @@ is not tested now (its code paths remain; a port is welcome).
   the shell's. Vergence's zsh setup reports the line as it's edited (OSC
   6973); other shells are read off the screen. A switch in Terminal's
   settings, off by default where the shell already runs a suggestion plugin.
+- **Actions on things** (actions milestone 1): each kind of thing has one
+  menu, wherever it shows up (vergence-actions). A right click in Terminal's
+  output on a process's number (under a `PID` heading, after `kill` or
+  `wait`, in `pgrep`'s or `pidof`'s output, or as `pid=`), on a file or
+  folder that is there, or on an address puts its actions at the head of
+  the menu: a process gets System Monitor's own menu (Quit and Force Quit
+  ask first; another user's goes through the elevation prompt; Show in
+  System Monitor is `vergence-hw --pid`), a folder Open in Files, New Tab
+  Here and, at an empty prompt, cd Here. Found only at the click: nothing
+  scans or marks the output. System Monitor's process menu is built from
+  the same lines.
   The zsh setup's folder report (OSC 7) now encodes spaces and accents
   correctly, so new tabs open in such folders.
 - **Emoji and every script** (terminal emoji milestone 1): grapheme

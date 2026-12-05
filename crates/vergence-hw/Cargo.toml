@@ -9,6 +9,7 @@ description = "Vergence's System Monitor: what the computer is doing and what is
 # Our own throughout: the window on the toolkit, the readings from our own
 # crates (vergence-sysinfo, vergence-net, vergence-power).
 [dependencies]
+vergence-actions.workspace = true
 vergence-config.workspace = true
 vergence-dm.workspace = true
 vergence-protocol.workspace = true

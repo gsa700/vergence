@@ -1,0 +1,16 @@
+[package]
+name = "vergence-actions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What can be done to a thing (a process, a file or folder, an address), the same wherever it shows up: the menu's lines and words, and the doing of what needs no window"
+
+# vergence-options names the kinds of thing; vergence-protocol the lines
+# of a window's right-click menu; vergence-dm holds the signals'
+# names and the elevation prompt's side; vergence-sysinfo reads a process.
+[dependencies]
+vergence-options.workspace = true
+vergence-protocol.workspace = true
+vergence-dm.workspace = true
+vergence-sysinfo.workspace = true

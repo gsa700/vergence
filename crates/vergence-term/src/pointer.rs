@@ -313,7 +313,11 @@ impl Terminal {
             // every window's right-click menu; a chosen line comes back as the
             // command (Self::command). Elsewhere, drawn here.
             Button::Right if !self.own_bar => {
-                window.menu(x, y, menu::server_lines(self.selected_text().is_some(), command_of));
+                // What the click is on, where it is a thing with actions: its
+                // lines first, under its name.
+                let mut lines = self.thing_lines(x, y);
+                lines.extend(menu::server_lines(self.selected_text().is_some(), command_of));
+                window.menu(x, y, lines);
             }
             Button::Right => {
                 self.menu = Some(Menu::new(x, y, (self.width, self.height), self.selected_text().is_some()));

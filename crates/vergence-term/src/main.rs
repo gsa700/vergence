@@ -35,7 +35,9 @@
 //! Rules: the window's thread never parses the program's output. Random escape sequences must
 //! never panic the parser (fuzz.rs runs with `cargo test`).
 
+mod actions;
 mod agent;
+mod ask;
 mod commands;
 mod confirm;
 #[cfg(test)]
@@ -64,6 +66,7 @@ mod session;
 mod settings;
 mod suggest;
 mod tabs;
+mod things;
 #[allow(dead_code)]
 mod vt;
 
@@ -278,6 +281,14 @@ struct Terminal {
     link: Option<(u64, links::Link)>,
     /// The pane and screen cell a program was last told the pointer is on.
     reported_cell: Option<(u64, (usize, usize))>,
+    /// What the last right click was on, when it was a thing with actions
+    /// (things.rs): its lines head the menu, and a chosen one acts on it.
+    target: Option<things::Target>,
+    /// A change to a process that waits for its question's yes; the yes;
+    /// and what the elevation prompt's thread said came of one.
+    change_asked: Option<(vergence_actions::Change, vergence_actions::Proc)>,
+    change_yes: Rc<std::cell::Cell<bool>>,
+    change_said: Arc<std::sync::Mutex<Option<String>>>,
     /// The right-click menu, while it is open, and the line of it under the pointer.
     menu: Option<Menu>,
     menu_hover: Option<Item>,
@@ -384,6 +395,10 @@ impl Terminal {
             waker: None,
             close_now: Rc::new(std::cell::Cell::new(false)),
             asking: Rc::new(std::cell::Cell::new(false)),
+            target: None,
+            change_asked: None,
+            change_yes: Rc::new(std::cell::Cell::new(false)),
+            change_said: Arc::new(std::sync::Mutex::new(None)),
             palette: palette(),
             opacity: vergence_ui::opacity_setting(&config("desktop.toml"), "[terminal]"),
             frosted: settings::term_flag(&config("desktop.toml"), "frosted", true),
@@ -715,6 +730,7 @@ impl App for Terminal {
             window.close();
             return;
         }
+        self.change_answered(window);
         // The superuser check's timer, armed at the first wake (output, settings).
         if !self.root_timer {
             self.root_timer = true;

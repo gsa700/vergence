@@ -84,22 +84,23 @@ const CMD_KERNEL: u32 = 31;
 const CMD_DETAILS: u32 = 32;
 const CMD_HTOP: u32 = 33;
 const CMD_FIT: u32 = 34;
-/// A process row's right-click menu (row_menu): what the pane offers, and more,
-/// on the process the click chose.
-const ROW_QUIT: u32 = 100;
-const ROW_FORCE: u32 = 101;
-const ROW_PAUSE: u32 = 102;
-const ROW_RESUME: u32 = 103;
-const ROW_HANGUP: u32 = 104;
-const ROW_INTERRUPT: u32 = 105;
-/// The priorities: ROW_NICE + the index in procview::NICES.
-const ROW_NICE: u32 = 110;
-const ROW_DETAILS: u32 = 120;
-const ROW_COPY_PID: u32 = 121;
-const ROW_COPY_NAME: u32 = 122;
-const ROW_COPY_COMMAND: u32 = 123;
-const ROW_SHOW_FILE: u32 = 124;
-const ROW_HTOP: u32 = 125;
+/// A process row's right-click menu (row_menu), on the process the click
+/// chose: ROW + the line's id among every process menu's (vergence-actions).
+const ROW: u32 = 100;
+/// A listed process as every process menu knows one (a kernel thread has
+/// no command line).
+fn menu_proc(p: &vergence_sysinfo::procs::Process) -> vergence_actions::Proc {
+    vergence_actions::Proc {
+        pid: p.pid,
+        started: p.started,
+        name: p.name.clone(),
+        uid: p.uid,
+        nice: Some(p.nice),
+        stopped: p.state == vergence_sysinfo::procs::State::Stopped,
+        kernel: p.command.is_empty(),
+    }
+}
+
 /// Where each page's line between graphs and list was pulled to:
 /// ~/.local/state/vergence/hardware-splits, "Processors 0.62" a line.
 fn splits_path() -> Option<std::path::PathBuf> {
@@ -580,163 +581,77 @@ impl Hardware {
         }
     }
 
-    /// Does `a` to the chosen process: the person's own by this program
-    /// (checked to be the same process still), anyone else's, or a priority
-    /// above the one it has (only root may), through the elevation prompt.
     /// A process row's right-click menu: what the details pane offers (the
     /// signals, the priority) without finding the pane first, and what a
     /// process list's menu has elsewhere (copy, its program's folder).
     /// A kernel thread can only be looked at and copied.
     fn row_menu(&self, pid: u32) -> Vec<vergence_protocol::window::MenuLine> {
-        use vergence_protocol::window::MenuLine as L;
-        use vergence_sysinfo::procs::State;
         let Some(p) = self.procs.iter().find(|p| p.pid == pid) else { return Vec::new() };
-        let kernel = p.command.is_empty();
-        let mut v = Vec::new();
-        if !kernel {
-            v.push(L::item(ROW_QUIT, "Quit", ""));
-            v.push(L::item(ROW_FORCE, "Force Quit\u{2026}", ""));
-            v.push(if p.state == State::Stopped {
-                L::item(ROW_RESUME, "Resume", "")
-            } else {
-                L::item(ROW_PAUSE, "Pause", "")
-            });
-            v.push(L::Sub {
-                label: "Send Signal".into(),
-                lines: vec![L::item(ROW_HANGUP, "Hang Up", ""), L::item(ROW_INTERRUPT, "Interrupt", "")],
-            });
-            v.push(L::Sub {
-                label: "Priority".into(),
-                lines: procview::NICES
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| L::item(ROW_NICE + i as u32, &procview::nice_words(*n), "").checked(*n == p.nice))
-                    .collect(),
-            });
-            v.push(L::Separator);
-        }
-        v.push(L::item(ROW_DETAILS, "Show Details", "Ctrl+I"));
-        if !kernel && vergence_dm::elevate::program_path(pid).is_some() {
-            v.push(L::item(ROW_SHOW_FILE, "Show Program in Files", ""));
-        }
-        if self.htop && !kernel {
-            v.push(L::item(ROW_HTOP, "Watch in htop", ""));
-        }
-        v.push(L::Separator);
-        let mut copy = vec![L::item(ROW_COPY_PID, "Process ID", ""), L::item(ROW_COPY_NAME, "Name", "")];
-        if !kernel {
-            copy.push(L::item(ROW_COPY_COMMAND, "Command Line", ""));
-        }
-        v.push(L::Sub { label: "Copy".into(), lines: copy });
-        v
+        let place = vergence_actions::Place { monitor: true, htop: self.htop, ..Default::default() };
+        vergence_actions::menu_lines(vergence_actions::process_lines(&menu_proc(p), place), ROW)
     }
 
     /// A line of the row's menu, on the chosen process. What ends a process
     /// asks first, in the details pane, which opens for it.
     fn row_command(&mut self, id: u32, window: &mut Window) {
-        use procview::Act;
-        use vergence_dm::elevate::Signal;
+        use vergence_actions::Act;
         let Some(p) = self.selected.and_then(|pid| self.procs.iter().find(|p| p.pid == pid)).cloned() else { return };
-        let act = match id {
-            ROW_QUIT => Some(Act::Signal(Signal::Quit)),
-            ROW_FORCE => Some(Act::Signal(Signal::ForceQuit)),
-            ROW_PAUSE => Some(Act::Signal(Signal::Pause)),
-            ROW_RESUME => Some(Act::Signal(Signal::Resume)),
-            ROW_HANGUP => Some(Act::Signal(Signal::HangUp)),
-            ROW_INTERRUPT => Some(Act::Signal(Signal::Interrupt)),
-            n if (ROW_NICE..ROW_NICE + procview::NICES.len() as u32).contains(&n) => {
-                Some(Act::Nice(procview::NICES[(n - ROW_NICE) as usize]))
-            }
-            _ => None,
-        };
-        if let Some(a) = act {
-            if a.ends() {
-                // The question shows in the pane: open it.
-                if !self.show_details {
-                    self.show_details = true;
-                    self.read_details();
+        match id.checked_sub(ROW).and_then(Act::from_id) {
+            Some(Act::Change(a)) => {
+                if a.ends() {
+                    // The question shows in the pane: open it.
+                    if !self.show_details {
+                        self.show_details = true;
+                        self.read_details();
+                    }
+                    self.asking = Some(a);
+                } else {
+                    self.act(a);
                 }
-                self.asking = Some(a);
-            } else {
-                self.act(a);
             }
-            return;
-        }
-        match id {
-            ROW_DETAILS => {
+            Some(Act::Details) => {
                 self.show_details = true;
                 self.read_details();
             }
-            ROW_COPY_PID => window.copy(&p.pid.to_string()),
-            ROW_COPY_NAME => window.copy(&p.name),
-            ROW_COPY_COMMAND => window.copy(&p.command),
-            ROW_SHOW_FILE => {
+            Some(Act::CopyPid) => window.copy(&p.pid.to_string()),
+            Some(Act::CopyName) => window.copy(&p.name),
+            Some(Act::CopyCommand) => window.copy(&p.command),
+            Some(Act::ShowProgram) => {
                 if let Some(path) = vergence_dm::elevate::program_path(p.pid)
                     && let Err(e) = std::process::Command::new("vergence-files").arg(&path).spawn()
                 {
                     self.said = format!("Could not open Files: {e}.");
                 }
             }
-            ROW_HTOP => {
+            Some(Act::Htop) => {
                 if let Err(e) =
                     std::process::Command::new("vergence-term").args(["-e", "htop", "-p", &p.pid.to_string()]).spawn()
                 {
                     self.said = format!("Could not open Terminal: {e}.");
                 }
             }
+            // The other kinds' lines, and a process's elsewhere: never in this menu.
             _ => {}
         }
     }
 
+    /// Does `a` to the chosen process: the person's own at once, anyone
+    /// else's (or a priority above the one it has) through the elevation
+    /// prompt, whose answer comes later from a thread.
     fn act(&mut self, a: procview::Act) {
-        use procview::Act;
-        let Some(p) = self.selected.and_then(|pid| self.procs.iter().find(|p| p.pid == pid)).cloned() else { return };
-        let own = p.uid == self.my_uid && !matches!(a, Act::Nice(n) if n < p.nice);
-        if own {
-            match vergence_sysinfo::procs::identity(p.pid) {
-                Some(i) if i.started == p.started => {}
-                _ => {
-                    self.said = "That process has ended.".into();
-                    return;
-                }
-            }
-            unsafe extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-                fn setpriority(which: i32, who: u32, prio: i32) -> i32;
-            }
-            // SAFETY: integers only; the pid is the chosen process's, checked
-            // just now to be the same one (PRIO_PROCESS is 0 on both systems).
-            let r = match a {
-                Act::Signal(s) => unsafe { kill(p.pid as i32, s.number()) },
-                Act::Nice(n) => unsafe { setpriority(0, p.pid, n) },
-            };
-            let err = std::io::Error::last_os_error();
-            if r == 0 {
-                self.said = match a {
-                    Act::Signal(s) => format!("Sent {} to {}.", s.label(), p.name),
-                    Act::Nice(n) => format!("{} now has priority {n}.", p.name),
-                };
+        use vergence_actions::Outcome;
+        let Some(p) = self.selected.and_then(|pid| self.procs.iter().find(|p| p.pid == pid)) else { return };
+        let words = match vergence_actions::change(&menu_proc(p), a, self.my_uid) {
+            Outcome::Done(said) | Outcome::Failed(said) => {
+                self.said = said;
                 return;
             }
-            // Not allowed after all (a process that changed its user): ask.
-            if err.raw_os_error() != Some(1) {
-                self.said = format!("Could not: {err}.");
-                return;
-            }
-        }
-        let words: Vec<String> = match a {
-            Act::Signal(s) => vec!["process.signal".into(), p.pid.to_string(), p.started.to_string(), s.word().into()],
-            Act::Nice(n) => vec!["process.nice".into(), p.pid.to_string(), p.started.to_string(), n.to_string()],
+            Outcome::Ask(words) => words,
         };
         self.said = "Waiting for your answer at the prompt…".into();
         let (out, waker) = (self.said_in.clone(), self.waker.clone());
         let _ = std::thread::Builder::new().name("elevate".into()).spawn(move || {
-            let w: Vec<&str> = words.iter().map(String::as_str).collect();
-            let said = match vergence_dm::elevate::request(&w) {
-                Ok(s) if s.is_empty() => "Done.".to_string(),
-                Ok(s) => format!("Done: {s}."),
-                Err(e) => format!("Not done: {e}."),
-            };
+            let said = vergence_actions::elevated(&words);
             if let Ok(mut o) = out.lock() {
                 *o = Some(said);
             }
@@ -1648,7 +1563,7 @@ impl Program for Hardware {
 
     fn command(&mut self, id: u32, window: &mut Window) {
         // A core app: its version is Vergence's, in Settings › About.
-        if (ROW_QUIT..=ROW_HTOP).contains(&id) {
+        if (ROW..ROW + vergence_actions::IDS).contains(&id) {
             self.row_command(id, window);
             window.redraw();
         } else if id == 1 {
@@ -1704,6 +1619,19 @@ fn main() {
         match PAGES.iter().find(|(_, n)| n.to_lowercase().starts_with(&name.to_lowercase())) {
             Some(&(p, _)) => hw.page = p,
             None => eprintln!("vergence-hw: no page {name:?}"),
+        }
+    }
+    // --pid <n> (another program's Show in System Monitor): every process
+    // listed, that one chosen, its details open.
+    if let Some(n) = std::env::args().skip_while(|a| a != "--pid").nth(1) {
+        match n.parse::<u32>().ok().filter(|pid| vergence_sysinfo::procs::identity(*pid).is_some()) {
+            Some(pid) => {
+                hw.page = Page::All;
+                hw.selected = Some(pid);
+                hw.show_details = true;
+                hw.read_details();
+            }
+            None => eprintln!("vergence-hw: no process {n:?}"),
         }
     }
     if let Err(e) = vergence_widgets::run(hw, (980, 720)) {

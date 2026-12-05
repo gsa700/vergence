@@ -116,6 +116,9 @@ impl Terminal {
     }
 
     pub(crate) fn on_command(&mut self, id: u32, window: &mut Window) {
+        if (crate::actions::THING..crate::actions::THING + vergence_actions::IDS).contains(&id) {
+            return self.do_thing(id - crate::actions::THING, window);
+        }
         let item = match id {
             cmd::COPY => Item::Copy,
             cmd::PASTE => Item::Paste,

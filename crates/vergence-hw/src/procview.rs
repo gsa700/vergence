@@ -562,33 +562,10 @@ fn heading<M: 'static>(words: &str) -> Element<M> {
     panel(label(words).size(11.0).weight(600).dim()).padding(Padding { top: 10.0, bottom: 2.0, left: 0.0, right: 0.0 })
 }
 
-/// What can be done to a process from the pane.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Act {
-    Signal(vergence_dm::elevate::Signal),
-    Nice(i32),
-}
-
-impl Act {
-    /// Asked about first (it ends the process, or may).
-    pub fn ends(self) -> bool {
-        use vergence_dm::elevate::Signal;
-        matches!(self, Act::Signal(Signal::Quit | Signal::ForceQuit | Signal::HangUp | Signal::Interrupt))
-    }
-}
-
-/// The nice values the priority menu offers (the process's own is added
-/// where it is another).
-pub const NICES: [i32; 7] = [-20, -10, -5, 0, 5, 10, 19];
-
-pub fn nice_words(n: i32) -> String {
-    match n {
-        -20 => "-20 (first)".into(),
-        0 => "0 (normal)".into(),
-        19 => "19 (last)".into(),
-        n => n.to_string(),
-    }
-}
+/// What can be done to a process from the pane: the changes every
+/// process menu offers, in the same words (vergence-actions).
+pub use vergence_actions::Change as Act;
+pub use vergence_actions::{NICES, nice_words};
 
 /// The pane's controls and messages, from the window.
 pub struct PaneControls<'a, M> {
@@ -605,20 +582,10 @@ pub struct PaneControls<'a, M> {
 /// The actions under a process's name: Quit and Force Quit, the other
 /// signals and the priority in menus; or the question before an ending.
 fn actions<M: Clone + 'static>(p: &Process, c: &PaneControls<M>) -> Vec<Element<M>> {
-    use vergence_dm::elevate::Signal;
+    use vergence_actions::Signal;
     let mut out = Vec::new();
     if let Some(a) = c.asking {
-        let what = match a {
-            Act::Signal(Signal::ForceQuit) => {
-                format!("Force quit \u{201c}{}\u{201d}? What it has not saved is lost.", p.name)
-            }
-            Act::Signal(s) => format!("{} \u{201c}{}\u{201d}?", s.label(), p.name),
-            Act::Nice(n) => format!("Set the priority of \u{201c}{}\u{201d} to {n}?", p.name),
-        };
-        let word = match a {
-            Act::Signal(s) => s.label(),
-            Act::Nice(_) => "Set",
-        };
+        let (what, word) = (a.question(&p.name, None), a.yes_word());
         out.push(
             panel(
                 column(vec![

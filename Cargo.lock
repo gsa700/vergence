@@ -2152,6 +2152,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "vergence-actions"
+version = "0.5.0"
+dependencies = [
+ "vergence-dm",
+ "vergence-options",
+ "vergence-protocol",
+ "vergence-sysinfo",
+]
+
+[[package]]
 name = "vergence-albumwall"
 version = "0.7.0"
 dependencies = [
@@ -2322,6 +2332,7 @@ version = "0.5.0"
 name = "vergence-hw"
 version = "0.6.1"
 dependencies = [
+ "vergence-actions",
  "vergence-config",
  "vergence-dm",
  "vergence-net",
@@ -2561,6 +2572,7 @@ name = "vergence-term"
 version = "0.9.1"
 dependencies = [
  "base64",
+ "vergence-actions",
  "vergence-look",
  "vergence-options",
  "vergence-render",

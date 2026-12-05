@@ -220,7 +220,11 @@ impl Terminal {
     /// The folder the front terminal is in: what its shell last said (OSC 7,
     /// when on this machine), else the shell's own working directory.
     pub(crate) fn front_folder(&self) -> Option<String> {
-        let session = self.front()?;
+        Self::folder_of(self.front()?)
+    }
+
+    /// The folder a terminal is in, as [`Self::front_folder`].
+    pub(crate) fn folder_of(session: &Session) -> Option<String> {
         let said = lock(&session.screen).grid.folder.clone();
         said.and_then(|(host, path)| program::local_folder(&host, &path, &program::hostname()))
             .filter(|p| std::path::Path::new(p).is_dir())
@@ -228,7 +232,13 @@ impl Terminal {
     }
 
     pub(crate) fn new_tab(&mut self, window: &mut Window) {
-        self.next_cwd = self.front_folder();
+        let folder = self.front_folder();
+        self.new_tab_in(folder, window);
+    }
+
+    /// A new tab whose shell starts in `folder`.
+    pub(crate) fn new_tab_in(&mut self, folder: Option<String>, window: &mut Window) {
+        self.next_cwd = folder;
         if let Some((id, session)) = self.start(self.fits.0, self.fits.1) {
             self.tabs.push(Tab {
                 id: NEXT_TAB.fetch_add(1, Ordering::SeqCst),
