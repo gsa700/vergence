@@ -51,9 +51,18 @@ APPS = [
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
     # 0.5.0_2: wpewebkit added to its dependencies (a fresh install's Navigate showed no pages).
-    "vergence-browser": 2,
+    # 0.5.0_3: the toolkit's scroll bars (widen when the pointer stays, narrow when it leaves).
+    "vergence-browser": 3,
     # 0.6.1_2: htop added to its dependencies (Watch in htop, View > Open in htop).
-    "vergence-hw": 2,
+    # 0.6.1_3: the toolkit's scroll bars.
+    "vergence-hw": 3,
+    # _2: the toolkit's scroll bars.
+    "vergence-edit": 2,
+    "vergence-calc": 2,
+    "vergence-closeup": 2,
+    "vergence-disks": 2,
+    "vergence-albumwall": 2,
+    "vergence-remote-viewer": 2,
 }
 
 
