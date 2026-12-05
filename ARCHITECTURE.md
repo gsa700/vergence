@@ -3,8 +3,8 @@
 Vergence is a desktop written in Rust. It has its own display server, its own
 native protocol between that server and applications, its own toolkit, and a
 set of applications built on that toolkit. It is developed and tested on
-Linux, Void Linux first, on x86-64 and 64-bit ARM (Debian and Raspberry Pi OS
-from source, with systemd); the code keeps its FreeBSD paths, untested since
+Linux: Void Linux on x86-64, and Raspberry Pi OS (Debian-based, systemd) on
+64-bit ARM from source; other Debian-family systems untested; the code keeps its FreeBSD paths, untested since
 December 2026. Other Wayland applications, and X11 applications through
 Xwayland, run beside the native ones.
 

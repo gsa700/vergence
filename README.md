@@ -13,9 +13,10 @@ protocol, its own toolkit, and a set of apps built on them. It is inspired by
 NeXTSTEP: few, clear apps that work alike, a desktop drawn by one hand, and
 documents that are the center of things.
 
-**Platforms:** developed and tested on Linux: **Void Linux** first, and
-Debian, Raspberry Pi OS and Ubuntu from source, on x86-64 and 64-bit ARM
-(a Raspberry Pi 5 among the test machines). FreeBSD was supported until
+**Platforms:** developed and tested on Linux: **Void Linux** on x86-64,
+and **Raspberry Pi OS** on a Raspberry Pi 5 (64-bit ARM, Debian-based, with
+systemd), built from source. Other Debian-family systems (Debian, Ubuntu)
+take the same path and should work, but are not tested yet. FreeBSD was supported until
 December 2026 and is not tested now; its code paths remain, and the dual
 license (below) is there so the BSDs can carry Vergence: a port is welcome.
 
@@ -75,15 +76,16 @@ its fingerprint is `20:9f:56:80:a5:63:e3:f1:dd:71:07:76:fb:a9:f2:02`
 (docs/packaging.md). The login screen starts when the setup is done.
 Updates come with the rest of the system (`xbps-install -Su`).
 
-**From the source** (development, and Debian, Raspberry Pi OS or Ubuntu):
+**From the source** (development, and Raspberry Pi OS; Debian and Ubuntu
+untested):
 
     cargo build --release
     sudo tools/install.sh --vdm
     vergence            # from a text console, or choose Vergence at the login screen
 
 On Debian-family systems install.sh sets up their PAM files and systemd
-service as well. Navigate needs Vergence's WebKit (the wpewebkit package on
-Void): where none is found (a Raspberry Pi's Debian, whose WebKit lacks the
+service as well (tested on Raspberry Pi OS). Navigate needs Vergence's WebKit (the wpewebkit package on
+Void): where none is found (Raspberry Pi OS, whose WebKit lacks the
 API Navigate uses), install.sh leaves Navigate out and links open in the
 system's own browser, Chromium on a Pi.
 

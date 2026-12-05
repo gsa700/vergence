@@ -7,9 +7,10 @@ is how to build it, run it, test it, and the rules the code keeps.
 
 ## Platforms
 
-Developed and tested on Linux: Void Linux (glibc) first, on x86-64 and
-64-bit ARM; Debian-family systems (Debian, Raspberry Pi OS, Ubuntu, with
-systemd) from source. Void defines what a feature is; elsewhere it builds,
+Developed and tested on Linux: Void Linux (glibc) first, on x86-64, and
+Raspberry Pi OS (Debian-based, systemd) on a Raspberry Pi 5, 64-bit ARM,
+from source. Debian and Ubuntu take the same path but are not tested yet:
+reports welcome. Void defines what a feature is; elsewhere it builds,
 is tested where a machine runs it, and uses the equivalents where they exist.
 Vergence installs on top of a stock system set up by its own installer: disk
 layout, encryption and backups are the system's business, not ours. FreeBSD
@@ -42,7 +43,8 @@ own machines have them:
   syslog, so enable socklog for vdm's log (`ln -s /etc/sv/socklog-unix
   /etc/sv/nanoklogd /var/service/`). On a fresh Void install a cold
   `cargo build --release` takes about a minute on a fast desktop CPU.
-- **Debian, Raspberry Pi OS, Ubuntu:** rustup's stable Rust (the system's
+- **Raspberry Pi OS (tested), Debian and Ubuntu (untested; the same
+  packages should do):** rustup's stable Rust (the system's
   may be too old), then `apt install build-essential pkg-config libarchive-dev
   libssl-dev libinput-dev libxkbcommon-dev libseat-dev libgbm-dev libdrm-dev
   libudev-dev libwayland-dev wayland-protocols libfontconfig-dev libpam0g-dev
@@ -184,8 +186,8 @@ which sound needs (`50-vergence-realtime.rules` beside it).
 
 A change is done when it builds and passes its tests on Void (x86-64); a
 change near the platform (FFI, system calls, open flags, ioctls, seccomp,
-GPU or display choice, install.sh, vdm) also on 64-bit ARM and on a
-Debian-family system. `VERGENCE_FRAME_TIMES=1` (or a `vergence-frame-times`
+GPU or display choice, install.sh, vdm) also on Raspberry Pi OS (64-bit
+ARM, Debian-based, systemd). `VERGENCE_FRAME_TIMES=1` (or a `vergence-frame-times`
 file in a running session's runtime folder) logs where frames and scene
 draws spend their time, for changes that should make drawing cheaper.
 

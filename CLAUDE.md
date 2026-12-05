@@ -1,9 +1,9 @@
 # Working in this repository
 
 Vergence is a Rust desktop: its own display server, native protocol, toolkit
-and apps, developed and tested on Linux (Void first; Debian and Raspberry Pi
-OS from source; x86-64 and arm64). FreeBSD is not tested now, but its code
-paths stay and must keep building in principle: never write "Linux only".
+and apps, developed and tested on Linux (Void on x86-64; Raspberry Pi OS on arm64,
+from source; plain Debian and Ubuntu untested). FreeBSD is not tested now,
+but its code paths stay: never write "Linux only".
 Start here:
 
 - **README.md**: what it is. **ARCHITECTURE.md**: the map of the code.

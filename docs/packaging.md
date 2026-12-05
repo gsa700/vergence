@@ -5,7 +5,8 @@ What a package of Vergence needs from the system, collected as it comes up.
 these things on a machine by hand today; a package (an xbps template, a
 Debian package, a port) has to do the same through its own means:
 dependencies, files it owns, and steps after installing. Void is packaged
-today; Debian-family systems install from source (below); the FreeBSD
+today; Raspberry Pi OS installs from source (below; Debian and Ubuntu
+should do the same, untested); the FreeBSD
 sections describe code that is kept but not tested since December 2026.
 
 ## Void: the signed package repository
@@ -64,7 +65,7 @@ collection is frozen once shipped: new pictures make the next one. A
 collection left off the list is retired: no longer offered or installed,
 kept by whoever has it.
 
-## Debian, Raspberry Pi OS, Ubuntu: from source
+## Raspberry Pi OS (and Debian, Ubuntu, untested): from source
 
 No packages yet: `cargo build --release`, then `sudo tools/install.sh --vdm`.
 On a Debian-family system install.sh also:
@@ -134,8 +135,8 @@ The session mounts a USB stick or card when it is plugged in
 **Linux** (udisks2, over the system bus):
 
 - Needs: `udisks2` (which brings `polkit`) and a running system D-Bus.
-- **With logind** (Debian, Raspberry Pi OS, Ubuntu, other systemd
-  distributions): nothing more. polkit
+- **With logind** (systemd distributions; tested on Raspberry Pi OS):
+  nothing more. polkit
   sees the active local session and udisks2's own rules allow the mount.
 - **Without logind** (Void with seatd): polkit cannot tell the
   person at the machine from anyone else, so udisks2 refuses every mount

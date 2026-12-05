@@ -228,4 +228,5 @@ The drawer's filter field; a calendar in the clock's card; weather and
 system-log tiles; docks on several screens; explicit sync and NVIDIA's own
 driver (whitepaper §8.3); the rest of Smithay's replacement
 (docs/borrowed-review.md); connecting to servers from FileView; packages for
-other distributions (Debian and Raspberry Pi OS build from source today).
+other distributions (Raspberry Pi OS builds from source today; plain Debian
+and Ubuntu should too, untested).
