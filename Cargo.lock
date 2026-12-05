@@ -2330,7 +2330,7 @@ version = "0.5.0"
 
 [[package]]
 name = "vergence-hw"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "vergence-actions",
  "vergence-config",
@@ -2569,7 +2569,7 @@ version = "0.5.0"
 
 [[package]]
 name = "vergence-term"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "base64",
  "vergence-actions",
