@@ -16,11 +16,18 @@ use crate::{NEXT_PANE, NEXT_TAB, Terminal, program};
 
 impl Terminal {
     /// Tell the program what this window keeps (its token, its tabs' working
-    /// directories), for the state file (program.rs).
+    /// directories, the keeper's shell for each), for the state file
+    /// (program.rs). A tab of split panes keeps its active pane's.
     pub(crate) fn keep(&mut self) {
-        let tabs =
-            self.tabs.iter().filter_map(|t| t.session(t.active)).filter_map(|s| program::cwd_of(s.pty.pid())).collect();
-        self.program.borrow_mut().update(self.key, program::WindowState { token: self.token.clone(), tabs });
+        let (mut tabs, mut keeps) = (Vec::new(), Vec::new());
+        for s in self.tabs.iter().filter_map(|t| t.session(t.active)) {
+            let Some(dir) = program::cwd_of(s.pty.pid()) else { continue };
+            if let Some(id) = s.pty.kept_id() {
+                keeps.push((tabs.len(), id));
+            }
+            tabs.push(dir);
+        }
+        self.program.borrow_mut().update(self.key, program::WindowState { token: self.token.clone(), tabs, keeps });
     }
 
     /// Another window of this process: sharing its program, opened for a
@@ -58,7 +65,10 @@ impl Terminal {
         }
         let restore = std::mem::take(&mut self.program.borrow_mut().restore);
         for w in restore {
-            window.open_window(Box::new(self.window_for(w.token, w.tabs, None, None)));
+            let keeps = (0..w.tabs.len()).map(|i| w.keep_of(i)).collect();
+            let mut t = self.window_for(w.token, w.tabs, None, None);
+            t.start_keeps = keeps;
+            window.open_window(Box::new(t));
         }
     }
 
@@ -197,13 +207,15 @@ impl Terminal {
         let waker = self.waker.clone()?;
         // A restored tab starts where its shell stood; a new tab or split in the
         // folder of the terminal it came from; else where the request said.
-        let cwd = if self.start_dirs.is_empty() {
-            self.next_cwd.take().or_else(|| self.start_cwd.clone())
+        // A restored tab whose shell the keeper held attaches to it again.
+        let (cwd, attach) = if self.start_dirs.is_empty() {
+            (self.next_cwd.take().or_else(|| self.start_cwd.clone()), None)
         } else {
-            Some(self.start_dirs.remove(0))
+            let attach = if self.start_keeps.is_empty() { None } else { self.start_keeps.remove(0) };
+            (Some(self.start_dirs.remove(0)), attach)
         };
         // `-e`'s program runs in the first terminal only; the others get the shell.
-        match Session::start(cols, rows, waker, self.run.take(), cwd.as_deref()) {
+        match Session::start(cols, rows, waker, self.run.take(), cwd.as_deref(), attach) {
             Ok(session) => Some((NEXT_PANE.fetch_add(1, Ordering::SeqCst), session)),
             Err(e) => {
                 eprintln!("vergence-term: could not start the program: {e}");
@@ -284,7 +296,9 @@ impl Terminal {
         if index >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(index);
+        for (_, s) in &self.tabs.remove(index).panes {
+            s.pty.close();
+        }
         self.held = None;
         if !self.tabs.is_empty() {
             self.keep();
@@ -310,6 +324,9 @@ impl Terminal {
         let leaves = tab.tree.leaves();
         if !tab.tree.remove(id) {
             return;
+        }
+        if let Some(s) = tab.session(id) {
+            s.pty.close();
         }
         tab.panes.retain(|(own, _)| *own != id);
         if tab.active == id {

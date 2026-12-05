@@ -150,6 +150,8 @@ struct Terminal {
     /// Where the first tabs' programs start (restored tabs), and where the
     /// rest do (a window opened from a request); none: where we stand.
     start_dirs: Vec<String>,
+    /// The keeper's shell for each of those tabs, if it held one (attached again).
+    start_keeps: Vec<Option<u64>>,
     start_cwd: Option<String>,
     /// The folder the next new tab or split starts in: the front terminal's
     /// (tabs.rs front_folder), taken by the start.
@@ -355,6 +357,7 @@ impl Terminal {
             primary: false,
             native: false,
             start_dirs: Vec::new(),
+            start_keeps: Vec::new(),
             start_cwd: None,
             next_cwd: None,
             wid: 0,
@@ -541,6 +544,11 @@ impl App for Terminal {
     }
 
     fn closed(&mut self) {
+        // Closed by the user or the program, never by the server going away
+        // (the toolkit doesn't call this then): its shells end now.
+        for (_, s) in self.tabs.iter().flat_map(|t| t.panes.iter()) {
+            s.pty.close();
+        }
         self.program.borrow_mut().remove(self.key);
         self.wids.borrow_mut().retain(|(_, k)| *k != self.key);
     }
@@ -943,6 +951,10 @@ fn main() {
         || terminal.for_agent.is_some();
     let native =
         std::env::var_os("VERGENCE_BUS").is_some() && std::env::var("VERGENCE_UI_WAYLAND").as_deref() != Ok("1");
+    // Shells held by the keeper, so they outlive a restart of the display
+    // server (pty.rs): in a Vergence session, on the native road, and not for
+    // a terminal started to be measured.
+    pty::use_keeper(native && !measured && pty::keeper_possible());
     if !measured {
         let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         if program::hand_over(&program::OpenRequest { cwd, run: terminal.run.clone().unwrap_or_default() }) {
@@ -954,18 +966,43 @@ fn main() {
         // desktop has no use for (and its windows, having none, write nothing).
         if native && terminal.run.is_none() {
             let mut kept = program::load();
+            // Shells the keeper holds that no window here will attach to (the
+            // state file lost them, or Terminal last ran without restoring):
+            // a window of their own, rather than running out of sight.
+            if pty::keeper_in_use() {
+                let claimed: Vec<u64> = kept.iter().flat_map(|w| w.keeps.iter().map(|(_, id)| *id)).collect();
+                let left = pty::unclaimed(&claimed);
+                if !left.is_empty() {
+                    kept.push(program::WindowState {
+                        token: String::new(),
+                        tabs: vec![String::new(); left.len()],
+                        keeps: left.into_iter().enumerate().collect(),
+                    });
+                }
+            }
             if !kept.is_empty() {
                 let first = kept.remove(0);
                 terminal.open_with = first.tabs.len().max(1);
+                terminal.start_keeps = (0..first.tabs.len()).map(|i| first.keep_of(i)).collect();
                 terminal.present = first.token;
                 terminal.start_dirs = first.tabs;
                 terminal.program.borrow_mut().restore = kept;
             }
         }
     }
-    if let Err(e) = vergence_ui::run(&mut terminal, (820, 520)) {
-        eprintln!("vergence-term: {e}");
-        std::process::exit(1);
+    match vergence_ui::run(&mut terminal, (820, 520)) {
+        // The display server went away (a restart): the shells stay with the
+        // keeper for the terminal that comes back.
+        Err(e) => {
+            pty::leaving();
+            eprintln!("vergence-term: {e}");
+            std::process::exit(1);
+        }
+        // The last window closed: its shells are ended before we go.
+        Ok(()) => {
+            drop(terminal);
+            pty::finish_hang_ups();
+        }
     }
 }
 

@@ -29,11 +29,21 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// What one window keeps: its token, and its tabs' working directories in order.
+/// What one window keeps: its token, its tabs' working directories in
+/// order, and the keeper's shell for each tab that has one (by the tab's
+/// place): after a restart a tab attaches to it again.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WindowState {
     pub token: String,
     pub tabs: Vec<String>,
+    pub keeps: Vec<(usize, u64)>,
+}
+
+impl WindowState {
+    /// The keeper's shell kept for tab `i`.
+    pub fn keep_of(&self, i: usize) -> Option<u64> {
+        self.keeps.iter().find(|(t, _)| *t == i).map(|(_, id)| *id)
+    }
 }
 
 /// The most windows and tabs a state file is read with (a bad file opens no
@@ -50,8 +60,9 @@ pub fn state_path() -> Option<PathBuf> {
 }
 
 /// The windows a state file keeps: "`window <token>`" lines, each followed by
-/// "`tab <directory>`" lines; anything else is passed over (a broken file
-/// opens no more than it can make sense of).
+/// "`tab <directory>`" lines, each of those followed by a "`keep <id>`" line
+/// if the keeper holds its shell; anything else is passed over (a broken
+/// file opens no more than it can make sense of).
 pub fn parse(text: &str) -> Vec<WindowState> {
     let mut windows: Vec<WindowState> = Vec::new();
     for line in text.lines() {
@@ -61,7 +72,7 @@ pub fn parse(text: &str) -> Vec<WindowState> {
             }
             let token = token.trim();
             if !token.is_empty() && token.len() <= 64 {
-                windows.push(WindowState { token: token.to_string(), tabs: Vec::new() });
+                windows.push(WindowState { token: token.to_string(), ..Default::default() });
             }
         } else if let Some(dir) = line.strip_prefix("tab ")
             && let Some(w) = windows.last_mut()
@@ -69,6 +80,12 @@ pub fn parse(text: &str) -> Vec<WindowState> {
             && dir.len() <= MAX_PATH
         {
             w.tabs.push(dir.to_string());
+        } else if let Some(id) = line.strip_prefix("keep ").and_then(|v| v.trim().parse::<u64>().ok())
+            && let Some(w) = windows.last_mut()
+            && let Some(at) = w.tabs.len().checked_sub(1)
+            && w.keep_of(at).is_none()
+        {
+            w.keeps.push((at, id));
         }
     }
     windows
@@ -76,12 +93,15 @@ pub fn parse(text: &str) -> Vec<WindowState> {
 
 pub fn render(windows: &[WindowState]) -> String {
     let mut out = String::from(
-        "# vergence-term's windows: each one's persistence token (the server remembers\n# where it was by it) and its tabs' working directories. No titles or text.\n",
+        "# vergence-term's windows: each one's persistence token (the server remembers\n# where it was by it), its tabs' working directories and the keeper's shell for\n# each. No titles or text.\n",
     );
     for w in windows {
         out += &format!("window {}\n", w.token);
-        for dir in w.tabs.iter().filter(|d| !d.contains('\n')) {
+        for (i, dir) in w.tabs.iter().enumerate().filter(|(_, d)| !d.contains('\n')) {
             out += &format!("tab {dir}\n");
+            if let Some(id) = w.keep_of(i) {
+                out += &format!("keep {id}\n");
+            }
         }
     }
     out
@@ -342,10 +362,15 @@ mod tests {
     #[test]
     fn the_state_file_round_trips_and_a_bad_one_opens_nothing() {
         let w = vec![
-            WindowState { token: "a".repeat(32), tabs: vec!["/home/d".into(), "/tmp".into()] },
-            WindowState { token: "b".repeat(32), tabs: vec![] },
+            WindowState { token: "a".repeat(32), tabs: vec!["/home/d".into(), "/tmp".into()], keeps: vec![(1, 42)] },
+            WindowState { token: "b".repeat(32), tabs: vec![], keeps: vec![] },
         ];
         assert_eq!(parse(&render(&w)), w);
+        assert_eq!(
+            parse("window aa\nkeep 3\ntab /x\nkeep 4\nkeep 5\n")[0].keeps,
+            [(0, 4)],
+            "a keep before any tab, or a second one: skipped"
+        );
         assert!(parse("not this format\n[[[").is_empty());
         assert!(parse("tab /x\nwindow \n").is_empty(), "a tab with no window, a window with no token: skipped");
         let many: String = (0..100).map(|i| format!("window t{i}\n")).collect();
@@ -358,9 +383,9 @@ mod tests {
         let mut p = Program::default();
         let a = p.add();
         let b = p.add();
-        p.update(a, WindowState { token: String::new(), tabs: vec!["/".into()] });
+        p.update(a, WindowState { token: String::new(), tabs: vec!["/".into()], keeps: vec![] });
         assert!(p.written.is_empty(), "no token, nothing to write");
-        p.update(b, WindowState { token: "t".repeat(32), tabs: vec!["/tmp".into()] });
+        p.update(b, WindowState { token: "t".repeat(32), tabs: vec!["/tmp".into()], keeps: vec![] });
         assert_eq!(p.written.len(), 1);
         p.remove(b);
         assert!(p.written.is_empty());

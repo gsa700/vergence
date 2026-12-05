@@ -130,6 +130,11 @@ fi
 # they ask a portal for (a file dialog) we answer "unknown", and they use
 # their own (Firefox does).
 export GTK_USE_PORTAL=${GTK_USE_PORTAL:-1}
+# This script is the session: it lives through `vctl restart` (status 75
+# starts the server again below) and ends at logout. Terminal's keeper
+# (vergence-term-keeper) holds the shells across restarts and ends them when
+# this process is gone.
+export VERGENCE_SESSION_PID=$$
 # The development control socket (vctl; src/control.rs): any program running as
 # the user can drive the session through it, so this is what makes a session a
 # development session. On from a checkout; off when installed, unless asked.

@@ -24,6 +24,9 @@ vergence-sound.workspace = true
 # Suggestions as you type: a command's options from its man page or --help.
 vergence-options.workspace = true
 vergence-actions.workspace = true
+# The shells, held outside this program so a restart of the display server
+# does not end them; also where the pty code lives.
+vergence-term-keeper.workspace = true
 # grid.rs decodes OSC 52 clipboard writes with this. It came into the
 # workspace with iced, which is gone: now borrowed by the
 # terminal alone. To be replaced by a few lines of our own.

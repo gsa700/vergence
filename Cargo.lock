@@ -2579,9 +2579,17 @@ dependencies = [
  "vergence-scene",
  "vergence-sound",
  "vergence-sysinfo",
+ "vergence-term-keeper",
  "vergence-text",
  "vergence-ui",
  "vergence-widgets",
+]
+
+[[package]]
+name = "vergence-term-keeper"
+version = "0.1.0"
+dependencies = [
+ "vergence-protocol",
 ]
 
 [[package]]

@@ -1,24 +1,29 @@
-// The shell's pseudo-terminal, straight from the operating system: open a
-// master, start the shell on its slave as a new session with the slave as its
-// controlling terminal, read and write the master, set the window size.
+// The shell's pseudo-terminal. In a Vergence session the shells are held by
+// the keeper (vergence-term-keeper), so they outlive this program: a restart
+// of the display server ends the terminal but not what runs in its tabs, and
+// the terminal attaches to them again when it comes back. The keeper hands
+// over a copy of each pty's master, so typing, the window size and the
+// terminal's modes work on it as on a pty of the terminal's own; the output
+// comes through the keeper. A terminal started to be measured, a program run
+// with -e, a terminal on another desktop and a keeper that can't be reached
+// keep a pty of the terminal's own (opened by the same code, in the keeper's
+// crate).
 
 use std::{
     fs::File,
     io::{Read, Write},
-    os::fd::{AsRawFd, FromRawFd},
-    os::unix::fs::OpenOptionsExt,
-    os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
+    os::fd::AsRawFd,
+    os::unix::net::UnixStream,
+    process::Child,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::Duration,
 };
 
+use vergence_term_keeper as keeper;
+
 unsafe extern "C" {
-    fn posix_openpt(flags: i32) -> i32;
-    fn grantpt(fd: i32) -> i32;
-    fn unlockpt(fd: i32) -> i32;
-    fn ptsname(fd: i32) -> *const std::ffi::c_char;
-    fn setsid() -> i32;
+    #[cfg(test)]
     fn signal(signum: i32, handler: usize) -> usize;
-    fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
     fn tcgetpgrp(fd: i32) -> i32;
     fn tcgetattr(fd: i32, termios: *mut u8) -> i32;
 }
@@ -38,114 +43,164 @@ const ICANON: u32 = 0x100;
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
 compile_error!("vergence-term: struct termios's layout is not known for this system (pty.rs)");
 
-const O_RDWR: i32 = 2;
-// Close-on-exec: the terminal's end of a pty must not be handed down to the
-// programs it starts. Without it every shell held its own terminal's master
-// (and those of the tabs opened before it), so a killed terminal's programs
-// never saw the hangup and ran on (found in the stress test).
-#[cfg(target_os = "freebsd")]
-const O_CLOEXEC: i32 = 0x0010_0000;
-#[cfg(not(target_os = "freebsd"))]
-const O_CLOEXEC: i32 = 0o2_000_000;
-#[cfg(target_os = "freebsd")]
-const O_NOCTTY: i32 = 0x8000;
-#[cfg(not(target_os = "freebsd"))]
-const O_NOCTTY: i32 = 0o400;
-#[cfg(target_os = "freebsd")]
-const TIOCSCTTY: std::ffi::c_ulong = 0x2000_7461; // _IO('t', 97)
-#[cfg(not(target_os = "freebsd"))]
-const TIOCSCTTY: std::ffi::c_ulong = 0x540e;
-#[cfg(target_os = "freebsd")]
-const TIOCSWINSZ: std::ffi::c_ulong = 0x8008_7467; // _IOW('t', 103, struct winsize)
-#[cfg(not(target_os = "freebsd"))]
-const TIOCSWINSZ: std::ffi::c_ulong = 0x5414;
+/// Shells go to the keeper (main.rs sets it: a Vergence session, on the
+/// native road, not a terminal started to be measured).
+static USE_KEEPER: AtomicBool = AtomicBool::new(false);
+/// The program is ending because the display server went away: the shells
+/// its windows held stay with the keeper (see `Drop`).
+static LEAVING: AtomicBool = AtomicBool::new(false);
+/// Hang-ups on their way to the keeper (see `Drop`).
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+/// How long a closed tab's hang-up waits before it is sent.
+const HANG_UP_AFTER: Duration = Duration::from_millis(500);
 
-#[repr(C)]
-struct Winsize {
-    rows: u16,
-    cols: u16,
-    xpixel: u16,
-    ypixel: u16,
+pub fn use_keeper(on: bool) {
+    USE_KEEPER.store(on, Ordering::SeqCst);
+}
+
+/// Whether this is a session with a keeper: the launcher said who it is.
+pub fn keeper_possible() -> bool {
+    keeper::session_pid().is_some()
+}
+
+pub fn keeper_in_use() -> bool {
+    USE_KEEPER.load(Ordering::SeqCst)
+}
+
+/// The display server is gone and the program ends: the shells stay with the keeper.
+pub fn leaving() {
+    LEAVING.store(true, Ordering::SeqCst);
+}
+
+/// The program ends by itself (its last window closed): the closed tabs'
+/// hang-ups are sent before it goes (at most two seconds).
+pub fn finish_hang_ups() {
+    for _ in 0..40 {
+        if PENDING.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The shells the keeper holds that no terminal holds now and that aren't
+/// in `claimed` (the state file's tabs): left without a window.
+pub fn unclaimed(claimed: &[u64]) -> Vec<u64> {
+    keeper::list().into_iter().filter(|s| !s.attached && !claimed.contains(&s.id)).map(|s| s.id).collect()
+}
+
+enum Kind {
+    /// A pty of the terminal's own: the program is its child.
+    Own(Child),
+    /// A shell the keeper holds: its output comes on `conn`.
+    Kept { id: u64, pid: u32, conn: UnixStream, replay: u64 },
 }
 
 pub struct Pty {
     master: File,
-    child: Child,
+    kind: Kind,
+    /// Its program was ended by `close` (the hang-up is sent).
+    closed: AtomicBool,
+}
+
+/// What every program on one of our terminals is told about it.
+fn terminal_env() -> Vec<(String, String)> {
+    [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("TERM_PROGRAM", "vergence-term"),
+        ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
 }
 
 impl Pty {
-    /// Start `program` with `args` (the user's shell, or what `-e` named) on
-    /// a new terminal of cols x rows.
+    /// Starts `program` with `args` (what `-e` named, or a shell) on a new
+    /// pty of the terminal's own, of cols x rows.
     pub fn spawn(program: &str, args: &[String], cols: u16, rows: u16, cwd: Option<&str>) -> std::io::Result<Pty> {
-        let fd = unsafe { posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC) };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let master = unsafe { File::from_raw_fd(fd) };
-        if unsafe { grantpt(fd) } != 0 || unsafe { unlockpt(fd) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // ptsname answers in one buffer shared by the whole process, so two
-        // threads asking at once could read each other's name, or half of
-        // one: a shell then started on the wrong terminal, or the open below
-        // failed on "/dev/pts/" (seen on FreeBSD). One at a time,
-        // and the name is copied before the next may ask.
-        static NAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let name = {
-            let _one = NAMING.lock().unwrap_or_else(|e| e.into_inner());
-            let name = unsafe { ptsname(fd) };
-            if name.is_null() {
-                return Err(std::io::Error::last_os_error());
+        let (master, child) = keeper::spawn_pty(program, args, cols, rows, cwd, false, &terminal_env())?;
+        Ok(Pty { master, kind: Kind::Own(child), closed: AtomicBool::new(false) })
+    }
+
+    /// Starts the user's shell: held by the keeper when it is in use (with
+    /// this program's environment), else on a pty of the terminal's own.
+    pub fn shell(program: &str, cols: u16, rows: u16, cwd: Option<&str>) -> std::io::Result<Pty> {
+        if keeper_in_use() {
+            let mut env: Vec<(String, String)> = std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                .filter(|(k, _)| !terminal_env().iter().any(|(t, _)| t == k))
+                .collect();
+            env.extend(terminal_env());
+            match keeper::open(program, &[], cols, rows, cwd, &env) {
+                Ok(k) => return Ok(Pty::kept(k)),
+                Err(e) => eprintln!("vergence-term: the keeper: {e}; this shell is the terminal's own"),
             }
-            unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
-        };
-        // O_NOCTTY: if we are a session leader with no terminal (started by a
-        // launcher that called setsid), opening the slave would make it OUR
-        // controlling terminal, and the shell's TIOCSCTTY would then fail (EPERM).
-        let slave = std::fs::OpenOptions::new().read(true).write(true).custom_flags(O_NOCTTY).open(&name)?;
-        set_size(fd, cols, rows, (0, 0));
-        let mut cmd = Command::new(program);
-        // Where it starts: a restored tab's directory, if it is still there.
-        if let Some(dir) = cwd.filter(|d| std::path::Path::new(d).is_dir()) {
-            cmd.current_dir(dir);
         }
-        cmd.args(args)
-            .stdin(Stdio::from(slave.try_clone()?))
-            .stdout(Stdio::from(slave.try_clone()?))
-            .stderr(Stdio::from(slave))
-            .env("TERM", "xterm-256color")
-            .env("COLORTERM", "truecolor")
-            .env("TERM_PROGRAM", "vergence-term")
-            .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-        unsafe {
-            cmd.pre_exec(|| {
-                // The signals a terminal's programs are ended and interrupted by are
-                // theirs to take: if this terminal was started ignoring any of them
-                // (under `nohup`, by a launcher), its programs are not to be born
-                // ignoring them too. One that ignored the hangup would run on after
-                // the terminal was gone (as under a server started with nohup).
-                // Hangup, interrupt, quit, terminate;
-                // 0 is the default action.
-                for number in [1, 2, 3, 15] {
-                    signal(number, 0);
-                }
-                // A new session, with the terminal (now fd 0) as its controlling terminal.
-                if setsid() < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if ioctl(0, TIOCSCTTY, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+        Pty::spawn(program, &[], cols, rows, cwd)
+    }
+
+    /// The keeper's shell `id`, after a restart: Ok(None) if it has ended;
+    /// Err if it couldn't be had (another terminal holds it, or the keeper
+    /// didn't answer): then it is still running, and not this tab's.
+    pub fn attach(id: u64, cols: u16, rows: u16) -> Result<Option<Pty>, ()> {
+        if !keeper_in_use() {
+            return Ok(None);
         }
-        let child = cmd.spawn()?;
-        Ok(Pty { master, child })
+        match keeper::attach(id, cols, rows) {
+            Ok(k) => Ok(k.map(Pty::kept)),
+            Err(e) => {
+                eprintln!("vergence-term: the keeper: {e}");
+                Err(())
+            }
+        }
+    }
+
+    fn kept(k: keeper::Kept) -> Pty {
+        Pty {
+            master: k.master,
+            kind: Kind::Kept { id: k.id, pid: k.pid, conn: k.conn, replay: k.replay },
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    /// The user closed its tab, pane or window: a shell the keeper holds is
+    /// hung up now, not when the pty is dropped (a close just before a
+    /// restart would otherwise leave it running, to come back in a window).
+    /// A pty of the terminal's own ends when dropped, as always.
+    pub fn close(&self) {
+        if let Kind::Kept { conn, .. } = &self.kind
+            && !self.closed.swap(true, Ordering::SeqCst)
+        {
+            let _ = (&*conn).write_all(&[keeper::HANG_UP]);
+        }
+    }
+
+    /// The keeper's number for the shell, if the keeper holds it.
+    pub fn kept_id(&self) -> Option<u64> {
+        match self.kind {
+            Kind::Kept { id, .. } => Some(id),
+            Kind::Own(_) => None,
+        }
+    }
+
+    /// How many of the first bytes read are output from before this terminal
+    /// attached: drawn, but the queries in them are not answered (they were
+    /// answered when they came).
+    pub fn replay(&self) -> u64 {
+        match self.kind {
+            Kind::Kept { replay, .. } => replay,
+            Kind::Own(_) => 0,
+        }
     }
 
     /// The program's process id (its working directory is read by it, program.rs).
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        match &self.kind {
+            Kind::Own(child) => child.id(),
+            Kind::Kept { pid, .. } => *pid,
+        }
     }
 
     /// The terminal's foreground process group: the program the user is
@@ -176,8 +231,18 @@ impl Pty {
         Some(lflag & ECHO == 0 && lflag & ICANON != 0)
     }
 
-    /// A handle for reading the shell's output on another thread.
-    pub fn reader(&self) -> std::io::Result<File> {
+    /// A handle for reading the program's output on another thread: the
+    /// master, or the keeper's connection.
+    pub fn reader(&self) -> std::io::Result<Box<dyn Read + Send>> {
+        Ok(match &self.kind {
+            Kind::Own(_) => Box::new(self.master.try_clone()?),
+            Kind::Kept { conn, .. } => Box::new(conn.try_clone()?),
+        })
+    }
+
+    /// A handle for writing to the program from another thread (the
+    /// terminal's answers to its queries).
+    pub fn writer(&self) -> std::io::Result<File> {
         self.master.try_clone()
     }
 
@@ -188,28 +253,52 @@ impl Pty {
     /// The size the program is told: cells, and the text area in pixels
     /// (0 where not known), as TIOCGWINSZ reads it.
     pub fn resize(&self, cols: u16, rows: u16, px: (u16, u16)) {
-        set_size(self.master.as_raw_fd(), cols, rows, px);
+        keeper::set_size(self.master.as_raw_fd(), cols, rows, px);
     }
 }
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        match &mut self.kind {
+            Kind::Own(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            // A pane closed by the user ends its shell. But the toolkit also
+            // drops every window when the display server goes away (a
+            // restart), and those shells must stay. The two look the same
+            // here, so the hang-up waits a moment: main.rs calls `leaving()`
+            // as soon as the toolkit returns with the server gone, and then
+            // it is never sent (the process ends first).
+            Kind::Kept { conn, .. } => {
+                if self.closed.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(conn) = conn.try_clone() else { return };
+                PENDING.fetch_add(1, Ordering::SeqCst);
+                let sent = std::thread::Builder::new().name("hang-up".into()).spawn(move || {
+                    std::thread::sleep(HANG_UP_AFTER);
+                    if !LEAVING.load(Ordering::SeqCst) {
+                        let _ = (&conn).write_all(&[keeper::HANG_UP]);
+                    }
+                    PENDING.fetch_sub(1, Ordering::SeqCst);
+                });
+                if sent.is_err() {
+                    PENDING.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        }
     }
 }
 
-fn set_size(fd: i32, cols: u16, rows: u16, (xpixel, ypixel): (u16, u16)) {
-    let ws = Winsize { rows, cols, xpixel, ypixel };
-    unsafe { ioctl(fd, TIOCSWINSZ, &ws as *const Winsize) };
-}
-
-/// Read the shell's output until it ends, handing each chunk to `f`.
-pub fn read_loop(mut r: File, mut f: impl FnMut(Vec<u8>) -> bool) {
+/// Read the program's output until it ends, handing each chunk to `f`.
+pub fn read_loop(mut r: impl Read, mut f: impl FnMut(Vec<u8>) -> bool) {
     let mut buf = vec![0u8; 65536];
     loop {
         match r.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
             Ok(n) => {
                 if !f(buf[..n].to_vec()) {
                     break;
@@ -336,9 +425,10 @@ mod tests {
         let mut p = std::mem::ManuallyDrop::new(p);
         // SAFETY: the file is read out once and `p` is never dropped, so it is closed once.
         drop(unsafe { std::ptr::read(&p.master) });
+        let super::Kind::Own(child) = &mut p.kind else { unreachable!("a pty of the terminal's own") };
         let started = std::time::Instant::now();
         let ended = loop {
-            if let Some(status) = p.child.try_wait().unwrap() {
+            if let Some(status) = child.try_wait().unwrap() {
                 break Some(status);
             }
             if started.elapsed() > std::time::Duration::from_secs(5) {
@@ -348,8 +438,8 @@ mod tests {
         };
         let _ = std::fs::remove_file(&script);
         if ended.is_none() {
-            let _ = p.child.kill();
-            let _ = p.child.wait();
+            let _ = child.kill();
+            let _ = child.wait();
         }
         assert!(ended.is_some(), "the program was still running five seconds after its terminal was closed");
     }

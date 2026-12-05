@@ -246,28 +246,46 @@ pub(crate) const NEWS_STATE: u8 = 2;
 
 impl Session {
     /// Starts the user's shell, or `command` (`-e`), on a new terminal of
-    /// cols x rows. Its output is read and parsed on a thread of its own,
-    /// which wakes the window.
+    /// cols x rows; or, after a restart, attaches to the keeper's shell
+    /// `attach` (a new shell if that one has ended). Its output is read and
+    /// parsed on a thread of its own, which wakes the window.
     pub(crate) fn start(
         cols: usize,
         rows: usize,
         waker: Waker,
         command: Option<Vec<String>>,
         cwd: Option<&str>,
+        attach: Option<u64>,
     ) -> std::io::Result<Session> {
         let is_command = matches!(command.as_deref(), Some([_, ..]));
-        let pty = match command.as_deref() {
-            Some([program, args @ ..]) => pty::Pty::spawn(program, args, cols as u16, rows as u16, cwd)?,
-            _ => pty::Pty::spawn(
+        let tried = attach.map(|id| pty::Pty::attach(id, cols as u16, rows as u16));
+        let note: Option<&[u8]> = match &tried {
+            Some(Ok(None)) if pty::keeper_in_use() => {
+                Some(b"\x1b[2m(The shell that ran here ended while Terminal was closed.)\x1b[0m\r\n")
+            }
+            // Still running somewhere this tab can't reach: said so, never "ended".
+            Some(Err(())) => Some(
+                b"\x1b[2m(The shell that ran here couldn't be reached; it is still running and opens in a window of its own when Terminal next starts.)\x1b[0m\r\n",
+            ),
+            _ => None,
+        };
+        let kept = tried.and_then(Result::ok).flatten();
+        let pty = match (kept, command.as_deref()) {
+            (Some(p), _) => p,
+            (None, Some([program, args @ ..])) => pty::Pty::spawn(program, args, cols as u16, rows as u16, cwd)?,
+            (None, _) => pty::Pty::shell(
                 &std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
-                &[],
                 cols as u16,
                 rows as u16,
                 cwd,
             )?,
         };
         let reader = pty.reader()?;
-        let mut replies = reader.try_clone()?;
+        let mut replies = pty.writer()?;
+        // Output from before this terminal attached comes first: drawn, but
+        // its queries were answered when they came, and its bell and
+        // clipboard writes happened then.
+        let mut replay_left = pty.replay();
         let screen = Arc::new(Mutex::new(Screen {
             grid: Grid::new(cols, rows),
             parser: vt::Parser::new(),
@@ -278,6 +296,11 @@ impl Session {
             output: 0,
             bell: false,
         }));
+        if let Some(note) = note {
+            let mut guard = lock(&screen);
+            let s = &mut *guard;
+            s.parser.advance(&mut s.grid, note);
+        }
         let shared = screen.clone();
         let news = Arc::new(AtomicU8::new(0));
         let said = news.clone();
@@ -286,13 +309,13 @@ impl Session {
         let sync_timer = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Named, so that a look at the threads says which is parsing.
         std::thread::Builder::new().name("parse".into()).spawn(move || {
-            pty::read_loop(reader, |bytes| {
+            let mut feed = |bytes: &[u8], replaying: bool| {
                 let (out, bits) = {
                     let mut guard = lock(&shared);
                     let s = &mut *guard;
                     let (before, alt) = (s.grid.pushed, s.grid.alt);
                     let title = s.grid.title.clone();
-                    s.parser.advance(&mut s.grid, &bytes);
+                    s.parser.advance(&mut s.grid, bytes);
                     s.output = s.output.wrapping_add(1);
                     let mut bits = if std::mem::take(&mut s.grid.dirty) { NEWS_DRAW } else { 0 };
                     if s.grid.title != title {
@@ -314,11 +337,11 @@ impl Session {
                         s.scroll += s.grid.pushed - before;
                     }
                     s.clamp_scroll();
-                    if std::mem::take(&mut s.grid.bell) {
+                    if std::mem::take(&mut s.grid.bell) && !replaying {
                         s.bell = true;
                         bits |= NEWS_STATE;
                     }
-                    if let Some(text) = s.grid.clipboard.take() {
+                    if let Some(text) = s.grid.clipboard.take().filter(|_| !replaying) {
                         s.copied = Some(text);
                         bits |= NEWS_STATE;
                     }
@@ -335,7 +358,7 @@ impl Session {
                     }
                     (std::mem::take(&mut s.grid.out), bits)
                 };
-                if !out.is_empty() {
+                if !out.is_empty() && !replaying {
                     let _ = replies.write_all(&out);
                 }
                 // The window is woken for news it has not been told already: "draw"
@@ -343,6 +366,16 @@ impl Session {
                 // frame, not once for every piece read.
                 if bits & !said.fetch_or(bits, Ordering::SeqCst) != 0 {
                     waker.wake();
+                }
+            };
+            pty::read_loop(reader, |bytes| {
+                let old = replay_left.min(bytes.len() as u64) as usize;
+                replay_left -= old as u64;
+                if old > 0 {
+                    feed(&bytes[..old], true);
+                }
+                if old < bytes.len() {
+                    feed(&bytes[old..], false);
                 }
                 true
             });

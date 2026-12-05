@@ -1,0 +1,17 @@
+[package]
+name = "vergence-term-keeper"
+# Its own version: the keeper's wire (lib.rs VERSION) is what has to stay
+# put; this only names the build.
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Holds Terminal's shells so they outlive its windows: a restart of the display server no longer ends what runs in a tab"
+
+# Kept small on purpose: a new keeper means ending the shells of the running
+# one, so the less it holds, the less often that has to happen. The pty code
+# and the wire live here; the terminal itself (parser, screen, scrollback)
+# stays in vergence-term. vergence-protocol passes the pty's master to the
+# terminal (SCM_RIGHTS) and checks who is asking.
+[dependencies]
+vergence-protocol.workspace = true
