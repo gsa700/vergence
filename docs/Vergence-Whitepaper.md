@@ -2,14 +2,14 @@
 title: "Vergence"
 subtitle: "A display architecture for right-sized, right-placed, accessible applications on Linux and FreeBSD"
 author: "David Erickson (AB0R), with Claude"
-date: "November 24, 2026 — Draft 0.27"
+date: "December 5, 2026 — Draft 0.28"
 ---
 
 # Vergence
 
 **A display architecture for right-sized, right-placed, accessible applications on Linux and FreeBSD**
 
-David Erickson (AB0R), with Claude · Draft 0.27 · November 24, 2026
+David Erickson (AB0R), with Claude · Draft 0.28 · December 5, 2026
 
 ---
 
@@ -21,7 +21,7 @@ On today's Unix-like desktops, an application's size on screen depends on which 
 
 This paper proposes a path to **app consistency**: every application the right size, in the right place and readable, on any monitor setup, for every user, including users who depend on accessibility tools. It started with a daemon for ordinary X11 desktops that recognized monitor setups by their EDIDs, applied consistent scaling across toolkits and remembered window layouts per setup. It continues with a new display server resting on one authority and three contracts: geometry in visual size, placement owned by the server but negotiated with apps, and accessibility built into the protocol. Optional vector "display-list" surfaces revive the best idea of NeXTSTEP's Display PostScript.
 
-As of November 2026 the phase 1 daemon has done its job and been retired, and the phase 2 server is the author's daily desktop on Void Linux and FreeBSD, with releases packaged for Void since version 0.1.0 (§9). Parts of phases 3 and 4 are built too: display lists drawn by the server, the accessibility tree with a magnifier and an agent interface on it, and a remote desktop over SSH.
+As of November 2026 the phase 1 daemon has done its job and been retired, and the phase 2 server is the author's daily desktop on Void Linux, with releases packaged for Void since version 0.1.0, and it runs on 64-bit ARM (a Raspberry Pi 5 under Raspberry Pi OS) from the same source (§9). Parts of phases 3 and 4 are built too: display lists drawn by the server, the accessibility tree with a magnifier and an agent interface on it, and a remote desktop over SSH.
 
 ---
 
@@ -90,7 +90,7 @@ X11 had a Display PostScript extension (DPS/X) on Sun, DEC and SGI workstations,
 3. **Every phase stands alone.** Each phase delivers value even if nobody else ever adopts it.
 4. **Compatibility at the edges.** Existing X11, Wayland and D-Bus applications keep working; new capabilities are optional upgrades.
 5. **Accessibility and security are part of the design**, not afterthoughts, and neither is allowed to break the other.
-6. **Two platforms, one code base:** Void Linux first and FreeBSD second, every change built and tested on both. A core that runs on FreeBSD and on a Linux without systemd cannot depend on Linux-only interfaces (systemd, logind, Linux-specific kernel interfaces); where the platforms must differ, the code says so.
+6. **One code base, more than one system:** developed and tested on Linux (Void first; Debian-family systems with systemd; x86-64 and 64-bit ARM), and kept portable: it was built and tested on FreeBSD until December 2026, its FreeBSD code paths stay, and the dual license is there so the BSDs can carry it. A core that runs on a Linux without systemd and on a BSD cannot depend on one system's interfaces (systemd, logind, Linux-specific kernel interfaces); where the platforms must differ, the code says so.
 7. **Our own parts.** The core is written by the project. A part from another project is used only when it is truly necessary, and only by explicit decision (§8).
 8. **Vergence does display things; the system does system things.** What only a display server can do is Vergence's: drawing, input, windows, the lock and login screens (§7.5), and remote *graphical* access, since only the server has the frames and the input, and only it can show who is watching. What belongs to the operating system stays the system's, run and configured with its own tools: SSH, the network, the firewall, accounts, the time zone, how passwords are checked (PAM). Vergence may show a system service's state and, at most, drive the system's own tools behind an elevation prompt; it never runs its own copy of one or keeps its own settings for it. So Wi-Fi goes through wpa_supplicant, the time zone through the system's tool, passwords through PAM by way of vdm, sound through the system's PipeWire, and Vergence Remote through SSH.
 
@@ -405,10 +405,12 @@ What it does not do, said plainly: switching to another virtual terminal stays p
 - **Wayland applications** connect through a standard Wayland front end.
 - **X11 applications** run through rootless Xwayland, off by default. Because the server owns input routing, legacy windows can be **scaled per monitor with correct input mapping**, which removes the input wall from §5 without any X extension.
 - **D-Bus clients** reach the project's own D-Bus front end (§6.8).
-- **Sound**: the session starts the system's PipeWire on Void, and the desktop speaks to it with its own client of the PulseAudio protocol; on FreeBSD, OSS directly.
+- **Sound**: the session starts the system's PipeWire on Void, and the desktop speaks to it with its own client of the PulseAudio protocol; the FreeBSD code speaks OSS directly.
 - The server speaks Wayland, X11 and D-Bus at the edges, but placement, memory, units, accessibility and security follow this design.
 
-**Platforms and releases.** **Void Linux (glibc) is first and FreeBSD second**, settled on November 22, 2026, for hardware and application support (graphics, Wi-Fi, laptop power saving, and applications built only for Linux). Development started on FreeBSD, which taught the project much of what §4.7 and §9 list, and moved to Void on November 12, because the work ahead (GPUs, several cards, explicit sync, sleep and wake) is where FreeBSD's ported DRM drivers lag and its tools are thin. Every change is built and tested on two Void machines, a laptop with Intel UHD graphics and an NVIDIA GTX 1650 and a desktop with Intel UHD 770 graphics and a 27″ 4K monitor, and on a FreeBSD 15.1 desktop with Intel UHD 630 graphics and a 14″ 4K touch monitor. (Fedora was a third platform until November 21, to keep the logind side honest.) Releases are tagged and packaged for Void (0.1.0 on November 22; 0.3.0 the latest); Vergence installs on a stock system and leaves its disk layout, encryption and backups to that system. An installer of its own on a Void base, and a FreeBSD port, come after.
+**Platforms and releases.** **Void Linux (glibc) is first and FreeBSD second**, settled on November 22, 2026, for hardware and application support (graphics, Wi-Fi, laptop power saving, and applications built only for Linux). Development started on FreeBSD, which taught the project much of what §4.7 and §9 list, and moved to Void on November 12, because the work ahead (GPUs, several cards, explicit sync, sleep and wake) is where FreeBSD's ported DRM drivers lag and its tools are thin. Every change is built and tested on two Void machines, a laptop with Intel UHD graphics and an NVIDIA GTX 1650 and a desktop with Intel UHD 770 graphics and a 27″ 4K monitor, and on a FreeBSD 15.1 desktop with Intel UHD 630 graphics and a 14″ 4K touch monitor. (Fedora was a third platform until November 21, to keep the logind side honest.) Releases are tagged and packaged for Void (0.1.0 on November 22; 0.3.0 the latest); Vergence installs on a stock system and leaves its disk layout, encryption and backups to that system. An installer of its own on a Void base comes after.
+
+*December 2026:* the test machines changed. FreeBSD is no longer tested (from December 3; its code stays, and a port by those who use it is welcome). Every change is built and tested on two Void desktops, one with AMD Radeon graphics and a 27″ 5K monitor, one with Intel UHD 770 and an NVIDIA GTX 960; changes near the platform also on a Raspberry Pi 5 under Raspberry Pi OS, which brings 64-bit ARM, Debian and systemd (logind, pam_systemd, a systemd service for the login screen) into every release's tests. The Pi showed how much the server spent drawing what had not changed, which led to the performance work in §9.
 
 ### 8.1 The author's .NET/Avalonia applications
 
@@ -435,7 +437,7 @@ Machines will have Intel, AMD or NVIDIA graphics, on open-source or proprietary 
 | NVIDIA, open source | **none**: FreeBSD has no nouveau | nouveau + NVK (Mesa) |
 | NVIDIA, proprietary | NVIDIA's driver + its DRM module for KMS | NVIDIA's driver; KMS only with `modeset=1` |
 
-Everything on Mesa shares one path: GBM buffers, EGL rendering, and implicit synchronization, where the kernel makes sure a buffer is finished before anyone reads it. The server runs on this path today, Intel first and NVIDIA through nouveau as a second GPU. NVIDIA's proprietary driver is a different stack: KMS must be switched on (`modeset=1`), GBM comes through NVIDIA's own back end (on Linux since driver 495; on FreeBSD unknown, §10), and it does no implicit sync, so without **explicit sync** (DRM sync objects, and a fence handed over with each buffer, supported from driver 555) Xwayland and GL programs flicker or show half-drawn frames.
+Everything on Mesa shares one path: GBM buffers, EGL rendering, and implicit synchronization, where the kernel makes sure a buffer is finished before anyone reads it. The server runs on this path today: Intel, AMD, the Raspberry Pi's V3D and VC4 (one chip draws, the other shows), and NVIDIA through nouveau as a second GPU. NVIDIA's proprietary driver is a different stack: KMS must be switched on (`modeset=1`), GBM comes through NVIDIA's own back end (on Linux since driver 495; on FreeBSD unknown, §10), and it does no implicit sync, so without **explicit sync** (DRM sync objects, and a fence handed over with each buffer, supported from driver 555) Xwayland and GL programs flicker or show half-drawn frames.
 
 **Design decisions:**
 
@@ -469,6 +471,7 @@ Everything on Mesa shares one path: GBM buffers, EGL rendering, and implicit syn
 - **Meaning:** widgets acted on by meaning, the magnifier, the agent interface with permission, the terminal on it.
 - **The tools** of §6.10, with sound through PipeWire, archives, drives and PDFs.
 - **Releases:** packages for Void, 0.1.0 to 0.3.0 between November 22 and 23; 0.4.0 on November 26, with AlbumWall for Vergence, syntax colors in Edit and the frosted terminal, and 0.4.1 the same evening with two fixes; 0.5.0 on December 2, with Navigate (the browser on WPE WebKit), System Monitor, Disks, brightness and AlbumWall's music server. Vergence Remote follows in a later release.
+- **Since 0.5.0 (December 2026):** a redraw costs what changed. Measured on a Raspberry Pi 5 driving a 4K monitor, where every waste shows: the pointer moves on the display's cursor plane (its images had been in a format the plane refused, on every machine), a window's scene is compared with the last one and drawn only where it differs (a terminal's blinking cursor redraws one cell, not the window), scenes are drawn on a thread of their own so a window being drawn never holds up the pointer, and a frame report says where each frame's time goes. Pointer shapes follow the active window only, as on macOS, and wait a moment before changing, as scroll bars do before widening, so a pointer passing by changes nothing.
 
 **Display testing.** Since November 18, three layers check what reaches the screen, all running on headless screens: geometry tests at every clean scale with no GPU; a test-pattern window with a one-pixel line on each edge, stepped through the scales and checked pixel by pixel; and a suite of scenarios (hot-plug, a window rescued and given back its place, a scale changed under a window, two scales side by side, the GPU against the CPU reference, the magnifier, syntax colors, the frosted terminal, AlbumWall's wall playing and keeping its place) that runs on the development machines before anything that draws is pushed. Its first runs found a picture drawn one pixel taller than it was shown at 120% (rounding in single precision).
 
@@ -479,7 +482,7 @@ Still open within phase 2: drag and drop with Wayland and X11 programs; docks on
 1. **Vergence Remote**: an application to use a Vergence machine from another as if sitting at it, a KVM for use rather than hardware, over SSH: the host's screen drawn at the viewer's size, input, the clipboard, files, the login screen, the person at the desk shown who is watching. The Vergence viewer first, then the Mac through a portable build of the toolkit.
 2. **AlbumWall for Vergence, milestone 2** (§8.1): the music server (Navidrome), lyrics, the media keys and a system Now Playing tile.
 3. **A web component**: WebKit (WPE) as a component any app can embed, then mail and a browser on it.
-4. **The Vergence system**: an installer and image on a Void base, then a FreeBSD port.
+4. **The Vergence system**: an installer and image on a Void base.
 
 **What FreeBSD taught phase 2.** As in phase 1 (§4.7), the real machine showed things a Linux-first build would have missed:
 
@@ -504,16 +507,16 @@ Numbered as in earlier drafts, which other documents cite; answered items are ke
 4. *Answered:* viewing distance is guessed from the connector (built-in panels at laptop distance), and users change a screen's scale rather than the distance.
 5. Status of Wayland session-restore and placement protocols, and whether the server should implement them for compatibility.
 6. *Answered (display lists milestone 1):* the display-list format and its validation, with text as glyph runs. Open: sending scenes over the network (§6.6).
-7. FreeBSD specifics: DRM/KMS coverage beyond Intel; drm-kmod's GPU hangs under load; a suspend-and-wake loop for testing (no rtcwake).
+7. For a FreeBSD port: DRM/KMS coverage beyond Intel; drm-kmod's GPU hangs under load; a suspend-and-wake loop for testing (no rtcwake).
 8. The toolkit's text: shaping for scripts that need it, right-to-left text and input methods, and whether shaping is written by the project or borrowed; which GPU interface the renderer moves to (OpenGL ES through EGL today, or Vulkan).
 9. *Dropped:* a native Avalonia backend (§8.1).
 10. Firefox and Thunderbird: whether Mozilla implements the Wayland session-restore protocol; the scope of an AT-SPI bridge into Contract 3.
 11. Many monitors on several GPUs (§5.1): DRM/KMS with more than one card, NVIDIA's included; how many monitors report a real EDID serial number.
-12. GPUs and drivers (§8.3): whether NVIDIA's FreeBSD driver provides GBM, KMS and sync objects well enough; which nouveau/NVK generations are usable; AMD on real hardware, on both systems.
+12. GPUs and drivers (§8.3): whether NVIDIA's FreeBSD driver provides GBM, KMS and sync objects well enough; which nouveau/NVK generations are usable; AMD beyond the Radeon tested since December 2026.
 13. Session bus: which D-Bus interfaces everyday applications call. *First measured November 8, 2026:* the settings portal (now provided), GNOME's idle monitor, gvfs, screensaver inhibit, Ubuntu's menu registrar and the accessibility bus; none of the applications failed without them.
 14. The agent interface: *built and frozen* (§6.5). Open: an agent's own pointer and focus as a second seat, if ever needed; how an agent misled by text on the screen is kept from harm beyond grants and refusals; voice control on the same interface.
 15. Session restore: *built* (§6.9). Open: how much of the Wayland and X11 session-management protocols to speak at the edge for other toolkits.
-16. *Settled November 22, 2026:* Void Linux is the reference platform, FreeBSD second (§8).
+16. *Settled November 22, 2026:* Void Linux is the reference platform (§8). *December 2026:* FreeBSD no longer tested; its code kept for a port.
 
 ---
 
