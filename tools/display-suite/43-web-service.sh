@@ -23,7 +23,11 @@ exec env VERGENCE_WEB_LINGER=3 $TARGET/vweb open "\$1" file://$page <"\${3:-$fif
 EOF
     # said <pattern>: up to 8 s for vweb to print a line matching it.
     said() { i=0; while ! grep -q "$1" "$log" 2>/dev/null && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done; grep -q "$1" "$log" 2>/dev/null; }
-    service() { pgrep -f "$TARGET/vergence-web\$" >/dev/null; }
+    # By its path as given or with links resolved (a checkout reached through
+    # a link runs the program by its real path); never by name alone, which
+    # would find the session on the monitors' own web service.
+    real=$(cd "$TARGET" 2>/dev/null && pwd -P)
+    service() { pgrep -f "$TARGET/vergence-web\$" >/dev/null || pgrep -f "$real/vergence-web\$" >/dev/null; }
     mean() {
         python3 -c "
 import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
