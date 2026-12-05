@@ -2,6 +2,7 @@
 """The lab's: what a change needs tested, worked out from what it touches.
 
     tools/lab/test-scope.py [--base REF | --base A..B] [--run] <host>
+    tools/lab/test-scope.py [--base REF | --base A..B] [--run] local
 
 Compares the working tree with REF (default origin/main: everything not yet
 pushed, committed or not, untracked files too), or the commits A..B, maps the changed files to
@@ -15,8 +16,12 @@ changed crate. Then it says one of two things:
 - FULL: the server, the toolkit every app shares (vergence-ui,
   vergence-widgets), the build, the test tools or something it does not know
   changed: the whole workspace's tests and the whole display suite on
-  Hubble and techbench, as before. It prints those commands; it never runs
-  them.
+  each machine of the test pool, as before. It prints those commands; it
+  never runs them.
+
+`local` (or this machine's own name) is for a machine that holds a checkout
+of its own: nothing is synced and nothing goes over ssh; the same commands
+run in this checkout.
 
 A program's binaries are separate: a change no other program is built from
 cannot break another one. What a scenario starts is read from its script
@@ -26,6 +31,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 
@@ -68,9 +74,16 @@ def lock_packages(base):
     return touched
 
 
+def on(host, script, **kw):
+    """Runs a shell script on <host> in its copy of the tree, or here in this
+    checkout when host is None. In sh, whatever the login shell is."""
+    if host is None:
+        return subprocess.run(["sh", "-c", script], cwd=ROOT, text=True, **kw)
+    return subprocess.run(["ssh", host, "sh -c " + shlex.quote("cd ~/src/vergence && " + script)], text=True, **kw)
+
+
 def metadata(host):
-    out = subprocess.run(["ssh", host, "cd ~/src/vergence && cargo metadata --format-version 1 --no-deps"],
-                         capture_output=True, text=True, check=True).stdout
+    out = on(host, "cargo metadata --format-version 1 --no-deps", capture_output=True, check=True).stdout
     return json.loads(out)
 
 
@@ -87,13 +100,17 @@ def main():
     if len(args) != 1:
         sys.exit(__doc__)
     host = args[0]
+    # This machine's own checkout: no sync, no ssh.
+    local = host in ("local", socket.gethostname())
+    where = None if local else host
 
     files = changed_files(base)
     if not files:
         print("nothing changed against", base)
         return
-    subprocess.run([os.path.join(HERE, "sync.sh"), host], check=True, stdout=subprocess.DEVNULL)
-    meta = metadata(host)
+    if not local:
+        subprocess.run([os.path.join(HERE, "sync.sh"), host], check=True, stdout=subprocess.DEVNULL)
+    meta = metadata(where)
     names = {p["name"] for p in meta["packages"]}
     dirs = {p["name"]: os.path.relpath(os.path.dirname(p["manifest_path"]), meta["workspace_root"])
             for p in meta["packages"]}
@@ -145,9 +162,9 @@ def main():
     print("  programs built from them:", " ".join(sorted(programs)) or "none")
     if full:
         print("FULL: " + ", ".join(full))
-        print("  on each of hubble and techbench:")
+        print("  on each machine of the test pool:")
         print("    CARGO_TARGET_DIR=target-check cargo test -q --workspace")
-        print("    tools/lab/display-suite.sh <host>")
+        print("    tools/lab/display-suite.sh <host>   (here: sh tools/display-suite/run.sh)")
         if shell:
             print("    sh tools/shell-tests/run.sh")
         return
@@ -171,7 +188,7 @@ def main():
     if lint:
         steps.append(f"CARGO_TARGET_DIR=target-check nice cargo clippy -q {lint} --all-targets")
     steps.append("cargo fmt --all -- --check")
-    print(f"SCOPED, on {host} alone:")
+    print("SCOPED, in this checkout alone:" if local else f"SCOPED, on {host} alone:")
     for s in steps:
         print("   ", s)
     print("  display scenarios:", " ".join(sorted(scenarios)) or "none")
@@ -180,15 +197,12 @@ def main():
     failed = False
     for s in steps:
         print(f"== {s}", flush=True)
-        # Its status, not the filter's; in sh, whatever the login shell is.
-        script = f"cd ~/src/vergence && {{ {s}; }} >/tmp/test-scope.$$ 2>&1; rc=$?; " \
+        # Its status, not the filter's.
+        script = f"{{ {s}; }} >/tmp/test-scope.$$ 2>&1; rc=$?; " \
             f"grep -v '^\\.*$' /tmp/test-scope.$$ | tail -25; rm -f /tmp/test-scope.$$; exit $rc"
-        r = subprocess.run(["ssh", host, "sh -c " + shlex.quote(script)], text=True)
-        failed |= r.returncode != 0
+        failed |= on(where, script).returncode != 0
     if scenarios:
-        r = subprocess.run(["ssh", host, "sh src/vergence/tools/display-suite/run.sh " + " ".join(sorted(scenarios))],
-                           text=True)
-        failed |= r.returncode != 0
+        failed |= on(where, "sh tools/display-suite/run.sh " + " ".join(sorted(scenarios))).returncode != 0
     print("SCOPED RUN " + ("FAILED" if failed else "PASSED"))
     sys.exit(1 if failed else 0)
 
