@@ -688,7 +688,9 @@ impl Desktop {
                 vergence_render::text(scene, fonts, f, size, Color::rgb(255, 255, 255), at, &text);
             }
         })
-        .on_touch(|t| Some(Msg::Touch(t)))
+        // A pointer passing with no button held means nothing here, and any
+        // message redraws the whole desktop (a full-screen scene): not sent.
+        .on_touch(|t| (!matches!(t, Touch::Move { pressed: false, .. })).then_some(Msg::Touch(t)))
         .width(Length::FILL)
         .height(Length::FILL)
     }

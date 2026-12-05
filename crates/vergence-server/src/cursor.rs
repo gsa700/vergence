@@ -166,9 +166,12 @@ impl Pointer {
                 .iter()
                 .map(|f| Scaled {
                     buffer: MemoryRenderBuffer::from_slice(
-                        &shrink(&f.pixels_rgba, f.width as usize, f.height as usize, pw as usize, ph as usize),
-                        // R,G,B,A bytes in memory = DRM Abgr8888 (little-endian).
-                        Fourcc::Abgr8888,
+                        &to_bgra(shrink(&f.pixels_rgba, f.width as usize, f.height as usize, pw as usize, ph as usize)),
+                        // B,G,R,A bytes in memory = DRM Argb8888 (little-endian): the
+                        // cursor plane's format. The display compositor copies a pointer
+                        // onto the cursor plane only in that format; in any other it is
+                        // drawn into every frame, and each move costs a frame.
+                        Fourcc::Argb8888,
                         (pw, ph),
                         1,
                         Transform::Normal,
@@ -306,6 +309,14 @@ fn pick(frames: &[Scaled], time: Duration) -> &Scaled {
 
 /// Resize premultiplied RGBA by area averaging (each output pixel is the mean of the
 /// source area it covers; also right for enlarging, as a box filter). Separable.
+/// R,G,B,A pixels as B,G,R,A (red and blue swapped in place).
+fn to_bgra(mut px: Vec<u8>) -> Vec<u8> {
+    for p in px.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    px
+}
+
 fn shrink(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
     // Weights of source cells [0, n) covering destination cell i of m.
     fn spans(n: usize, m: usize) -> Vec<Vec<(usize, f32)>> {
@@ -363,6 +374,11 @@ mod tests {
         assert_eq!(next_step(&[50, 50, 100], ms(260)), Some(ms(40)));
         assert_eq!(next_step(&[50], ms(10)), None, "one frame is still");
         assert_eq!(next_step(&[0, 0], ms(10)), None, "no delays is still");
+    }
+
+    #[test]
+    fn pointer_pixels_in_the_cursor_planes_order() {
+        assert_eq!(to_bgra(vec![1, 2, 3, 4, 5, 6, 7, 8]), vec![3, 2, 1, 4, 7, 6, 5, 8]);
     }
 
     #[test]

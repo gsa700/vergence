@@ -443,7 +443,10 @@ impl Viewer {
                 rect.set(r);
                 scene.fill(Rect::new(r.x + r.w / 2.0 - 0.5, r.y, 1.0, r.h), t.line);
             })
-            .on_touch(|touch| Some(Msg::SideGrip(touch)))
+            // Only a pull moves the line: a pointer passing over it sends nothing.
+            .on_touch(|touch| {
+                (!matches!(touch, vergence_widgets::Touch::Move { pressed: false, .. })).then_some(Msg::SideGrip(touch))
+            })
             .cursor(vergence_ui::Cursor::ColResize)
             .width(Length::Fixed(7.0))
             .height(Length::FILL)
