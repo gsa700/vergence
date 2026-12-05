@@ -557,14 +557,14 @@ impl Gpu {
         scale: f32,
         background: Color,
     ) -> Result<Pixmap, GpuError> {
-        self.frame(scene, fonts, scale, background, true, None)
+        self.frame(scene, fonts, scale, background, true, None, None)
     }
 
     /// Draws the scene on the GPU and waits until it is done, without
     /// reading the pixels back (which costs more than drawing them): what a
     /// window does, and what timings of the drawing itself should use.
     pub fn draw(&mut self, scene: &Scene, fonts: &mut Fonts, scale: f32, background: Color) -> Result<(), GpuError> {
-        self.frame(scene, fonts, scale, background, false, None).map(|_| ())
+        self.frame(scene, fonts, scale, background, false, None, None).map(|_| ())
     }
 
     /// True if this renderer can make buffers a display server can show
@@ -705,7 +705,26 @@ impl Gpu {
         if pixel_size(scene, scale)? != (buffer.width, buffer.height) {
             return Err(GpuError::Render(RenderError::Size));
         }
-        self.frame(scene, fonts, scale, background, false, Some(buffer.framebuffer)).map(|_| ())
+        self.frame(scene, fonts, scale, background, false, Some(buffer.framebuffer), None).map(|_| ())
+    }
+
+    /// As [`Gpu::draw_into`], but only inside `region` (x, y, width, height
+    /// in the buffer's pixels, from its top left): the rest of the buffer
+    /// keeps what it held, so it must hold this scene's picture from before
+    /// everything that changed since (vergence-scene `changed`).
+    pub fn draw_region_into(
+        &mut self,
+        buffer: &GpuBuffer,
+        scene: &Scene,
+        fonts: &mut Fonts,
+        scale: f32,
+        background: Color,
+        region: [i32; 4],
+    ) -> Result<(), GpuError> {
+        if pixel_size(scene, scale)? != (buffer.width, buffer.height) {
+            return Err(GpuError::Render(RenderError::Size));
+        }
+        self.frame(scene, fonts, scale, background, false, Some(buffer.framebuffer), Some(region)).map(|_| ())
     }
 
     /// The pixels of a buffer, read back (for tests).
@@ -924,6 +943,7 @@ impl Gpu {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn frame(
         &mut self,
         scene: &Scene,
@@ -932,6 +952,7 @@ impl Gpu {
         background: Color,
         read: bool,
         into: Option<u32>,
+        region: Option<[i32; 4]>,
     ) -> Result<Pixmap, GpuError> {
         let t_start = std::time::Instant::now();
         let (w, h) = pixel_size(scene, scale)?;
@@ -969,6 +990,14 @@ impl Gpu {
             (gl.glBindFramebuffer)(gl::GL_FRAMEBUFFER, framebuffer);
             (gl.glViewport)(0, 0, w as i32, h as i32);
             (gl.glDisable)(gl::GL_DITHER);
+            // Only a region: everything is clipped to it, the clear too (the
+            // scene's rows are the framebuffer's rows: no flip). Off first, in
+            // case a frame that failed left it on.
+            (gl.glDisable)(gl::GL_SCISSOR_TEST);
+            if let Some([x, y, rw, rh]) = region {
+                (gl.glEnable)(gl::GL_SCISSOR_TEST);
+                (gl.glScissor)(x, y, rw, rh);
+            }
             let a = background.a as f32 / 255.0;
             (gl.glClearColor)(
                 background.r as f32 / 255.0 * a,
@@ -1050,6 +1079,7 @@ impl Gpu {
                 );
             } else {
                 let t_submitted = std::time::Instant::now();
+                (gl.glDisable)(gl::GL_SCISSOR_TEST);
                 (gl.glFinish)();
                 self.last_times = GpuTimes {
                     prepare: t_prepared - t_start,

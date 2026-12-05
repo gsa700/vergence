@@ -272,9 +272,15 @@ pub fn unit(c: vergence_look::Rgb) -> [f32; 3] {
 /// place or the shader's numbers change. Smithay's own TextureShaderElement
 /// takes a new id each time it is made: every frame looked new, so the
 /// screen was drawn again at every refresh (25% of a core while idle).
+/// A commit and what it changed in the element's pixels (None: all of it).
+type Changed = (CommitCounter, Option<Vec<Rectangle<i32, Physical>>>);
+
 pub struct Shaded {
     id: Id,
     commit: CommitCounter,
+    /// What each recent commit changed, in the element's own pixels (None:
+    /// all of it); older commits than these: all of it.
+    history: Vec<Changed>,
     dst: Rectangle<i32, Physical>,
     src: Rectangle<f64, BufferCoords>,
     texture: GlesTexture,
@@ -289,6 +295,11 @@ pub struct ShadedSlot {
     id: Option<Id>,
     commit: CommitCounter,
     last: u64,
+    /// The same without the picture's serial: whether only the picture changed.
+    place: u64,
+    /// The picture serial last made of.
+    content: u64,
+    history: std::collections::VecDeque<Changed>,
 }
 
 impl Shaded {
@@ -306,11 +317,27 @@ impl Shaded {
         program: GlesTexProgram,
         uniforms: Vec<Uniform<'static>>,
     ) -> Shaded {
+        Shaded::new_damaged(slot, dst, src, texture, content, |_| None, program, uniforms)
+    }
+
+    /// As [`Shaded::new`], with what changed in the picture since an
+    /// earlier one: `since(serial)` gives the picture's pixel rectangles
+    /// changed since the picture with that serial (None: unknown, all of it).
+    /// When only the picture changed, just that is drawn again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_damaged(
+        slot: &mut ShadedSlot,
+        dst: Rectangle<i32, Physical>,
+        src: Rectangle<f64, BufferCoords>,
+        texture: GlesTexture,
+        content: u64,
+        since: impl FnOnce(u64) -> Option<Vec<[i32; 4]>>,
+        program: GlesTexProgram,
+        uniforms: Vec<Uniform<'static>>,
+    ) -> Shaded {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (
-            texture.tex_id(),
-            content,
             dst.loc.x,
             dst.loc.y,
             dst.size.w,
@@ -325,13 +352,50 @@ impl Shaded {
             u.name.hash(&mut h);
             format!("{:?}", u.value).hash(&mut h);
         }
+        let place = h.finish();
+        (texture.tex_id(), content).hash(&mut h);
         let made = h.finish();
         if slot.last != made {
+            // Only the picture changed, and what changed in it is known: that
+            // part, in the element's pixels; anything else: all of it.
+            let damage = (slot.place == place && slot.content != 0 && content != 0)
+                .then(|| since(slot.content))
+                .flatten()
+                .map(|rects| {
+                    let (sx, sy) = (dst.size.w as f64 / src.size.w.max(1.0), dst.size.h as f64 / src.size.h.max(1.0));
+                    rects
+                        .iter()
+                        .filter_map(|[x, y, w, h]| {
+                            let x0 = ((*x as f64 - src.loc.x) * sx).floor() as i32;
+                            let y0 = ((*y as f64 - src.loc.y) * sy).floor() as i32;
+                            let x1 = (((*x + *w) as f64 - src.loc.x) * sx).ceil() as i32;
+                            let y1 = (((*y + *h) as f64 - src.loc.y) * sy).ceil() as i32;
+                            let (x0, y0) = (x0.max(0), y0.max(0));
+                            let (x1, y1) = (x1.min(dst.size.w), y1.min(dst.size.h));
+                            (x1 > x0 && y1 > y0).then(|| Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()))
+                        })
+                        .collect::<Vec<_>>()
+                });
             slot.last = made;
+            slot.place = place;
+            slot.content = content;
             slot.commit.increment();
+            slot.history.push_back((slot.commit, damage));
+            while slot.history.len() > 8 {
+                slot.history.pop_front();
+            }
         }
         let id = slot.id.get_or_insert_with(Id::new).clone();
-        Shaded { id, commit: slot.commit, dst, src, texture, program, uniforms }
+        Shaded {
+            id,
+            commit: slot.commit,
+            history: slot.history.iter().cloned().collect(),
+            dst,
+            src,
+            texture,
+            program,
+            uniforms,
+        }
     }
 }
 
@@ -357,11 +421,25 @@ impl Element for Shaded {
     }
 
     fn damage_since(&self, scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
-        if commit == Some(self.commit) {
-            DamageSet::default()
-        } else {
-            DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)])
+        let all = || DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)]);
+        let Some(since) = commit else { return all() };
+        if since == self.commit {
+            return DamageSet::default();
         }
+        // Every commit after `since` must be in the history, each with its
+        // part known; otherwise all of it.
+        let after: Vec<_> = self.history.iter().filter(|(c, _)| *c > since).collect();
+        if after.is_empty() || self.commit.distance(Some(since)) != Some(after.len()) {
+            return all();
+        }
+        let mut out = Vec::new();
+        for (_, d) in after {
+            match d {
+                Some(rects) => out.extend(rects.iter().copied()),
+                None => return all(),
+            }
+        }
+        DamageSet::from_slice(&out)
     }
 
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {

@@ -38,13 +38,12 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use smithay::utils::{Buffer as BufferCoords, Size};
-use vergence_render::{Cpu, Gpu, GpuBuffer};
+use vergence_render::{Gpu, GpuBuffer};
 use vergence_scene::Color;
 
+use crate::scene_worker::{Done, Job, Shown, Worker};
+use crate::wake::InsertMarked;
 use crate::{Server, native::NativeWindow};
-
-/// How many buffers a window takes in turn (one shown, one waiting, one drawn).
-const BUFFERS: usize = 3;
 
 /// The most work (pixels touched, vergence-render `cost`) one draw may be:
 /// about fifty 4K screens filled; a real window is a few.
@@ -66,15 +65,18 @@ const ALTS_PER_WINDOW: usize = 2;
 const ALT_IDLE: Duration = Duration::from_secs(10);
 const ALT_BYTES: usize = 1 << 30;
 
-/// The scene renderer and each window's buffers.
+/// The scenes thread, and the renderer for copies at other scales.
 #[derive(Default)]
 pub struct Scenes {
+    /// Windows' scenes are drawn on a thread of their own (scene_worker.rs).
+    worker: Option<Worker>,
+    /// Windows being drawn there, and those whose newer scene waits for it.
+    drawing: HashSet<(u32, u32)>,
+    waiting: HashSet<(u32, u32)>,
+    /// The renderer for copies at another screen's scale (`scene_alt`, drawn
+    /// while the screen is: rare), and whether it could not start.
     gpu: Option<Gpu>,
-    /// The GPU renderer could not start or failed: the CPU from now on.
     no_gpu: bool,
-    cpu: Cpu,
-    /// Each window's buffers (by bus client and window) and the one next.
-    buffers: HashMap<(u32, u32), (Vec<GpuBuffer>, usize)>,
     /// Scenes drawn, on the GPU and on the CPU, for vctl.
     pub drawn_gpu: u64,
     pub drawn_cpu: u64,
@@ -160,11 +162,13 @@ pub struct Alt {
 static ALT_SERIALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 48);
 
 impl Server {
-    /// Draws window `n`'s last scene at its scale and makes it its picture.
+    /// Window `n`'s last scene drawn at its scale (on the scenes thread,
+    /// scene_worker.rs) and made its picture when done. A scene that comes
+    /// while the last is still drawing waits; only the newest is drawn.
     pub fn native_draw_scene(&mut self, n: &NativeWindow) -> Result<(), String> {
         let Some(scene) = n.scene() else { return Ok(()) };
         let scale = n.scale().max(0.25) as f32;
-        let (pw, ph) = vergence_render::pixel_size(&scene, scale).map_err(|e| e.to_string())?;
+        vergence_render::pixel_size(&scene, scale).map_err(|e| e.to_string())?;
         let key = (n.client, n.id);
         let cost = vergence_render::cost(&scene, scale);
         if cost > budget() {
@@ -172,109 +176,123 @@ impl Server {
             self.scenes_off(n, &why);
             return Err(why);
         }
-        let now = Instant::now();
-        self.scenes.trim_alts(now);
+        self.scenes.trim_alts(Instant::now());
+        if self.scenes.drawing.contains(&key) {
+            self.scenes.waiting.insert(key);
+            return Ok(());
+        }
+        if self.scenes.worker.is_none() {
+            self.scenes_start_worker();
+        }
+        let Some(worker) = self.scenes.worker.as_ref() else { return Err("no thread to draw scenes on".into()) };
+        if !worker.send(Job::Draw { key, scene, scale }) {
+            self.scenes.worker = None;
+            return Err("the scenes thread is gone".into());
+        }
+        self.scenes.drawing.insert(key);
+        Ok(())
+    }
+
+    /// The scenes thread, and where its answers come (the event loop).
+    fn scenes_start_worker(&mut self) {
+        let (tx, rx) = smithay::reexports::calloop::channel::channel::<Done>();
+        let res = self.loop_handle.insert_marked(rx, |event, _, state| {
+            if let smithay::reexports::calloop::channel::Event::Msg(done) = event {
+                state.scene_done(done);
+            }
+        });
+        if let Err(e) = res {
+            return tracing::warn!("scenes: {e}");
+        }
         // VERGENCE_SCENES_CPU=1: the CPU reference renderer only (tests, comparing).
-        if std::env::var_os("VERGENCE_SCENES_CPU").is_some_and(|v| v == "1") {
-            self.scenes.no_gpu = true;
-        }
-        if !self.scenes.no_gpu && self.scenes.gpu.is_none() {
-            match Gpu::new() {
-                Ok(g) => self.scenes.gpu = Some(g),
-                Err(e) => {
-                    tracing::warn!("scenes: no GPU renderer ({e:?}): scenes drawn on the CPU");
-                    self.scenes.no_gpu = true;
-                }
-            }
-        }
-        let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
-        if let Some(gpu) = self.scenes.gpu.as_mut() {
-            let (bufs, next) = self.scenes.buffers.entry(key).or_insert_with(|| (Vec::new(), 0));
-            if bufs.first().is_some_and(|b| (b.width, b.height) != (pw, ph)) {
-                // Resized: the old buffers given back, not just dropped.
-                for b in bufs.drain(..) {
-                    gpu.release(b);
-                }
-                *next = 0;
-            }
-            let drawn = (|| -> Result<(), String> {
-                while bufs.len() < BUFFERS {
-                    bufs.push(gpu.buffer(pw, ph).map_err(|e| format!("{e:?}"))?);
-                }
-                let b = &bufs[*next];
-                gpu.draw_into(b, &scene, fonts, scale, Color::rgba(0, 0, 0, 0)).map_err(|e| format!("{e:?}"))?;
-                Ok(())
-            })();
-            match drawn {
-                Ok(()) => {
-                    let b = &bufs[*next];
-                    *next = (*next + 1) % BUFFERS;
-                    let fd = vergence_protocol::window::Fd(std::sync::Arc::new(
-                        b.fd.try_clone().map_err(|e| e.to_string())?,
-                    ));
-                    let plane = vergence_protocol::window::Plane { fd, offset: b.offset, stride: b.stride };
-                    let (w, h, format, modifier) = (b.width, b.height, b.format, b.modifier);
-                    let gpu_times = gpu.last_times;
+        let cpu_only = std::env::var_os("VERGENCE_SCENES_CPU").is_some_and(|v| v == "1");
+        self.scenes.worker = Worker::start(tx, cpu_only);
+    }
+
+    /// A window's scene drawn: its picture attached, the time counted, the
+    /// window told, and its newest scene drawn next if one came meanwhile.
+    fn scene_done(&mut self, done: Done) {
+        let key = match &done {
+            Done::Gpu { key, .. } | Done::Same { key, .. } | Done::Cpu { key, .. } | Done::Failed { key, .. } => *key,
+        };
+        self.scenes.drawing.remove(&key);
+        let Some(w) = self.natives.get(&key).cloned() else { return };
+        let crate::win::Win::Native(n) = &w else { return };
+        let n = n.clone();
+        let attach = |state: &mut Server, s: Shown, damage: Option<Vec<[i32; 4]>>| {
+            let plane = vergence_protocol::window::Plane {
+                fd: vergence_protocol::window::Fd(std::sync::Arc::new(s.fd)),
+                offset: s.offset,
+                stride: s.stride,
+            };
+            state.native_attach_gpu_damaged(&n, vec![plane], s.width, s.height, s.format, s.modifier, damage)
+        };
+        let result = if n.scenes_off() {
+            Ok(())
+        } else {
+            match done {
+                Done::Gpu { shown, damage, took, times, .. } => {
+                    let (w, h) = (shown.width, shown.height);
                     let t_attach = Instant::now();
-                    self.native_attach_gpu(n, vec![plane], w, h, format, modifier)?;
+                    let r = attach(self, shown, damage);
                     self.scenes.drawn_gpu += 1;
                     // The frame report (drm.rs): where a scene draw's time went.
                     if crate::drm::frame_times_on() {
                         tracing::info!(
                             "scene {:?} window {} {w}x{h} on the GPU: {:.1} ms (prepare {:.1}, build {:.1}, submit {:.1}, \
-                             wait for the GPU {:.1}, attach {:.1})",
+                             wait for the GPU {:.1}, attach {:.1}), on the scenes thread",
                             n.app_id,
                             n.id,
-                            now.elapsed().as_secs_f64() * 1000.0,
-                            gpu_times.prepare.as_secs_f64() * 1000.0,
-                            gpu_times.build.as_secs_f64() * 1000.0,
-                            gpu_times.submit.as_secs_f64() * 1000.0,
-                            gpu_times.finish.as_secs_f64() * 1000.0,
+                            took.as_secs_f64() * 1000.0,
+                            times.prepare.as_secs_f64() * 1000.0,
+                            times.build.as_secs_f64() * 1000.0,
+                            times.submit.as_secs_f64() * 1000.0,
+                            times.finish.as_secs_f64() * 1000.0,
                             t_attach.elapsed().as_secs_f64() * 1000.0,
                         );
                     }
-                    self.scene_timed(n, now.elapsed());
-                    return Ok(());
+                    self.scene_timed(&n, took);
+                    r
                 }
-                Err(e) => {
-                    tracing::warn!(
-                        "scenes: the GPU renderer failed on {:?} window {} ({e}): scenes drawn on the CPU from now",
-                        n.app_id,
-                        n.id
-                    );
-                    let all: Vec<GpuBuffer> = self
-                        .scenes
-                        .buffers
-                        .drain()
-                        .flat_map(|(_, (b, _))| b)
-                        .chain(self.scenes.alts.drain().flat_map(|(_, e)| e.bufs))
-                        .collect();
-                    self.scenes.release(all);
-                    self.scenes.gpu = None;
-                    self.scenes.no_gpu = true;
+                Done::Same { shown, .. } => attach(self, shown, Some(Vec::new())),
+                Done::Cpu { pixels, took, .. } => {
+                    let px: Size<i32, BufferCoords> = (pixels.width as i32, pixels.height as i32).into();
+                    let t_attach = Instant::now();
+                    let r = self.native_attach_pixels(&n, px, &pixels.data);
+                    self.scenes.drawn_cpu += 1;
+                    if crate::drm::frame_times_on() {
+                        tracing::info!(
+                            "scene {:?} window {} {}x{} on the CPU: {:.1} ms (draw), attach {:.1} ms, on the scenes thread",
+                            n.app_id,
+                            n.id,
+                            pixels.width,
+                            pixels.height,
+                            took.as_secs_f64() * 1000.0,
+                            t_attach.elapsed().as_secs_f64() * 1000.0,
+                        );
+                    }
+                    self.scene_timed(&n, took);
+                    r
                 }
+                Done::Failed { why, .. } => Err(why),
+            }
+        };
+        match result {
+            Ok(()) => self.native_picture_came(&w, &n, n.id),
+            Err(why) => {
+                if !n.scenes_off() {
+                    tracing::warn!("native: client {} window {}: scene refused: {why}", n.client, n.id);
+                }
+                n.note_scene_refused(why);
             }
         }
-        // On the CPU, into memory.
-        let pix = self.scenes.cpu.render(&scene, fonts, scale, Color::rgba(0, 0, 0, 0)).map_err(|e| e.to_string())?;
-        let px: Size<i32, BufferCoords> = (pix.width as i32, pix.height as i32).into();
-        let drawn_at = now.elapsed();
-        self.native_attach_pixels(n, px, &pix.data)?;
-        self.scenes.drawn_cpu += 1;
-        if crate::drm::frame_times_on() {
-            tracing::info!(
-                "scene {:?} window {} {}x{} on the CPU: {:.1} ms (draw {:.1}, attach {:.1})",
-                n.app_id,
-                n.id,
-                pix.width,
-                pix.height,
-                now.elapsed().as_secs_f64() * 1000.0,
-                drawn_at.as_secs_f64() * 1000.0,
-                (now.elapsed() - drawn_at).as_secs_f64() * 1000.0,
-            );
+        // A newer scene came while this one was drawn: that one now.
+        if self.scenes.waiting.remove(&key)
+            && !n.scenes_off()
+            && let Err(e) = self.native_draw_scene(&n)
+        {
+            tracing::warn!("scenes: window {} of client {} not drawn: {e}", n.id, n.client);
         }
-        self.scene_timed(n, now.elapsed());
-        Ok(())
     }
 
     /// A draw of window `n`'s scene took `took`: slow ones counted, too many
@@ -323,15 +341,13 @@ impl Server {
     /// as the screen's (drawing nothing, every call succeeding), so it starts again on a
     /// new one at the next draw, and the hang's slow frame counts against no window.
     pub fn scenes_renew(&mut self) {
-        let all: Vec<GpuBuffer> = self
-            .scenes
-            .buffers
-            .drain()
-            .flat_map(|(_, (b, _))| b)
-            .chain(self.scenes.alts.drain().flat_map(|(_, e)| e.bufs))
-            .collect();
-        self.scenes.release(all);
+        let alts: Vec<GpuBuffer> = self.scenes.alts.drain().flat_map(|(_, e)| e.bufs).collect();
+        self.scenes.release(alts);
         self.scenes.gpu = None;
+        self.scenes.no_gpu = false;
+        if let Some(w) = self.scenes.worker.as_ref() {
+            w.send(Job::Renew);
+        }
         self.scenes.strikes.clear();
         // Every window's scene drawn again on the new one.
         let wins: Vec<std::sync::Arc<NativeWindow>> = self
@@ -351,8 +367,12 @@ impl Server {
 
     /// A window gone: its buffers let go.
     pub fn scenes_forget(&mut self, client: u32, window: u32) {
-        let mut gone: Vec<GpuBuffer> =
-            self.scenes.buffers.remove(&(client, window)).map(|(b, _)| b).unwrap_or_default();
+        if let Some(w) = self.scenes.worker.as_ref() {
+            w.send(Job::Forget((client, window)));
+        }
+        self.scenes.drawing.remove(&(client, window));
+        self.scenes.waiting.remove(&(client, window));
+        let mut gone: Vec<GpuBuffer> = Vec::new();
         let keys: Vec<_> = self.scenes.alts.keys().filter(|k| (k.0, k.1) == (client, window)).copied().collect();
         for k in keys {
             gone.extend(self.scenes.alts.remove(&k).map(|e| e.bufs).unwrap_or_default());
@@ -395,6 +415,16 @@ impl Server {
             || vergence_render::cost(&scene, scale as f32) > budget()
         {
             return None;
+        }
+        // Its own renderer on this thread (the scenes thread has another).
+        if self.scenes.gpu.is_none() && !self.scenes.no_gpu {
+            match Gpu::new() {
+                Ok(g) => self.scenes.gpu = Some(g),
+                Err(e) => {
+                    tracing::warn!("scenes: no GPU renderer for copies at other scales ({e:?}): enlarged instead");
+                    self.scenes.no_gpu = true;
+                }
+            }
         }
         self.scenes.gpu.as_ref()?;
         self.scenes.alts.entry(key).or_insert_with(|| AltEntry {
@@ -466,9 +496,9 @@ impl Server {
 
     /// For vctl: how scenes are drawn and how many have been.
     pub fn scenes_report(&self) -> String {
-        let how = if self.scenes.gpu.is_some() {
+        let how = if self.scenes.drawn_gpu > 0 {
             "on the GPU"
-        } else if self.scenes.no_gpu {
+        } else if self.scenes.drawn_cpu > 0 {
             "on the CPU"
         } else {
             "not yet"
@@ -480,10 +510,10 @@ impl Server {
             self.scenes.slowest.as_secs_f64() * 1e3
         );
         format!(
-            "scenes drawn {how}: {} on the GPU, {} on the CPU, {} windows with buffers; {} drawn again for another screen's scale ({} kept, {} MB); {} switched to pixels",
+            "scenes drawn {how} (on their own thread): {} on the GPU, {} on the CPU, {} drawing now; {} drawn again for another screen's scale ({} kept, {} MB); {} switched to pixels",
             self.scenes.drawn_gpu,
             self.scenes.drawn_cpu,
-            self.scenes.buffers.len(),
+            self.scenes.drawing.len(),
             self.scenes.drawn_alt,
             self.scenes.alts.len(),
             self.scenes.alts.values().map(AltEntry::bytes).sum::<usize>() >> 20,

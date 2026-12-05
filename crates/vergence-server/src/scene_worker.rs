@@ -1,0 +1,291 @@
+// Windows' scenes drawn on a thread of their own (performance milestone 1,
+// step 2), so a window being drawn never holds up the compositor: the
+// pointer, input and every other window go on while it draws, and its new
+// picture is shown when it is done (the old one until then).
+//
+// The thread owns its own GPU context (vergence-render's), its own fonts,
+// each window's three buffers and what each buffer is owed since it was last
+// drawn (only what changed is drawn again: scenes.rs's comment). The server
+// sends it a window's scene and scale; it answers with the buffer to show
+// and what changed, or the pixels when it draws on the CPU. The server keeps
+// the rest: the cost budget, slow draws counted against a window, attaching
+// the picture, and asking for the next scene only once the last is drawn.
+
+use std::collections::HashMap;
+use std::os::fd::OwnedFd;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use smithay::reexports::calloop::channel;
+use vergence_render::{Cpu, Gpu, GpuBuffer, GpuTimes, Pixmap};
+use vergence_scene::changed::{Changed, around, changed};
+use vergence_scene::{Color, Rect, Scene};
+
+/// How many buffers a window takes in turn (one shown, one waiting, one drawn).
+const BUFFERS: usize = 3;
+
+/// A window, by its bus client and its number.
+pub type Key = (u32, u32);
+
+pub enum Job {
+    Draw {
+        key: Key,
+        scene: Arc<Scene>,
+        scale: f32,
+    },
+    /// The window is gone or its scenes are off: its buffers let go.
+    Forget(Key),
+    /// After a GPU hang: a new context, every buffer let go.
+    Renew,
+}
+
+/// A GPU buffer to show: a copy of its descriptor and its layout.
+pub struct Shown {
+    pub fd: OwnedFd,
+    pub offset: u32,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub modifier: u64,
+}
+
+pub enum Done {
+    /// Drawn on the GPU: the buffer, what changed since the window's last
+    /// picture (pixel rectangles; None: all of it), how long it took.
+    Gpu {
+        key: Key,
+        shown: Shown,
+        damage: Option<Vec<[i32; 4]>>,
+        took: Duration,
+        times: GpuTimes,
+    },
+    /// Nothing changed: the picture shown last, shown again.
+    Same {
+        key: Key,
+        shown: Shown,
+    },
+    /// Drawn on the CPU (no GPU renderer, or it failed).
+    Cpu {
+        key: Key,
+        pixels: Pixmap,
+        took: Duration,
+    },
+    Failed {
+        key: Key,
+        why: String,
+    },
+}
+
+/// The thread's end the server holds.
+pub struct Worker {
+    jobs: std::sync::mpsc::Sender<Job>,
+}
+
+impl Worker {
+    /// Starts the thread; `done` is where its answers go (the event loop).
+    pub fn start(done: channel::Sender<Done>, cpu_only: bool) -> Option<Worker> {
+        let (jobs, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("scenes".into())
+            .spawn(move || Drawer::new(cpu_only).run(rx, done))
+            .map_err(|e| tracing::warn!("scenes: no thread to draw on ({e}): drawn as they come"))
+            .ok()?;
+        Some(Worker { jobs })
+    }
+
+    /// False if the thread is gone.
+    pub fn send(&self, job: Job) -> bool {
+        self.jobs.send(job).is_ok()
+    }
+}
+
+/// A window's buffers, the next one to draw, its last scene and scale, and
+/// what each buffer is owed since it was last drawn (None: all of it).
+struct Window {
+    bufs: Vec<GpuBuffer>,
+    next: usize,
+    scene: Option<Arc<Scene>>,
+    scale: f32,
+    owed: [Option<Vec<Rect>>; BUFFERS],
+    /// The buffer last given to show.
+    shown: usize,
+}
+
+impl Window {
+    fn owe(&mut self, change: &Changed) {
+        for o in self.owed.iter_mut() {
+            match (o.as_mut(), change) {
+                (_, Changed::Nothing) | (None, _) => {}
+                (Some(_), Changed::All) => *o = None,
+                (Some(v), Changed::Regions(r)) => v.extend(r.iter().copied()),
+            }
+        }
+    }
+}
+
+struct Drawer {
+    gpu: Option<Gpu>,
+    no_gpu: bool,
+    cpu: Cpu,
+    fonts: vergence_text::Fonts,
+    windows: HashMap<Key, Window>,
+}
+
+impl Drawer {
+    fn new(cpu_only: bool) -> Drawer {
+        Drawer {
+            gpu: None,
+            no_gpu: cpu_only,
+            cpu: Cpu::default(),
+            fonts: vergence_text::Fonts::system(),
+            windows: HashMap::new(),
+        }
+    }
+
+    fn run(mut self, jobs: std::sync::mpsc::Receiver<Job>, done: channel::Sender<Done>) {
+        while let Ok(job) = jobs.recv() {
+            let answer = match job {
+                Job::Draw { key, scene, scale } => self.draw(key, scene, scale),
+                Job::Forget(key) => {
+                    if let (Some(w), Some(gpu)) = (self.windows.remove(&key), self.gpu.as_mut()) {
+                        for b in w.bufs {
+                            gpu.release(b);
+                        }
+                    }
+                    continue;
+                }
+                Job::Renew => {
+                    self.drop_gpu();
+                    continue;
+                }
+            };
+            if done.send(answer).is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Every buffer let go and the GPU context with them (a new one at the next draw).
+    fn drop_gpu(&mut self) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            for (_, w) in self.windows.drain() {
+                for b in w.bufs {
+                    gpu.release(b);
+                }
+            }
+        }
+        self.windows.clear();
+        self.gpu = None;
+    }
+
+    fn draw(&mut self, key: Key, scene: Arc<Scene>, scale: f32) -> Done {
+        let now = Instant::now();
+        let (pw, ph) = match vergence_render::pixel_size(&scene, scale) {
+            Ok(s) => s,
+            Err(e) => return Done::Failed { key, why: e.to_string() },
+        };
+        if !self.no_gpu && self.gpu.is_none() {
+            match Gpu::new() {
+                Ok(g) => self.gpu = Some(g),
+                Err(e) => {
+                    tracing::warn!("scenes: no GPU renderer ({e:?}): scenes drawn on the CPU");
+                    self.no_gpu = true;
+                }
+            }
+        }
+        if let Some(gpu) = self.gpu.as_mut() {
+            match draw_gpu(gpu, &mut self.fonts, &mut self.windows, key, &scene, scale, (pw, ph), now) {
+                Ok(done) => return done,
+                Err(e) => {
+                    tracing::warn!(
+                        "scenes: the GPU renderer failed on window {key:?} ({e}): scenes drawn on the CPU from now"
+                    );
+                    self.drop_gpu();
+                    self.no_gpu = true;
+                }
+            }
+        }
+        match self.cpu.render(&scene, &mut self.fonts, scale, Color::rgba(0, 0, 0, 0)) {
+            Ok(pixels) => Done::Cpu { key, pixels, took: now.elapsed() },
+            Err(e) => Done::Failed { key, why: e.to_string() },
+        }
+    }
+}
+
+/// A buffer's descriptor copied, for the server to show.
+fn shown(b: &GpuBuffer) -> Result<Shown, String> {
+    Ok(Shown {
+        fd: b.fd.try_clone().map_err(|e| e.to_string())?,
+        offset: b.offset,
+        stride: b.stride,
+        width: b.width,
+        height: b.height,
+        format: b.format,
+        modifier: b.modifier,
+    })
+}
+
+/// A window's scene drawn into its next buffer, only where that buffer is
+/// owed anything (all of it if new or resized).
+#[allow(clippy::too_many_arguments)]
+fn draw_gpu(
+    gpu: &mut Gpu,
+    fonts: &mut vergence_text::Fonts,
+    windows: &mut HashMap<Key, Window>,
+    key: Key,
+    scene: &Arc<Scene>,
+    scale: f32,
+    (pw, ph): (u32, u32),
+    now: Instant,
+) -> Result<Done, String> {
+    let w = windows.entry(key).or_insert_with(|| Window {
+        bufs: Vec::new(),
+        next: 0,
+        scene: None,
+        scale,
+        owed: [None, None, None],
+        shown: 0,
+    });
+    if w.bufs.first().is_some_and(|b| (b.width, b.height) != (pw, ph)) {
+        // Resized: the old buffers given back, not just dropped.
+        for b in w.bufs.drain(..) {
+            gpu.release(b);
+        }
+        (w.next, w.scene, w.owed) = (0, None, [None, None, None]);
+    }
+    while w.bufs.len() < BUFFERS {
+        w.bufs.push(gpu.buffer(pw, ph).map_err(|e| format!("{e:?}"))?);
+    }
+    // What changed since the last scene drawn.
+    let change = match &w.scene {
+        Some(last) if w.scale == scale => changed(last, scene),
+        _ => Changed::All,
+    };
+    if change == Changed::Nothing {
+        return Ok(Done::Same { key, shown: shown(&w.bufs[w.shown])? });
+    }
+    w.owe(&change);
+    let next = w.next;
+    let region = w.owed[next].as_ref().and_then(|rs| vergence_render::region_pixels(around(rs), scale, pw, ph));
+    let b = &w.bufs[next];
+    match region {
+        Some(r) => gpu.draw_region_into(b, scene, fonts, scale, Color::rgba(0, 0, 0, 0), r),
+        // All of it owed (or nothing: a buffer already up to date is drawn whole).
+        None => gpu.draw_into(b, scene, fonts, scale, Color::rgba(0, 0, 0, 0)),
+    }
+    .map_err(|e| format!("{e:?}"))?;
+    // That buffer is up to date; the picture says what changed.
+    w.owed[next] = Some(Vec::new());
+    w.scene = Some(scene.clone());
+    w.scale = scale;
+    w.shown = next;
+    w.next = (next + 1) % BUFFERS;
+    let damage = match &change {
+        Changed::Regions(rs) => {
+            Some(rs.iter().filter_map(|r| vergence_render::region_pixels(*r, scale, pw, ph)).collect())
+        }
+        _ => None,
+    };
+    Ok(Done::Gpu { key, shown: shown(b)?, damage, took: now.elapsed(), times: gpu.last_times })
+}

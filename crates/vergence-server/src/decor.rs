@@ -2067,12 +2067,14 @@ impl Server {
                                         };
                                         let src = src_cut;
                                         let slot = &mut self.decor.entry(w.clone()).or_insert_with(Decor::new).round;
-                                        elements.push(SceneElement::Shaded(crate::backdrop::Shaded::new(
+                                        // Only what changed in its picture drawn again, where known.
+                                        elements.push(SceneElement::Shaded(crate::backdrop::Shaded::new_damaged(
                                             slot,
                                             dst,
                                             src,
                                             gles,
                                             serial,
+                                            |since| n.picture_damage_since(since),
                                             program.clone(),
                                             uniforms,
                                         )));

@@ -142,6 +142,17 @@ pub fn pixel_size(scene: &Scene, scale: f32) -> Result<(u32, u32), RenderError> 
     Ok((w as u32, h as u32))
 }
 
+/// A region of a scene (reference units) as the pixels it covers at
+/// `scale` in a `width` x `height` picture: [x, y, width, height], rounded
+/// outward, inside the picture. None if it covers nothing.
+pub fn region_pixels(r: vergence_scene::Rect, scale: f32, width: u32, height: u32) -> Option<[i32; 4]> {
+    let x0 = ((r.x * scale).floor() as i64).clamp(0, width as i64);
+    let y0 = ((r.y * scale).floor() as i64).clamp(0, height as i64);
+    let x1 = (((r.x + r.w) * scale).ceil() as i64).clamp(0, width as i64);
+    let y1 = (((r.y + r.h) * scale).ceil() as i64).clamp(0, height as i64);
+    (x1 > x0 && y1 > y0).then(|| [x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32])
+}
+
 /// A picture: `width` x `height` pixels, four bytes each (red, green, blue,
 /// alpha, with alpha multiplied into the colors), rows from the top.
 #[derive(Debug, Clone, PartialEq, Eq)]

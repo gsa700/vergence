@@ -212,6 +212,10 @@ struct State {
     place_maximized: bool,
     shown: bool,
     picture: Option<Picture>,
+    /// The last GPU pictures' serials and what each changed from the one
+    /// before it ([x, y, width, height] in its pixels; None: all of it), so
+    /// the compositor redraws only that (performance milestone 1).
+    picture_damage: std::collections::VecDeque<(u64, Option<Vec<[i32; 4]>>)>,
     /// It attached a picture and waits to hear when to draw the next.
     frame_wanted: bool,
     /// The pointer's shape over it, as it asked (step 4).
@@ -286,6 +290,7 @@ impl State {
             place_maximized: false,
             shown: false,
             picture: None,
+            picture_damage: std::collections::VecDeque::new(),
             frame_wanted: false,
             cursor: smithay::input::pointer::CursorIcon::Default,
             meaning: None,
@@ -571,6 +576,25 @@ impl NativeWindow {
 
     pub fn picture(&self) -> Option<Picture> {
         self.state.lock().unwrap().picture.clone()
+    }
+
+    /// A scene of its refused: counted, the reason kept (for vctl).
+    pub fn note_scene_refused(&self, why: String) {
+        let mut st = self.state.lock().unwrap();
+        let count = st.scene_refused.as_ref().map_or(0, |r| r.0) + 1;
+        st.scene_refused = Some((count, why));
+    }
+
+    /// What changed in its picture since the GPU picture with serial
+    /// `since` (pixel rectangles), if that is known; None: all of it.
+    pub fn picture_damage_since(&self, since: u64) -> Option<Vec<[i32; 4]>> {
+        let st = self.state.lock().unwrap();
+        let at = st.picture_damage.iter().position(|(s, _)| *s == since)?;
+        let mut out = Vec::new();
+        for (_, d) in st.picture_damage.iter().skip(at + 1) {
+            out.extend(d.as_ref()?.iter().copied());
+        }
+        Some(out)
     }
 
     pub fn is_alive(&self) -> bool {
@@ -1307,18 +1331,15 @@ impl Server {
                 let Some(w) = self.natives.get(&(client, window)).cloned() else { return };
                 let Win::Native(n) = &w else { return };
                 let n = n.clone();
+                // Drawn on the scenes thread: the picture comes when it is done
+                // (scenes.rs scene_done tells the window then).
                 let taken = n.take_scene(&fd, len, &forget).and_then(|()| self.native_draw_scene(&n));
-                match taken {
-                    Ok(()) => self.native_picture_came(&w, &n, window),
-                    Err(why) => {
-                        // Switched off: said once already (scenes.rs scenes_off).
-                        if !n.scenes_off() {
-                            tracing::warn!("native: client {client} window {window}: scene refused: {why}");
-                        }
-                        let mut st = n.state.lock().unwrap();
-                        let count = st.scene_refused.as_ref().map_or(0, |r| r.0) + 1;
-                        st.scene_refused = Some((count, why));
+                if let Err(why) = taken {
+                    // Switched off: said once already (scenes.rs scenes_off).
+                    if !n.scenes_off() {
+                        tracing::warn!("native: client {client} window {window}: scene refused: {why}");
                     }
+                    n.note_scene_refused(why);
                 }
             }
             WinRequest::Acted { window, serial, ok, why } => {
@@ -1712,6 +1733,7 @@ impl Server {
             });
         }
         let scale = s.scale;
+        s.picture_damage.clear();
         let p = s.picture.as_mut().unwrap();
         let Content::Memory(buffer) = &mut p.content else { unreachable!("a memory picture was just made") };
         // A new buffer starts empty: all of the picture is copied.
@@ -1726,7 +1748,7 @@ impl Server {
 
     /// A new picture came (attached, or drawn from a scene): the next frame
     /// is wanted, and the first one puts the window on the screen.
-    fn native_picture_came(&mut self, w: &Win, n: &Arc<NativeWindow>, window: u32) {
+    pub(crate) fn native_picture_came(&mut self, w: &Win, n: &Arc<NativeWindow>, window: u32) {
         let show = {
             let mut s = n.state.lock().unwrap();
             s.frame_wanted = true;
@@ -1742,6 +1764,10 @@ impl Server {
             if maximized {
                 self.toggle_maximize(w);
             }
+            // A bar of its own asked for before it was shown (its first picture
+            // comes from the scenes thread, after its bar request): kept on the
+            // screen now, as a bar growing on a shown window is.
+            self.keep_bar_on_screen(w);
             // The desktop's icons: their place is the work area, not where it was asked (desktop.rs).
             if self.is_desktop(w) {
                 self.desktop_place(w);
@@ -1763,6 +1789,8 @@ impl Server {
         let mut s = n.state.lock().unwrap();
         let logical = (points_of(px.w, s.scale), points_of(px.h, s.scale)).into();
         s.picture = Some(Picture { content: Content::Memory(buffer), px, logical, format: 0, opaque: false });
+        // Not a GPU picture: the history of what changed starts again.
+        s.picture_damage.clear();
         Ok(())
     }
 
@@ -1775,6 +1803,22 @@ impl Server {
         height: u32,
         format: u32,
         modifier: u64,
+    ) -> Result<(), String> {
+        self.native_attach_gpu_damaged(n, planes, width, height, format, modifier, None)
+    }
+
+    /// As [`Server::native_attach_gpu`], saying what changed from the
+    /// window's last picture (pixel rectangles; None: all of it).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn native_attach_gpu_damaged(
+        &mut self,
+        n: &NativeWindow,
+        planes: Vec<vergence_protocol::window::Plane>,
+        width: u32,
+        height: u32,
+        format: u32,
+        modifier: u64,
+        damage: Option<Vec<[i32; 4]>>,
     ) -> Result<(), String> {
         use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
         let fourcc = Fourcc::try_from(format).map_err(|_| format!("GPU picture format {format:#x} is unknown"))?;
@@ -1795,8 +1839,14 @@ impl Server {
         let logical = (points_of(width as i32, s.scale), points_of(height as i32, s.scale)).into();
         let serial = PICTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let gpu = GpuPicture { dmabuf, texture: None, gles: None, failed: false, ctx: None, serial };
+        // A picture of another size changed all of it.
+        let same_size = s.picture.as_ref().is_some_and(|p| p.px == px);
         s.picture =
             Some(Picture { content: Content::Gpu(Arc::new(Mutex::new(gpu))), px, logical, format, opaque: false });
+        s.picture_damage.push_back((serial, damage.filter(|_| same_size)));
+        while s.picture_damage.len() > 8 {
+            s.picture_damage.pop_front();
+        }
         Ok(())
     }
 

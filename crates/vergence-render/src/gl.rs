@@ -173,6 +173,7 @@ library! {
         fn glFramebufferTexture2D(target: u32, attachment: u32, texture_target: u32, texture: u32, level: i32);
         fn glCheckFramebufferStatus(target: u32) -> u32;
         fn glViewport(x: i32, y: i32, width: i32, height: i32);
+        fn glScissor(x: i32, y: i32, width: i32, height: i32);
         fn glClearColor(r: f32, g: f32, b: f32, a: f32);
         fn glClear(mask: u32);
         fn glEnable(what: u32);
@@ -213,6 +214,7 @@ pub const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
 pub const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 pub const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 pub const GL_BLEND: u32 = 0x0BE2;
+pub const GL_SCISSOR_TEST: u32 = 0x0C11;
 pub const GL_ONE: u32 = 1;
 pub const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
 pub const GL_VERSION: u32 = 0x1F02;

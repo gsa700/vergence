@@ -90,6 +90,7 @@ mod place;
 mod pointer;
 mod portal;
 mod remote;
+mod scene_worker;
 mod scenes;
 mod session;
 mod session_dialog;

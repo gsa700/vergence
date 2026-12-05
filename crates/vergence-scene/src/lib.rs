@@ -37,6 +37,7 @@
 //! scene that fails it. A renderer may rely on a validated scene: indices are in range, numbers
 //! are finite and bounded, clips are balanced.
 
+pub mod changed;
 pub mod wire;
 
 use std::fmt;

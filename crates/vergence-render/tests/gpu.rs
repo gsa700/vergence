@@ -329,6 +329,41 @@ fn text_agrees_with_the_reference() {
     assert_eq!(first.hash(), second.hash());
 }
 
+/// Redrawing only what changed gives the picture a full draw gives: the
+/// old scene drawn, the new one drawn over it inside the changed region.
+#[test]
+fn a_region_redrawn_is_the_whole_picture_drawn() {
+    let Some(mut gpu) = gpu() else { return };
+    if !gpu.shares_buffers() {
+        eprintln!("skipped: this GL makes no buffers a display server can show ({})", gpu.description());
+        return;
+    }
+    let old = busy();
+    let mut new = old.clone();
+    let i = new
+        .commands
+        .iter()
+        .position(|c| matches!(c, vergence_scene::Command::Fill { rect, .. } if rect.w < 100.0 && rect.h < 100.0))
+        .expect("a small fill in the busy scene");
+    if let vergence_scene::Command::Fill { color, .. } = &mut new.commands[i] {
+        *color = Color::rgb(250, 10, 120);
+    }
+    let vergence_scene::changed::Changed::Regions(regions) = vergence_scene::changed::changed(&old, &new) else {
+        panic!("one small fill changed: regions");
+    };
+    for scale in [1.0, 2.0, 1.5] {
+        let want = gpu.render(&new, &mut none(), scale, Color::rgb(10, 20, 30)).unwrap();
+        let buffer = gpu.buffer(want.width, want.height).unwrap();
+        gpu.draw_into(&buffer, &old, &mut none(), scale, Color::rgb(10, 20, 30)).unwrap();
+        let around = vergence_scene::changed::around(&regions);
+        let r = vergence_render::region_pixels(around, scale, want.width, want.height).expect("inside");
+        gpu.draw_region_into(&buffer, &new, &mut none(), scale, Color::rgb(10, 20, 30), r).unwrap();
+        let got = gpu.read(&buffer).unwrap();
+        assert_eq!(apart(&got, &want), (0, 0), "at scale {scale}, region {r:?}");
+        gpu.release(buffer);
+    }
+}
+
 #[test]
 fn a_buffer_for_the_display_server_holds_the_same_picture() {
     let Some(mut gpu) = gpu() else { return };
