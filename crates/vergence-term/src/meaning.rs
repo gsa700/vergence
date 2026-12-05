@@ -45,6 +45,9 @@ pub(crate) const SCROLLBACK_BYTES: usize = 1 << 20;
 const TAB: u64 = 1 << 60;
 const PANE: u64 = 2 << 60;
 const LOG: u64 = 3 << 60;
+/// The suggestion popup (suggest.rs) and its rows, under the pane with the
+/// keys: in the tab's bits like a pane, so a grant for the tab covers it.
+const SUGGEST: u64 = 4 << 60;
 const KIND: u64 = 0xf << 60;
 /// A pane's number within its tab, in its id's low bits.
 const PANE_BITS: u64 = 20;
@@ -63,12 +66,17 @@ pub(crate) fn log_node(tab: u32, pane: u64) -> u64 {
     LOG | (u64::from(tab) << PANE_BITS) | (pane & ((1 << PANE_BITS) - 1))
 }
 
+/// The suggestion list (row 0) and its rows (1 on), in a tab.
+pub(crate) fn suggest_node(tab: u32, row: u64) -> u64 {
+    SUGGEST | (u64::from(tab) << PANE_BITS) | (row & ((1 << PANE_BITS) - 1))
+}
+
 /// The tab a node belongs to (its own id for a tab), or None (the window).
 #[allow(dead_code)] // the tab-scoped grants (step 1) and actions (step 4) use it
 pub(crate) fn tab_of(node: u64) -> Option<u32> {
     match node & KIND {
         TAB => Some((node & !KIND) as u32),
-        PANE | LOG => Some(((node & !KIND) >> PANE_BITS) as u32),
+        PANE | LOG | SUGGEST => Some(((node & !KIND) >> PANE_BITS) as u32),
         _ => None,
     }
 }
@@ -128,6 +136,8 @@ pub(crate) struct MeaningKey {
     size: (u32, u32),
     shown: usize,
     tabs: Vec<(u32, String, u64, Vec<PaneSig>)>,
+    /// The suggestion rows shown and the chosen one.
+    suggest: Option<(Vec<String>, usize)>,
 }
 
 /// A pane's part of the key: id, output count, grid (cols, rows, cursor x,
@@ -160,6 +170,10 @@ impl Terminal {
                     (t.id, t.label(), t.active, panes)
                 })
                 .collect(),
+            suggest: self
+                .suggest
+                .visible()
+                .then(|| (self.suggest.items.iter().map(|i| i.word.clone()).collect(), self.suggest.chosen)),
         }
     }
 
@@ -228,6 +242,35 @@ impl Terminal {
                     lock(&session.screen).grid.scrollback_text(SCROLLBACK_LINES, SCROLLBACK_BYTES)
                 });
                 nodes.push(node(log_node(tab.id, *pane), id, "log", "scrollback".into(), Some(scrollback), Vec::new()));
+                if selected && active && self.suggest.visible() {
+                    // The popup: a list of what may come next, the chosen row selected.
+                    let (x, y, row_h, w) = self.suggest.drawn.unwrap_or((area.x, area.y, 0.0, 0.0));
+                    let list = suggest_node(tab.id, 0);
+                    let rows = self.suggest.items.len();
+                    nodes.push(MeaningNode {
+                        x,
+                        y,
+                        w,
+                        h: row_h * rows.min(crate::suggest::ROWS) as f32,
+                        ..node(list, id, "list", "suggestions".into(), None, vec![format!("count:{rows}")])
+                    });
+                    for (n, item) in self.suggest.items.iter().enumerate().take(500) {
+                        let label = if item.arg.is_empty() {
+                            item.label.clone()
+                        } else {
+                            format!("{} {}", item.label, item.arg)
+                        };
+                        let states = if n == self.suggest.chosen { vec!["selected".to_string()] } else { Vec::new() };
+                        nodes.push(node(
+                            suggest_node(tab.id, n as u64 + 1),
+                            list,
+                            "listitem",
+                            label,
+                            Some(item.about.clone()),
+                            states,
+                        ));
+                    }
+                }
                 if selected && active {
                     focus = id;
                     if cursor.2 && cw > 0.0 {
@@ -258,6 +301,8 @@ mod tests {
         assert_ne!(pane_node(7, 3), pane_node(8, 3));
         assert_ne!(pane_node(7, 3), pane_node(7, 4));
         assert_eq!(tab_of(pane_node(u32::MAX, 1)), Some(u32::MAX));
+        assert_eq!(tab_of(suggest_node(7, 2)), Some(7));
+        assert!(suggest_node(7, 0) != pane && suggest_node(7, 3) != log);
     }
 
     /// What a pane is doing, as its states say it.

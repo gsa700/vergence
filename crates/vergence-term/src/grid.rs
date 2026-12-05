@@ -265,10 +265,104 @@ pub struct Grid {
     /// Where each prompt starts (OSC 133;A), as absolute line numbers
     /// (`pushed` counts them), oldest first; let go with their lines.
     pub prompts: VecDeque<usize>,
+    /// The shell is reading a command: where its prompt ended (OSC 133;B),
+    /// as (absolute line, column), until the command runs (133;C) or a new
+    /// prompt starts. The suggestion popup only ever looks at a prompt.
+    pub prompt_end: Option<(usize, usize)>,
+    /// The command line as the shell reported it ([`LINE_REPORT`]) and the
+    /// cursor's place in it, in characters; only taken while at a prompt.
+    pub typed: Option<(String, usize)>,
+    /// Suggestion plugins the shell said it runs ([`LINE_REPORT`] `P`), so
+    /// Terminal's own suggestions stay out of their way.
+    pub shell_plugins: Option<Vec<String>>,
     /// Replies to the program (device status, attributes).
     pub out: Vec<u8>,
     /// Something changed since the last look.
     pub dirty: bool,
+}
+
+/// Our shell setup's own OSC: `L;<cursor>;<line>` as the command line is
+/// edited (the line percent-encoded: control characters, `%` and `;`), `E`
+/// when it's done, `P;<names>` for the suggestion plugins the shell runs.
+pub const LINE_REPORT: &str = "6973";
+
+/// The longest command line taken from a report.
+const TYPED_MAX: usize = 16 * 1024;
+
+impl Grid {
+    fn line_report(&mut self, report: &str) {
+        let (kind, rest) = report.split_once(';').unwrap_or((report, ""));
+        match kind {
+            // A running program can't make up a command line: only at a prompt.
+            "L" if self.prompt_end.is_some() && !self.alt => {
+                let Some((cursor, line)) = rest.split_once(';') else { return };
+                let (Ok(cursor), Some(line)) = (cursor.parse::<usize>(), percent_decode(line)) else { return };
+                if line.len() <= TYPED_MAX && !line.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+                    let cursor = cursor.min(line.chars().count());
+                    self.typed = Some((line, cursor));
+                    self.dirty = true;
+                }
+            }
+            "E" => {
+                self.typed = None;
+                self.dirty = true;
+            }
+            "P" => {
+                let names: Vec<String> = rest
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty() && n.len() <= 40 && n.bytes().all(|b| b.is_ascii_graphic()))
+                    .take(16)
+                    .map(str::to_string)
+                    .collect();
+                self.shell_plugins = Some(names);
+            }
+            _ => {}
+        }
+    }
+
+    /// The command being typed and the cursor's place in it (characters), and
+    /// whether the shell said so itself. Without a report it's read off the
+    /// screen: from the prompt's end to the cursor, on one line; what follows
+    /// the cursor is left out (a plugin's grey suggestion may be there).
+    pub fn typed_line(&self) -> Option<(String, usize, bool)> {
+        let (line, col) = self.prompt_end?;
+        if self.alt {
+            return None;
+        }
+        if let Some((text, cursor)) = &self.typed {
+            return Some((text.clone(), *cursor, true));
+        }
+        if line != self.pushed + self.cy || self.cx < col {
+            return None;
+        }
+        let row = self.lines.get(self.cy)?;
+        let mut text = String::new();
+        row.iter()
+            .take(self.cx.min(row.len()))
+            .skip(col)
+            .filter(|c| c.width != 0)
+            .for_each(|c| self.push_cell(c, &mut text));
+        let n = text.chars().count();
+        Some((text, n, false))
+    }
+}
+
+/// `%XX` escapes decoded; None for a bad escape or text that isn't UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// OSC 7's `file://host/path` (path percent-encoded) as (host, path); None for
@@ -347,6 +441,9 @@ impl Grid {
             clipboard: None,
             folder: None,
             prompts: VecDeque::new(),
+            prompt_end: None,
+            typed: None,
+            shell_plugins: None,
             out: Vec::new(),
             dirty: true,
         }
@@ -1250,13 +1347,22 @@ impl Perform for Grid {
         } else if let Some(("7", url)) = s.split_once(';') {
             self.folder = parse_folder_url(url);
         } else if let Some(("133", mark)) = s.split_once(';') {
-            // A: a prompt starts on the cursor's line (B, C and D: later steps).
+            // A: a prompt starts on the cursor's line; B: it ends, the command
+            // is typed from here; C: the command runs (D: it finished).
             if mark.starts_with('A') && !self.alt {
                 let line = self.pushed + self.cy;
                 if self.prompts.back().is_none_or(|p| *p < line) {
                     self.prompts.push_back(line);
                 }
             }
+            match mark.as_bytes().first() {
+                Some(b'A' | b'C') => (self.prompt_end, self.typed) = (None, None),
+                Some(b'B') if !self.alt => self.prompt_end = Some((self.pushed + self.cy, self.cx)),
+                _ => {}
+            }
+            self.dirty = true;
+        } else if let Some((LINE_REPORT, report)) = s.split_once(';') {
+            self.line_report(report);
         } else if let Some((code @ ("10" | "11" | "12"), "?")) = s.split_once(';') {
             let theme = colors();
             let c = match code {
@@ -1609,6 +1715,41 @@ mod tests {
         let mut g = Grid::new(6, 4);
         feed(&mut g, "1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[3;1H\n");
         assert_eq!(g.text(), "1\n3\n\n4");
+    }
+
+    /// The command being typed: the shell's report, or the screen from the
+    /// prompt's end to the cursor; only ever at a prompt.
+    #[test]
+    fn the_typed_line() {
+        let mut g = Grid::new(40, 3);
+        feed(&mut g, "\x1b]133;A\x07~ $ \x1b]133;B\x07ls --co");
+        assert_eq!(g.typed_line(), Some(("ls --co".into(), 7, false)));
+        // A plugin's grey suggestion after the cursor is left out.
+        feed(&mut g, "lor\x1b[2mful\x1b[0m\x1b[3D");
+        assert_eq!(g.typed_line(), Some(("ls --color".into(), 10, false)));
+        // The shell's own report wins: exact, with the cursor inside the line.
+        feed(&mut g, "\x1b]6973;L;3;ls%3B --color\x07");
+        assert_eq!(g.typed_line(), Some(("ls; --color".into(), 3, true)));
+        feed(&mut g, "\x1b]6973;E\x07");
+        assert_eq!(g.typed_line().map(|t| t.2), Some(false));
+        // The command runs: nothing is being typed, and a report now is refused.
+        feed(&mut g, "\x1b]133;C\x07\r\n");
+        assert_eq!(g.typed_line(), None);
+        feed(&mut g, "\x1b]6973;L;2;rm -rf\x07");
+        assert_eq!(g.typed, None, "a running program can't make up a command line");
+        // Bad escapes and control characters are refused.
+        feed(&mut g, "\x1b]133;A\x07$ \x1b]133;B\x07");
+        feed(&mut g, "\x1b]6973;L;1;a%zz\x07");
+        assert_eq!(g.typed, None);
+        feed(&mut g, "\x1b]6973;L;1;a%1bb\x07");
+        assert_eq!(g.typed, None);
+        feed(&mut g, "\x1b]6973;L;99;h%C3%A9\x07");
+        assert_eq!(g.typed, Some(("hé".into(), 2)), "the cursor kept inside the line");
+        feed(&mut g, "\x1b]6973;P;zsh-autosuggestions,fzf-tab\x07");
+        assert_eq!(g.shell_plugins, Some(vec!["zsh-autosuggestions".into(), "fzf-tab".into()]));
+        // The alternate screen is never a prompt.
+        feed(&mut g, "\x1b[?1049h");
+        assert_eq!(g.typed_line(), None);
     }
 
     /// OSC 7, the shell's folder; OSC 133;A, prompts, kept as long as their lines.

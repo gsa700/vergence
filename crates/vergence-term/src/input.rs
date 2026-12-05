@@ -339,6 +339,24 @@ impl Terminal {
         if self.menu_input(input, window) {
             return;
         }
+        // A click on a suggestion takes it (suggest.rs).
+        if let Input::Button { button: Button::Left, pressed: true, x, y, .. } = input
+            && let Some((left, top, row_h, w)) = self.suggest.drawn
+            && *x >= left
+            && *x < left + w
+            && *y >= top
+        {
+            let shown = self.suggest.items.len().saturating_sub(self.suggest.first).min(crate::suggest::ROWS);
+            let n = ((*y - top) / row_h) as usize;
+            if n < shown {
+                if let Some(text) = self.suggest.take(Some(self.suggest.first + n))
+                    && let Some(session) = self.front_mut()
+                {
+                    session.pty.write(text.as_bytes());
+                }
+                return window.redraw();
+            }
+        }
         match input {
             // With something held, the pointer's moves are that thing's.
             Input::PointerMoved { x, y } if self.held.is_some() => match &self.held {
@@ -444,6 +462,35 @@ impl Terminal {
                     window.redraw();
                 }
                 let letter = |c: char| *key == c as u32 || *key == c.to_ascii_uppercase() as u32;
+                // The suggestion popup's keys (suggest.rs): Alt+Enter takes the chosen
+                // row and Alt+Up and Alt+Down choose, only while it shows; Esc hides it
+                // until the next word and still reaches the shell (vi mode needs it).
+                // After Tab the shell's own list is up: ours waits for another key.
+                if self.suggest.visible() && m.alt && !m.ctrl && !m.shift {
+                    match *key {
+                        // Return, or the keypad's Enter.
+                        sym::RETURN | 0xff8d => {
+                            if let Some(text) = self.suggest.take(None)
+                                && let Some(session) = self.front_mut()
+                            {
+                                session.pty.write(text.as_bytes());
+                            }
+                            return window.redraw();
+                        }
+                        sym::UP | sym::DOWN => {
+                            self.suggest.step(*key == sym::DOWN);
+                            return window.redraw();
+                        }
+                        _ => {}
+                    }
+                }
+                if *key == sym::ESCAPE && self.suggest.visible() {
+                    self.suggest.hide();
+                    window.redraw();
+                }
+                if !(0xffe1..=0xffee).contains(key) {
+                    self.suggest.after_tab = *key == sym::TAB && !m.ctrl;
+                }
                 // The terminal's own shortcuts: with Ctrl+Shift, so the shell keeps Ctrl+T and the rest.
                 // Ctrl+, : the terminal's settings, as every app's.
                 if m.ctrl && !m.alt && !m.shift && *key == 0x2c {

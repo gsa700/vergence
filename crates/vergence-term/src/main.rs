@@ -62,6 +62,7 @@ mod scrollbar;
 mod select;
 mod session;
 mod settings;
+mod suggest;
 mod tabs;
 #[allow(dead_code)]
 mod vt;
@@ -195,6 +196,10 @@ struct Terminal {
     text_blink_set: bool,
     /// A bell is heard as well as marked (the terminal's Bell sound).
     bell_sound: bool,
+    /// Suggestions as you type (suggest.rs): the setting as written, None
+    /// when it isn't (then on, unless the shell runs a suggestion plugin).
+    suggest_setting: Option<bool>,
+    suggest: suggest::Suggest,
     /// The desktop's Reduce motion: blinking text stays on.
     reduced_motion: bool,
     /// Text size for a while (app settings milestone 1): the font's size
@@ -365,6 +370,8 @@ impl Terminal {
             text_blink_set: false,
             reduced_motion: reduced_motion(&config("desktop.toml")),
             bell_sound: term_flag(&config("desktop.toml"), "bell-sound", false),
+            suggest_setting: suggest_setting(&config("desktop.toml")),
+            suggest: suggest::Suggest::default(),
             bar_style: vergence_ui::bar_style_setting(
                 &config("desktop.toml"),
                 "[terminal]",
@@ -687,6 +694,10 @@ impl App for Terminal {
     }
 
     fn woken(&mut self, window: &mut Window) {
+        // A command's options arrived: the popup is made again.
+        if self.suggest.fresh() {
+            window.redraw();
+        }
         // Blinking text was drawn: its next turn.
         if std::mem::take(&mut self.text_blink_seen) && !self.text_blink_set {
             self.text_blink_set = true;
@@ -725,6 +736,7 @@ impl App for Terminal {
             grid::set_scrollback(scrollback_of(&desktop));
             self.reduced_motion = reduced_motion(&desktop);
             self.bell_sound = term_flag(&desktop, "bell-sound", false);
+            self.suggest_setting = suggest_setting(&desktop);
             set_scroll_on_output(&desktop);
             if self.blink && self.focused {
                 window.wake_after(TIMER_BLINK, BLINK);
@@ -840,6 +852,11 @@ fn bell_samples(rate: u32) -> Vec<i16> {
 }
 
 /// The desktop's Reduce motion (`[appearance] reduced-motion`).
+/// The suggestions' switch as written in `[terminal]`, if it is.
+fn suggest_setting(desktop: &str) -> Option<bool> {
+    vergence_ui::table_value(desktop, "[terminal]", "suggest").map(|v| v == "true")
+}
+
 fn reduced_motion(desktop: &str) -> bool {
     vergence_ui::table_value(desktop, "[appearance]", "reduced-motion").is_some_and(|v| v == "true")
 }

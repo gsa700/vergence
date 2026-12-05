@@ -267,11 +267,26 @@ typeset -U path
 typeset -g _vg_conf_mtime=0 _vg_ran_command=0
 [[ -e $VG_CONF ]] && zstat -A _vg_conf_mtime +mtime -- $VG_CONF 2>/dev/null
 
-_vg_urlencode() {
+# Percent-encoding, a byte at a time (so é is %C3%A9): every character of $1
+# not in the bracket set $2 becomes %XX. In REPLY.
+_vg_pct() {
   emulate -L zsh
-  setopt extendedglob
-  REPLY=${1//(#b)([^A-Za-z0-9\/._~-])/%${(l:2::0:)$(( [##16] #match[1] ))}}
+  setopt nomultibyte
+  local keep=$2 out= c h
+  local -i i
+  for (( i = 1; i <= $#1; i++ )); do
+    c=${1[i]}
+    if [[ $c == [$~keep] ]]; then
+      out+=$c
+    else
+      printf -v h '%%%02X' "'$c"
+      out+=$h
+    fi
+  done
+  REPLY=$out
 }
+
+_vg_urlencode() { _vg_pct "$1" 'A-Za-z0-9/._~-' }
 
 _vg_precmd() {
   local st=$?
@@ -308,6 +323,37 @@ _vg_preexec() {
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd  _vg_precmd
 add-zsh-hook preexec _vg_preexec
+
+# ---- The line report, for Terminal's suggestions ---------------------------
+# Terminal suggests a command's options as you type, and needs the line and
+# the cursor's place in it: sent on each redraw in Terminal's own OSC 6973
+# (control characters, % and ; percent-encoded). Terminal takes it only
+# while at a prompt and never edits the line: a suggestion it accepts is sent
+# back as typed keys. add-zle-hook-widget sits beside other plugins' hooks.
+if [[ $TERM_PROGRAM == vergence-term ]]; then
+  _vg_line_report() {
+    _vg_is_yes terminal.integration || return 0
+    _vg_pct "$BUFFER" '^[:cntrl:]%;'
+    print -n "\e]6973;L;$CURSOR;$REPLY\a"
+  }
+  _vg_line_done() {
+    _vg_is_yes terminal.integration || return 0
+    print -n "\e]6973;E\a"
+  }
+  # Suggestion plugins already running: Terminal's own stay out of their way.
+  _vg_plugins_report() {
+    _vg_is_yes terminal.integration || return 0
+    local -a found
+    (( $+functions[_zsh_autosuggest_start] )) && found+=(zsh-autosuggestions)
+    (( $+functions[fzf-tab-complete] )) && found+=(fzf-tab)
+    (( ${#${(M)${(k)functions}:#.autocomplete*}} )) && found+=(zsh-autocomplete)
+    print -n "\e]6973;P;${(j:,:)found}\a"
+  }
+  autoload -Uz add-zle-hook-widget
+  add-zle-hook-widget line-pre-redraw _vg_line_report
+  add-zle-hook-widget line-finish _vg_line_done
+  add-zsh-hook precmd _vg_plugins_report
+fi
 
 # ---- Welcome (off by default) ---------------------------------------------
 # fortune can be installed with no fortune files (FreeBSD base): show nothing then.

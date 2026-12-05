@@ -2364,6 +2364,10 @@ name = "vergence-net"
 version = "0.5.0"
 
 [[package]]
+name = "vergence-options"
+version = "0.5.0"
+
+[[package]]
 name = "vergence-pdf"
 version = "0.5.0"
 dependencies = [
@@ -2558,6 +2562,7 @@ version = "0.8.0"
 dependencies = [
  "base64",
  "vergence-look",
+ "vergence-options",
  "vergence-render",
  "vergence-scene",
  "vergence-sound",

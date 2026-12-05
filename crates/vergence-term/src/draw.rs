@@ -214,6 +214,35 @@ impl Terminal {
             };
             self.text_blink_seen |= draw_pane(&mut scene, fonts, &mut numbers, s, *area, &look) && !self.reduced_motion;
         }
+        // Suggestions as you type, by the cursor of the pane with the keys (suggest.rs).
+        self.suggest.drawn = None;
+        if let Some((id, area)) = panes.iter().find(|(id, _)| *id == tab.active)
+            && let Some(session) = tab.session(*id)
+        {
+            let s = lock(&session.screen);
+            let plugins = s.grid.shell_plugins.as_ref().is_some_and(|p| !p.is_empty());
+            let on = self.focused && self.suggest_setting.unwrap_or(!plugins) && s.scroll == 0 && s.selection.is_none();
+            let typed = if on { s.grid.typed_line().map(|(line, cursor, _)| (line, cursor)) } else { None };
+            let (cx, cy) = (s.grid.cx, s.grid.cy);
+            // The shell's folder, for file names: this machine's only.
+            let folder = s
+                .grid
+                .folder
+                .as_ref()
+                .and_then(|(host, path)| crate::program::local_folder(host, path, &crate::program::hostname()))
+                .map(std::path::PathBuf::from);
+            drop(s);
+            let waker = self.waker.clone();
+            self.suggest.follow(typed, folder.as_deref(), move || {
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            });
+            if self.suggest.visible() {
+                let at = (area.x + PAD + cx as f32 * cw, area.y + PAD + cy as f32 * ch);
+                self.suggest.drawn = Some(draw_suggestions(&mut scene, fonts, &self.suggest, p, mt, size, at, *area));
+            }
+        }
         // The lines between panes; the one held, in the accent.
         for d in &dividers {
             let held = matches!(&self.held, Some(Held::Divider(path)) if *path == d.path);
@@ -262,6 +291,96 @@ impl Terminal {
         }
         scene
     }
+}
+
+/// A color a share of the way from `a` to `b`.
+fn mix(a: Color, b: Color, share: f32) -> Color {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * share).round() as u8;
+    Color::rgb(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b))
+}
+
+/// The suggestion popup: under the cursor's cell, its left edge at the word
+/// being typed, above the cursor where there's no room below; each row an
+/// option's spellings, its argument dim, and what it does dimmer. Returns
+/// where its rows are, for clicks: (left, top, row height, width).
+#[allow(clippy::too_many_arguments)]
+fn draw_suggestions(
+    scene: &mut Scene,
+    fonts: &mut Fonts,
+    sg: &crate::suggest::Suggest,
+    p: &Palette,
+    mt: &Metrics,
+    size: f32,
+    cursor: (f32, f32),
+    area: Rect,
+) -> (f32, f32, f32, f32) {
+    let (cw, ch) = (mt.cell_w, mt.cell_h);
+    let rows: Vec<&crate::suggest::Item> = sg.items.iter().skip(sg.first).take(crate::suggest::ROWS).collect();
+    let row_h = (ch * 1.3).round();
+    let pad = (cw * 0.8).round();
+    // Columns in cells (the terminal's font is monospaced): the label and its
+    // argument, then what it does, cut to fit.
+    let label_of =
+        |i: &crate::suggest::Item| if i.arg.is_empty() { i.label.clone() } else { format!("{} {}", i.label, i.arg) };
+    let label_cells = rows.iter().map(|i| label_of(i).chars().count()).max().unwrap_or(0).min(40);
+    let most = (((area.w - 2.0 * PAD) / cw).floor() as usize).saturating_sub(4).max(20);
+    let about_cells = rows
+        .iter()
+        .map(|i| i.about.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(most.saturating_sub(label_cells + 3))
+        .min(60);
+    let cells = label_cells + if about_cells > 0 { 3 + about_cells } else { 0 };
+    let w = cells as f32 * cw + 2.0 * pad;
+    let h = rows.len() as f32 * row_h + pad;
+    let typed = sg.context.as_ref().map(|c| c.word.chars().count()).unwrap_or(0);
+    let x = (cursor.0 - typed as f32 * cw - pad).clamp(area.x, (area.x + area.w - w).max(area.x));
+    let below = cursor.1 + ch + 2.0;
+    let y = if below + h <= area.y + area.h { below } else { (cursor.1 - h - 2.0).max(area.y) };
+    let ground = mix(p.bg, p.fg, 0.08);
+    scene.fill_rounded(Rect::new(x, y, w, h), 6.0, ground);
+    scene.stroke(Rect::new(x, y, w, h), 6.0, 1.0, Color::rgba(p.fg.r, p.fg.g, p.fg.b, 60));
+    let dim = mix(ground, p.fg, 0.55);
+    let top = y + pad / 2.0;
+    for (n, item) in rows.iter().enumerate() {
+        let ry = top + n as f32 * row_h;
+        if sg.first + n == sg.chosen {
+            scene.fill_rounded(
+                Rect::new(x + 3.0, ry, w - 6.0, row_h),
+                4.0,
+                Color::rgba(p.accent.r, p.accent.g, p.accent.b, 90),
+            );
+        }
+        let base = (ry + (row_h - ch) / 2.0 + mt.baseline).round();
+        let cut = |t: &str, n: usize| {
+            if t.chars().count() > n {
+                format!("{}…", t.chars().take(n.saturating_sub(1)).collect::<String>())
+            } else {
+                t.to_string()
+            }
+        };
+        let label = cut(&item.label, label_cells);
+        vergence_render::text(scene, fonts, mt.regular, size, p.fg, Point::new(x + pad, base), &label);
+        if !item.arg.is_empty() && label.chars().count() < label_cells {
+            let ax = x + pad + (label.chars().count() + 1) as f32 * cw;
+            let arg = cut(&item.arg, label_cells - label.chars().count() - 1);
+            vergence_render::text(scene, fonts, mt.italic, size, dim, Point::new(ax, base), &arg);
+        }
+        if about_cells > 0 {
+            let ax = x + pad + (label_cells + 3) as f32 * cw;
+            vergence_render::text(
+                scene,
+                fonts,
+                mt.regular,
+                size,
+                dim,
+                Point::new(ax, base),
+                &cut(&item.about, about_cells),
+            );
+        }
+    }
+    (x, top, row_h, w)
 }
 
 /// The scene's number for a face, given once in a frame.

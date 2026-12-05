@@ -33,6 +33,17 @@ sync.
   styled and colored underlines, blink, the bell, links (OSC 8 and
   addresses, Ctrl+click), the kitty keyboard protocol, cursor shapes,
   titles kept and put back, sizes in pixels.
+- **Suggestions as you type** (completion milestone 1): Terminal shows a
+  command's options by the cursor, read from its man page (mdoc and man(7):
+  84% of the pages that have options) or, for packaged programs, a guarded
+  `--help` (vergence-options); an option's argument gets values of its kind
+  (files, processes, signals, hosts, users, packages). It sits on top of the
+  shell: Alt+Enter takes a suggestion, and Tab, Enter and the arrows stay
+  the shell's. Vergence's zsh setup reports the line as it's edited (OSC
+  6973); other shells are read off the screen. A switch in Terminal's
+  settings, off by default where the shell already runs a suggestion plugin.
+  The zsh setup's folder report (OSC 7) now encodes spaces and accents
+  correctly, so new tabs open in such folders.
 - **Emoji and every script** (terminal emoji milestone 1): grapheme
   clusters with widths from Unicode 18's own tables, color emoji (an
   emoji's sequence one glyph, in both renderers), the CJK and emoji fonts

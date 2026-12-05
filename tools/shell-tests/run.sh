@@ -55,6 +55,10 @@ EOF
     zsh-plain)
         printf '%s\n' "$zsrc" > "$h/.zshrc"
         ;;
+    zsh-line-report)
+        # Inside Terminal (its TERM_PROGRAM), with a suggestion plugin of theirs loaded.
+        printf '%s\n' 'export TERM_PROGRAM=vergence-term' '_zsh_autosuggest_start() { :; }' "$zsrc" > "$h/.zshrc"
+        ;;
     bash-theirs-stay)
         # A long, unlimited history, and the loading line at the end.
         seq 1 80000 | sed 's/^/echo /' > "$h/.bash_history"
