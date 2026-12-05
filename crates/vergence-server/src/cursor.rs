@@ -136,11 +136,24 @@ impl Pointer {
         // points, and its pixels exactly as Smithay will place that size on this
         // output, so the buffer is shown 1:1.
         let points_per_px = self.size as f64 / first.size as f64;
-        let logical: Size<i32, Logical> = (
+        let mut logical: Size<i32, Logical> = (
             ((first.width as f64 * points_per_px).round() as i32).max(1),
             ((first.height as f64 * points_per_px).round() as i32).max(1),
         )
             .into();
+        // No larger than the display's cursor plane takes (a Raspberry Pi's
+        // vc4: 64x64, where 24 points at 300% are 72 pixels): a pointer that
+        // doesn't fit is drawn into every frame, and each move waits for one.
+        // Whole points, so it stays 1:1.
+        let fits = (max_cursor_px() as f64 / scale).floor() as i32;
+        let longest = logical.w.max(logical.h);
+        if fits >= 1 && longest > fits {
+            logical = (
+                ((logical.w as f64 * fits as f64 / longest as f64).floor() as i32).max(1),
+                ((logical.h as f64 * fits as f64 / longest as f64).floor() as i32).max(1),
+            )
+                .into();
+        }
         let px = logical.to_f64().to_physical(scale);
         let (pw, ph) = ((px.w.round() as i32).max(1), (px.h.round() as i32).max(1));
         let hot: Point<f64, Physical> =
@@ -367,4 +380,17 @@ mod tests {
         assert_eq!(out.len(), 26 * 26 * 4);
         assert!(out.iter().all(|&v| v == 255), "a uniform image stays uniform at a fractional factor");
     }
+}
+
+/// The largest pointer, in pixels, the display's cursor plane takes (its
+/// DRM cursor size); none known: no limit.
+static MAX_CURSOR_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Set once the display GPU is open (drm.rs).
+pub fn set_max_cursor_px(px: u32) {
+    MAX_CURSOR_PX.store(px.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn max_cursor_px() -> u32 {
+    MAX_CURSOR_PX.load(std::sync::atomic::Ordering::Relaxed)
 }

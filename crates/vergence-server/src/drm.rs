@@ -131,6 +131,8 @@ struct Device {
 }
 
 struct Surface {
+    /// Where its frames' time goes (VERGENCE_FRAME_TIMES).
+    times: FrameTimes,
     output: Output,
     /// How its frames get out: to a monitor's connector, or (headless
     /// milestone 1) nowhere but memory.
@@ -352,6 +354,85 @@ pub struct Backend {
     refused: u32,
 }
 
+/// A report every 2 s per screen of where its frames' time goes (building
+/// the scene, rendering it), how many elements, and whether the pointer rode
+/// the cursor plane; for measuring on slow GPUs. On with VERGENCE_FRAME_TIMES,
+/// or while `$XDG_RUNTIME_DIR/vergence-frame-times` exists (looked for once a
+/// second), so a running session can be measured.
+fn frame_times_on() -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static FILE: AtomicBool = AtomicBool::new(false);
+    static LOOKED: AtomicU64 = AtomicU64::new(0);
+    if *ENV.get_or_init(|| std::env::var_os("VERGENCE_FRAME_TIMES").is_some()) {
+        return true;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if LOOKED.swap(now, Ordering::Relaxed) != now {
+        let on = std::env::var_os("XDG_RUNTIME_DIR")
+            .is_some_and(|d| std::path::Path::new(&d).join("vergence-frame-times").exists());
+        FILE.store(on, Ordering::Relaxed);
+    }
+    FILE.load(Ordering::Relaxed)
+}
+
+/// A screen's frame times since its last report.
+#[derive(Default)]
+struct FrameTimes {
+    since: Option<std::time::Instant>,
+    frames: u32,
+    shown: u32,
+    build_us: u64,
+    build_max_us: u64,
+    render_us: u64,
+    render_max_us: u64,
+    elements: usize,
+    cursor_plane: u32,
+    cursor_drawn: u32,
+}
+
+impl FrameTimes {
+    fn add(&mut self, build: Duration, render: Duration, elements: usize, cursor_plane: Option<bool>, shown: bool) {
+        let (b, r) = (build.as_micros() as u64, render.as_micros() as u64);
+        self.since.get_or_insert_with(std::time::Instant::now);
+        self.frames += 1;
+        self.shown += u32::from(shown);
+        self.build_us += b;
+        self.build_max_us = self.build_max_us.max(b);
+        self.render_us += r;
+        self.render_max_us = self.render_max_us.max(r);
+        self.elements = self.elements.max(elements);
+        match cursor_plane {
+            Some(true) => self.cursor_plane += 1,
+            Some(false) => self.cursor_drawn += 1,
+            None => {}
+        }
+    }
+
+    fn report(&mut self, name: &str) {
+        let Some(since) = self.since else { return };
+        if since.elapsed() < Duration::from_secs(2) || self.frames == 0 {
+            return;
+        }
+        let n = self.frames as u64;
+        tracing::info!(
+            "frames {name}: {} looked, {} shown in {:.1} s; build avg {:.1} max {:.1} ms; render avg {:.1} max {:.1} ms; \
+             up to {} elements; pointer on the cursor plane {} of {}",
+            self.frames,
+            self.shown,
+            since.elapsed().as_secs_f64(),
+            self.build_us as f64 / n as f64 / 1000.0,
+            self.build_max_us as f64 / 1000.0,
+            self.render_us as f64 / n as f64 / 1000.0,
+            self.render_max_us as f64 / 1000.0,
+            self.elements,
+            self.cursor_plane,
+            self.cursor_plane + self.cursor_drawn,
+        );
+        *self = FrameTimes::default();
+    }
+}
+
 /// Page flips refused in a row before the displays are set up again.
 const FLIPS_REFUSED: u32 = 5;
 
@@ -360,7 +441,13 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
     let seat = session.seat();
     tracing::info!("seat {seat}");
 
-    let path = primary_gpu(&seat)?.or_else(|| all_gpus(&seat).ok()?.into_iter().next()).ok_or("no GPU")?;
+    // The boot GPU, unless it has no display connectors at all (a render-only
+    // GPU: with no boot GPU the lookup falls back to the first, on a
+    // Raspberry Pi its v3d); then the GPU the screens hang off.
+    let path = primary_gpu(&seat)?
+        .filter(|p| has_connectors(p))
+        .or_else(|| display_gpu(all_gpus(&seat).ok()?))
+        .ok_or("no GPU")?;
     let node = DrmNode::from_path(&path)?;
     tracing::info!("GPU {} ({:?}, render node {:?})", path.display(), node.ty(), node.node_with_type(NodeType::Render));
 
@@ -369,6 +456,10 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let (drm, drm_notifier) = DrmDevice::new(fd.clone(), true)?;
     let gbm = GbmDevice::new(fd)?;
+    // The pointer fits the cursor plane, so moving it needs no frame.
+    let (cw, ch) = drm.cursor_size().into();
+    crate::cursor::set_max_cursor_px(cw.min(ch));
+    tracing::info!("pointer: the cursor plane takes up to {cw}x{ch} px");
 
     let display = unsafe { EGLDisplay::new(gbm.clone())? };
     let context = EGLContext::new(&display)?;
@@ -385,7 +476,14 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
     // the GPU and hand their buffers over without a copy. Without it Xwayland fell
     // back to software and AlbumWall managed ~4 frames a second at 3.28.
     // The feedback names the render node: Mesa opens the device by its number.
-    let render_node = node.node_with_type(NodeType::Render).and_then(|r| r.ok()).unwrap_or(node);
+    // A display-only chip (a Raspberry Pi's vc4, most ARM boards') has no
+    // render node: apps draw on the GPU that renders for it (Mesa pairs the
+    // two for our own drawing), the seat's other render node.
+    let render_node = node
+        .node_with_type(NodeType::Render)
+        .and_then(|r| r.ok())
+        .or_else(|| other_render_node(&seat, &path))
+        .unwrap_or(node);
     match smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(render_node.dev_id(), renderer.dmabuf_formats()).build()
     {
         Ok(feedback) => {
@@ -1176,6 +1274,7 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
             vrr_on: None,
             idle: false,
             renders: 0,
+            times: FrameTimes::default(),
             by_watchdog: false,
             unannounced_logged: None,
         },
@@ -1414,6 +1513,7 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     let scale = s.scale;
     // The magnifier follows the pointer that moved (zoom.rs).
     state.zoom_pointer(pointer_at);
+    let t_build = std::time::Instant::now();
     let front = screen_elements(state, &mut b.renderer, &output, geo, scale, pointer_at);
     let elements: Vec<OutputElements> = match state.zoom_here(geo) {
         None => front
@@ -1488,19 +1588,29 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
     if s.vrr_capable {
         s.follow_vrr(state.fullscreen_on(geo));
     }
+    let built = t_build.elapsed();
+    let t_render = std::time::Instant::now();
+    let mut on_cursor_plane = None;
     let outcome = if crtc.0 == MEMORY {
         memory_frame(&mut b.renderer, s, &elements, clear)
     } else if crtc.0 == 0 {
         match s.drm() {
             Some(out) => out
                 .render_frame(&mut b.renderer, &elements, clear, scanout_flags())
-                .map(|r| if r.is_empty { Relayed::Nothing } else { Relayed::Shown })
+                .map(|r| {
+                    on_cursor_plane = Some(r.cursor_element.is_some());
+                    if r.is_empty { Relayed::Nothing } else { Relayed::Shown }
+                })
                 .map_err(|e| format!("{e:?}")),
             None => Err("not a monitor".to_string()),
         }
     } else {
         relay_frame(&mut b.renderer, b.devices[crtc.0].renderer.as_mut(), s, &elements, clear)
     };
+    if frame_times_on() {
+        s.times.add(built, t_render.elapsed(), elements.len(), on_cursor_plane, matches!(outcome, Ok(Relayed::Shown)));
+        s.times.report(&s.connector);
+    }
     // A relay turn that only looked whether the copy may start is no frame:
     // windows are not asked for their next one then (asking on every 3 ms look
     // had glmark2 drawing ~110 frames a second for a 60 Hz screen).
@@ -1930,6 +2040,33 @@ fn watchdog(event_loop: &mut EventLoop<Server>) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+/// Whether a GPU has display connectors at all (plugged or not): sysfs's
+/// `cardN-<connector>` entries. A render-only GPU has none.
+fn has_connectors(p: &std::path::Path) -> bool {
+    let Some(card) = p.file_name().and_then(|n| n.to_str()) else { return false };
+    std::fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name().to_str().is_some_and(|n| n.strip_prefix(card).is_some_and(|rest| rest.starts_with('-'))))
+}
+
+/// The GPU the screens hang off when the boot GPU can't be it (ARM boards):
+/// the first with display connectors.
+fn display_gpu(paths: Vec<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    paths.iter().find(|p| has_connectors(p)).or(paths.first()).cloned()
+}
+
+/// Another GPU's render node on the seat, for a display GPU without one.
+fn other_render_node(seat: &str, display: &std::path::Path) -> Option<smithay::backend::drm::DrmNode> {
+    all_gpus(seat)
+        .ok()?
+        .into_iter()
+        .filter(|p| p != display)
+        .filter_map(|p| DrmNode::from_path(&p).ok())
+        .find_map(|n| n.node_with_type(NodeType::Render).and_then(|r| r.ok()))
+}
+
 /// The render node the screens are drawn with, told to everything the session
 /// starts (vergence_protocol::RENDER_NODE_ENV): our apps and the web view drew
 /// on the first GPU listed, a laptop's NVIDIA card before its Intel GPU, and
@@ -2089,6 +2226,7 @@ pub fn add_memory_screen(
             vrr_on: None,
             idle: false,
             renders: 0,
+            times: FrameTimes::default(),
             by_watchdog: false,
             unannounced_logged: None,
         },

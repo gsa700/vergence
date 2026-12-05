@@ -911,7 +911,7 @@ impl Server {
         self.redraw_in_ms(crate::wake::until_next_step(secs.max(0) as u128 * 1000, 60_000));
         // As the person's clock shows time (the dock's: 24-hour or AM/PM).
         let time = vergence_shell::tiles::time_text(local.hour, local.min, crate::tiles::clock_look().h24);
-        let user = std::env::var("USER").unwrap_or_default();
+        let user = own_name();
         let dots = self.lock.field.as_ref().map_or(0, |f| f.chars());
         let paused = self.lock_pause_left();
         let shown = if self.lock.echo {
@@ -1037,4 +1037,46 @@ impl Server {
 fn color_accent() -> Color {
     let a = vergence_look::ACCENT;
     Color::rgb(a.0, a.1, a.2)
+}
+
+/// The person's name as the login screen shows it: their account's full name
+/// (/etc/passwd), else the login name. Read once.
+fn own_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        unsafe extern "C" {
+            fn getuid() -> u32;
+        }
+        // SAFETY: no arguments, never fails.
+        let uid = unsafe { getuid() };
+        let login = std::env::var("USER").unwrap_or_default();
+        let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+        full_name_in(&passwd, uid).unwrap_or(login)
+    })
+    .clone()
+}
+
+/// The full name of account `uid` in a passwd file, if it has one.
+fn full_name_in(passwd: &str, uid: u32) -> Option<String> {
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        if f.len() < 7 || f[2].parse::<u32>().ok()? != uid {
+            return None;
+        }
+        let gecos = f[4].split(',').next().unwrap_or("").trim();
+        Some(if gecos.is_empty() { f[0].to_string() } else { gecos.to_string() })
+    })
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::full_name_in;
+
+    #[test]
+    fn the_same_name_as_the_login_screen() {
+        let passwd = "root:x:0:0:root:/root:/bin/sh\nann:x:1000:1000:Ann Lee,,,:/home/ann:/bin/zsh\nbo:x:1001:1001::/home/bo:/bin/sh\n";
+        assert_eq!(full_name_in(passwd, 1000).as_deref(), Some("Ann Lee"));
+        assert_eq!(full_name_in(passwd, 1001).as_deref(), Some("bo"), "no full name: the login name");
+        assert_eq!(full_name_in(passwd, 1002), None);
+    }
 }
