@@ -333,11 +333,36 @@ impl Server {
         self.input.surfaces.get(&sid).cloned()
     }
 
+    /// Whether a window's own pointer shapes show: only the active window's
+    /// (and its dialogs' and popups'), as on macOS. The pointer passing over
+    /// windows in the background keeps the arrow: no edge arrows, no text
+    /// beam, no flicker of shapes it isn't going to use (and each new shape
+    /// costs the display a new cursor image).
+    pub(crate) fn shapes_shown(&self, id: WinId) -> bool {
+        let Some(active_id) = self.input.seat.keyboard_focus() else { return false };
+        if id == active_id {
+            return true;
+        }
+        let (Some(active), Some(mut w)) = (self.input.window(active_id), self.input.window(id)) else { return false };
+        // A dialog or popup of the active window, however deep.
+        for _ in 0..8 {
+            match self.window_style(&w).parent {
+                Some(p) if p == active => return true,
+                Some(p) => w = p,
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// The pointer's picture for what it is on: a window edge's arrows, a
-    /// native window's own shape; a Wayland surface sets its own.
+    /// native window's own shape; a Wayland surface sets its own. A window
+    /// in the background: the arrow (`shapes_shown`).
     fn pointer_picture(&mut self, under: Option<Target>, pos: Point<f64, Logical>) {
         let icon = match under {
+            Some(Target::Surface(id, _)) if !self.shapes_shown(id) => CursorIcon::Default,
             Some(Target::Surface(..)) => return,
+            Some(Target::Server(Part::Edge(id, _))) if !self.shapes_shown(id) => CursorIcon::Default,
             Some(Target::Server(Part::Edge(_, e))) => crate::decor::edge_icon(e.into()),
             // Super+Shift+4: a crosshair for an area; for a window, a camera
             // the picker draws itself (capture.rs), the pointer hidden.
@@ -356,7 +381,7 @@ impl Server {
             Some(Target::Server(Part::Capture)) if self.bar_cursor(pos).is_some() => {
                 self.bar_cursor(pos).unwrap_or(CursorIcon::Default)
             }
-            Some(Target::Native(id)) => {
+            Some(Target::Native(id)) if self.shapes_shown(id) => {
                 self.input.wins.get(&id).and_then(|w| w.native()).map(|n| n.cursor()).unwrap_or(CursorIcon::Default)
             }
             _ => CursorIcon::Default,

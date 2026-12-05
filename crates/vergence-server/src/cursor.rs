@@ -59,7 +59,19 @@ pub struct Pointer {
     /// An animated shape's next frame comes in this long (from the last
     /// `elements`): the screen changes by itself then (wake.rs).
     pub next_frame: Option<Duration>,
+    /// The shape shown, and another asked for since when: a new shape is
+    /// shown once it has been asked for SETTLE (see `settled`).
+    shown: Option<CursorIcon>,
+    asked: Option<(CursorIcon, std::time::Instant)>,
 }
+
+/// How long a new shape must be asked for before it is shown. The pointer
+/// passing over a window's edge on its way somewhere asks for the resize
+/// shape and gives it up a moment later; each change of shape costs the
+/// display a new cursor image (slow on small GPUs: up to a tenth of a
+/// second on a Raspberry Pi 5), and the flicker shows nothing useful.
+/// Stopping on the edge shows it after this, too soon to notice.
+const SETTLE: Duration = Duration::from_millis(60);
 
 impl Pointer {
     /// The pointer in the desktop's cursor theme: settings.toml's
@@ -82,6 +94,8 @@ impl Pointer {
             sources: HashMap::new(),
             scaled: HashMap::new(),
             next_frame: None,
+            shown: None,
+            asked: None,
         }
     }
 
@@ -117,8 +131,37 @@ impl Pointer {
                     .map(Drawn::Surface)
                     .collect()
             }
-            CursorImageStatus::Named(icon) => self.themed(renderer, icon, at, scale, time),
+            CursorImageStatus::Named(icon) => {
+                let icon = self.settled(icon);
+                self.themed(renderer, icon, at, scale, time)
+            }
         }
+    }
+
+    /// The shape to show now for one asked for: the one shown until another
+    /// has been asked for SETTLE; a redraw then is arranged (`next_frame`).
+    fn settled(&mut self, icon: CursorIcon) -> CursorIcon {
+        let now = std::time::Instant::now();
+        let shown = *self.shown.get_or_insert(icon);
+        if icon == shown {
+            self.asked = None;
+            return icon;
+        }
+        let since = match self.asked {
+            Some((a, t)) if a == icon => t,
+            _ => {
+                self.asked = Some((icon, now));
+                now
+            }
+        };
+        let held = now.duration_since(since);
+        if held >= SETTLE {
+            (self.shown, self.asked) = (Some(icon), None);
+            return icon;
+        }
+        let left = SETTLE - held;
+        self.next_frame = Some(self.next_frame.map_or(left, |n| n.min(left)));
+        shown
     }
 
     fn themed(
@@ -182,7 +225,11 @@ impl Pointer {
                 .collect()
         });
         let frame = pick(frames, time);
-        self.next_frame = next_frame_in(frames, time);
+        // An animation's next frame, or a shape waiting to settle: the sooner.
+        self.next_frame = match (self.next_frame, next_frame_in(frames, time)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         // The whole buffer as the source: with only a size given, Smithay crops the
         // source to that size too (24x24 of 79x79 showed the arrow's top-left, enlarged).
         let whole = Rectangle::<f64, Logical>::from_size((pw as f64, ph as f64).into());

@@ -160,6 +160,10 @@ impl Seat {
             p.swallow(button);
             return;
         };
+        // Whether its window was the active one before this press: a window
+        // in the background is only brought forward by it (as on macOS: its
+        // edges show and resize nothing until it is active).
+        let was_active = t.window().is_some_and(|w| self.keyboard.focus == Some(w));
         if let Some(w) = t.window() {
             out.push(Out::Focus(w));
             self.keyboard.took(w);
@@ -185,7 +189,7 @@ impl Seat {
                     self.begin(Grab::Move { window: w, button }, out);
                 }
             }
-            Target::Server(Part::Edge(w, e)) if left => {
+            Target::Server(Part::Edge(w, e)) if left && was_active => {
                 self.begin(Grab::Resize { window: w, edges: Some(e), button }, out)
             }
             Target::Server(Part::Close(w)) if left => {
@@ -465,9 +469,17 @@ mod tests {
             vec![Out::Enter(close.unwrap()), Out::Focus(W1), Out::Close(W1)]
         );
         assert!(seat.button(BTN_LEFT, false, close, Default::default(), 1).is_empty());
+        // A background window's edge: the press only brings it forward; once
+        // it is the active window, its edge resizes it.
         let edge = Some(Target::Server(Part::Edge(W2, Edges::LEFT)));
+        let first = seat.button(BTN_LEFT, true, edge, Default::default(), 2);
         assert!(
-            seat.button(BTN_LEFT, true, edge, Default::default(), 2).contains(&Out::ResizeBegin(W2, Some(Edges::LEFT)))
+            first.contains(&Out::Focus(W2)) && !first.iter().any(|o| matches!(o, Out::ResizeBegin(..))),
+            "{first:?}"
+        );
+        seat.button(BTN_LEFT, false, edge, Default::default(), 3);
+        assert!(
+            seat.button(BTN_LEFT, true, edge, Default::default(), 4).contains(&Out::ResizeBegin(W2, Some(Edges::LEFT)))
         );
     }
 

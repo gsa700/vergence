@@ -38,6 +38,12 @@ impl SeatHandler for Server {
         if self.lock.on || self.elevating() || self.session_dialog.open {
             return;
         }
+        // A program in the background keeps the arrow (dispatch.rs shapes_shown).
+        if let Some(vergence_seat::Target::Surface(id, _)) = self.input.seat.pointer_focus()
+            && !self.shapes_shown(id)
+        {
+            return;
+        }
         self.pointer_image.status = image;
     }
 
