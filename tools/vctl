@@ -8,6 +8,34 @@
 # VCTL_SOCKET names one socket and nothing else is tried: a script driving a
 # nested server must never fall through to the session it runs in (a test
 # that did quit the real session).
+#
+# --help answers here and never reaches a session: a program that asks
+# `--help` of every command (Terminal's suggestions) must not drive one.
+case "$1" in
+-h | --help | help)
+    cat <<'USAGE'
+Usage: vctl <command> [arguments]
+Talk to a running Vergence session's control socket (tests and development).
+
+Commands (the main ones; the server's control.rs has the rest):
+  shot                 save a screenshot of every screen
+  windows              list the windows, in stacking order
+  tree                 print every native window's meaning tree
+  screen               the screens, and whether the session is locked
+  spawn <command>      start a program in the session
+  focus <i>            focus window i
+  move <i> <x> <y>     move window i
+  key <keys>           press keys in the focused window
+  gpus                 the GPUs and which draws each screen
+  restart              restart the session's server
+  quit                 end the session
+
+Environment:
+  VCTL_SOCKET          use this socket and no other
+USAGE
+    exit 0
+    ;;
+esac
 sock=
 if [ -n "$VCTL_SOCKET" ]; then
     [ -S "$VCTL_SOCKET" ] || { echo "no vergence-server control socket at $VCTL_SOCKET" >&2; exit 1; }

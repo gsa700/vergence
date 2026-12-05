@@ -467,6 +467,7 @@ of its entry file saying what it is for and where to start.
 | vergence-thumbs | Thumbnails by the freedesktop spec | `src/lib.rs` |
 | vergence-types | File types by name and first bytes; which app opens each | `src/lib.rs` |
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
+| vergence-options | A command's options from its man page or a guarded `--help`, kept per program | `src/lib.rs` |
 
 **System interfaces**
 

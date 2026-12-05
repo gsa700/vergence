@@ -1,0 +1,9 @@
+[package]
+name = "vergence-options"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A command's options, read from its man page or its --help: what each one is, what it takes, what it does"
+
+[dependencies]
