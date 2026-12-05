@@ -1,7 +1,10 @@
 # Working in this repository
 
 Vergence is a Rust desktop: its own display server, native protocol, toolkit
-and apps, Void Linux first and FreeBSD second. Start here:
+and apps, developed and tested on Linux (Void first; Debian and Raspberry Pi
+OS from source; x86-64 and arm64). FreeBSD is not tested now, but its code
+paths stay and must keep building in principle: never write "Linux only".
+Start here:
 
 - **README.md**: what it is. **ARCHITECTURE.md**: the map of the code.
   **STATUS.md**: where things stand. **docs/Vergence-Whitepaper.md**: the
@@ -17,10 +20,12 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
 
 ## Building and testing
 
-- `cargo test -q --workspace` on Linux and FreeBSD; `cargo fmt --all --
-  --check` clean; clippy on the crates you touch. Build and test into a
-  target directory of their own (`CARGO_TARGET_DIR=target-check`): a
-  rebuilt target/release under a running session can break it.
+- `cargo test -q --workspace` on Linux (x86-64; arm64 too for changes near
+  the platform: system calls, open flags, ioctls, seccomp, GPU choice);
+  `cargo fmt --all -- --check` clean; clippy on the crates you touch. Build
+  and test into a target directory of their own
+  (`CARGO_TARGET_DIR=target-check`): a rebuilt target/release under a
+  running session can break it.
 - After a new crate, dependency or version, commit Cargo.lock.
 - **What to test**: what a change reaches. `tools/lab/test-scope.py
   [--run] <host>` follows the crate graph from the changed files to the
@@ -70,10 +75,10 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
 
 ## GPU hangs: keep the evidence
 
-On FreeBSD with drm-kmod, a full-speed build or test run beside a live
-session can hang the GPU: run the tests there as `VERGENCE_NO_GPU=1 nice -n
-20 tools/test-guard.sh 480 -- cargo test -q --workspace -j 3` (the GPU
-tests skip). On any hang run `tools/gpu-report.sh [pid...]` before killing
+A full-speed build or test run beside a live session can starve it or (seen
+with FreeBSD's drm-kmod) hang the GPU: run the tests there as
+`VERGENCE_NO_GPU=1 nice -n 20 tools/test-guard.sh 480 -- cargo test -q
+--workspace -j 3` (the GPU tests skip). On any hang run `tools/gpu-report.sh [pid...]` before killing
 or rebooting, and keep the report.
 
 ## Working with the maintainer

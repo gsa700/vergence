@@ -2,10 +2,11 @@
 
 Vergence is a desktop written in Rust. It has its own display server, its own
 native protocol between that server and applications, its own toolkit, and a
-set of applications built on that toolkit. Void Linux is the main platform;
-FreeBSD is supported second. Other Wayland
-applications, and X11 applications through Xwayland, run beside the native
-ones.
+set of applications built on that toolkit. It is developed and tested on
+Linux, Void Linux first, on x86-64 and 64-bit ARM (Debian and Raspberry Pi OS
+from source, with systemd); the code keeps its FreeBSD paths, untested since
+December 2026. Other Wayland applications, and X11 applications through
+Xwayland, run beside the native ones.
 
 The design, and the reasons for it, are in
 [docs/Vergence-Whitepaper.md](docs/Vergence-Whitepaper.md). Its three
@@ -61,9 +62,9 @@ crate is for. Paths are relative to the repository root.
  .--------v----------.  .-------------------------v-----------------------.
  | vdm (root)        |  | confined helpers (libexec/vergence)             |
  | the only PAM      |  |  vergence-decode  vergence-pdf  vergence-hymie  |
- | caller; starts    |  |  vergence-hymie-aac  (Capsicum or seccomp)      |
- | sessions and the  |  | FreeBSD root helpers: media-eject,              |
- | login screen      |  |  sound-default                                  |
+ | caller; starts    |  |  vergence-hymie-aac  (seccomp; Capsicum on BSD) |
+ | sessions and the  |  |                                                 |
+ | login screen      |  |                                                 |
  '-------------------'  '-------------------------------------------------'
                  kernel: DRM/KMS, evdev, the GPU (EGL, GLES)
 ```
@@ -138,12 +139,18 @@ Files to open:
    vergence-scene's keyed wire form, written into a memfd and sent as
    `WinRequest::Scene`. Images inside it are kept by the server under keys,
    so a later scene can name them without sending them again.
-3. **The server draws it.** `scenes.rs` validates the scene, estimates its
-   cost and draws it with `vergence-render` on the GPU, at the scale of the
-   screen the window is on, into one of three buffers the window takes in
-   turn. A window that straddles two screens of different scales is drawn
-   again for the other screen, so both halves are sharp. Where there is no
-   GPU, the CPU reference renderer draws it.
+3. **The server draws it.** `scenes.rs` validates the scene and estimates
+   its cost; `scene_worker.rs` draws it on a thread of its own with
+   `vergence-render` on the GPU, at the scale of the screen the window is
+   on, into one of three buffers the window takes in turn, so a window being
+   drawn never holds up the compositor (it keeps the last picture until the
+   new one is done). Only what changed is drawn: `vergence_scene::changed`
+   compares the scene with the last one (a terminal grid cell by cell), the
+   buffer is drawn again only where it is owed anything, and the picture
+   carries what changed so the compositor redraws only that. A window that
+   straddles two screens of different scales is drawn again for the other
+   screen, so both halves are sharp. Where there is no GPU, the CPU
+   reference renderer draws it.
 4. **The server composites.** `decor.rs` builds each screen's list of
    elements front to back: windows, their bars and borders, the dock, menus
    and notifications. The bar is laid out and drawn from `vergence-bar`, the
@@ -159,7 +166,11 @@ Files to open:
    source marks the server changed, a screen with nothing new goes idle,
    and anything drawn from the clock in steps says when it next changes.
    A screen that can (FreeSync, Adaptive-Sync) changes its refresh to meet
-   the frames, for full-screen apps by default.
+   the frames, for full-screen apps by default. The pointer is shown on the
+   display's cursor plane where it fits, so moving it draws nothing.
+   `VERGENCE_FRAME_TIMES` (or a `vergence-frame-times` file in a running
+   session's runtime folder) logs where each screen's and each scene's time
+   goes, for measuring.
 
 Scenes are untrusted input. A scene over the cost budget, or too slow to
 draw, switches that window off scenes: the server sends `WinEvent::ScenesOff`
@@ -189,8 +200,8 @@ Files to open:
 
 ### Where input goes
 
-Devices come in through libinput and libseat (seatd on FreeBSD and Void;
-logind where it runs). From there:
+Devices come in through libinput and libseat (seatd on Void; logind where
+systemd runs, as on Debian). From there:
 
 1. `input.rs` takes each event. Keys go through the server's own xkb state
    (`keys.rs`); touch is mapped to its panel's screen (`touch.rs`); the
@@ -296,15 +307,15 @@ server parses them in their own process. Each kind has a helper program in
 
 The caller opens the file and hands it to the helper as standard input, so
 the helper needs no file system. Before it parses anything the helper calls
-`vergence_decode::confine`: on FreeBSD it enters Capsicum capability mode;
-on Linux it sets no-new-privileges and enters a seccomp filter. On both it
-closes every other descriptor and lowers its limits on CPU time, memory and
-open files. A crash or a hang in the helper is an error for the caller, not a
+`vergence_decode::confine`: on Linux it sets no-new-privileges and enters a
+seccomp filter (its system calls listed for x86-64 and arm64); the FreeBSD
+code enters Capsicum capability mode. Either way it closes every other
+descriptor and lowers its limits on CPU time, memory and open files. A crash or a hang in the helper is an error for the caller, not a
 crash.
 
-Two other helpers are small setuid programs on FreeBSD only: `media-eject`
-(vergence-media) unmounts a removable drive, and `sound-default`
-(vergence-sound) sets the default sound output. Each does one fixed thing.
+The FreeBSD code has two small setuid helpers, `media-eject` (vergence-media)
+and `sound-default` (vergence-sound), each doing one fixed thing; Linux has
+neither (udisks2 and the sound server do those jobs).
 
 Files to open:
 [crates/vergence-decode/src/lib.rs](crates/vergence-decode/src/lib.rs)

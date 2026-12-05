@@ -5,10 +5,12 @@ is in docs/<area>-milestone-N.md; the order of work and its reasons are in
 the whitepaper's §9 (docs/Vergence-Whitepaper.md); wishes and what comes
 after are in the roadmap.
 
-Vergence runs as the daily desktop on Void Linux and FreeBSD machines (Void
-first), Intel graphics first; NVIDIA works as a second GPU
-through Mesa; AMD is not tested yet; NVIDIA's own driver waits for explicit
-sync.
+Vergence runs as the daily desktop on Void Linux machines, Intel and AMD
+graphics through Mesa; NVIDIA works as a second GPU through Mesa, and
+NVIDIA's own driver waits for explicit sync. It also runs on a Raspberry Pi 5
+under Raspberry Pi OS (Debian, systemd, 64-bit ARM), built from source. It is
+developed and tested on Linux; FreeBSD was supported until December 2026 and
+is not tested now (its code paths remain; a port is welcome).
 
 ## In progress
 
@@ -17,7 +19,27 @@ sync.
   Left: the desk login taking the monitorless session onto the monitors,
   and full screen for every app (proposed).
 
-**Since v0.5.0** (lab builds 0.5.1pre1 to pre8, toward the next release):
+**Since v0.5.0** (lab builds 0.5.1pre1 to pre25, toward the next release):
+
+- **Performance** (performance milestone 1, steps 1-3, measured on a
+  Raspberry Pi 5 at 4K): the pointer on the display's cursor plane (moving
+  it costs no frame; its images were in a format the plane refused, on every
+  machine); a window's scene drawn only where it changed (a text cursor's
+  blink redraws a cell, not the window) and on a thread of its own, so a
+  window being drawn never holds up the pointer; the desktop no longer
+  redrawn for a pointer passing over it; a frame report for measuring
+  (`VERGENCE_FRAME_TIMES`, or a `vergence-frame-times` file in the runtime
+  folder of a running session).
+- **Pointer shapes and scroll bars:** only the active window (and its dialogs)
+  sets the pointer's shape, as on macOS; a new shape shows after 60 ms, a
+  scroll bar widens after 120 ms, so a pointer passing by changes nothing;
+  scroll bars narrow when the pointer leaves (Reader's now widens too).
+- **64-bit ARM and Debian**: Vergence builds and runs on a Raspberry Pi 5
+  under Raspberry Pi OS: install.sh's PAM and systemd setup for Debian, the
+  display GPU chosen by its connectors (the Pi shows with one chip and draws
+  with another), the helpers' seccomp lists and the open flags by processor
+  (on ARM, a link that should have been refused was followed: fixed).
+  Navigate is left out where no usable WebKit is found.
 
 - **App packages** (app packages milestone 1): the bus became a window of
   versions (bus version 59: the server takes programs from `bus::FLOOR` up,
@@ -71,7 +93,7 @@ sync.
   reprioritizing processes (another user's through the elevation prompt).
   The readings only root may read behind Advanced remain planned.
 - **Disks** (disks milestone 1, step 1): the disk utility's seeing part,
-  on Linux and FreeBSD, with ZFS pools.
+  with ZFS pools.
 - **Brightness** (brightness milestone 1): panels through vdm, external
   screens over DDC/CI, the brightness keys and a Display tile.
 - **Security passes** on the web service and on the rest of Vergence:
@@ -132,7 +154,7 @@ Every tag gets a GitHub Release.
    milestone's encoder. Answered (all leans); building.
 2. **The Vergence system** (live ISO milestone 1, answered): try Vergence
    live from a USB stick, our own installer on a Void base (LUKS2 root),
-   which also decides what a base install holds; then a FreeBSD port.
+   which also decides what a base install holds.
 3. **Disks**, the rest of milestone 1: health behind Advanced, erasing a
    stick, writing an image to one (FileView's "Write to USB drive…"), then
    burning one to a disc.
@@ -161,7 +183,7 @@ Every tag gets a GitHub Release.
 | Archives | FileView extracts archives (zip, tar.*, 7z, rar and more) and compresses to .zip, through libarchive in a confined helper; nothing written outside, links only inside | archive-milestone-1 |
 | Settings | Grouped pages, displays, input, Wi-Fi, energy, notifications, apps | settings-milestone-1, -2; app-settings-milestone-1 |
 | Sound | OSS, ALSA and the PulseAudio protocol: outputs, volume, playback streams | sound-milestone-1 |
-| Apps | Edit, FileView (tabs, sidebar, drives, disk images, the Space preview), Reader (PDF on our own engine), Close-Up, Terminal, Calculator, System Monitor, Force Quit, Screenshot | editor-, files-milestone-1..3, reader-, pdf-, tools-, screenshots-milestone-1 |
+| Apps | Edit, FileView (tabs, sidebar, drives, disk images, the Space preview), Navigate (the web browser), AlbumWall, Reader (PDF on our own engine), Close-Up, Terminal, Calculator, System Monitor, Disks, Force Quit, Screenshot | editor-, files-milestone-1..3, reader-, pdf-, tools-, screenshots-milestone-1 |
 | Drives | One drive list kept by the server, eject that lets a stick go | drives-milestone-1 |
 | Preview | Space's window shaped for what it shows; Hymie (WAV, FLAC, MP3, ALAC, AAC) in Rust | preview-milestone-1 |
 | The tree | One format, files split by part, comments that keep the why, these documents | tree-milestone-1 |
@@ -173,15 +195,6 @@ machine), look 1, VDM 1 (a YubiKey at the login screen, several monitors):
 each milestone doc lists what is left.
 
 ## Known issues
-
-- **On FreeBSD (UHD 630), a live session hangs the GPU when the workspace tests
-  run on the same machine** (drm-kmod "GPU HANG ... context reset" in vergence-server and
-  vergence-files right after two test runs, and when a new FileView met an
-  old server after an install without a restart): stretched textures, blank
-  windows. Run the tests there under tools/test-guard.sh; install a server
-  change only with a restart. To do: skip the GPU tests while a session
-  runs on the box; tools/lab/fetch-gpu-reports.sh looks in ~/gpu-reports
-  while tools/gpu-report.sh writes /root/gpu-reports (it found nothing).
 
 - **The dock's tiles are marked changed every frame** though their pixels
   stay the same (found by the remote view's damage: a 240x48
@@ -197,13 +210,11 @@ each milestone doc lists what is left.
 - **The HDMI/DisplayPort sound of a monitor is not offered** as an output yet
   where PipeWire picked the analog profile; choosing outputs later.
 
-- **A GPU reset leaves the screen white** (FreeBSD, UHD 630): when the
-  monitor was plugged into a session that had run a day without one, drm-kmod
-  reported repeated GPU hangs on the UHD 630 and reset the contexts of the
-  server and the desktop's icons; the server kept running but drew only
-  white until restarted. Two parts: the hang (drm-kmod; a report is kept)
-  and ours: the server does
-  not notice a lost GL context and rebuild its renderer.
+- **A GPU reset can leave the screen white**: once seen when a driver
+  reset the server's GL context after repeated GPU hangs (an Intel UHD 630
+  under FreeBSD's drm-kmod); the server kept running but drew only white
+  until restarted. Our part: the server does not notice every lost GL
+  context and rebuild its renderer.
 - **A lab tile can flood the log**: "vtile: more than 16 rows, 240
   chart values or 8 controls", thousands of lines a day from a tile script
   that sends too much (lab tiles are not in packages).
@@ -215,6 +226,6 @@ each milestone doc lists what is left.
 
 The drawer's filter field; a calendar in the clock's card; weather and
 system-log tiles; docks on several screens; explicit sync and NVIDIA's own
-driver (whitepaper §8.3); AMD testing (a Ryzen mini PC is on the wish list);
-the rest of Smithay's replacement (docs/borrowed-review.md); connecting to servers
-from FileView; packages.
+driver (whitepaper §8.3); the rest of Smithay's replacement
+(docs/borrowed-review.md); connecting to servers from FileView; packages for
+other distributions (Debian and Raspberry Pi OS build from source today).

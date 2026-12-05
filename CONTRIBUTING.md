@@ -7,13 +7,19 @@ is how to build it, run it, test it, and the rules the code keeps.
 
 ## Platforms
 
-Void Linux (glibc) first, FreeBSD second. Void defines what a feature is; on FreeBSD it builds, is
-tested, and uses the equivalents where they exist. Vergence installs on top
-of a stock system set up by its own installer: disk layout, encryption and
-backups are the system's business, not ours. Other systems may be ported by
-those who use them. Keep one platform's interfaces (udev, /sys, systemd,
-logind; devd, sysctl) out of the core: where the platforms must differ, say
-so in the code and the docs.
+Developed and tested on Linux: Void Linux (glibc) first, on x86-64 and
+64-bit ARM; Debian-family systems (Debian, Raspberry Pi OS, Ubuntu, with
+systemd) from source. Void defines what a feature is; elsewhere it builds,
+is tested where a machine runs it, and uses the equivalents where they exist.
+Vergence installs on top of a stock system set up by its own installer: disk
+layout, encryption and backups are the system's business, not ours. FreeBSD
+was supported until December 2026 and is not tested now; its code paths stay,
+and the license is dual so the BSDs can carry Vergence: a port is welcome, as
+are ports to other systems by those who use them. Keep one platform's
+interfaces (udev, /sys, systemd, logind; devd, sysctl) out of the core: where
+the platforms must differ, say so in the code and the docs. Code that names
+numbers the kernel defines (open flags, ioctls, system calls) chooses them by
+processor as well as by system: they differ between x86 and ARM.
 
 ## Build
 
@@ -22,10 +28,6 @@ the system's graphics stack (DRM/KMS, GBM, EGL and OpenGL ES through Mesa),
 libinput, xkbcommon and seatd (or logind). The packages, as the project's
 own machines have them:
 
-- **FreeBSD:** `pkg install git pkgconf drm-kmod libdrm libinput libudev-devd
-  libxkbcommon mesa-libs mesa-dri seatd wayland wayland-protocols`, plus
-  `xwayland` for X11 programs; load the GPU's driver at boot
-  (`kld_list="i915kms"` in rc.conf for Intel) and enable seatd.
 - **Void:** `xbps-install git rust cargo pkg-config libinput-devel
   libxkbcommon-devel libseat-devel libgbm-devel libdrm-devel
   eudev-libudev-devel wayland-devel wayland-protocols mesa-dri seatd
@@ -40,6 +42,18 @@ own machines have them:
   syslog, so enable socklog for vdm's log (`ln -s /etc/sv/socklog-unix
   /etc/sv/nanoklogd /var/service/`). On a fresh Void install a cold
   `cargo build --release` takes about a minute on a fast desktop CPU.
+- **Debian, Raspberry Pi OS, Ubuntu:** rustup's stable Rust (the system's
+  may be too old), then `apt install build-essential pkg-config libarchive-dev
+  libssl-dev libinput-dev libxkbcommon-dev libseat-dev libgbm-dev libdrm-dev
+  libudev-dev libwayland-dev wayland-protocols libfontconfig-dev libpam0g-dev
+  dbus udisks2 polkitd netcat-openbsd zsh nano pipewire wireplumber
+  pipewire-alsa rtkit fonts-dejavu fonts-noto-core fonts-noto-cjk
+  fonts-noto-color-emoji libegl1 libgles2 libgl1-mesa-dri`. logind gives the
+  seat (no seatd needed); install.sh writes the PAM files from Debian's
+  `common-*` stack and a systemd service for vdm. On a Raspberry Pi 5 a first
+  `cargo build --release` takes about ten minutes; the Pi's own
+  Chromium is the web browser there (install.sh leaves Navigate out where no
+  usable WebKit is found).
 - **Void, the clock:** a fresh install's chrony uses the public pool and
   never hears of the network's own time servers: Void's dhcpcd does not
   ask for them (option 42) and ships no hook that tells chrony. Best: take
@@ -168,7 +182,12 @@ which sound needs (`50-vergence-realtime.rules` beside it).
 - A GPU hang: run `tools/gpu-report.sh [pid...]` before killing anything;
   `tools/test-guard.sh SECONDS -- cargo test ...` does it for tests that run over.
 
-A change is done when it builds and passes its tests on FreeBSD and on Void.
+A change is done when it builds and passes its tests on Void (x86-64); a
+change near the platform (FFI, system calls, open flags, ioctls, seccomp,
+GPU or display choice, install.sh, vdm) also on 64-bit ARM and on a
+Debian-family system. `VERGENCE_FRAME_TIMES=1` (or a `vergence-frame-times`
+file in a running session's runtime folder) logs where frames and scene
+draws spend their time, for changes that should make drawing cheaper.
 
 ## Rules the code keeps
 
@@ -191,8 +210,8 @@ A change is done when it builds and passes its tests on FreeBSD and on Void.
   unauthenticated control interface (every socket checks its peer's uid; the
   control socket exists only in test sessions); saved state owner-only
   (0600). Untrusted files are parsed in confined helpers, never in an app's
-  own process (whitepaper §6.10; vergence-decode's `confine`: Capsicum on
-  FreeBSD, seccomp on Linux).
+  own process (whitepaper §6.10; vergence-decode's `confine`: seccomp on
+  Linux, its system calls listed per processor; Capsicum in the FreeBSD code).
 - **The bus grows by addition.** `vergence_protocol::bus::VERSION` changes
   with any change to the wire, and the server takes every client from
   `bus::FLOOR` up (version 59's window). So a change is an addition: a new
@@ -201,8 +220,8 @@ A change is done when it builds and passes its tests on FreeBSD and on Void.
   that can't be one waits for a release, which may raise `FLOOR`. Note the
   change at the top of crates/vergence-protocol/src/bus.rs and extend the
   round-trip and fuzz tests.
-- **No compatibility layers.** Vergence runs natively; no Linux emulation on
-  FreeBSD and no shims for other desktops' internals.
+- **No compatibility layers.** Vergence runs natively; no emulation of one
+  system on another and no shims for other desktops' internals.
 - **X11 programs are off by default** (desktop.toml `[x11] enabled = true`
   starts Xwayland).
 - **Comments explain why**, in plain present-tense American English: the

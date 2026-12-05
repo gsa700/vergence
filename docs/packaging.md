@@ -3,8 +3,10 @@
 What a package of Vergence needs from the system, collected as it comes up.
 `tools/install.sh` does
 these things on a machine by hand today; a package (an xbps template, a
-FreeBSD port, a Fedora spec) has to do the same through its own means:
-dependencies, files it owns, and steps after installing.
+Debian package, a port) has to do the same through its own means:
+dependencies, files it owns, and steps after installing. Void is packaged
+today; Debian-family systems install from source (below); the FreeBSD
+sections describe code that is kept but not tested since December 2026.
 
 ## Void: the signed package repository
 
@@ -62,10 +64,27 @@ collection is frozen once shipped: new pictures make the next one. A
 collection left off the list is retired: no longer offered or installed,
 kept by whoever has it.
 
-On FreeBSD the same packages are to come with the FreeBSD repository; until
-then vdm's `pkg install` finds none and the page says so.
+## Debian, Raspberry Pi OS, Ubuntu: from source
 
-## FreeBSD: the package
+No packages yet: `cargo build --release`, then `sudo tools/install.sh --vdm`.
+On a Debian-family system install.sh also:
+
+- writes vdm's PAM files from Debian's own stack (`@include common-auth`,
+  `common-account`, `common-session`, `common-password`), so pam_systemd
+  registers the session with logind;
+- installs `vdm.service` for systemd (in place of Void's runit service) and
+  a system-sleep hook, and enables the service with `--vdm`;
+- leaves Navigate out when no usable WebKit is found (install.sh asks
+  `vergence-web --check-webkit`; `--no-browser` leaves it out by choice): Debian's
+  `libwpewebkit` lacks the API Navigate uses, so links open in the system's
+  browser (Chromium on a Raspberry Pi; building WebKit on a Pi takes hours).
+
+logind gives the seat and polkit sees the active session, so the polkit
+rules and seatd that Void needs (below) are not needed. The build and run
+packages are listed in CONTRIBUTING.md. Builds for 64-bit ARM come from the
+same source (a Raspberry Pi 5 builds a release in about ten minutes).
+
+## FreeBSD: the package (kept, not tested since December 2026)
 
 `tools/freebsd/make-pkg.sh` makes `dist/vergence-<version>.pkg` from a
 release build as an ordinary user (`pkg create`; the version is the
@@ -101,7 +120,7 @@ package.
   takes apps from `bus::FLOOR` to its own bus version (version 59's window),
   so a package of an app requires the core (`vergence`) at the bus version
   it was built for or later; older apps keep working with a newer core.
-- **Two setuid helpers** (FreeBSD only): `libexec/vergence/sound-default`
+- **Two setuid helpers** (the FreeBSD code only): `libexec/vergence/sound-default`
   and `libexec/vergence/media-eject`, owner root, group video, mode 4750.
 - `libexec/vergence/vergence-decode` (the confined picture helper) and
   `libexec/vergence/vergence-choose` (the file dialog for other apps) are
@@ -115,7 +134,8 @@ The session mounts a USB stick or card when it is plugged in
 **Linux** (udisks2, over the system bus):
 
 - Needs: `udisks2` (which brings `polkit`) and a running system D-Bus.
-- **With logind** (Fedora, systemd distributions): nothing more. polkit
+- **With logind** (Debian, Raspberry Pi OS, Ubuntu, other systemd
+  distributions): nothing more. polkit
   sees the active local session and udisks2's own rules allow the mount.
 - **Without logind** (Void with seatd): polkit cannot tell the
   person at the machine from anyone else, so udisks2 refuses every mount
@@ -140,7 +160,7 @@ The session mounts a USB stick or card when it is plugged in
   its name; until then polkitd starts and exits again every second ("Lost
   the name org.freedesktop.PolicyKit1").
 
-**FreeBSD** (the base system's automounter):
+**FreeBSD** (the base system's automounter; not tested since December 2026):
 
 - Nothing to install: autofs is in the base system.
 - `/etc/autofs/special_vergence_media` from `tools/freebsd/media-map`
