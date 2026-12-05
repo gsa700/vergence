@@ -375,22 +375,26 @@ fi
 # stack, never "other". Fedora's system-auth asks for a fingerprint first and
 # waits for it, so there it is password-auth (a fingerprint becomes a second
 # service of its own later, review I9). vdm refuses to start without this file.
+# Debian and Ubuntu keep theirs in a file per kind (common-auth, common-account).
 if [ -f /etc/pam.d/password-auth ]; then stack=password-auth
 elif [ -f /etc/pam.d/system-auth ]; then stack=system-auth
 elif [ -f /etc/pam.d/system ]; then stack=system
+elif [ -f /etc/pam.d/common-auth ] && [ -f /etc/pam.d/common-account ]; then stack=common
 else stack=; fi
+if [ "$stack" = common ]; then auth_stack=common-auth account_stack=common-account
+else auth_stack=$stack account_stack=$stack; fi
 if [ -n "$stack" ]; then
     printf '%s\n' "# vdm-unlock: the Vergence lock screen's password check (tools/install.sh writes it)" \
-        "auth		include		$stack" "account		include		$stack" > /etc/pam.d/vdm-unlock
+        "auth		include		$auth_stack" "account		include		$account_stack" > /etc/pam.d/vdm-unlock
     chmod 644 /etc/pam.d/vdm-unlock
     # Elevation prompts (elevation milestone 1): the person's own password,
     # by the same stack; the administrators' group is vdm's check.
     printf '%s\n' "# vdm-elevate: an administrator approving one named action (tools/install.sh writes it)" \
-        "auth		include		$stack" "account		include		$stack" > /etc/pam.d/vdm-elevate
+        "auth		include		$auth_stack" "account		include		$account_stack" > /etc/pam.d/vdm-elevate
     chmod 644 /etc/pam.d/vdm-elevate
-    echo "vdm: /etc/pam.d/vdm-unlock uses the $stack stack"
+    echo "vdm: /etc/pam.d/vdm-unlock uses the $auth_stack stack"
 else
-    echo "vdm: no system PAM stack found (password-auth, system-auth or system); write /etc/pam.d/vdm-unlock by hand" >&2
+    echo "vdm: no system PAM stack found (password-auth, system-auth, system or common-auth); write /etc/pam.d/vdm-unlock by hand" >&2
 fi
 # And for logging in at the login screen (VDM step 4): the system's own
 # login stack, so whatever it asks (a password, a security key, a code) the
@@ -405,6 +409,12 @@ elif [ -f /etc/pam.d/system-local-login ]; then
     printf '%s\n' "# vdm: logging in at the Vergence login screen (tools/install.sh writes it)" \
         "auth		include		system-local-login" "account		include		system-local-login" \
         "password	include		system-local-login" "session		include		system-local-login" > /etc/pam.d/vdm
+elif [ "$stack" = common ]; then
+    # Debian's common-session brings pam_systemd (the seat) where systemd runs.
+    printf '%s\n' "# vdm: logging in at the Vergence login screen (tools/install.sh writes it)" \
+        "auth		include		common-auth" "account		required	pam_nologin.so" "account		include		common-account" \
+        "password	include		common-password" \
+        "session		required	pam_loginuid.so" "session		include		common-session" > /etc/pam.d/vdm
 elif [ "$(uname -s)" = FreeBSD ] && [ -f /etc/pam.d/login ]; then
     printf '%s\n' "# vdm: logging in at the Vergence login screen (tools/install.sh writes it)" \
         "auth		include		login" "account		include		login" \
@@ -440,6 +450,11 @@ elif [ -f /etc/pam.d/system-local-login ]; then
     printf '%s\n' "# vdm-autologin: Vergence's automatic login (tools/install.sh writes it)" \
         "auth		required	pam_permit.so" "account		include		system-local-login" \
         "password	required	pam_deny.so" "session		include		system-local-login" > /etc/pam.d/vdm-autologin
+elif [ "$stack" = common ]; then
+    printf '%s\n' "# vdm-autologin: Vergence's automatic login (tools/install.sh writes it)" \
+        "auth		required	pam_permit.so" "account		required	pam_nologin.so" "account		include		common-account" \
+        "password	required	pam_deny.so" \
+        "session		required	pam_loginuid.so" "session		include		common-session" > /etc/pam.d/vdm-autologin
 elif [ "$(uname -s)" = FreeBSD ] && [ -f /etc/pam.d/login ]; then
     printf '%s\n' "# vdm-autologin: Vergence's automatic login (tools/install.sh writes it)" \
         "auth		required	pam_permit.so" "account		required	pam_nologin.so" "account		include		system" \
@@ -475,6 +490,8 @@ if [ -d /run/systemd/system ]; then
     if [ "$vdm_do" = defer ]; then vdm_deferred "systemctl restart vdm"; fi
     # Before any sleep, every session locks (VDM step 2): systemd runs
     # system-sleep hooks with "pre" before the machine sleeps.
+    # Debian has no system-sleep folder until something puts a hook there.
+    mkdir -p /usr/lib/systemd/system-sleep
     printf '%s\n' "#!/bin/sh" "# vdm: lock every Vergence session before sleeping (tools/install.sh)" \
         'case "$1" in pre) exec '"$prefix"'/sbin/vdm before-sleep ;; esac' > /usr/lib/systemd/system-sleep/vdm
     chmod 755 /usr/lib/systemd/system-sleep/vdm
