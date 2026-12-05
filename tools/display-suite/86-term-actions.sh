@@ -14,10 +14,12 @@ scenario() {
         kept=$(cat "$cfg" 2>/dev/null)
         printf '\n[terminal]\nblink = false\n' >> "$cfg"
         page=$home/vg-actions.sh
-        printf "printf '%%s\\\\n' '%s'\nsleep 120\n" "$1" > "$page"
+        # The line is printed once the window has its size, so it wraps
+        # where the terminal's width is, as output does in use.
+        printf "sleep 1.5\nprintf '%%s\\\\n' '%s'\nsleep 120\n" "$1" > "$page"
         vctl spawn "$TARGET/vergence-term -e sh $page" >/dev/null
         i=0; while ! vctl windows | grep -q '"vergence-term"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
-        sleep 2
+        sleep 3.5
         set -- $(vctl windows | grep '"vergence-term"' | head -1 | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/')
         wx=$1; wy=$2
     }
@@ -55,15 +57,17 @@ scenario() {
     wait "$tpid" 2>/dev/null
     printf '%s\n' "$kept" > "$cfg"
 
-    # A folder that is there: the scenario's own, its path longer than the
-    # terminal is wide (found across the rows it wraps onto).
-    show "$OUT is where" || { check 0 "headless session"; return; }
+    # A folder that is there: one of the scenario's own, its path longer
+    # than the terminal is wide (found across the rows it wraps onto).
+    deep=$OUT/a-folder-with-a-name-long-enough-to-wrap-onto-a-second-row-of-the-terminal
+    mkdir -p "$deep"
+    show "$deep is where" || { check 0 "headless session"; return; }
     choose 2 folder
     # Its name, Open in Files, New Tab Here, Copy Path (no prompt here: a
     # program is running, so nothing offers to type cd), a line, the eleven.
     check "$(yes_if "grep -q 'right-click menu: 16 lines' '$log'")" "a folder in the output heads the menu with its lines (16 lines)"
     sleep 1.5
-    check "$(yes_if "vctl tree | grep -q 'cwd:$OUT'")" "New Tab Here opens a tab whose shell is in that folder"
+    check "$(yes_if "vctl tree | grep -q 'cwd:$deep'")" "New Tab Here opens a tab whose shell is in that folder"
     rm -f "$page"
     printf '%s\n' "$kept" > "$cfg"
 }
