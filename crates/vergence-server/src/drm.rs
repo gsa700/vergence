@@ -359,7 +359,7 @@ pub struct Backend {
 /// the cursor plane; for measuring on slow GPUs. On with VERGENCE_FRAME_TIMES,
 /// or while `$XDG_RUNTIME_DIR/vergence-frame-times` exists (looked for once a
 /// second), so a running session can be measured.
-fn frame_times_on() -> bool {
+pub fn frame_times_on() -> bool {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     static FILE: AtomicBool = AtomicBool::new(false);

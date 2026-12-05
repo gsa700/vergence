@@ -214,8 +214,25 @@ impl Server {
                     ));
                     let plane = vergence_protocol::window::Plane { fd, offset: b.offset, stride: b.stride };
                     let (w, h, format, modifier) = (b.width, b.height, b.format, b.modifier);
+                    let gpu_times = gpu.last_times;
+                    let t_attach = Instant::now();
                     self.native_attach_gpu(n, vec![plane], w, h, format, modifier)?;
                     self.scenes.drawn_gpu += 1;
+                    // The frame report (drm.rs): where a scene draw's time went.
+                    if crate::drm::frame_times_on() {
+                        tracing::info!(
+                            "scene {:?} window {} {w}x{h} on the GPU: {:.1} ms (prepare {:.1}, build {:.1}, submit {:.1}, \
+                             wait for the GPU {:.1}, attach {:.1})",
+                            n.app_id,
+                            n.id,
+                            now.elapsed().as_secs_f64() * 1000.0,
+                            gpu_times.prepare.as_secs_f64() * 1000.0,
+                            gpu_times.build.as_secs_f64() * 1000.0,
+                            gpu_times.submit.as_secs_f64() * 1000.0,
+                            gpu_times.finish.as_secs_f64() * 1000.0,
+                            t_attach.elapsed().as_secs_f64() * 1000.0,
+                        );
+                    }
                     self.scene_timed(n, now.elapsed());
                     return Ok(());
                 }
@@ -241,8 +258,21 @@ impl Server {
         // On the CPU, into memory.
         let pix = self.scenes.cpu.render(&scene, fonts, scale, Color::rgba(0, 0, 0, 0)).map_err(|e| e.to_string())?;
         let px: Size<i32, BufferCoords> = (pix.width as i32, pix.height as i32).into();
+        let drawn_at = now.elapsed();
         self.native_attach_pixels(n, px, &pix.data)?;
         self.scenes.drawn_cpu += 1;
+        if crate::drm::frame_times_on() {
+            tracing::info!(
+                "scene {:?} window {} {}x{} on the CPU: {:.1} ms (draw {:.1}, attach {:.1})",
+                n.app_id,
+                n.id,
+                pix.width,
+                pix.height,
+                now.elapsed().as_secs_f64() * 1000.0,
+                drawn_at.as_secs_f64() * 1000.0,
+                (now.elapsed() - drawn_at).as_secs_f64() * 1000.0,
+            );
+        }
         self.scene_timed(n, now.elapsed());
         Ok(())
     }

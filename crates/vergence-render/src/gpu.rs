@@ -344,7 +344,21 @@ pub struct GpuBuffer {
     framebuffer: u32,
 }
 
+/// Where the last frame's time went (for measuring: the server's frame
+/// report). `prepare`: the scene flattened and laid out; `build`: the
+/// glyph and shape instances (atlas uploads included); `submit`: the draw
+/// calls handed to the driver; `finish`: waiting for the GPU to be done.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GpuTimes {
+    pub prepare: std::time::Duration,
+    pub build: std::time::Duration,
+    pub submit: std::time::Duration,
+    pub finish: std::time::Duration,
+}
+
 pub struct Gpu {
+    /// The last frame's phases (see [`GpuTimes`]).
+    pub last_times: GpuTimes,
     egl: Egl,
     gl: Gles,
     /// The GPU as a device, where there is one (not with a software GL).
@@ -488,6 +502,7 @@ impl Gpu {
                 return Err(GpuError::Gl(error));
             }
             Ok(Gpu {
+                last_times: GpuTimes::default(),
                 egl,
                 gl,
                 gbm,
@@ -918,6 +933,7 @@ impl Gpu {
         read: bool,
         into: Option<u32>,
     ) -> Result<Pixmap, GpuError> {
+        let t_start = std::time::Instant::now();
         let (w, h) = pixel_size(scene, scale)?;
         scene.validate().map_err(RenderError::from)?;
         // Blurred groups drawn as pictures (layers.rs): nothing here to refuse.
@@ -931,6 +947,7 @@ impl Gpu {
             }
         }
         // Instances, in drawing order. An atlas that fills up is emptied and the frame begun again, once.
+        let t_prepared = std::time::Instant::now();
         let mut built = self.instances(&prepared, scene, fonts, scale);
         if matches!(built, Err(GpuError::Unsupported("atlas full"))) {
             self.atlas.clear();
@@ -938,6 +955,7 @@ impl Gpu {
             built = self.instances(&prepared, scene, fonts, scale);
         }
         let (mut data, batches) = built?;
+        let t_built = std::time::Instant::now();
         let sizes: Vec<(u32, u32)> = prepared.images.iter().map(|im| (im.width, im.height)).collect();
         Gpu::picture_sizes(&mut data, &batches, &sizes);
 
@@ -1031,7 +1049,14 @@ impl Gpu {
                     pixmap.data.as_mut_ptr() as *mut c_void,
                 );
             } else {
+                let t_submitted = std::time::Instant::now();
                 (gl.glFinish)();
+                self.last_times = GpuTimes {
+                    prepare: t_prepared - t_start,
+                    build: t_built - t_prepared,
+                    submit: t_submitted - t_built,
+                    finish: t_submitted.elapsed(),
+                };
             }
             // Pictures this frame did not show are let go.
             self.pictures.retain(|key, (_, texture)| {

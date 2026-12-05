@@ -38,7 +38,7 @@ use std::fmt;
 
 pub use cpu::{Cpu, Order, Target};
 pub use gl::preload as preload_gpu_libraries;
-pub use gpu::{Gpu, GpuBuffer, GpuError};
+pub use gpu::{Gpu, GpuBuffer, GpuError, GpuTimes};
 use vergence_scene::{Color, Glyph, Point, Scene, SceneError};
 use vergence_text::{FaceId, Fonts};
 
