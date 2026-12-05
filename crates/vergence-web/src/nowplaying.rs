@@ -279,9 +279,12 @@ fn owner_of(bus: &mut Client, name: &str) -> Option<String> {
 
 /// A player's picture now: a network one fetched (once) and its copy handed
 /// to the server.
-/// O_NOFOLLOW (Linux and FreeBSD differ).
-#[cfg(target_os = "linux")]
+/// O_NOFOLLOW (Linux and FreeBSD differ, and Linux's by processor: x86's,
+/// then ARM's, the kernel's generic one).
+#[cfg(all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
 const O_NOFOLLOW: i32 = 0o400_000;
+#[cfg(all(target_os = "linux", not(any(target_arch = "x86", target_arch = "x86_64"))))]
+const O_NOFOLLOW: i32 = 0o100_000;
 #[cfg(not(target_os = "linux"))]
 const O_NOFOLLOW: i32 = 0x0100;
 

@@ -513,10 +513,22 @@ pub fn confine(cpu_seconds: u64) {
     confine_allowing(cpu_seconds, &[]);
 }
 
-/// As [`confine`], with these system calls allowed as well on Linux (by
-/// their x86_64 numbers): the TLS helper waits on its two descriptors with
-/// poll (7, ppoll 271). Capability mode on FreeBSD already allows such
-/// calls; the list only ever adds to the filter, never takes away.
+/// System calls a helper may allow beyond the list, by name, numbered for
+/// this processor (Linux; empty elsewhere, where capability mode already
+/// allows them).
+pub mod calls {
+    #[cfg(target_os = "linux")]
+    pub use crate::seccomp::{GETPID, POLL};
+    #[cfg(not(target_os = "linux"))]
+    pub const POLL: &[u32] = &[];
+    #[cfg(not(target_os = "linux"))]
+    pub const GETPID: &[u32] = &[];
+}
+
+/// As [`confine`], with these system calls allowed as well on Linux, named
+/// through [`calls`] (numbers differ by processor): the TLS helper waits on
+/// its two descriptors with poll. Capability mode on FreeBSD already allows
+/// such calls; the list only ever adds to the filter, never takes away.
 pub fn confine_allowing(cpu_seconds: u64, extra_linux: &[u32]) {
     #[cfg(not(target_os = "linux"))]
     let _ = extra_linux;
@@ -635,16 +647,44 @@ mod seccomp {
     #[cfg(target_arch = "x86_64")]
     const ARCH: u32 = 0xC000_003E; // AUDIT_ARCH_X86_64
     /// read, write, close, fstat, lseek, mmap, mprotect, munmap, brk,
-    /// rt_sigreturn, readv, writev, sched_yield, mremap, madvise, exit,
-    /// futex, sched_getaffinity, clock_gettime, exit_group, newfstatat,
-    /// getrandom, statx.
+    /// rt_sigprocmask, rt_sigreturn, readv, writev, sched_yield, mremap,
+    /// madvise, exit, futex, sched_getaffinity, clock_gettime, exit_group,
+    /// newfstatat, getrandom, statx.
     #[cfg(target_arch = "x86_64")]
     pub const ALLOWED: &[u32] =
         &[0, 1, 3, 5, 8, 9, 10, 11, 12, 14, 15, 19, 20, 24, 25, 28, 60, 202, 204, 228, 231, 262, 318, 332];
 
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xC000_00B7; // AUDIT_ARCH_AARCH64
+    /// The same calls by the kernel's generic numbers (arm64), in the same
+    /// order: read 63, write 64, close 57, fstat 80, lseek 62, mmap 222,
+    /// mprotect 226, munmap 215, brk 214, rt_sigprocmask 135, rt_sigreturn
+    /// 139, readv 65, writev 66, sched_yield 124, mremap 216, madvise 233,
+    /// exit 93, futex 98, sched_getaffinity 123, clock_gettime 113,
+    /// exit_group 94, newfstatat 79, getrandom 278, statx 291.
+    #[cfg(target_arch = "aarch64")]
+    pub const ALLOWED: &[u32] =
+        &[63, 64, 57, 80, 62, 222, 226, 215, 214, 135, 139, 65, 66, 124, 216, 233, 93, 98, 123, 113, 94, 79, 278, 291];
+
+    /// Calls a helper may ask for beyond the list, by name, as this
+    /// processor numbers them: waiting on descriptors (poll and ppoll; arm64
+    /// has only ppoll), and its own process id.
+    #[cfg(target_arch = "x86_64")]
+    pub const POLL: &[u32] = &[7, 271];
+    #[cfg(target_arch = "x86_64")]
+    pub const GETPID: &[u32] = &[39];
+    #[cfg(target_arch = "aarch64")]
+    pub const POLL: &[u32] = &[73];
+    #[cfg(target_arch = "aarch64")]
+    pub const GETPID: &[u32] = &[172];
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub const POLL: &[u32] = &[];
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub const GETPID: &[u32] = &[];
+
     /// The filter program: the wrong architecture or a call not listed is
     /// killed.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn program(extra: &[u32]) -> Vec<SockFilter> {
         let f = |code, jt, jf, k| SockFilter { code, jt, jf, k };
         let mut p = vec![
@@ -661,7 +701,7 @@ mod seccomp {
         p
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     pub fn enter(extra: &[u32]) -> Result<(), &'static str> {
         unsafe extern "C" {
             fn prctl(option: i32, a: u64, b: u64, c: u64, d: u64) -> i32;
@@ -678,7 +718,7 @@ mod seccomp {
 
     /// No list of system calls for this processor yet: refused rather than
     /// decoding unconfined.
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     pub fn enter(_extra: &[u32]) -> Result<(), &'static str> {
         Err("the seccomp filter (no system call list for this processor)")
     }

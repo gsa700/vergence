@@ -276,12 +276,17 @@ pub fn compress(items: &[PathBuf], to: &Path, progress: &Progress) -> io::Result
     r
 }
 
+/// O_NOFOLLOW. Linux's value differs by processor: x86's, then ARM's (the
+/// kernel's generic one).
+#[cfg(target_os = "freebsd")]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(not(target_os = "freebsd"), any(target_arch = "x86", target_arch = "x86_64")))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(not(target_os = "freebsd"), not(any(target_arch = "x86", target_arch = "x86_64"))))]
+const O_NOFOLLOW: i32 = 0o100000;
+
 fn hidden_file(dir: &Path, name: &str) -> io::Result<(PathBuf, fs::File)> {
     use std::os::unix::fs::OpenOptionsExt;
-    #[cfg(target_os = "freebsd")]
-    const O_NOFOLLOW: i32 = 0x0100;
-    #[cfg(not(target_os = "freebsd"))]
-    const O_NOFOLLOW: i32 = 0o400000;
     for n in 0..1000 {
         let p = dir.join(format!(".vergence-compress-{}-{n}-{name}", std::process::id()));
         match fs::OpenOptions::new().write(true).create_new(true).custom_flags(O_NOFOLLOW).mode(0o666).open(&p) {
@@ -342,4 +347,26 @@ fn add(w: &mut Writer, path: &Path, name: &[u8], progress: &Progress) -> io::Res
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The no-follow flag's value is right for this processor: opening a link
+    /// with it is refused (Linux's value differs on ARM, where x86's is
+    /// O_LARGEFILE and the link was followed).
+    #[cfg(unix)]
+    #[test]
+    fn the_no_follow_flag_refuses_a_link() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("vergence-archive-nofollow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("real"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        assert!(fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(dir.join("real")).is_ok());
+        assert!(fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(dir.join("link")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

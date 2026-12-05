@@ -129,7 +129,7 @@ fn main() {
         }
     }
     if check {
-        vergence_decode::confine_allowing(5, &[7, 39, 271]);
+        vergence_decode::confine_allowing(5, &[vergence_decode::calls::POLL, vergence_decode::calls::GETPID].concat());
         // Confined, this is refused (FreeBSD) or ends the process (Linux).
         match std::fs::File::open("/etc/passwd") {
             Ok(_) => std::process::exit(1),
@@ -170,7 +170,10 @@ fn main() {
         // server waited for the request (now and then).
         SSL_CTX_ctrl(ctx, SSL_CTRL_CLEAR_MODE, SSL_MODE_AUTO_RETRY, std::ptr::null_mut());
     }
-    vergence_decode::confine_allowing(24 * 3600, &[7, 39, 271]);
+    vergence_decode::confine_allowing(
+        24 * 3600,
+        &[vergence_decode::calls::POLL, vergence_decode::calls::GETPID].concat(),
+    );
     // The handshake, confined.
     // A name the check can be made against, or no connection: an empty or
     // cut name would be no check at all.

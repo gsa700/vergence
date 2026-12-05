@@ -879,8 +879,13 @@ fn limit_file_size(bytes: u64) {
 /// and changed through the descriptor (fchown), so a name swapped for a link
 /// fails instead of handing over what it points to.
 fn chown_no_follow(path: &std::path::Path, uid: u32, gid: u32) -> std::io::Result<()> {
-    #[cfg(target_os = "linux")]
-    const FLAGS: i32 = 0o200000 | 0o400000; // O_DIRECTORY | O_NOFOLLOW
+    // O_DIRECTORY | O_NOFOLLOW. Linux's values differ by processor: x86's
+    // are O_DIRECT | O_LARGEFILE on ARM (where the open then failed on tmpfs
+    // and followed links), which has the kernel's generic ones.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
+    const FLAGS: i32 = 0o200000 | 0o400000;
+    #[cfg(all(target_os = "linux", not(any(target_arch = "x86", target_arch = "x86_64"))))]
+    const FLAGS: i32 = 0o40000 | 0o100000;
     #[cfg(not(target_os = "linux"))]
     const FLAGS: i32 = 0x0002_0000 | 0x0100; // O_DIRECTORY | O_NOFOLLOW
     unsafe extern "C" {
@@ -1037,10 +1042,13 @@ fn main_screen() -> Option<String> {
     std::fs::read_to_string(main_screen_file()).ok().map(|t| t.trim().to_string()).filter(|t| proto::is_monitor_id(t))
 }
 
-/// O_NOFOLLOW: a link planted where the file is written is refused, not followed.
+/// O_NOFOLLOW: a link planted where the file is written is refused, not
+/// followed. Linux's value differs by processor (x86's, then ARM's generic one).
 const fn libc_o_nofollow() -> i32 {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
     return 0o400000;
+    #[cfg(all(target_os = "linux", not(any(target_arch = "x86", target_arch = "x86_64"))))]
+    return 0o100000;
     #[cfg(not(target_os = "linux"))]
     return 0x0100;
 }
