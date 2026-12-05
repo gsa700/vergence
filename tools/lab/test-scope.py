@@ -109,7 +109,9 @@ def main():
         print("nothing changed against", base)
         return
     if not local:
-        subprocess.run([os.path.join(HERE, "sync.sh"), host], check=True, stdout=subprocess.DEVNULL)
+        # sync.sh has said why on stderr (a host that holds a checkout of its own is refused).
+        if subprocess.run([os.path.join(HERE, "sync.sh"), host], stdout=subprocess.DEVNULL).returncode != 0:
+            sys.exit(f"not synced to {host}: nothing checked")
     meta = metadata(where)
     names = {p["name"] for p in meta["packages"]}
     dirs = {p["name"]: os.path.relpath(os.path.dirname(p["manifest_path"]), meta["workspace_root"])
