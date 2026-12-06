@@ -56,20 +56,18 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # 0.5.0_2: wpewebkit added to its dependencies (a fresh install's Navigate showed no pages).
-    # 0.5.0_3: the toolkit's scroll bars (widen when the pointer stays, narrow when it leaves).
-    # 0.5.0_4: the toolkit's primary selection (select, middle-click to paste).
-    "vergence-browser": 4,
-    # _2: the toolkit's scroll bars. _3: the toolkit's primary selection.
-    "vergence-edit": 3,
-    "vergence-calc": 3,
-    "vergence-closeup": 3,
-    "vergence-disks": 3,
-    "vergence-albumwall": 3,
-    "vergence-remote-viewer": 3,
-    # _2: the toolkit's primary selection.
-    "vergence-reader": 2,
-    "vergence-hw": 2,
+    # _2: the toolkit's menus (a press tells where its button is; long menus cut for an older core).
+    "vergence-term": 2,
+    # _2: the toolkit's scroll bars. _3: the toolkit's primary selection. _4: the toolkit's menus.
+    "vergence-edit": 4,
+    "vergence-calc": 4,
+    "vergence-closeup": 4,
+    "vergence-disks": 4,
+    "vergence-albumwall": 4,
+    "vergence-remote-viewer": 4,
+    # _2: the toolkit's primary selection. _3: the toolkit's menus.
+    "vergence-reader": 3,
+    "vergence-hw": 3,
 }
 
 
