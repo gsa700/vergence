@@ -1059,6 +1059,19 @@ impl WebEvent {
     }
 }
 
+/// What the pages use counting `settling` pages let go of lately as gone
+/// already: their processes take a minute or so to end, and till then the
+/// memory measured still holds them (each taken at the mean of the `pages`
+/// live and `settling` together), so the next look does not let go of more
+/// for memory already on its way back.
+pub fn used_settled(used: u64, pages: u32, settling: u32) -> u64 {
+    let all = pages as u64 + settling as u64;
+    if all == 0 {
+        return used;
+    }
+    used.saturating_sub(used / all * settling as u64)
+}
+
 /// The most bytes of a saved state in one [`WebEvent::SavedState`] or
 /// [`WebRequest::RestoreState`] (a frame holds 64 KB), and the most a state
 /// may be in all (a longer one is not kept: the page comes back by its
@@ -2867,6 +2880,18 @@ mod tests {
         assert_eq!(let_go(9000 * MB, 1000 * MB, true, 20, 3), 3);
         // A count of pages that disagrees (a page loading as asked): kept sane.
         assert_eq!(let_go(9000 * MB, 1000 * MB, false, 0, 3), 0);
+    }
+
+    #[test]
+    fn pages_let_go_lately_count_as_gone() {
+        const MB: u64 = 1 << 20;
+        assert_eq!(used_settled(3000 * MB, 20, 0), 3000 * MB);
+        assert_eq!(used_settled(3000 * MB, 20, 10), 2000 * MB);
+        assert_eq!(used_settled(3000 * MB, 0, 0), 3000 * MB);
+        assert_eq!(used_settled(3000 * MB, 0, 5), 0, "all of it on its way back");
+        // 104 tabs' 4 GB on a 3.3 GB budget, 30 just let go: no more due.
+        let used = used_settled(4100 * MB, 74, 30);
+        assert_eq!(let_go(used, 3276 * MB, false, 74, 74), 0);
     }
 
     #[test]
