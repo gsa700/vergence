@@ -175,14 +175,19 @@ impl Default for Prefs {
 }
 
 impl Prefs {
+    /// The page color's lines only where they are not the default: one
+    /// never changed follows a later default.
     pub fn text(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
-        format!(
-            "bookmarks-bar {}\npage-color {}\npage-color-level {}\n",
-            on(self.bookmarks_bar),
-            on(self.page_color),
-            self.page_color_level
-        )
+        let d = Prefs::default();
+        let mut t = format!("bookmarks-bar {}\n", on(self.bookmarks_bar));
+        if self.page_color != d.page_color {
+            t.push_str(&format!("page-color {}\n", on(self.page_color)));
+        }
+        if self.page_color_level != d.page_color_level {
+            t.push_str(&format!("page-color-level {}\n", self.page_color_level));
+        }
+        t
     }
 
     /// Read from the file's text; a line it doesn't know is skipped, and a
@@ -425,6 +430,7 @@ mod tests {
         assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
         assert_eq!(Prefs { page_color_level: 60, ..Prefs::default() }.page_color_strength(), 0.6);
         assert_eq!(Prefs::default().page_color_strength(), 0.75);
+        assert_eq!(Prefs { bookmarks_bar: true, ..Prefs::default() }.text(), "bookmarks-bar on\n");
     }
 
     #[test]
