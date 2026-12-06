@@ -1,0 +1,71 @@
+# Navigate look milestone 1, step 6: the page's color. Navigate's toolbar
+# takes the front page's tone (vergence-look's palette, as AlbumWall's play
+# bar takes a cover's) and gives it to the server for the tab in front, so
+# the tab and the toolbar are one color: a page's theme-color, a colored band
+# across a page's top, and a plain white page keeping the gray strip.
+# Skipped where WebKit is not installed.
+scenario() {
+    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+        echo "  skip WebKit is not installed (the wpewebkit package)"
+        return
+    fi
+    web=$ROOT/tools/display-suite/web
+    nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
+    nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
+    titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
+    # avg <shot> <x> <y> <w> <h>: the mean color there.
+    avg() { python3 -c "
+import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
+px = region.region(region.read('$1'), $2, $3, $4, $5)
+print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))"; }
+    # near <a> <b>: two colors within 8 of each other in every channel.
+    near() { python3 -c "
+a = [int(v) for v in '$1'.split()]; b = [int(v) for v in '$2'.split()]
+raise SystemExit(0 if len(a) == 3 and len(b) == 3 and all(abs(x - y) <= 8 for x, y in zip(a, b)) else 1)"; }
+
+    headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
+    vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser $web/color-theme.html" >/dev/null
+    check "$(yes_if 'titled "color theme — Navigate"')" "Navigate opens the first page ($(nav_title))"
+    set -- $(nav_line | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/') 0 0 0 0
+    x=$1 y=$2 w=$3 h=$4
+    # Where the page starts: its green mark is 300 points down its left edge.
+    sleep 1.2
+    s=$(shot MEM-1 theme)
+    oy=$(python3 -c "
+import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
+img = region.read('$s')
+for yy in range($y, $y + $h):
+    p = region.region(img, $x + 4, yy, 1, 1)[0]
+    if p[1] > 200 and p[0] < 60 and p[2] < 60:
+        print(yy - 300); sys.exit()
+print(-1)")
+    check "$(yes_if "[ $oy -gt $y ]")" "the page found under the toolbar (its top at $((oy - y)))"
+    # The strip: at the window's right edge, just above the page; the tab in
+    # front: in the server's bar (above the window's own top), past its title.
+    strip() { avg "$1" $((x + w - 6)) $((oy - 14)) 3 6; }
+    tab() { avg "$1" $((x + 360)) $((y - 12)) 6 6; }
+    st=$(strip "$s") tb=$(tab "$s")
+    set -- $st
+    check "$(yes_if "[ ${1:-0} -gt $(( ${3:-0} + 25 )) ]")" "a theme-color (#c4552f): the toolbar in its warm tone ($st)"
+    check "$(yes_if "near '$tb' '$st'")" "and the tab in front the same color ($tb)"
+
+    vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null
+    sleep 0.3
+    vctl pointer $((x + 120)) $((oy + 190)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; vctl release left >/dev/null
+    check "$(yes_if 'titled "color header — Navigate"')" "the second page ($(nav_title))"
+    sleep 1.2
+    s=$(shot MEM-1 header)
+    st=$(strip "$s") tb=$(tab "$s")
+    set -- $st
+    check "$(yes_if "[ ${2:-0} -gt $(( ${1:-0} + 15 )) ] && [ ${3:-0} -gt $(( ${1:-0} + 15 )) ]")" "a teal band across its top: the toolbar teal ($st)"
+    check "$(yes_if "near '$tb' '$st'")" "and the tab in front with it ($tb)"
+
+    vctl pointer $((x + 120)) $((oy + 190)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; vctl release left >/dev/null
+    check "$(yes_if 'titled "color plain — Navigate"')" "the third page ($(nav_title))"
+    sleep 1.2
+    s=$(shot MEM-1 plain)
+    st=$(strip "$s")
+    check "$(yes_if "near '$st' '197 202 211'")" "a plain white page: the gray strip ($st)"
+}

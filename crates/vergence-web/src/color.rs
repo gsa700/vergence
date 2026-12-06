@@ -88,7 +88,9 @@ pub fn analysis(text: &str) -> Option<PageColor> {
     let mut a = analyze(&Sample { width: ACROSS.min(n), height: n.div_ceil(ACROSS), rgba: &band });
     // Only as much color as covers the band.
     let colored = band
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| {
             let (_, s, l) = vergence_look::palette::to_hsl(Rgb(p[0], p[1], p[2]));
             s * (1.0 - (2.0 * l - 1.0).abs()) > 0.05

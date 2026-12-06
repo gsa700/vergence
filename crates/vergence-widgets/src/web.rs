@@ -59,6 +59,17 @@ pub struct PageCert {
     pub fingerprint: String,
 }
 
+/// A page's color as the web service told it: vergence-look's palette
+/// analysis (hue in degrees; saturation and highlight 0 to 1), and whether it
+/// was the page's own theme-color.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageColor {
+    pub hue: f64,
+    pub saturation: f64,
+    pub highlight: f64,
+    pub theme: bool,
+}
+
 /// What a page told last, kept for the program to read at any time.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
@@ -72,6 +83,10 @@ pub struct Facts {
     pub security: Option<Security>,
     /// The page's certificate's words, for an HTTPS page (the site panel).
     pub certificate: Option<PageCert>,
+    /// The page's color, told once it loaded (web protocol 20): kept until
+    /// the next page's is told, so a toolbar shaded by it does not flash
+    /// between pages.
+    pub page_color: Option<PageColor>,
     /// The link under the pointer (empty: none).
     pub hovered: String,
     /// The site the page is on (`example.com`; empty: none, a blank page),
@@ -913,6 +928,10 @@ impl WebView {
                         not_after: *not_after,
                         fingerprint: fingerprint.clone(),
                     })
+                }
+                WebEvent::PageColor { hue, saturation, highlight, theme, .. } => {
+                    f.page_color =
+                        Some(PageColor { hue: *hue, saturation: *saturation, highlight: *highlight, theme: *theme })
                 }
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
                 WebEvent::Site { site, protection, keep, permissions, autoplay, .. } => {

@@ -287,6 +287,10 @@ struct Navigate {
     typing: bool,
     /// The site icon's panel is open (the connection and the certificate).
     site_panel: bool,
+    /// The toolbar's tone from the front page, as 0xRRGGBB, when it has one:
+    /// worked out in view, and given to the server for the tab in front
+    /// (Bar::Tabs' accent), so the tab and the toolbar are one color.
+    page_tone: Cell<Option<u32>>,
     /// The address field has the keyboard: it shows the whole address (else
     /// the site alone, as Safari's; navigate look milestone 1).
     address_focus: bool,
@@ -377,6 +381,7 @@ impl Navigate {
             typing: false,
             address_focus: false,
             site_panel: false,
+            page_tone: Cell::new(None),
             size: (0.0, 0.0),
             throb: Throb::Still,
             top: Cell::new(0.0),
@@ -1326,7 +1331,14 @@ fn mark_x(list: &vergence_widgets::Bookmarks, id: u64) -> f32 {
 
 /// The bookmarks toolbar: the Toolbar folder's items in a row, a folder's
 /// opening as a menu, "»" for those that don't fit.
-fn marks_bar(list: &vergence_widgets::Bookmarks, width: f32, t: &Theme) -> Element<Msg> {
+fn marks_bar(
+    list: &vergence_widgets::Bookmarks,
+    width: f32,
+    ink: Option<vergence_scene::Color>,
+    t: &Theme,
+) -> Element<Msg> {
+    // On the page's dark tone, the page's light text; else the theme's.
+    let ink = ink.unwrap_or(t.text);
     let fits = marks_fitting(list, width);
     let all = list.in_folder(BOOKMARKS_TOOLBAR).count();
     let mut items: Vec<Element<Msg>> = list
@@ -1336,7 +1348,7 @@ fn marks_bar(list: &vergence_widgets::Bookmarks, width: f32, t: &Theme) -> Eleme
             let name = mark_name(b);
             let words = if b.folder { format!("{name} ▾") } else { name.clone() };
             let press = if b.folder { Msg::MarkFolder(b.id) } else { Msg::MarkOpen(b.uri.clone()) };
-            vergence_widgets::button(label(words).size(t.text_size - 1.0).elide())
+            vergence_widgets::button(label(words).size(t.text_size - 1.0).color(ink).elide())
                 .look(vergence_widgets::ButtonLook::Plain)
                 .padding(Padding::hv(2.0, 8.0))
                 .max_width(MARK_W)
@@ -1352,7 +1364,7 @@ fn marks_bar(list: &vergence_widgets::Bookmarks, width: f32, t: &Theme) -> Eleme
     items.push(space().width(Length::FILL));
     if fits < all {
         items.push(
-            vergence_widgets::button(label("»").size(t.text_size).weight(600))
+            vergence_widgets::button(label("»").size(t.text_size).weight(600).color(ink))
                 .look(vergence_widgets::ButtonLook::Plain)
                 .padding(Padding::hv(2.0, 8.0))
                 .height(Length::Fixed(MARKS_H - 6.0))
@@ -1548,28 +1560,83 @@ fn site_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> {
 }
 
 /// The strip under the bar (toolbar::toolbar, taller), Navigate's own look
-/// (navigate look milestone 1): a solid cool gray, so the address field and
-/// buttons stand on one steady color whatever page scrolls beneath (frosted,
-/// it took the page's colors and read as washed out). It starts below the bar:
-/// the part reaching up under the bar by `t.top` stays clear, so the bar keeps
-/// its frost over the page.
-fn nav_toolbar(items: Vec<Element<Msg>>, marks: Option<Element<Msg>>, t: &Theme) -> Element<Msg> {
+/// (navigate look milestone 1): a solid color, so the address field and
+/// buttons stand on one steady ground whatever page scrolls beneath (frosted,
+/// it took the page's colors and read as washed out): the front page's tone
+/// when it has one (`tones`), else a cool gray. The bookmarks bar under it
+/// in the page's dark tone, for contrast, or the same gray. It starts below
+/// the bar: the part reaching up under the bar by `t.top` stays clear, so the
+/// bar keeps its frost over the page.
+fn nav_toolbar(
+    items: Vec<Element<Msg>>,
+    marks: Option<Element<Msg>>,
+    tones: Option<&Tones>,
+    t: &Theme,
+) -> Element<Msg> {
     let tools = row(items)
         .spacing(10.0)
         .align(vergence_widgets::Align::Center)
         .width(Length::FILL)
         .height(Length::Fixed(BAR_H));
-    let strip = match marks {
-        Some(m) => column(vec![tools, m]).width(Length::FILL),
-        None => tools,
+    let band = |e: Element<Msg>, ground| {
+        panel(e)
+            .color(ground)
+            .radius(0.0)
+            .padding(Padding { top: 0.0, bottom: 0.0, left: 10.0, right: 10.0 })
+            .width(Length::FILL)
     };
-    let solid = panel(strip)
-        .color(strip_ground(t.dark))
-        .radius(0.0)
-        .padding(Padding { top: 0.0, bottom: 0.0, left: 10.0, right: 10.0 })
-        .width(Length::FILL);
-    column(vec![space().height(Length::Fixed(t.top)).width(Length::FILL), solid]).width(Length::FILL)
+    let ground = tones.map_or(strip_ground(t.dark), |x| x.strip);
+    let mut solid = vec![band(tools, ground)];
+    if let Some(m) = marks {
+        solid.push(band(m, tones.map_or(ground, |x| x.marks)));
+    }
+    column(vec![space().height(Length::Fixed(t.top)).width(Length::FILL), column(solid).width(Length::FILL)])
+        .width(Length::FILL)
 }
+
+/// The toolbar's colors from the front page (navigate look milestone 1,
+/// step 6), as AlbumWall's play bar takes an album cover's: vergence-look's
+/// palette of the page's color. The strip is the palette's light tone (mixed
+/// with the gray by `level`, 0 to 1), the field a lighter step of it, the
+/// bookmarks bar the palette's dark surface with its light text. The palette
+/// assigns the lightnesses (the light tone never under 0.62), so the toolbar's
+/// usual dark text and icons read on every page's tone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Tones {
+    strip: vergence_scene::Color,
+    field: vergence_scene::Color,
+    marks: vergence_scene::Color,
+    marks_ink: vergence_scene::Color,
+}
+
+/// The tones of a page's color; None for no color (a white or gray page:
+/// AlbumWall's warm neutral would tint every plain page; the gray stays).
+fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64) -> Option<Tones> {
+    use vergence_look::Rgb;
+    use vergence_look::palette::{Analysis, Palette, REFERENCE_LIGHT};
+    let c = color.filter(|c| c.saturation > 0.02 && level > 0.0)?;
+    let a = Analysis { hue: c.hue, saturation: c.saturation, highlight: c.highlight, ..Analysis::default() };
+    let p = Palette::of(&a, REFERENCE_LIGHT);
+    let mix = |a: Rgb, b: Rgb, k: f64| {
+        let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * k).round() as u8;
+        Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+    };
+    let color = |c: Rgb| vergence_scene::Color::rgb(c.0, c.1, c.2);
+    let strip = mix(GRAY_STRIP, p.light, level.clamp(0.0, 1.0));
+    Some(Tones {
+        strip: color(strip),
+        field: color(mix(strip, Rgb(255, 255, 255), 0.62)),
+        marks: color(p.surface),
+        marks_ink: color(p.text),
+    })
+}
+
+/// How strongly the page's color shows in the toolbar, 0 to 1 (the
+/// setting comes in step 5).
+const PAGE_COLOR_LEVEL: f64 = 1.0;
+
+/// The light strip's gray (#C5CAD3), the ground with no page color.
+const GRAY_STRIP: vergence_look::Rgb = vergence_look::Rgb(0xC5, 0xCA, 0xD3);
 
 /// The address field's frame: near-white on the light strip (#F8F9FB),
 /// near-black on the dark one.
@@ -1580,7 +1647,11 @@ fn field_ground(dark: bool) -> vergence_scene::Color {
 /// The strip's ground: light #C5CAD3, dark #2B3142 (a shade deeper than
 /// the bar, as the light one is).
 fn strip_ground(dark: bool) -> vergence_scene::Color {
-    if dark { vergence_scene::Color::rgb(0x2B, 0x31, 0x42) } else { vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3) }
+    if dark {
+        vergence_scene::Color::rgb(0x2B, 0x31, 0x42)
+    } else {
+        vergence_scene::Color::rgb(GRAY_STRIP.0, GRAY_STRIP.1, GRAY_STRIP.2)
+    }
 }
 
 /// Navigate's timers: a permission bar's Allow coming alive, the fullscreen
@@ -2514,7 +2585,7 @@ impl Program for Navigate {
                 .collect(),
             front: self.front,
             plus: true,
-            accent: None,
+            accent: self.page_tone.get(),
             menu: Vec::new(),
         })
     }
@@ -2577,6 +2648,13 @@ impl Program for Navigate {
                 .on_press(Msg::ZoomReset),
             None => space().width(Length::Fixed(0.0)),
         };
+        // The page's tones (light style; dark style keeps its strip for now),
+        // for a page of the web in front: not the start page or a warning.
+        let tones = self
+            .front_tab()
+            .filter(|tab| !t.dark && !tab.start && tab.refused.is_none())
+            .and_then(|_| page_tones(facts.page_color, PAGE_COLOR_LEVEL));
+        self.page_tone.set(tones.map(|x| (x.strip.r as u32) << 16 | (x.strip.g as u32) << 8 | x.strip.b as u32));
         let address = panel(
             row(vec![
                 site_icon(facts.security, self.site_panel),
@@ -2594,7 +2672,7 @@ impl Program for Navigate {
             .align(vergence_widgets::Align::Center)
             .width(Length::FILL),
         )
-        .color(field_ground(t.dark))
+        .color(tones.map_or(field_ground(t.dark), |x| x.field))
         .edge(if self.address_focus { t.accent } else { t.line }, if self.address_focus { 2.0 } else { 1.0 })
         .radius(6.0)
         .padding(Padding { top: 0.0, bottom: 0.0, left: 4.0, right: 4.0 })
@@ -2739,12 +2817,12 @@ impl Program for Navigate {
             None => space().height(Length::Fixed(0.0)),
         };
         let marks = match facts.bookmarks.as_ref().filter(|_| self.prefs.bookmarks_bar) {
-            Some(list) => Some(marks_bar(list, self.size.0, t)),
+            Some(list) => Some(marks_bar(list, self.size.0, tones.map(|x| x.marks_ink), t)),
             None if self.prefs.bookmarks_bar => Some(space().height(Length::Fixed(MARKS_H))),
             None => None,
         };
         let over = column(vec![
-            nav_toolbar(tools, marks, t),
+            nav_toolbar(tools, marks, tones.as_ref(), t),
             asking,
             codec_note,
             watch_note,

@@ -63,8 +63,8 @@ pub use theme::{Theme, parse_hex, tint_amount};
 pub use ui::{Meaning, Response, Ui};
 pub use vergence_ui::{Frame, Input, Waker, Window};
 pub use web::{
-    BlockedReport, Bookmarks, Facts, FrameChoice, History, Imported, PageCert, PageChoice, Protection, SiteData,
-    WebView,
+    BlockedReport, Bookmarks, Facts, FrameChoice, History, Imported, PageCert, PageChoice, PageColor, Protection,
+    SiteData, WebView,
 };
 
 use vergence_scene::{Color, Scene};
