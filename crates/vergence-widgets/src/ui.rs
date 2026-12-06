@@ -44,6 +44,9 @@ pub struct Response<M> {
     /// Look at the pointer again after this (a scroll bar waiting to widen):
     /// the runner repeats its last move then.
     pub recheck: Option<std::time::Duration>,
+    /// The button whose press sent the messages, where it is in the window
+    /// (x, y, width, height): what a menu it opens hangs from.
+    pub from: Option<(f32, f32, f32, f32)>,
 }
 
 impl<M> Default for Response<M> {
@@ -58,6 +61,7 @@ impl<M> Default for Response<M> {
             select: None,
             paste_primary: false,
             recheck: None,
+            from: None,
         }
     }
 }
@@ -1309,7 +1313,11 @@ impl<M: Clone> Ui<M> {
         match &self.nodes[i].what {
             // A radio button already chosen stays chosen: nothing to send.
             What::Button { look: ButtonLook::Radio(true), .. } => {}
-            What::Button { on_press: Some(m), .. } => r.messages.push(m.clone()),
+            What::Button { on_press: Some(m), .. } => {
+                r.messages.push(m.clone());
+                let b = self.nodes[i].rect;
+                r.from = Some((b.x, b.y, b.w, b.h));
+            }
             What::Switch { on, on_toggle: Some(f) } => r.messages.push(f(!*on)),
             What::Choice { selected, on_select: Some(_), .. } => {
                 self.open = Some(Open { id, hl: *selected, offset: 0.0 });

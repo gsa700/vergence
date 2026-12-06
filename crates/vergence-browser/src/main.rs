@@ -364,7 +364,6 @@ struct Navigate {
     /// and the socket they come in on, until its thread is started (handoff).
     handed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     listener: Option<std::os::unix::net::UnixListener>,
-    press_at: (f32, f32),
     /// The front page is fullscreen: the window is, showing the page alone.
     fullscreen: bool,
     /// The tab whose page is fullscreen, and when it went so (a notice naming
@@ -440,7 +439,6 @@ impl Navigate {
             picked: Default::default(),
             handed: Default::default(),
             listener: None,
-            press_at: (0.0, 0.0),
             fullscreen: false,
             fullscreen_tab: 0,
             fullscreen_at: None,
@@ -2158,16 +2156,10 @@ impl Navigate {
         let Some(list) = self.front_tab().and_then(|t| t.web.facts().bookmarks) else { return };
         self.mark_lines.clear();
         let lines = mark_lines(&list, folder, true, &mut self.mark_lines);
-        let x = self.mark_menu_x(mark_x(&list, folder));
+        // Straight down from the folder: its button's left edge, wherever
+        // on it the press was.
+        let x = window.from().map_or_else(|| mark_x(&list, folder), |(x, ..)| x);
         window.menu(x, self.top.get() + BAR_H + MARKS_H, lines);
-    }
-
-    /// Where a bookmarks toolbar menu opens: at the press that opened it
-    /// when that was on the bar, else (an agent's or a key's) at `item_x`.
-    fn mark_menu_x(&self, item_x: f32) -> f32 {
-        let bar = self.top.get() + BAR_H;
-        let (x, y) = self.press_at;
-        if y >= bar && y <= bar + MARKS_H { x } else { item_x }
     }
 
     /// A line chosen in a page's right-click menu, for tab `tab_id`.
@@ -2533,7 +2525,11 @@ impl Navigate {
                 for b in list.in_folder(BOOKMARKS_TOOLBAR).skip(shown).take(MAX_MARK_LINES) {
                     lines.push(mark_line(&list, b, true, &mut self.mark_lines));
                 }
-                let x = self.mark_menu_x(self.size.0 - 40.0);
+                // Straight down from », its right edge lined up with the
+                // button's: » sits at the bar's end, so the menu stays in
+                // the window.
+                let right = window.from().map_or(self.size.0 - 4.0, |(x, _, w, _)| x + w);
+                let x = (right - vergence_look::MENU_W).max(0.0);
                 window.menu(x, self.top.get() + BAR_H + MARKS_H, lines);
             }
             Msg::MarkMenu(id) => {
@@ -3239,10 +3235,6 @@ impl Program for Navigate {
     /// (a click in the page, another window), as a menu would, and at a
     /// click anywhere in the window but the panel and the shield.
     fn saw(&mut self, input: &Input) {
-        // Where the last press was: a bookmarks toolbar folder's menu opens there.
-        if let Input::Button { pressed: true, x, y, .. } = input {
-            self.press_at = (*x, *y);
-        }
         match input {
             // Closed in the state alone, the panel stayed drawn until something
             // else made the view again: it is made again now.

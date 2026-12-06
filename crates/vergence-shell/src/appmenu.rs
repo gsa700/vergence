@@ -102,7 +102,7 @@ impl Line {
 }
 
 /// Sizes in points.
-pub const WIDTH: i32 = 280;
+pub const WIDTH: i32 = vergence_look::MENU_W as i32;
 pub const ITEM_H: i32 = vergence_look::MENU_ROW as i32;
 pub const SEARCH_H: i32 = 36;
 pub const SEP_H: i32 = vergence_look::MENU_SEP as i32;

@@ -558,9 +558,22 @@ enum Command {
 #[derive(Default)]
 pub struct Window {
     commands: Vec<Command>,
+    from: Option<(f32, f32, f32, f32)>,
 }
 
 impl Window {
+    /// The button whose press the program is handling, where it is in the
+    /// window (x, y, width, height), when a button's press it is: a menu it
+    /// opens hangs from its edge, wherever on it the press was.
+    pub fn from(&self) -> Option<(f32, f32, f32, f32)> {
+        self.from
+    }
+
+    /// Where the button whose press is handled next is (the runner's).
+    pub fn set_from(&mut self, from: Option<(f32, f32, f32, f32)>) {
+        self.from = from;
+    }
+
     /// The person stopped `agent` in the scope `node` (a terminal's tab; bus
     /// v38): the server ends its grant there now. The native road only.
     pub fn revoke_agent(&mut self, node: u64, agent: &str) {

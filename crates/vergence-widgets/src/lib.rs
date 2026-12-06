@@ -826,9 +826,11 @@ impl<P: Program> Host<P> {
             window.menu(x, y, lines);
         }
         let any = !r.messages.is_empty();
+        window.set_from(r.from);
         for m in r.messages {
             self.program.update(m, window);
         }
+        window.set_from(None);
         if any {
             self.changed(window);
         }
