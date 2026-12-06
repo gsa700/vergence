@@ -239,6 +239,7 @@ pub fn manage(web: usize, manager: Option<GPointer>) {
     if let Some(m) = manager {
         crate::page::watch_media(m, web, MEDIA_HANDLER, MEDIA_WORLD);
         crate::page::watch_text(m, web, WATCH_HANDLER, MEDIA_WORLD);
+        crate::page::watch_color(m, web, crate::color::HANDLER, MEDIA_WORLD);
     }
     TABLE.with(|t| {
         let mut t = t.borrow_mut();

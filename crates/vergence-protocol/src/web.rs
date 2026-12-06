@@ -74,6 +74,10 @@
 //! Version 19 (the site icon): a page's certificate told with its words
 //! once its connection is known (who it is for, who issued it, when it runs
 //! out, its fingerprint), for the address field's site panel.
+//! Version 20 (navigate look milestone 1, step 6, the page's color): told
+//! a page's color once it has loaded: its theme-color when it sets one,
+//! else the colors at the top of the page, as a hue, saturation and
+//! highlight (vergence-look's palette analysis), for the toolbar to take.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -87,7 +91,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -977,6 +981,11 @@ pub enum WebEvent {
     /// The page's certificate, once its connection is known (version 19):
     /// its words, for the site panel. Told after `Security` for an HTTPS page.
     Certificate { view: u32, subject: String, issuer: String, not_after: u64, fingerprint: String },
+    /// The page's color, once it has loaded (version 20): vergence-look's
+    /// palette analysis of its theme-color (`theme`) or else of the colors
+    /// at the top of the page as laid out: hue in degrees, saturation and
+    /// highlight (lightness) from 0 to 1. A saturation of 0: no color to take.
+    PageColor { view: u32, hue: f64, saturation: f64, highlight: f64, theme: bool },
 }
 
 impl WebEvent {
@@ -989,6 +998,7 @@ impl WebEvent {
             WebEvent::Visits { .. } | WebEvent::HistoryCleared => 16,
             WebEvent::CertificateError { .. } => 17,
             WebEvent::Certificate { .. } => 19,
+            WebEvent::PageColor { .. } => 20,
             _ => OLDEST,
         }
     }
@@ -1103,6 +1113,7 @@ mod op {
     pub const HISTORY_CLEARED: u16 = 140;
     pub const CERTIFICATE_ERROR: u16 = 141;
     pub const CERTIFICATE: u16 = 142;
+    pub const PAGE_COLOR: u16 = 143;
 }
 
 impl WebRequest {
@@ -1634,6 +1645,11 @@ impl WebEvent {
                 e
             }
             WebEvent::HistoryCleared => Encoder::frame(op::HISTORY_CLEARED),
+            WebEvent::PageColor { view, hue, saturation, highlight, theme } => {
+                let mut e = Encoder::frame(op::PAGE_COLOR);
+                e.u32(*view).f64(*hue).f64(*saturation).f64(*highlight).bool(*theme);
+                e
+            }
             WebEvent::Certificate { view, subject, issuer, not_after, fingerprint } => {
                 let mut e = Encoder::frame(op::CERTIFICATE);
                 e.u32(*view).str(subject).str(issuer).u64(*not_after).str(fingerprint);
@@ -1989,6 +2005,13 @@ impl WebEvent {
                 WebEvent::Visits { query, from, visits, more, days }
             }
             op::HISTORY_CLEARED => WebEvent::HistoryCleared,
+            op::PAGE_COLOR => WebEvent::PageColor {
+                view: d.u32()?,
+                hue: d.f64()?,
+                saturation: d.f64()?,
+                highlight: d.f64()?,
+                theme: d.bool()?,
+            },
             op::CERTIFICATE => WebEvent::Certificate {
                 view: d.u32()?,
                 subject: d.str()?,
@@ -2066,7 +2089,8 @@ impl WebEvent {
             | WebEvent::MayUnload { view, .. }
             | WebEvent::NoHistory { view, .. }
             | WebEvent::CertificateError { view, .. }
-            | WebEvent::Certificate { view, .. } => Some(*view),
+            | WebEvent::Certificate { view, .. }
+            | WebEvent::PageColor { view, .. } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }

@@ -122,6 +122,8 @@ struct View {
     /// they were for; and whether that was done again once the page loaded.
     blocked_urls: Vec<String>,
     collapsed_at_load: bool,
+    /// The page-color script run since its page loaded (color.rs: once a load).
+    colored_at_load: bool,
     /// The host of the page it shows (for forgetting a site's data once its
     /// last page is gone).
     host: String,
@@ -499,6 +501,7 @@ impl Service {
                     blocked: 0,
                     blocked_urls: Vec::new(),
                     collapsed_at_load: false,
+                    colored_at_load: false,
                     host: String::new(),
                     trails: policy.trails,
                     trail: None,
@@ -2082,7 +2085,8 @@ impl Service {
                 | Change::Fullscreen(id, _)
                 | Change::MediaUnsupported(id, ..)
                 | Change::NoHistory(id, _)
-                | Change::WatchText(id, _) => *id,
+                | Change::WatchText(id, _)
+                | Change::PageColor(id, _) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -2112,6 +2116,13 @@ impl Service {
                     if !progress.1 && !v.collapsed_at_load && !v.blocked_urls.is_empty() {
                         v.collapsed_at_load = true;
                         v.web.run_isolated(&protection::collapse_script(&v.blocked_urls));
+                    }
+                    // Loaded: its color looked at, once (a program older than
+                    // version 20 is not told, so not asked either).
+                    if !progress.1 && !v.colored_at_load && self.programs.get(&program).is_some_and(|p| p.version >= 20)
+                    {
+                        v.colored_at_load = true;
+                        v.web.run_isolated(vergence_web::color::SCRIPT);
                     }
                     if v.told.progress != Some(progress) {
                         out.push((program, WebEvent::Progress { view, fraction: progress.0, loading: progress.1 }));
@@ -2150,6 +2161,21 @@ impl Service {
                     }
                 }
                 Change::Fullscreen(_, on) => out.push((program, WebEvent::Fullscreen { view, on })),
+                Change::PageColor(_, text) => {
+                    if let Some(c) = vergence_web::color::analysis(&text) {
+                        let a = c.analysis;
+                        out.push((
+                            program,
+                            WebEvent::PageColor {
+                                view,
+                                hue: a.hue,
+                                saturation: a.saturation,
+                                highlight: a.highlight,
+                                theme: c.theme,
+                            },
+                        ));
+                    }
+                }
                 Change::NoHistory(_, back) => out.push((program, WebEvent::NoHistory { view, back })),
                 Change::MediaUnsupported(_, kind, src, playable) => {
                     out.push((program, WebEvent::MediaUnsupported { view, src, kind, playable }))
@@ -2158,6 +2184,7 @@ impl Service {
                     v.mixed = false;
                     v.blocked_urls.clear();
                     v.collapsed_at_load = false;
+                    v.colored_at_load = false;
                     if v.blocked != 0 {
                         v.blocked = 0;
                         out.push((program, WebEvent::Blocked { view, count: 0 }));

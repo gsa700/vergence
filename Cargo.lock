@@ -2645,6 +2645,7 @@ dependencies = [
  "vergence-dbus",
  "vergence-filter",
  "vergence-http",
+ "vergence-look",
  "vergence-protocol",
  "vergence-tls",
  "vergence-types",

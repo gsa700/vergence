@@ -541,7 +541,14 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(42) {
+        match rng.below(43) {
+            42 => WebEvent::PageColor {
+                view,
+                hue: rng.f64(),
+                saturation: rng.f64(),
+                highlight: rng.f64(),
+                theme: rng.below(2) == 0,
+            },
             41 => WebEvent::CertificateError {
                 view,
                 uri: rng.string(60),

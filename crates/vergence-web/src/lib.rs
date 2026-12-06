@@ -17,6 +17,7 @@
 pub mod bookmarks;
 pub mod certs;
 pub mod clipboard;
+pub mod color;
 mod ffi;
 pub mod filters;
 pub mod host;
@@ -179,6 +180,8 @@ pub enum Change {
     /// Our watcher's words from a page (watches.rs): a selection's path and
     /// text, or a watched page's text.
     WatchText(usize, String),
+    /// What the page-color script found once the page loaded (color.rs).
+    PageColor(usize, String),
     /// The mouse's side button asked for back (true) or forward where the
     /// page's history goes no further.
     NoHistory(usize, bool),

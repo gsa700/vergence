@@ -588,6 +588,46 @@ unsafe extern "C" fn on_watch_message(_manager: GPointer, value: GPointer, web: 
     push_change(Change::WatchText(web as usize, text));
 }
 
+unsafe extern "C" fn on_color_message(_manager: GPointer, value: GPointer, web: GPointer) {
+    let lib = lib();
+    // SAFETY: the value WebKit passes, alive for this call; the string is ours to free.
+    let text = unsafe {
+        let p = (lib.jsc_value_to_string)(value);
+        if p.is_null() {
+            return;
+        }
+        let t = c_string(p);
+        (lib.g_free)(p as GPointer);
+        t
+    };
+    // What color.rs reads is a few dozen short lines; this only bounds what is held.
+    let text: String = text.chars().take(4096).collect();
+    push_change(Change::PageColor(web as usize, text));
+}
+
+/// The page-color handler (`name`, in `world`) on content manager
+/// `manager`, its messages told as Change::PageColor for view `web`.
+pub(crate) fn watch_color(manager: GPointer, web: usize, name: &str, world: &str) {
+    let (Ok(n), Ok(w), Ok(signal)) =
+        (CString::new(name), CString::new(world), CString::new(format!("script-message-received::{name}")))
+    else {
+        return;
+    };
+    let lib = lib();
+    // SAFETY: as watch_media's.
+    unsafe {
+        (lib.webkit_user_content_manager_register_script_message_handler)(manager, n.as_ptr(), w.as_ptr());
+        (lib.g_signal_connect_data)(
+            manager,
+            signal.as_ptr(),
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer), ffi::Callback>(on_color_message),
+            web as GPointer,
+            std::ptr::null_mut(),
+            0,
+        );
+    }
+}
+
 /// Our watcher's handler (`name`, in `world`) on content manager `manager`,
 /// its messages told as Change::WatchText for view `web`.
 pub(crate) fn watch_text(manager: GPointer, web: usize, name: &str, world: &str) {
