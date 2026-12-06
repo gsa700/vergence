@@ -150,7 +150,7 @@ impl Link {
             zoomed_sites: 0,
             bookmarks_bar: false,
             page_color: true,
-            page_color_level: 100,
+            page_color_level: 75,
             history_days: None,
             open: false,
             page: Page::Protection,
@@ -683,8 +683,8 @@ impl Settings {
         lines.push(
             label(
                 "The toolbar and the tab in front take a soft tone of the page's own color: the color the site \
-                 names for itself, or the color across the top of the page. Plain white pages, the start page \
-                 and warnings keep the gray.",
+                 names for itself, or the colors of what is in view. Plain white pages, the start page and \
+                 warnings take a soft tone of your accent color.",
             )
             .size(t.text_size - 1.0)
             .color(t.dim)

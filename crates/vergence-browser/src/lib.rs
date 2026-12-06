@@ -170,7 +170,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { bookmarks_bar: false, page_color: true, page_color_level: 100 }
+        Prefs { bookmarks_bar: false, page_color: true, page_color_level: 75 }
     }
 }
 
@@ -418,12 +418,13 @@ mod tests {
     fn prefs_round_trip_and_default_to_page_color_on() {
         use super::Prefs;
         let d = Prefs::parse("bookmarks-bar on\n");
-        assert!(d.bookmarks_bar && d.page_color && d.page_color_level == 100);
+        assert!(d.bookmarks_bar && d.page_color && d.page_color_level == 75);
         let p = Prefs { bookmarks_bar: false, page_color: false, page_color_level: 40 };
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(p.page_color_strength(), 0.0);
         assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
         assert_eq!(Prefs { page_color_level: 60, ..Prefs::default() }.page_color_strength(), 0.6);
+        assert_eq!(Prefs::default().page_color_strength(), 0.75);
     }
 
     #[test]

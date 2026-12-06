@@ -3,7 +3,9 @@
 # bar takes a cover's) and gives it to the server for the tab in front, so
 # the tab and the toolbar are one color, the bookmarks bar a deeper step of
 # it above a hairline: a page's theme-color, a colored band
-# across a page's top, and a plain white page keeping the gray strip; a
+# across a page's top (mixed at the default 75% from the toolbar's own
+# color, a soft tone of the accent: here the default blue), and a plain
+# white page in that tone alone; a
 # page with no theme-color colored by what is in view (a picture), and
 # again, faded to, once scrolled to another; and
 # with the setting turned off in Settings > Pages, the gray at once, and the
@@ -91,7 +93,10 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     sleep 1.2
     s=$(shot MEM-1 plain)
     st=$(strip "$s")
-    check "$(yes_if "near '$st' '197 202 211'")" "a plain white page: the gray strip ($st)"
+    tb=$(tab "$s")
+    set -- $st
+    check "$(yes_if "[ ${3:-0} -gt $(( ${1:-0} + 20 )) ] && near '$tb' '$st'")" "a plain white page: the accent's soft blue, the tab with it ($st, $tb)"
+    plain=$st
 
     # Its content's color: an orange picture in view; scrolled to the
     # bottom, a green one.
@@ -102,7 +107,7 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     s=$(shot MEM-1 content)
     st=$(strip "$s") tb=$(tab "$s")
     set -- $st
-    check "$(yes_if "[ ${1:-0} -gt $(( ${3:-0} + 30 )) ] && [ ${1:-0} -gt $(( ${2:-0} + 10 )) ]")" "its orange picture in view: the toolbar orange ($st)"
+    check "$(yes_if "[ ${1:-0} -gt $(( ${3:-0} + 20 )) ] && [ ${1:-0} -gt $(( ${2:-0} + 10 )) ]")" "its orange picture in view: the toolbar orange ($st)"
     check "$(yes_if "near '$tb' '$st'")" "and the tab in front ($tb)"
     vctl pointer $((x + 700)) $((oy + 600)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.2
@@ -137,7 +142,7 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     sleep 0.8
     s=$(shot MEM-1 turned-off)
     st=$(strip "$s")
-    check "$(yes_if "near '$st' '197 202 211'")" "the theme-color page's toolbar gray at once ($st)"
+    check "$(yes_if "near '$st' '$plain'")" "the theme-color page's toolbar the accent's tone at once ($st)"
 
     rm -f "$prefs" "$state/navigate-tabs"
 }

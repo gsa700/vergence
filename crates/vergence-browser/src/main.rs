@@ -1672,9 +1672,9 @@ impl Tones {
     }
 }
 
-/// The toolbar with no page color, as tones (to fade from or to): the gray
-/// strip and bookmarks bar, the near-white field, the server's own front
-/// tab (#FAFAFB).
+/// The light toolbar with no tones of its own (to fade from or to, should
+/// the style change partway through a fade): the gray strip and bookmarks
+/// bar, the near-white field, the server's own front tab (#FAFAFB).
 const GRAY_TONES: Tones = Tones {
     strip: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
     field: vergence_scene::Color::rgb(0xF8, 0xF9, 0xFB),
@@ -1689,30 +1689,49 @@ const GRAY_TONES: Tones = Tones {
 const FADE_TIME: std::time::Duration = std::time::Duration::from_millis(1200);
 const FADE_STEP: std::time::Duration = std::time::Duration::from_millis(16);
 
-/// The tones of a page's color; None for no color (a white or gray page:
-/// AlbumWall's warm neutral would tint every plain page; the gray stays).
-fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64) -> Option<Tones> {
+/// The tones of a page's color, mixed by `level` from `ground` (the
+/// toolbar's own color, the accent's: [`accent_ground`]); a page with no
+/// color (white or gray, the start page, a warning) or no level has the
+/// ground's tones. (Not AlbumWall's warm neutral for a colorless page: it
+/// would tint every plain page.)
+fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64, ground: vergence_look::Rgb) -> Tones {
     use vergence_look::Rgb;
     use vergence_look::palette::{Analysis, Palette, REFERENCE_LIGHT};
-    let c = color.filter(|c| c.saturation > 0.02 && level > 0.0)?;
-    let a = Analysis { hue: c.hue, saturation: c.saturation, highlight: c.highlight, ..Analysis::default() };
-    let p = Palette::of(&a, REFERENCE_LIGHT);
     let mix = |a: Rgb, b: Rgb, k: f64| {
         let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * k).round() as u8;
         Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
     };
+    let strip = match color.filter(|c| c.saturation > 0.02 && level > 0.0) {
+        Some(c) => {
+            let a = Analysis { hue: c.hue, saturation: c.saturation, highlight: c.highlight, ..Analysis::default() };
+            mix(ground, Palette::of(&a, REFERENCE_LIGHT).light, level.clamp(0.0, 1.0))
+        }
+        None => ground,
+    };
     let color = |c: Rgb| vergence_scene::Color::rgb(c.0, c.1, c.2);
-    let strip = mix(GRAY_STRIP, p.light, level.clamp(0.0, 1.0));
     let marks = marks_tone(strip);
     let black = Rgb(0, 0, 0);
-    Some(Tones {
+    Tones {
         strip: color(strip),
         field: color(mix(strip, Rgb(255, 255, 255), 0.62)),
         marks: color(marks),
         line: color(mix(marks, black, 0.18)),
         tab: color(strip),
-    })
+    }
 }
+
+/// The toolbar's own color, when a page gives none: a soft tone of the
+/// accent the person chose (its hue, at most ACCENT_SATURATION, at
+/// ACCENT_LIGHTNESS), so Navigate is theirs and follows their settings. A
+/// gray accent gives a gray. Light enough for the toolbar's dark text.
+fn accent_ground(accent: vergence_scene::Color) -> vergence_look::Rgb {
+    use vergence_look::palette::{from_hsl, to_hsl};
+    let (h, s, _) = to_hsl(vergence_look::Rgb(accent.r, accent.g, accent.b));
+    from_hsl(h, s.min(ACCENT_SATURATION), ACCENT_LIGHTNESS)
+}
+
+const ACCENT_SATURATION: f64 = 0.30;
+const ACCENT_LIGHTNESS: f64 = 0.79;
 
 /// The bookmarks bar's tone under a strip of `strip`: MARKS_DEEPER deeper,
 /// or less where the dark text would fall under vergence-look's floor for
@@ -2752,12 +2771,13 @@ impl Program for Navigate {
                 .on_press(Msg::ZoomReset),
             None => space().width(Length::Fixed(0.0)),
         };
-        // The page's tones (light style; dark style keeps its strip for now),
-        // for a page of the web in front: not the start page or a warning.
-        let tones = self
-            .front_tab()
-            .filter(|tab| !t.dark && !tab.start && tab.refused.is_none())
-            .and_then(|_| page_tones(facts.page_color, self.prefs.page_color_strength()));
+        // The toolbar's tones (light style; dark style keeps its strip for
+        // now): the accent's, shaded by the page in front's color (not the
+        // start page's or a warning's).
+        let tones = self.front_tab().filter(|_| !t.dark).map(|tab| {
+            let page = (!tab.start && tab.refused.is_none()).then_some(facts.page_color).flatten();
+            page_tones(page, self.prefs.page_color_strength(), accent_ground(t.accent))
+        });
         // Partway through a fade to them (for the tab in front still).
         let tones = match self.fade.get() {
             // Nothing to fade (the color stayed): the fade ends here.
@@ -3714,5 +3734,28 @@ mod tests {
         }
         // The gray, untouched by any floor: the whole step.
         assert_eq!(marks_tone(GRAY_STRIP), Rgb(173, 178, 186));
+    }
+
+    #[test]
+    fn the_toolbar_is_the_accents_soft_tone_and_its_text_reads_on_every_one() {
+        use vergence_scene::Color;
+        // The default accent (#729FCF): a soft blue.
+        let blue = accent_ground(Color::rgb(0x72, 0x9f, 0xcf));
+        assert!(blue.2 > blue.0 + 20, "{blue:?}");
+        // A gray accent, a gray; every hue's tone and its bookmarks bar read.
+        let gray = accent_ground(Color::rgb(0x80, 0x80, 0x80));
+        assert!(gray.0 == gray.1 && gray.1 == gray.2, "{gray:?}");
+        for hue in (0..360).step_by(10) {
+            let c = vergence_look::palette::from_hsl(hue as f64, 1.0, 0.5);
+            let g = accent_ground(Color::rgb(c.0, c.1, c.2));
+            assert!(ratio(TOOLBAR_INK, g) >= TEXT && ratio(TOOLBAR_INK, marks_tone(g)) >= TEXT, "hue {hue}: {g:?}");
+        }
+        // No page color, or no strength: the accent's tone itself.
+        let t = page_tones(None, 0.75, blue);
+        assert_eq!(t.strip, Color::rgb(blue.0, blue.1, blue.2));
+        assert_eq!(t.tab, t.strip);
+        let page = vergence_widgets::PageColor { hue: 15.0, saturation: 0.6, highlight: 0.5, theme: true };
+        assert_eq!(page_tones(Some(page), 0.0, blue).strip, t.strip);
+        assert_ne!(page_tones(Some(page), 0.75, blue).strip, t.strip);
     }
 }
