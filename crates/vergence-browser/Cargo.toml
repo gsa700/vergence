@@ -15,6 +15,7 @@ vergence-protocol.workspace = true
 vergence-scene.workspace = true
 vergence-ui.workspace = true
 vergence-widgets.workspace = true
+png = "0.18"
 
 [lib]
 path = "src/lib.rs"

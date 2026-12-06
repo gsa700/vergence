@@ -192,6 +192,17 @@ optional_calls! {
     // The user agent: WebKit's own unless a lab says (VERGENCE_WEB_USER_AGENT).
     webkit_settings_set_user_agent: unsafe extern "C" fn(GPointer, *const c_char);
     webkit_settings_get_user_agent: unsafe extern "C" fn(GPointer) -> *const c_char;
+    // Each page process's memory: caches dropped as it grows, ended past a
+    // limit (navigate memory milestone 1); given to a web context of ours,
+    // the property being construct-only.
+    webkit_web_context_get_type: unsafe extern "C" fn() -> GType;
+    webkit_memory_pressure_settings_new: unsafe extern "C" fn() -> GPointer;
+    webkit_memory_pressure_settings_free: unsafe extern "C" fn(GPointer);
+    webkit_memory_pressure_settings_set_memory_limit: unsafe extern "C" fn(GPointer, c_uint);
+    webkit_memory_pressure_settings_set_conservative_threshold: unsafe extern "C" fn(GPointer, f64);
+    webkit_memory_pressure_settings_set_strict_threshold: unsafe extern "C" fn(GPointer, f64);
+    webkit_memory_pressure_settings_set_kill_threshold: unsafe extern "C" fn(GPointer, f64);
+    webkit_memory_pressure_settings_set_poll_interval: unsafe extern "C" fn(GPointer, f64);
     // What a person can point and type with (WPE 2.46 and later): told to
     // pages through (pointer: fine), (hover: hover) and the like.
     wpe_display_set_available_input_devices: unsafe extern "C" fn(GPointer, c_uint);
@@ -302,6 +313,15 @@ calls! {
     // A download of an address, as a link's (Save Link As, View Source).
     webkit_web_view_download_uri: unsafe extern "C" fn(GPointer, *const c_char) -> GPointer;
     webkit_web_view_get_back_forward_list: unsafe extern "C" fn(GPointer) -> GPointer;
+    // A page's history both ways and the place in each of its pages, kept
+    // when its tab is let go of and given back when it comes again.
+    webkit_web_view_get_session_state: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_session_state_serialize: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_session_state_new: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_session_state_unref: unsafe extern "C" fn(GPointer);
+    webkit_web_view_restore_session_state: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_back_forward_list_get_current_item: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_go_to_back_forward_list_item: unsafe extern "C" fn(GPointer, GPointer);
     webkit_web_view_get_estimated_load_progress: unsafe extern "C" fn(GPointer) -> f64;
     webkit_web_view_is_loading: unsafe extern "C" fn(GPointer) -> Gboolean;
     webkit_web_view_can_go_back: unsafe extern "C" fn(GPointer) -> Gboolean;

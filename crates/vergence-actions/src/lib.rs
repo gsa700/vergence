@@ -575,7 +575,15 @@ mod tests {
         assert_eq!((p.uid, p.kernel, p.stopped), (me, false, false));
         assert_eq!(p.thing(), Thing::Process { pid, started: p.started });
         assert_eq!(change(&p, Change::Signal(Signal::Pause), me), Outcome::Done(format!("Sent Pause to {}.", p.name)));
-        assert!(Proc::read(pid).unwrap().stopped);
+        // (The kernel stops it a moment after the signal is sent.)
+        let stopped = (0..100).any(|_| {
+            let s = Proc::read(pid).unwrap().stopped;
+            if !s {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            s
+        });
+        assert!(stopped);
         // A process that is not the one chosen (its start differs): refused.
         let other = Proc { started: p.started + 1, ..p.clone() };
         assert_eq!(change(&other, Change::Signal(Signal::Quit), me), Outcome::Failed("That process has ended.".into()));
