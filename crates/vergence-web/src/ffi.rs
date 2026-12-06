@@ -313,6 +313,15 @@ calls! {
     // A download of an address, as a link's (Save Link As, View Source).
     webkit_web_view_download_uri: unsafe extern "C" fn(GPointer, *const c_char) -> GPointer;
     webkit_web_view_get_back_forward_list: unsafe extern "C" fn(GPointer) -> GPointer;
+    // A page's history both ways and the place in each of its pages, kept
+    // when its tab is let go of and given back when it comes again.
+    webkit_web_view_get_session_state: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_session_state_serialize: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_session_state_new: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_session_state_unref: unsafe extern "C" fn(GPointer);
+    webkit_web_view_restore_session_state: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_back_forward_list_get_current_item: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_web_view_go_to_back_forward_list_item: unsafe extern "C" fn(GPointer, GPointer);
     webkit_web_view_get_estimated_load_progress: unsafe extern "C" fn(GPointer) -> f64;
     webkit_web_view_is_loading: unsafe extern "C" fn(GPointer) -> Gboolean;
     webkit_web_view_can_go_back: unsafe extern "C" fn(GPointer) -> Gboolean;

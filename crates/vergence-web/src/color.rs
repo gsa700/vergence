@@ -94,6 +94,13 @@ pub fn again(text: &str) -> bool {
 /// top); None with no frame of its page yet (the last page's would give the
 /// last page's color), or where the GPU cannot read its own.
 pub fn sample(shown: &mut crate::host::Shown) -> Option<Vec<u8>> {
+    sample_at(shown, |_, _| (GRID_W, GRID_H)).map(|(_, _, rgba)| rgba)
+}
+
+/// The frame `shown` holds shrunk to the size `size` gives for the frame's
+/// own (width, height), RGBA rows from the top, with that size; None as for
+/// [`sample`].
+pub fn sample_at(shown: &mut crate::host::Shown, size: impl Fn(u32, u32) -> (u32, u32)) -> Option<(u32, u32, Vec<u8>)> {
     if !shown.fresh {
         return None;
     }
@@ -103,8 +110,9 @@ pub fn sample(shown: &mut crate::host::Shown) -> Option<Vec<u8>> {
             let mut g = g.borrow_mut();
             let gpu = g.get_or_insert_with(|| vergence_render::Gpu::new().ok()).as_mut()?;
             let planes: Vec<_> = k.planes.iter().map(|(fd, offset, stride)| (fd.as_fd(), *offset, *stride)).collect();
-            match gpu.sample_dmabuf(&planes, k.width, k.height, k.format, k.modifier, GRID_W, GRID_H) {
-                Ok(p) => Some(p.data),
+            let (ow, oh) = size(k.width, k.height);
+            match gpu.sample_dmabuf(&planes, k.width, k.height, k.format, k.modifier, ow, oh) {
+                Ok(p) => Some((ow, oh, p.data)),
                 Err(e) => {
                     eprintln!("vergence-web: a page's colors: {e}");
                     None
@@ -113,7 +121,8 @@ pub fn sample(shown: &mut crate::host::Shown) -> Option<Vec<u8>> {
         });
     }
     let (shm, w, h) = shown.picture.as_mut()?;
-    Some(shrink(shm.bytes(), *w, *h))
+    let (ow, oh) = size(*w, *h);
+    Some((ow, oh, shrink_to(shm.bytes(), *w, *h, ow, oh)))
 }
 
 thread_local! {
@@ -126,8 +135,13 @@ thread_local! {
 /// shrunk to GRID_W x GRID_H RGBA, each the mean of up to 8 x 8 of its
 /// pixels (as the GPU's look takes).
 pub fn shrink(bgra: &[u8], w: u32, h: u32) -> Vec<u8> {
+    shrink_to(bgra, w, h, GRID_W, GRID_H)
+}
+
+/// The same, to `gw` x `gh`.
+pub fn shrink_to(bgra: &[u8], w: u32, h: u32, gw: u32, gh: u32) -> Vec<u8> {
     let (w, h) = (w as usize, h as usize);
-    let (gw, gh) = (GRID_W as usize, GRID_H as usize);
+    let (gw, gh) = (gw as usize, gh as usize);
     let mut out = vec![255u8; gw * gh * 4];
     if w == 0 || h == 0 || bgra.len() < w * h * 4 {
         return out;

@@ -29,8 +29,8 @@ use vergence_widgets::toolbar::{self, Icon};
 
 use vergence_scene::Rect;
 use vergence_widgets::{
-    Element, Input, Length, Padding, Program, Theme, WebView, Window, column, drawing, field, label, panel, row, space,
-    stack, web_view,
+    Element, Fit, Input, Length, Padding, Program, Theme, WebView, Window, column, drawing, field, label, panel,
+    picture, row, space, stack, web_view,
 };
 
 use vergence_browser::{
@@ -262,6 +262,17 @@ struct Tab {
     /// The address and title its page last had (a page whose process ended
     /// has neither by the time Navigate hears of it).
     known: (String, String),
+    /// Its page's history and places as the service saved them when it was
+    /// let go of (parts so far, then whole), given back when it comes again.
+    saving: Vec<u8>,
+    state: Vec<u8>,
+    /// Its page's last frame at half size as PNG, told when it was let go of
+    /// (parts so far, then whole), and the picture made of it while the
+    /// page comes again (under the page, which covers it at its first
+    /// frame), with since when.
+    picturing: Vec<u8>,
+    picture: Vec<u8>,
+    showing: Option<(std::sync::Arc<vergence_scene::Image>, std::time::Instant)>,
     /// Its page unloaded, long in back: the address and title it had, loaded
     /// again when the tab comes to the front.
     unloaded: Option<(String, String)>,
@@ -600,6 +611,11 @@ impl Navigate {
             kept_since: Cell::new(None),
             over_memory: false,
             known: (String::new(), String::new()),
+            saving: Vec::new(),
+            state: Vec::new(),
+            picturing: Vec::new(),
+            picture: Vec::new(),
+            showing: None,
             unloaded: None,
             from_start: false,
             start_ahead: false,
@@ -922,6 +938,9 @@ impl Navigate {
         let f = t.web.facts();
         if !f.title.is_empty() {
             f.title
+        } else if !t.known.1.is_empty() && (f.uri.is_empty() || f.uri == t.known.0) {
+            // Coming again (let go of, or reloading): the title it had.
+            t.known.1.clone()
         } else if !f.uri.is_empty() && f.uri != "about:blank" {
             f.uri
         } else {
@@ -1858,6 +1877,33 @@ fn unload_every() -> std::time::Duration {
     (unload_after() / 10).clamp(std::time::Duration::from_secs(1), std::time::Duration::from_secs(30))
 }
 
+/// How long a page's picture stays under it while it comes again: past the
+/// first, once it has loaded; never past the second.
+const PICTURE_AT_LEAST: std::time::Duration = std::time::Duration::from_secs(1);
+const PICTURE_AT_MOST: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A page's picture as the web service made it (PNG, opaque), decoded. On
+/// the window's thread, unlike pictures from outside: it is a small one our
+/// own service wrote from the page's pixels, not a file a site sent.
+fn unpng(bytes: &[u8]) -> Option<std::sync::Arc<vergence_scene::Image>> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::EXPAND);
+    let mut r = d.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgb => {
+            buf[..info.buffer_size()].as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+        }
+        png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
+        _ => return None,
+    };
+    Some(std::sync::Arc::new(vergence_scene::Image { width: info.width, height: info.height, rgba }))
+}
+
 /// How long the fullscreen notice shows, and how often the session file is
 /// written at most.
 const FULLSCREEN_NOTICE: std::time::Duration = std::time::Duration::from_secs(4);
@@ -2263,7 +2309,8 @@ impl Navigate {
         match t.unloaded.take() {
             Some((uri, _)) => {
                 t.note = None;
-                t.web.load(&uri);
+                t.showing = unpng(&std::mem::take(&mut t.picture)).map(|p| (p, std::time::Instant::now()));
+                t.web.restore_state(&std::mem::take(&mut t.state), &uri);
                 self.show_front();
             }
             None => t.web.reload(),
@@ -2276,7 +2323,8 @@ impl Navigate {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
             && let Some((uri, _)) = t.unloaded.take()
         {
-            t.web.load(&uri);
+            t.showing = unpng(&std::mem::take(&mut t.picture)).map(|p| (p, std::time::Instant::now()));
+            t.web.restore_state(&std::mem::take(&mut t.state), &uri);
         }
         self.front = id;
         self.panel = false;
@@ -2803,9 +2851,14 @@ impl Program for Navigate {
 
     fn title(&self) -> String {
         // The start page is Navigate's own, whatever page waits behind it.
-        // A page let go of (its process ended) keeps the title it had.
-        let title =
-            |t: &Tab| t.unloaded.as_ref().map(|(_, title)| title.clone()).unwrap_or_else(|| t.web.facts().title);
+        // A page let go of, or coming again, keeps the title it had.
+        let title = |t: &Tab| match &t.unloaded {
+            Some((_, title)) => title.clone(),
+            None => {
+                let f = t.web.facts();
+                if f.title.is_empty() && (f.uri.is_empty() || f.uri == t.known.0) { t.known.1.clone() } else { f.title }
+            }
+        };
         match self.front_tab().filter(|t| !t.start).map(title).filter(|t| !t.is_empty()) {
             Some(t) => format!("{t} — {NAME}"),
             None => NAME.into(),
@@ -3009,7 +3062,18 @@ impl Program for Navigate {
                 }
                 let v = web_view(&tab.web);
                 if tab.id == self.front && !tab.start && tab.refused.is_none() {
-                    v
+                    // Its last picture under it while it comes again: the
+                    // page's region draws nothing till its first frame,
+                    // which then covers the picture.
+                    match &tab.showing {
+                        Some((p, _)) => stack(vec![
+                            picture(p.clone()).fit(Fit::Stretch).width(Length::FILL).height(Length::FILL),
+                            v,
+                        ])
+                        .width(Length::FILL)
+                        .height(Length::FILL),
+                        None => v,
+                    }
                 } else {
                     v.width(Length::Fixed(0.0)).height(Length::Fixed(0.0))
                 }
@@ -3589,6 +3653,18 @@ impl Navigate {
                         to_start.push(tab.id);
                     }
                     WebEvent::OverMemory { .. } => tab.over_memory = true,
+                    WebEvent::Picture { part, more, .. } => {
+                        tab.picturing.extend_from_slice(&part);
+                        if !more {
+                            tab.picture = std::mem::take(&mut tab.picturing);
+                        }
+                    }
+                    WebEvent::SavedState { part, more, .. } => {
+                        tab.saving.extend_from_slice(&part);
+                        if !more {
+                            tab.state = std::mem::take(&mut tab.saving);
+                        }
+                    }
                     // Its page process ended: the tab is let go of as if
                     // unloaded (address and title kept), loaded again when
                     // chosen or, in front, at Reload.
@@ -3731,8 +3807,21 @@ impl Navigate {
         }
         for t in &mut self.tabs {
             let f = t.web.facts();
-            if t.unloaded.is_none() && !f.uri.is_empty() && f.uri != "about:blank" {
-                t.known = (f.uri, f.title);
+            // (A page loading again has no title yet: the one it had is kept.)
+            if t.unloaded.is_none()
+                && !f.uri.is_empty()
+                && f.uri != "about:blank"
+                && (f.uri != t.known.0 || !f.title.is_empty())
+            {
+                t.known = (f.uri.clone(), f.title);
+            }
+            // The picture let go of once its page has loaded (it is covered
+            // by then), or after a while whatever the page does.
+            if t.showing.as_ref().is_some_and(|(_, at)| {
+                let e = at.elapsed();
+                (e > PICTURE_AT_LEAST && !f.progress.1) || e > PICTURE_AT_MOST
+            }) {
+                t.showing = None;
             }
         }
         for (id, memory) in crashed {

@@ -20,3 +20,4 @@ vergence-dbus.workspace = true
 vergence-tls.workspace = true
 vergence-types.workspace = true
 vergence-sysinfo.workspace = true
+png = "0.18"

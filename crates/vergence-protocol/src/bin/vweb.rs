@@ -291,6 +291,12 @@ fn main() {
                     }
                     WebEvent::KeysIn { view } => format!("keys {view}"),
                     WebEvent::OverMemory { view } => format!("over memory {view}"),
+                    WebEvent::Picture { view, part, more } => {
+                        format!("picture {view}: {} bytes{}", part.len(), if more { ", more" } else { "" })
+                    }
+                    WebEvent::SavedState { view, part, more } => {
+                        format!("saved state {view}: {} bytes{}", part.len(), if more { ", more" } else { "" })
+                    }
                     WebEvent::Memory { used, budget, short, pages } => {
                         format!(
                             "memory {} of {} MB{}, {pages} pages",

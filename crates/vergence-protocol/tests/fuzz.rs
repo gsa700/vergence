@@ -441,13 +441,19 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(64) {
+        match rng.below(65) {
             58 => WebRequest::AcceptCertificate { view },
             59 => WebRequest::ForgetCertificate { host: rng.string(40) },
             60 => WebRequest::Download { view, uri: rng.string(80) },
             61 => WebRequest::ReloadFrame { view, uri: rng.string(80) },
             62 => WebRequest::SiteColor { view, on: rng.below(2) == 0 },
             63 => WebRequest::Memory,
+            64 => WebRequest::RestoreState {
+                view,
+                part: (0..rng.below(64)).map(|_| rng.next() as u8).collect(),
+                more: rng.below(2) == 0,
+                fallback: "https://example.com/".into(),
+            },
             55 => WebRequest::Visits { query: rng.string(40), from: rng.next() as u32 },
             56 => WebRequest::SetHistoryDays { days: rng.next() as u32 },
             57 => WebRequest::ClearHistory { since: rng.next(), keep_named: rng.below(2) == 0 },
@@ -543,7 +549,17 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(46) {
+        match rng.below(48) {
+            47 => WebEvent::Picture {
+                view,
+                part: (0..rng.below(64)).map(|_| rng.next() as u8).collect(),
+                more: rng.below(2) == 0,
+            },
+            46 => WebEvent::SavedState {
+                view,
+                part: (0..rng.below(64)).map(|_| rng.next() as u8).collect(),
+                more: rng.below(2) == 0,
+            },
             45 => WebEvent::OverMemory { view },
             44 => WebEvent::Memory {
                 used: rng.next(),

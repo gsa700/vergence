@@ -130,6 +130,8 @@ struct View {
     /// The color last told for its page was its site's theme-color (a look
     /// again, after a scroll, leaves it be).
     theme_told: bool,
+    /// Parts of a saved state given back so far (RestoreState).
+    restoring: Vec<u8>,
     /// The frame it shows now (its host keeps it), for the page's color.
     shown: Rc<RefCell<vergence_web::host::Shown>>,
     /// The host of the page it shows (for forgetting a site's data once its
@@ -514,6 +516,7 @@ impl Service {
                     colored_at_load: false,
                     site_color: true,
                     theme_told: false,
+                    restoring: Vec::new(),
                     shown,
                     host: String::new(),
                     trails: policy.trails,
@@ -976,6 +979,7 @@ impl Service {
             | WebRequest::Download { view, .. }
             | WebRequest::ReloadFrame { view, .. }
             | WebRequest::SiteColor { view, .. }
+            | WebRequest::RestoreState { view, .. }
             | WebRequest::Close { view } => *view,
             WebRequest::Hello { .. }
             | WebRequest::Open { .. }
@@ -1065,6 +1069,19 @@ impl Service {
             WebRequest::LoadHtml { html, base, .. } => {
                 v.asked = true;
                 v.web.load_html(&html, &base)
+            }
+            WebRequest::RestoreState { part, more, fallback, .. } => {
+                if v.restoring.len() + part.len() <= web::MAX_STATE {
+                    v.restoring.extend_from_slice(&part);
+                } else {
+                    v.restoring.clear();
+                }
+                if !more {
+                    let state = std::mem::take(&mut v.restoring);
+                    if !v.web.restore(&state) && !fallback.is_empty() {
+                        v.web.load(&fallback);
+                    }
+                }
             }
             WebRequest::SiteColor { on, .. } => {
                 // Changed on a page already looked at: looked at again, the
@@ -1591,6 +1608,11 @@ impl Service {
         if kind == "typed" {
             if let Some(i) = self.unloading.iter().position(|u| u.0 == id && u.3.elapsed() < Duration::from_secs(10)) {
                 let (_, program, view, _) = self.unloading.remove(i);
+                if a == "0" {
+                    for e in self.picture(id, view).into_iter().chain(self.saved_state(id, view)) {
+                        self.send(program, &e);
+                    }
+                }
                 self.send(program, &WebEvent::MayUnload { view, ok: a == "0" });
             }
             return;
@@ -1982,6 +2004,38 @@ impl Service {
         }
     }
 
+    /// The Picture parts of view `id` (WebKit's id): its last frame at half
+    /// size as PNG; none without a frame of its page, or past MAX_STATE.
+    fn picture(&self, id: usize, view: u32) -> Vec<WebEvent> {
+        let Some(v) = self.views.values().find(|v| v.web.id() == id) else { return Vec::new() };
+        let Some((w, h, rgba)) =
+            vergence_web::color::sample_at(&mut v.shown.borrow_mut(), vergence_web::memory::picture_size)
+        else {
+            return Vec::new();
+        };
+        let Some(png) = vergence_web::memory::png(w, h, &rgba).filter(|p| p.len() <= web::MAX_STATE) else {
+            return Vec::new();
+        };
+        web::state_parts(&png)
+            .into_iter()
+            .map(|(part, more)| WebEvent::Picture { view, part: part.to_vec(), more })
+            .collect()
+    }
+
+    /// The SavedState parts of view `id` (WebKit's id), for its program's
+    /// `view`; none when it is too long to keep.
+    fn saved_state(&self, id: usize, view: u32) -> Vec<WebEvent> {
+        let Some(v) = self.views.values().find(|v| v.web.id() == id) else { return Vec::new() };
+        let state = v.web.saved_state();
+        if state.len() > web::MAX_STATE {
+            return Vec::new();
+        }
+        web::state_parts(&state)
+            .into_iter()
+            .map(|(part, more)| WebEvent::SavedState { view, part: part.to_vec(), more })
+            .collect()
+    }
+
     /// What the pages use against the machine's budget (memory.rs); the
     /// program works out its share to let go (web::let_go). A live page: one
     /// that has loaded something (a start page or an unloaded tab has no
@@ -2299,6 +2353,15 @@ impl Service {
                 Change::Crashed(_, memory) => {
                     if memory {
                         out.push((program, WebEvent::OverMemory { view }));
+                    }
+                    // Its history lives here, not in the ended process.
+                    let state = v.web.saved_state();
+                    if state.len() <= web::MAX_STATE {
+                        out.extend(
+                            web::state_parts(&state).into_iter().map(|(part, more)| {
+                                (program, WebEvent::SavedState { view, part: part.to_vec(), more })
+                            }),
+                        );
                     }
                     out.push((program, WebEvent::Crashed { view }))
                 }

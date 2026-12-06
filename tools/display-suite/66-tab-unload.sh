@@ -17,6 +17,11 @@ scenario() {
     site=$OUT/site
     mkdir -p "$site"
     printf '<!doctype html><title>Plain</title><p>a page</p>\n' > "$site/plain.html"
+    # A history of two pages: the first goes on to the second once (its
+    # history entry remembers it did), the second scrolls itself down once;
+    # the title says where it is.
+    printf '<!doctype html><title>Hist</title><p>first</p><script>if(!history.state){history.replaceState(1,"");setTimeout(function(){location.assign("long.html")},300);}</script>\n' > "$site/hist.html"
+    printf '<!doctype html><title>Long 0</title><body style="background:#2050c0"><div style="height:20000px">tall</div><script>function say(){document.title="Long "+Math.round(scrollY);}onscroll=say;onload=function(){if(!history.state){history.replaceState(1,"");scrollTo(0,3000);}say();};</script>\n' > "$site/long.html"
     # Text in a field the page did not put there: typed, not sent.
     printf '<!doctype html><title>Typed</title><input id="f" value=""><script>document.getElementById("f").value = "a draft";</script>\n' > "$site/typed.html"
     printf '<!doctype html><title>Front</title><p>front</p>\n' > "$site/front.html"
@@ -25,8 +30,20 @@ scenario() {
     rm -f "$OUT/port"
     python3 -c "
 import functools, http.server
-h = functools.partial(http.server.SimpleHTTPRequestHandler, directory='$site')
+import time
+class H(http.server.SimpleHTTPRequestHandler):
+    long = 0
+    def do_GET(self):
+        # The long page, asked again (its tab come back): slow, so its
+        # picture shows a while.
+        if self.path.startswith('/long.html'):
+            H.long += 1
+            if H.long > 1:
+                time.sleep(4)
+        super().do_GET()
+h = functools.partial(H, directory='$site')
 s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), h)
+s.daemon_threads = True
 open('$OUT/port', 'w').write(str(s.server_address[1]))
 s.serve_forever()" > "$OUT/http.log" 2>&1 &
     srv=$!
@@ -37,22 +54,67 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
+    node() { vctl tree | grep -F "$1" | head -1 | sed -E 's/^ *#([0-9]+) .*/\1/'; }
+    press() { vctl act "$(nav_line | cut -d' ' -f1)" "$(node "$1")" press >/dev/null; }
     key() { vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null; sleep 0.2; vctl key "$1" >/dev/null; }
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $srv 2>/dev/null; return; }
 
     # Over a budget of 300 MB: four pages are 460; two must go to be under
     # 90% of it, the typed one kept.
-    vctl spawn "sh -c 'echo \$\$ > $OUT/nav.pid; exec env VERGENCE_TAB_UNLOAD_SECS=3 VERGENCE_WEB_BUDGET_MB=300 VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser $base/plain.html $base/typed.html $base/other.html $base/front.html'" >/dev/null
+    vctl spawn "sh -c 'echo \$\$ > $OUT/nav.pid; exec env VERGENCE_TAB_UNLOAD_SECS=3 VERGENCE_WEB_BUDGET_MB=300 VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser $base/hist.html $base/typed.html $base/other.html $base/front.html'" >/dev/null
     check "$(yes_if 'titled "Front — Navigate"')" "four tabs, the last in front ($(nav_title))"
     sleep 1
-    check "$(yes_if '[ "$(loads plain.html)" = 1 ] && [ "$(loads typed.html)" = 1 ] && [ "$(loads other.html)" = 1 ]')" "each page loaded once"
+    check "$(yes_if '[ "$(loads long.html)" = 1 ] && [ "$(loads typed.html)" = 1 ] && [ "$(loads other.html)" = 1 ]')" "each page loaded once (the first on to its second)"
+    # The first tab seen (a page nobody has seen has no picture to keep),
+    # then the front one again: the first is now the last used of those in
+    # back.
+    key ctrl+Tab
+    check "$(yes_if 'titled "Long 3000 — Navigate"')" "the first tab seen, on its second page, scrolled ($(nav_title))"
+    sleep 1
+    key ctrl+shift+Tab
+    check "$(yes_if 'titled "Front — Navigate"')" "the front one again ($(nav_title))"
     # Past the wait, and a few looks after it.
     sleep 8
-    check "$(yes_if 'grep -q "plain.html" "$home/.local/state/vergence/navigate-tabs"')" "the tabs still kept with their addresses"
+    check "$(yes_if 'grep -q "long.html" "$home/.local/state/vergence/navigate-tabs"')" "the tabs still kept with their addresses"
     key ctrl+Tab
-    check "$(yes_if 'titled "Plain — Navigate"')" "chosen again ($(nav_title))"
-    check "$(yes_if '[ "$(loads plain.html)" = 2 ]')" "let go, its page loaded again ($(loads plain.html) loads)"
+    # While it comes again (its page held back by the server): its picture
+    # in the page's place, the page's blue, not an empty page.
+    sleep 1
+    s=$(shot MEM-1 coming-back)
+    blue=$(python3 -c "
+import struct, zlib, sys
+d = open('$s', 'rb').read()
+pos, w, h, idat = 8, 0, 0, b''
+while pos < len(d):
+    n = struct.unpack('>I', d[pos:pos+4])[0]; k = d[pos+4:pos+8]; c = d[pos+8:pos+8+n]; pos += 12 + n
+    if k == b'IHDR': w, h, depth, ctype = struct.unpack('>IIBB', c[:10])
+    elif k == b'IDAT': idat += c
+raw = zlib.decompress(idat); bpp = 4 if ctype == 6 else 3; stride = w * bpp
+rows, prev = [], bytearray(stride); i = 0
+for y in range(h):
+    f = raw[i]; line = bytearray(raw[i+1:i+1+stride]); i += 1 + stride
+    for x in range(stride):
+        a = line[x-bpp] if x >= bpp else 0; b = prev[x]; cc = prev[x-bpp] if x >= bpp else 0
+        if f == 1: line[x] = (line[x] + a) & 255
+        elif f == 2: line[x] = (line[x] + b) & 255
+        elif f == 3: line[x] = (line[x] + (a + b) // 2) & 255
+        elif f == 4:
+            p = a + b - cc; pa, pb, pc = abs(p-a), abs(p-b), abs(p-cc)
+            line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else cc)) & 255
+    rows.append(line); prev = line
+r, g, b = rows[h//2][(w//2)*bpp:(w//2)*bpp+3]
+print('yes' if b > 150 and r < 80 else 'no %d %d %d' % (r, g, b))
+")
+    check "$(yes_if '[ "$blue" = yes ]')" "its picture shows while it comes again ($blue)"
+    check "$(yes_if 'titled "Long 3000 — Navigate"')" "chosen again: back on its second page, where it was scrolled to ($(nav_title))"
+    # (The server notes a request once answered: the held one, 4 s on.)
+    i=0; while [ "$(loads long.html)" -lt 2 ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if '[ "$(loads long.html)" = 2 ] && [ "$(loads hist.html)" = 1 ]')" "let go, its page loaded again, only that one ($(loads long.html), $(loads hist.html))"
+    press 'button "Back"'
+    check "$(yes_if 'titled "Hist — Navigate"')" "its history kept: Back goes to its first page ($(nav_title))"
+    press 'button "Forward"'
+    check "$(yes_if 'titled "Long 3000 — Navigate"')" "and Forward to the second again ($(nav_title))"
     key ctrl+Tab
     check "$(yes_if 'titled "Typed — Navigate"')" "the page with typed text ($(nav_title))"
     check "$(yes_if '[ "$(loads typed.html)" = 1 ]')" "kept, not let go ($(loads typed.html) load)"

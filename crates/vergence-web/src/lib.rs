@@ -503,6 +503,61 @@ impl WebView {
         }
     }
 
+    /// Its history both ways and the place scrolled to in each page, as
+    /// WebKit keeps them (its session state, serialized): kept by the
+    /// program when the page is let go of, given back to `restore`.
+    pub fn saved_state(&self) -> Vec<u8> {
+        let lib = lib();
+        // SAFETY: the view's state, a new reference, serialized to GBytes we
+        // own; both let go of after the copy.
+        unsafe {
+            let state = (lib.webkit_web_view_get_session_state)(self.web);
+            if state.is_null() {
+                return Vec::new();
+            }
+            let bytes = (lib.webkit_web_view_session_state_serialize)(state);
+            (lib.webkit_web_view_session_state_unref)(state);
+            if bytes.is_null() {
+                return Vec::new();
+            }
+            let mut n = 0usize;
+            let p = (lib.g_bytes_get_data)(bytes, &mut n);
+            let v = if p.is_null() || n == 0 { Vec::new() } else { std::slice::from_raw_parts(p, n).to_vec() };
+            (lib.g_bytes_unref)(bytes);
+            v
+        }
+    }
+
+    /// A state from `saved_state` given back: its history, and its current
+    /// page loaded where it was scrolled to. False (nothing done) when the
+    /// state cannot be read or holds no page.
+    pub fn restore(&self, state: &[u8]) -> bool {
+        if state.is_empty() {
+            return false;
+        }
+        let lib = lib();
+        // SAFETY: GBytes copied from our slice; WebKit reads it into a new
+        // session state (null when it cannot), restored into the view and
+        // let go of; the list and its item are the view's own, read at once.
+        unsafe {
+            let bytes = (lib.g_bytes_new)(state.as_ptr(), state.len());
+            let s = (lib.webkit_web_view_session_state_new)(bytes);
+            (lib.g_bytes_unref)(bytes);
+            if s.is_null() {
+                return false;
+            }
+            (lib.webkit_web_view_restore_session_state)(self.web, s);
+            (lib.webkit_web_view_session_state_unref)(s);
+            let item =
+                (lib.webkit_back_forward_list_get_current_item)((lib.webkit_web_view_get_back_forward_list)(self.web));
+            if item.is_null() {
+                return false;
+            }
+            (lib.webkit_web_view_go_to_back_forward_list_item)(self.web, item);
+        }
+        true
+    }
+
     pub fn load(&self, uri: &str) {
         let Ok(u) = CString::new(uri) else { return };
         // SAFETY: the view and a C string.

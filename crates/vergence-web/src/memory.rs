@@ -133,6 +133,30 @@ pub fn rollup_pss(text: &str) -> Option<u64> {
     text.lines().find_map(|l| l.strip_prefix("Pss:"))?.split_whitespace().next()?.parse().ok()
 }
 
+/// The size a page's picture is kept at, for its frame's (width, height):
+/// half, no wider than 960 (it shows for a moment, enlarged, while the page
+/// comes again; smaller costs the program less to keep).
+pub fn picture_size(w: u32, h: u32) -> (u32, u32) {
+    let pw = (w / 2).clamp(1, 960);
+    let ph = ((h as u64 * pw as u64 / w.max(1) as u64) as u32).max(1);
+    (pw, ph)
+}
+
+/// A picture (RGBA, `w` x `h`) as PNG, opaque; None if it cannot be made.
+pub fn png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    if rgba.len() != w as usize * h as usize * 4 {
+        return None;
+    }
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w, h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    enc.write_header().and_then(|mut wr| wr.write_image_data(&rgb)).ok()?;
+    Some(out)
+}
+
 /// A budget in MB from VERGENCE_WEB_BUDGET_MB (tests: a small machine on a
 /// big one), else None.
 pub fn forced_budget() -> Option<u64> {
@@ -172,6 +196,16 @@ mod tests {
         assert_eq!(page_limits(2 * GB).limit_mb, 1024, "at least a gigabyte");
         let l = page_limits(123 * GB);
         assert!(l.conservative < l.strict && l.strict < l.kill);
+    }
+
+    #[test]
+    fn a_page_s_picture_is_kept_at_half_size_as_png() {
+        assert_eq!(picture_size(2200, 1600), (960, 698));
+        assert_eq!(picture_size(1100, 800), (550, 400));
+        assert_eq!(picture_size(1, 1), (1, 1));
+        let p = png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        assert_eq!(&p[1..4], b"PNG");
+        assert_eq!(png(2, 2, &[0; 4]), None, "the wrong length");
     }
 
     #[test]

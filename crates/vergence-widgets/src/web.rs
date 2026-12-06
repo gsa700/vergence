@@ -782,6 +782,25 @@ impl WebView {
         self.ask(WebRequest::Memory);
     }
 
+    /// A state the service told in WebEvent::SavedState given back: the page
+    /// takes its history and comes back where it was; `fallback` (its
+    /// address) is loaded instead when the state cannot be read, or by an
+    /// older service, which knows no states.
+    pub fn restore_state(&self, state: &[u8], fallback: &str) {
+        let old = {
+            let inner = self.0.borrow();
+            let conn = inner.shared.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.as_ref().is_some_and(|c| c.version < 22)
+        };
+        if old || state.is_empty() {
+            self.load(fallback);
+            return;
+        }
+        for (part, more) in vergence_protocol::web::state_parts(state) {
+            self.ask(WebRequest::RestoreState { view: VIEW, part: part.to_vec(), more, fallback: fallback.into() });
+        }
+    }
+
     /// The service's answer to [`WebView::ask_memory`], once.
     pub fn take_memory(&self) -> Option<Memory> {
         self.0.borrow_mut().memory.take()

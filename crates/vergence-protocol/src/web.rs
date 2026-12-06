@@ -784,6 +784,17 @@ pub enum WebRequest {
     /// What the pages use against the machine's budget for them, told with
     /// [`WebEvent::Memory`] (version 22).
     Memory,
+    /// A state told by [`WebEvent::SavedState`] given back to a new view, in
+    /// parts of at most [`STATE_PART`] bytes, `more` on all but the last
+    /// (version 22). At the last, the view takes its history and loads its
+    /// current page where it was scrolled to; `fallback` is loaded instead
+    /// when the state cannot be read.
+    RestoreState {
+        view: u32,
+        part: Vec<u8>,
+        more: bool,
+        fallback: String,
+    },
 }
 
 impl WebRequest {
@@ -804,7 +815,7 @@ impl WebRequest {
             WebRequest::AcceptCertificate { .. } | WebRequest::ForgetCertificate { .. } => 17,
             WebRequest::Download { .. } | WebRequest::ReloadFrame { .. } => 18,
             WebRequest::SiteColor { .. } => 21,
-            WebRequest::Memory => 22,
+            WebRequest::Memory | WebRequest::RestoreState { .. } => 22,
             _ => OLDEST,
         }
     }
@@ -1014,6 +1025,17 @@ pub enum WebEvent {
     /// Its page process was ended for holding more memory than a page may
     /// (version 22); Crashed follows.
     OverMemory { view: u32 },
+    /// Its history both ways and the place scrolled to in each page, as the
+    /// engine keeps them, in parts of at most [`STATE_PART`] bytes (`more` on
+    /// all but the last), told before MayUnload says yes and before Crashed
+    /// (version 22): the program keeps it, and gives it back with
+    /// [`WebRequest::RestoreState`] when the page comes again.
+    SavedState { view: u32, part: Vec<u8>, more: bool },
+    /// Its last frame at half size as PNG, in parts of at most
+    /// [`STATE_PART`] bytes (`more` on all but the last), told before
+    /// MayUnload says yes (version 22): shown in the page's place, under it,
+    /// while it comes again, till its first frame covers it.
+    Picture { view: u32, part: Vec<u8>, more: bool },
 }
 
 impl WebEvent {
@@ -1028,10 +1050,30 @@ impl WebEvent {
             WebEvent::Certificate { .. } => 19,
             WebEvent::PageColor { .. } => 20,
             WebEvent::KeysIn { .. } => 21,
-            WebEvent::Memory { .. } | WebEvent::OverMemory { .. } => 22,
+            WebEvent::Memory { .. }
+            | WebEvent::OverMemory { .. }
+            | WebEvent::SavedState { .. }
+            | WebEvent::Picture { .. } => 22,
             _ => OLDEST,
         }
     }
+}
+
+/// The most bytes of a saved state in one [`WebEvent::SavedState`] or
+/// [`WebRequest::RestoreState`] (a frame holds 64 KB), and the most a state
+/// may be in all (a longer one is not kept: the page comes back by its
+/// address alone).
+pub const STATE_PART: usize = 60 * 1024;
+pub const MAX_STATE: usize = 4 << 20;
+
+/// A state cut into parts of at most [`STATE_PART`] bytes, each with whether
+/// more follow (one empty part for an empty state).
+pub fn state_parts(state: &[u8]) -> Vec<(&[u8], bool)> {
+    if state.is_empty() {
+        return vec![(state, false)];
+    }
+    let n = state.len().div_ceil(STATE_PART);
+    state.chunks(STATE_PART).enumerate().map(|(i, c)| (c, i + 1 < n)).collect()
 }
 
 /// How many of a program's `mine` live pages to let go (navigate memory
@@ -1122,6 +1164,7 @@ mod op {
     pub const RELOAD_FRAME: u16 = 61;
     pub const SITE_COLOR: u16 = 62;
     pub const MEMORY_ASK: u16 = 63;
+    pub const RESTORE_STATE: u16 = 64;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1170,6 +1213,8 @@ mod op {
     pub const KEYS_IN: u16 = 144;
     pub const MEMORY: u16 = 145;
     pub const OVER_MEMORY: u16 = 146;
+    pub const SAVED_STATE: u16 = 147;
+    pub const PICTURE: u16 = 148;
 }
 
 impl WebRequest {
@@ -1392,6 +1437,11 @@ impl WebRequest {
                 e.u32(*view).bool(*on);
                 e
             }
+            WebRequest::RestoreState { view, part, more, fallback } => {
+                let mut e = Encoder::frame(op::RESTORE_STATE);
+                e.u32(*view).bytes(part).bool(*more).str(fallback);
+                e
+            }
             WebRequest::Watch { view, part } => {
                 let mut e = Encoder::frame(op::WATCH);
                 e.u32(*view).bool(*part);
@@ -1520,6 +1570,12 @@ impl WebRequest {
             op::DOWNLOAD_ASK => WebRequest::Download { view: d.u32()?, uri: d.str()? },
             op::RELOAD_FRAME => WebRequest::ReloadFrame { view: d.u32()?, uri: d.str()? },
             op::SITE_COLOR => WebRequest::SiteColor { view: d.u32()?, on: d.bool()? },
+            op::RESTORE_STATE => WebRequest::RestoreState {
+                view: d.u32()?,
+                part: d.bytes()?.to_vec(),
+                more: d.bool()?,
+                fallback: d.str()?,
+            },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1716,6 +1772,16 @@ impl WebEvent {
             }
             WebEvent::KeysIn { view } => view_only(op::KEYS_IN, *view),
             WebEvent::OverMemory { view } => view_only(op::OVER_MEMORY, *view),
+            WebEvent::SavedState { view, part, more } => {
+                let mut e = Encoder::frame(op::SAVED_STATE);
+                e.u32(*view).bytes(part).bool(*more);
+                e
+            }
+            WebEvent::Picture { view, part, more } => {
+                let mut e = Encoder::frame(op::PICTURE);
+                e.u32(*view).bytes(part).bool(*more);
+                e
+            }
             WebEvent::Memory { used, budget, short, pages } => {
                 let mut e = Encoder::frame(op::MEMORY);
                 e.u64(*used).u64(*budget).bool(*short).u32(*pages);
@@ -2085,6 +2151,8 @@ impl WebEvent {
             },
             op::KEYS_IN => WebEvent::KeysIn { view: d.u32()? },
             op::OVER_MEMORY => WebEvent::OverMemory { view: d.u32()? },
+            op::SAVED_STATE => WebEvent::SavedState { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
+            op::PICTURE => WebEvent::Picture { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
             op::MEMORY => WebEvent::Memory { used: d.u64()?, budget: d.u64()?, short: d.bool()?, pages: d.u32()? },
             op::CERTIFICATE => WebEvent::Certificate {
                 view: d.u32()?,
@@ -2167,7 +2235,9 @@ impl WebEvent {
             | WebEvent::Certificate { view, .. }
             | WebEvent::PageColor { view, .. }
             | WebEvent::KeysIn { view }
-            | WebEvent::OverMemory { view } => Some(*view),
+            | WebEvent::OverMemory { view }
+            | WebEvent::SavedState { view, .. }
+            | WebEvent::Picture { view, .. } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -2466,6 +2536,12 @@ mod tests {
             WebRequest::ReloadFrame { view: 1, uri: "https://mail.example/body".into() },
             WebRequest::SiteColor { view: 1, on: false },
             WebRequest::Memory,
+            WebRequest::RestoreState {
+                view: 1,
+                part: vec![1, 2, 3],
+                more: false,
+                fallback: "https://example.com/".into(),
+            },
         ]
     }
 
@@ -2676,6 +2752,8 @@ mod tests {
             WebEvent::HistoryCleared,
             WebEvent::KeysIn { view: 1 },
             WebEvent::OverMemory { view: 1 },
+            WebEvent::SavedState { view: 1, part: vec![9; 70], more: true },
+            WebEvent::Picture { view: 1, part: vec![0x89, b'P', b'N', b'G'], more: false },
             WebEvent::Memory { used: 6 << 30, budget: 5 << 30, short: false, pages: 52 },
             WebEvent::Imported { bookmarks: 802, folders: 70, already: 0, skipped: 3, error: String::new() },
             WebEvent::Imported { bookmarks: 0, folders: 0, already: 0, skipped: 0, error: "no such file".into() },
@@ -2789,5 +2867,23 @@ mod tests {
         assert_eq!(let_go(9000 * MB, 1000 * MB, true, 20, 3), 3);
         // A count of pages that disagrees (a page loading as asked): kept sane.
         assert_eq!(let_go(9000 * MB, 1000 * MB, false, 0, 3), 0);
+    }
+
+    #[test]
+    fn a_saved_state_goes_in_parts_that_fit_a_frame() {
+        assert_eq!(state_parts(&[]), vec![(&[][..], false)]);
+        let small = vec![7u8; 100];
+        assert_eq!(state_parts(&small), vec![(&small[..], false)]);
+        let big = vec![3u8; STATE_PART * 2 + 5];
+        let parts = state_parts(&big);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.iter().map(|p| p.1).collect::<Vec<_>>(), vec![true, true, false]);
+        assert_eq!(parts.iter().map(|p| p.0.len()).sum::<usize>(), big.len());
+        for (part, more) in parts {
+            let e = WebEvent::SavedState { view: 1, part: part.to_vec(), more };
+            assert!(e.encode().is_ok(), "a full part fits a frame");
+            let r = WebRequest::RestoreState { view: 1, part: part.to_vec(), more, fallback: "x".repeat(2000) };
+            assert!(r.encode().is_ok(), "with a long address too");
+        }
     }
 }
