@@ -26,6 +26,7 @@ use smithay::{
     input::keyboard::keysyms as key,
     utils::{Logical, Point, Rectangle, Transform},
 };
+use vergence_protocol::window::Node;
 use vergence_scene::{Color, Point as ScenePoint, Rect as SceneRect, Scene};
 use vergence_shell::appmenu::{self, Action, Did, Line, Model, State, WindowAct};
 
@@ -44,7 +45,19 @@ pub struct AppMenu {
     /// caught), and the panel whose bar the pointer has come for (wide).
     bar_drag: Option<(usize, i32)>,
     bar_near: Option<usize>,
+    /// The window last told of the menu over it, and what it was told (its
+    /// chosen line and nodes): told again only when that changes.
+    told: Option<(Win, u64, Vec<Node>)>,
 }
+
+/// The meaning nodes of the server's menu over a window (bookmark menus
+/// milestone 1), numbered from here: the panel's "menu" node at MENU_NODES,
+/// its lines after it; the submenu's from MENU_NODES + SUB_NODES. A
+/// program's ids are hashes over the whole range, so an action is the
+/// menu's only when its node is one the window was told of
+/// ([`Server::app_menu_has`]).
+pub const MENU_NODES: u64 = 0x7e5e_0000_0000_0000;
+const SUB_NODES: u64 = 1 << 24;
 
 /// The gap a menu keeps from the screen's edges, so it is clear where it
 /// ends (the dock's menus' gap).
@@ -161,6 +174,96 @@ impl Open {
         }
         let top = self.top_rect();
         top.to_f64().contains(pos).then(|| (false, find(top, &self.top_lines(), self.state.scroll[0])))
+    }
+
+    /// The menu as meaning, its places on the screens less `origin` (the
+    /// window's): a "menu" node holding a "menuitem" for each line, every
+    /// line and not only those in view ("hidden" those scrolled out), the
+    /// open submenu a "menu" inside its line; and the chosen line (0: none).
+    fn nodes(&self, origin: (f64, f64)) -> (u64, Vec<Node>) {
+        let mut out = Vec::new();
+        let mut focus = 0;
+        let menu_name = if self.context || self.model.app.is_empty() {
+            "Menu".to_string()
+        } else {
+            format!("{} menu", self.model.app)
+        };
+        for k in 0..2 {
+            let Some((rect, lines)) = self.panel(k) else { continue };
+            let base = MENU_NODES + if k == 1 { SUB_NODES } else { 0 };
+            let parent = if k == 1 { self.state.open.map_or(MENU_NODES, |i| MENU_NODES + 1 + i as u64) } else { 0 };
+            let name = if k == 1 {
+                match self.state.open.and_then(|i| self.top_lines().get(i).cloned()) {
+                    Some(Line::Sub(n)) => n,
+                    _ => "Submenu".into(),
+                }
+            } else {
+                menu_name.clone()
+            };
+            let at = |x: i32, y: i32, w: i32, h: i32| (x as f64 - origin.0, y as f64 - origin.1, w as f64, h as f64);
+            let (x, y, w, h) = at(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
+            out.push(Node {
+                id: base,
+                parent,
+                role: "menu".into(),
+                name,
+                value: None,
+                states: Vec::new(),
+                x,
+                y,
+                w,
+                h,
+                items: Vec::new(),
+            });
+            let chosen = if k == 0 { self.state.top } else { self.state.sub };
+            let (top, bottom) = (rect.loc.y + appmenu::PAD, rect.loc.y + rect.size.h - appmenu::PAD);
+            for (i, (line, r)) in lines.iter().zip(Self::rows_in(rect, &lines, self.state.scroll[k])).enumerate() {
+                let (role, name, value, mut states): (&str, String, Option<String>, Vec<&str>) = match line {
+                    Line::Separator => continue,
+                    Line::Search => ("text field", "Search".into(), Some(self.state.typed.clone()), Vec::new()),
+                    Line::Header(n) => ("label", n.clone(), None, Vec::new()),
+                    Line::Note(n) => ("label", n.clone(), None, Vec::new()),
+                    Line::Zoom { now, .. } => ("menuitem", "Text size".into(), Some(now.clone()), Vec::new()),
+                    Line::Sub(n) => {
+                        let open = k == 0 && self.state.open == Some(i);
+                        ("menuitem", n.clone(), None, if open { vec!["submenu", "open"] } else { vec!["submenu"] })
+                    }
+                    Line::Item { label, keys, enabled, checked, .. } => {
+                        let value = match checked {
+                            Some(c) => Some(if *c { "on" } else { "off" }.to_string()),
+                            None => (!keys.is_empty()).then(|| keys.clone()),
+                        };
+                        ("menuitem", label.clone(), value, if *enabled { Vec::new() } else { vec!["off"] })
+                    }
+                };
+                if chosen == Some(i) {
+                    states.push("selected");
+                    states.push("focused");
+                }
+                if r.y + r.h <= top || r.y >= bottom {
+                    states.push("hidden");
+                }
+                let id = base + 1 + i as u64;
+                if chosen == Some(i) && (k == 1 || self.state.sub.is_none()) {
+                    focus = id;
+                }
+                let (x, y, w, h) = at(r.x, r.y, r.w, r.h);
+                out.push(Node {
+                    id,
+                    parent: base,
+                    role: role.into(),
+                    name,
+                    value,
+                    states: states.into_iter().map(String::from).collect(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    items: Vec::new(),
+                });
+            }
+        }
+        (focus, out)
     }
 
     /// Panel `k` (0 top, 1 submenu): its place and lines.
@@ -488,6 +591,119 @@ impl Server {
         if self.app_menu.bar_drag.take().is_some() {
             self.redraw_all();
         }
+    }
+
+    /// The menu's window told of it as meaning, when that changed: its
+    /// lines in the window's tree while it is open, the chosen line the
+    /// focus (the magnifier follows it), gone when it closes. Every reader
+    /// of meaning (agents, vctl tree, the magnifier) sees it so.
+    pub fn app_menu_tell(&mut self) {
+        let want = self.app_menu.open.as_ref().and_then(|o| {
+            let w = o.win.clone()?;
+            w.native()?;
+            let (focus, nodes) = o.nodes(self.meaning_origin(&w));
+            Some((w, focus, nodes))
+        });
+        if want == self.app_menu.told {
+            return;
+        }
+        let old = std::mem::replace(&mut self.app_menu.told, want.clone());
+        if let Some((w, ..)) = old
+            && want.as_ref().is_none_or(|(n, ..)| *n != w)
+        {
+            self.app_menu_meaning(&w, None);
+        }
+        if let Some((w, focus, nodes)) = want {
+            self.app_menu_meaning(&w, Some((focus, nodes)));
+        }
+    }
+
+    /// Whether `node` is a line of the menu over `w`, as it was told.
+    pub fn app_menu_has(&self, w: &Win, node: u64) -> bool {
+        self.app_menu.told.as_ref().is_some_and(|(t, _, nodes)| t == w && nodes.iter().any(|n| n.id == node))
+    }
+
+    fn app_menu_meaning(&mut self, w: &Win, menu: Option<(u64, Vec<Node>)>) {
+        let Some(n) = w.native() else { return };
+        let (client, window) = (n.client, n.id);
+        let (old, new) = n.set_menu_meaning(menu);
+        let origin = self.meaning_origin(w);
+        if let Some(new) = new {
+            self.meaning_changed(client, window, old.as_ref(), &new, origin);
+        }
+    }
+
+    /// An agent's (or vctl's) action on a line of the menu over `w`: as the
+    /// person's would be. A press chooses it (a submenu's line opens it),
+    /// first scrolled into view and chosen so one watching sees which;
+    /// reveal scrolls to it; focus chooses it; set types in the search field.
+    pub fn app_menu_act(
+        &mut self,
+        w: &Win,
+        node: u64,
+        action: &vergence_protocol::window::Action,
+    ) -> Result<(), String> {
+        use vergence_protocol::window::Action as A;
+        let Some(o) = self.app_menu.open.as_mut().filter(|o| o.win.as_ref() == Some(w)) else {
+            return Err("that menu is not open".into());
+        };
+        let sub = node >= MENU_NODES + SUB_NODES;
+        let base = MENU_NODES + if sub { SUB_NODES } else { 0 };
+        let Some(i) = node.checked_sub(base + 1).map(|i| i as usize) else {
+            return Err("not a line of the menu".into());
+        };
+        let lines = if sub { o.state.sub_lines(&o.model) } else { o.top_lines() };
+        let Some(line) = lines.get(i).cloned() else { return Err("no such line (the menu changed)".into()) };
+        let k = usize::from(sub);
+        // Chosen and in view, as a key would leave it.
+        let choose = |o: &mut Open| {
+            if sub {
+                o.state.sub = Some(i);
+            } else {
+                o.state.top = Some(i);
+                o.state.sub = None;
+                o.state.open = matches!(line, Line::Sub(_)).then_some(i);
+            }
+            o.settle(false);
+            o.state.scroll[k] = appmenu::reveal(o.state.scroll[k], &lines, i, o.state.view[k]);
+        };
+        let done = match action {
+            A::Reveal => {
+                o.state.scroll[k] = appmenu::reveal(o.state.scroll[k], &lines, i, o.state.view[k]);
+                None
+            }
+            A::Focus if line.selectable() => {
+                choose(o);
+                None
+            }
+            A::Press => match &line {
+                Line::Sub(_) => {
+                    choose(o);
+                    None
+                }
+                Line::Item { action, enabled: true, .. } => {
+                    choose(o);
+                    Some(*action)
+                }
+                Line::Item { .. } => return Err("that line is off".into()),
+                _ => return Err("not a line that can be chosen".into()),
+            },
+            A::Set(text) if matches!(line, Line::Search) => {
+                o.state.typed = text.chars().take(256).collect();
+                (o.state.caret, o.state.anchor) = (o.state.typed.len(), o.state.typed.len());
+                (o.state.top, o.state.open, o.state.sub) = (None, None, None);
+                o.settle(false);
+                None
+            }
+            _ => return Err("not something a menu line does".into()),
+        };
+        self.redraw_all();
+        self.app_menu_tell();
+        if let Some(a) = done {
+            self.app_menu_do(a);
+            self.app_menu_tell();
+        }
+        Ok(())
     }
 
     /// The wheel or a touchpad over the menu: the panel under the pointer
@@ -840,6 +1056,7 @@ impl Server {
         out: Rectangle<i32, Logical>,
         scale: f64,
     ) -> Vec<SceneElement> {
+        self.app_menu_tell();
         let Some(o) = self.app_menu.open.as_ref() else { return Vec::new() };
         let light = self.light_style();
         type Panel = (usize, Rectangle<i32, Logical>, Vec<Line>, Option<usize>, String, bool);

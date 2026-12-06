@@ -90,6 +90,17 @@ scenario() {
     vctl key Return >/dev/null
     check "$(yes_if 'has "field \"Address\".*asks.html"')" "End, then Return: the last bookmark opened"
     vctl key Escape >/dev/null
+    # The menu in the window's meaning: every line, those scrolled out of
+    # view too, and a press on one (an agent's) opens it.
+    press 'button "bookmark Suite page"'
+    has 'field "Address".*page.html' >/dev/null
+    press 'button "folder Radio"'
+    check "$(yes_if 'has "menu \"Menu\""')" "the open menu in the window's tree"
+    check "$(yes_if 'has "menuitem \"In the folder, number 150\".*hidden"')" "a line scrolled out of view listed, marked hidden"
+    tree | grep -E 'menu|In the folder, number 1(00|50)' | head -4 > "$OUT/menu-tree.txt"
+    press 'menuitem "In the folder, number 150"'
+    check "$(yes_if 'has "field \"Address\".*asks.html"')" "pressed through the tree: that bookmark opened"
+    check "$(yes_if '! tree | grep -q "menu \"Menu\""')" "and the menu gone from the tree"
     # The test session's home outlives the scenario: the toolbar back to its default
     # and the bookmarks gone, as the other scenarios expect.
     close_nav

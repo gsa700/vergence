@@ -226,6 +226,9 @@ struct State {
     cursor: smithay::input::pointer::CursorIcon,
     /// Its meaning as last sent (Contract 3): the focused widget, the caret, the tree.
     meaning: Option<crate::meaning::WindowMeaning>,
+    /// The server's menu open over it, as meaning (bookmark menus milestone
+    /// 1): its chosen line and its nodes, added to the window's own.
+    menu: Option<(u64, Vec<vergence_protocol::window::Node>)>,
     /// What its bar shows, as last sent (bar milestone 1); none: a plain bar
     /// with its title, as before. The server draws it from step 3.
     bar: Option<vergence_protocol::window::Bar>,
@@ -298,6 +301,7 @@ impl State {
             frame_wanted: false,
             cursor: smithay::input::pointer::CursorIcon::Default,
             meaning: None,
+            menu: None,
             bar: None,
             tab_first: None,
             tab_front: 0,
@@ -584,8 +588,22 @@ impl NativeWindow {
         Ok(())
     }
 
+    /// Its meaning: the program's, and the server's menu open over it.
     pub fn meaning(&self) -> Option<crate::meaning::WindowMeaning> {
-        self.state.lock().unwrap().meaning.clone()
+        let s = self.state.lock().unwrap();
+        with_menu(s.meaning.as_ref(), s.menu.as_ref())
+    }
+
+    /// The server's menu over it now (None: none), as meaning: its meaning
+    /// before and after.
+    pub fn set_menu_meaning(
+        &self,
+        menu: Option<(u64, Vec<vergence_protocol::window::Node>)>,
+    ) -> (Option<crate::meaning::WindowMeaning>, Option<crate::meaning::WindowMeaning>) {
+        let mut s = self.state.lock().unwrap();
+        let old = with_menu(s.meaning.as_ref(), s.menu.as_ref());
+        s.menu = menu;
+        (old, with_menu(s.meaning.as_ref(), s.menu.as_ref()))
     }
 
     pub fn size(&self) -> Size<i32, Logical> {
@@ -1420,9 +1438,12 @@ impl Server {
                     if crate::meaning::shell_access(&new.2) || n.app_id == "vergence-term" {
                         self.agents.shell_windows.insert((client, window));
                     }
-                    let old = n.state.lock().unwrap().meaning.replace(new.clone());
+                    // Compared as readers see it: with any menu open over it.
+                    let old = n.meaning();
+                    n.state.lock().unwrap().meaning = Some(new.clone());
+                    let seen = n.meaning().unwrap_or_else(|| new.clone());
                     let origin = self.meaning_origin(&w);
-                    self.meaning_changed(client, window, old.as_ref(), &new, origin);
+                    self.meaning_changed(client, window, old.as_ref(), &seen, origin);
                     // A terminal started for an agent: its grant goes to its
                     // tab, in the first tree that has one (not only the first).
                     self.agent_terminal_arrived(client, window, &new.2);
@@ -1515,6 +1536,28 @@ impl Server {
         let (client, window) = (n.client, n.id);
         self.acts.next = self.acts.next.wrapping_add(1).max(1);
         let serial = self.acts.next;
+        // A line of the server's menu over it: the server's to carry out,
+        // answered at once.
+        if self.app_menu_has(w, node) {
+            let answer = self.app_menu_act(w, node, &action);
+            let (ok, why) = match &answer {
+                Ok(()) => (true, String::new()),
+                Err(e) => (false, e.clone()),
+            };
+            self.acts.sent.insert(serial, (client, window, Some((ok, why.clone())), reply, std::time::Instant::now()));
+            if let Some((agent, agent_serial)) = reply {
+                self.act_logged(agent, serial, client, window, ok, &why);
+                self.bus_send(
+                    agent,
+                    vergence_protocol::bus::ServerMsg::Agent(vergence_protocol::agent::AgentEvent::Acted {
+                        serial: agent_serial,
+                        ok,
+                        why,
+                    }),
+                );
+            }
+            return Some(serial);
+        }
         self.acts.sent.insert(serial, (client, window, None, reply, std::time::Instant::now()));
         while self.acts.sent.len() > ACTS_KEPT {
             // The oldest goes; an agent still waiting on it hears so.
@@ -1674,7 +1717,8 @@ impl Server {
                 .position(|e| e.native().is_some_and(|m| m.client == n.client && m.id == n.id))
                 .map_or("-".to_string(), |i| i.to_string());
             out.push(format!("window {index} {:?} ({}, client {} window {})", s.title, n.app_id, n.client, n.id));
-            let Some((focus, caret, nodes)) = &s.meaning else {
+            let seen = with_menu(s.meaning.as_ref(), s.menu.as_ref());
+            let Some((focus, caret, nodes)) = &seen else {
                 out.push("  (no meaning sent)".into());
                 continue;
             };
@@ -3016,4 +3060,17 @@ mod offer_tests {
         assert_eq!(told.len(), vergence_protocol::window::MAX_KINDS);
         assert_eq!(told[0], "kind/0");
     }
+}
+
+/// A window's meaning with the server's menu open over it: the menu's nodes
+/// after the program's, its chosen line the focus while it is open.
+fn with_menu(
+    meaning: Option<&crate::meaning::WindowMeaning>,
+    menu: Option<&(u64, Vec<vergence_protocol::window::Node>)>,
+) -> Option<crate::meaning::WindowMeaning> {
+    let Some((focus, nodes)) = menu else { return meaning.cloned() };
+    let mut m = meaning.cloned().unwrap_or((0, None, Vec::new()));
+    m.0 = *focus;
+    m.2.extend(nodes.iter().cloned());
+    Some(m)
 }
