@@ -27,6 +27,7 @@ scenario() {
     rc=$home/vg-logout-rc
     printf '%s\n' "PS1='$ '" \
         "vgpid() { echo \$\$ > $OUT/pid-\$1.txt; }" \
+        "vgnested() { script -qc su /dev/null; }" \
         "vgtick() { i=0; while :; do echo tick\$i; echo \$i > $OUT/tick.txt; i=\$((i+1)); sleep 0.2; done; }" > "$rc"
     open_term() {
         vctl spawn "env VERGENCE_SESSION_PID=$1 SHELL=/bin/sh ENV=$rc $TARGET/vergence-term" >/dev/null
@@ -63,7 +64,13 @@ scenario() {
     vctl key ctrl+shift+t >/dev/null; sleep 1.5
     say "vgpid root"
     say "su"
-    one=$(pid_of one); two=$(pid_of two); root=$(pid_of root); kp=$(keeper_pid)
+    # A fourth where su waits on a terminal of a program's own inside the
+    # shell (script makes one, as mc's subshell does): not on the shell's
+    # terminal, but descended from the shell.
+    vctl key ctrl+shift+t >/dev/null; sleep 1.5
+    say "vgpid nested"
+    say "vgnested"
+    one=$(pid_of one); two=$(pid_of two); root=$(pid_of root); nested=$(pid_of nested); kp=$(keeper_pid)
     check "$(yes_if "[ -S '$sock' ] && [ -n '$kp' ]")" "the setting on: the terminal started the user's keeper ($kp)"
     check "$(yes_if "[ -n '$one' ] && [ -n '$two' ] && [ '$one' != '$two' ]")" "two tabs, two shells ($one, $two)"
 
@@ -72,6 +79,7 @@ scenario() {
     check "$(yes_if "alive '$kp' && [ -S '$sock' ]")" "the keeper outlived the logout"
     check "$(yes_if "alive '$one' && alive '$two' && [ \"\${b:-0}\" -gt \"\${a:-0}\" ]")" "both shells ran on, the counter still counting ($a, then $b)"
     check "$(yes_if "[ -n '$root' ] && ! alive '$root'")" "the shell with su at work was hung up at logout ($root)"
+    check "$(yes_if "[ -n '$nested' ] && ! alive '$nested'")" "the shell with su on a terminal of its own (script) was hung up too ($nested)"
 
     # The next login: its Terminal comes back to the same shells.
     headless "$screen" || return 1
@@ -92,7 +100,7 @@ scenario() {
 
     # Whatever failed above: nothing of this scenario's is left running.
     alive "$kp" && kill "$kp"
-    for p in "$one" "$two" "$root"; do alive "$p" && kill -HUP "$p"; done
+    for p in "$one" "$two" "$root" "$nested"; do alive "$p" && kill -HUP "$p"; done
     cp "$OUT/desktop.toml.before" "$cfg"
     rm -f "$state" "$rc"
     rm -rf "$home/vg-logout"

@@ -95,6 +95,9 @@ struct Shell {
     wake: Option<std::os::fd::OwnedFd>,
     /// The last bytes read, so a clear sequence split across two reads is seen.
     tail: Vec<u8>,
+    /// The session whose Terminal opened it or last attached to it (the
+    /// keeper that outlives sessions acts on a session's shells when it ends).
+    session: Option<u32>,
 }
 
 impl Shell {
@@ -402,37 +405,46 @@ fn watch(session: u32, session_started: Option<String>, path: &Path, lock_path: 
 /// shell, and the keeper ends, if the setting is off by then). After IDLE
 /// with no shells it ends, as the session's keeper does.
 fn watch_user(path: &Path, lock_path: &Path, state: &Shared, allowed: &Path) {
-    let mut sessions = true;
     loop {
         std::thread::sleep(Duration::from_secs(2));
         if !path.exists() && path.parent().is_some_and(private_dir) {
             let _ = listen(path, state, allowed);
         }
-        // The sessions served that are still there.
-        let now = {
+        // The sessions served that are still there, and those that ended now.
+        let (live, ended) = {
             let mut st = lock(state);
+            let before: Vec<u32> = st.sessions.iter().map(|(p, _)| *p).collect();
             // SAFETY: signal 0 only asks whether the process is there.
             st.sessions.retain(|(p, t)| unsafe { kill(*p as i32, 0) } == 0 && started(*p) == *t);
-            !st.sessions.is_empty()
+            let live: Vec<u32> = st.sessions.iter().map(|(p, _)| *p).collect();
+            let ended: Vec<u32> = before.into_iter().filter(|p| !live.contains(p)).collect();
+            (live, ended)
         };
-        let logged_out = sessions && !now;
-        sessions = now;
-        // While no session it serves is there, root's shells are looked for
-        // at every turn, not only at the logout (security pass, Dec 2026,
-        // finding 3): a root process can start later (a sudo ticket still
-        // valid, a job that waited).
-        if !now && !logged_out {
-            hang_up_root(state);
+        // A session's end is acted on when it happens, whether or not
+        // another is still there or came at once (second security pass, Dec
+        // 2026, finding 3): its shells are hung up if the setting is off by
+        // now; else only root's. Shells whose session is gone are looked at
+        // for root at every turn (finding 3 of the first pass).
+        let keep = ended.is_empty() || keep_after_logout();
+        if !keep && live.is_empty() {
+            lock(state).exiting = true;
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(lock_path);
+            end_all(state);
+            std::process::exit(0);
         }
-        if logged_out {
-            if !keep_after_logout() {
-                lock(state).exiting = true;
-                let _ = std::fs::remove_file(path);
-                let _ = std::fs::remove_file(lock_path);
-                end_all(state);
-                std::process::exit(0);
+        let shells: Vec<Arc<Mutex<Shell>>> = lock(state).shells.values().cloned().collect();
+        let roots = RootScan::now();
+        for s in shells {
+            let mut s = lock(&s);
+            let orphan = s.session.is_none_or(|p| !live.contains(&p));
+            if s.pid == 0 || s.hung || !orphan {
+                continue;
             }
-            hang_up_root(state);
+            let just_ended = s.session.is_some_and(|p| ended.contains(&p));
+            if (just_ended && !keep) || roots.has_root(s.pid) {
+                s.hang_up();
+            }
         }
         let idle = {
             let mut st = lock(state);
@@ -448,57 +460,87 @@ fn watch_user(path: &Path, lock_path: &Path, state: &Shared, allowed: &Path) {
     }
 }
 
-/// Hangs up every shell with a process of root's on its terminal (or one
-/// that can't be told about).
-fn hang_up_root(state: &Shared) {
-    let shells: Vec<Arc<Mutex<Shell>>> = lock(state).shells.values().cloned().collect();
-    for s in shells {
-        let mut s = lock(&s);
-        if s.pid != 0 && !s.hung && root_on_terminal(s.pid) {
-            s.hang_up();
-        }
-    }
+/// Every process, read once a turn: its terminal, its parent, and whether
+/// root's (real or effective uid 0), for the shells' root check. None: it
+/// can't be told (no /proc, or other users' processes hidden: hidepid), and
+/// every shell counts as root's (fail closed: first security pass, finding 2).
+struct RootScan {
+    procs: Option<HashMap<u32, Proc>>,
 }
 
-/// Whether shell `pid`'s terminal has a process of root's on it (real or
-/// effective uid 0: a root shell, su, or sudo, which may run its command on
-/// a pty of its own but stays on this one). True when it can't be told (no
-/// /proc, no terminal): such a shell is hung up at logout.
-fn root_on_terminal(pid: u32) -> bool {
-    // /proc/<pid>/stat: the fields after the command's ")": state, ppid,
-    // pgrp, session, tty_nr.
-    let tty_of = |p: &str| -> Option<i64> {
-        let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
-        stat.rsplit(')').next()?.split_whitespace().nth(4)?.parse().ok()
-    };
-    let Some(tty) = tty_of(&pid.to_string()).filter(|t| *t != 0) else { return true };
-    // Other users' processes hidden (/proc mounted with hidepid): init can't
-    // be seen, and neither could a root process on the terminal. Fail closed
-    // (security pass, Dec 2026, finding 2).
-    if std::fs::metadata("/proc/1/stat").is_err() {
-        return true;
-    }
-    let Ok(dir) = std::fs::read_dir("/proc") else { return true };
-    dir.flatten().any(|e| {
-        let name = e.file_name();
-        let Some(p) = name.to_str().filter(|n| n.bytes().all(|b| b.is_ascii_digit())) else { return false };
-        match std::fs::read_to_string(format!("/proc/{p}/stat")) {
-            // A process that can't be read (gone between the listing and now: not counted).
-            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-            Ok(_) => tty_of(p) == Some(tty) && root_ids(p),
-        }
-    })
+struct Proc {
+    tty: i64,
+    ppid: u32,
+    root: bool,
 }
 
-/// Whether process `p`'s real or effective uid is root's (/proc/<p>/status);
-/// a status that can't be read (but for a process just gone) counts as root's.
-fn root_ids(p: &str) -> bool {
-    match std::fs::read_to_string(format!("/proc/{p}/status")) {
-        Ok(status) => status
-            .lines()
-            .find_map(|l| l.strip_prefix("Uid:"))
-            .is_none_or(|ids| ids.split_whitespace().take(2).any(|id| id == "0")),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+/// A read that failed because the process just ended (gone between the
+/// listing and the read): not counted. ENOENT or ESRCH (second security
+/// pass, finding 4); any other failure counts as root's.
+fn just_gone(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(3)
+}
+
+impl RootScan {
+    fn now() -> RootScan {
+        // Init hidden: so would a root process on a terminal be.
+        if std::fs::metadata("/proc/1/stat").is_err() {
+            return RootScan { procs: None };
+        }
+        let Ok(dir) = std::fs::read_dir("/proc") else { return RootScan { procs: None } };
+        let mut procs = HashMap::new();
+        for e in dir.flatten() {
+            let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+            let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(s) => s,
+                Err(e) if just_gone(&e) => continue,
+                Err(_) => return RootScan { procs: None },
+            };
+            // The fields after the command's ")": state, ppid, pgrp, session, tty_nr.
+            let mut f = stat.rsplit(')').next().unwrap_or("").split_whitespace();
+            let ppid = f.nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+            let tty = f.nth(2).and_then(|v| v.parse().ok()).unwrap_or(0);
+            let root = match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+                Ok(status) => status
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Uid:"))
+                    .is_none_or(|ids| ids.split_whitespace().take(2).any(|id| id == "0")),
+                Err(e) if just_gone(&e) => continue,
+                Err(_) => true,
+            };
+            procs.insert(pid, Proc { tty, ppid, root });
+        }
+        RootScan { procs: Some(procs) }
+    }
+
+    /// Whether shell `pid` has root at work: a process of root's on its
+    /// terminal (a root shell, su, sudo), or one descended from it (root
+    /// started on a terminal of a program's own inside the shell: mc's
+    /// subshell, an editor's terminal, script; second security pass,
+    /// finding 2). True when it can't be told, or the shell has no terminal.
+    fn has_root(&self, pid: u32) -> bool {
+        let Some(procs) = &self.procs else { return true };
+        let Some(tty) = procs.get(&pid).map(|p| p.tty).filter(|t| *t != 0) else { return true };
+        procs.iter().any(|(p, info)| {
+            info.root
+                && (info.tty == tty || {
+                    // Up the parents (a bounded walk: a loop can't hold it).
+                    let mut at = *p;
+                    let mut steps = 0;
+                    loop {
+                        if at == pid {
+                            break true;
+                        }
+                        match procs.get(&at) {
+                            Some(i) if i.ppid > 1 && steps < 64 => {
+                                at = i.ppid;
+                                steps += 1;
+                            }
+                            _ => break false,
+                        }
+                    }
+                })
+        })
     }
 }
 
@@ -554,7 +596,8 @@ fn serve(conn: UnixStream, state: &Shared, allowed: &Path) {
         return;
     }
     // A Terminal of a session not served yet (a new login): served now.
-    if let Some(session) = peer_session(&conn) {
+    let session = peer_session(&conn);
+    if let Some(session) = session {
         let mut st = lock(state);
         if !st.sessions.iter().any(|(p, _)| *p == session) {
             st.sessions.push((session, started(session)));
@@ -610,6 +653,7 @@ fn serve(conn: UnixStream, state: &Shared, allowed: &Path) {
                 hung: false,
                 wake: Some(wake_w),
                 tail: Vec::new(),
+                session,
             }));
             let id = {
                 let mut st = lock(state);
@@ -640,7 +684,7 @@ fn serve(conn: UnixStream, state: &Shared, allowed: &Path) {
                 return;
             };
             {
-                let s = lock(&shell);
+                let mut s = lock(&shell);
                 // Never taken from a terminal that holds it.
                 if s.client.is_some() {
                     let _ = (&conn).write_all(&keep::header("busy"));
@@ -648,6 +692,10 @@ fn serve(conn: UnixStream, state: &Shared, allowed: &Path) {
                 }
                 if let Some(m) = &s.master {
                     keep::set_size(m.as_raw_fd(), cols, rows, (0, 0));
+                }
+                // Attached from a later login: that session's shell now.
+                if session.is_some() {
+                    s.session = session;
                 }
             }
             hold(id, &shell, conn, true, state);
@@ -795,6 +843,7 @@ mod tests {
             hung: false,
             wake: None,
             tail: Vec::new(),
+            session: None,
         }
     }
 
@@ -852,7 +901,7 @@ mod outlive_tests {
             .and_then(|s| s.rsplit(')').next()?.split_whitespace().nth(4)?.parse::<i64>().ok())
             .is_some_and(|t| t != 0);
         if !has_tty {
-            assert!(super::root_on_terminal(child.id()));
+            assert!(super::RootScan::now().has_root(child.id()));
         }
         let _ = child.kill();
         let _ = child.wait();

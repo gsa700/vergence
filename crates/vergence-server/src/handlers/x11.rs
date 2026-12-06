@@ -275,6 +275,14 @@ impl XwmHandler for Server {
             Some(KeyboardFocus::X11(x)) if x.xwm_id() == Some(xwm)
         );
         if !focused {
+            // X now routes reads of it to that program: what the server held
+            // for X11 (an X window's selection from before) can no longer be
+            // read from X safely, so it goes (second security pass, Dec 2026,
+            // finding 1).
+            if self.selection_owner(selection) == Some(crate::native::ClipOwner::X11) {
+                self.selection_clear(selection);
+                self.native_selection_offer(selection, Vec::new());
+            }
             return tracing::debug!("X11 {selection:?} set from the background; not passed on");
         }
         self.selection_set(selection, mime_types.clone(), crate::native::ClipOwner::X11);
