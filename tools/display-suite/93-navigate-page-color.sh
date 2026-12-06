@@ -82,8 +82,11 @@ print(-1)")
     mb=$(marksbar "$s") hl=$(hairline "$s")
     check "$(yes_if "python3 -c \"
 s = [int(v) for v in '$st'.split()]; m = [int(v) for v in '$mb'.split()]; h = [int(v) for v in '$hl'.split()]
-deeper = all(0.80 * a - 3 <= b <= 0.94 * a + 3 for a, b in zip(s, m))
-raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmarks bar a deeper step of it ($mb), a hairline under it ($hl)"
+# Frosted: its deeper tone over the white page's frost, so a shade apart from
+# the strip (lighter here, over white) and still of the page's warm color.
+apart = sum(abs(a - b) for a, b in zip(s, m)) > 15
+warm = m[0] > m[2] + 8
+raise SystemExit(0 if apart and warm and sum(h) < sum(m) - 20 else 1)\"")" "the bookmarks bar a frosted shade of it ($mb), a hairline under it ($hl)"
 
     vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null
     sleep 0.3
