@@ -115,6 +115,14 @@ pub const EGL_DMA_BUF_PLANE0_OFFSET: isize = 0x3273;
 pub const EGL_DMA_BUF_PLANE0_PITCH: isize = 0x3274;
 pub const EGL_DMA_BUF_PLANE0_MODIFIER_LO: isize = 0x3443;
 pub const EGL_DMA_BUF_PLANE0_MODIFIER_HI: isize = 0x3444;
+/// Each plane's descriptor, offset, pitch, and modifier's low and high
+/// words (EGL_EXT_image_dma_buf_import(_modifiers)), planes 0 to 3.
+pub const EGL_DMA_BUF_PLANES: [[isize; 5]; 4] = [
+    [0x3272, 0x3273, 0x3274, 0x3443, 0x3444],
+    [0x3275, 0x3276, 0x3277, 0x3445, 0x3446],
+    [0x3278, 0x3279, 0x327A, 0x3447, 0x3448],
+    [0x3440, 0x3441, 0x3442, 0x3449, 0x344A],
+];
 
 /// GBM: a buffer the GPU can draw into.
 pub const GBM_BO_USE_RENDERING: u32 = 1 << 2;
@@ -206,6 +214,7 @@ pub const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 pub const GL_TEXTURE_WRAP_S: u32 = 0x2802;
 pub const GL_TEXTURE_WRAP_T: u32 = 0x2803;
 pub const GL_NEAREST: u32 = 0x2600;
+pub const GL_LINEAR: u32 = 0x2601;
 pub const GL_CLAMP_TO_EDGE: u32 = 0x812F;
 pub const GL_UNPACK_ALIGNMENT: u32 = 0x0CF5;
 pub const GL_PACK_ALIGNMENT: u32 = 0x0D05;

@@ -44,6 +44,9 @@ print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))"
     check "$(yes_if 'service')" "vergence-web runs"
     check "$(yes_if 'said "^title web suite"')" "the page's title told ($(grep '^title' "$log" | tail -1))"
     check "$(yes_if 'said "^progress 1.00 done"')" "loading told to its end"
+    # The page's color (navigate look milestone 1, step 6): told once it
+    # loaded, from the colors at its top (it sets no theme-color).
+    check "$(yes_if 'said "^color .*(page)"')" "the page's color told ($(grep '^color' "$log" | tail -1))"
     sleep 1
 
     # The page inside the window, at the region's place.
@@ -70,10 +73,13 @@ print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))"
     check "$(yes_if 'said "^title typed:abc"')" "typing into the page's field"
 
     # Navigation over the protocol.
-    echo "html <title>markup</title><p>one</p>" >&9
+    echo "html <title>markup</title><meta name=theme-color content=#c4552f><p>one</p>" >&9
     check "$(yes_if 'said "^title markup"')" "a page from markup (LoadHtml)"
+    check "$(yes_if 'said "^color .* hue 1[3-7] .*(theme-color)"')" "its theme-color told as its color ($(grep '^color' "$log" | tail -1))"
     echo "load data:text/html,<title>second</title><p>two</p>" >&9
     check "$(yes_if 'said "^title second"')" "a page by its address (Load)"
+    i=0; while [ "$(grep -c '^color' "$log")" -lt 3 ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if "grep '^color' '$log' | tail -1 | grep -q 'saturation 0.00 .*(page)'")" "a plain white page has no color ($(grep '^color' "$log" | tail -1))"
     check "$(yes_if 'said "^history back -"')" "history told: Back can go"
     echo "back" >&9
     # The first page comes back from WebKit's page cache, as it was left

@@ -683,3 +683,42 @@ fn the_round_shader_on_the_gpu_matches_its_arithmetic() {
         }
     }
 }
+
+#[test]
+fn a_frame_in_gpu_memory_is_sampled_small_and_the_right_way_up() {
+    let Some(mut gpu) = gpu() else { return };
+    if !gpu.shares_buffers() {
+        eprintln!("skipped: this GL makes no buffers a display server can show ({})", gpu.description());
+        return;
+    }
+    use std::os::fd::AsFd;
+    // A page: its top quarter teal, below it white with thin black lines (as
+    // text): the lines are averaged in, not caught or missed by chance.
+    let mut s = Scene::new(480.0, 320.0);
+    s.fill(Rect::new(0.0, 0.0, 480.0, 80.0), Color::rgb(31, 92, 90));
+    let mut y = 100.0;
+    while y < 320.0 {
+        s.fill(Rect::new(0.0, y, 480.0, 1.0), BLACK);
+        y += 4.0;
+    }
+    let buffer = gpu.buffer(480, 320).unwrap();
+    gpu.draw_into(&buffer, &s, &mut none(), 1.0, Color::rgb(255, 255, 255)).unwrap();
+    let plane = [(buffer.fd.as_fd(), buffer.offset, buffer.stride)];
+    let got = gpu.sample_dmabuf(&plane, 480, 320, buffer.format, buffer.modifier, 24, 16).unwrap();
+    assert_eq!((got.width, got.height), (24, 16));
+    let px = |x: usize, y: usize| {
+        let i = (y * 24 + x) * 4;
+        [got.data[i], got.data[i + 1], got.data[i + 2]]
+    };
+    // The top rows teal, the bottom ones the lines' gray (one row in four
+    // black: about 191), the same across.
+    for x in [0, 11, 23] {
+        let top = px(x, 1);
+        assert!(top.iter().zip([31, 92, 90]).all(|(&a, b)| (a as i32 - b).abs() <= 3), "top {top:?}");
+        let low = px(x, 14);
+        assert!(low.iter().all(|&v| (v as i32 - 191).abs() <= 12), "bottom {low:?}");
+    }
+    assert!(gpu.sample_dmabuf(&plane, 480, 320, buffer.format, buffer.modifier, 0, 16).is_err());
+    assert!(gpu.sample_dmabuf(&[], 480, 320, buffer.format, buffer.modifier, 24, 16).is_err());
+    gpu.release(buffer);
+}

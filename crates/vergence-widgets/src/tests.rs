@@ -1331,3 +1331,25 @@ fn a_selection_is_the_primary_selection_and_a_middle_click_pastes_it() {
     assert_eq!(r.select, None);
     assert!(middle(&mut ui, x, y).paste_primary);
 }
+
+#[test]
+fn a_page_that_takes_the_keyboard_takes_it_from_the_window_s_field() {
+    let view = crate::web::WebView::default();
+    let root =
+        || column(vec![field("example.org", Msg::Text).name("Address").autofocus(), crate::element::web_view(&view)]);
+    let mut ui = Ui::new();
+    ui.set_server_menus(true);
+    ui.layout(root(), 300.0, 200.0, &mut Fixed, 10.0);
+    let _ = ui.embeds();
+    assert_eq!(ui.focused_name().as_deref(), Some("Address"));
+    // Something else the page says leaves the field as it is.
+    view.heard(vergence_protocol::web::WebEvent::Title { view: 1, title: "Example".into() });
+    ui.web_woken();
+    assert_eq!(ui.focused_name().as_deref(), Some("Address"));
+    // A click in the page: the field lets go (not kept steady and gray, as
+    // for another window).
+    view.heard(vergence_protocol::web::WebEvent::KeysIn { view: 1 });
+    assert!(ui.web_woken());
+    assert_eq!(ui.focused(), None);
+    assert_eq!(ui.focused_name(), None);
+}

@@ -26,8 +26,11 @@ if [ "$kind" = checkout ] && [ "${SYNC_OVER_CHECKOUT:-}" != 1 ]; then
     echo "SYNC_OVER_CHECKOUT=1 to overwrite it, only when asked)" >&2
     exit 1
 fi
+# .git as a folder (a checkout) or a file (a worktree's, pointing at a
+# checkout on this machine: on the box it would make the copy look like a
+# checkout, and the next sync refuse).
 rsync -a --delete \
-    --exclude .git/ --exclude target/ --exclude /target-check/ --exclude /dist/ --exclude .DS_Store \
+    --exclude .git --exclude target/ --exclude /target-check/ --exclude /dist/ --exclude .DS_Store \
     --exclude tools/lab/sizebox/bin/ \
     --exclude '/packaging/void/srcpkgs/*-devel' \
     --exclude tools/lab/sizebox/avalonia/bin/ --exclude tools/lab/sizebox/avalonia/obj/ \

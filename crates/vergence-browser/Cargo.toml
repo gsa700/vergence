@@ -10,6 +10,7 @@ description = "Navigate, Vergence's web browser: web views from vergence-web in 
 # Navigate holds no engine: its pages are vergence-web's, in regions of its
 # window (web milestone 2). Its window is the toolkit's.
 [dependencies]
+vergence-look.workspace = true
 vergence-protocol.workspace = true
 vergence-scene.workspace = true
 vergence-ui.workspace = true

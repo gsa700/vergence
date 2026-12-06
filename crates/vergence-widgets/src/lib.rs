@@ -63,8 +63,8 @@ pub use theme::{Theme, parse_hex, tint_amount};
 pub use ui::{Meaning, Response, Ui};
 pub use vergence_ui::{Frame, Input, Waker, Window};
 pub use web::{
-    BlockedReport, Bookmarks, Facts, FrameChoice, History, Imported, PageCert, PageChoice, Protection, SiteData,
-    WebView,
+    BlockedReport, Bookmarks, Facts, FrameChoice, History, Imported, PageCert, PageChoice, PageColor, Protection,
+    SiteData, WebView,
 };
 
 use vergence_scene::{Color, Scene};
@@ -749,6 +749,10 @@ impl<P: Program> vergence_ui::App for Host<P> {
         // What web views' pages said; their menus to the server.
         if self.ui.web_woken() {
             window.redraw();
+        }
+        // A page that took the keyboard took it from the window's own fields.
+        if self.tell_focus() {
+            self.changed(window);
         }
         if let Some((x, y, lines)) = self.ui.take_menu_request() {
             window.menu(x, y, lines);

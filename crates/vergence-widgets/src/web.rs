@@ -59,6 +59,33 @@ pub struct PageCert {
     pub fingerprint: String,
 }
 
+/// A page's color as the web service told it: vergence-look's palette
+/// analysis (hue in degrees; saturation and highlight 0 to 1), and whether it
+/// was the page's own theme-color.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageColor {
+    pub hue: f64,
+    pub saturation: f64,
+    pub highlight: f64,
+    pub theme: bool,
+}
+
+impl PageColor {
+    /// Close enough to `other` that a toolbar shaded by one would hardly
+    /// change for the other: both from the content (a theme-color is never
+    /// near), hues within 18 degrees (or both without color), saturations
+    /// within 0.08, highlights within 0.06.
+    pub fn near(&self, other: &PageColor) -> bool {
+        if self.theme || other.theme {
+            return false;
+        }
+        let gray = |c: &PageColor| c.saturation <= 0.02;
+        let d = (self.hue - other.hue).rem_euclid(360.0);
+        let hue = d.min(360.0 - d) <= 18.0 || (gray(self) && gray(other));
+        hue && (self.saturation - other.saturation).abs() <= 0.08 && (self.highlight - other.highlight).abs() <= 0.06
+    }
+}
+
 /// What a page told last, kept for the program to read at any time.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
@@ -72,6 +99,10 @@ pub struct Facts {
     pub security: Option<Security>,
     /// The page's certificate's words, for an HTTPS page (the site panel).
     pub certificate: Option<PageCert>,
+    /// The page's color, told once it loaded (web protocol 20): kept until
+    /// the next page's is told, so a toolbar shaded by it does not flash
+    /// between pages.
+    pub page_color: Option<PageColor>,
     /// The link under the pointer (empty: none).
     pub hovered: String,
     /// The site the page is on (`example.com`; empty: none, a blank page),
@@ -273,6 +304,9 @@ struct Inner {
     /// The keyboard to the page (true) or back to the window (false), asked
     /// and not yet told the server.
     keys_wanted: Option<bool>,
+    /// The page took the keyboard (a click in it) since the toolkit last
+    /// looked: the window's own fields let it go.
+    keys_in: bool,
     /// Its right-click menu offers Watch This Part.
     offer_watch: bool,
     /// Its right-click menu offers a browser's lines, and those chosen.
@@ -321,6 +355,7 @@ impl WebView {
             joined: false,
             waker: None,
             keys_wanted: None,
+            keys_in: false,
             offer_watch: false,
             offer_page: false,
             page_choices: Vec::new(),
@@ -552,6 +587,12 @@ impl WebView {
         }
     }
 
+    /// Whether its page's color may be its site's theme-color, or only
+    /// ever the colors in view (an older service: always the theme-color).
+    pub fn set_site_color(&self, on: bool) {
+        self.ask(WebRequest::SiteColor { view: VIEW, on });
+    }
+
     /// History kept for `days` days (0: all of it).
     pub fn set_history_days(&self, days: u32) {
         self.ask(WebRequest::SetHistoryDays { days });
@@ -713,6 +754,18 @@ impl WebView {
 
     pub(crate) fn keys_wanted(&self) -> Option<bool> {
         self.0.borrow_mut().keys_wanted.take()
+    }
+
+    /// Whether the page took the keyboard since last asked.
+    pub(crate) fn took_keys(&self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().keys_in)
+    }
+
+    /// As if the service had said `e` (the toolkit's tests).
+    #[cfg(test)]
+    pub(crate) fn heard(&self, e: WebEvent) {
+        let shared = self.0.borrow().shared.clone();
+        shared.incoming.lock().unwrap().push(e);
     }
 
     /// What the page said since last asked, for the program: everything but
@@ -914,7 +967,17 @@ impl WebView {
                         fingerprint: fingerprint.clone(),
                     })
                 }
+                WebEvent::PageColor { hue, saturation, highlight, theme, .. } => {
+                    let c = PageColor { hue: *hue, saturation: *saturation, highlight: *highlight, theme: *theme };
+                    // A look at the content close to the last one leaves it:
+                    // scrolling through a page does not make its color
+                    // wander.
+                    if !f.page_color.is_some_and(|old| old.near(&c)) {
+                        f.page_color = Some(c);
+                    }
+                }
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
+                WebEvent::KeysIn { .. } => inner.keys_in = true,
                 WebEvent::Site { site, protection, keep, permissions, autoplay, .. } => {
                     (f.site, f.protected, f.keep, f.permissions, f.autoplay) =
                         (site.clone(), *protection, *keep, permissions.clone(), *autoplay)
@@ -1008,6 +1071,17 @@ pub(crate) fn list_lines(items: &[SelectItem], base: u32) -> Vec<vergence_ui::Me
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_color_near_the_last_leaves_it() {
+        use super::PageColor;
+        let c = |hue, saturation, theme| PageColor { hue, saturation, highlight: 0.7, theme };
+        assert!(c(355.0, 0.5, false).near(&c(8.0, 0.45, false)), "across red, close");
+        assert!(!c(200.0, 0.5, false).near(&c(230.0, 0.5, false)), "a hue apart");
+        assert!(!c(200.0, 0.5, false).near(&c(200.0, 0.3, false)), "duller");
+        assert!(c(10.0, 0.0, false).near(&c(250.0, 0.01, false)), "both gray");
+        assert!(!c(200.0, 0.5, true).near(&c(200.0, 0.5, false)), "a theme-color always wins");
+    }
+
     use super::*;
 
     #[test]

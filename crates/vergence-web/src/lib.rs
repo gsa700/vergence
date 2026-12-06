@@ -17,6 +17,7 @@
 pub mod bookmarks;
 pub mod certs;
 pub mod clipboard;
+pub mod color;
 mod ffi;
 pub mod filters;
 pub mod host;
@@ -144,6 +145,8 @@ pub enum Change {
     Crashed(usize),
     /// A new page began loading (what was mixed about the last is forgotten).
     LoadStarted(usize),
+    /// The new page took the old one's place (its frames from now on).
+    Committed(usize),
     /// Some of the page came over plain HTTP.
     Mixed(usize),
     /// A page could not load: its address, why.
@@ -179,6 +182,8 @@ pub enum Change {
     /// Our watcher's words from a page (watches.rs): a selection's path and
     /// text, or a watched page's text.
     WatchText(usize, String),
+    /// What the page-color script found once the page loaded (color.rs).
+    PageColor(usize, String),
     /// The mouse's side button asked for back (true) or forward where the
     /// page's history goes no further.
     NoHistory(usize, bool),

@@ -122,6 +122,16 @@ struct View {
     /// they were for; and whether that was done again once the page loaded.
     blocked_urls: Vec<String>,
     collapsed_at_load: bool,
+    /// The page-color script run since its page loaded (color.rs: once a load).
+    colored_at_load: bool,
+    /// Its site's own theme-color may be its page's color (SiteColor; yes
+    /// until the program says otherwise).
+    site_color: bool,
+    /// The color last told for its page was its site's theme-color (a look
+    /// again, after a scroll, leaves it be).
+    theme_told: bool,
+    /// The frame it shows now (its host keeps it), for the page's color.
+    shown: Rc<RefCell<vergence_web::host::Shown>>,
     /// The host of the page it shows (for forgetting a site's data once its
     /// last page is gone).
     host: String,
@@ -479,7 +489,9 @@ impl Service {
             self.next_window = self.next_window.wrapping_add(1).max(1);
             let window = self.next_window;
             let manager = if policy.protection { Manager::new().ok() } else { None };
-            let web = self.platform.web_view(Box::new(ServerHost::new(self.server.clone(), window)), manager.as_ref());
+            let shown = Rc::new(RefCell::new(vergence_web::host::Shown::default()));
+            let host = ServerHost::new(self.server.clone(), window).with_shown(shown.clone());
+            let web = self.platform.web_view(Box::new(host), manager.as_ref());
             web.set_scripts(policy.scripts);
             vergence_web::scriptlets::manage(web.id(), manager.as_ref().map(Manager::raw));
             self.views.insert(
@@ -499,6 +511,10 @@ impl Service {
                     blocked: 0,
                     blocked_urls: Vec::new(),
                     collapsed_at_load: false,
+                    colored_at_load: false,
+                    site_color: true,
+                    theme_told: false,
+                    shown,
                     host: String::new(),
                     trails: policy.trails,
                     trail: None,
@@ -954,6 +970,7 @@ impl Service {
             | WebRequest::AcceptCertificate { view }
             | WebRequest::Download { view, .. }
             | WebRequest::ReloadFrame { view, .. }
+            | WebRequest::SiteColor { view, .. }
             | WebRequest::Close { view } => *view,
             WebRequest::Hello { .. }
             | WebRequest::Open { .. }
@@ -1042,6 +1059,17 @@ impl Service {
             WebRequest::LoadHtml { html, base, .. } => {
                 v.asked = true;
                 v.web.load_html(&html, &base)
+            }
+            WebRequest::SiteColor { on, .. } => {
+                // Changed on a page already looked at: looked at again, the
+                // new way (not yet loaded, its load's look takes it).
+                if v.site_color != on {
+                    v.site_color = on;
+                    if v.colored_at_load {
+                        v.theme_told = false;
+                        v.web.run_isolated(&vergence_web::color::script(on));
+                    }
+                }
             }
             WebRequest::Back { .. } => v.web.back(),
             WebRequest::Forward { .. } => v.web.forward(),
@@ -1933,9 +1961,14 @@ impl Service {
                     _ => {}
                 }
                 let Some(v) = self.views.get_mut(&window) else { return };
+                // The page has the keyboard: its program's own fields let go.
+                let keys_in = matches!(ev, WinEvent::KeyboardEnter { .. }).then_some((v.program, v.number));
                 if !handle_event(&self.server, window, &mut v.web, ev) {
                     // The region went away (its window closed, or removed).
                     self.close(window, false);
+                }
+                if let Some((program, view)) = keys_in {
+                    self.send(program, &WebEvent::KeysIn { view });
                 }
             }
             _ => {}
@@ -2082,7 +2115,9 @@ impl Service {
                 | Change::Fullscreen(id, _)
                 | Change::MediaUnsupported(id, ..)
                 | Change::NoHistory(id, _)
-                | Change::WatchText(id, _) => *id,
+                | Change::WatchText(id, _)
+                | Change::PageColor(id, _)
+                | Change::Committed(id) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -2112,6 +2147,13 @@ impl Service {
                     if !progress.1 && !v.collapsed_at_load && !v.blocked_urls.is_empty() {
                         v.collapsed_at_load = true;
                         v.web.run_isolated(&protection::collapse_script(&v.blocked_urls));
+                    }
+                    // Loaded: its color looked at, once (a program older than
+                    // version 20 is not told, so not asked either).
+                    if !progress.1 && !v.colored_at_load && self.programs.get(&program).is_some_and(|p| p.version >= 20)
+                    {
+                        v.colored_at_load = true;
+                        v.web.run_isolated(&vergence_web::color::script(v.site_color));
                     }
                     if v.told.progress != Some(progress) {
                         out.push((program, WebEvent::Progress { view, fraction: progress.0, loading: progress.1 }));
@@ -2150,14 +2192,52 @@ impl Service {
                     }
                 }
                 Change::Fullscreen(_, on) => out.push((program, WebEvent::Fullscreen { view, on })),
+                Change::PageColor(_, text) => {
+                    // The theme-color as told; else the frame in view, as
+                    // AlbumWall looks at a cover; else the band the script
+                    // read (no frame to look at). A look again is the frame
+                    // alone.
+                    use vergence_web::color;
+                    let again = color::again(&text);
+                    // A site's theme-color shown stays: a look again (a
+                    // listener a look without it left) does not replace it.
+                    if again && v.site_color && v.theme_told {
+                        continue;
+                    }
+                    let posted = if again { None } else { color::analysis(&text) };
+                    let c = match posted {
+                        Some(c) if c.theme => Some(c),
+                        _ => color::sample(&mut v.shown.borrow_mut())
+                            .and_then(|px| color::content_analysis(&px))
+                            .or(posted),
+                    };
+                    if let Some(c) = c {
+                        v.theme_told = c.theme;
+                        let a = c.analysis;
+                        out.push((
+                            program,
+                            WebEvent::PageColor {
+                                view,
+                                hue: a.hue,
+                                saturation: a.saturation,
+                                highlight: a.highlight,
+                                theme: c.theme,
+                            },
+                        ));
+                    }
+                }
                 Change::NoHistory(_, back) => out.push((program, WebEvent::NoHistory { view, back })),
                 Change::MediaUnsupported(_, kind, src, playable) => {
                     out.push((program, WebEvent::MediaUnsupported { view, src, kind, playable }))
                 }
+                // The frame kept is the last page's until this one draws.
+                Change::Committed(_) => v.shown.borrow_mut().fresh = false,
                 Change::LoadStarted(_) => {
                     v.mixed = false;
                     v.blocked_urls.clear();
                     v.collapsed_at_load = false;
+                    v.colored_at_load = false;
+                    v.theme_told = false;
                     if v.blocked != 0 {
                         v.blocked = 0;
                         out.push((program, WebEvent::Blocked { view, count: 0 }));

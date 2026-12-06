@@ -664,7 +664,16 @@ impl<M: Clone> Ui<M> {
         use vergence_ui::MenuLine;
         let mut any = false;
         for (view, r) in self.webs.clone() {
-            let Some(e) = view.pump() else { continue };
+            let pumped = view.pump();
+            // Its page took the keyboard (a click in it): no field of the
+            // window's keeps it, steady and gray, as it would for another
+            // window; an address field shows its short form again.
+            if view.took_keys() && self.focus.is_some() {
+                self.focus = None;
+                self.pressed = None;
+                any = true;
+            }
+            let Some(e) = pumped else { continue };
             any = true;
             match e {
                 WebEvent::ContextMenu { x, y, link, image, editable, selection, frame, frame_title, .. } => {

@@ -2170,6 +2170,7 @@ dependencies = [
  "vergence-decode",
  "vergence-http",
  "vergence-hymie",
+ "vergence-look",
  "vergence-render",
  "vergence-scene",
  "vergence-sound",
@@ -2202,6 +2203,7 @@ dependencies = [
 name = "vergence-browser"
 version = "0.5.0"
 dependencies = [
+ "vergence-look",
  "vergence-protocol",
  "vergence-scene",
  "vergence-ui",
@@ -2644,7 +2646,9 @@ dependencies = [
  "vergence-dbus",
  "vergence-filter",
  "vergence-http",
+ "vergence-look",
  "vergence-protocol",
+ "vergence-render",
  "vergence-tls",
  "vergence-types",
 ]

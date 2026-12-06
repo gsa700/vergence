@@ -22,7 +22,7 @@
 //!
 //! Start reading: `Navigate::view`, then `woken` (what pages said).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use vergence_protocol::web::{BOOKMARKS_TOOLBAR, Every, Keep, Policy, ProtectionState, WebEvent};
 use vergence_ui::{AppCommand as C, Bar, BarTab, MenuLine, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
@@ -39,10 +39,10 @@ use vergence_browser::{
 
 mod dialog;
 mod library;
+mod loadline;
 mod settings;
 mod start;
-mod throbber;
-use throbber::{State as Throb, throbber};
+use loadline::LoadLine;
 
 const APP_ID: &str = "vergence-browser";
 const NAME: &str = "Navigate";
@@ -287,17 +287,31 @@ struct Navigate {
     typing: bool,
     /// The site icon's panel is open (the connection and the certificate).
     site_panel: bool,
+    /// The toolbar's tone from the front page, as 0xRRGGBB, when it has one:
+    /// worked out in view, and given to the server for the tab in front
+    /// (Bar::Tabs' accent), so the tab and the toolbar are one color.
+    page_tone: Cell<Option<u32>>,
+    /// The toolbar's tones as last drawn (None: the gray) and the tab they
+    /// were for, and a fade under way: from, to, the tab, when it began.
+    drawn_tones: Cell<Option<Tones>>,
+    drawn_for: Cell<Option<u32>>,
+    fade: Cell<Option<Fade>>,
     /// The address field has the keyboard: it shows the whole address (else
     /// the site alone, as Safari's; navigate look milestone 1).
     address_focus: bool,
     size: (f32, f32),
-    /// The throbber, following the front tab's loading.
-    throb: Throb,
+    /// The load line, following the front tab's loading.
+    load: LoadLine,
     /// The bar's height the view was last built for (Theme::top): the glass
     /// is it and the toolbar.
     top: Cell<f32>,
     /// desktop.toml's text, for the look (read once, at the start).
-    desktop: String,
+    /// desktop.toml as last read, and when it was written: read again when
+    /// it changes (the accent chosen in Settings, light or dark), so the
+    /// toolbar follows it as every other window does.
+    desktop: RefCell<(String, Option<std::time::SystemTime>)>,
+    /// The look at desktop.toml's time is going (timer::DESKTOP).
+    desktop_armed: bool,
     /// The address field lets go of the keyboard (after Return: the page's).
     let_go: bool,
     /// The address field takes the keyboard, its text chosen (Ctrl+L, a new tab).
@@ -377,10 +391,15 @@ impl Navigate {
             typing: false,
             address_focus: false,
             site_panel: false,
+            page_tone: Cell::new(None),
+            drawn_tones: Cell::new(None),
+            drawn_for: Cell::new(None),
+            fade: Cell::new(None),
             size: (0.0, 0.0),
-            throb: Throb::Still,
+            load: LoadLine::new(),
             top: Cell::new(0.0),
-            desktop: desktop_text(),
+            desktop: RefCell::new(desktop_text()),
+            desktop_armed: false,
             let_go: false,
             to_address: false,
             kept: String::new(),
@@ -428,6 +447,8 @@ impl Navigate {
             let mut l = n.link.borrow_mut();
             (l.zoom_text_only, l.zoomed_sites) = (n.zooms.text_only, n.zooms.sites.len());
             l.bookmarks_bar = n.prefs.bookmarks_bar;
+            (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site) =
+                (n.prefs.page_color, n.prefs.page_color_level, n.prefs.page_color_transition, n.prefs.page_color_site);
         }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -482,9 +503,13 @@ impl Navigate {
     /// A new tab, in front or behind the one in front (a link opened with
     /// Ctrl held or the middle button: the page stays where it is).
     /// A tab's view, as every tab's starts.
-    fn tab_web() -> WebView {
+    fn tab_web(site_color: bool) -> WebView {
         // A tab's pages gather into trails (a private window's would not).
         let web = WebView::new(Policy { trails: true, ..Policy::default() });
+        // Mood Lighting's source: a view takes its site's color until told not to.
+        if !site_color {
+            web.set_site_color(false);
+        }
         web.offer_watch(true);
         // A browser's lines in its right-click menu (bookmarks, Save As, the
         // source, a screenshot, a frame's).
@@ -509,7 +534,7 @@ impl Navigate {
             }
             return;
         }
-        let web = Navigate::tab_web();
+        let web = Navigate::tab_web(self.prefs.page_color_site);
         let id = self.next_id;
         self.next_id += 1;
         match uri {
@@ -687,13 +712,46 @@ impl Navigate {
                 zooms_changed = true;
                 false
             }
-            settings::Ask::BookmarksBar(on) => {
-                self.prefs.bookmarks_bar = *on;
+            settings::Ask::PageColor(_)
+            | settings::Ask::PageColorLevel(_)
+            | settings::Ask::PageColorTransition(_)
+            | settings::Ask::PageColorSite(_) => {
+                match a {
+                    settings::Ask::PageColor(on) => self.prefs.page_color = *on,
+                    settings::Ask::PageColorLevel(n) => self.prefs.page_color_level = (*n).min(100),
+                    settings::Ask::PageColorTransition(i) => {
+                        self.prefs.page_color_transition = (*i).min(vergence_browser::MOOD_TRANSITIONS.len() - 1)
+                    }
+                    settings::Ask::PageColorSite(on) => {
+                        self.prefs.page_color_site = *on;
+                        for t in &self.tabs {
+                            t.web.set_site_color(*on);
+                        }
+                    }
+                    _ => {}
+                }
                 if let Some(p) = prefs_path() {
                     let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
                 }
                 let mut l = self.link.borrow_mut();
-                l.bookmarks_bar = *on;
+                (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site) = (
+                    self.prefs.page_color,
+                    self.prefs.page_color_level,
+                    self.prefs.page_color_transition,
+                    self.prefs.page_color_site,
+                );
+                if let Some(w) = &l.settings {
+                    w.wake();
+                }
+                false
+            }
+            settings::Ask::BookmarksBar(m) => {
+                self.prefs.bookmarks_bar = *m;
+                if let Some(p) = prefs_path() {
+                    let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
+                }
+                let mut l = self.link.borrow_mut();
+                l.bookmarks_bar = *m;
                 if let Some(w) = &l.settings {
                     w.wake();
                 }
@@ -723,7 +781,13 @@ impl Navigate {
                     settings::Ask::HistoryDays(days) => t.web.set_history_days(days),
                     settings::Ask::ClearHistory(since, keep_named) => t.web.clear_history(since, keep_named),
                     settings::Ask::HistoryStatus => t.web.history(""),
-                    settings::Ask::ZoomTextOnly(_) | settings::Ask::ResetZooms | settings::Ask::BookmarksBar(_) => {}
+                    settings::Ask::ZoomTextOnly(_)
+                    | settings::Ask::ResetZooms
+                    | settings::Ask::BookmarksBar(_)
+                    | settings::Ask::PageColor(_)
+                    | settings::Ask::PageColorLevel(_)
+                    | settings::Ask::PageColorTransition(_)
+                    | settings::Ask::PageColorSite(_) => {}
                 }
             }
         }
@@ -1326,7 +1390,14 @@ fn mark_x(list: &vergence_widgets::Bookmarks, id: u64) -> f32 {
 
 /// The bookmarks toolbar: the Toolbar folder's items in a row, a folder's
 /// opening as a menu, "»" for those that don't fit.
-fn marks_bar(list: &vergence_widgets::Bookmarks, width: f32, t: &Theme) -> Element<Msg> {
+fn marks_bar(
+    list: &vergence_widgets::Bookmarks,
+    width: f32,
+    ink: Option<vergence_scene::Color>,
+    t: &Theme,
+) -> Element<Msg> {
+    // On the page's dark tone, the page's light text; else the theme's.
+    let ink = ink.unwrap_or(t.text);
     let fits = marks_fitting(list, width);
     let all = list.in_folder(BOOKMARKS_TOOLBAR).count();
     let mut items: Vec<Element<Msg>> = list
@@ -1336,7 +1407,7 @@ fn marks_bar(list: &vergence_widgets::Bookmarks, width: f32, t: &Theme) -> Eleme
             let name = mark_name(b);
             let words = if b.folder { format!("{name} ▾") } else { name.clone() };
             let press = if b.folder { Msg::MarkFolder(b.id) } else { Msg::MarkOpen(b.uri.clone()) };
-            vergence_widgets::button(label(words).size(t.text_size - 1.0).elide())
+            vergence_widgets::button(label(words).size(t.text_size - 1.0).color(ink).elide())
                 .look(vergence_widgets::ButtonLook::Plain)
                 .padding(Padding::hv(2.0, 8.0))
                 .max_width(MARK_W)
@@ -1352,7 +1423,7 @@ fn marks_bar(list: &vergence_widgets::Bookmarks, width: f32, t: &Theme) -> Eleme
     items.push(space().width(Length::FILL));
     if fits < all {
         items.push(
-            vergence_widgets::button(label("»").size(t.text_size).weight(600))
+            vergence_widgets::button(label("»").size(t.text_size).weight(600).color(ink))
                 .look(vergence_widgets::ButtonLook::Plain)
                 .padding(Padding::hv(2.0, 8.0))
                 .height(Length::Fixed(MARKS_H - 6.0))
@@ -1364,7 +1435,9 @@ fn marks_bar(list: &vergence_widgets::Bookmarks, width: f32, t: &Theme) -> Eleme
         .spacing(4.0)
         .align(vergence_widgets::Align::Center)
         .width(Length::FILL)
-        .height(Length::Fixed(MARKS_H))
+        // A point short of its band: the band's last point is the hairline
+        // above the page (nav_toolbar).
+        .height(Length::Fixed(MARKS_H - 1.0))
         .name("Bookmarks toolbar")
 }
 
@@ -1548,28 +1621,174 @@ fn site_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> {
 }
 
 /// The strip under the bar (toolbar::toolbar, taller), Navigate's own look
-/// (navigate look milestone 1): a solid cool gray, so the address field and
-/// buttons stand on one steady color whatever page scrolls beneath (frosted,
-/// it took the page's colors and read as washed out). It starts below the bar:
-/// the part reaching up under the bar by `t.top` stays clear, so the bar keeps
-/// its frost over the page.
-fn nav_toolbar(items: Vec<Element<Msg>>, marks: Option<Element<Msg>>, t: &Theme) -> Element<Msg> {
+/// (navigate look milestone 1): a solid color, so the address field and
+/// buttons stand on one steady ground whatever page scrolls beneath (frosted,
+/// it took the page's colors and read as washed out): the front page's tone
+/// when it has one (`tones`), else a cool gray. The bookmarks bar under it
+/// a deeper step of that tone, ending in a hairline where the page begins,
+/// or the same gray (the hairline in it too, unseen). It starts below
+/// the bar: the part reaching up under the bar by `t.top` stays clear, so the
+/// bar keeps its frost over the page.
+fn nav_toolbar(
+    items: Vec<Element<Msg>>,
+    marks: Option<Element<Msg>>,
+    tones: Option<&Tones>,
+    t: &Theme,
+) -> Element<Msg> {
     let tools = row(items)
         .spacing(10.0)
         .align(vergence_widgets::Align::Center)
         .width(Length::FILL)
         .height(Length::Fixed(BAR_H));
-    let strip = match marks {
-        Some(m) => column(vec![tools, m]).width(Length::FILL),
-        None => tools,
+    let band = |e: Element<Msg>, ground| {
+        panel(e)
+            .color(ground)
+            .radius(0.0)
+            .padding(Padding { top: 0.0, bottom: 0.0, left: 10.0, right: 10.0 })
+            .width(Length::FILL)
     };
-    let solid = panel(strip)
-        .color(strip_ground(t.dark))
-        .radius(0.0)
-        .padding(Padding { top: 0.0, bottom: 0.0, left: 10.0, right: 10.0 })
-        .width(Length::FILL);
-    column(vec![space().height(Length::Fixed(t.top)).width(Length::FILL), solid]).width(Length::FILL)
+    let ground = tones.map_or(strip_ground(t.dark), |x| x.strip);
+    let mut solid = vec![band(tools, ground)];
+    if let Some(m) = marks {
+        let marks = tones.map_or(ground, |x| x.marks);
+        let line = panel(space().height(Length::Fixed(1.0)).width(Length::FILL))
+            .color(tones.map_or(marks, |x| x.line))
+            .radius(0.0)
+            .padding(Padding { top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 })
+            .width(Length::FILL);
+        solid.push(column(vec![band(m, marks), line]).width(Length::FILL));
+    }
+    column(vec![space().height(Length::Fixed(t.top)).width(Length::FILL), column(solid).width(Length::FILL)])
+        .width(Length::FILL)
 }
+
+/// The toolbar's colors from the front page (navigate look milestone 1,
+/// step 6), as AlbumWall's play bar takes an album cover's: vergence-look's
+/// palette of the page's color. The strip is the palette's light tone (mixed
+/// with the gray by `level`, 0 to 1), the field a lighter step of it, the
+/// bookmarks bar a deeper step, with the same dark text. Not the palette's
+/// dark surface: under a light toolbar a dark band reads as the site's own
+/// header, part of the page. The palette assigns the lightnesses (the light
+/// tone never under 0.62), so the toolbar's usual dark text and icons read
+/// on every page's tone; the deeper step gives way where it would not.
+/// A fade of the toolbar's tones, for one tab: from, to, when it began.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fade {
+    from: Option<Tones>,
+    to: Option<Tones>,
+    tab: u32,
+    at: std::time::Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Tones {
+    strip: vergence_scene::Color,
+    field: vergence_scene::Color,
+    marks: vergence_scene::Color,
+    /// The hairline under the bookmarks bar, where the page begins.
+    line: vergence_scene::Color,
+    /// The tab in front (the server's bar): the strip's tone.
+    tab: vergence_scene::Color,
+}
+
+impl Tones {
+    /// From `a` to `b` by `k` (0 to 1).
+    fn between(a: Tones, b: Tones, k: f64) -> Tones {
+        let k = k.clamp(0.0, 1.0);
+        let m = |x: vergence_scene::Color, y: vergence_scene::Color| {
+            let c = |p: u8, q: u8| (p as f64 + (q as f64 - p as f64) * k).round() as u8;
+            vergence_scene::Color::rgb(c(x.r, y.r), c(x.g, y.g), c(x.b, y.b))
+        };
+        Tones {
+            strip: m(a.strip, b.strip),
+            field: m(a.field, b.field),
+            marks: m(a.marks, b.marks),
+            line: m(a.line, b.line),
+            tab: m(a.tab, b.tab),
+        }
+    }
+}
+
+/// The light toolbar with no tones of its own (to fade from or to, should
+/// the style change partway through a fade): the gray strip and bookmarks
+/// bar, the near-white field, the server's own front tab (#FAFAFB).
+const GRAY_TONES: Tones = Tones {
+    strip: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
+    field: vergence_scene::Color::rgb(0xF8, 0xF9, 0xFB),
+    marks: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
+    line: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
+    tab: vergence_scene::Color::rgb(0xFA, 0xFA, 0xFB),
+};
+
+/// The tones of a page's color, mixed by `level` from `ground` (the
+/// toolbar's own color, the accent's: [`accent_ground`]); a page with no
+/// color (white or gray, the start page, a warning) or no level has the
+/// ground's tones. (Not AlbumWall's warm neutral for a colorless page: it
+/// would tint every plain page.)
+fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64, ground: vergence_look::Rgb) -> Tones {
+    use vergence_look::Rgb;
+    use vergence_look::palette::{Analysis, Palette, REFERENCE_LIGHT};
+    let mix = |a: Rgb, b: Rgb, k: f64| {
+        let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * k).round() as u8;
+        Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+    };
+    let strip = match color.filter(|c| c.saturation > 0.02 && level > 0.0) {
+        Some(c) => {
+            let a = Analysis { hue: c.hue, saturation: c.saturation, highlight: c.highlight, ..Analysis::default() };
+            mix(ground, Palette::of(&a, REFERENCE_LIGHT).light, level.clamp(0.0, 1.0))
+        }
+        None => ground,
+    };
+    let color = |c: Rgb| vergence_scene::Color::rgb(c.0, c.1, c.2);
+    let marks = marks_tone(strip);
+    let black = Rgb(0, 0, 0);
+    Tones {
+        strip: color(strip),
+        field: color(mix(strip, Rgb(255, 255, 255), 0.62)),
+        marks: color(marks),
+        line: color(mix(marks, black, 0.18)),
+        tab: color(strip),
+    }
+}
+
+/// The toolbar's own color, when a page gives none: a soft tone of the
+/// accent the person chose (its hue, at most ACCENT_SATURATION, at
+/// ACCENT_LIGHTNESS), so Navigate is theirs and follows their settings. A
+/// gray accent gives a gray. Light enough for the toolbar's dark text.
+fn accent_ground(accent: vergence_scene::Color) -> vergence_look::Rgb {
+    use vergence_look::palette::{from_hsl, to_hsl};
+    let (h, s, _) = to_hsl(vergence_look::Rgb(accent.r, accent.g, accent.b));
+    from_hsl(h, s.min(ACCENT_SATURATION), ACCENT_LIGHTNESS)
+}
+
+const ACCENT_SATURATION: f64 = 0.30;
+const ACCENT_LIGHTNESS: f64 = 0.79;
+
+/// The bookmarks bar's tone under a strip of `strip`: MARKS_DEEPER deeper,
+/// or less where the dark text would fall under vergence-look's floor for
+/// text.
+fn marks_tone(strip: vergence_look::Rgb) -> vergence_look::Rgb {
+    use vergence_look::palette::{TEXT, ratio};
+    let deeper = |k: f64| {
+        let m = |x: u8| (x as f64 * (1.0 - k)).round() as u8;
+        vergence_look::Rgb(m(strip.0), m(strip.1), m(strip.2))
+    };
+    let mut k = MARKS_DEEPER;
+    while k > 0.0 && ratio(TOOLBAR_INK, deeper(k)) < TEXT {
+        k -= 0.01;
+    }
+    deeper(k.max(0.0))
+}
+
+/// How much deeper than the strip the bookmarks bar is: different enough to
+/// read as a row of its own, close enough to read as the toolbar's.
+const MARKS_DEEPER: f64 = 0.12;
+
+/// The light style's text (the theme's), for the bookmarks bar's contrast.
+const TOOLBAR_INK: vergence_look::Rgb = vergence_look::Rgb(29, 29, 31);
+
+/// The light strip's gray (#C5CAD3), the ground with no page color.
+const GRAY_STRIP: vergence_look::Rgb = vergence_look::Rgb(0xC5, 0xCA, 0xD3);
 
 /// The address field's frame: near-white on the light strip (#F8F9FB),
 /// near-black on the dark one.
@@ -1580,7 +1799,11 @@ fn field_ground(dark: bool) -> vergence_scene::Color {
 /// The strip's ground: light #C5CAD3, dark #2B3142 (a shade deeper than
 /// the bar, as the light one is).
 fn strip_ground(dark: bool) -> vergence_scene::Color {
-    if dark { vergence_scene::Color::rgb(0x2B, 0x31, 0x42) } else { vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3) }
+    if dark {
+        vergence_scene::Color::rgb(0x2B, 0x31, 0x42)
+    } else {
+        vergence_scene::Color::rgb(GRAY_STRIP.0, GRAY_STRIP.1, GRAY_STRIP.2)
+    }
 }
 
 /// Navigate's timers: a permission bar's Allow coming alive, the fullscreen
@@ -1594,7 +1817,14 @@ mod timer {
     pub const WARNING: u64 = 4;
     /// Tabs long in back looked at, to unload their pages.
     pub const UNLOAD: u64 = 5;
+    /// desktop.toml's time looked at (DESKTOP_EVERY).
+    pub const DESKTOP: u64 = 6;
 }
+
+/// How often desktop.toml's time is looked at: nothing tells a window the
+/// person chose another accent, and the view is made again only when
+/// something happens; an idle window would keep the old one till then.
+const DESKTOP_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A tab in back this long has its page unloaded (not while it plays sound
 /// or holds text typed and not sent): five minutes, or the seconds
@@ -1720,11 +1950,22 @@ fn session_path() -> Option<std::path::PathBuf> {
 }
 
 /// desktop.toml's text (the look the person chose), or nothing.
-fn desktop_text() -> String {
+fn desktop_text() -> (String, Option<std::time::SystemTime>) {
+    match desktop_file() {
+        Some(p) => (std::fs::read_to_string(&p).unwrap_or_default(), desktop_written(&p)),
+        None => (String::new(), None),
+    }
+}
+
+fn desktop_file() -> Option<std::path::PathBuf> {
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")));
-    dir.and_then(|d| std::fs::read_to_string(d.join("vergence/desktop.toml")).ok()).unwrap_or_default()
+    dir.map(|d| d.join("vergence/desktop.toml"))
+}
+
+fn desktop_written(p: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 impl Navigate {
@@ -1944,10 +2185,23 @@ impl Navigate {
         window.open_window(vergence_widgets::window(d));
     }
 
-    /// The glass over the pages: the toolbar, and the bookmarks toolbar
-    /// when it is shown.
+    /// The glass over the front tab: the toolbar, and the bookmarks toolbar
+    /// when it shows there.
     fn glass_h(&self) -> f32 {
-        BAR_H + if self.prefs.bookmarks_bar { MARKS_H } else { 0.0 }
+        BAR_H + if self.marks_shown() { MARKS_H } else { 0.0 }
+    }
+
+    /// The bookmarks toolbar shows over the front tab.
+    fn marks_shown(&self) -> bool {
+        self.prefs.bookmarks_bar.shown(self.front_tab().is_some_and(|t| t.start))
+    }
+
+    /// What a page is told to leave at its top: the toolbar, and the
+    /// bookmarks toolbar where it shows over pages (always). On new tabs it
+    /// shows over the start page alone, which is not a page of the web: the
+    /// pages are told the same whatever tab is in front, and never reflow.
+    fn page_glass_h(&self) -> f32 {
+        BAR_H + if self.prefs.bookmarks_bar.shown(false) { MARKS_H } else { 0.0 }
     }
 
     /// The star's editor closed: its name and folder kept if `save`.
@@ -1998,7 +2252,10 @@ impl Navigate {
         self.site_panel = false;
         self.editing = None;
         self.show_front_address();
-        self.throb = Throb::Still;
+        if let Some(t) = self.front_tab() {
+            let (progress, loading) = t.web.facts().progress;
+            self.load.snap(progress, loading, std::time::Instant::now());
+        }
         // The chosen tab's page takes the keyboard (not one hidden
         // behind it); its address field does on the start page.
         if let Some(t) = self.front_tab() {
@@ -2024,7 +2281,7 @@ impl Navigate {
             return;
         }
         t.unloaded = Some((f.uri, f.title));
-        t.web = Navigate::tab_web();
+        t.web = Navigate::tab_web(self.prefs.page_color_site);
         t.inset.set(0.0);
         t.zoomed.set((1.0, false));
         t.shown.set(None);
@@ -2381,7 +2638,13 @@ impl Program for Navigate {
     /// The desktop's look; no spelling marks (addresses are not words, as
     /// FileView's names are not).
     fn theme(&self) -> Theme {
-        let t = Theme::from_desktop(&self.desktop, false, "[browser]");
+        // Asked each time the view is built: a look at the file's time, and
+        // the file again only when it was written since.
+        let written = desktop_file().as_deref().and_then(desktop_written);
+        if written != self.desktop.borrow().1 {
+            *self.desktop.borrow_mut() = desktop_text();
+        }
+        let t = Theme::from_desktop(&self.desktop.borrow().0, false, "[browser]");
         // A point larger: the address is read and typed all day.
         Theme { spell: false, text_size: t.text_size + 1.0, ..t }
     }
@@ -2514,7 +2777,7 @@ impl Program for Navigate {
                 .collect(),
             front: self.front,
             plus: true,
-            accent: None,
+            accent: self.page_tone.get(),
             menu: Vec::new(),
         })
     }
@@ -2577,24 +2840,74 @@ impl Program for Navigate {
                 .on_press(Msg::ZoomReset),
             None => space().width(Length::Fixed(0.0)),
         };
+        // The toolbar's tones (light style; dark style keeps its strip for
+        // now): the accent's, shaded by the page in front's color (not the
+        // start page's or a warning's).
+        let tones = self.front_tab().filter(|_| !t.dark).map(|tab| {
+            let page = (!tab.start && tab.refused.is_none()).then_some(facts.page_color).flatten();
+            page_tones(page, self.prefs.page_color_strength(), accent_ground(t.accent))
+        });
+        // Faded to at the person's speed, never jumped to (subtle: not to
+        // draw the eye): a new page, its first color, a look again once
+        // scrolled. A fade starts only when where it is going changes: a
+        // page tells its color again and again while it loads, and each
+        // telling starting it over (at the ease's slow start) held the
+        // toolbar nearly still. Another tab chosen is at once: its toolbar
+        // should match it.
+        let target = tones;
+        let drawn = self.drawn_tones.get();
+        let mut fade = self.fade.get().filter(|f| f.tab == self.front);
+        if fade.map_or(drawn, |f| f.to) != target {
+            let now = std::time::Instant::now();
+            fade = (self.drawn_for.get() == Some(self.front)).then_some(Fade {
+                from: drawn,
+                to: target,
+                tab: self.front,
+                at: now,
+            });
+        }
+        let fade_for = self.prefs.page_color_fade();
+        let tones = match fade {
+            Some(f) if f.from != f.to && f.at.elapsed() < fade_for => {
+                // Eased in and out along a half cosine: no step at either end.
+                let k = f.at.elapsed().as_secs_f64() / fade_for.as_secs_f64();
+                let eased = (1.0 - (std::f64::consts::PI * k).cos()) / 2.0;
+                Some(Tones::between(f.from.unwrap_or(GRAY_TONES), target.unwrap_or(GRAY_TONES), eased))
+            }
+            _ => {
+                fade = None;
+                target
+            }
+        };
+        self.fade.set(fade);
+        self.drawn_for.set(Some(self.front));
+        self.drawn_tones.set(tones);
+        self.page_tone.set(tones.map(|x| (x.tab.r as u32) << 16 | (x.tab.g as u32) << 8 | x.tab.b as u32));
         let address = panel(
-            row(vec![
-                site_icon(facts.security, self.site_panel),
-                field(shown, Msg::Address)
-                    .placeholder("Search or type an address")
-                    .on_submit(Msg::Go)
-                    .name("Address")
-                    .bare()
-                    .width(Length::FILL)
-                    .height(Length::Fixed(FIELD_H)),
-                zoom_el,
-                star_el,
+            stack(vec![
+                row(vec![
+                    site_icon(facts.security, self.site_panel),
+                    field(shown, Msg::Address)
+                        .placeholder("Search or type an address")
+                        .on_submit(Msg::Go)
+                        .name("Address")
+                        .bare()
+                        .width(Length::FILL)
+                        .height(Length::Fixed(FIELD_H)),
+                    zoom_el,
+                    star_el,
+                ])
+                .spacing(2.0)
+                .align(vergence_widgets::Align::Center)
+                .width(Length::FILL),
+                // The load line along its bottom edge, in the accent.
+                self.load.element(t.accent, std::time::Instant::now()),
             ])
-            .spacing(2.0)
-            .align(vergence_widgets::Align::Center)
+            // As wide as the field (a stack shrinks to what it holds, and the
+            // address would have none of the room).
             .width(Length::FILL),
         )
-        .color(field_ground(t.dark))
+        .color(tones.map_or(field_ground(t.dark), |x| x.field))
         .edge(if self.address_focus { t.accent } else { t.line }, if self.address_focus { 2.0 } else { 1.0 })
         .radius(6.0)
         .padding(Padding { top: 0.0, bottom: 0.0, left: 4.0, right: 4.0 })
@@ -2611,16 +2924,15 @@ impl Program for Navigate {
                 },
             ]),
             address,
-            // Protection's shield: its panel, shaded while open.
+            // Protection's shield: its panel, shaded while open; the last
+            // thing (the load line in the field says a page is coming).
             shield(facts.blocked, self.panel),
-            // The throbber at the far right.
-            throbber(self.throb),
         ];
         // The glass: the bar and the toolbar, frosted by the server over the
         // page, which scrolls up under them (its top inset the same height).
         self.top.set(t.top);
         // Fullscreen: the page alone, nothing over it and nothing under glass.
-        let glass = if self.fullscreen { 0.0 } else { t.top + self.glass_h() };
+        let glass = if self.fullscreen { 0.0 } else { t.top + self.page_glass_h() };
         // Every tab's page is laid out over the whole window, under the
         // glass; those in back at no size, so they keep their pages hidden.
         let pages: Vec<Element<Msg>> = self
@@ -2738,13 +3050,13 @@ impl Program for Navigate {
             }
             None => space().height(Length::Fixed(0.0)),
         };
-        let marks = match facts.bookmarks.as_ref().filter(|_| self.prefs.bookmarks_bar) {
-            Some(list) => Some(marks_bar(list, self.size.0, t)),
-            None if self.prefs.bookmarks_bar => Some(space().height(Length::Fixed(MARKS_H))),
+        let marks = match facts.bookmarks.as_ref().filter(|_| self.marks_shown()) {
+            Some(list) => Some(marks_bar(list, self.size.0, None, t)),
+            None if self.marks_shown() => Some(space().height(Length::Fixed(MARKS_H - 1.0))),
             None => None,
         };
         let over = column(vec![
-            nav_toolbar(tools, marks, t),
+            nav_toolbar(tools, marks, tones.as_ref(), t),
             asking,
             codec_note,
             watch_note,
@@ -2772,6 +3084,10 @@ impl Program for Navigate {
         }
         if !handed.is_empty() {
             window.activate();
+        }
+        if !self.desktop_armed {
+            self.desktop_armed = true;
+            window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
         }
         self.woken_pages(window) || !handed.is_empty()
     }
@@ -2831,6 +3147,11 @@ impl Program for Navigate {
 
     /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
+        if id == timer::DESKTOP {
+            window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
+            // Made again only when it was written (theme() reads it then).
+            return desktop_file().as_deref().and_then(desktop_written) != self.desktop.borrow().1;
+        }
         if id == timer::UNLOAD {
             self.unload_armed = false;
             self.look_to_unload();
@@ -2880,9 +3201,10 @@ impl Program for Navigate {
     }
 
     fn animating(&self) -> bool {
-        // The throbber; the fullscreen notice's time; a permission bar's Allow
-        // coming alive.
-        self.throb.moving()
+        // The load line; Mood Lighting's fade; the fullscreen notice's time; a permission bar's
+        // Allow coming alive.
+        self.load.moving(std::time::Instant::now())
+            || self.fade.get().is_some_and(|f| f.at.elapsed() < self.prefs.page_color_fade())
             || self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE)
             || self.front_tab().and_then(|t| t.asks.first()).is_some_and(|a| a.at.elapsed() < ALLOW_AFTER)
     }
@@ -3352,15 +3674,10 @@ impl Navigate {
         if flooded || flooded_downloads {
             window.wake_after(timer::WARNING, WARNING_FOR + std::time::Duration::from_millis(30));
         }
-        // The throbber follows the front tab: sweeping while it loads, a
-        // glint when it has come.
-        let loading = self.front_tab().is_some_and(|t| t.web.facts().progress.1);
-        self.throb = match (self.throb, loading) {
-            (Throb::Sweeping(_), true) => self.throb,
-            (_, true) => Throb::Sweeping(std::time::Instant::now()),
-            (Throb::Sweeping(_), false) => Throb::Glinting(std::time::Instant::now()),
-            (t, false) => t,
-        };
+        // The load line follows the front tab.
+        if let Some((progress, loading)) = self.front_tab().map(|t| t.web.facts().progress) {
+            self.load.follow(progress, loading, std::time::Instant::now());
+        }
         if !self.keep(false) {
             window.wake_after(timer::KEEP, KEEP_EVERY);
         }
@@ -3472,5 +3789,50 @@ mod handoff {
                 let _ = (&s).write_all(if ok { b"ok\n" } else { b"no\n" });
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vergence_look::Rgb;
+    use vergence_look::palette::{Analysis, Palette, REFERENCE_LIGHT, TEXT, luminance, ratio};
+
+    #[test]
+    fn the_bookmarks_bar_is_deeper_than_the_toolbar_and_its_text_reads() {
+        // Every hue at its most saturated, the light tone at the palette's
+        // floor for highlights: the deepest strips there are.
+        for hue in (0..360).step_by(5) {
+            let a = Analysis { hue: hue as f64, saturation: 1.0, highlight: 0.0, ..Analysis::default() };
+            let strip = Palette::of(&a, REFERENCE_LIGHT).light;
+            let marks = marks_tone(strip);
+            assert!(ratio(TOOLBAR_INK, marks) >= TEXT, "hue {hue}: {marks:?} under {strip:?}");
+            assert!(luminance(marks) < luminance(strip), "hue {hue}: not deeper");
+        }
+        // The gray, untouched by any floor: the whole step.
+        assert_eq!(marks_tone(GRAY_STRIP), Rgb(173, 178, 186));
+    }
+
+    #[test]
+    fn the_toolbar_is_the_accents_soft_tone_and_its_text_reads_on_every_one() {
+        use vergence_scene::Color;
+        // The default accent (#729FCF): a soft blue.
+        let blue = accent_ground(Color::rgb(0x72, 0x9f, 0xcf));
+        assert!(blue.2 > blue.0 + 20, "{blue:?}");
+        // A gray accent, a gray; every hue's tone and its bookmarks bar read.
+        let gray = accent_ground(Color::rgb(0x80, 0x80, 0x80));
+        assert!(gray.0 == gray.1 && gray.1 == gray.2, "{gray:?}");
+        for hue in (0..360).step_by(10) {
+            let c = vergence_look::palette::from_hsl(hue as f64, 1.0, 0.5);
+            let g = accent_ground(Color::rgb(c.0, c.1, c.2));
+            assert!(ratio(TOOLBAR_INK, g) >= TEXT && ratio(TOOLBAR_INK, marks_tone(g)) >= TEXT, "hue {hue}: {g:?}");
+        }
+        // No page color, or no strength: the accent's tone itself.
+        let t = page_tones(None, 0.75, blue);
+        assert_eq!(t.strip, Color::rgb(blue.0, blue.1, blue.2));
+        assert_eq!(t.tab, t.strip);
+        let page = vergence_widgets::PageColor { hue: 15.0, saturation: 0.6, highlight: 0.5, theme: true };
+        assert_eq!(page_tones(Some(page), 0.0, blue).strip, t.strip);
+        assert_ne!(page_tones(Some(page), 0.75, blue).strip, t.strip);
     }
 }
