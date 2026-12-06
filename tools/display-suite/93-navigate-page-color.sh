@@ -1,7 +1,8 @@
 # Navigate look milestone 1, step 6: the page's color. Navigate's toolbar
 # takes the front page's tone (vergence-look's palette, as AlbumWall's play
 # bar takes a cover's) and gives it to the server for the tab in front, so
-# the tab and the toolbar are one color: a page's theme-color, a colored band
+# the tab and the toolbar are one color, the bookmarks bar a deeper step of
+# it above a hairline: a page's theme-color, a colored band
 # across a page's top, and a plain white page keeping the gray strip; and
 # with the setting turned off in Settings > Pages, the gray at once, and the
 # choice kept.
@@ -16,6 +17,10 @@ scenario() {
     prefs=$state/navigate-prefs
     mkdir -p "$state"
     rm -f "$state/navigate-tabs" "$prefs"
+    marks=$HOME/.cache/vergence-headless/home/.local/share/vergence/web/bookmarks
+    mkdir -p "$(dirname "$marks")"
+    printf 'vergence-bookmarks 1\nlast 3\nmark 3 1 0 file://%s/color-plain.html A bookmark\n' "$web" >"$marks"
+    printf 'bookmarks-bar on\n' >"$prefs"
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
@@ -49,14 +54,22 @@ for yy in range($y, $y + $h):
         print(yy - 300); sys.exit()
 print(-1)")
     check "$(yes_if "[ $oy -gt $y ]")" "the page found under the toolbar (its top at $((oy - y)))"
-    # The strip: at the window's right edge, just above the page; the tab in
-    # front: in the server's bar (above the window's own top), past its title.
-    strip() { avg "$1" $((x + w - 6)) $((oy - 14)) 3 6; }
+    # The strip: at the window's right edge, above the bookmarks bar (30
+    # points, its last the hairline) above the page; the tab in front: in the
+    # server's bar (above the window's own top), past its title.
+    strip() { avg "$1" $((x + w - 6)) $((oy - 44)) 3 6; }
+    marksbar() { avg "$1" $((x + w - 6)) $((oy - 14)) 3 6; }
+    hairline() { avg "$1" $((x + w - 40)) $((oy - 1)) 30 1; }
     tab() { avg "$1" $((x + 360)) $((y - 12)) 6 6; }
     st=$(strip "$s") tb=$(tab "$s")
     set -- $st
     check "$(yes_if "[ ${1:-0} -gt $(( ${3:-0} + 25 )) ]")" "a theme-color (#c4552f): the toolbar in its warm tone ($st)"
     check "$(yes_if "near '$tb' '$st'")" "and the tab in front the same color ($tb)"
+    mb=$(marksbar "$s") hl=$(hairline "$s")
+    check "$(yes_if "python3 -c \"
+s = [int(v) for v in '$st'.split()]; m = [int(v) for v in '$mb'.split()]; h = [int(v) for v in '$hl'.split()]
+deeper = all(0.80 * a - 3 <= b <= 0.94 * a + 3 for a, b in zip(s, m))
+raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmarks bar a deeper step of it ($mb), a hairline under it ($hl)"
 
     vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null
     sleep 0.3

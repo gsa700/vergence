@@ -1397,7 +1397,9 @@ fn marks_bar(
         .spacing(4.0)
         .align(vergence_widgets::Align::Center)
         .width(Length::FILL)
-        .height(Length::Fixed(MARKS_H))
+        // A point short of its band: the band's last point is the hairline
+        // above the page (nav_toolbar).
+        .height(Length::Fixed(MARKS_H - 1.0))
         .name("Bookmarks toolbar")
 }
 
@@ -1585,7 +1587,8 @@ fn site_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> {
 /// buttons stand on one steady ground whatever page scrolls beneath (frosted,
 /// it took the page's colors and read as washed out): the front page's tone
 /// when it has one (`tones`), else a cool gray. The bookmarks bar under it
-/// in the page's dark tone, for contrast, or the same gray. It starts below
+/// a deeper step of that tone, ending in a hairline where the page begins,
+/// or the same gray (the hairline in it too, unseen). It starts below
 /// the bar: the part reaching up under the bar by `t.top` stays clear, so the
 /// bar keeps its frost over the page.
 fn nav_toolbar(
@@ -1609,7 +1612,13 @@ fn nav_toolbar(
     let ground = tones.map_or(strip_ground(t.dark), |x| x.strip);
     let mut solid = vec![band(tools, ground)];
     if let Some(m) = marks {
-        solid.push(band(m, tones.map_or(ground, |x| x.marks)));
+        let marks = tones.map_or(ground, |x| x.marks);
+        let line = panel(space().height(Length::Fixed(1.0)).width(Length::FILL))
+            .color(tones.map_or(marks, |x| x.line))
+            .radius(0.0)
+            .padding(Padding { top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 })
+            .width(Length::FILL);
+        solid.push(column(vec![band(m, marks), line]).width(Length::FILL));
     }
     column(vec![space().height(Length::Fixed(t.top)).width(Length::FILL), column(solid).width(Length::FILL)])
         .width(Length::FILL)
@@ -1619,15 +1628,18 @@ fn nav_toolbar(
 /// step 6), as AlbumWall's play bar takes an album cover's: vergence-look's
 /// palette of the page's color. The strip is the palette's light tone (mixed
 /// with the gray by `level`, 0 to 1), the field a lighter step of it, the
-/// bookmarks bar the palette's dark surface with its light text. The palette
-/// assigns the lightnesses (the light tone never under 0.62), so the toolbar's
-/// usual dark text and icons read on every page's tone.
+/// bookmarks bar a deeper step, with the same dark text. Not the palette's
+/// dark surface: under a light toolbar a dark band reads as the site's own
+/// header, part of the page. The palette assigns the lightnesses (the light
+/// tone never under 0.62), so the toolbar's usual dark text and icons read
+/// on every page's tone; the deeper step gives way where it would not.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Tones {
     strip: vergence_scene::Color,
     field: vergence_scene::Color,
     marks: vergence_scene::Color,
-    marks_ink: vergence_scene::Color,
+    /// The hairline under the bookmarks bar, where the page begins.
+    line: vergence_scene::Color,
 }
 
 /// The tones of a page's color; None for no color (a white or gray page:
@@ -1644,13 +1656,38 @@ fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64) -> Option<
     };
     let color = |c: Rgb| vergence_scene::Color::rgb(c.0, c.1, c.2);
     let strip = mix(GRAY_STRIP, p.light, level.clamp(0.0, 1.0));
+    let marks = marks_tone(strip);
+    let black = Rgb(0, 0, 0);
     Some(Tones {
         strip: color(strip),
         field: color(mix(strip, Rgb(255, 255, 255), 0.62)),
-        marks: color(p.surface),
-        marks_ink: color(p.text),
+        marks: color(marks),
+        line: color(mix(marks, black, 0.18)),
     })
 }
+
+/// The bookmarks bar's tone under a strip of `strip`: MARKS_DEEPER deeper,
+/// or less where the dark text would fall under vergence-look's floor for
+/// text.
+fn marks_tone(strip: vergence_look::Rgb) -> vergence_look::Rgb {
+    use vergence_look::palette::{TEXT, ratio};
+    let deeper = |k: f64| {
+        let m = |x: u8| (x as f64 * (1.0 - k)).round() as u8;
+        vergence_look::Rgb(m(strip.0), m(strip.1), m(strip.2))
+    };
+    let mut k = MARKS_DEEPER;
+    while k > 0.0 && ratio(TOOLBAR_INK, deeper(k)) < TEXT {
+        k -= 0.01;
+    }
+    deeper(k.max(0.0))
+}
+
+/// How much deeper than the strip the bookmarks bar is: different enough to
+/// read as a row of its own, close enough to read as the toolbar's.
+const MARKS_DEEPER: f64 = 0.12;
+
+/// The light style's text (the theme's), for the bookmarks bar's contrast.
+const TOOLBAR_INK: vergence_look::Rgb = vergence_look::Rgb(29, 29, 31);
 
 /// The light strip's gray (#C5CAD3), the ground with no page color.
 const GRAY_STRIP: vergence_look::Rgb = vergence_look::Rgb(0xC5, 0xCA, 0xD3);
@@ -2834,8 +2871,8 @@ impl Program for Navigate {
             None => space().height(Length::Fixed(0.0)),
         };
         let marks = match facts.bookmarks.as_ref().filter(|_| self.prefs.bookmarks_bar) {
-            Some(list) => Some(marks_bar(list, self.size.0, tones.map(|x| x.marks_ink), t)),
-            None if self.prefs.bookmarks_bar => Some(space().height(Length::Fixed(MARKS_H))),
+            Some(list) => Some(marks_bar(list, self.size.0, None, t)),
+            None if self.prefs.bookmarks_bar => Some(space().height(Length::Fixed(MARKS_H - 1.0))),
             None => None,
         };
         let over = column(vec![
@@ -3567,5 +3604,27 @@ mod handoff {
                 let _ = (&s).write_all(if ok { b"ok\n" } else { b"no\n" });
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vergence_look::Rgb;
+    use vergence_look::palette::{Analysis, Palette, REFERENCE_LIGHT, TEXT, luminance, ratio};
+
+    #[test]
+    fn the_bookmarks_bar_is_deeper_than_the_toolbar_and_its_text_reads() {
+        // Every hue at its most saturated, the light tone at the palette's
+        // floor for highlights: the deepest strips there are.
+        for hue in (0..360).step_by(5) {
+            let a = Analysis { hue: hue as f64, saturation: 1.0, highlight: 0.0, ..Analysis::default() };
+            let strip = Palette::of(&a, REFERENCE_LIGHT).light;
+            let marks = marks_tone(strip);
+            assert!(ratio(TOOLBAR_INK, marks) >= TEXT, "hue {hue}: {marks:?} under {strip:?}");
+            assert!(luminance(marks) < luminance(strip), "hue {hue}: not deeper");
+        }
+        // The gray, untouched by any floor: the whole step.
+        assert_eq!(marks_tone(GRAY_STRIP), Rgb(173, 178, 186));
     }
 }
