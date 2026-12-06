@@ -1665,6 +1665,9 @@ fn site_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> {
 /// or the same gray (the hairline in it too, unseen). It starts below
 /// the bar: the part reaching up under the bar by `t.top` stays clear, so the
 /// bar keeps its frost over the page.
+/// How much of the bookmarks bar's tone covers the frosted page under it (of 255).
+const MARKS_FROST: u8 = 140;
+
 fn nav_toolbar(
     items: Vec<Element<Msg>>,
     marks: Option<Element<Msg>>,
@@ -1687,8 +1690,13 @@ fn nav_toolbar(
     let mut solid = vec![band(tools, ground)];
     if let Some(m) = marks {
         let marks = tones.map_or(ground, |x| x.marks);
+        let line_color = tones.map_or(marks, |x| x.line);
+        // Frosted: the page scrolled under it shows through the server's frost as soft color.
+        // Its tone stays strong enough that its labels read as on a solid bar; the hairline
+        // under it stays solid, so the bar reads as Navigate's and not the page's.
+        let marks = vergence_scene::Color { a: MARKS_FROST, ..marks };
         let line = panel(space().height(Length::Fixed(1.0)).width(Length::FILL))
-            .color(tones.map_or(marks, |x| x.line))
+            .color(line_color)
             .radius(0.0)
             .padding(Padding { top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 })
             .width(Length::FILL);
