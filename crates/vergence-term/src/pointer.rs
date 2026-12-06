@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use vergence_scene::Rect;
-use vergence_ui::{Button, Cursor, Edges, Input, Modifiers, Window, sym};
+use vergence_ui::{App, Button, Cursor, Edges, Input, Modifiers, Window, sym};
 
 use crate::commands::command_of;
 use crate::grid::MouseMode;
@@ -16,6 +16,24 @@ use crate::scrollbar::Scrollbar;
 use crate::select::{Selection, Unit};
 use crate::session::lock;
 use crate::{DOUBLE_CLICK, Held, PAD, Terminal, mouse};
+
+/// The primary selection, Terminal's own for now (terminal refinements
+/// milestone 1, step 3): the text last selected with the mouse in any window
+/// of this process, pasted with the middle button. The desktop-wide one
+/// (step 4) replaces it.
+static PRIMARY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Keeps `text` as the primary selection.
+pub(crate) fn set_primary(text: &str) {
+    if !text.is_empty() {
+        *PRIMARY.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string();
+    }
+}
+
+/// The primary selection's text (empty: none yet).
+pub(crate) fn primary() -> String {
+    PRIMARY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 impl Terminal {
     /// The left button went down on the active pane's text: a selection
@@ -309,6 +327,16 @@ impl Terminal {
         }
         match button {
             Button::Left => self.press_text(x, y, m, window),
+            // The middle button pastes the primary selection (the text last
+            // selected), as a paste: the same cleaning and brackets as Ctrl+V.
+            // A program that asked for the mouse got the press above; Shift
+            // pastes anyway.
+            Button::Middle => {
+                let text = primary();
+                if !text.is_empty() {
+                    self.input(&Input::Paste(text), window);
+                }
+            }
             // The server draws it where it draws the bar (the native road), as
             // every window's right-click menu; a chosen line comes back as the
             // command (Self::command). Elsewhere, drawn here.

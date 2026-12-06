@@ -407,11 +407,15 @@ impl Terminal {
                 Some(Held::Text) if *button == Button::Left => {
                     self.held = None;
                     self.edge = None;
-                    // A press that selected nothing leaves nothing selected.
+                    // A press that selected nothing leaves nothing selected; what
+                    // was selected becomes the primary selection (middle-click
+                    // pastes it).
                     if let Some(session) = self.front() {
                         let mut s = lock(&session.screen);
                         if s.selection.is_some_and(|sel| sel.range().is_none()) {
                             s.selection = None;
+                        } else if let Some(text) = s.selection.and_then(|sel| sel.text(&s.grid)) {
+                            crate::pointer::set_primary(&text);
                         }
                     }
                     window.redraw();
