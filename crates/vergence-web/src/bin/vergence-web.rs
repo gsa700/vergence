@@ -2064,8 +2064,10 @@ impl Service {
             None => {
                 // Measured: pages closed lately may still be in it.
                 self.closed_at.retain(|at| at.elapsed() < memory::SETTLE);
-                let used = memory::used_settled(memory::pages_used(pages), pages, self.closed_at.len() as u32);
-                (used, memory::budget(m, used))
+                // The budget from what they hold in truth (free memory and
+                // theirs together); what they use, less what is on its way back.
+                let held = memory::pages_used(pages);
+                (memory::used_settled(held, pages, self.closed_at.len() as u32), memory::budget(m, held))
             }
         };
         let short = memory::short(m);
