@@ -173,11 +173,16 @@
 //! `WinEvent::PrimaryOffer` / `WinEvent::PrimarySend`, as the clipboard's.
 //! The server shares it with Wayland apps (primary-selection-unstable-v1)
 //! and X11 (PRIMARY).
+//!
+//! Version 62: a menu (`WinRequest::Menu`) may have up to 512 lines, and
+//! each submenu as many ([`crate::window::MAX_MENU_LINES`]); long menus
+//! scroll. A client cuts its menus to 64 lines for an older server
+//! ([`crate::window::MAX_MENU_LINES_BEFORE`]).
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 61;
+pub const VERSION: u32 = 62;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

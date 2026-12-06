@@ -1498,10 +1498,10 @@ fn mark_line(
     MenuLine::item(cmd::MARK_LINES + choices.len() as u32 - 1, &name, "")
 }
 
-/// The most items a bookmarks menu lists, then a line saying how many more
-/// (the Bookmarks window lists them all): about what a screen 1080 pixels
-/// high shows, the server's menus not scrolling.
-const MAX_MARK_LINES: usize = 30;
+/// The most items a bookmarks menu lists (the server's menus scroll): all
+/// a menu holds but the line saying how many more, for a folder larger
+/// still (the Bookmarks window lists them all).
+const MAX_MARK_LINES: usize = vergence_protocol::window::MAX_MENU_LINES - 1;
 
 /// A folder's items as menu lines.
 fn mark_lines(

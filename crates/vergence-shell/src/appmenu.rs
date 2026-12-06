@@ -797,8 +797,10 @@ impl State {
 
     /// After a change (a key, the pointer, the wheel, new lines): another
     /// submenu starts at its top, each panel's scroll stays within its
-    /// lines, and a line the keyboard chose is scrolled into view.
-    pub fn settle(&mut self, m: &Model) {
+    /// lines, and with `reveal` (a key moved it) the chosen line is scrolled
+    /// into view; not for the pointer or the wheel, which leave it where
+    /// they put it.
+    pub fn settle(&mut self, m: &Model, reveal_chosen: bool) {
         if self.scrolled_sub != self.open {
             self.scroll[1] = 0;
             self.scrolled_sub = self.open;
@@ -809,7 +811,7 @@ impl State {
                 continue;
             }
             self.scroll[k] = clamp_scroll(self.scroll[k], &lines, self.view[k]);
-            if let Some(i) = chosen {
+            if let Some(i) = chosen.filter(|_| reveal_chosen) {
                 self.scroll[k] = reveal(self.scroll[k], &lines, i, self.view[k]);
             }
         }
@@ -1027,21 +1029,21 @@ mod tests {
         let m = long(200);
         let mut s = State { view: [600, 0], ..State::default() };
         s.key(&m, Key::End);
-        s.settle(&m);
+        s.settle(&m, true);
         assert_eq!(s.top, Some(199));
         assert_eq!(s.scroll[0], max_scroll(&m.top(), 600), "the last line in view");
         s.key(&m, Key::Home);
-        s.settle(&m);
+        s.settle(&m, true);
         assert_eq!((s.top, s.scroll[0]), (Some(0), 0));
         // Page Down: a panel's worth less one line, and the view follows.
         let per = ((600 - 2 * PAD) / ITEM_H - 1) as usize;
         s.key(&m, Key::PageDown);
-        s.settle(&m);
+        s.settle(&m, true);
         assert_eq!(s.top, Some(per));
         let r = rows((0, 0), &m.top())[per];
         assert!(r.y + r.h - s.scroll[0] <= 600 - PAD, "in view");
         s.key(&m, Key::PageDown);
-        s.settle(&m);
+        s.settle(&m, true);
         assert!(s.scroll[0] > 0, "the next page scrolls");
         // Page Down stops at the last line (Down still wraps, as before).
         s.top = Some(198);

@@ -722,8 +722,26 @@ impl MenuLine {
     }
 }
 
-/// The most lines a right-click menu, or one of its submenus, may have.
-pub const MAX_MENU_LINES: usize = 64;
+/// The most lines a right-click menu, or one of its submenus, may have:
+/// a whole bookmarks folder (long menus scroll; bus version 62).
+pub const MAX_MENU_LINES: usize = 512;
+
+/// The bus version since which a menu may have MAX_MENU_LINES lines, and
+/// the most it may have for an older server (whose reader refuses more).
+pub const LONG_MENUS: u32 = 62;
+pub const MAX_MENU_LINES_BEFORE: usize = 64;
+
+/// `lines` cut to `max` at each level, for an older server
+/// ([`MAX_MENU_LINES_BEFORE`]).
+pub fn cut_menu(mut lines: Vec<MenuLine>, max: usize) -> Vec<MenuLine> {
+    lines.truncate(max);
+    for l in &mut lines {
+        if let MenuLine::Sub { lines: sub, .. } = l {
+            sub.truncate(max);
+        }
+    }
+    lines
+}
 
 /// Menu lines as the server accepts them, whatever a program made: text on
 /// one line within the label limit (cut with "…"), at most MAX_MENU_LINES
@@ -2784,6 +2802,16 @@ mod tests {
             decode(menu(vec![MenuLine::Sub { label: "Out".into(), lines: vec![inner] }])).is_err(),
             "a submenu in a submenu"
         );
+    }
+
+    #[test]
+    fn a_long_menu_is_cut_for_an_older_server() {
+        let many: Vec<MenuLine> = (1..=200).map(|i| MenuLine::item(i, "x", "")).collect();
+        let lines = cut_menu(vec![MenuLine::Sub { label: "S".into(), lines: many.clone() }], MAX_MENU_LINES_BEFORE);
+        let MenuLine::Sub { lines: sub, .. } = &lines[0] else { panic!() };
+        assert_eq!(sub.len(), MAX_MENU_LINES_BEFORE);
+        assert_eq!(cut_menu(many.clone(), MAX_MENU_LINES_BEFORE).len(), MAX_MENU_LINES_BEFORE);
+        assert_eq!(cut_menu(many, MAX_MENU_LINES).len(), 200, "a newer server takes them all");
     }
 
     #[test]

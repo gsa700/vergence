@@ -77,11 +77,18 @@ scenario() {
     check "$(yes_if 'has "field \"Address\".*page.html"')" "a bookmark pressed: its page in the tab"
     sleep 1
     shot MEM-1 bookmarks-bar-page >/dev/null; sleep 2
-    # A folder: its menu, at the folder.
+    # A folder: its menu straight down from it, all 72, scrolling (bookmark
+    # menus milestone 1): End reaches the last, Return opens it.
     press 'button "folder Radio"'
     sleep 1
     shot MEM-1 bookmarks-folder-menu >/dev/null; sleep 2
     check "$(yes_if '[ -n "$(nav_line)" ]')" "a folder of 72 with a long name: its menu, Navigate still there"
+    check "$(yes_if 'grep -q "right-click menu: 72 lines" "$HOME/.cache/vergence-headless/server.log"')" "the whole folder in its menu (72 lines)"
+    vctl key End >/dev/null
+    sleep 1
+    shot MEM-1 bookmarks-folder-end >/dev/null; sleep 2
+    vctl key Return >/dev/null
+    check "$(yes_if 'has "field \"Address\".*asks.html"')" "End, then Return: the last bookmark opened"
     vctl key Escape >/dev/null
     # The test session's home outlives the scenario: the toolbar back to its default
     # and the bookmarks gone, as the other scenarios expect.
