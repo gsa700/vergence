@@ -528,6 +528,12 @@ impl<'a> Native<'a> {
                 }
                 Command::Menu(x, y, lines) => {
                     let y = y as f64 - self.windows[i].inset as f64;
+                    // An older server reads no more than 64 lines a menu.
+                    let lines = if self.client.speaks(vergence_protocol::window::LONG_MENUS) {
+                        lines
+                    } else {
+                        vergence_protocol::window::cut_menu(lines, vergence_protocol::window::MAX_MENU_LINES_BEFORE)
+                    };
                     self.send(WinRequest::Menu { window: id, x: x as f64, y, lines })?
                 }
                 Command::GroundClicked => self.send(WinRequest::GroundClicked { window: id })?,

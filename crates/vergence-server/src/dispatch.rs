@@ -577,6 +577,8 @@ impl Server {
                             }
                         }
                         Target::Server(Part::Dock | Part::Card) => self.tile_scroll(pos, *dy, *v120y),
+                        // A long menu scrolls (bookmark menus milestone 1).
+                        Target::Server(Part::AppList) => self.app_menu_scroll(pos, *dy),
                         // The wheel over a bar whose tabs overflow scrolls its row.
                         Target::Server(
                             Part::Tab(id, _) | Part::CloseTab(id, _) | Part::TabScroll(id, _) | Part::Title(id),

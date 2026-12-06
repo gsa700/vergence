@@ -102,7 +102,7 @@ impl Line {
 }
 
 /// Sizes in points.
-pub const WIDTH: i32 = 280;
+pub const WIDTH: i32 = vergence_look::MENU_W as i32;
 pub const ITEM_H: i32 = vergence_look::MENU_ROW as i32;
 pub const SEARCH_H: i32 = 36;
 pub const SEP_H: i32 = vergence_look::MENU_SEP as i32;
@@ -448,6 +448,14 @@ pub struct State {
     pub open: Option<usize>,
     /// The chosen line of the open submenu, when the keyboard is in it.
     pub sub: Option<usize>,
+    /// How far each panel (top, submenu) is scrolled, in points, and how tall
+    /// each is shown (0: not yet known): a menu longer than the screen holds
+    /// scrolls (bookmark menus milestone 1). The server sets `view` and calls
+    /// [`State::settle`] after each change.
+    pub scroll: [i32; 2],
+    pub view: [i32; 2],
+    /// The submenu `scroll[1]` is of: another one opened starts at its top.
+    pub scrolled_sub: Option<usize>,
 }
 
 /// A key the menu understands.
@@ -461,6 +469,10 @@ pub enum Key {
     Escape,
     Back,
     Char(char),
+    /// A panel's worth of lines down or up (the menu's own keys, as Home and
+    /// End are when the search field is empty).
+    PageUp,
+    PageDown,
     /// The search field's own keys: Home, End, Delete, Ctrl+Backspace (a
     /// word back), Ctrl+A; and Shift with Left, Right, Home, End to select.
     Home,
@@ -525,10 +537,16 @@ impl State {
                     self.open = None;
                     self.key(m, key)
                 }
+                Key::Home | Key::End => {
+                    self.sub = end_of(&sub, key == Key::End);
+                    Did::Moved
+                }
+                Key::PageUp | Key::PageDown => {
+                    self.sub = page(&sub, Some(s), key == Key::PageDown, self.view[1]);
+                    Did::Moved
+                }
                 // The field's own keys do nothing in a submenu.
-                Key::Home
-                | Key::End
-                | Key::Delete
+                Key::Delete
                 | Key::BackWord
                 | Key::SelectAll
                 | Key::SelectLeft
@@ -570,9 +588,18 @@ impl State {
             }
         }
         match key {
-            Key::Home
-            | Key::End
-            | Key::Delete
+            // The search field empty (or none): the menu's own ends.
+            Key::Home | Key::End => {
+                self.top = end_of(&lines, key == Key::End);
+                self.open = self.top.filter(|i| matches!(lines.get(*i), Some(Line::Sub(_))));
+                Did::Moved
+            }
+            Key::PageUp | Key::PageDown => {
+                self.top = page(&lines, self.top, key == Key::PageDown, self.view[0]);
+                self.open = self.top.filter(|i| matches!(lines.get(*i), Some(Line::Sub(_))));
+                Did::Moved
+            }
+            Key::Delete
             | Key::BackWord
             | Key::SelectAll
             | Key::SelectLeft
@@ -767,6 +794,126 @@ impl State {
         let sub = self.sub_lines(m);
         self.sub = i.filter(|i| sub.get(*i).is_some_and(Line::selectable));
     }
+
+    /// After a change (a key, the pointer, the wheel, new lines): another
+    /// submenu starts at its top, each panel's scroll stays within its
+    /// lines, and with `reveal` (a key moved it) the chosen line is scrolled
+    /// into view; not for the pointer or the wheel, which leave it where
+    /// they put it.
+    pub fn settle(&mut self, m: &Model, reveal_chosen: bool) {
+        if self.scrolled_sub != self.open {
+            self.scroll[1] = 0;
+            self.scrolled_sub = self.open;
+        }
+        let panels = [(self.shown(m), self.top), (self.sub_lines(m), self.sub)];
+        for (k, (lines, chosen)) in panels.into_iter().enumerate() {
+            if self.view[k] <= 0 {
+                continue;
+            }
+            self.scroll[k] = clamp_scroll(self.scroll[k], &lines, self.view[k]);
+            if let Some(i) = chosen.filter(|_| reveal_chosen) {
+                self.scroll[k] = reveal(self.scroll[k], &lines, i, self.view[k]);
+            }
+        }
+    }
+
+    /// Panel `k` (0 top, 1 submenu) scrolled by `dy` points (the wheel).
+    pub fn wheel(&mut self, m: &Model, k: usize, dy: i32) {
+        let lines = if k == 0 { self.shown(m) } else { self.sub_lines(m) };
+        self.scroll[k] = clamp_scroll(self.scroll[k] + dy, &lines, self.view[k]);
+    }
+}
+
+// Scrolling (bookmark menus milestone 1): a panel is as tall as its lines,
+// or as the room it is given; then its lines scroll under a thin bar at its
+// right edge, the toolkit's scroll bar's look (vergence-widgets ui.rs).
+
+/// The scroll bar's width, and its width once the pointer has come for it
+/// (within BAR_NEAR points of the panel's right edge), as the toolkit's.
+pub const BAR_W: i32 = 6;
+pub const BAR_W_WIDE: i32 = 11;
+pub const BAR_NEAR: i32 = 18;
+/// The shortest thumb, so it can be caught.
+const MIN_THUMB: i32 = 24;
+/// Points scrolled for each point of the wheel's value (as the toolkit's).
+pub const WHEEL: f64 = 2.0;
+
+/// A panel's height for its lines, in `room` points: all of them, or the
+/// room (never under three lines' worth), and then it scrolls.
+pub fn panel_height(lines: &[Line], room: i32) -> i32 {
+    height(lines).min(room.max(3 * ITEM_H + 2 * PAD))
+}
+
+/// How far a panel `view` points tall may scroll.
+pub fn max_scroll(lines: &[Line], view: i32) -> i32 {
+    (height(lines) - view).max(0)
+}
+
+fn clamp_scroll(scroll: i32, lines: &[Line], view: i32) -> i32 {
+    scroll.clamp(0, max_scroll(lines, view))
+}
+
+/// The scroll that shows line `i` whole, moving as little as it can.
+pub fn reveal(scroll: i32, lines: &[Line], i: usize, view: i32) -> i32 {
+    let Some(r) = rows((0, 0), lines).get(i).copied() else { return scroll };
+    let mut s = scroll;
+    if r.y - s < PAD {
+        s = r.y - PAD;
+    }
+    if r.y + r.h - s > view - PAD {
+        s = r.y + r.h - view + PAD;
+    }
+    clamp_scroll(s, lines, view)
+}
+
+/// The scroll bar's thumb in a panel `view` points tall scrolled by
+/// `scroll` (panel points, its top left at 0, 0), when its lines don't fit.
+pub fn thumb(lines: &[Line], view: i32, scroll: i32, wide: bool) -> Option<Rect> {
+    let content = height(lines);
+    if content <= view {
+        return None;
+    }
+    let track = view - 2 * PAD;
+    let h = (track as i64 * view as i64 / content as i64) as i32;
+    let h = h.max(MIN_THUMB).min(track);
+    let y = PAD + ((track - h) as i64 * scroll as i64 / max_scroll(lines, view) as i64) as i32;
+    let w = if wide { BAR_W_WIDE } else { BAR_W };
+    Some(Rect::new(WIDTH - w - 2, y, w, h))
+}
+
+/// The scroll for a thumb dragged so its top is at `top` (panel points).
+pub fn scroll_for_thumb(lines: &[Line], view: i32, top: i32) -> i32 {
+    let Some(t) = thumb(lines, view, 0, false) else { return 0 };
+    let room = view - 2 * PAD - t.h;
+    if room <= 0 {
+        return 0;
+    }
+    let max = max_scroll(lines, view);
+    ((top - PAD).clamp(0, room) as i64 * max as i64 / room as i64) as i32
+}
+
+/// The first or last line that can be chosen.
+fn end_of(lines: &[Line], last: bool) -> Option<usize> {
+    if last { lines.iter().rposition(Line::selectable) } else { lines.iter().position(Line::selectable) }
+}
+
+/// A panel's worth of chosen lines on from `from`, stopping at the ends
+/// (no wrapping round, as Page Down never does).
+fn page(lines: &[Line], from: Option<usize>, down: bool, view: i32) -> Option<usize> {
+    let n = ((view - 2 * PAD) / ITEM_H - 1).max(1) as usize;
+    let Some(mut i) = from else { return end_of(lines, !down) };
+    let mut moved = 0;
+    let mut at = i;
+    while moved < n {
+        let next = if down { at.checked_add(1).filter(|j| *j < lines.len()) } else { at.checked_sub(1) };
+        let Some(j) = next else { break };
+        at = j;
+        if lines[j].selectable() {
+            i = j;
+            moved += 1;
+        }
+    }
+    Some(i)
 }
 
 /// The next line that can be chosen, down or up, wrapping round.
@@ -834,6 +981,81 @@ mod tests {
                 Line::Separator => "---".into(),
             })
             .collect()
+    }
+
+    /// A right-click menu of `n` lines, as Navigate's bookmark folders send.
+    fn long(n: u32) -> Model {
+        let lines = (0..n).map(|i| MenuLine::item(1000 + i, &format!("Bookmark {i}"), "")).collect();
+        Model { given: Some(lines), searchable: false, ..terminal() }
+    }
+
+    #[test]
+    fn a_long_menu_is_as_tall_as_its_room_and_scrolls() {
+        let m = long(200);
+        let lines = m.top();
+        // 200 lines in 600 points: the room, and three lines at the least.
+        assert_eq!(panel_height(&lines, 600), 600);
+        assert_eq!(panel_height(&lines, 10), 3 * ITEM_H + 2 * PAD);
+        assert_eq!(panel_height(&long(3).top(), 600), height(&long(3).top()), "a short one: its lines");
+        assert_eq!(max_scroll(&lines, 600), height(&lines) - 600);
+        // A line below the view: scrolled until it shows whole, no further.
+        let r = rows((0, 0), &lines)[100];
+        let s = reveal(0, &lines, 100, 600);
+        assert_eq!(r.y + r.h - s, 600 - PAD);
+        assert_eq!(reveal(s, &lines, 100, 600), s, "already in view: stays");
+        assert_eq!(reveal(s, &lines, 0, 600), 0);
+    }
+
+    #[test]
+    fn the_thumb_follows_the_scroll_and_a_drag_back() {
+        let m = long(200);
+        let lines = m.top();
+        assert_eq!(thumb(&long(3).top(), 600, 0, false), None, "no bar when it fits");
+        let t0 = thumb(&lines, 600, 0, false).unwrap();
+        assert_eq!((t0.y, t0.w), (PAD, BAR_W));
+        assert!(t0.h >= 24 && t0.h < 600);
+        let max = max_scroll(&lines, 600);
+        let end = thumb(&lines, 600, max, true).unwrap();
+        assert_eq!(end.y + end.h, 600 - PAD, "scrolled to the end: the thumb at the bottom");
+        assert_eq!(end.w, BAR_W_WIDE);
+        assert_eq!(scroll_for_thumb(&lines, 600, end.y), max);
+        assert_eq!(scroll_for_thumb(&lines, 600, 0), 0);
+        let mid = thumb(&lines, 600, max / 2, false).unwrap();
+        assert!((scroll_for_thumb(&lines, 600, mid.y) - max / 2).abs() <= 4);
+    }
+
+    #[test]
+    fn keys_reach_every_line_of_a_long_menu() {
+        let m = long(200);
+        let mut s = State { view: [600, 0], ..State::default() };
+        s.key(&m, Key::End);
+        s.settle(&m, true);
+        assert_eq!(s.top, Some(199));
+        assert_eq!(s.scroll[0], max_scroll(&m.top(), 600), "the last line in view");
+        s.key(&m, Key::Home);
+        s.settle(&m, true);
+        assert_eq!((s.top, s.scroll[0]), (Some(0), 0));
+        // Page Down: a panel's worth less one line, and the view follows.
+        let per = ((600 - 2 * PAD) / ITEM_H - 1) as usize;
+        s.key(&m, Key::PageDown);
+        s.settle(&m, true);
+        assert_eq!(s.top, Some(per));
+        let r = rows((0, 0), &m.top())[per];
+        assert!(r.y + r.h - s.scroll[0] <= 600 - PAD, "in view");
+        s.key(&m, Key::PageDown);
+        s.settle(&m, true);
+        assert!(s.scroll[0] > 0, "the next page scrolls");
+        // Page Down stops at the last line (Down still wraps, as before).
+        s.top = Some(198);
+        s.key(&m, Key::PageDown);
+        assert_eq!(s.top, Some(199));
+        s.key(&m, Key::PageUp);
+        assert_eq!(s.top, Some(199 - per));
+        // The wheel: within the lines.
+        s.wheel(&m, 0, 1_000_000);
+        assert_eq!(s.scroll[0], max_scroll(&m.top(), 600));
+        s.wheel(&m, 0, -1_000_000);
+        assert_eq!(s.scroll[0], 0);
     }
 
     /// The terminal with enough commands of its own to have a search field.

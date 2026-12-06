@@ -182,6 +182,30 @@ fn two_buttons() -> Element<Msg> {
 }
 
 #[test]
+fn a_press_says_where_its_button_is() {
+    // A menu a button opens hangs from the button, wherever on it the press
+    // was (Navigate's bookmark folders).
+    let mut ui = laid(two_buttons(), 300.0, 100.0);
+    let b = bounds(&ui, "B");
+    let at = |ui: &mut Ui<Msg>, x: f32, pressed: bool| {
+        ui.input(&Input::Button {
+            button: MouseButton::Left,
+            pressed,
+            x,
+            y: b.y + 3.0,
+            modifiers: Modifiers::default(),
+        })
+    };
+    at(&mut ui, b.x + b.w - 2.0, true);
+    let r = at(&mut ui, b.x + b.w - 2.0, false);
+    assert_eq!(r.messages, vec![Msg::B]);
+    assert_eq!(r.from, Some((b.x, b.y, b.w, b.h)));
+    // A press that sends nothing says nothing.
+    at(&mut ui, 299.0, true);
+    assert_eq!(at(&mut ui, 299.0, false).from, None);
+}
+
+#[test]
 fn a_click_is_judged_where_it_happened() {
     let mut ui = laid(two_buttons(), 300.0, 100.0);
     let a = bounds(&ui, "A");

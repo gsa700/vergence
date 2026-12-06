@@ -431,6 +431,8 @@ impl Server {
                         "Right" => vec![106],
                         "Page_Up" | "Prior" => vec![104],
                         "Page_Down" | "Next" => vec![109],
+                        "Home" => vec![102],
+                        "End" => vec![107],
                         "Super" => vec![125],
                         // The key above Tab (KEY_GRAVE), for Alt+`.
                         "grave" => vec![41],
@@ -461,7 +463,7 @@ impl Server {
                         other => match other.chars().collect::<Vec<_>>().as_slice() {
                             // One letter or digit, for chords ("ctrl+v").
                             [c] if letter(*c).is_some() => vec![letter(*c).unwrap()],
-                            _ => return format!("key: no key {other} (Escape, Return, BackSpace, Tab, grave, space, Up, Down, Left, Right, Super, Control, Shift, Alt, Mute, VolumeDown, VolumeUp, BrightnessDown, BrightnessUp, a letter; chords like ctrl+v, alt+Tab+Tab)"),
+                            _ => return format!("key: no key {other} (Escape, Return, BackSpace, Tab, grave, space, Up, Down, Left, Right, Home, End, Page_Up, Page_Down, Super, Control, Shift, Alt, Mute, VolumeDown, VolumeUp, BrightnessDown, BrightnessUp, a letter; chords like ctrl+v, alt+Tab+Tab)"),
                         },
                     });
                     }

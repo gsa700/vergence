@@ -26,6 +26,7 @@ use smithay::{
     input::keyboard::keysyms as key,
     utils::{Logical, Point, Rectangle, Transform},
 };
+use vergence_protocol::window::Node;
 use vergence_scene::{Color, Point as ScenePoint, Rect as SceneRect, Scene};
 use vergence_shell::appmenu::{self, Action, Did, Line, Model, State, WindowAct};
 
@@ -40,7 +41,27 @@ pub struct AppMenu {
     field_drag: bool,
     /// The two panels' pictures (top, submenu), each with what it was drawn from.
     pictures: [Option<(u64, MemoryRenderBuffer)>; 2],
+    /// A scroll bar's thumb held (its panel, and where in the thumb it was
+    /// caught), and the panel whose bar the pointer has come for (wide).
+    bar_drag: Option<(usize, i32)>,
+    bar_near: Option<usize>,
+    /// The window last told of the menu over it, and what it was told (its
+    /// chosen line and nodes): told again only when that changes.
+    told: Option<(Win, u64, Vec<Node>)>,
 }
+
+/// The meaning nodes of the server's menu over a window (bookmark menus
+/// milestone 1), numbered from here: the panel's "menu" node at MENU_NODES,
+/// its lines after it; the submenu's from MENU_NODES + SUB_NODES. A
+/// program's ids are hashes over the whole range, so an action is the
+/// menu's only when its node is one the window was told of
+/// ([`Server::app_menu_has`]).
+pub const MENU_NODES: u64 = 0x7e5e_0000_0000_0000;
+const SUB_NODES: u64 = 1 << 24;
+
+/// The gap a menu keeps from the screen's edges, so it is clear where it
+/// ends (the dock's menus' gap).
+const EDGE_GAP: i32 = vergence_look::SHELF_POPUP_GAP as i32;
 
 struct Open {
     /// The window it is of (None: the launcher, which is the desktop's).
@@ -67,6 +88,9 @@ struct Open {
     /// Where its bottom stays (the launcher over a dock at the bottom: it
     /// grows upward as what it shows changes).
     bottom: Option<i32>,
+    /// Where the top panel's bottom may reach, at most (the screen's foot,
+    /// or the pointer for a menu opened above it): past it, it scrolls.
+    limit: i32,
 }
 
 impl Open {
@@ -74,9 +98,32 @@ impl Open {
     /// over a dock at the bottom), as high as its lines are now.
     fn origin(&self) -> Point<i32, Logical> {
         match self.bottom {
-            Some(b) => (self.at.x, (b - appmenu::height(&self.top_lines())).max(self.screen.loc.y)).into(),
+            Some(b) => (self.at.x, b - self.top_height()).into(),
             None => self.at,
         }
+    }
+
+    /// The top panel's height: its lines, or the room it has.
+    fn top_height(&self) -> i32 {
+        let room = match self.bottom {
+            Some(b) => b - (self.screen.loc.y + EDGE_GAP),
+            None => self.limit - self.at.y,
+        };
+        appmenu::panel_height(&self.top_lines(), room)
+    }
+
+    /// Each line's place in panel `rect` scrolled by `scroll`.
+    fn rows_in(rect: Rectangle<i32, Logical>, lines: &[Line], scroll: i32) -> Vec<vergence_shell::Rect> {
+        appmenu::rows((rect.loc.x, rect.loc.y - scroll), lines)
+    }
+
+    /// The panels' heights given to the state, and the state settled
+    /// (`reveal`: a key moved the choice, so it is scrolled into view).
+    fn settle(&mut self, reveal: bool) {
+        self.state.view[0] = self.top_height();
+        self.state.settle(&self.model, false);
+        self.state.view[1] = self.sub_rect().map_or(0, |r| r.size.h);
+        self.state.settle(&self.model, reveal);
     }
 
     fn top_lines(&self) -> Vec<Line> {
@@ -84,41 +131,159 @@ impl Open {
     }
 
     fn top_rect(&self) -> Rectangle<i32, Logical> {
-        Rectangle::new(self.origin(), (appmenu::WIDTH, appmenu::height(&self.top_lines())).into())
+        Rectangle::new(self.origin(), (appmenu::WIDTH, self.top_height()).into())
     }
 
     /// The open submenu's panel, beside the line it hangs from, kept on the screen.
     fn sub_rect(&self) -> Option<Rectangle<i32, Logical>> {
         let i = self.state.open?;
         let lines = self.top_lines();
-        let row = *appmenu::rows((self.origin().x, self.origin().y), &lines).get(i)?;
+        let row = *Self::rows_in(self.top_rect(), &lines, self.state.scroll[0]).get(i)?;
         let sub = self.state.sub_lines(&self.model);
         if sub.is_empty() {
             return None;
         }
-        let h = appmenu::height(&sub);
+        let h = appmenu::panel_height(&sub, self.screen.size.h - 2 * EDGE_GAP);
         let mut x =
             if self.leftward { self.origin().x - appmenu::WIDTH + 4 } else { self.origin().x + appmenu::WIDTH - 4 };
         if x < self.screen.loc.x || x + appmenu::WIDTH > self.screen.loc.x + self.screen.size.w {
             x = if self.leftward { self.origin().x + appmenu::WIDTH - 4 } else { self.origin().x - appmenu::WIDTH + 4 };
         }
-        let y = (row.y - appmenu::PAD).min(self.screen.loc.y + self.screen.size.h - h).max(self.screen.loc.y);
+        let y = (row.y - appmenu::PAD)
+            .min(self.screen.loc.y + self.screen.size.h - EDGE_GAP - h)
+            .max(self.screen.loc.y + EDGE_GAP);
         Some(Rectangle::new((x, y).into(), (appmenu::WIDTH, h).into()))
     }
 
     /// Which line of which panel is under `pos`: (submenu?, line).
     fn line_at(&self, pos: Point<f64, Logical>) -> Option<(bool, Option<usize>)> {
-        let find = |at: Point<i32, Logical>, lines: &[Line]| {
-            appmenu::rows((at.x, at.y), lines).iter().position(|r| {
+        // Only the part of a line in its panel's view counts.
+        let find = |rect: Rectangle<i32, Logical>, lines: &[Line], scroll: i32| {
+            let (top, bottom) = ((rect.loc.y + appmenu::PAD) as f64, (rect.loc.y + rect.size.h - appmenu::PAD) as f64);
+            if !(top..bottom).contains(&pos.y) {
+                return None;
+            }
+            Self::rows_in(rect, lines, scroll).iter().position(|r| {
                 (r.x as f64..(r.x + r.w) as f64).contains(&pos.x) && (r.y as f64..(r.y + r.h) as f64).contains(&pos.y)
             })
         };
         if let Some(s) = self.sub_rect()
             && s.to_f64().contains(pos)
         {
-            return Some((true, find(s.loc, &self.state.sub_lines(&self.model))));
+            return Some((true, find(s, &self.state.sub_lines(&self.model), self.state.scroll[1])));
         }
-        self.top_rect().to_f64().contains(pos).then(|| (false, find(self.origin(), &self.top_lines())))
+        let top = self.top_rect();
+        top.to_f64().contains(pos).then(|| (false, find(top, &self.top_lines(), self.state.scroll[0])))
+    }
+
+    /// The menu as meaning, its places on the screens less `origin` (the
+    /// window's): a "menu" node holding a "menuitem" for each line, every
+    /// line and not only those in view ("hidden" those scrolled out), the
+    /// open submenu a "menu" inside its line; and the chosen line (0: none).
+    fn nodes(&self, origin: (f64, f64)) -> (u64, Vec<Node>) {
+        let mut out = Vec::new();
+        let mut focus = 0;
+        let menu_name = if self.context || self.model.app.is_empty() {
+            "Menu".to_string()
+        } else {
+            format!("{} menu", self.model.app)
+        };
+        for k in 0..2 {
+            let Some((rect, lines)) = self.panel(k) else { continue };
+            let base = MENU_NODES + if k == 1 { SUB_NODES } else { 0 };
+            let parent = if k == 1 { self.state.open.map_or(MENU_NODES, |i| MENU_NODES + 1 + i as u64) } else { 0 };
+            let name = if k == 1 {
+                match self.state.open.and_then(|i| self.top_lines().get(i).cloned()) {
+                    Some(Line::Sub(n)) => n,
+                    _ => "Submenu".into(),
+                }
+            } else {
+                menu_name.clone()
+            };
+            let at = |x: i32, y: i32, w: i32, h: i32| (x as f64 - origin.0, y as f64 - origin.1, w as f64, h as f64);
+            let (x, y, w, h) = at(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
+            out.push(Node {
+                id: base,
+                parent,
+                role: "menu".into(),
+                name,
+                value: None,
+                states: Vec::new(),
+                x,
+                y,
+                w,
+                h,
+                items: Vec::new(),
+            });
+            let chosen = if k == 0 { self.state.top } else { self.state.sub };
+            let (top, bottom) = (rect.loc.y + appmenu::PAD, rect.loc.y + rect.size.h - appmenu::PAD);
+            for (i, (line, r)) in lines.iter().zip(Self::rows_in(rect, &lines, self.state.scroll[k])).enumerate() {
+                let (role, name, value, mut states): (&str, String, Option<String>, Vec<&str>) = match line {
+                    Line::Separator => continue,
+                    Line::Search => ("text field", "Search".into(), Some(self.state.typed.clone()), Vec::new()),
+                    Line::Header(n) => ("label", n.clone(), None, Vec::new()),
+                    Line::Note(n) => ("label", n.clone(), None, Vec::new()),
+                    Line::Zoom { now, .. } => ("menuitem", "Text size".into(), Some(now.clone()), Vec::new()),
+                    Line::Sub(n) => {
+                        let open = k == 0 && self.state.open == Some(i);
+                        ("menuitem", n.clone(), None, if open { vec!["submenu", "open"] } else { vec!["submenu"] })
+                    }
+                    Line::Item { label, keys, enabled, checked, .. } => {
+                        let value = match checked {
+                            Some(c) => Some(if *c { "on" } else { "off" }.to_string()),
+                            None => (!keys.is_empty()).then(|| keys.clone()),
+                        };
+                        ("menuitem", label.clone(), value, if *enabled { Vec::new() } else { vec!["off"] })
+                    }
+                };
+                if chosen == Some(i) {
+                    states.push("selected");
+                    states.push("focused");
+                }
+                if r.y + r.h <= top || r.y >= bottom {
+                    states.push("hidden");
+                }
+                let id = base + 1 + i as u64;
+                if chosen == Some(i) && (k == 1 || self.state.sub.is_none()) {
+                    focus = id;
+                }
+                let (x, y, w, h) = at(r.x, r.y, r.w, r.h);
+                out.push(Node {
+                    id,
+                    parent: base,
+                    role: role.into(),
+                    name,
+                    value,
+                    states: states.into_iter().map(String::from).collect(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    items: Vec::new(),
+                });
+            }
+        }
+        (focus, out)
+    }
+
+    /// Panel `k` (0 top, 1 submenu): its place and lines.
+    fn panel(&self, k: usize) -> Option<(Rectangle<i32, Logical>, Vec<Line>)> {
+        match k {
+            0 => Some((self.top_rect(), self.top_lines())),
+            _ => Some((self.sub_rect()?, self.state.sub_lines(&self.model))),
+        }
+    }
+
+    /// The panel whose scroll bar strip `pos` is over, when it has a bar:
+    /// (panel, its thumb in screen points).
+    fn bar_at(&self, pos: Point<f64, Logical>) -> Option<(usize, Rectangle<i32, Logical>)> {
+        [1, 0].into_iter().find_map(|k| {
+            let (r, lines) = self.panel(k)?;
+            let t = appmenu::thumb(&lines, r.size.h, self.state.scroll[k], false)?;
+            let strip = (r.loc.x + r.size.w - appmenu::BAR_NEAR) as f64;
+            (r.to_f64().contains(pos) && pos.x >= strip)
+                .then(|| (k, Rectangle::new((r.loc.x + t.x, r.loc.y + t.y).into(), (t.w, t.h).into())))
+        })
     }
 }
 
@@ -139,6 +304,7 @@ impl Server {
     pub fn app_menu_close(&mut self) {
         if self.app_menu.open.take().is_some() {
             self.app_menu.pictures = [None, None];
+            (self.app_menu.bar_drag, self.app_menu.bar_near) = (None, None);
             self.redraw_all();
         }
     }
@@ -168,18 +334,20 @@ impl Server {
             .find(|g| g.contains((bx, by)))
             .or_else(|| self.output_at_pointer())
             .unwrap_or(bar);
+        // Its room: the screen less the dock (as the tab list's).
+        let screen = self.work_area(screen);
         let mut state = State::default();
-        let lines = state.shown(&model);
-        let h = appmenu::height(&lines);
         let mut x = if leftward { bx + bw - appmenu::WIDTH } else { bx };
         x = x.min(screen.loc.x + screen.size.w - appmenu::WIDTH).max(screen.loc.x);
-        let y = (by + 2).min(screen.loc.y + screen.size.h - h).max(screen.loc.y);
+        // Under its button, as tall as the screen leaves below; past that it scrolls.
+        let limit = screen.loc.y + screen.size.h - EDGE_GAP;
+        let y = (by + 2).min(limit - 3 * appmenu::ITEM_H - 2 * appmenu::PAD).max(screen.loc.y);
         // Opened by the keyboard, the first line is chosen, so Enter and the arrows work at once.
         if by_key {
             state.key(&model, appmenu::Key::Down);
         }
         tracing::info!("app menu: opened for {:?} ({} commands)", model.app, model.commands.len());
-        self.app_menu.open = Some(Open {
+        let mut open = Open {
             win: Some(w.clone()),
             app_key,
             model,
@@ -191,7 +359,10 @@ impl Server {
             own: Vec::new(),
             launcher: false,
             bottom: None,
-        });
+            limit,
+        };
+        open.settle(true);
+        self.app_menu.open = Some(open);
         self.app_menu.pictures = [None, None];
         self.redraw_all();
     }
@@ -261,13 +432,18 @@ impl Server {
             .find(|g| g.contains(at))
             .or_else(|| self.output_at_pointer())
             .unwrap_or(Rectangle::new(at, (appmenu::WIDTH, 1).into()));
+        let screen = self.work_area(screen);
         let h = appmenu::height(&state.shown(&model));
         let x = at.x.min(screen.loc.x + screen.size.w - appmenu::WIDTH).max(screen.loc.x);
-        // Below the pointer, or above it if there is no room below.
-        let y = if at.y + h <= screen.loc.y + screen.size.h { at.y } else { (at.y - h).max(screen.loc.y) };
+        // Below the pointer, or above it if there is no room below; too
+        // long for either, on the side with more room, scrolling (a
+        // bookmarks bar's folder: straight down from the bar).
+        let (top, foot) = (screen.loc.y + EDGE_GAP, screen.loc.y + screen.size.h - EDGE_GAP);
+        let (below, above) = (foot - at.y, at.y - top);
+        let (y, limit) = if h <= below || below >= above { (at.y, foot) } else { ((at.y - h).max(top), at.y) };
         let leftward = x + appmenu::WIDTH * 2 > screen.loc.x + screen.size.w;
         tracing::info!("right-click menu: {} lines", model.given.as_ref().map_or(0, Vec::len));
-        self.app_menu.open = Some(Open {
+        let mut open = Open {
             win: Some(w.clone()),
             app_key: String::new(),
             model,
@@ -279,7 +455,10 @@ impl Server {
             own,
             launcher: false,
             bottom: None,
-        });
+            limit,
+        };
+        open.settle(true);
+        self.app_menu.open = Some(open);
         self.app_menu.pictures = [None, None];
         self.redraw_all();
     }
@@ -313,7 +492,7 @@ impl Server {
         let state = State::default();
         let x = at.x.min(screen.loc.x + screen.size.w - appmenu::WIDTH).max(screen.loc.x);
         let leftward = x + appmenu::WIDTH * 2 > screen.loc.x + screen.size.w;
-        self.app_menu.open = Some(Open {
+        let mut open = Open {
             win: None,
             app_key: String::new(),
             model,
@@ -325,7 +504,10 @@ impl Server {
             own,
             launcher: true,
             bottom,
-        });
+            limit: screen.loc.y + screen.size.h - EDGE_GAP,
+        };
+        open.settle(true);
+        self.app_menu.open = Some(open);
         self.app_menu.pictures = [None, None];
         self.redraw_all();
     }
@@ -397,6 +579,7 @@ impl Server {
         self.server_paste(|st, text| {
             if let Some(o) = st.app_menu.open.as_mut() {
                 o.state.paste(&o.model, &text);
+                o.settle(true);
                 st.redraw_all();
             }
         });
@@ -405,6 +588,137 @@ impl Server {
     /// A button let go: a drag in the search field ends.
     pub fn app_menu_release(&mut self) {
         self.app_menu.field_drag = false;
+        if self.app_menu.bar_drag.take().is_some() {
+            self.redraw_all();
+        }
+    }
+
+    /// The menu's window told of it as meaning, when that changed: its
+    /// lines in the window's tree while it is open, the chosen line the
+    /// focus (the magnifier follows it), gone when it closes. Every reader
+    /// of meaning (agents, vctl tree, the magnifier) sees it so.
+    pub fn app_menu_tell(&mut self) {
+        let want = self.app_menu.open.as_ref().and_then(|o| {
+            let w = o.win.clone()?;
+            w.native()?;
+            let (focus, nodes) = o.nodes(self.meaning_origin(&w));
+            Some((w, focus, nodes))
+        });
+        if want == self.app_menu.told {
+            return;
+        }
+        let old = std::mem::replace(&mut self.app_menu.told, want.clone());
+        if let Some((w, ..)) = old
+            && want.as_ref().is_none_or(|(n, ..)| *n != w)
+        {
+            self.app_menu_meaning(&w, None);
+        }
+        if let Some((w, focus, nodes)) = want {
+            self.app_menu_meaning(&w, Some((focus, nodes)));
+        }
+    }
+
+    /// Whether `node` is a line of the menu over `w`, as it was told.
+    pub fn app_menu_has(&self, w: &Win, node: u64) -> bool {
+        self.app_menu.told.as_ref().is_some_and(|(t, _, nodes)| t == w && nodes.iter().any(|n| n.id == node))
+    }
+
+    fn app_menu_meaning(&mut self, w: &Win, menu: Option<(u64, Vec<Node>)>) {
+        let Some(n) = w.native() else { return };
+        let (client, window) = (n.client, n.id);
+        let (old, new) = n.set_menu_meaning(menu);
+        let origin = self.meaning_origin(w);
+        if let Some(new) = new {
+            self.meaning_changed(client, window, old.as_ref(), &new, origin);
+        }
+    }
+
+    /// An agent's (or vctl's) action on a line of the menu over `w`: as the
+    /// person's would be. A press chooses it (a submenu's line opens it),
+    /// first scrolled into view and chosen so one watching sees which;
+    /// reveal scrolls to it; focus chooses it; set types in the search field.
+    pub fn app_menu_act(
+        &mut self,
+        w: &Win,
+        node: u64,
+        action: &vergence_protocol::window::Action,
+    ) -> Result<(), String> {
+        use vergence_protocol::window::Action as A;
+        let Some(o) = self.app_menu.open.as_mut().filter(|o| o.win.as_ref() == Some(w)) else {
+            return Err("that menu is not open".into());
+        };
+        let sub = node >= MENU_NODES + SUB_NODES;
+        let base = MENU_NODES + if sub { SUB_NODES } else { 0 };
+        let Some(i) = node.checked_sub(base + 1).map(|i| i as usize) else {
+            return Err("not a line of the menu".into());
+        };
+        let lines = if sub { o.state.sub_lines(&o.model) } else { o.top_lines() };
+        let Some(line) = lines.get(i).cloned() else { return Err("no such line (the menu changed)".into()) };
+        let k = usize::from(sub);
+        // Chosen and in view, as a key would leave it.
+        let choose = |o: &mut Open| {
+            if sub {
+                o.state.sub = Some(i);
+            } else {
+                o.state.top = Some(i);
+                o.state.sub = None;
+                o.state.open = matches!(line, Line::Sub(_)).then_some(i);
+            }
+            o.settle(false);
+            o.state.scroll[k] = appmenu::reveal(o.state.scroll[k], &lines, i, o.state.view[k]);
+        };
+        let done = match action {
+            A::Reveal => {
+                o.state.scroll[k] = appmenu::reveal(o.state.scroll[k], &lines, i, o.state.view[k]);
+                None
+            }
+            A::Focus if line.selectable() => {
+                choose(o);
+                None
+            }
+            A::Press => match &line {
+                Line::Sub(_) => {
+                    choose(o);
+                    None
+                }
+                Line::Item { action, enabled: true, .. } => {
+                    choose(o);
+                    Some(*action)
+                }
+                Line::Item { .. } => return Err("that line is off".into()),
+                _ => return Err("not a line that can be chosen".into()),
+            },
+            A::Set(text) if matches!(line, Line::Search) => {
+                o.state.typed = text.chars().take(256).collect();
+                (o.state.caret, o.state.anchor) = (o.state.typed.len(), o.state.typed.len());
+                (o.state.top, o.state.open, o.state.sub) = (None, None, None);
+                o.settle(false);
+                None
+            }
+            _ => return Err("not something a menu line does".into()),
+        };
+        self.redraw_all();
+        self.app_menu_tell();
+        if let Some(a) = done {
+            self.app_menu_do(a);
+            self.app_menu_tell();
+        }
+        Ok(())
+    }
+
+    /// The wheel or a touchpad over the menu: the panel under the pointer
+    /// scrolls, when its lines don't fit.
+    pub fn app_menu_scroll(&mut self, pos: Point<f64, Logical>, dy: f64) {
+        let Some(o) = self.app_menu.open.as_mut() else { return };
+        let k = match o.sub_rect() {
+            Some(r) if r.to_f64().contains(pos) => 1,
+            _ => 0,
+        };
+        let before = o.state.scroll;
+        o.state.wheel(&o.model, k, (dy * appmenu::WHEEL).round() as i32);
+        if o.state.scroll != before {
+            self.redraw_all();
+        }
     }
 
     /// The byte of the search text nearest `pos`, if `pos` is in the field.
@@ -412,8 +726,7 @@ impl Server {
         let o = self.app_menu.open.as_ref()?;
         let lines = o.top_lines();
         let i = lines.iter().position(|l| matches!(l, Line::Search))?;
-        let at = o.origin();
-        let r = appmenu::rows((at.x, at.y), &lines)[i];
+        let r = Open::rows_in(o.top_rect(), &lines, o.state.scroll[0])[i];
         let inside_y = (r.y as f64..(r.y + r.h) as f64).contains(&pos.y);
         if !self.app_menu.field_drag && !(inside_y && (r.x as f64..(r.x + r.w) as f64).contains(&pos.x)) {
             return None;
@@ -448,13 +761,29 @@ impl Server {
             return;
         }
         let Some(o) = self.app_menu.open.as_mut() else { return };
-        let before = o.state.clone();
-        match o.line_at(pos) {
-            Some((true, i)) => o.state.hover_sub(&o.model, i),
-            Some((false, i)) => o.state.hover_top(&o.model, i),
-            None => {}
+        // A scroll bar's thumb held: the panel follows it, nothing chosen.
+        if let Some((k, grab)) = self.app_menu.bar_drag {
+            if let Some((r, lines)) = o.panel(k) {
+                let to = appmenu::scroll_for_thumb(&lines, r.size.h, pos.y as i32 - r.loc.y - grab);
+                if o.state.scroll[k] != to {
+                    o.state.scroll[k] = to;
+                    self.redraw_all();
+                }
+            }
+            return;
         }
-        if o.state != before {
+        let near = o.bar_at(pos).map(|(k, _)| k);
+        let before = o.state.clone();
+        if near.is_none() {
+            match o.line_at(pos) {
+                Some((true, i)) => o.state.hover_sub(&o.model, i),
+                Some((false, i)) => o.state.hover_top(&o.model, i),
+                None => {}
+            }
+            o.settle(false);
+        }
+        if o.state != before || near != self.app_menu.bar_near {
+            self.app_menu.bar_near = near;
             self.redraw_all();
         }
     }
@@ -473,6 +802,21 @@ impl Server {
             self.redraw_all();
             return;
         }
+        // A scroll bar: its thumb caught, or a press on its track brings the
+        // thumb there (caught at its middle).
+        if button == vergence_seat::BTN_LEFT
+            && let Some(o) = self.app_menu.open.as_mut()
+            && let Some((k, t)) = o.bar_at(pos)
+        {
+            let y = pos.y as i32;
+            let grab = if (t.loc.y..t.loc.y + t.size.h).contains(&y) { y - t.loc.y } else { t.size.h / 2 };
+            if let Some((r, lines)) = o.panel(k) {
+                o.state.scroll[k] = appmenu::scroll_for_thumb(&lines, r.size.h, y - r.loc.y - grab);
+            }
+            self.app_menu.bar_drag = Some((k, grab));
+            self.redraw_all();
+            return;
+        }
         self.app_menu_hover(pos);
         if button == vergence_seat::BTN_RIGHT {
             return self.app_menu_pin(pos);
@@ -487,10 +831,7 @@ impl Server {
                 Some(Line::Item { action, enabled: true, .. }) => Some(*action),
                 // The Text size row: whichever of its buttons is under the pointer.
                 Some(Line::Zoom { out, reset, grow, .. }) => {
-                    let row = {
-                        let at = o.origin();
-                        appmenu::rows((at.x, at.y), &o.top_lines())
-                    }[i];
+                    let row = Open::rows_in(o.top_rect(), &o.top_lines(), o.state.scroll[0])[i];
                     let inside = |r: vergence_shell::Rect| (r.x as f64..(r.x + r.w) as f64).contains(&pos.x);
                     let [a, b, c] = appmenu::zoom_parts(row);
                     [(a, *out), (b, *reset), (c, *grow)]
@@ -533,6 +874,7 @@ impl Server {
         if o.state.sub.is_none() {
             o.state.open = None;
         }
+        o.settle(false);
         self.redraw_all();
     }
 
@@ -567,6 +909,8 @@ impl Server {
             key::KEY_Home | key::KEY_KP_Home if mods.shift => K::SelectHome,
             key::KEY_End | key::KEY_KP_End if mods.shift => K::SelectEnd,
             key::KEY_Home | key::KEY_KP_Home => K::Home,
+            key::KEY_Page_Up | key::KEY_KP_Page_Up => K::PageUp,
+            key::KEY_Page_Down | key::KEY_KP_Page_Down => K::PageDown,
             key::KEY_End | key::KEY_KP_End => K::End,
             key::KEY_Delete | key::KEY_KP_Delete => K::Delete,
             key::KEY_Return | key::KEY_KP_Enter => K::Enter,
@@ -580,7 +924,9 @@ impl Server {
                 _ => return,
             },
         };
-        match o.state.key(&o.model, k) {
+        let did = o.state.key(&o.model, k);
+        o.settle(true);
+        match did {
             Did::Nothing => {}
             Did::Moved => self.redraw_all(),
             Did::Close => self.app_menu_close(),
@@ -710,10 +1056,14 @@ impl Server {
         out: Rectangle<i32, Logical>,
         scale: f64,
     ) -> Vec<SceneElement> {
+        self.app_menu_tell();
         let Some(o) = self.app_menu.open.as_ref() else { return Vec::new() };
         let light = self.light_style();
-        let mut panels: Vec<(usize, Rectangle<i32, Logical>, Vec<Line>, Option<usize>, String, bool)> = Vec::new();
+        type Panel = (usize, Rectangle<i32, Logical>, Vec<Line>, Option<usize>, String, bool);
+        let mut panels: Vec<Panel> = Vec::new();
         let field = (o.state.caret, o.state.anchor);
+        let scroll = o.state.scroll;
+        let (held, near) = (self.app_menu.bar_drag.map(|(k, _)| k), self.app_menu.bar_near);
         if let Some(r) = o.sub_rect() {
             panels.push((1, r, o.state.sub_lines(&o.model), o.state.sub, String::new(), true));
         }
@@ -730,8 +1080,11 @@ impl Server {
             if !rect.overlaps(out) {
                 continue;
             }
+            let wide = held == Some(slot) || near == Some(slot);
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             (
+                scroll[slot],
+                wide,
                 format!("{lines:?}"),
                 chosen,
                 &typed,
@@ -755,6 +1108,7 @@ impl Server {
                     slot == 0 && !typed.trim().is_empty(),
                     &menus,
                     open_sub.filter(|_| slot == 0),
+                    (scroll[slot], wide),
                     light,
                     scale,
                 ) {
@@ -792,6 +1146,7 @@ impl Server {
         results: bool,
         menus: &[String],
         open_sub: Option<usize>,
+        (scroll, wide): (i32, bool),
         light: bool,
         scale: f64,
     ) -> Option<MemoryRenderBuffer> {
@@ -805,9 +1160,16 @@ impl Server {
         crate::menu::menu_ground(&mut scene, w, h, light);
         let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
         let face = fonts.face("sans-serif", 400, false);
-        let rows = appmenu::rows((0, 0), lines);
+        // Scrolled: the lines moved up, those out of the view left out, the
+        // rest kept inside the panel's padding.
+        let rows = appmenu::rows((0, -scroll), lines);
         let gutter = if lines.iter().any(|l| matches!(l, Line::Item { checked: Some(_), .. })) { 18.0 } else { 0.0 };
+        let pad = appmenu::PAD as f32;
+        scene.push_clip(SceneRect::new(0.0, pad, w, h - 2.0 * pad), 0.0);
         for (i, (line, r)) in lines.iter().zip(&rows).enumerate() {
+            if r.y + r.h < 0 || r.y > rect.size.h {
+                continue;
+            }
             let r = SceneRect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32);
             let lit = chosen == Some(i) || (open_sub == Some(i) && matches!(line, Line::Sub(_)));
             match line {
@@ -1080,6 +1442,14 @@ impl Server {
                     );
                 }
             }
+        }
+        scene.pop_clip();
+        // More lines than show: the toolkit's thin scroll bar, wider and
+        // darker once the pointer has come for it.
+        if let Some(t) = appmenu::thumb(lines, rect.size.h, scroll, wide) {
+            let ink = s.menu_ink;
+            let tr = SceneRect::new(t.x as f32, t.y as f32, t.w as f32, t.h as f32);
+            scene.fill_rounded(tr, t.w as f32 / 2.0, Color::rgba(ink.0, ink.1, ink.2, if wide { 150 } else { 90 }));
         }
         match vergence_render::Cpu::new().render(&scene, fonts, scale as f32, Color::rgba(0, 0, 0, 0)) {
             Ok(p) => Some(MemoryRenderBuffer::from_slice(

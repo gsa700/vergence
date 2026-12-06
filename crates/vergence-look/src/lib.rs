@@ -66,6 +66,9 @@ pub fn text_size(size: f32, factor: f32) -> f32 {
 pub const MENU_RADIUS: f32 = 10.0;
 pub const MENU_ROW_RADIUS: f32 = 6.0;
 pub const MENU_PAD: f32 = 6.0;
+/// A program's menu panel's width (the app menu, right-click menus): a
+/// program lines a menu up with a button's right edge by it.
+pub const MENU_W: f32 = 280.0;
 pub const MENU_ROW: f32 = 28.0;
 pub const MENU_SEP: f32 = 9.0;
 pub const MENU_SEP_INSET: f32 = 8.0;
