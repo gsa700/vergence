@@ -2170,6 +2170,7 @@ dependencies = [
  "vergence-decode",
  "vergence-http",
  "vergence-hymie",
+ "vergence-look",
  "vergence-render",
  "vergence-scene",
  "vergence-sound",

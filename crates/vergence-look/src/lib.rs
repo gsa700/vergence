@@ -17,11 +17,19 @@
 //! Rule: a size or color the server and the toolkit both draw is defined here once; never copy
 //! it into either.
 
+pub mod palette;
+
 /// A color, sRGB, opaque.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
+    /// A color written as hex ("#1D1D1F" or "1D1D1F"); black if it is not one.
+    pub fn hex(s: &str) -> Rgb {
+        let v = u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0);
+        Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    }
+
     /// Red, green, blue and an opaque alpha, each from 0 to 1.
     pub const fn floats(self) -> [f32; 4] {
         [self.0 as f32 / 255.0, self.1 as f32 / 255.0, self.2 as f32 / 255.0, 1.0]
