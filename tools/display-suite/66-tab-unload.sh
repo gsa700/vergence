@@ -120,6 +120,8 @@ print('yes' if b > 150 and r < 80 else 'no %d %d %d' % (r, g, b))
     check "$(yes_if '[ "$(loads typed.html)" = 1 ]')" "kept, not let go ($(loads typed.html) load)"
     key ctrl+Tab
     check "$(yes_if 'titled "Other — Navigate"')" "the next in line ($(nav_title))"
+    # Its title shows at once (kept while it comes again), before its page is asked for.
+    i=0; while [ "$(loads other.html)" -lt 2 ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if '[ "$(loads other.html)" = 2 ]')" "let go in the typed one's place, loaded again ($(loads other.html) loads)"
     # Under the budget (the same web service, its 300 MB; two pages are
     # 230): a tab long in back is kept.
