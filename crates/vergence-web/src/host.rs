@@ -27,6 +27,9 @@ use crate::{Frame, GpuFrame, Host, WebView};
 pub struct Shown {
     pub picture: Option<(ShmFile, u32, u32)>,
     pub gpu: Option<KeptFrame>,
+    /// A frame has come since its page took the last one's place: until
+    /// then what is kept is the last page's, not this one's.
+    pub fresh: bool,
 }
 
 pub struct KeptFrame {
@@ -108,6 +111,7 @@ impl Host for ServerHost {
         let size = f.width as usize * f.height as usize * 4;
         let mut shown = self.shown.borrow_mut();
         shown.gpu = None;
+        shown.fresh = true;
         if shown.picture.as_ref().is_none_or(|(_, w, h)| (*w, *h) != (f.width, f.height)) {
             match ShmFile::new(size) {
                 Ok(shm) => shown.picture = Some((shm, f.width, f.height)),
@@ -163,7 +167,7 @@ impl Host for ServerHost {
             format: f.format,
             modifier: f.modifier,
         });
-        *self.shown.borrow_mut() = Shown { picture: None, gpu: kept };
+        *self.shown.borrow_mut() = Shown { picture: None, gpu: kept, fresh: true };
         let damage = f.damage.iter().map(|&(x, y, w, h)| Damage { x, y, w, h }).collect();
         let buffer =
             Buffer::Dmabuf { planes, width: f.width, height: f.height, format: f.format, modifier: f.modifier };

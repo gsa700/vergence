@@ -145,6 +145,8 @@ pub enum Change {
     Crashed(usize),
     /// A new page began loading (what was mixed about the last is forgotten).
     LoadStarted(usize),
+    /// The new page took the old one's place (its frames from now on).
+    Committed(usize),
     /// Some of the page came over plain HTTP.
     Mixed(usize),
     /// A page could not load: its address, why.

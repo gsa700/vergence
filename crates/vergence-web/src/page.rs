@@ -452,6 +452,9 @@ unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) 
     if event == 0 {
         push_change(Change::LoadStarted(web as usize));
     }
+    if event == 2 {
+        push_change(Change::Committed(web as usize));
+    }
     push_change(Change::State(web as usize));
 }
 

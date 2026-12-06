@@ -85,8 +85,12 @@ pub fn again(text: &str) -> bool {
 }
 
 /// The frame `shown` holds, shrunk to GRID_W x GRID_H (RGBA, rows from the
-/// top); None with no frame, or where the GPU cannot read its own.
+/// top); None with no frame of its page yet (the last page's would give the
+/// last page's color), or where the GPU cannot read its own.
 pub fn sample(shown: &mut crate::host::Shown) -> Option<Vec<u8>> {
+    if !shown.fresh {
+        return None;
+    }
     if let Some(k) = &shown.gpu {
         use std::os::fd::AsFd;
         return GPU.with(|g| {

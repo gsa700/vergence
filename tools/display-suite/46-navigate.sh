@@ -14,6 +14,11 @@ scenario() {
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
 
+    # Page color off: the strip's own gray is what the glass checks below
+    # compare (93-navigate-page-color has the page's color).
+    state=$HOME/.cache/vergence-headless/home/.local/state/vergence
+    mkdir -p "$state"
+    printf 'bookmarks-bar off\npage-color off\npage-color-level 100\n' >"$state/navigate-prefs"
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser $page" >/dev/null
     check "$(yes_if 'titled "web suite — Navigate"')" "the window titled from the page ($(nav_title))"
@@ -112,4 +117,5 @@ px = region.region(region.read('$s'), $((ox + 450)), $((oy + 60)), 60, 30)
 print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))")
     set -- $mark
     check "$(yes_if "[ ${1:-0} -ge 240 ] && [ ${2:-0} -ge 140 ] && [ ${2:-0} -le 165 ] && [ ${3:-255} -le 20 ]")" "the new tab's page shown (its orange mark: $mark)"
+    rm -f "$state/navigate-prefs"
 }

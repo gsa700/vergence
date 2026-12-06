@@ -2091,7 +2091,8 @@ impl Service {
                 | Change::MediaUnsupported(id, ..)
                 | Change::NoHistory(id, _)
                 | Change::WatchText(id, _)
-                | Change::PageColor(id, _) => *id,
+                | Change::PageColor(id, _)
+                | Change::Committed(id) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -2197,6 +2198,8 @@ impl Service {
                 Change::MediaUnsupported(_, kind, src, playable) => {
                     out.push((program, WebEvent::MediaUnsupported { view, src, kind, playable }))
                 }
+                // The frame kept is the last page's until this one draws.
+                Change::Committed(_) => v.shown.borrow_mut().fresh = false,
                 Change::LoadStarted(_) => {
                     v.mixed = false;
                     v.blocked_urls.clear();
