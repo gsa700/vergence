@@ -46,6 +46,8 @@ fn the_scrollback_keys_reach_its_ends() {
     let mut s = Screen {
         output: 0,
         bell: false,
+        notes: Vec::new(),
+        finished: None,
         grid: Grid::new(10, 4),
         parser: vt::Parser::new(),
         scroll: 0,
@@ -157,6 +159,8 @@ fn the_view_scrolls_within_the_scrollback() {
     let mut s = Screen {
         output: 0,
         bell: false,
+        notes: Vec::new(),
+        finished: None,
         grid: Grid::new(20, 4),
         parser: vt::Parser::new(),
         scroll: 0,

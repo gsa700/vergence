@@ -24,6 +24,8 @@ vergence-sound.workspace = true
 # Suggestions as you type: a command's options from its man page or --help.
 vergence-options.workspace = true
 vergence-actions.workspace = true
+# Desktop notifications go to the session's bus (notify.rs).
+vergence-protocol.workspace = true
 # The shells, held outside this program so a restart of the display server
 # does not end them; also where the pty code lives.
 vergence-term-keeper.workspace = true

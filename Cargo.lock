@@ -2575,6 +2575,7 @@ dependencies = [
  "vergence-actions",
  "vergence-look",
  "vergence-options",
+ "vergence-protocol",
  "vergence-render",
  "vergence-scene",
  "vergence-sound",

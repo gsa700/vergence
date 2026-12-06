@@ -33,6 +33,11 @@ pub(crate) struct Screen {
     pub(crate) output: u64,
     /// The program rang the bell since the window last looked.
     pub(crate) bell: bool,
+    /// Notifications the program asked for, for the window (notify.rs).
+    pub(crate) notes: Vec<(String, String)>,
+    /// A command that ended since the window last looked: how long it ran
+    /// and its status (the "command finished" setting).
+    pub(crate) finished: Option<(Duration, Option<i32>)>,
 }
 
 impl Screen {
@@ -136,6 +141,8 @@ pub(crate) struct Session {
     /// every STATE_EVERY there (each read is several system calls a pane,
     /// and the tree's key is made at every frame: the security review).
     state_seen: std::cell::RefCell<Option<(PaneState, Instant)>>,
+    /// When this terminal last showed a notification (at most one a few seconds).
+    pub(crate) last_note: std::cell::Cell<Option<Instant>>,
 }
 
 /// How often the meaning tree reads a pane's state afresh.
@@ -295,6 +302,8 @@ impl Session {
             selection: None,
             output: 0,
             bell: false,
+            notes: Vec::new(),
+            finished: None,
         }));
         if let Some(note) = note {
             let mut guard = lock(&screen);
@@ -345,6 +354,16 @@ impl Session {
                         s.copied = Some(text);
                         bits |= NEWS_STATE;
                     }
+                    // Notifications and a command's end: never from a replay
+                    // (they happened before this terminal attached).
+                    let notes = std::mem::take(&mut s.grid.notes);
+                    let finished = s.grid.finished.take();
+                    if !replaying && (!notes.is_empty() || finished.is_some()) {
+                        s.notes.extend(notes);
+                        s.notes.truncate(8);
+                        s.finished = finished.or(s.finished);
+                        bits |= NEWS_STATE;
+                    }
                     if let Some(left) = s.grid.sync_left()
                         && !sync_timer.swap(true, Ordering::SeqCst)
                     {
@@ -392,6 +411,7 @@ impl Session {
             command: is_command,
             cwd_seen: std::cell::RefCell::new(None),
             state_seen: std::cell::RefCell::new(None),
+            last_note: std::cell::Cell::new(None),
         })
     }
 

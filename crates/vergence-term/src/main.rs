@@ -53,6 +53,7 @@ mod links;
 mod meaning;
 mod menu;
 mod mouse;
+mod notify;
 mod palette;
 mod panes;
 mod pointer;
@@ -111,6 +112,24 @@ const TIMER_FLICK: u64 = 2;
 /// being (look milestone 1)? A frame, and the bar told, only if one has.
 const TIMER_ROOT: u64 = 3;
 const ROOT_TICK: Duration = Duration::from_secs(1);
+/// At most one notification a terminal this often (a program's output
+/// can ask for many: notify.rs).
+const NOTE_EVERY: Duration = Duration::from_secs(5);
+/// A command that ran at least this long makes a "command finished"
+/// notification, when that setting is on.
+const FINISHED_AFTER: Duration = Duration::from_secs(10);
+
+/// A command's running time in words: "12 seconds", "3 minutes", "1 hour 5 minutes".
+fn took_words(d: Duration) -> String {
+    let s = d.as_secs();
+    let unit = |n: u64, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+    match s {
+        0..60 => unit(s, "second"),
+        60..3600 => unit(s / 60, "minute"),
+        _ if s % 3600 / 60 == 0 => unit(s / 3600, "hour"),
+        _ => format!("{} {}", unit(s / 3600, "hour"), unit(s % 3600 / 60, "minute")),
+    }
+}
 /// A flick: the least speed that throws the text (units a second), the
 /// most, how fast it slows (a fraction of its speed lost a second, as an
 /// exponent), where it stops, and how often it moves the text.
@@ -201,6 +220,9 @@ struct Terminal {
     text_blink_set: bool,
     /// A bell is heard as well as marked (the terminal's Bell sound).
     bell_sound: bool,
+    /// A notification when a command that ran a while ends in a tab you aren't
+    /// looking at (desktop.toml [terminal] notify-finished, off by default).
+    notify_finished: bool,
     /// Suggestions as you type (suggest.rs): the setting as written, None
     /// when it isn't (then on, unless the shell runs a suggestion plugin).
     suggest_setting: Option<bool>,
@@ -386,6 +408,7 @@ impl Terminal {
             text_blink_set: false,
             reduced_motion: reduced_motion(&config("desktop.toml")),
             bell_sound: term_flag(&config("desktop.toml"), "bell-sound", false),
+            notify_finished: term_flag(&config("desktop.toml"), "notify-finished", false),
             suggest_setting: suggest_setting(&config("desktop.toml")),
             suggest: suggest::Suggest::default(),
             bar_style: vergence_ui::bar_style_setting(
@@ -680,6 +703,7 @@ impl App for Terminal {
 
     fn waker(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
+        notify::set_waker(waker.clone());
         // The first window: later starts hand over to it (program.rs), and on
         // the native road windows kept from the last run are opened.
         if self.primary {
@@ -724,6 +748,13 @@ impl App for Terminal {
     }
 
     fn woken(&mut self, window: &mut Window) {
+        // A notification of this window's was clicked: its tab, in front.
+        for tab in notify::clicked(self.key) {
+            if let Some(index) = self.tabs.iter().position(|t| t.id == tab) {
+                self.show_tab(index, window);
+            }
+            window.activate();
+        }
         // A command's options arrived: the popup is made again.
         if self.suggest.fresh() {
             window.redraw();
@@ -767,6 +798,7 @@ impl App for Terminal {
             grid::set_scrollback(scrollback_of(&desktop));
             self.reduced_motion = reduced_motion(&desktop);
             self.bell_sound = term_flag(&desktop, "bell-sound", false);
+            self.notify_finished = term_flag(&desktop, "notify-finished", false);
             self.suggest_setting = suggest_setting(&desktop);
             set_scroll_on_output(&desktop);
             if self.blink && self.focused {
@@ -801,6 +833,36 @@ impl App for Terminal {
                 if let Some(text) = s.copied.take() {
                     window.copy(&text);
                 }
+                // Notifications: only for a tab you aren't looking at (not the
+                // front tab of a focused window), at most one a terminal every
+                // NOTE_EVERY (notify.rs keeps the text plain and short).
+                let notes = std::mem::take(&mut s.notes);
+                let finished = s.finished.take();
+                drop(s);
+                let seen = index == shown && self.focused;
+                let quiet = session.last_note.get().is_some_and(|t| t.elapsed() < NOTE_EVERY);
+                let name = if session.title.is_empty() { "Terminal".to_string() } else { session.title.clone() };
+                let mut said = None;
+                if let Some((title, body)) = notes.into_iter().last() {
+                    said = Some(if title.is_empty() { (name.clone(), body) } else { (title, body) });
+                } else if let Some((took, status)) = finished
+                    && self.notify_finished
+                    && took >= FINISHED_AFTER
+                {
+                    let how = match status {
+                        Some(0) | None => "finished".to_string(),
+                        Some(code) => format!("failed (status {code})"),
+                    };
+                    said = Some((name.clone(), format!("A command {how} after {}", took_words(took))));
+                }
+                if let Some((summary, body)) = said
+                    && !seen
+                    && !quiet
+                {
+                    session.last_note.set(Some(Instant::now()));
+                    notify::send(&summary, &body, self.key, tab.id);
+                }
+                let s = lock(&session.screen);
                 if s.grid.title != session.title {
                     session.title = s.grid.title.clone();
                     // The bar shows every tab's title (its active pane's); the window carries the front one's.

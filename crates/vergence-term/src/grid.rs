@@ -258,6 +258,16 @@ pub struct Grid {
     /// Text a program copied with OSC 52 (Claude Code, tmux, vim...), for
     /// the clipboard. Writes only: programs can never read the clipboard.
     pub clipboard: Option<String>,
+    /// Notifications programs asked for (OSC 9, 777, 99): (title, body),
+    /// plain text, a few at most until the window takes them (notify.rs).
+    pub notes: Vec<(String, String)>,
+    /// A kitty notification (OSC 99) arriving in parts: (title, body) so far.
+    note_parts: Option<(String, String)>,
+    /// When the command the shell is running started (OSC 133;C), and, once
+    /// it ended (133;D), how long it took and its exit status: for the
+    /// "command finished" notification (a setting).
+    command_started: Option<std::time::Instant>,
+    pub finished: Option<(std::time::Duration, Option<i32>)>,
     /// The shell's folder as it last said (OSC 7, `file://host/path`): the
     /// host as written and the path decoded. New tabs and splits open there
     /// when the host is this machine (tabs.rs).
@@ -439,6 +449,10 @@ impl Grid {
             mouse_sgr: false,
             title: String::new(),
             clipboard: None,
+            notes: Vec::new(),
+            note_parts: None,
+            command_started: None,
+            finished: None,
             folder: None,
             prompts: VecDeque::new(),
             prompt_end: None,
@@ -1356,6 +1370,16 @@ impl Perform for Grid {
                 }
             }
             match mark.as_bytes().first() {
+                Some(b'C') => self.command_started = Some(std::time::Instant::now()),
+                Some(b'D') => {
+                    if let Some(t) = self.command_started.take() {
+                        let status = mark.split(';').nth(1).and_then(|c| c.parse().ok());
+                        self.finished = Some((t.elapsed(), status));
+                    }
+                }
+                _ => {}
+            }
+            match mark.as_bytes().first() {
                 Some(b'A' | b'C') => (self.prompt_end, self.typed) = (None, None),
                 Some(b'B') if !self.alt => self.prompt_end = Some((self.pushed + self.cy, self.cx)),
                 _ => {}
@@ -1382,6 +1406,24 @@ impl Perform for Grid {
                     self.color_reply(&format!("4;{n}"), c);
                 }
             }
+        } else if let Some(("9", text)) = s.split_once(';') {
+            // iTerm2's notification. ConEmu's OSC 9;<number>;... (progress
+            // bars and the like, which some tools send) are not notifications.
+            let conemu = text.split(';').next().is_some_and(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()));
+            if !conemu {
+                self.note("", text);
+            }
+        } else if let Some(("777", rest)) = s.split_once(';') {
+            // urxvt's (and ghostty's): notify;title;body.
+            if let Some(rest) = rest.strip_prefix("notify;") {
+                let (title, body) = rest.split_once(';').unwrap_or((rest, ""));
+                self.note(title, body);
+            }
+        } else if let Some(("99", rest)) = s.split_once(';') {
+            // kitty's: metadata (key=value pairs split by ':') ; payload.
+            if let Some((meta, payload)) = rest.split_once(';') {
+                self.kitty_note(meta, payload);
+            }
         } else if let Some(("52", rest)) = s.split_once(';')
             && let Some((_targets, data)) = rest.split_once(';')
         {
@@ -1397,6 +1439,49 @@ impl Perform for Grid {
 }
 
 impl Grid {
+    /// A notification a program asked for, kept for the window (a few at most).
+    fn note(&mut self, title: &str, body: &str) {
+        if self.notes.len() < 8 && !(title.trim().is_empty() && body.trim().is_empty()) {
+            let cut = |t: &str, n: usize| t.chars().filter(|c| !c.is_control()).take(n).collect::<String>();
+            self.notes.push((cut(title, 120), cut(body, 400)));
+        }
+    }
+
+    /// kitty's OSC 99: `d=0` says more parts follow, `p=body` (or the
+    /// default, `p=title`) says which part this is, `e=1` that the payload is
+    /// base64. Other keys (ids, icons, buttons) are not used.
+    fn kitty_note(&mut self, meta: &str, payload: &str) {
+        let mut done = true;
+        let mut body = false;
+        let mut base64 = false;
+        for kv in meta.split(':') {
+            match kv.split_once('=') {
+                Some(("d", "0")) => done = false,
+                Some(("p", "body")) => body = true,
+                Some(("p", p)) if p != "title" => return,
+                Some(("e", "1")) => base64 = true,
+                _ => {}
+            }
+        }
+        let text = if base64 {
+            use base64::Engine;
+            match base64::engine::general_purpose::STANDARD.decode(payload.trim()) {
+                Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+                Err(_) => return,
+            }
+        } else {
+            payload.to_string()
+        };
+        let parts = self.note_parts.get_or_insert_with(Default::default);
+        let part = if body { &mut parts.1 } else { &mut parts.0 };
+        if part.len() < 2048 {
+            part.push_str(&text);
+        }
+        if done && let Some((title, body)) = self.note_parts.take() {
+            self.note(&title, &body);
+        }
+    }
+
     /// DECRC / CSI u: the saved cursor, kept on the screen. The screen may have
     /// shrunk since the save (an editor saves, the window is resized, it
     /// restores): an unclamped restore put the cursor past the last line and
@@ -1840,5 +1925,39 @@ mod tests {
         assert_eq!(g.cy, 1);
         g.resize(20, 3);
         assert_eq!((g.cols, g.rows), (20, 3));
+    }
+
+    /// Notifications programs ask for: OSC 9 (iTerm2), 777 (urxvt/ghostty)
+    /// and 99 (kitty, in parts and base64); ConEmu's OSC 9;4 progress is not one.
+    #[test]
+    fn programs_ask_for_notifications() {
+        let mut g = Grid::new(80, 24);
+        feed(&mut g, "\x1b]9;build done\x07");
+        feed(&mut g, "\x1b]9;4;1;50\x07");
+        feed(&mut g, "\x1b]777;notify;Claude Code;waiting for you\x07");
+        feed(&mut g, "\x1b]99;i=1:d=0;Tests\x1b\\");
+        feed(&mut g, "\x1b]99;i=1:p=body;all passed\x1b\\");
+        feed(&mut g, "\x1b]99;e=1;aGk=\x07");
+        assert_eq!(
+            g.notes,
+            vec![
+                (String::new(), "build done".to_string()),
+                ("Claude Code".to_string(), "waiting for you".to_string()),
+                ("Tests".to_string(), "all passed".to_string()),
+                ("hi".to_string(), String::new()),
+            ]
+        );
+    }
+
+    /// A command's run is timed between OSC 133;C and 133;D, with its status.
+    #[test]
+    fn a_finished_command_is_timed() {
+        let mut g = Grid::new(80, 24);
+        feed(&mut g, "\x1b]133;A\x07$ \x1b]133;B\x07sleep\r\n\x1b]133;C\x07");
+        assert!(g.finished.is_none());
+        feed(&mut g, "\x1b]133;D;3\x07");
+        let (took, status) = g.finished.expect("timed");
+        assert!(took < std::time::Duration::from_secs(5));
+        assert_eq!(status, Some(3));
     }
 }
