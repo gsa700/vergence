@@ -175,6 +175,11 @@ struct Native<'a> {
     /// What we put there, and whether the offer echoing our copy is yet to come.
     copied: Option<Arc<str>>,
     own_offer_due: bool,
+    /// The same three for the primary selection (bus v61): its kinds, the
+    /// text our windows selected, and whether the offer echoing it is due.
+    primary_kinds: Vec<String>,
+    primary: Option<Arc<str>>,
+    own_primary_due: bool,
     /// The paste asked for (its serial and the window that asked), and the text on its way in.
     paste_serial: Option<u32>,
     paste_window: u32,
@@ -299,6 +304,9 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
         clip_kinds: Vec::new(),
         copied: None,
         own_offer_due: false,
+        primary_kinds: Vec::new(),
+        primary: None,
+        own_primary_due: false,
         paste_serial: None,
         paste_window: 0,
         paste: None,
@@ -534,6 +542,8 @@ impl<'a> Native<'a> {
                     self.own_offer_due = true;
                 }
                 Command::Paste => self.start_paste(id)?,
+                Command::Select(text) => self.select(text)?,
+                Command::PastePrimary => self.start_paste_primary(id)?,
                 Command::Timer(timer, at) => set_timer(&mut self.windows[i].timers, timer, at),
                 Command::Place(place) => self.send(WinRequest::Place { window: id, place })?,
                 Command::Open(app) => self.open(app, id)?,
@@ -576,6 +586,44 @@ impl<'a> Native<'a> {
         };
         let serial = self.client.next_serial();
         self.send(WinRequest::Paste { serial, kind: kind.to_string() })?;
+        self.paste_serial = Some(serial);
+        self.paste_window = id;
+        Ok(())
+    }
+
+    /// The user selected text: it is the primary selection, for every
+    /// program where the server speaks bus v61, else for this one. Empty:
+    /// let go of it.
+    fn select(&mut self, text: String) -> io::Result<()> {
+        let speaks = self.client.speaks(61);
+        if text.is_empty() {
+            if self.primary.take().is_some() && speaks {
+                self.send(WinRequest::Select { kinds: Vec::new() })?;
+            }
+            return Ok(());
+        }
+        if speaks {
+            self.send(WinRequest::Select { kinds: TEXT_KINDS.iter().map(|k| k.to_string()).collect() })?;
+            self.own_primary_due = true;
+        }
+        self.primary = Some(text.into());
+        Ok(())
+    }
+
+    /// Asks whoever holds the primary selection for its text, for window `id`.
+    fn start_paste_primary(&mut self, id: u32) -> io::Result<()> {
+        if let Some(text) = &self.primary {
+            self.inbox.push((id, Input::Paste(text.to_string())));
+            return Ok(());
+        }
+        if !self.client.speaks(61) {
+            return Ok(());
+        }
+        let Some(kind) = TEXT_KINDS.iter().find(|k| self.primary_kinds.iter().any(|have| have == *k)) else {
+            return Ok(());
+        };
+        let serial = self.client.next_serial();
+        self.send(WinRequest::PastePrimary { serial, kind: kind.to_string() })?;
         self.paste_serial = Some(serial);
         self.paste_window = id;
         Ok(())
@@ -837,6 +885,25 @@ impl<'a> Native<'a> {
                     && TEXT_KINDS.contains(&kind.as_str())
                 {
                     // Written on a thread of its own: the reader may be slow, or never read.
+                    let text = text.clone();
+                    let pipe = Arc::try_unwrap(fd.0).map_or_else(|a| a.try_clone(), Ok)?;
+                    std::thread::spawn(move || {
+                        let _ = std::fs::File::from(pipe).write_all(text.as_bytes());
+                    });
+                }
+            }
+            WinEvent::PrimaryOffer { kinds } => {
+                // As the clipboard's: the offer after our own Select keeps ours.
+                if !std::mem::take(&mut self.own_primary_due) {
+                    self.primary = None;
+                }
+                self.primary_kinds =
+                    kinds.into_iter().take(crate::MAX_KINDS).filter(|k| k.len() <= crate::MAX_KIND_NAME).collect();
+            }
+            WinEvent::PrimarySend { kind, fd } => {
+                if let Some(text) = &self.primary
+                    && TEXT_KINDS.contains(&kind.as_str())
+                {
                     let text = text.clone();
                     let pipe = Arc::try_unwrap(fd.0).map_or_else(|a| a.try_clone(), Ok)?;
                     std::thread::spawn(move || {

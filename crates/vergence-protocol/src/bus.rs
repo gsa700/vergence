@@ -166,11 +166,18 @@
 //! Version 60: `ClientMsg::LogOutDialog`, an app opens the Log Out dialog
 //! (Settings > Shell, after the login shell changes: it starts at the next
 //! login). The dialog is the person's to answer; no app logs anyone out.
+//!
+//! Version 61: the primary selection on the window: `WinRequest::Select`
+//! (the text just selected) and `WinRequest::PastePrimary` (a middle
+//! click's paste, answered with `WinEvent::ClipboardData`), and
+//! `WinEvent::PrimaryOffer` / `WinEvent::PrimarySend`, as the clipboard's.
+//! The server shares it with Wayland apps (primary-selection-unstable-v1)
+//! and X11 (PRIMARY).
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 60;
+pub const VERSION: u32 = 61;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

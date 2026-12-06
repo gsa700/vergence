@@ -48,6 +48,8 @@ pub struct Server {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Server>,
     pub data_device_state: DataDeviceState,
+    /// The primary selection (bus v61; primary-selection-unstable-v1).
+    pub primary_selection_state: smithay::wayland::selection::primary_selection::PrimarySelectionState,
     pub viewporter_state: smithay::wayland::viewporter::ViewporterState,
     pub fractional_scale_manager_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
     pub cursor_shape_manager_state: smithay::wayland::cursor_shape::CursorShapeManagerState,
@@ -272,6 +274,8 @@ impl Server {
 
         // Data device is responsible for clipboard and drag-and-drop
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state =
+            smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Self>(&dh);
 
         // Vergence (server milestone 1b): apps draw natively at a fractional scale.
         // wp-fractional-scale-v1 tells each surface the scale to draw at; wp-viewporter
@@ -336,6 +340,7 @@ impl Server {
             output_manager_state,
             seat_state,
             data_device_state,
+            primary_selection_state,
             viewporter_state,
             fractional_scale_manager_state,
             cursor_shape_manager_state,

@@ -1290,3 +1290,44 @@ fn an_element_fades_and_blurs_with_everything_in_it() {
     let (mid, edge, out) = (p.pixel(20, 20)[0], p.pixel(10, 20)[0], p.pixel(5, 20)[0]);
     assert!(mid > 90 && edge > 20 && edge < mid && out < edge, "{mid} {edge} {out}");
 }
+
+/// Selecting with the mouse makes the primary selection (a double click on
+/// a word, here); a secret field's text never does; a middle click on an
+/// editable field asks for the primary selection to paste there.
+#[test]
+fn a_selection_is_the_primary_selection_and_a_middle_click_pastes_it() {
+    let mut ui = laid(
+        column(vec![
+            field("hello world", Msg::Text).name("Words"),
+            field("hunter2", Msg::Text).secret().name("Password"),
+        ]),
+        300.0,
+        100.0,
+    );
+    let middle = |ui: &mut Ui<Msg>, x: f32, y: f32| {
+        ui.input(&Input::Button { button: MouseButton::Middle, pressed: true, x, y, modifiers: Modifiers::default() })
+    };
+    let words = bounds(&ui, "Words");
+    let (x, y) = (words.x + 6.0, words.y + words.h / 2.0);
+    press(&mut ui, x, y, true);
+    press(&mut ui, x, y, false);
+    press(&mut ui, x, y, true);
+    let r =
+        ui.input(&Input::Button { button: MouseButton::Left, pressed: false, x, y, modifiers: Modifiers::default() });
+    // A whole word of the field (which one depends on where its text sits).
+    assert!(matches!(r.select.as_deref(), Some("hello" | "world")), "{:?}", r.select);
+    let secret = bounds(&ui, "Password");
+    let (sx, sy) = (secret.x + 6.0, secret.y + secret.h / 2.0);
+    press(&mut ui, sx, sy, true);
+    press(&mut ui, sx, sy, false);
+    press(&mut ui, sx, sy, true);
+    let r = ui.input(&Input::Button {
+        button: MouseButton::Left,
+        pressed: false,
+        x: sx,
+        y: sy,
+        modifiers: Modifiers::default(),
+    });
+    assert_eq!(r.select, None);
+    assert!(middle(&mut ui, x, y).paste_primary);
+}

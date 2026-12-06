@@ -812,6 +812,12 @@ impl<P: Program> Host<P> {
         if r.paste {
             window.paste();
         }
+        if let Some(text) = &r.select {
+            window.select(text);
+        }
+        if r.paste_primary {
+            window.paste_primary();
+        }
         if let Some((x, y, lines)) = self.ui.take_menu_request() {
             window.menu(x, y, lines);
         }

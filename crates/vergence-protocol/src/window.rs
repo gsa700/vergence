@@ -387,6 +387,19 @@ pub enum WinRequest {
         serial: u32,
         kind: String,
     },
+    /// This client has text its user just selected, in these kinds: the
+    /// primary selection, which a middle click pastes anywhere (bus v61).
+    /// Only the client whose window has the keyboard may set it. Empty
+    /// kinds: it lets go of it.
+    Select {
+        kinds: Vec<String>,
+    },
+    /// The primary selection's data in this kind, please (bus v61). Reply:
+    /// [`WinEvent::ClipboardData`] with this serial.
+    PastePrimary {
+        serial: u32,
+        kind: String,
+    },
     /// What the window's bar shows now; the server draws it (it draws every
     /// native window's bar). Sent again whenever it changes.
     Bar {
@@ -661,6 +674,7 @@ impl WinRequest {
             | WinRequest::CaptureKeys { .. }
             | WinRequest::TextPage { .. }
             | WinRequest::Scene { .. } => 58,
+            WinRequest::Select { .. } | WinRequest::PastePrimary { .. } => 61,
         }
     }
 }
@@ -1056,9 +1070,19 @@ pub enum WinEvent {
         kind: String,
         fd: Fd,
     },
-    /// What was asked for with Paste, to be read from `fd`.
+    /// What was asked for with Paste or PastePrimary, to be read from `fd`.
     ClipboardData {
         serial: u32,
+        fd: Fd,
+    },
+    /// There is a primary selection, in these kinds; empty: none (bus v61).
+    PrimaryOffer {
+        kinds: Vec<String>,
+    },
+    /// Someone is pasting the text this client selected (the primary
+    /// selection): write it in `kind` to `fd`, then close it (bus v61).
+    PrimarySend {
+        kind: String,
         fd: Fd,
     },
     // The bar's events (bar milestone 1): what the user did with the tabs
@@ -1291,6 +1315,7 @@ impl WinEvent {
             | WinEvent::EmbedToken { .. }
             | WinEvent::EmbedState { .. }
             | WinEvent::ReadText { .. } => 58,
+            WinEvent::PrimaryOffer { .. } | WinEvent::PrimarySend { .. } => 61,
         }
     }
 }
@@ -1401,6 +1426,10 @@ pub(crate) mod op {
     pub const TAB_MUTE: u16 = 144;
     pub const CAPTURE_BAR: u16 = 145;
     pub const ATTENTION: u16 = 146;
+    pub const SELECT: u16 = 147;
+    pub const PASTE_PRIMARY: u16 = 148;
+    pub const PRIMARY_OFFER: u16 = 149;
+    pub const PRIMARY_SEND: u16 = 150;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -1816,6 +1845,16 @@ impl WinRequest {
                 e.u32(*serial).str(kind);
                 e
             }
+            WinRequest::Select { kinds } => {
+                let mut e = Encoder::frame(op::SELECT);
+                put_kinds(&mut e, kinds);
+                e
+            }
+            WinRequest::PastePrimary { serial, kind } => {
+                let mut e = Encoder::frame(op::PASTE_PRIMARY);
+                e.u32(*serial).str(kind);
+                e
+            }
             WinRequest::Bar { window, bar } => {
                 let mut e = Encoder::frame(op::BAR);
                 e.u32(*window);
@@ -2059,6 +2098,8 @@ impl WinRequest {
             }
             op::COPY => WinRequest::Copy { input_serial: d.u32()?, kinds: get_kinds(&mut d)? },
             op::PASTE => WinRequest::Paste { serial: d.u32()?, kind: d.str()? },
+            op::SELECT => WinRequest::Select { kinds: get_kinds(&mut d)? },
+            op::PASTE_PRIMARY => WinRequest::PastePrimary { serial: d.u32()?, kind: d.str()? },
             op::BAR => WinRequest::Bar { window: d.u32()?, bar: get_bar(&mut d)? },
             op::UNDER_BAR => WinRequest::UnderBar { window: d.u32()? },
             op::STYLE => {
@@ -2214,7 +2255,9 @@ impl WinRequest {
     /// The serial of a request that has a reply.
     pub fn serial(&self) -> Option<u32> {
         match self {
-            WinRequest::Create { serial, .. } | WinRequest::Paste { serial, .. } => Some(*serial),
+            WinRequest::Create { serial, .. }
+            | WinRequest::Paste { serial, .. }
+            | WinRequest::PastePrimary { serial, .. } => Some(*serial),
             _ => None,
         }
     }
@@ -2328,6 +2371,17 @@ impl WinEvent {
                 fds.push(fd.raw());
                 let mut e = Encoder::frame(op::CLIPBOARD_DATA);
                 e.u8(1).u32(*serial);
+                e
+            }
+            WinEvent::PrimaryOffer { kinds } => {
+                let mut e = Encoder::frame(op::PRIMARY_OFFER);
+                put_kinds(&mut e, kinds);
+                e
+            }
+            WinEvent::PrimarySend { kind, fd } => {
+                fds.push(fd.raw());
+                let mut e = Encoder::frame(op::PRIMARY_SEND);
+                e.u8(1).str(kind);
                 e
             }
             WinEvent::TabChosen { window, tab } => {
@@ -2567,6 +2621,11 @@ impl WinEvent {
             op::CLIPBOARD_DATA => {
                 let fd = one(fds, &mut d)?;
                 WinEvent::ClipboardData { serial: d.u32()?, fd }
+            }
+            op::PRIMARY_OFFER => WinEvent::PrimaryOffer { kinds: get_kinds(&mut d)? },
+            op::PRIMARY_SEND => {
+                let fd = one(fds, &mut d)?;
+                WinEvent::PrimarySend { kind: d.str()?, fd }
             }
             op::TAB_CHOSEN => WinEvent::TabChosen { window: d.u32()?, tab: d.u32()? },
             op::TAB_CLOSE => WinEvent::TabClose { window: d.u32()?, tab: d.u32()? },
@@ -2900,6 +2959,8 @@ mod tests {
             },
             WinRequest::Copy { input_serial: 5, kinds: vec!["text/plain;charset=utf-8".into()] },
             WinRequest::Paste { serial: 8, kind: "text/plain".into() },
+            WinRequest::Select { kinds: vec!["text/plain;charset=utf-8".into()] },
+            WinRequest::PastePrimary { serial: 9, kind: "text/plain".into() },
             WinRequest::Bar { window: 1, bar: Bar::Plain },
             WinRequest::Bar { window: 1, bar: Bar::Brand { buttons: vec![], look: None } },
             WinRequest::Bar {
@@ -3115,6 +3176,8 @@ mod tests {
             WinEvent::Touch { window: 1, time_ms: 12, id: 0, phase: 1, x: 5.0, y: 6.0 },
             WinEvent::ClipboardOffer { kinds: vec!["text/plain".into()] },
             WinEvent::ClipboardSend { kind: "text/plain".into(), fd: shm() },
+            WinEvent::PrimaryOffer { kinds: vec!["text/plain".into()] },
+            WinEvent::PrimarySend { kind: "text/plain".into(), fd: shm() },
             WinEvent::ClipboardData { serial: 13, fd: shm() },
             WinEvent::TabChosen { window: 1, tab: 4 },
             WinEvent::TabClose { window: 1, tab: 4 },

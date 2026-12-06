@@ -36,6 +36,10 @@
 // paste is given the read end of a pipe whose write end goes to whoever has
 // the clipboard (a Wayland client, X11, or another native client, which
 // hears ClipboardSend). Native clients hear ClipboardOffer when it changes.
+// The primary selection (bus v61: text just selected, pasted with a middle
+// click) is the same in every way, through Smithay's primary selection
+// (primary-selection-unstable-v1) and X11's PRIMARY: Select, PastePrimary,
+// PrimaryOffer and PrimarySend; the same keyboard rule at both ends.
 //
 // Placement (Contract 2, step 6): window memory by identity first (where the
 // user last left it), then where the window asks to be (a point of a monitor
@@ -375,6 +379,8 @@ pub struct NativeInput {
     /// The kinds of data on the clipboard as last offered, for clients that
     /// come later.
     clip_kinds: Option<Vec<String>>,
+    /// The same for the primary selection (bus v61).
+    primary_kinds: Option<Vec<String>>,
 }
 
 /// Who owns a selection the server holds for someone (Smithay's server-side
@@ -868,6 +874,9 @@ impl Server {
                 // What is on the clipboard now, for a client that came after it was put there.
                 if let Some(kinds) = self.native_input.clip_kinds.clone() {
                     self.bus_send(client, ServerMsg::Window(WinEvent::ClipboardOffer { kinds }));
+                }
+                if let Some(kinds) = self.native_input.primary_kinds.clone() {
+                    self.bus_send(client, ServerMsg::Window(WinEvent::PrimaryOffer { kinds }));
                 }
             }
             // The program closed the window itself: the user closed it, for good.
@@ -1435,7 +1444,13 @@ impl Server {
                 }
             }
             WinRequest::Copy { kinds, .. } => self.native_copy(client, kinds),
-            WinRequest::Paste { serial, kind } => self.native_paste(client, serial, kind),
+            WinRequest::Paste { serial, kind } => {
+                self.native_paste(client, serial, kind, smithay::wayland::selection::SelectionTarget::Clipboard)
+            }
+            WinRequest::Select { kinds } => self.native_select(client, kinds),
+            WinRequest::PastePrimary { serial, kind } => {
+                self.native_paste(client, serial, kind, smithay::wayland::selection::SelectionTarget::Primary)
+            }
         }
     }
 
@@ -1897,14 +1912,13 @@ impl Server {
     pub fn native_forget(&mut self, client: u32) {
         self.native_input.keymap_sent.remove(&client);
         self.acts_fail(client, None);
-        // What it had put on the clipboard goes with it.
-        use smithay::wayland::selection::data_device::{
-            clear_data_device_selection, current_data_device_selection_userdata,
-        };
-        let owned = current_data_device_selection_userdata(&self.seat).is_some_and(|o| *o == ClipOwner::Native(client));
-        if owned {
-            clear_data_device_selection(&self.display_handle, &self.seat);
-            self.native_clipboard_offer(Vec::new());
+        // What it had put on the clipboard, or selected, goes with it.
+        use smithay::wayland::selection::SelectionTarget;
+        for target in [SelectionTarget::Clipboard, SelectionTarget::Primary] {
+            if self.selection_owner(target) == Some(ClipOwner::Native(client)) {
+                self.selection_clear(target);
+                self.native_selection_offer(target, Vec::new());
+            }
         }
         let mine: Vec<(u32, u32)> = self.natives.keys().filter(|(c, _)| *c == client).copied().collect();
         for k in mine {
@@ -2468,6 +2482,94 @@ impl Server {
         self.native_clipboard_offer(kinds);
     }
 
+    /// A native client's user selected text (bus v61): it becomes the primary
+    /// selection, for every kind of client, as a copy becomes the clipboard;
+    /// empty kinds let go of it. The same keyboard rule as the clipboard.
+    fn native_select(&mut self, client: u32, kinds: Vec<String>) {
+        use smithay::wayland::selection::SelectionTarget;
+        if !self.native_has_keyboard(client) {
+            return tracing::debug!("native: client {client} selected without the keyboard; ignored");
+        }
+        if kinds.is_empty() {
+            if self.selection_owner(SelectionTarget::Primary) == Some(ClipOwner::Native(client)) {
+                self.selection_clear(SelectionTarget::Primary);
+                if let Some(xwm) = self.xwm.as_mut() {
+                    let _ = xwm.new_selection(SelectionTarget::Primary, None);
+                }
+                self.native_selection_offer(SelectionTarget::Primary, Vec::new());
+            }
+            return;
+        }
+        tracing::debug!("native: client {client} selected {kinds:?}");
+        self.selection_set(SelectionTarget::Primary, kinds.clone(), ClipOwner::Native(client));
+        if let Some(xwm) = self.xwm.as_mut() {
+            let _ = xwm.new_selection(SelectionTarget::Primary, Some(kinds.clone()));
+        }
+        self.native_selection_offer(SelectionTarget::Primary, kinds);
+    }
+
+    /// Who holds a selection the server keeps for someone: the clipboard
+    /// (Smithay's data device) or the primary selection (its primary
+    /// selection); None: a Wayland client's own, or nothing.
+    pub fn selection_owner(&self, target: smithay::wayland::selection::SelectionTarget) -> Option<ClipOwner> {
+        use smithay::wayland::selection::{
+            SelectionTarget, data_device::current_data_device_selection_userdata,
+            primary_selection::current_primary_selection_userdata,
+        };
+        match target {
+            SelectionTarget::Clipboard => current_data_device_selection_userdata(&self.seat).map(|o| o.clone()),
+            SelectionTarget::Primary => current_primary_selection_userdata(&self.seat).map(|o| o.clone()),
+        }
+    }
+
+    /// A selection becomes one the server holds for `owner`, in these kinds.
+    pub fn selection_set(
+        &mut self,
+        target: smithay::wayland::selection::SelectionTarget,
+        kinds: Vec<String>,
+        owner: ClipOwner,
+    ) {
+        use smithay::wayland::selection::{
+            SelectionTarget, data_device::set_data_device_selection, primary_selection::set_primary_selection,
+        };
+        match target {
+            SelectionTarget::Clipboard => set_data_device_selection(&self.display_handle, &self.seat, kinds, owner),
+            SelectionTarget::Primary => set_primary_selection(&self.display_handle, &self.seat, kinds, owner),
+        }
+    }
+
+    /// A selection is emptied.
+    pub fn selection_clear(&mut self, target: smithay::wayland::selection::SelectionTarget) {
+        use smithay::wayland::selection::{
+            SelectionTarget, data_device::clear_data_device_selection, primary_selection::clear_primary_selection,
+        };
+        match target {
+            SelectionTarget::Clipboard => clear_data_device_selection(&self.display_handle, &self.seat),
+            SelectionTarget::Primary => clear_primary_selection(&self.display_handle, &self.seat),
+        }
+    }
+
+    /// Asks the Wayland client that holds a selection to write it in `kind` to `fd`.
+    pub fn selection_from_wayland(
+        &self,
+        target: smithay::wayland::selection::SelectionTarget,
+        kind: String,
+        fd: std::os::fd::OwnedFd,
+    ) -> Result<(), String> {
+        use smithay::wayland::selection::{
+            SelectionTarget, data_device::request_data_device_client_selection,
+            primary_selection::request_primary_client_selection,
+        };
+        match target {
+            SelectionTarget::Clipboard => {
+                request_data_device_client_selection(&self.seat, kind, fd).map_err(|e| format!("{e:?}"))
+            }
+            SelectionTarget::Primary => {
+                request_primary_client_selection(&self.seat, kind, fd).map_err(|e| format!("{e:?}"))
+            }
+        }
+    }
+
     /// Whether native client `client` owns the window with the keyboard: the
     /// rule for both ends of the clipboard (§7.3, read only on the user's
     /// paste or by the focused app). While a page embedded in that window
@@ -2558,11 +2660,13 @@ impl Server {
     /// A native client pastes: it gets the read end of a pipe whose write end
     /// goes to whoever has the clipboard. Only the client with the keyboard
     /// may (security pass, finding 1).
-    fn native_paste(&mut self, client: u32, serial: u32, kind: String) {
-        use smithay::wayland::selection::{
-            SelectionTarget,
-            data_device::{current_data_device_selection_userdata, request_data_device_client_selection},
-        };
+    fn native_paste(
+        &mut self,
+        client: u32,
+        serial: u32,
+        kind: String,
+        target: smithay::wayland::selection::SelectionTarget,
+    ) {
         if !self.native_has_keyboard(client) {
             tracing::debug!("native: client {client} pasted without the keyboard; refused");
             return self.native_refuse(
@@ -2576,10 +2680,10 @@ impl Server {
             Ok(p) => p,
             Err(e) => return self.native_refuse(client, serial, ErrorCode::BadMessage, format!("no pipe: {e}")),
         };
-        let owner = current_data_device_selection_userdata(&self.seat).map(|o| o.clone());
+        let owner = self.selection_owner(target);
         let sent = match owner {
             Some(ClipOwner::Native(from)) => {
-                self.native_clipboard_send(from, kind.clone(), write);
+                self.native_selection_send(target, from, kind.clone(), write);
                 Ok(())
             }
             Some(ClipOwner::Server(text)) => {
@@ -2591,13 +2695,11 @@ impl Server {
                 Ok(())
             }
             Some(ClipOwner::X11) => match self.xwm.as_mut() {
-                Some(xwm) => {
-                    xwm.send_selection(SelectionTarget::Clipboard, kind.clone(), write).map_err(|e| format!("{e:?}"))
-                }
+                Some(xwm) => xwm.send_selection(target, kind.clone(), write).map_err(|e| format!("{e:?}")),
                 None => Err("X11 is gone".into()),
             },
             // A Wayland client's selection, or none.
-            None => request_data_device_client_selection(&self.seat, kind.clone(), write).map_err(|e| format!("{e:?}")),
+            None => self.selection_from_wayland(target, kind.clone(), write),
         };
         match sent {
             Ok(()) => self.bus_send(
@@ -2619,6 +2721,41 @@ impl Server {
             client,
             ServerMsg::Window(WinEvent::ClipboardSend { kind, fd: vergence_protocol::window::Fd(Arc::new(fd)) }),
         );
+    }
+
+    /// Ask native client `client` to write the selection it holds (the
+    /// clipboard or the primary selection) as `kind` into `fd`.
+    pub fn native_selection_send(
+        &mut self,
+        target: smithay::wayland::selection::SelectionTarget,
+        client: u32,
+        kind: String,
+        fd: std::os::fd::OwnedFd,
+    ) {
+        use smithay::wayland::selection::SelectionTarget;
+        let fd = vergence_protocol::window::Fd(Arc::new(fd));
+        let event = match target {
+            SelectionTarget::Clipboard => WinEvent::ClipboardSend { kind, fd },
+            SelectionTarget::Primary => WinEvent::PrimarySend { kind, fd },
+        };
+        self.bus_send(client, ServerMsg::Window(event));
+    }
+
+    /// A selection changed: every native client hears what kinds it holds.
+    pub fn native_selection_offer(&mut self, target: smithay::wayland::selection::SelectionTarget, kinds: Vec<String>) {
+        use smithay::wayland::selection::SelectionTarget;
+        match target {
+            SelectionTarget::Clipboard => self.native_clipboard_offer(kinds),
+            SelectionTarget::Primary => {
+                self.native_input.primary_kinds = (!kinds.is_empty()).then(|| kinds.clone());
+                let mut clients: Vec<u32> = self.natives.keys().map(|(c, _)| *c).collect();
+                clients.sort_unstable();
+                clients.dedup();
+                for c in clients {
+                    self.bus_send(c, ServerMsg::Window(WinEvent::PrimaryOffer { kinds: kinds.clone() }));
+                }
+            }
+        }
     }
 
     /// The clipboard changed: every native client hears what kinds it holds

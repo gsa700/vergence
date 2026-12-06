@@ -11,13 +11,7 @@ use smithay::{
     desktop::Window,
     utils::{Logical, Rectangle},
     wayland::{
-        selection::{
-            SelectionTarget,
-            data_device::{
-                clear_data_device_selection, current_data_device_selection_userdata,
-                request_data_device_client_selection, set_data_device_selection,
-            },
-        },
+        selection::SelectionTarget,
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
     xwayland::{
@@ -255,44 +249,32 @@ impl XwmHandler for Server {
     }
 
     fn send_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_type: String, fd: OwnedFd) {
-        if selection != SelectionTarget::Clipboard {
-            return;
-        }
-        // A native client's clipboard (native.rs), else a Wayland client's.
-        let native = match current_data_device_selection_userdata(&self.seat).as_deref() {
-            Some(crate::native::ClipOwner::Native(c)) => Some(*c),
-            Some(crate::native::ClipOwner::Server(text)) => return crate::native::write_clip_text(text.clone(), fd),
+        // A native client's clipboard or primary selection (native.rs), else a Wayland client's.
+        let native = match self.selection_owner(selection) {
+            Some(crate::native::ClipOwner::Native(c)) => Some(c),
+            Some(crate::native::ClipOwner::Server(text)) => return crate::native::write_clip_text(text, fd),
             Some(crate::native::ClipOwner::Picture(png)) => {
-                return crate::native::write_clip_picture(png.clone(), &mime_type, fd);
+                return crate::native::write_clip_picture(png, &mime_type, fd);
             }
             _ => None,
         };
         if let Some(c) = native {
-            self.native_clipboard_send(c, mime_type, fd);
-        } else if let Err(e) = request_data_device_client_selection(&self.seat, mime_type, fd) {
-            tracing::warn!("X11 clipboard request: {e:?}");
+            self.native_selection_send(selection, c, mime_type, fd);
+        } else if let Err(e) = self.selection_from_wayland(selection, mime_type, fd) {
+            tracing::warn!("X11 {selection:?} request: {e}");
         }
     }
 
     fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
-        if selection == SelectionTarget::Clipboard {
-            set_data_device_selection(
-                &self.display_handle,
-                &self.seat,
-                mime_types.clone(),
-                crate::native::ClipOwner::X11,
-            );
-            self.native_clipboard_offer(mime_types);
-        }
+        self.selection_set(selection, mime_types.clone(), crate::native::ClipOwner::X11);
+        self.native_selection_offer(selection, mime_types);
     }
 
     fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
-        // Only X11's own: a native client's clipboard stays when X11 lets go of its copy.
-        let x11 =
-            current_data_device_selection_userdata(&self.seat).is_some_and(|o| *o == crate::native::ClipOwner::X11);
-        if selection == SelectionTarget::Clipboard && x11 {
-            clear_data_device_selection(&self.display_handle, &self.seat);
-            self.native_clipboard_offer(Vec::new());
+        // Only X11's own: a native client's selection stays when X11 lets go of its copy.
+        if self.selection_owner(selection) == Some(crate::native::ClipOwner::X11) {
+            self.selection_clear(selection);
+            self.native_selection_offer(selection, Vec::new());
         }
     }
 

@@ -51,7 +51,8 @@ impl SeatHandler for Server {
         use smithay::wayland::seat::WaylandFocus;
         let dh = &self.display_handle;
         let client = focused.and_then(|f| f.wl_surface()).and_then(|s| dh.get_client(s.id()).ok());
-        set_data_device_focus(dh, seat, client);
+        set_data_device_focus(dh, seat, client.clone());
+        smithay::wayland::selection::primary_selection::set_primary_focus(dh, seat, client);
     }
 }
 
@@ -70,24 +71,20 @@ impl SelectionHandler for Server {
     /// Who a server-side selection is really from (native.rs).
     type SelectionUserData = crate::native::ClipOwner;
 
-    /// A Wayland client put something on the clipboard (or cleared it):
-    /// native windows and X11 hear of it.
+    /// A Wayland client put something on the clipboard or selected text
+    /// (or cleared either): native windows and X11 hear of it.
     fn new_selection(
         &mut self,
         ty: smithay::wayland::selection::SelectionTarget,
         source: Option<smithay::wayland::selection::SelectionSource>,
         _seat: Seat<Self>,
     ) {
-        use smithay::wayland::selection::SelectionTarget;
-        if ty != SelectionTarget::Clipboard {
-            return;
-        }
         let kinds = source.map(|s| s.mime_types());
-        self.native_clipboard_offer(kinds.clone().unwrap_or_default());
+        self.native_selection_offer(ty, kinds.clone().unwrap_or_default());
         if let Some(xwm) = self.xwm.as_mut()
-            && let Err(e) = xwm.new_selection(SelectionTarget::Clipboard, kinds)
+            && let Err(e) = xwm.new_selection(ty, kinds)
         {
-            tracing::warn!("clipboard to X11: {e:?}");
+            tracing::warn!("{ty:?} to X11: {e:?}");
         }
     }
 
@@ -101,22 +98,28 @@ impl SelectionHandler for Server {
         _seat: Seat<Self>,
         owner: &crate::native::ClipOwner,
     ) {
-        use smithay::wayland::selection::SelectionTarget;
-        if ty != SelectionTarget::Clipboard {
-            return;
-        }
         match owner {
-            crate::native::ClipOwner::Native(client) => self.native_clipboard_send(*client, mime_type, fd),
+            crate::native::ClipOwner::Native(client) => self.native_selection_send(ty, *client, mime_type, fd),
             crate::native::ClipOwner::Server(text) => crate::native::write_clip_text(text.clone(), fd),
             crate::native::ClipOwner::Picture(png) => crate::native::write_clip_picture(png.clone(), &mime_type, fd),
             crate::native::ClipOwner::X11 => {
                 if let Some(xwm) = self.xwm.as_mut()
-                    && let Err(e) = xwm.send_selection(SelectionTarget::Clipboard, mime_type, fd)
+                    && let Err(e) = xwm.send_selection(ty, mime_type, fd)
                 {
-                    tracing::warn!("clipboard from X11: {e:?}");
+                    tracing::warn!("{ty:?} from X11: {e:?}");
                 }
             }
         }
+    }
+}
+
+// The primary selection (bus v61): text just selected, pasted with a middle
+// click; the selection handlers above serve it as they do the clipboard.
+impl smithay::wayland::selection::primary_selection::PrimarySelectionHandler for Server {
+    fn primary_selection_state(
+        &mut self,
+    ) -> &mut smithay::wayland::selection::primary_selection::PrimarySelectionState {
+        &mut self.primary_selection_state
     }
 }
 

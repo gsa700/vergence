@@ -35,6 +35,12 @@ pub struct Response<M> {
     pub copy: Option<String>,
     /// The clipboard's text is wanted (it comes back as `Input::Paste`).
     pub paste: bool,
+    /// Text just selected with the mouse: the primary selection
+    /// (`Window::select`), which a middle click pastes anywhere.
+    pub select: Option<String>,
+    /// The primary selection's text is wanted, a middle click on an editable
+    /// field (it comes back as `Input::Paste`, at the caret put there).
+    pub paste_primary: bool,
     /// Look at the pointer again after this (a scroll bar waiting to widen):
     /// the runner repeats its last move then.
     pub recheck: Option<std::time::Duration>,
@@ -49,6 +55,8 @@ impl<M> Default for Response<M> {
             used: false,
             copy: None,
             paste: false,
+            select: None,
+            paste_primary: false,
             recheck: None,
         }
     }
@@ -1534,6 +1542,51 @@ impl<M: Clone> Ui<M> {
     }
 
     /// The byte offset in field `i`'s text nearest to `x` on the screen.
+    /// The selected text of field or text area `id`, for the primary
+    /// selection: none when nothing is selected, and never a secret's.
+    fn primary_text(&self, id: Id) -> Option<String> {
+        if let Some(doc) = self.area_doc(id) {
+            let text = doc.borrow().selected_text();
+            return (!text.is_empty()).then_some(text);
+        }
+        let i = self.index(id)?;
+        if !matches!(self.nodes[i].what, What::Field { secret: false, .. }) {
+            return None;
+        }
+        let f = self.fields.get(&id)?;
+        let (a, b) = (f.caret.min(f.anchor), f.caret.max(f.anchor));
+        (a < b && b <= f.text.len()).then(|| f.text[a..b].to_string())
+    }
+
+    /// A middle click: on an editable field or a text area, the caret goes
+    /// under the pointer and the primary selection is asked for.
+    fn middle_paste(&mut self, x: f32, y: f32, r: &mut Response<M>) {
+        let Some(id) = self.target(x, y) else { return };
+        let Some(i) = self.index(id) else { return };
+        match &self.nodes[i].what {
+            What::Field { on_input: Some(_), .. } => {
+                let at = self.field_offset(i, x);
+                if let Some(f) = self.fields.get_mut(&id) {
+                    f.caret = at;
+                    f.anchor = at;
+                }
+            }
+            What::Area { doc, .. } => {
+                let doc = doc.clone();
+                let e = doc.borrow_mut().press(x, y, 1, false);
+                if e.used {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        self.focus = Some(id);
+        self.caret_moved();
+        r.paste_primary = true;
+        r.redraw = true;
+        r.used = true;
+    }
+
     fn field_offset(&self, i: usize, x: f32) -> usize {
         let Some(f) = self.fields.get(&self.nodes[i].id) else { return 0 };
         let local = x - (self.shown(i).x + FIELD_PAD_H) + f.shift;
@@ -2072,7 +2125,19 @@ impl<M: Clone> Ui<M> {
                     r.used = true;
                 }
             }
+            // A middle click on an editable field or text area: the caret goes
+            // there and the primary selection is pasted at it.
+            Input::Button { button: MouseButton::Middle, pressed: true, x, y, .. } if self.open.is_none() => {
+                self.middle_paste(x, y, &mut r);
+            }
             Input::Button { button: MouseButton::Left, pressed: false, x, y, .. } => {
+                // A drag that selected, or a double or triple click on a field:
+                // what is selected becomes the primary selection.
+                let selecting = matches!(self.drag, Some(Drag::Select { .. } | Drag::AreaSelect { .. }))
+                    || self.click.is_some_and(|(_, id, n)| n >= 2 && Some(id) == self.focus);
+                if selecting && let Some(text) = self.focus.and_then(|id| self.primary_text(id)) {
+                    r.select = Some(text);
+                }
                 match self.drag.take() {
                     Some(Drag::Slider { id, with: With::Pointer, .. }) => self.slider_release(id, &mut r),
                     Some(Drag::Drawing { id, with: With::Pointer }) => {

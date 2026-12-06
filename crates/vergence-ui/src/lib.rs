@@ -504,6 +504,8 @@ enum Command {
     Minimize,
     Copy(String),
     Paste,
+    Select(String),
+    PastePrimary,
     Timer(u64, Option<Instant>),
     Place(Place),
     /// Another window of the same program (bar milestone 1, step 4).
@@ -660,6 +662,21 @@ impl Window {
     /// there is any.
     pub fn paste(&mut self) {
         self.commands.push(Command::Paste);
+    }
+
+    /// The text the user just selected (with the mouse, or Shift and the
+    /// arrows) becomes the primary selection, which a middle click pastes
+    /// anywhere: in a Vergence session across every program (bus v61),
+    /// elsewhere within this one. Empty: what this window selected is
+    /// selected no more.
+    pub fn select(&mut self, text: &str) {
+        self.commands.push(Command::Select(text.to_string()));
+    }
+
+    /// Asks for the primary selection's text (a middle click); it arrives as
+    /// [`Input::Paste`], if there is any.
+    pub fn paste_primary(&mut self) {
+        self.commands.push(Command::PastePrimary);
     }
 
     /// Asks for [`App::timer`] to be called with `id` at `at` (at once if
@@ -1196,6 +1213,9 @@ struct Runner<'a> {
     offers: HashMap<u32, Vec<String>>,
     selection: Option<u32>,
     copied: Option<(u32, Arc<str>)>,
+    /// The primary selection: on this road it is this program's own (what
+    /// its windows last selected), not shared with other programs.
+    primary: Option<Arc<str>>,
     paste: Option<Paste>,
     /// The window that asked for the paste on its way in.
     paste_window: u32,
@@ -1363,6 +1383,7 @@ pub fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
         offers: HashMap::new(),
         selection: None,
         copied: None,
+        primary: None,
         paste: None,
         paste_window: 1,
         inbox: Vec::new(),
@@ -1658,6 +1679,12 @@ impl<'a> Runner<'a> {
                     }
                 }
                 Command::Paste => self.start_paste(id)?,
+                Command::Select(text) => self.primary = (!text.is_empty()).then(|| text.into()),
+                Command::PastePrimary => {
+                    if let Some(text) = &self.primary {
+                        self.inbox.push((id, Input::Paste(text.to_string())));
+                    }
+                }
                 Command::Timer(timer, at) => set_timer(&mut self.windows[i].timers, timer, at),
                 // Wayland lets no client place its window.
                 Command::Place(_) => {}

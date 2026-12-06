@@ -415,7 +415,7 @@ impl Terminal {
                         if s.selection.is_some_and(|sel| sel.range().is_none()) {
                             s.selection = None;
                         } else if let Some(text) = s.selection.and_then(|sel| sel.text(&s.grid)) {
-                            crate::pointer::set_primary(&text);
+                            window.select(&text);
                         }
                     }
                     window.redraw();
