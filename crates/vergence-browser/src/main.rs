@@ -291,10 +291,11 @@ struct Navigate {
     /// worked out in view, and given to the server for the tab in front
     /// (Bar::Tabs' accent), so the tab and the toolbar are one color.
     page_tone: Cell<Option<u32>>,
-    /// The toolbar's tones as last drawn (None: the gray), and a fade from
-    /// them under way: the tones faded from, the tab it is for, when it began.
+    /// The toolbar's tones as last drawn (None: the gray) and the tab they
+    /// were for, and a fade under way: from, to, the tab, when it began.
     drawn_tones: Cell<Option<Tones>>,
-    fade: Cell<Option<(Option<Tones>, u32, std::time::Instant)>>,
+    drawn_for: Cell<Option<u32>>,
+    fade: Cell<Option<Fade>>,
     /// The address field has the keyboard: it shows the whole address (else
     /// the site alone, as Safari's; navigate look milestone 1).
     address_focus: bool,
@@ -387,6 +388,7 @@ impl Navigate {
             site_panel: false,
             page_tone: Cell::new(None),
             drawn_tones: Cell::new(None),
+            drawn_for: Cell::new(None),
             fade: Cell::new(None),
             size: (0.0, 0.0),
             load: LoadLine::new(),
@@ -1645,6 +1647,15 @@ fn nav_toolbar(
 /// header, part of the page. The palette assigns the lightnesses (the light
 /// tone never under 0.62), so the toolbar's usual dark text and icons read
 /// on every page's tone; the deeper step gives way where it would not.
+/// A fade of the toolbar's tones, for one tab: from, to, when it began.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fade {
+    from: Option<Tones>,
+    to: Option<Tones>,
+    tab: u32,
+    at: std::time::Instant,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Tones {
     strip: vergence_scene::Color,
@@ -1684,10 +1695,6 @@ const GRAY_TONES: Tones = Tones {
     line: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
     tab: vergence_scene::Color::rgb(0xFA, 0xFA, 0xFB),
 };
-
-/// How often a fade to a page's new color is drawn (its length is the
-/// person's choice: Prefs::page_color_fade).
-const FADE_STEP: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// The tones of a page's color, mixed by `level` from `ground` (the
 /// toolbar's own color, the accent's: [`accent_ground`]); a page with no
@@ -1786,8 +1793,6 @@ mod timer {
     pub const WARNING: u64 = 4;
     /// Tabs long in back looked at, to unload their pages.
     pub const UNLOAD: u64 = 5;
-    /// A step of the toolbar's fade to a page's new color.
-    pub const FADE: u64 = 6;
 }
 
 /// A tab in back this long has its page unloaded (not while it plays sound
@@ -2794,21 +2799,40 @@ impl Program for Navigate {
             let page = (!tab.start && tab.refused.is_none()).then_some(facts.page_color).flatten();
             page_tones(page, self.prefs.page_color_strength(), accent_ground(t.accent))
         });
-        // Partway through a fade to them (for the tab in front still).
-        let tones = match self.fade.get() {
-            // Nothing to fade (the color stayed): the fade ends here.
-            Some((from, ..)) if from == tones => {
-                self.fade.set(None);
-                tones
-            }
-            Some((from, tab, at)) if tab == self.front && at.elapsed() < self.prefs.page_color_fade() => {
+        // Faded to at the person's speed, never jumped to (subtle: not to
+        // draw the eye): a new page, its first color, a look again once
+        // scrolled. A fade starts only when where it is going changes: a
+        // page tells its color again and again while it loads, and each
+        // telling starting it over (at the ease's slow start) held the
+        // toolbar nearly still. Another tab chosen is at once: its toolbar
+        // should match it.
+        let target = tones;
+        let drawn = self.drawn_tones.get();
+        let mut fade = self.fade.get().filter(|f| f.tab == self.front);
+        if fade.map_or(drawn, |f| f.to) != target {
+            let now = std::time::Instant::now();
+            fade = (self.drawn_for.get() == Some(self.front)).then_some(Fade {
+                from: drawn,
+                to: target,
+                tab: self.front,
+                at: now,
+            });
+        }
+        let fade_for = self.prefs.page_color_fade();
+        let tones = match fade {
+            Some(f) if f.from != f.to && f.at.elapsed() < fade_for => {
                 // Eased in and out along a half cosine: no step at either end.
-                let k = at.elapsed().as_secs_f64() / self.prefs.page_color_fade().as_secs_f64();
+                let k = f.at.elapsed().as_secs_f64() / fade_for.as_secs_f64();
                 let eased = (1.0 - (std::f64::consts::PI * k).cos()) / 2.0;
-                Some(Tones::between(from.unwrap_or(GRAY_TONES), tones.unwrap_or(GRAY_TONES), eased))
+                Some(Tones::between(f.from.unwrap_or(GRAY_TONES), target.unwrap_or(GRAY_TONES), eased))
             }
-            _ => tones,
+            _ => {
+                fade = None;
+                target
+            }
         };
+        self.fade.set(fade);
+        self.drawn_for.set(Some(self.front));
         self.drawn_tones.set(tones);
         self.page_tone.set(tones.map(|x| (x.tab.r as u32) << 16 | (x.tab.g as u32) << 8 | x.tab.b as u32));
         let address = panel(
@@ -3071,15 +3095,6 @@ impl Program for Navigate {
 
     /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
-        if id == timer::FADE {
-            match self.fade.get() {
-                Some((.., at)) if at.elapsed() < self.prefs.page_color_fade() => {
-                    window.wake_after(timer::FADE, FADE_STEP)
-                }
-                _ => self.fade.set(None),
-            }
-            return true;
-        }
         if id == timer::UNLOAD {
             self.unload_armed = false;
             self.look_to_unload();
@@ -3129,9 +3144,10 @@ impl Program for Navigate {
     }
 
     fn animating(&self) -> bool {
-        // The load line; the fullscreen notice's time; a permission bar's
+        // The load line; Mood Lighting's fade; the fullscreen notice's time; a permission bar's
         // Allow coming alive.
         self.load.moving(std::time::Instant::now())
+            || self.fade.get().is_some_and(|f| f.at.elapsed() < self.prefs.page_color_fade())
             || self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE)
             || self.front_tab().and_then(|t| t.asks.first()).is_some_and(|a| a.at.elapsed() < ALLOW_AFTER)
     }
@@ -3327,7 +3343,6 @@ impl Navigate {
         let mut unload = Vec::new();
         let mut to_start = Vec::new();
         let front = self.front;
-        let mut refaded = false;
         // The front tab's page refused for its certificate: its address shown.
         let mut refused_address = None;
         // Lines chosen in pages' menus, and Save As dialogs to open (after
@@ -3403,9 +3418,6 @@ impl Navigate {
                     // page shows its trails as they are now.
                     WebEvent::HistoryCleared if tab.start => tab.web.trails(""),
                     WebEvent::Address { uri, .. } => {
-                        // The toolbar's tones may change with it (the start
-                        // page's or a warning's for a page's): faded.
-                        refaded |= tab.id == front;
                         // Gone elsewhere: a refused page's warning goes.
                         if tab.refused.as_ref().is_some_and(|r| r.uri != uri) {
                             tab.refused = None;
@@ -3552,18 +3564,9 @@ impl Navigate {
                         let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                         tab.web.save_download(download, &path);
                     }
-                    // The page in front's color, its first or a look again
-                    // (scrolled): faded to at the person's speed, never
-                    // jumped to (subtle: not to draw the eye). Another tab
-                    // chosen is at once (its toolbar should match it).
-                    WebEvent::PageColor { .. } => refaded |= tab.id == front,
                     _ => {}
                 }
             }
-        }
-        if refaded {
-            self.fade.set(Some((self.drawn_tones.get(), front, std::time::Instant::now())));
-            window.wake_after(timer::FADE, FADE_STEP);
         }
         if let Some(uri) = refused_address {
             self.address = uri;
