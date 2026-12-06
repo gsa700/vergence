@@ -509,6 +509,9 @@ pub struct Gpu {
 }
 
 const EGL_PLATFORM_GBM_KHR: u32 = 0x31D7;
+/// gbm.h: 'AR24', and a buffer to render into.
+const GBM_FORMAT_ARGB8888: u32 = 0x3432_5241;
+const GBM_BO_USE_RENDERING: u32 = 1 << 2;
 
 fn open_lib(name: &str) -> Option<*mut c_void> {
     let c = CString::new(name).ok()?;
@@ -558,6 +561,9 @@ impl Gpu {
             unsafe { std::mem::transmute(sym(egl, "eglGetPlatformDisplay")?) };
         let destroy_device: unsafe extern "C" fn(GPointer) =
             unsafe { std::mem::transmute(sym(gbm, "gbm_device_destroy")?) };
+        let bo_create: unsafe extern "C" fn(GPointer, u32, u32, u32, u32) -> GPointer =
+            unsafe { std::mem::transmute(sym(gbm, "gbm_bo_create")?) };
+        let bo_destroy: unsafe extern "C" fn(GPointer) = unsafe { std::mem::transmute(sym(gbm, "gbm_bo_destroy")?) };
         for n in vergence_protocol::render_nodes() {
             let path = format!("/dev/dri/renderD{n}");
             let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
@@ -572,14 +578,33 @@ impl Gpu {
             }
             // SAFETY: a GBM device just made.
             let display = unsafe { get_platform_display(EGL_PLATFORM_GBM_KHR, device, std::ptr::null()) };
-            if !display.is_null() {
+            // A node can open and still not make buffers: a virtual GPU
+            // without 3D (virtio-gpu without virgl), where Mesa falls back to
+            // a software driver that needs dumb buffers on the card, which a
+            // session isn't allowed. WebKit would then draw nothing at all,
+            // so one small buffer of the kind its frames use is tried first.
+            // SAFETY: the device just made; the buffer, if made, let go at once.
+            let makes_buffers = !display.is_null()
+                && unsafe {
+                    let bo = bo_create(device, 64, 64, GBM_FORMAT_ARGB8888, GBM_BO_USE_RENDERING);
+                    if bo.is_null() {
+                        false
+                    } else {
+                        bo_destroy(bo);
+                        true
+                    }
+                };
+            if !display.is_null() && !makes_buffers {
+                eprintln!("vergence-web: {path}: the GPU can't make buffers; not drawing with it");
+            }
+            if makes_buffers {
                 return Some(Gpu {
                     egl_display: display,
                     render_node: CString::new(path).ok()?,
                     primary_node: primary_for(n),
                 });
             }
-            // No display on this node: its device and descriptor let go
+            // No display or no buffers on this node: its device and descriptor let go
             // before the next is tried.
             // SAFETY: the device just made, then the descriptor it was given.
             unsafe {
