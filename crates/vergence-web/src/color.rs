@@ -14,6 +14,15 @@
 //! page's own word for its color and wins. The sampled colors count toward a
 //! hue only as far as they cover the band: a white page with one blue button
 //! is a white page, not a blue one.
+//!
+//! A page with no theme-color is looked at as AlbumWall looks at a cover:
+//! the frame it shows, shrunk to [`GRID_W`] x [`GRID_H`] (on the GPU when
+//! the frame is there, a few hundred bytes read back; from the shared
+//! picture when WebKit draws on the processor), its photos and colored
+//! blocks counting as far as they cover it ([`content_analysis`]). The
+//! script asks again a moment after the page has loaded (pictures decoded)
+//! and once scrolling stops (`r`), so the color follows what is in view;
+//! the band is what is left when there is no frame to look at.
 
 use vergence_look::Rgb;
 use vergence_look::palette::{Analysis, Sample, analyze};
@@ -29,9 +38,21 @@ const ROWS: usize = 3;
 /// (a colored header across the top is about a third to two thirds of it).
 const FULL_COVER: f64 = 0.3;
 
+/// The frame looked at this small: about one point a 70 across a window.
+pub const GRID_W: u32 = 24;
+pub const GRID_H: u32 = 16;
+
+/// The share of the view that must hold color for its color to count fully
+/// (less than the band's: a photo in a column of text is the page's color),
+/// and the least that counts at all (an icon or a colored word is not).
+const FULL_COVER_CONTENT: f64 = 0.15;
+const LEAST_COVER_CONTENT: f64 = 0.04;
+
 /// Posts lines "t r g b" (the theme-color, if any) and "s r g b" (each point
-/// of the band, top row first). Errors are swallowed: a page that breaks the
-/// look simply gets no color.
+/// of the band, top row first). Without a theme-color it then posts "r" (look
+/// again) 800 ms on, and 300 ms after each scroll stops (a listener of its
+/// own world, set once a document). Errors are swallowed: a page that breaks
+/// the look simply gets no color.
 pub const SCRIPT: &str = r#"(()=>{try{
 const parse=s=>{const m=/rgba?\(([^)]+)\)/.exec(s||'');if(!m)return null;
 const p=m[1].split(/[\s,\/]+/).filter(Boolean).map(Number);return [p[0],p[1],p[2],p.length>3?p[3]:1]};
@@ -50,7 +71,121 @@ let px=ground.slice(0,3);for(const c of layers.reverse()){px=px.map((v,i)=>v*(1-
 return px.map(Math.round)};
 const w=innerWidth;
 for(const y of [6,24,48]){for(let i=0;i<16;i++){out.push('s '+bg(document.elementFromPoint((i+0.5)*w/16,y)).join(' '))}}
-window.webkit.messageHandlers.vergenceColor.postMessage(out.join('\n'))}catch(e){}})()"#;
+const post=t=>window.webkit.messageHandlers.vergenceColor.postMessage(t);
+post(out.join('\n'));
+if(out.length&&out[0][0]==='t')return;
+setTimeout(()=>post('r'),800);
+if(!window.__vergenceColor){window.__vergenceColor=1;let k=0;
+addEventListener('scroll',()=>{clearTimeout(k);k=setTimeout(()=>post('r'),300)},{capture:true,passive:true})}
+}catch(e){}})()"#;
+
+/// Whether the script's text asks only for another look at the frame.
+pub fn again(text: &str) -> bool {
+    text.trim() == "r"
+}
+
+/// The frame `shown` holds, shrunk to GRID_W x GRID_H (RGBA, rows from the
+/// top); None with no frame, or where the GPU cannot read its own.
+pub fn sample(shown: &mut crate::host::Shown) -> Option<Vec<u8>> {
+    if let Some(k) = &shown.gpu {
+        use std::os::fd::AsFd;
+        return GPU.with(|g| {
+            let mut g = g.borrow_mut();
+            let gpu = g.get_or_insert_with(|| vergence_render::Gpu::new().ok()).as_mut()?;
+            let planes: Vec<_> = k.planes.iter().map(|(fd, offset, stride)| (fd.as_fd(), *offset, *stride)).collect();
+            match gpu.sample_dmabuf(&planes, k.width, k.height, k.format, k.modifier, GRID_W, GRID_H) {
+                Ok(p) => Some(p.data),
+                Err(e) => {
+                    eprintln!("vergence-web: a page's colors: {e}");
+                    None
+                }
+            }
+        });
+    }
+    let (shm, w, h) = shown.picture.as_mut()?;
+    Some(shrink(shm.bytes(), *w, *h))
+}
+
+thread_local! {
+    /// A renderer of our own for looking at frames, made at the first look
+    /// (None: there is no GPU to look with, and it is not tried again).
+    static GPU: std::cell::RefCell<Option<Option<vergence_render::Gpu>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A processor frame (B, G, R, A bytes a pixel, `w` x `h`, rows packed)
+/// shrunk to GRID_W x GRID_H RGBA, each the mean of up to 8 x 8 of its
+/// pixels (as the GPU's look takes).
+pub fn shrink(bgra: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let (gw, gh) = (GRID_W as usize, GRID_H as usize);
+    let mut out = vec![255u8; gw * gh * 4];
+    if w == 0 || h == 0 || bgra.len() < w * h * 4 {
+        return out;
+    }
+    for gy in 0..gh {
+        for gx in 0..gw {
+            let mut sum = [0u32; 3];
+            let mut n = 0u32;
+            for j in 0..8 {
+                let y = ((gy * 8 + j) * h + h / 2) / (gh * 8);
+                for i in 0..8 {
+                    let x = ((gx * 8 + i) * w + w / 2) / (gw * 8);
+                    let p = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+                    sum[0] += bgra[p + 2] as u32;
+                    sum[1] += bgra[p + 1] as u32;
+                    sum[2] += bgra[p] as u32;
+                    n += 1;
+                }
+            }
+            let o = (gy * gw + gx) * 4;
+            for c in 0..3 {
+                out[o + c] = ((sum[c] + n / 2) / n) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// A shrunk frame (GRID_W x GRID_H RGBA) as an analysis. AlbumWall's look
+/// at the colored part alone (the white and black around a picture are the
+/// page, not its color), its saturation as far as that part covers the
+/// view; under LEAST_COVER_CONTENT, no color.
+pub fn content_analysis(rgba: &[u8]) -> Option<PageColor> {
+    let n = (GRID_W * GRID_H) as usize;
+    if rgba.len() < n * 4 {
+        return None;
+    }
+    let all = &rgba[..n * 4];
+    let colored: Vec<u8> = all.as_chunks::<4>().0.iter().filter(|p| has_color(p)).flatten().copied().collect();
+    let share = colored.len() as f64 / all.len() as f64;
+    if share < LEAST_COVER_CONTENT {
+        let mut a = analyze(&Sample { width: GRID_W as usize, height: GRID_H as usize, rgba: all });
+        a.saturation = 0.0;
+        return Some(PageColor { analysis: a, theme: false });
+    }
+    let mut a = analyze(&Sample { width: colored.len() / 4, height: 1, rgba: &colored });
+    a.saturation *= (share / FULL_COVER_CONTENT).min(1.0);
+    // Its middle lightness, not its brightest quarter's: shrunk, a
+    // picture's edge is mixed with the white around it, and those paler
+    // points would make every picture's tone pale.
+    let mut l: Vec<f64> =
+        colored.as_chunks::<4>().0.iter().map(|p| vergence_look::palette::to_hsl(Rgb(p[0], p[1], p[2])).2).collect();
+    l.sort_by(f64::total_cmp);
+    a.highlight = l[l.len() / 2];
+    Some(PageColor { analysis: a, theme: false })
+}
+
+/// A pixel with a color of its own (not white, gray or black).
+fn has_color(p: &[u8; 4]) -> bool {
+    let (_, s, l) = vergence_look::palette::to_hsl(Rgb(p[0], p[1], p[2]));
+    s * (1.0 - (2.0 * l - 1.0).abs()) > 0.05
+}
+
+/// The share of RGBA pixels with a color of their own.
+fn colored_share(rgba: &[u8]) -> f64 {
+    let px = rgba.as_chunks::<4>().0;
+    px.iter().filter(|p| has_color(p)).count() as f64 / px.len().max(1) as f64
+}
 
 /// What a page's color comes to: the analysis, and whether it was the
 /// page's theme-color.
@@ -87,16 +222,7 @@ pub fn analysis(text: &str) -> Option<PageColor> {
     }
     let mut a = analyze(&Sample { width: ACROSS.min(n), height: n.div_ceil(ACROSS), rgba: &band });
     // Only as much color as covers the band.
-    let colored = band
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|p| {
-            let (_, s, l) = vergence_look::palette::to_hsl(Rgb(p[0], p[1], p[2]));
-            s * (1.0 - (2.0 * l - 1.0).abs()) > 0.05
-        })
-        .count();
-    a.saturation *= (colored as f64 / n as f64 / FULL_COVER).min(1.0);
+    a.saturation *= (colored_share(&band) / FULL_COVER).min(1.0);
     Some(PageColor { analysis: a, theme: false })
 }
 
@@ -133,6 +259,65 @@ mod tests {
         lines[3] = "s 29 95 180".into();
         let button = analysis(&lines.join("\n")).unwrap();
         assert!(button.analysis.saturation < 0.1, "{}", button.analysis.saturation);
+    }
+
+    /// A frame of `w` x `h` BGRA: `top` rows of one color, white below.
+    fn frame(w: u32, h: u32, top: u32, bgr: [u8; 3]) -> Vec<u8> {
+        let mut f = Vec::new();
+        for y in 0..h {
+            for _ in 0..w {
+                f.extend_from_slice(&if y < top { [bgr[0], bgr[1], bgr[2], 255] } else { [255, 255, 255, 255] });
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn a_frame_shrinks_the_right_way_up() {
+        // A teal top fifth (B, G, R in the frame's bytes).
+        let s = shrink(&frame(480, 320, 64, [90, 92, 31]), 480, 320);
+        assert_eq!(s.len(), (GRID_W * GRID_H * 4) as usize);
+        assert_eq!(&s[..3], &[31, 92, 90]);
+        let last = s.len() - 4;
+        assert_eq!(&s[last..last + 3], &[255, 255, 255]);
+        // Nothing to look at: white, not a fault.
+        assert!(shrink(&[], 0, 0).iter().all(|&v| v == 255));
+        assert!(shrink(&[1, 2, 3], 480, 320).iter().all(|&v| v == 255));
+    }
+
+    #[test]
+    fn a_photo_in_view_colors_the_page_and_text_does_not() {
+        // A fifth of the view a deep blue photo: the page's color, fully.
+        let photo = content_analysis(&shrink(&frame(480, 320, 64, [160, 70, 20]), 480, 320)).unwrap();
+        assert!(!photo.theme);
+        assert!(photo.analysis.saturation > 0.4, "{}", photo.analysis.saturation);
+        assert!((photo.analysis.hue - 218.6).abs() < 3.0, "{}", photo.analysis.hue);
+        // Black lines of text on white: no color.
+        let mut text = frame(480, 320, 0, [0, 0, 0]);
+        for y in (0..320).step_by(6) {
+            for x in 40..440 {
+                let p = (y * 480 + x) * 4;
+                text[p..p + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+        let t = content_analysis(&shrink(&text, 480, 320)).unwrap();
+        assert!(t.analysis.saturation <= 0.02, "{}", t.analysis.saturation);
+        assert!(content_analysis(&[0; 12]).is_none());
+        // One small green mark on white (an icon): no color.
+        let mut mark = frame(480, 320, 0, [0, 0, 0]);
+        for y in 100..120 {
+            for x in 0..20 {
+                let p = (y * 480 + x) * 4;
+                mark[p..p + 3].copy_from_slice(&[0, 255, 0]);
+            }
+        }
+        let m = content_analysis(&shrink(&mark, 480, 320)).unwrap();
+        assert_eq!(m.analysis.saturation, 0.0);
+        // A tenth of the view teal: teal, as strong as two thirds of full.
+        let band = content_analysis(&shrink(&frame(480, 320, 32, [90, 92, 31]), 480, 320)).unwrap();
+        assert!((band.analysis.hue - 179.0).abs() < 3.0, "{}", band.analysis.hue);
+        assert!(band.analysis.saturation > 0.3, "{}", band.analysis.saturation);
+        assert!(again("r") && again(" r\n") && !again("t 1 2 3"));
     }
 
     #[test]

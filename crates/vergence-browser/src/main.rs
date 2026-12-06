@@ -237,6 +237,9 @@ struct Tab {
     /// The page it was going to, refused for its certificate: a warning
     /// shows in its place until the person goes back or accepts it.
     refused: Option<Refused>,
+    /// A color has come for the page it shows: another for the same page is
+    /// a look again (scrolled), faded to.
+    colored: bool,
     /// Downloads asked for from the page's menu, by address and when: to
     /// be saved where the person says (Save As), or read in Edit (a source);
     /// and the downloads of sources under way.
@@ -291,6 +294,10 @@ struct Navigate {
     /// worked out in view, and given to the server for the tab in front
     /// (Bar::Tabs' accent), so the tab and the toolbar are one color.
     page_tone: Cell<Option<u32>>,
+    /// The toolbar's tones as last drawn (None: the gray), and a fade from
+    /// them under way: the tones faded from, the tab it is for, when it began.
+    drawn_tones: Cell<Option<Tones>>,
+    fade: Cell<Option<(Option<Tones>, u32, std::time::Instant)>>,
     /// The address field has the keyboard: it shows the whole address (else
     /// the site alone, as Safari's; navigate look milestone 1).
     address_focus: bool,
@@ -382,6 +389,8 @@ impl Navigate {
             address_focus: false,
             site_panel: false,
             page_tone: Cell::new(None),
+            drawn_tones: Cell::new(None),
+            fade: Cell::new(None),
             size: (0.0, 0.0),
             throb: Throb::Still,
             top: Cell::new(0.0),
@@ -563,6 +572,7 @@ impl Navigate {
             dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
             downloads: Vec::new(),
             refused: None,
+            colored: false,
             wanted: Vec::new(),
             sources: Vec::new(),
             page_host: String::new(),
@@ -1640,7 +1650,42 @@ struct Tones {
     marks: vergence_scene::Color,
     /// The hairline under the bookmarks bar, where the page begins.
     line: vergence_scene::Color,
+    /// The tab in front (the server's bar): the strip's tone.
+    tab: vergence_scene::Color,
 }
+
+impl Tones {
+    /// From `a` to `b` by `k` (0 to 1).
+    fn between(a: Tones, b: Tones, k: f64) -> Tones {
+        let k = k.clamp(0.0, 1.0);
+        let m = |x: vergence_scene::Color, y: vergence_scene::Color| {
+            let c = |p: u8, q: u8| (p as f64 + (q as f64 - p as f64) * k).round() as u8;
+            vergence_scene::Color::rgb(c(x.r, y.r), c(x.g, y.g), c(x.b, y.b))
+        };
+        Tones {
+            strip: m(a.strip, b.strip),
+            field: m(a.field, b.field),
+            marks: m(a.marks, b.marks),
+            line: m(a.line, b.line),
+            tab: m(a.tab, b.tab),
+        }
+    }
+}
+
+/// The toolbar with no page color, as tones (to fade from or to): the gray
+/// strip and bookmarks bar, the near-white field, the server's own front
+/// tab (#FAFAFB).
+const GRAY_TONES: Tones = Tones {
+    strip: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
+    field: vergence_scene::Color::rgb(0xF8, 0xF9, 0xFB),
+    marks: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
+    line: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
+    tab: vergence_scene::Color::rgb(0xFA, 0xFA, 0xFB),
+};
+
+/// A fade to a page's new color: its length, and how often it is drawn.
+const FADE_TIME: std::time::Duration = std::time::Duration::from_millis(400);
+const FADE_STEP: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// The tones of a page's color; None for no color (a white or gray page:
 /// AlbumWall's warm neutral would tint every plain page; the gray stays).
@@ -1663,6 +1708,7 @@ fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64) -> Option<
         field: color(mix(strip, Rgb(255, 255, 255), 0.62)),
         marks: color(marks),
         line: color(mix(marks, black, 0.18)),
+        tab: color(strip),
     })
 }
 
@@ -1719,6 +1765,8 @@ mod timer {
     pub const WARNING: u64 = 4;
     /// Tabs long in back looked at, to unload their pages.
     pub const UNLOAD: u64 = 5;
+    /// A step of the toolbar's fade to a page's new color.
+    pub const FADE: u64 = 6;
 }
 
 /// A tab in back this long has its page unloaded (not while it plays sound
@@ -2708,7 +2756,21 @@ impl Program for Navigate {
             .front_tab()
             .filter(|tab| !t.dark && !tab.start && tab.refused.is_none())
             .and_then(|_| page_tones(facts.page_color, self.prefs.page_color_strength()));
-        self.page_tone.set(tones.map(|x| (x.strip.r as u32) << 16 | (x.strip.g as u32) << 8 | x.strip.b as u32));
+        // Partway through a fade to them (for the tab in front still).
+        let tones = match self.fade.get() {
+            // Nothing to fade (the color stayed): the fade ends here.
+            Some((from, ..)) if from == tones => {
+                self.fade.set(None);
+                tones
+            }
+            Some((from, tab, at)) if tab == self.front && at.elapsed() < FADE_TIME => {
+                let k = at.elapsed().as_secs_f64() / FADE_TIME.as_secs_f64();
+                Some(Tones::between(from.unwrap_or(GRAY_TONES), tones.unwrap_or(GRAY_TONES), k * k * (3.0 - 2.0 * k)))
+            }
+            _ => tones,
+        };
+        self.drawn_tones.set(tones);
+        self.page_tone.set(tones.map(|x| (x.tab.r as u32) << 16 | (x.tab.g as u32) << 8 | x.tab.b as u32));
         let address = panel(
             row(vec![
                 site_icon(facts.security, self.site_panel),
@@ -2963,6 +3025,13 @@ impl Program for Navigate {
 
     /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
+        if id == timer::FADE {
+            match self.fade.get() {
+                Some((.., at)) if at.elapsed() < FADE_TIME => window.wake_after(timer::FADE, FADE_STEP),
+                _ => self.fade.set(None),
+            }
+            return true;
+        }
         if id == timer::UNLOAD {
             self.unload_armed = false;
             self.look_to_unload();
@@ -3210,6 +3279,7 @@ impl Navigate {
         let mut unload = Vec::new();
         let mut to_start = Vec::new();
         let front = self.front;
+        let mut refaded = false;
         // The front tab's page refused for its certificate: its address shown.
         let mut refused_address = None;
         // Lines chosen in pages' menus, and Save As dialogs to open (after
@@ -3285,6 +3355,7 @@ impl Navigate {
                     // page shows its trails as they are now.
                     WebEvent::HistoryCleared if tab.start => tab.web.trails(""),
                     WebEvent::Address { uri, .. } => {
+                        tab.colored = false;
                         // Gone elsewhere: a refused page's warning goes.
                         if tab.refused.as_ref().is_some_and(|r| r.uri != uri) {
                             tab.refused = None;
@@ -3431,9 +3502,22 @@ impl Navigate {
                         let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                         tab.web.save_download(download, &path);
                     }
+                    // A look again at the page in front (scrolled): faded
+                    // to, not jumped to. A page's first color, or a tab's
+                    // in back, is at once.
+                    WebEvent::PageColor { theme, .. } => {
+                        if tab.id == front && tab.colored && !theme {
+                            refaded = true;
+                        }
+                        tab.colored = true;
+                    }
                     _ => {}
                 }
             }
+        }
+        if refaded {
+            self.fade.set(Some((self.drawn_tones.get(), front, std::time::Instant::now())));
+            window.wake_after(timer::FADE, FADE_STEP);
         }
         if let Some(uri) = refused_address {
             self.address = uri;

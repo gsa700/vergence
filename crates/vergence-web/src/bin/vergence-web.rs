@@ -124,6 +124,8 @@ struct View {
     collapsed_at_load: bool,
     /// The page-color script run since its page loaded (color.rs: once a load).
     colored_at_load: bool,
+    /// The frame it shows now (its host keeps it), for the page's color.
+    shown: Rc<RefCell<vergence_web::host::Shown>>,
     /// The host of the page it shows (for forgetting a site's data once its
     /// last page is gone).
     host: String,
@@ -481,7 +483,9 @@ impl Service {
             self.next_window = self.next_window.wrapping_add(1).max(1);
             let window = self.next_window;
             let manager = if policy.protection { Manager::new().ok() } else { None };
-            let web = self.platform.web_view(Box::new(ServerHost::new(self.server.clone(), window)), manager.as_ref());
+            let shown = Rc::new(RefCell::new(vergence_web::host::Shown::default()));
+            let host = ServerHost::new(self.server.clone(), window).with_shown(shown.clone());
+            let web = self.platform.web_view(Box::new(host), manager.as_ref());
             web.set_scripts(policy.scripts);
             vergence_web::scriptlets::manage(web.id(), manager.as_ref().map(Manager::raw));
             self.views.insert(
@@ -502,6 +506,7 @@ impl Service {
                     blocked_urls: Vec::new(),
                     collapsed_at_load: false,
                     colored_at_load: false,
+                    shown,
                     host: String::new(),
                     trails: policy.trails,
                     trail: None,
@@ -2162,7 +2167,19 @@ impl Service {
                 }
                 Change::Fullscreen(_, on) => out.push((program, WebEvent::Fullscreen { view, on })),
                 Change::PageColor(_, text) => {
-                    if let Some(c) = vergence_web::color::analysis(&text) {
+                    // The theme-color as told; else the frame in view, as
+                    // AlbumWall looks at a cover; else the band the script
+                    // read (no frame to look at). A look again is the frame
+                    // alone.
+                    use vergence_web::color;
+                    let posted = if color::again(&text) { None } else { color::analysis(&text) };
+                    let c = match posted {
+                        Some(c) if c.theme => Some(c),
+                        _ => color::sample(&mut v.shown.borrow_mut())
+                            .and_then(|px| color::content_analysis(&px))
+                            .or(posted),
+                    };
+                    if let Some(c) = c {
                         let a = c.analysis;
                         out.push((
                             program,

@@ -70,6 +70,22 @@ pub struct PageColor {
     pub theme: bool,
 }
 
+impl PageColor {
+    /// Close enough to `other` that a toolbar shaded by one would hardly
+    /// change for the other: both from the content (a theme-color is never
+    /// near), hues within 18 degrees (or both without color), saturations
+    /// within 0.08, highlights within 0.06.
+    pub fn near(&self, other: &PageColor) -> bool {
+        if self.theme || other.theme {
+            return false;
+        }
+        let gray = |c: &PageColor| c.saturation <= 0.02;
+        let d = (self.hue - other.hue).rem_euclid(360.0);
+        let hue = d.min(360.0 - d) <= 18.0 || (gray(self) && gray(other));
+        hue && (self.saturation - other.saturation).abs() <= 0.08 && (self.highlight - other.highlight).abs() <= 0.06
+    }
+}
+
 /// What a page told last, kept for the program to read at any time.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
@@ -930,8 +946,13 @@ impl WebView {
                     })
                 }
                 WebEvent::PageColor { hue, saturation, highlight, theme, .. } => {
-                    f.page_color =
-                        Some(PageColor { hue: *hue, saturation: *saturation, highlight: *highlight, theme: *theme })
+                    let c = PageColor { hue: *hue, saturation: *saturation, highlight: *highlight, theme: *theme };
+                    // A look at the content close to the last one leaves it:
+                    // scrolling through a page does not make its color
+                    // wander.
+                    if !f.page_color.is_some_and(|old| old.near(&c)) {
+                        f.page_color = Some(c);
+                    }
                 }
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
                 WebEvent::Site { site, protection, keep, permissions, autoplay, .. } => {
@@ -1027,6 +1048,17 @@ pub(crate) fn list_lines(items: &[SelectItem], base: u32) -> Vec<vergence_ui::Me
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_color_near_the_last_leaves_it() {
+        use super::PageColor;
+        let c = |hue, saturation, theme| PageColor { hue, saturation, highlight: 0.7, theme };
+        assert!(c(355.0, 0.5, false).near(&c(8.0, 0.45, false)), "across red, close");
+        assert!(!c(200.0, 0.5, false).near(&c(230.0, 0.5, false)), "a hue apart");
+        assert!(!c(200.0, 0.5, false).near(&c(200.0, 0.3, false)), "duller");
+        assert!(c(10.0, 0.0, false).near(&c(250.0, 0.01, false)), "both gray");
+        assert!(!c(200.0, 0.5, true).near(&c(200.0, 0.5, false)), "a theme-color always wins");
+    }
+
     use super::*;
 
     #[test]

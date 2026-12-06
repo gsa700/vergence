@@ -17,12 +17,32 @@ use vergence_protocol::{
 
 use crate::{Frame, GpuFrame, Host, WebView};
 
+/// The frame a view shows now, kept for a look at its colors (color.rs:
+/// Navigate's page color, from the page as shown): the picture in shared
+/// memory WebKit's processor frames are copied into, or its GPU frame's
+/// planes (each a descriptor of our own, its offset and stride; the
+/// compression's planes beside the picture's), size, format and modifier.
+/// Only the last: nothing piles up.
+#[derive(Default)]
+pub struct Shown {
+    pub picture: Option<(ShmFile, u32, u32)>,
+    pub gpu: Option<KeptFrame>,
+}
+
+pub struct KeptFrame {
+    pub planes: Vec<(std::os::fd::OwnedFd, u32, u32)>,
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub modifier: u64,
+}
+
 /// A native window (or a region joined as one) WebKit draws into: its
 /// picture, and the connection to send it on.
 pub struct ServerHost {
     client: Rc<RefCell<Client>>,
     window: u32,
-    picture: Option<(ShmFile, u32, u32)>,
+    shown: Rc<RefCell<Shown>>,
     /// What the pointer last looked like over the page (cursor-shape numbers).
     cursor: u16,
 }
@@ -73,23 +93,31 @@ impl Host for NoHost {
 
 impl ServerHost {
     pub fn new(client: Rc<RefCell<Client>>, window: u32) -> ServerHost {
-        ServerHost { client, window, picture: None, cursor: 1 }
+        ServerHost { client, window, shown: Rc::default(), cursor: 1 }
+    }
+
+    /// Its frames kept in `shown` (shared with whoever looks at them).
+    pub fn with_shown(mut self, shown: Rc<RefCell<Shown>>) -> ServerHost {
+        self.shown = shown;
+        self
     }
 }
 
 impl Host for ServerHost {
     fn frame(&mut self, f: Frame) {
         let size = f.width as usize * f.height as usize * 4;
-        if self.picture.as_ref().is_none_or(|(_, w, h)| (*w, *h) != (f.width, f.height)) {
+        let mut shown = self.shown.borrow_mut();
+        shown.gpu = None;
+        if shown.picture.as_ref().is_none_or(|(_, w, h)| (*w, *h) != (f.width, f.height)) {
             match ShmFile::new(size) {
-                Ok(shm) => self.picture = Some((shm, f.width, f.height)),
+                Ok(shm) => shown.picture = Some((shm, f.width, f.height)),
                 Err(e) => {
                     eprintln!("vergence-web: shared memory: {e}");
                     return;
                 }
             }
         }
-        let Some((shm, w, h)) = self.picture.as_mut() else { return };
+        let Some((shm, w, h)) = shown.picture.as_mut() else { return };
         let row = *w as usize * 4;
         let dst = shm.bytes();
         for y in 0..*h as usize {
@@ -123,8 +151,19 @@ impl Host for ServerHost {
             let Ok(own) = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned() else { return };
             planes.push(Plane { fd: Fd(std::sync::Arc::new(own)), offset, stride });
         }
-        // The picture is the GPU buffer itself: no shared memory now.
-        self.picture = None;
+        // The picture is the GPU buffer itself: no shared memory now. It is
+        // kept for a look at its colors (descriptors of our own: the
+        // message's go with the message).
+        let kept: Option<Vec<_>> =
+            planes.iter().map(|p| p.fd.0.try_clone().ok().map(|fd| (fd, p.offset, p.stride))).collect();
+        let kept = kept.map(|planes| KeptFrame {
+            planes,
+            width: f.width,
+            height: f.height,
+            format: f.format,
+            modifier: f.modifier,
+        });
+        *self.shown.borrow_mut() = Shown { picture: None, gpu: kept };
         let damage = f.damage.iter().map(|&(x, y, w, h)| Damage { x, y, w, h }).collect();
         let buffer =
             Buffer::Dmabuf { planes, width: f.width, height: f.height, format: f.format, modifier: f.modifier };

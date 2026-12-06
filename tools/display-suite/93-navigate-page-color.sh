@@ -3,7 +3,9 @@
 # bar takes a cover's) and gives it to the server for the tab in front, so
 # the tab and the toolbar are one color, the bookmarks bar a deeper step of
 # it above a hairline: a page's theme-color, a colored band
-# across a page's top, and a plain white page keeping the gray strip; and
+# across a page's top, and a plain white page keeping the gray strip; a
+# page with no theme-color colored by what is in view (a picture), and
+# again, faded to, once scrolled to another; and
 # with the setting turned off in Settings > Pages, the gray at once, and the
 # choice kept.
 # Skipped where WebKit is not installed.
@@ -90,6 +92,29 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     s=$(shot MEM-1 plain)
     st=$(strip "$s")
     check "$(yes_if "near '$st' '197 202 211'")" "a plain white page: the gray strip ($st)"
+
+    # Its content's color: an orange picture in view; scrolled to the
+    # bottom, a green one.
+    vctl pointer $((x + 120)) $((oy + 190)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; vctl release left >/dev/null
+    check "$(yes_if 'titled "color content — Navigate"')" "a page with no theme-color ($(nav_title))"
+    sleep 1.8
+    s=$(shot MEM-1 content)
+    st=$(strip "$s") tb=$(tab "$s")
+    set -- $st
+    check "$(yes_if "[ ${1:-0} -gt $(( ${3:-0} + 30 )) ] && [ ${1:-0} -gt $(( ${2:-0} + 10 )) ]")" "its orange picture in view: the toolbar orange ($st)"
+    check "$(yes_if "near '$tb' '$st'")" "and the tab in front ($tb)"
+    vctl pointer $((x + 700)) $((oy + 600)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.2
+    n=0; while [ $n -lt 6 ]; do vctl key Page_Down >/dev/null; n=$((n + 1)); done
+    sleep 1.8
+    s=$(shot MEM-1 scrolled)
+    st=$(strip "$s") tb=$(tab "$s")
+    set -- $st
+    check "$(yes_if "[ ${2:-0} -gt $(( ${1:-0} + 15 )) ] && [ ${2:-0} -gt $(( ${3:-0} + 10 )) ]")" "scrolled to the green picture: the toolbar green ($st)"
+    check "$(yes_if "near '$tb' '$st'")" "and the tab in front with it ($tb)"
+    vctl act "$(nav_line | cut -d' ' -f1)" "$(node 'button "Back"')" press >/dev/null
+    titled "color plain — Navigate"
 
     # Back to the theme-color page, then the setting: its switch and its
     # strength in Settings > Pages; turned off, the toolbar gray at once.

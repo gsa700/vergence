@@ -773,14 +773,161 @@ impl Gpu {
         if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize {
             return Err(GpuError::Render(RenderError::Size));
         }
-        const VERTEX_PASS: &str = "#version 100\nattribute vec2 pos;\nvarying vec2 v_coords;\nvoid main() {\n    v_coords = pos;\n    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);\n}\n";
-        let fragment = fragment.replace("//_DEFINES_", "");
         // SAFETY: EGL and GL calls on this renderer's own context, made current
-        // here; every pointer outlives its call; what is made is released.
+        // here; the picture outlives the upload; the texture is released.
         unsafe {
             if (self.egl.eglMakeCurrent)(self.display, std::ptr::null_mut(), std::ptr::null_mut(), self.context) == 0 {
                 return Err(GpuError::Egl("eglMakeCurrent", (self.egl.eglGetError)()));
             }
+            let gl = &self.gl;
+            let mut texture = 0u32;
+            (gl.glGenTextures)(1, &mut texture);
+            (gl.glActiveTexture)(gl::GL_TEXTURE0);
+            (gl.glBindTexture)(gl::GL_TEXTURE_2D, texture);
+            for (name, value) in [
+                (gl::GL_TEXTURE_MIN_FILTER, gl::GL_NEAREST),
+                (gl::GL_TEXTURE_MAG_FILTER, gl::GL_NEAREST),
+                (gl::GL_TEXTURE_WRAP_S, gl::GL_CLAMP_TO_EDGE),
+                (gl::GL_TEXTURE_WRAP_T, gl::GL_CLAMP_TO_EDGE),
+            ] {
+                (gl.glTexParameteri)(gl::GL_TEXTURE_2D, name, value as i32);
+            }
+            (gl.glPixelStorei)(gl::GL_UNPACK_ALIGNMENT, 1);
+            (gl.glTexImage2D)(
+                gl::GL_TEXTURE_2D,
+                0,
+                gl::GL_RGBA8 as i32,
+                w as i32,
+                h as i32,
+                0,
+                gl::GL_RGBA,
+                gl::GL_UNSIGNED_BYTE,
+                rgba.as_ptr() as *const c_void,
+            );
+            let out = self.pass(fragment, texture, w, h, uniforms);
+            (self.gl.glDeleteTextures)(1, &texture);
+            out
+        }
+    }
+
+    /// The pixels of a frame in GPU memory (a dmabuf: each plane's
+    /// descriptor, offset and stride, up to four; a compressed layout has
+    /// its compression's planes beside the picture's) shrunk to `out_w` x
+    /// `out_h`, each
+    /// pixel the mean of 8 x 8 points across its share of the frame, read
+    /// back rows from the top, opaque. For a picture's colors (Navigate's
+    /// page color): a few hundred bytes back, not the frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_dmabuf(
+        &mut self,
+        planes: &[(std::os::fd::BorrowedFd<'_>, u32, u32)],
+        width: u32,
+        height: u32,
+        format: u32,
+        modifier: u64,
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<Pixmap, GpuError> {
+        const SAMPLE: &str = "#version 100\nprecision mediump float;\nuniform sampler2D tex;\nuniform float alpha;\nuniform vec2 cell;\nvarying vec2 v_coords;\nvoid main() {\n    vec2 origin = v_coords - cell * 0.5;\n    vec3 sum = vec3(0.0);\n    for (int i = 0; i < 8; i++) {\n        for (int j = 0; j < 8; j++) {\n            sum += texture2D(tex, origin + cell * (vec2(float(i), float(j)) + 0.5) / 8.0).rgb;\n        }\n    }\n    gl_FragColor = vec4(sum / 64.0, alpha);\n}\n";
+        let Some(image_target) = self.image_target else {
+            return Err(GpuError::Unsupported("pictures from GPU memory"));
+        };
+        if out_w == 0 || out_h == 0 || width == 0 || height == 0 || width > crate::MAX_SIDE || height > crate::MAX_SIDE
+        {
+            return Err(GpuError::Render(RenderError::Size));
+        }
+        if planes.is_empty() || planes.len() > gl::EGL_DMA_BUF_PLANES.len() {
+            return Err(GpuError::Unsupported("a picture of this many planes"));
+        }
+        use std::os::fd::AsRawFd;
+        // SAFETY: EGL and GL calls on this renderer's own context, made
+        // current here; the descriptor is open across the image's making (EGL
+        // keeps its own reference); the image and texture are released.
+        unsafe {
+            if (self.egl.eglMakeCurrent)(self.display, std::ptr::null_mut(), std::ptr::null_mut(), self.context) == 0 {
+                return Err(GpuError::Egl("eglMakeCurrent", (self.egl.eglGetError)()));
+            }
+            let mut attributes: Vec<isize> = vec![
+                gl::EGL_WIDTH,
+                width as isize,
+                gl::EGL_HEIGHT,
+                height as isize,
+                gl::EGL_LINUX_DRM_FOURCC,
+                format as isize,
+            ];
+            for ((fd, offset, stride), [fd_at, offset_at, pitch_at, lo_at, hi_at]) in
+                planes.iter().zip(gl::EGL_DMA_BUF_PLANES)
+            {
+                attributes.extend_from_slice(&[
+                    fd_at,
+                    fd.as_raw_fd() as isize,
+                    offset_at,
+                    *offset as isize,
+                    pitch_at,
+                    *stride as isize,
+                ]);
+                if modifier != gl::MODIFIER_INVALID {
+                    attributes.extend_from_slice(&[
+                        lo_at,
+                        (modifier & 0xffff_ffff) as isize,
+                        hi_at,
+                        (modifier >> 32) as isize,
+                    ]);
+                }
+            }
+            attributes.push(gl::EGL_NONE as isize);
+            let image = (self.egl.eglCreateImage)(
+                self.display,
+                std::ptr::null_mut(),
+                gl::EGL_LINUX_DMA_BUF,
+                std::ptr::null_mut(),
+                attributes.as_ptr(),
+            );
+            if image.is_null() {
+                return Err(GpuError::Egl("eglCreateImage", (self.egl.eglGetError)()));
+            }
+            let gl = &self.gl;
+            let mut texture = 0u32;
+            (gl.glGenTextures)(1, &mut texture);
+            (gl.glActiveTexture)(gl::GL_TEXTURE0);
+            (gl.glBindTexture)(gl::GL_TEXTURE_2D, texture);
+            for (name, value) in [
+                (gl::GL_TEXTURE_MIN_FILTER, gl::GL_LINEAR),
+                (gl::GL_TEXTURE_MAG_FILTER, gl::GL_LINEAR),
+                (gl::GL_TEXTURE_WRAP_S, gl::GL_CLAMP_TO_EDGE),
+                (gl::GL_TEXTURE_WRAP_T, gl::GL_CLAMP_TO_EDGE),
+            ] {
+                (gl.glTexParameteri)(gl::GL_TEXTURE_2D, name, value as i32);
+            }
+            image_target(gl::GL_TEXTURE_2D, image);
+            let error = (gl.glGetError)();
+            let out = if error != 0 {
+                Err(GpuError::Gl(error))
+            } else {
+                self.pass(SAMPLE, texture, out_w, out_h, &[("cell", &[1.0 / out_w as f32, 1.0 / out_h as f32])])
+            };
+            (self.gl.glDeleteTextures)(1, &texture);
+            (self.egl.eglDestroyImage)(self.display, image);
+            out
+        }
+    }
+
+    /// A texture shader over all of `texture` (bound on unit 0), drawn at
+    /// `w` x `h` into this renderer's own target and read back, rows from the
+    /// top. In a current context (the caller's).
+    unsafe fn pass(
+        &mut self,
+        fragment: &str,
+        texture: u32,
+        w: u32,
+        h: u32,
+        uniforms: &[(&str, &[f32])],
+    ) -> Result<Pixmap, GpuError> {
+        const VERTEX_PASS: &str = "#version 100\nattribute vec2 pos;\nvarying vec2 v_coords;\nvoid main() {\n    v_coords = pos;\n    gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);\n}\n";
+        let fragment = fragment.replace("//_DEFINES_", "");
+        // SAFETY: GL calls on the current context; every pointer outlives
+        // its call; what is made here is released here.
+        unsafe {
             let target = self.own_target(w, h)?;
             let gl = &self.gl;
             let compile = |kind: u32, source: &str| -> Result<u32, GpuError> {
@@ -820,30 +967,8 @@ impl Gpu {
                 (gl.glDeleteProgram)(program);
                 return Err(GpuError::Program("the shader pass did not link".into()));
             }
-            let mut texture = 0u32;
-            (gl.glGenTextures)(1, &mut texture);
             (gl.glActiveTexture)(gl::GL_TEXTURE0);
             (gl.glBindTexture)(gl::GL_TEXTURE_2D, texture);
-            for (name, value) in [
-                (gl::GL_TEXTURE_MIN_FILTER, gl::GL_NEAREST),
-                (gl::GL_TEXTURE_MAG_FILTER, gl::GL_NEAREST),
-                (gl::GL_TEXTURE_WRAP_S, gl::GL_CLAMP_TO_EDGE),
-                (gl::GL_TEXTURE_WRAP_T, gl::GL_CLAMP_TO_EDGE),
-            ] {
-                (gl.glTexParameteri)(gl::GL_TEXTURE_2D, name, value as i32);
-            }
-            (gl.glPixelStorei)(gl::GL_UNPACK_ALIGNMENT, 1);
-            (gl.glTexImage2D)(
-                gl::GL_TEXTURE_2D,
-                0,
-                gl::GL_RGBA8 as i32,
-                w as i32,
-                h as i32,
-                0,
-                gl::GL_RGBA,
-                gl::GL_UNSIGNED_BYTE,
-                rgba.as_ptr() as *const c_void,
-            );
             let quad: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
             let (mut vao, mut vbo) = (0u32, 0u32);
             (gl.glGenVertexArrays)(1, &mut vao);
@@ -893,7 +1018,6 @@ impl Gpu {
             );
             (gl.glDeleteBuffers)(1, &vbo);
             (gl.glDeleteVertexArrays)(1, &vao);
-            (gl.glDeleteTextures)(1, &texture);
             (gl.glDeleteProgram)(program);
             Ok(pixmap)
         }
