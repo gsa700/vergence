@@ -441,11 +441,12 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(62) {
+        match rng.below(63) {
             58 => WebRequest::AcceptCertificate { view },
             59 => WebRequest::ForgetCertificate { host: rng.string(40) },
             60 => WebRequest::Download { view, uri: rng.string(80) },
             61 => WebRequest::ReloadFrame { view, uri: rng.string(80) },
+            62 => WebRequest::SiteColor { view, on: rng.below(2) == 0 },
             55 => WebRequest::Visits { query: rng.string(40), from: rng.next() as u32 },
             56 => WebRequest::SetHistoryDays { days: rng.next() as u32 },
             57 => WebRequest::ClearHistory { since: rng.next(), keep_named: rng.below(2) == 0 },
@@ -541,7 +542,8 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(43) {
+        match rng.below(44) {
+            43 => WebEvent::KeysIn { view },
             42 => WebEvent::PageColor {
                 view,
                 hue: rng.f64(),

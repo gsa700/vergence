@@ -124,6 +124,12 @@ struct View {
     collapsed_at_load: bool,
     /// The page-color script run since its page loaded (color.rs: once a load).
     colored_at_load: bool,
+    /// Its site's own theme-color may be its page's color (SiteColor; yes
+    /// until the program says otherwise).
+    site_color: bool,
+    /// The color last told for its page was its site's theme-color (a look
+    /// again, after a scroll, leaves it be).
+    theme_told: bool,
     /// The frame it shows now (its host keeps it), for the page's color.
     shown: Rc<RefCell<vergence_web::host::Shown>>,
     /// The host of the page it shows (for forgetting a site's data once its
@@ -506,6 +512,8 @@ impl Service {
                     blocked_urls: Vec::new(),
                     collapsed_at_load: false,
                     colored_at_load: false,
+                    site_color: true,
+                    theme_told: false,
                     shown,
                     host: String::new(),
                     trails: policy.trails,
@@ -962,6 +970,7 @@ impl Service {
             | WebRequest::AcceptCertificate { view }
             | WebRequest::Download { view, .. }
             | WebRequest::ReloadFrame { view, .. }
+            | WebRequest::SiteColor { view, .. }
             | WebRequest::Close { view } => *view,
             WebRequest::Hello { .. }
             | WebRequest::Open { .. }
@@ -1050,6 +1059,17 @@ impl Service {
             WebRequest::LoadHtml { html, base, .. } => {
                 v.asked = true;
                 v.web.load_html(&html, &base)
+            }
+            WebRequest::SiteColor { on, .. } => {
+                // Changed on a page already looked at: looked at again, the
+                // new way (not yet loaded, its load's look takes it).
+                if v.site_color != on {
+                    v.site_color = on;
+                    if v.colored_at_load {
+                        v.theme_told = false;
+                        v.web.run_isolated(&vergence_web::color::script(on));
+                    }
+                }
             }
             WebRequest::Back { .. } => v.web.back(),
             WebRequest::Forward { .. } => v.web.forward(),
@@ -1941,9 +1961,14 @@ impl Service {
                     _ => {}
                 }
                 let Some(v) = self.views.get_mut(&window) else { return };
+                // The page has the keyboard: its program's own fields let go.
+                let keys_in = matches!(ev, WinEvent::KeyboardEnter { .. }).then_some((v.program, v.number));
                 if !handle_event(&self.server, window, &mut v.web, ev) {
                     // The region went away (its window closed, or removed).
                     self.close(window, false);
+                }
+                if let Some((program, view)) = keys_in {
+                    self.send(program, &WebEvent::KeysIn { view });
                 }
             }
             _ => {}
@@ -2128,7 +2153,7 @@ impl Service {
                     if !progress.1 && !v.colored_at_load && self.programs.get(&program).is_some_and(|p| p.version >= 20)
                     {
                         v.colored_at_load = true;
-                        v.web.run_isolated(vergence_web::color::SCRIPT);
+                        v.web.run_isolated(&vergence_web::color::script(v.site_color));
                     }
                     if v.told.progress != Some(progress) {
                         out.push((program, WebEvent::Progress { view, fraction: progress.0, loading: progress.1 }));
@@ -2173,7 +2198,13 @@ impl Service {
                     // read (no frame to look at). A look again is the frame
                     // alone.
                     use vergence_web::color;
-                    let posted = if color::again(&text) { None } else { color::analysis(&text) };
+                    let again = color::again(&text);
+                    // A site's theme-color shown stays: a look again (a
+                    // listener a look without it left) does not replace it.
+                    if again && v.site_color && v.theme_told {
+                        continue;
+                    }
+                    let posted = if again { None } else { color::analysis(&text) };
                     let c = match posted {
                         Some(c) if c.theme => Some(c),
                         _ => color::sample(&mut v.shown.borrow_mut())
@@ -2181,6 +2212,7 @@ impl Service {
                             .or(posted),
                     };
                     if let Some(c) = c {
+                        v.theme_told = c.theme;
                         let a = c.analysis;
                         out.push((
                             program,
@@ -2205,6 +2237,7 @@ impl Service {
                     v.blocked_urls.clear();
                     v.collapsed_at_load = false;
                     v.colored_at_load = false;
+                    v.theme_told = false;
                     if v.blocked != 0 {
                         v.blocked = 0;
                         out.push((program, WebEvent::Blocked { view, count: 0 }));

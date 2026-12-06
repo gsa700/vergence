@@ -78,6 +78,10 @@
 //! a page's color once it has loaded: its theme-color when it sets one,
 //! else the colors at the top of the page, as a hue, saturation and
 //! highlight (vergence-look's palette analysis), for the toolbar to take.
+//! Version 21 (Mood Lighting's choice of source): a view told whether a
+//! site's own theme-color counts; without it, the colors in view alone.
+//! And told when a view's page takes the keyboard (a click in it): the
+//! program's own fields let it go (an address field then shows the site).
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -91,7 +95,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -769,6 +773,12 @@ pub enum WebRequest {
         since: u64,
         keep_named: bool,
     },
+    /// Whether the view's page color may be its site's theme-color (`on`,
+    /// as a view starts) or is only ever the colors in view (version 21).
+    SiteColor {
+        view: u32,
+        on: bool,
+    },
 }
 
 impl WebRequest {
@@ -788,6 +798,7 @@ impl WebRequest {
             WebRequest::Visits { .. } | WebRequest::SetHistoryDays { .. } | WebRequest::ClearHistory { .. } => 16,
             WebRequest::AcceptCertificate { .. } | WebRequest::ForgetCertificate { .. } => 17,
             WebRequest::Download { .. } | WebRequest::ReloadFrame { .. } => 18,
+            WebRequest::SiteColor { .. } => 21,
             _ => OLDEST,
         }
     }
@@ -986,6 +997,9 @@ pub enum WebEvent {
     /// at the top of the page as laid out: hue in degrees, saturation and
     /// highlight (lightness) from 0 to 1. A saturation of 0: no color to take.
     PageColor { view: u32, hue: f64, saturation: f64, highlight: f64, theme: bool },
+    /// The view's page took the keyboard (version 21), by a click in it or
+    /// as the program asked: nothing of the program's own has it now.
+    KeysIn { view: u32 },
 }
 
 impl WebEvent {
@@ -999,6 +1013,7 @@ impl WebEvent {
             WebEvent::CertificateError { .. } => 17,
             WebEvent::Certificate { .. } => 19,
             WebEvent::PageColor { .. } => 20,
+            WebEvent::KeysIn { .. } => 21,
             _ => OLDEST,
         }
     }
@@ -1069,6 +1084,7 @@ mod op {
     pub const FORGET_CERTIFICATE: u16 = 59;
     pub const DOWNLOAD_ASK: u16 = 60;
     pub const RELOAD_FRAME: u16 = 61;
+    pub const SITE_COLOR: u16 = 62;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1114,6 +1130,7 @@ mod op {
     pub const CERTIFICATE_ERROR: u16 = 141;
     pub const CERTIFICATE: u16 = 142;
     pub const PAGE_COLOR: u16 = 143;
+    pub const KEYS_IN: u16 = 144;
 }
 
 impl WebRequest {
@@ -1330,6 +1347,11 @@ impl WebRequest {
                 e.u32(*view).str(uri);
                 e
             }
+            WebRequest::SiteColor { view, on } => {
+                let mut e = Encoder::frame(op::SITE_COLOR);
+                e.u32(*view).bool(*on);
+                e
+            }
             WebRequest::Watch { view, part } => {
                 let mut e = Encoder::frame(op::WATCH);
                 e.u32(*view).bool(*part);
@@ -1456,6 +1478,7 @@ impl WebRequest {
             op::FORGET_CERTIFICATE => WebRequest::ForgetCertificate { host: d.str()? },
             op::DOWNLOAD_ASK => WebRequest::Download { view: d.u32()?, uri: d.str()? },
             op::RELOAD_FRAME => WebRequest::ReloadFrame { view: d.u32()?, uri: d.str()? },
+            op::SITE_COLOR => WebRequest::SiteColor { view: d.u32()?, on: d.bool()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -1650,6 +1673,7 @@ impl WebEvent {
                 e.u32(*view).f64(*hue).f64(*saturation).f64(*highlight).bool(*theme);
                 e
             }
+            WebEvent::KeysIn { view } => view_only(op::KEYS_IN, *view),
             WebEvent::Certificate { view, subject, issuer, not_after, fingerprint } => {
                 let mut e = Encoder::frame(op::CERTIFICATE);
                 e.u32(*view).str(subject).str(issuer).u64(*not_after).str(fingerprint);
@@ -2012,6 +2036,7 @@ impl WebEvent {
                 highlight: d.f64()?,
                 theme: d.bool()?,
             },
+            op::KEYS_IN => WebEvent::KeysIn { view: d.u32()? },
             op::CERTIFICATE => WebEvent::Certificate {
                 view: d.u32()?,
                 subject: d.str()?,
@@ -2090,7 +2115,8 @@ impl WebEvent {
             | WebEvent::NoHistory { view, .. }
             | WebEvent::CertificateError { view, .. }
             | WebEvent::Certificate { view, .. }
-            | WebEvent::PageColor { view, .. } => Some(*view),
+            | WebEvent::PageColor { view, .. }
+            | WebEvent::KeysIn { view } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -2387,6 +2413,7 @@ mod tests {
             WebRequest::ForgetCertificate { host: "10.0.1.6".into() },
             WebRequest::Download { view: 1, uri: "https://example.org/a.html".into() },
             WebRequest::ReloadFrame { view: 1, uri: "https://mail.example/body".into() },
+            WebRequest::SiteColor { view: 1, on: false },
         ]
     }
 
@@ -2595,6 +2622,7 @@ mod tests {
                 days: 365,
             },
             WebEvent::HistoryCleared,
+            WebEvent::KeysIn { view: 1 },
             WebEvent::Imported { bookmarks: 802, folders: 70, already: 0, skipped: 3, error: String::new() },
             WebEvent::Imported { bookmarks: 0, folders: 0, already: 0, skipped: 0, error: "no such file".into() },
             WebEvent::Watches {

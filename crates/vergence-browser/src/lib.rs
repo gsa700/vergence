@@ -168,6 +168,9 @@ pub struct Prefs {
     pub page_color: bool,
     pub page_color_level: u32,
     pub page_color_transition: usize,
+    /// A site's own color (its theme-color) taken when it sets one (on
+    /// until turned off); off, the colors in view alone.
+    pub page_color_site: bool,
 }
 
 /// When the bookmarks toolbar shows: always, on new tabs (the start page:
@@ -225,6 +228,7 @@ impl Default for Prefs {
             page_color: true,
             page_color_level: 40,
             page_color_transition: MOOD_TRANSITION,
+            page_color_site: true,
         }
     }
 }
@@ -249,6 +253,9 @@ impl Prefs {
             && let Some((_, key, _)) = MOOD_TRANSITIONS.get(self.page_color_transition)
         {
             t.push_str(&format!("page-color-transition {key}\n"));
+        }
+        if self.page_color_site != d.page_color_site {
+            t.push_str(&format!("page-color-site {}\n", on(self.page_color_site)));
         }
         t
     }
@@ -275,6 +282,8 @@ impl Prefs {
                 if let Some(i) = MOOD_TRANSITIONS.iter().position(|(_, key, _)| *key == v.trim()) {
                     p.page_color_transition = i;
                 }
+            } else if let Some(v) = line.strip_prefix("page-color-site ") {
+                p.page_color_site = v.trim() != "off";
             } else if let Some(v) = line.strip_prefix("page-color ") {
                 p.page_color = v.trim() != "off";
             }
@@ -504,9 +513,16 @@ mod tests {
         use super::Prefs;
         let d = Prefs::parse("bookmarks-bar on\n");
         assert!(d.bookmarks_bar == MarksBar::Always && d.page_color && d.page_color_level == 40);
-        let p =
-            Prefs { bookmarks_bar: MarksBar::Never, page_color: false, page_color_level: 70, page_color_transition: 3 };
+        let p = Prefs {
+            bookmarks_bar: MarksBar::Never,
+            page_color: false,
+            page_color_level: 70,
+            page_color_transition: 3,
+            page_color_site: false,
+        };
         assert_eq!(Prefs::parse(&p.text()), p);
+        assert!(Prefs::default().page_color_site && !Prefs::default().text().contains("page-color-site"));
+        assert!(!Prefs::parse("page-color-site off\npage-color on").page_color_site);
         assert_eq!(p.page_color_strength(), 0.0);
         assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
         assert_eq!(Prefs { page_color_level: 60, ..Prefs::default() }.page_color_strength(), 0.6);

@@ -750,6 +750,10 @@ impl<P: Program> vergence_ui::App for Host<P> {
         if self.ui.web_woken() {
             window.redraw();
         }
+        // A page that took the keyboard took it from the window's own fields.
+        if self.tell_focus() {
+            self.changed(window);
+        }
         if let Some((x, y, lines)) = self.ui.take_menu_request() {
             window.menu(x, y, lines);
         }

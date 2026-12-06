@@ -52,14 +52,14 @@ const LEAST_COVER_CONTENT: f64 = 0.04;
 /// of the band, top row first). Without a theme-color it then posts "r" (look
 /// again) 800 ms on, and 300 ms after each scroll stops (a listener of its
 /// own world, set once a document). Errors are swallowed: a page that breaks
-/// the look simply gets no color.
-pub const SCRIPT: &str = r#"(()=>{try{
+/// the look simply gets no color. The script as [`script`] gives it.
+const SCRIPT: &str = r#"(()=>{try{
 const parse=s=>{const m=/rgba?\(([^)]+)\)/.exec(s||'');if(!m)return null;
 const p=m[1].split(/[\s,\/]+/).filter(Boolean).map(Number);return [p[0],p[1],p[2],p.length>3?p[3]:1]};
 const probe=c=>{const d=document.createElement('i');d.style.color='rgba(0,0,0,0)';d.style.color=c;
 (document.body||document.documentElement).appendChild(d);const v=parse(getComputedStyle(d).color);d.remove();return v};
 const out=[];
-for(const m of document.querySelectorAll('meta[name="theme-color" i]')){
+if(SITE)for(const m of document.querySelectorAll('meta[name="theme-color" i]')){
 const media=m.getAttribute('media');if(media&&!matchMedia(media).matches)continue;
 const c=probe(m.getAttribute('content'));if(c&&c[3]>0){out.push('t '+c.slice(0,3).map(Math.round).join(' '));break}}
 const root=parse(getComputedStyle(document.documentElement).backgroundColor);
@@ -78,6 +78,12 @@ setTimeout(()=>post('r'),800);
 if(!window.__vergenceColor){window.__vergenceColor=1;let k=0;
 addEventListener('scroll',()=>{clearTimeout(k);k=setTimeout(()=>post('r'),300)},{capture:true,passive:true})}
 }catch(e){}})()"#;
+
+/// The script for a page: its theme-color read when `site` (a site's own
+/// color counts), else never, so the colors in view alone give its color.
+pub fn script(site: bool) -> String {
+    SCRIPT.replacen("if(SITE)", if site { "if(1)" } else { "if(0)" }, 1)
+}
 
 /// Whether the script's text asks only for another look at the frame.
 pub fn again(text: &str) -> bool {
@@ -236,6 +242,13 @@ mod tests {
 
     fn band(rows: [&str; 3]) -> String {
         rows.iter().flat_map(|c| std::iter::repeat_n(format!("s {c}"), ACROSS)).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_theme_color_is_read_only_when_a_site_color_counts() {
+        assert!(script(true).contains("if(1)for(const m of document.querySelectorAll('meta[name=\"theme-color\""));
+        assert!(script(false).contains("if(0)for(const m of document.querySelectorAll('meta[name=\"theme-color\""));
+        assert!(!script(true).contains("SITE") && !script(false).contains("SITE"));
     }
 
     #[test]

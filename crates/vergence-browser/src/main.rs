@@ -447,8 +447,8 @@ impl Navigate {
             let mut l = n.link.borrow_mut();
             (l.zoom_text_only, l.zoomed_sites) = (n.zooms.text_only, n.zooms.sites.len());
             l.bookmarks_bar = n.prefs.bookmarks_bar;
-            (l.page_color, l.page_color_level, l.page_color_transition) =
-                (n.prefs.page_color, n.prefs.page_color_level, n.prefs.page_color_transition);
+            (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site) =
+                (n.prefs.page_color, n.prefs.page_color_level, n.prefs.page_color_transition, n.prefs.page_color_site);
         }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -503,9 +503,13 @@ impl Navigate {
     /// A new tab, in front or behind the one in front (a link opened with
     /// Ctrl held or the middle button: the page stays where it is).
     /// A tab's view, as every tab's starts.
-    fn tab_web() -> WebView {
+    fn tab_web(site_color: bool) -> WebView {
         // A tab's pages gather into trails (a private window's would not).
         let web = WebView::new(Policy { trails: true, ..Policy::default() });
+        // Mood Lighting's source: a view takes its site's color until told not to.
+        if !site_color {
+            web.set_site_color(false);
+        }
         web.offer_watch(true);
         // A browser's lines in its right-click menu (bookmarks, Save As, the
         // source, a screenshot, a frame's).
@@ -530,7 +534,7 @@ impl Navigate {
             }
             return;
         }
-        let web = Navigate::tab_web();
+        let web = Navigate::tab_web(self.prefs.page_color_site);
         let id = self.next_id;
         self.next_id += 1;
         match uri {
@@ -708,12 +712,21 @@ impl Navigate {
                 zooms_changed = true;
                 false
             }
-            settings::Ask::PageColor(_) | settings::Ask::PageColorLevel(_) | settings::Ask::PageColorTransition(_) => {
+            settings::Ask::PageColor(_)
+            | settings::Ask::PageColorLevel(_)
+            | settings::Ask::PageColorTransition(_)
+            | settings::Ask::PageColorSite(_) => {
                 match a {
                     settings::Ask::PageColor(on) => self.prefs.page_color = *on,
                     settings::Ask::PageColorLevel(n) => self.prefs.page_color_level = (*n).min(100),
                     settings::Ask::PageColorTransition(i) => {
                         self.prefs.page_color_transition = (*i).min(vergence_browser::MOOD_TRANSITIONS.len() - 1)
+                    }
+                    settings::Ask::PageColorSite(on) => {
+                        self.prefs.page_color_site = *on;
+                        for t in &self.tabs {
+                            t.web.set_site_color(*on);
+                        }
                     }
                     _ => {}
                 }
@@ -721,8 +734,12 @@ impl Navigate {
                     let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
                 }
                 let mut l = self.link.borrow_mut();
-                (l.page_color, l.page_color_level, l.page_color_transition) =
-                    (self.prefs.page_color, self.prefs.page_color_level, self.prefs.page_color_transition);
+                (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site) = (
+                    self.prefs.page_color,
+                    self.prefs.page_color_level,
+                    self.prefs.page_color_transition,
+                    self.prefs.page_color_site,
+                );
                 if let Some(w) = &l.settings {
                     w.wake();
                 }
@@ -769,7 +786,8 @@ impl Navigate {
                     | settings::Ask::BookmarksBar(_)
                     | settings::Ask::PageColor(_)
                     | settings::Ask::PageColorLevel(_)
-                    | settings::Ask::PageColorTransition(_) => {}
+                    | settings::Ask::PageColorTransition(_)
+                    | settings::Ask::PageColorSite(_) => {}
                 }
             }
         }
@@ -2263,7 +2281,7 @@ impl Navigate {
             return;
         }
         t.unloaded = Some((f.uri, f.title));
-        t.web = Navigate::tab_web();
+        t.web = Navigate::tab_web(self.prefs.page_color_site);
         t.inset.set(0.0);
         t.zoomed.set((1.0, false));
         t.shown.set(None);

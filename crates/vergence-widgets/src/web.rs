@@ -304,6 +304,9 @@ struct Inner {
     /// The keyboard to the page (true) or back to the window (false), asked
     /// and not yet told the server.
     keys_wanted: Option<bool>,
+    /// The page took the keyboard (a click in it) since the toolkit last
+    /// looked: the window's own fields let it go.
+    keys_in: bool,
     /// Its right-click menu offers Watch This Part.
     offer_watch: bool,
     /// Its right-click menu offers a browser's lines, and those chosen.
@@ -352,6 +355,7 @@ impl WebView {
             joined: false,
             waker: None,
             keys_wanted: None,
+            keys_in: false,
             offer_watch: false,
             offer_page: false,
             page_choices: Vec::new(),
@@ -583,6 +587,12 @@ impl WebView {
         }
     }
 
+    /// Whether its page's color may be its site's theme-color, or only
+    /// ever the colors in view (an older service: always the theme-color).
+    pub fn set_site_color(&self, on: bool) {
+        self.ask(WebRequest::SiteColor { view: VIEW, on });
+    }
+
     /// History kept for `days` days (0: all of it).
     pub fn set_history_days(&self, days: u32) {
         self.ask(WebRequest::SetHistoryDays { days });
@@ -744,6 +754,18 @@ impl WebView {
 
     pub(crate) fn keys_wanted(&self) -> Option<bool> {
         self.0.borrow_mut().keys_wanted.take()
+    }
+
+    /// Whether the page took the keyboard since last asked.
+    pub(crate) fn took_keys(&self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().keys_in)
+    }
+
+    /// As if the service had said `e` (the toolkit's tests).
+    #[cfg(test)]
+    pub(crate) fn heard(&self, e: WebEvent) {
+        let shared = self.0.borrow().shared.clone();
+        shared.incoming.lock().unwrap().push(e);
     }
 
     /// What the page said since last asked, for the program: everything but
@@ -955,6 +977,7 @@ impl WebView {
                     }
                 }
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
+                WebEvent::KeysIn { .. } => inner.keys_in = true,
                 WebEvent::Site { site, protection, keep, permissions, autoplay, .. } => {
                     (f.site, f.protected, f.keep, f.permissions, f.autoplay) =
                         (site.clone(), *protection, *keep, permissions.clone(), *autoplay)

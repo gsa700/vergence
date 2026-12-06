@@ -289,6 +289,7 @@ fn main() {
                     WebEvent::Certificate { view, subject, issuer, not_after, fingerprint } => {
                         format!("certificate {view} {fingerprint} until {not_after}: {subject} / {issuer}")
                     }
+                    WebEvent::KeysIn { view } => format!("keys {view}"),
                     WebEvent::PageColor { view, hue, saturation, highlight, theme } => {
                         let from = if theme { "theme-color" } else { "page" };
                         format!(

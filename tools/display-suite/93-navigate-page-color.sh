@@ -10,7 +10,10 @@
 # page with no theme-color colored by what is in view (a picture), and
 # again, faded to, once scrolled to another; and
 # with Mood Lighting turned off in Settings > Pages, the accent's tone at
-# once, and the choice kept; its transition chosen and kept.
+# once, and the choice kept; its transition chosen and kept; a site's own
+# color turned off (the theme-color page then takes its colors in view,
+# white: the accent's tone), kept, and on again. And the address field
+# lets go of the keyboard when a click in the page takes it.
 # Skipped where WebKit is not installed.
 scenario() {
     if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
@@ -84,9 +87,17 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
 
     vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null
     sleep 0.3
+    # The keyboard in the address field (Ctrl+L), then a click in the page:
+    # the field lets it go, no caret left in it.
+    address() { tree | grep -F 'field "Address"' | head -1; }
+    vctl key ctrl+l >/dev/null
+    i=0; while ! address | grep -q focused && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if 'address | grep -q focused')" "Ctrl+L: the address field has the keyboard ($(address))"
     vctl pointer $((x + 120)) $((oy + 190)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
     check "$(yes_if 'titled "color header — Navigate"')" "the second page ($(nav_title))"
+    i=0; while address | grep -q focused && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if '! address | grep -q focused')" "a click in the page: the address field let the keyboard go ($(address))"
     sleep 3.5
     s=$(shot MEM-1 header)
     st=$(strip "$s") tb=$(tab "$s")
@@ -152,6 +163,23 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     check "$(yes_if "grep -q '^page-color-transition slow' '$prefs'")" "Slow chosen, and kept"
     vctl act "$sw" "$(node 'choice "Mood Lighting transition"')" choose Quick >/dev/null
     i=0; while ! grep -q '^page-color-transition quick' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    # A site's own color off: the theme-color page (white) takes the colors
+    # in view, the accent's tone; on again, its warm tone.
+    check "$(yes_if 'has "switch \"Mood Lighting site colors\".*on"')" "and a site's own color, on by default"
+    vctl act "$sw" "$(node 'switch "Mood Lighting site colors"')" press >/dev/null
+    i=0; while ! grep -q '^page-color-site off' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if "grep -q '^page-color-site off' '$prefs'")" "a site's own color turned off, and kept"
+    sleep 2.6
+    s=$(shot MEM-1 site-off)
+    st=$(strip "$s")
+    check "$(yes_if "near '$st' '$plain'")" "the theme-color page by its colors in view: white, the accent's tone ($st)"
+    vctl act "$sw" "$(node 'switch "Mood Lighting site colors"')" press >/dev/null
+    i=0; while grep -q '^page-color-site' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 2.6
+    s=$(shot MEM-1 site-on)
+    st=$(strip "$s")
+    set -- $st
+    check "$(yes_if "[ ${1:-0} -gt $(( ${3:-0} + 25 )) ]")" "on again: its theme-color's warm tone ($st)"
     vctl act "$sw" "$(node 'switch "Mood Lighting"')" press >/dev/null
     i=0; while ! grep -q '^page-color off' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "grep -q '^page-color off' '$prefs'")" "turned off, and kept"
