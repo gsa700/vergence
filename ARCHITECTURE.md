@@ -456,7 +456,7 @@ of its entry file saying what it is for and where to start.
 | Crate | What it is | Start at |
 |---|---|---|
 | vergence-term | Terminal: tabs in the bar, split panes; its meaning tree for agents (meaning.rs) | `src/main.rs` |
-| vergence-term-keeper | Holds Terminal's shells outside it, so a restart of the display server doesn't end them: hands Terminal each pty's master, keeps recent output for a terminal that attaches after a restart, ends with the session (`vergence-session`'s pid); serves only the installed Terminal; the pty code | `src/main.rs`, `src/lib.rs` |
+| vergence-term-keeper | Holds Terminal's shells outside it, so a restart of the display server doesn't end them: hands Terminal each pty's master, keeps recent output for a terminal that attaches after a restart, ends with the session (`vergence-session`'s pid), or with Terminal's "Keep shells running after logging out" outlives it on a socket of the user's in /tmp (root's shells hung up at logout); serves only the installed Terminal; the pty code | `src/main.rs`, `src/lib.rs` |
 | vergence-settings | The settings app | `src/main.rs` |
 | vergence-edit | Edit, the text editor | `src/main.rs` |
 | vergence-files | FileView, the file manager; also the desktop's icons and Space preview | `src/main.rs` |

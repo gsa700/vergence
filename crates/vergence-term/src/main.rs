@@ -799,6 +799,7 @@ impl App for Terminal {
             self.reduced_motion = reduced_motion(&desktop);
             self.bell_sound = term_flag(&desktop, "bell-sound", false);
             self.notify_finished = term_flag(&desktop, "notify-finished", false);
+            vergence_term_keeper::set_outlive(term_flag(&desktop, "keep-after-logout", false));
             self.suggest_setting = suggest_setting(&desktop);
             set_scroll_on_output(&desktop);
             if self.blink && self.focused {
@@ -1017,6 +1018,9 @@ fn main() {
     // server (pty.rs): in a Vergence session, on the native road, and not for
     // a terminal started to be measured.
     pty::use_keeper(native && !measured && pty::keeper_possible());
+    // Shells after logging out (a setting, off by default): a keeper started
+    // from now on outlives the session (vergence-term-keeper's lib.rs).
+    vergence_term_keeper::set_outlive(term_flag(&config("desktop.toml"), "keep-after-logout", false));
     if !measured {
         let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
         if program::hand_over(&program::OpenRequest { cwd, run: terminal.run.clone().unwrap_or_default() }) {

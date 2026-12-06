@@ -1,0 +1,99 @@
+# Terminal's "Keep shells running after logging out" (terminal refinements
+# milestone 1, step 5): with the setting on, the keeper Terminal starts is
+# the user's (its socket in a private folder in /tmp) and outlives the
+# session. Two tabs, a counter running in one, and a third where su waits
+# at its password prompt (a process of root's on that terminal); the session
+# ends (its launcher and the server go): the first two shells run on, the
+# third is hung up; a new session's Terminal comes back to the two. With the setting turned off, the next logout
+# ends the keeper and its shells, as without it.
+#
+# The user's keeper serves every session of this user on the machine, so the
+# scenario ends with that second logout whatever happened before it.
+scenario() {
+    screen="1920x1080 531x299@60"
+    headless "$screen" || return 1
+    home=$HOME/.cache/vergence-headless/home
+    cfg=$home/.config/vergence/desktop.toml
+    state=$home/.local/state/vergence/terminal-windows
+    rm -f "$state" "$OUT"/pid-*.txt "$OUT/tick.txt"
+    cp "$cfg" "$OUT/desktop.toml.before"
+    printf '\n[terminal]\nkeep-after-logout = true\n' >> "$cfg"
+    sock=/tmp/vergence-term-keeper-$(id -u)/keeper.sock
+    [ -S "$sock" ] && { check 0 "no keeper of this user's ran before the test ($sock)"; cp "$OUT/desktop.toml.before" "$cfg"; return; }
+
+    # Stand-ins for the session launcher (tools/vergence-session), one a login.
+    mkdir -p "$home/vg-logout"
+    printf '%s\n' 'trap "kill \$!; exit" TERM' 'sleep 600 &' 'wait' > "$home/vg-logout/vergence-session"
+    rc=$home/vg-logout-rc
+    printf '%s\n' "PS1='$ '" \
+        "vgpid() { echo \$\$ > $OUT/pid-\$1.txt; }" \
+        "vgtick() { i=0; while :; do echo tick\$i; echo \$i > $OUT/tick.txt; i=\$((i+1)); sleep 0.2; done; }" > "$rc"
+    open_term() {
+        vctl spawn "env VERGENCE_SESSION_PID=$1 SHELL=/bin/sh ENV=$rc $TARGET/vergence-term" >/dev/null
+        i=0; while ! vctl windows | grep -q '"vergence-term"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
+        sleep 2
+        t=$(vctl windows | grep '"vergence-term"' | head -1 | cut -d' ' -f1)
+        vctl focus "$t" >/dev/null
+        sleep 0.5
+    }
+    say() { vctl type "$1" >/dev/null; vctl key Return >/dev/null; sleep 0.8; }
+    alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+    pid_of() { cat "$OUT/pid-$1.txt" 2>/dev/null; }
+    # The keeper this scenario started, by its program and its argument.
+    keeper_pid() {
+        for d in /proc/[0-9]*; do
+            [ "$(readlink "$d/exe" 2>/dev/null)" = "$TARGET/vergence-term-keeper" ] || continue
+            tr '\0' '\n' < "$d/cmdline" 2>/dev/null | grep -qx -- "--outlive-session" && basename "$d"
+        done
+    }
+    # A logout: the launcher goes, and the server with it.
+    log_out() {
+        kill "$1"; wait "$1" 2>/dev/null
+        vctl restart >/dev/null 2>&1
+        sleep 4
+    }
+
+    sh "$home/vg-logout/vergence-session" &
+    first=$!
+    open_term "$first"
+    say "vgpid one"
+    vctl key ctrl+shift+t >/dev/null; sleep 1.5
+    say "vgpid two"
+    say "vgtick"
+    vctl key ctrl+shift+t >/dev/null; sleep 1.5
+    say "vgpid root"
+    say "su"
+    one=$(pid_of one); two=$(pid_of two); root=$(pid_of root); kp=$(keeper_pid)
+    check "$(yes_if "[ -S '$sock' ] && [ -n '$kp' ]")" "the setting on: the terminal started the user's keeper ($kp)"
+    check "$(yes_if "[ -n '$one' ] && [ -n '$two' ] && [ '$one' != '$two' ]")" "two tabs, two shells ($one, $two)"
+
+    log_out "$first"
+    a=$(cat "$OUT/tick.txt" 2>/dev/null); sleep 1.5; b=$(cat "$OUT/tick.txt" 2>/dev/null)
+    check "$(yes_if "alive '$kp' && [ -S '$sock' ]")" "the keeper outlived the logout"
+    check "$(yes_if "alive '$one' && alive '$two' && [ \"\${b:-0}\" -gt \"\${a:-0}\" ]")" "both shells ran on, the counter still counting ($a, then $b)"
+    check "$(yes_if "[ -n '$root' ] && ! alive '$root'")" "the shell with su at work was hung up at logout ($root)"
+
+    # The next login: its Terminal comes back to the same shells.
+    headless "$screen" || return 1
+    sh "$home/vg-logout/vergence-session" &
+    second=$!
+    open_term "$second"
+    say "vgpid three"
+    check "$(yes_if "[ \"\$(pid_of three)\" = '$one' ]")" "the next login's first tab came back to its shell ($(pid_of three))"
+    vctl key ctrl+Tab >/dev/null; sleep 0.8
+    vctl tree > "$OUT/tree.txt" 2>/dev/null
+    check "$(yes_if "grep -q 'tick[0-9]' '$OUT/tree.txt'")" "the second tab shows the counter's output"
+
+    # The setting off again: the next logout ends the keeper and its shells.
+    cp "$OUT/desktop.toml.before" "$cfg"
+    log_out "$second"
+    i=0; while { alive "$one" || alive "$two" || alive "$kp"; } && [ $i -lt 40 ]; do sleep 0.2; i=$((i + 1)); done
+    check "$(yes_if "! alive '$one' && ! alive '$two' && ! alive '$kp' && [ ! -S '$sock' ]")" "the setting off: the logout ended the keeper and its shells"
+
+    # Whatever failed above: nothing of this scenario's is left running.
+    alive "$kp" && kill "$kp"
+    for p in "$one" "$two" "$root"; do alive "$p" && kill -HUP "$p"; done
+    cp "$OUT/desktop.toml.before" "$cfg"
+    rm -f "$state" "$rc"
+    rm -rf "$home/vg-logout"
+}

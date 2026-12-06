@@ -9,6 +9,16 @@
 //!   first, as a logout ends everything else;
 //! - when it has had no shells for IDLE.
 //!
+//! Started with keep::OUTLIVE_ARG (Terminal's "Keep shells running after
+//! logging out"), it listens on the user's socket instead and outlives the
+//! session: it watches the sessions whose Terminals have asked it for
+//! shells (each one's launcher, learned from the asking Terminal), and when
+//! the last of them ends (a logout) it hangs up only the
+//! shells with a process of root's on their terminal (a root shell waiting
+//! unattended for the next login is the thing to avoid; one it can't tell
+//! about is hung up too), or every shell and itself if the setting has been
+//! turned off since. It still ends after IDLE with no shells, and at a reboot.
+//!
 //! Who may ask: a pty's master reads and types into the shell, root shells
 //! included, so it goes only to the installed Terminal. The peer must be
 //! this user (the socket is 0600 in a 0700 runtime directory, and checked
@@ -31,7 +41,7 @@ use std::{
     net::Shutdown,
     os::fd::AsRawFd,
     os::unix::{
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
@@ -160,6 +170,9 @@ struct State {
     empty_since: Option<Instant>,
     /// The keeper is ending: no new shells.
     exiting: bool,
+    /// The sessions it serves (OUTLIVE_ARG): each launcher's pid and start
+    /// time, learned from the Terminals that ask (peer_session).
+    sessions: Vec<(u32, Option<String>)>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -249,6 +262,32 @@ fn peer_allowed(conn: &UnixStream, allowed: &Path) -> bool {
     exe == allowed || exe.strip_suffix(" (deleted)") == Some(&*allowed)
 }
 
+/// The session of the Terminal at the other end of `conn` (Linux): the
+/// launcher named by its VERGENCE_SESSION_PID, if that is a launcher.
+#[cfg(target_os = "linux")]
+fn peer_session(conn: &UnixStream) -> Option<u32> {
+    let mut buf = [0u8; 12];
+    let mut len = buf.len() as u32;
+    // SAFETY: as in peer_allowed.
+    let ok = unsafe { getsockopt(conn.as_raw_fd(), 1, 17, buf.as_mut_ptr().cast(), &mut len) } == 0;
+    if !ok || len as usize != buf.len() {
+        return None;
+    }
+    let pid = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let key = format!("{}=", keep::SESSION_ENV);
+    let session = env
+        .split(|b| *b == 0)
+        .find_map(|v| v.strip_prefix(key.as_bytes()))
+        .and_then(|v| std::str::from_utf8(v).ok()?.trim().parse::<u32>().ok())?;
+    is_launcher(session).then_some(session)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_session(_conn: &UnixStream) -> Option<u32> {
+    None
+}
+
 #[cfg(not(target_os = "linux"))]
 fn peer_allowed(_conn: &UnixStream, _allowed: &Path) -> bool {
     // FreeBSD (not tested now): the same user, as checked before this.
@@ -260,9 +299,20 @@ fn main() {
         println!("vergence-term-keeper {} (wire {})", env!("CARGO_PKG_VERSION"), keep::VERSION);
         return;
     }
+    let outlive = std::env::args().any(|a| a == keep::OUTLIVE_ARG);
     let (Some(session), Some(path)) = (keep::session_pid(), keep::socket_path()) else {
         eprintln!("vergence-term-keeper: no {} or XDG_RUNTIME_DIR: not in a Vergence session", keep::SESSION_ENV);
         std::process::exit(2);
+    };
+    // Outliving the session: the user's socket, in a folder made private here.
+    let path = if outlive {
+        let user = keep::user_socket_path();
+        if let Some(dir) = user.parent() {
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+        }
+        user
+    } else {
+        path
     };
     if !path.parent().is_some_and(private_dir) {
         eprintln!("vergence-term-keeper: the runtime directory is not this user's alone (0700): not starting");
@@ -291,7 +341,12 @@ fn main() {
         eprintln!("vergence-term-keeper: {}: {e}", path.display());
         std::process::exit(1);
     }
-    watch(session, session_started, &path, &lock_path, &state, &allowed);
+    if outlive {
+        lock(&state).sessions.push((session, session_started));
+        watch_user(&path, &lock_path, &state, &allowed);
+    } else {
+        watch(session, session_started, &path, &lock_path, &state, &allowed);
+    }
     drop(lock_file);
 }
 
@@ -342,6 +397,114 @@ fn watch(session: u32, session_started: Option<String>, path: &Path, lock_path: 
     }
 }
 
+/// The keeper that outlives sessions (OUTLIVE_ARG): the sessions it serves
+/// come and go; at the end of the last one, root's shells are hung up (every
+/// shell, and the keeper ends, if the setting is off by then). After IDLE
+/// with no shells it ends, as the session's keeper does.
+fn watch_user(path: &Path, lock_path: &Path, state: &Shared, allowed: &Path) {
+    let mut sessions = true;
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        if !path.exists() && path.parent().is_some_and(private_dir) {
+            let _ = listen(path, state, allowed);
+        }
+        // The sessions served that are still there.
+        let now = {
+            let mut st = lock(state);
+            // SAFETY: signal 0 only asks whether the process is there.
+            st.sessions.retain(|(p, t)| unsafe { kill(*p as i32, 0) } == 0 && started(*p) == *t);
+            !st.sessions.is_empty()
+        };
+        let logged_out = sessions && !now;
+        sessions = now;
+        if logged_out {
+            if !keep_after_logout() {
+                lock(state).exiting = true;
+                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(lock_path);
+                end_all(state);
+                std::process::exit(0);
+            }
+            let shells: Vec<Arc<Mutex<Shell>>> = lock(state).shells.values().cloned().collect();
+            for s in shells {
+                let mut s = lock(&s);
+                if s.pid != 0 && !s.hung && root_on_terminal(s.pid) {
+                    s.hang_up();
+                }
+            }
+        }
+        let idle = {
+            let mut st = lock(state);
+            let idle = st.empty_since.is_some_and(|t| t.elapsed() > IDLE) && st.shells.is_empty();
+            st.exiting |= idle;
+            idle
+        };
+        if idle {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(lock_path);
+            std::process::exit(0);
+        }
+    }
+}
+
+/// Whether shell `pid`'s terminal has a process of root's on it (real or
+/// effective uid 0: a root shell, su, or sudo, which may run its command on
+/// a pty of its own but stays on this one). True when it can't be told (no
+/// /proc, no terminal): such a shell is hung up at logout.
+fn root_on_terminal(pid: u32) -> bool {
+    // /proc/<pid>/stat: the fields after the command's ")": state, ppid,
+    // pgrp, session, tty_nr.
+    let tty_of = |p: &str| -> Option<i64> {
+        let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
+        stat.rsplit(')').next()?.split_whitespace().nth(4)?.parse().ok()
+    };
+    let Some(tty) = tty_of(&pid.to_string()).filter(|t| *t != 0) else { return true };
+    let Ok(dir) = std::fs::read_dir("/proc") else { return true };
+    dir.flatten().any(|e| {
+        let name = e.file_name();
+        let Some(p) = name.to_str().filter(|n| n.bytes().all(|b| b.is_ascii_digit())) else { return false };
+        tty_of(p) == Some(tty) && root_ids(p)
+    })
+}
+
+/// Whether process `p`'s real or effective uid is root's (/proc/<p>/status).
+fn root_ids(p: &str) -> bool {
+    let Ok(status) = std::fs::read_to_string(format!("/proc/{p}/status")) else { return false };
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .is_some_and(|ids| ids.split_whitespace().take(2).any(|id| id == "0"))
+}
+
+/// The setting, read again at each logout (it may have been turned off since
+/// the keeper started): desktop.toml's [terminal] keep-after-logout.
+fn keep_after_logout() -> bool {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    let Some(text) = dir.and_then(|d| std::fs::read_to_string(d.join("vergence/desktop.toml")).ok()) else {
+        return false;
+    };
+    setting_in(&text)
+}
+
+/// keep-after-logout in desktop.toml's text: true only if [terminal] says so.
+fn setting_in(text: &str) -> bool {
+    let mut in_terminal = false;
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_terminal = line == "[terminal]";
+        } else if in_terminal
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == "keep-after-logout"
+        {
+            return v.trim() == "true";
+        }
+    }
+    false
+}
+
 /// The session is over: every shell gets the hangup a closed terminal gives
 /// (most shells pass it to their jobs), and what is left after a moment is killed.
 fn end_all(state: &Shared) {
@@ -363,6 +526,13 @@ fn end_all(state: &Shared) {
 fn serve(conn: UnixStream, state: &Shared, allowed: &Path) {
     if !sock::same_user(&conn) || !peer_allowed(&conn, allowed) {
         return;
+    }
+    // A Terminal of a session not served yet (a new login): served now.
+    if let Some(session) = peer_session(&conn) {
+        let mut st = lock(state);
+        if !st.sessions.iter().any(|(p, _)| *p == session) {
+            st.sessions.push((session, started(session)));
+        }
     }
     let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
     let request = keep::read_request(&mut &conn).map_err(|e| e.to_string()).and_then(|f| Request::parse(&f));
@@ -629,5 +799,36 @@ mod tests {
         s.keep(b"\nline\n");
         assert!(s.cut);
         assert_eq!(s.replay(), b"line\n");
+    }
+}
+
+#[cfg(test)]
+mod outlive_tests {
+    #[test]
+    fn the_setting_is_read_from_the_terminal_section_only() {
+        assert!(super::setting_in("[terminal]\nkeep-after-logout = true\n"));
+        assert!(!super::setting_in("[terminal]\nkeep-after-logout = false\n"));
+        assert!(!super::setting_in("[desktop]\nkeep-after-logout = true\n[terminal]\nblink = true\n"));
+        assert!(!super::setting_in("[terminal]\n# keep-after-logout = true\n"));
+        assert!(!super::setting_in(""));
+    }
+
+    /// This test's own shell-less process has no terminal of root's: a
+    /// process with no terminal at all can't be told about, so it counts.
+    #[test]
+    fn a_process_with_no_terminal_counts_as_root_s() {
+        let mut child =
+            std::process::Command::new("sleep").arg("5").stdin(std::process::Stdio::null()).spawn().expect("sleep");
+        // Under a test runner, the child may or may not have a terminal: if it
+        // has one with no root process on it, false; with none, true.
+        let has_tty = std::fs::read_to_string(format!("/proc/{}/stat", child.id()))
+            .ok()
+            .and_then(|s| s.rsplit(')').next()?.split_whitespace().nth(4)?.parse::<i64>().ok())
+            .is_some_and(|t| t != 0);
+        if !has_tty {
+            assert!(super::root_on_terminal(child.id()));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

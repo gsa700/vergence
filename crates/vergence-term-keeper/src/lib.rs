@@ -27,6 +27,15 @@
 //! never handed to another (src/main.rs says how, and what that does and
 //! doesn't keep out).
 //!
+//! **Shells after logging out** (a Terminal setting, off by default): the
+//! keeper is then started with [`OUTLIVE_ARG`] and listens on a socket of the
+//! user's, not the session's ([`user_socket_path`], in a private folder in
+//! /tmp: the runtime directory may be removed at logout, /tmp is emptied at
+//! a reboot). It outlives the logout; a shell with a process of root's on its
+//! terminal is hung up then all the same, and so is every shell if the
+//! setting was turned off. The next login's Terminal finds it there (it looks
+//! for the user's keeper first) and attaches as after a restart.
+//!
 //! This crate changes as rarely as possible: a new keeper means ending the
 //! running one's shells. [`VERSION`] is the wire's. A keeper answers only
 //! requests of its own version, and a terminal that meets another version
@@ -59,6 +68,29 @@ pub const HANG_UP: u8 = b'H';
 pub const MAX_KEPT: usize = 8 << 20;
 /// The longest request taken (arguments and environment included).
 pub const MAX_REQUEST: usize = 1 << 20;
+
+/// What the keeper is started with to outlive the session (the setting).
+pub const OUTLIVE_ARG: &str = "--outlive-session";
+
+/// Whether a keeper this program starts outlives the session (Terminal's
+/// "Keep shells running after logging out").
+static OUTLIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Terminal's setting: a keeper started from now on outlives the session.
+pub fn set_outlive(on: bool) {
+    OUTLIVE.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The socket of the keeper that outlives sessions: one per user, in a
+/// folder of its own in /tmp (0700, the keeper refuses any other).
+pub fn user_socket_path() -> PathBuf {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let uid = unsafe { geteuid() };
+    PathBuf::from(format!("/tmp/vergence-term-keeper-{uid}/keeper.sock"))
+}
 
 /// The session launcher's pid, if this is a Vergence session.
 pub fn session_pid() -> Option<u32> {
@@ -208,11 +240,14 @@ fn keeper_program() -> PathBuf {
 /// Starts the keeper in a process session of its own (the same as the
 /// server starts apps): no terminal, nothing of ours inherited, so it stays
 /// when this program ends. Reaped here if it ends first.
-fn start_keeper() -> io::Result<()> {
+fn start_keeper(outlive: bool) -> io::Result<()> {
     unsafe extern "C" {
         fn setsid() -> i32;
     }
     let mut cmd = Command::new(keeper_program());
+    if outlive {
+        cmd.arg(OUTLIVE_ARG);
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // SAFETY: setsid is async-signal-safe; a freshly forked child is not a group leader.
     unsafe {
@@ -228,9 +263,21 @@ fn start_keeper() -> io::Result<()> {
     Ok(())
 }
 
-/// A connection to the session's keeper, started if it isn't running.
+/// A connection to the keeper: the user's, if one outlived a session (its
+/// shells are there, whatever the setting says now), else the session's, if
+/// it runs (the setting changed during the session: it holds this session's
+/// shells, and the change counts from the next keeper); started if neither
+/// runs, the user's when the setting is on.
 fn connect(start: bool) -> io::Result<UnixStream> {
-    let path = socket_path().ok_or_else(|| io::Error::other(format!("no {SESSION_ENV} or XDG_RUNTIME_DIR")))?;
+    let session = socket_path().ok_or_else(|| io::Error::other(format!("no {SESSION_ENV} or XDG_RUNTIME_DIR")))?;
+    let user = user_socket_path();
+    if let Ok(s) = UnixStream::connect(&user)
+        && sock::same_user(&s)
+    {
+        return Ok(s);
+    }
+    let outlive = OUTLIVE.load(std::sync::atomic::Ordering::SeqCst);
+    let path = if outlive && UnixStream::connect(&session).is_err() { user } else { session };
     // Whoever answers must be this user: the environment and every key typed
     // go to it (a runtime directory others could write to would let them
     // answer first; the keeper refuses one, but this side checks too).
@@ -243,7 +290,7 @@ fn connect(start: bool) -> io::Result<UnixStream> {
     if !start {
         return Err(io::Error::new(io::ErrorKind::NotFound, "no keeper running"));
     }
-    start_keeper()?;
+    start_keeper(path == user_socket_path())?;
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(50));
         if let Ok(s) = UnixStream::connect(&path) {
