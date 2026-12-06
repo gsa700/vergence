@@ -154,7 +154,7 @@ impl Link {
             bookmarks_bar: false,
             page_color: true,
             page_color_level: 40,
-            page_color_transition: 1,
+            page_color_transition: vergence_browser::MOOD_TRANSITION,
             history_days: None,
             open: false,
             page: Page::Protection,

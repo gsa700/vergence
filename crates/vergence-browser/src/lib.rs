@@ -170,14 +170,24 @@ pub struct Prefs {
     pub page_color_transition: usize,
 }
 
-/// Mood Lighting's transitions: a name, and how long a fade takes.
-pub const MOOD_TRANSITIONS: [(&str, &str, u64); 4] =
-    [("Quick", "quick", 600), ("Gentle", "gentle", 1200), ("Slow", "slow", 2500), ("Very slow", "very-slow", 4000)];
+/// Mood Lighting's transitions: a name, its word in the prefs file, and how
+/// long a fade takes. The middle one the default: slow enough that a color
+/// becomes the next unnoticed.
+pub const MOOD_TRANSITIONS: [(&str, &str, u64); 5] = [
+    ("Quick", "quick", 1000),
+    ("Easy", "easy", 2000),
+    ("Gentle", "gentle", 4000),
+    ("Slow", "slow", 6000),
+    ("Very slow", "very-slow", 8000),
+];
+
+/// The default transition: the middle one.
+pub const MOOD_TRANSITION: usize = 2;
 
 impl Default for Prefs {
     fn default() -> Prefs {
         // Subtle: it should not take the eye from the page.
-        Prefs { bookmarks_bar: false, page_color: true, page_color_level: 40, page_color_transition: 1 }
+        Prefs { bookmarks_bar: false, page_color: true, page_color_level: 40, page_color_transition: MOOD_TRANSITION }
     }
 }
 
@@ -226,7 +236,7 @@ impl Prefs {
 
     /// How long Mood Lighting's fade to a new color takes.
     pub fn page_color_fade(&self) -> std::time::Duration {
-        let (_, _, ms) = MOOD_TRANSITIONS.get(self.page_color_transition).unwrap_or(&MOOD_TRANSITIONS[1]);
+        let (_, _, ms) = MOOD_TRANSITIONS.get(self.page_color_transition).unwrap_or(&MOOD_TRANSITIONS[MOOD_TRANSITION]);
         std::time::Duration::from_millis(*ms)
     }
 
@@ -452,9 +462,13 @@ mod tests {
         assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
         assert_eq!(Prefs { page_color_level: 60, ..Prefs::default() }.page_color_strength(), 0.6);
         assert_eq!(Prefs::default().page_color_strength(), 0.4);
-        assert_eq!(Prefs::default().page_color_fade(), std::time::Duration::from_millis(1200));
-        assert_eq!(p.page_color_fade(), std::time::Duration::from_secs(4));
-        assert_eq!(Prefs::parse("page-color-transition sideways").page_color_transition, 1);
+        assert_eq!(Prefs::default().page_color_fade(), std::time::Duration::from_secs(4));
+        assert_eq!(p.page_color_fade(), std::time::Duration::from_secs(6));
+        assert_eq!(Prefs::parse("page-color-transition sideways").page_color_transition, MOOD_TRANSITION);
+        assert_eq!(
+            Prefs::parse("page-color-transition very-slow").page_color_fade(),
+            std::time::Duration::from_secs(8)
+        );
         assert_eq!(Prefs { bookmarks_bar: true, ..Prefs::default() }.text(), "bookmarks-bar on\n");
     }
 

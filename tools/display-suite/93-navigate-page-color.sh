@@ -25,7 +25,8 @@ scenario() {
     marks=$HOME/.cache/vergence-headless/home/.local/share/vergence/web/bookmarks
     mkdir -p "$(dirname "$marks")"
     printf 'vergence-bookmarks 1\nlast 3\nmark 3 1 0 file://%s/color-plain.html A bookmark\n' "$web" >"$marks"
-    printf 'bookmarks-bar on\npage-color-level 100\n' >"$prefs"
+    # Full strength, and the quickest transition (1 s) to wait for.
+    printf 'bookmarks-bar on\npage-color-level 100\npage-color-transition quick\n' >"$prefs"
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
@@ -135,7 +136,7 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     vctl act "$sw" "$(node 'button "page: Pages"')" press >/dev/null
     check "$(yes_if 'has "switch \"Mood Lighting\""')" "Settings > Pages: Mood Lighting's switch"
     check "$(yes_if 'has "slider \"Mood Lighting strength\""')" "and its strength"
-    check "$(yes_if 'has "choice \"Mood Lighting transition\" = \"Gentle\""')" "and its transition, Gentle at first"
+    check "$(yes_if 'has "choice \"Mood Lighting transition\" = \"Quick\""')" "and its transition, Quick as set"
     vctl act "$sw" "$(node 'choice "Mood Lighting transition"')" choose Slow >/dev/null
     i=0; while ! grep -q '^page-color-transition slow' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "grep -q '^page-color-transition slow' '$prefs'")" "Slow chosen, and kept"
