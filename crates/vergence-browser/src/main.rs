@@ -2815,25 +2815,30 @@ impl Program for Navigate {
         };
         self.drawn_tones.set(tones);
         self.page_tone.set(tones.map(|x| (x.tab.r as u32) << 16 | (x.tab.g as u32) << 8 | x.tab.b as u32));
-        let address = panel(stack(vec![
-            row(vec![
-                site_icon(facts.security, self.site_panel),
-                field(shown, Msg::Address)
-                    .placeholder("Search or type an address")
-                    .on_submit(Msg::Go)
-                    .name("Address")
-                    .bare()
-                    .width(Length::FILL)
-                    .height(Length::Fixed(FIELD_H)),
-                zoom_el,
-                star_el,
+        let address = panel(
+            stack(vec![
+                row(vec![
+                    site_icon(facts.security, self.site_panel),
+                    field(shown, Msg::Address)
+                        .placeholder("Search or type an address")
+                        .on_submit(Msg::Go)
+                        .name("Address")
+                        .bare()
+                        .width(Length::FILL)
+                        .height(Length::Fixed(FIELD_H)),
+                    zoom_el,
+                    star_el,
+                ])
+                .spacing(2.0)
+                .align(vergence_widgets::Align::Center)
+                .width(Length::FILL),
+                // The load line along its bottom edge, in the accent.
+                self.load.element(t.accent, std::time::Instant::now()),
             ])
-            .spacing(2.0)
-            .align(vergence_widgets::Align::Center)
+            // As wide as the field (a stack shrinks to what it holds, and the
+            // address would have none of the room).
             .width(Length::FILL),
-            // The load line along its bottom edge, in the accent.
-            self.load.element(t.accent, std::time::Instant::now()),
-        ]))
+        )
         .color(tones.map_or(field_ground(t.dark), |x| x.field))
         .edge(if self.address_focus { t.accent } else { t.line }, if self.address_focus { 2.0 } else { 1.0 })
         .radius(6.0)

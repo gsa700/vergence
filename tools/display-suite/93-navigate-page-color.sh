@@ -71,6 +71,10 @@ print(-1)")
     set -- $st
     check "$(yes_if "[ ${1:-0} -gt $(( ${3:-0} + 25 )) ]")" "a theme-color (#c4552f): the toolbar in its warm tone ($st)"
     check "$(yes_if "near '$tb' '$st'")" "and the tab in front the same color ($tb)"
+    # The address field across the toolbar: its star near the right end
+    # (the shield and its margins past it), not after a few letters.
+    star=$(tree | grep -E 'button "(Bookmark This Page|Edit This Bookmark)"' | head -1 | sed -nE 's/.* at (-?[0-9]+),.*/\1/p')
+    check "$(yes_if "[ -n '$star' ] && [ '${star:-0}' -gt $((w - 140)) ]")" "the address field across the toolbar (its star at $star of $w)"
     mb=$(marksbar "$s") hl=$(hairline "$s")
     check "$(yes_if "python3 -c \"
 s = [int(v) for v in '$st'.split()]; m = [int(v) for v in '$mb'.split()]; h = [int(v) for v in '$hl'.split()]
