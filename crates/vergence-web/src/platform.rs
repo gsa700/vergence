@@ -564,6 +564,49 @@ unsafe extern "C" fn toplevel_resize(_: GPointer, _: c_int, _: c_int) -> Gboolea
 /// The platform: WebKit opened, our types registered, our display connected.
 pub struct Platform {
     display: GPointer,
+    /// The web context every view is made in: ours, with each page
+    /// process's memory limits, or null (an older WebKit: its default).
+    context: GPointer,
+}
+
+/// A web context whose page processes keep to memory.rs's page_limits:
+/// caches dropped as one grows, ended past a quarter of the machine. Null
+/// where this WebKit has no memory pressure settings (its default context
+/// then serves).
+fn memory_context() -> GPointer {
+    let o = &lib().optional;
+    let (Some(get_type), Some(new), Some(free), Some(limit), Some(conservative), Some(strict), Some(kill), Some(poll)) = (
+        o.webkit_web_context_get_type,
+        o.webkit_memory_pressure_settings_new,
+        o.webkit_memory_pressure_settings_free,
+        o.webkit_memory_pressure_settings_set_memory_limit,
+        o.webkit_memory_pressure_settings_set_conservative_threshold,
+        o.webkit_memory_pressure_settings_set_strict_threshold,
+        o.webkit_memory_pressure_settings_set_kill_threshold,
+        o.webkit_memory_pressure_settings_set_poll_interval,
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let mut l = crate::memory::page_limits(crate::memory::machine().total);
+    // Tests: a small limit (a runaway page on any machine).
+    if let Some(mb) = std::env::var("VERGENCE_WEB_PAGE_LIMIT_MB").ok().and_then(|v| v.parse::<u32>().ok()) {
+        l.limit_mb = mb.max(1);
+    }
+    let key = cstr("memory-pressure-settings");
+    // SAFETY: settings made and set here (thresholds in WebKit's order:
+    // conservative < strict < kill), given to the construct-only property
+    // (the context copies them), then freed.
+    unsafe {
+        let s = new();
+        limit(s, l.limit_mb as c_uint);
+        conservative(s, l.conservative);
+        strict(s, l.strict);
+        kill(s, l.kill);
+        poll(s, 5.0);
+        let context = (lib().g_object_new)(get_type(), key.as_ptr(), s, std::ptr::null::<c_char>());
+        free(s);
+        context
+    }
 }
 
 impl Platform {
@@ -592,7 +635,7 @@ impl Platform {
             unsafe { set(display, wpe_enum::AVAILABLE_INPUT_DEVICE_MOUSE | wpe_enum::AVAILABLE_INPUT_DEVICE_KEYBOARD) };
         }
         crate::page::watch_downloads();
-        Ok(Platform { display })
+        Ok(Platform { display, context: memory_context() })
     }
 
     /// A web view on our display, smooth scrolling off,
@@ -602,8 +645,18 @@ impl Platform {
         let lib = lib();
         let key = cstr("display");
         let mkey = cstr("user-content-manager");
-        // SAFETY: WebKitWebView with its construct-only display and content
-        // manager (the view keeps its own reference to it), NULL-terminated.
+        // A view in our web context when there is one (its page processes
+        // kept to their memory limits); the property list ends at the first
+        // null name, so without one the context is left out.
+        let ckey = cstr("web-context");
+        let (ckey, context) = if self.context.is_null() {
+            (std::ptr::null(), std::ptr::null_mut())
+        } else {
+            (ckey.as_ptr(), self.context)
+        };
+        // SAFETY: WebKitWebView with its construct-only display, content
+        // manager (the view keeps its own reference to it) and web context,
+        // NULL-terminated.
         let web = unsafe {
             match manager {
                 Some(m) => (lib.g_object_new)(
@@ -612,12 +665,16 @@ impl Platform {
                     self.display,
                     mkey.as_ptr(),
                     m.raw(),
+                    ckey,
+                    context,
                     std::ptr::null::<c_char>(),
                 ),
                 None => (lib.g_object_new)(
                     (lib.webkit_web_view_get_type)(),
                     key.as_ptr(),
                     self.display,
+                    ckey,
+                    context,
                     std::ptr::null::<c_char>(),
                 ),
             }

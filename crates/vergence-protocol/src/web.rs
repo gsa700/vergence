@@ -1011,6 +1011,9 @@ pub enum WebEvent {
     /// short of memory now, and how many live pages there are in all (a
     /// program's share of what to let go: [`let_go`]).
     Memory { used: u64, budget: u64, short: bool, pages: u32 },
+    /// Its page process was ended for holding more memory than a page may
+    /// (version 22); Crashed follows.
+    OverMemory { view: u32 },
 }
 
 impl WebEvent {
@@ -1025,7 +1028,7 @@ impl WebEvent {
             WebEvent::Certificate { .. } => 19,
             WebEvent::PageColor { .. } => 20,
             WebEvent::KeysIn { .. } => 21,
-            WebEvent::Memory { .. } => 22,
+            WebEvent::Memory { .. } | WebEvent::OverMemory { .. } => 22,
             _ => OLDEST,
         }
     }
@@ -1166,6 +1169,7 @@ mod op {
     pub const PAGE_COLOR: u16 = 143;
     pub const KEYS_IN: u16 = 144;
     pub const MEMORY: u16 = 145;
+    pub const OVER_MEMORY: u16 = 146;
 }
 
 impl WebRequest {
@@ -1711,6 +1715,7 @@ impl WebEvent {
                 e
             }
             WebEvent::KeysIn { view } => view_only(op::KEYS_IN, *view),
+            WebEvent::OverMemory { view } => view_only(op::OVER_MEMORY, *view),
             WebEvent::Memory { used, budget, short, pages } => {
                 let mut e = Encoder::frame(op::MEMORY);
                 e.u64(*used).u64(*budget).bool(*short).u32(*pages);
@@ -2079,6 +2084,7 @@ impl WebEvent {
                 theme: d.bool()?,
             },
             op::KEYS_IN => WebEvent::KeysIn { view: d.u32()? },
+            op::OVER_MEMORY => WebEvent::OverMemory { view: d.u32()? },
             op::MEMORY => WebEvent::Memory { used: d.u64()?, budget: d.u64()?, short: d.bool()?, pages: d.u32()? },
             op::CERTIFICATE => WebEvent::Certificate {
                 view: d.u32()?,
@@ -2160,7 +2166,8 @@ impl WebEvent {
             | WebEvent::CertificateError { view, .. }
             | WebEvent::Certificate { view, .. }
             | WebEvent::PageColor { view, .. }
-            | WebEvent::KeysIn { view } => Some(*view),
+            | WebEvent::KeysIn { view }
+            | WebEvent::OverMemory { view } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -2668,6 +2675,7 @@ mod tests {
             },
             WebEvent::HistoryCleared,
             WebEvent::KeysIn { view: 1 },
+            WebEvent::OverMemory { view: 1 },
             WebEvent::Memory { used: 6 << 30, budget: 5 << 30, short: false, pages: 52 },
             WebEvent::Imported { bookmarks: 802, folders: 70, already: 0, skipped: 3, error: String::new() },
             WebEvent::Imported { bookmarks: 0, folders: 0, already: 0, skipped: 0, error: "no such file".into() },

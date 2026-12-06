@@ -192,6 +192,17 @@ optional_calls! {
     // The user agent: WebKit's own unless a lab says (VERGENCE_WEB_USER_AGENT).
     webkit_settings_set_user_agent: unsafe extern "C" fn(GPointer, *const c_char);
     webkit_settings_get_user_agent: unsafe extern "C" fn(GPointer) -> *const c_char;
+    // Each page process's memory: caches dropped as it grows, ended past a
+    // limit (navigate memory milestone 1); given to a web context of ours,
+    // the property being construct-only.
+    webkit_web_context_get_type: unsafe extern "C" fn() -> GType;
+    webkit_memory_pressure_settings_new: unsafe extern "C" fn() -> GPointer;
+    webkit_memory_pressure_settings_free: unsafe extern "C" fn(GPointer);
+    webkit_memory_pressure_settings_set_memory_limit: unsafe extern "C" fn(GPointer, c_uint);
+    webkit_memory_pressure_settings_set_conservative_threshold: unsafe extern "C" fn(GPointer, f64);
+    webkit_memory_pressure_settings_set_strict_threshold: unsafe extern "C" fn(GPointer, f64);
+    webkit_memory_pressure_settings_set_kill_threshold: unsafe extern "C" fn(GPointer, f64);
+    webkit_memory_pressure_settings_set_poll_interval: unsafe extern "C" fn(GPointer, f64);
     // What a person can point and type with (WPE 2.46 and later): told to
     // pages through (pointer: fine), (hover: hover) and the like.
     wpe_display_set_available_input_devices: unsafe extern "C" fn(GPointer, c_uint);

@@ -2131,7 +2131,7 @@ impl Service {
                 }
                 Change::State(id)
                 | Change::Hover(id, _)
-                | Change::Crashed(id)
+                | Change::Crashed(id, _)
                 | Change::LoadStarted(id)
                 | Change::Mixed(id)
                 | Change::LoadFailed(id, ..)
@@ -2296,7 +2296,12 @@ impl Service {
                         v.told.hover = uri;
                     }
                 }
-                Change::Crashed(_) => out.push((program, WebEvent::Crashed { view })),
+                Change::Crashed(_, memory) => {
+                    if memory {
+                        out.push((program, WebEvent::OverMemory { view }));
+                    }
+                    out.push((program, WebEvent::Crashed { view }))
+                }
                 Change::LoadFailed(_, uri, message) => out.push((program, WebEvent::LoadFailed { view, uri, message })),
                 Change::OpenLink(_, uri, behind) => {
                     if let Some(t) = v.trail.filter(|_| v.trails) {

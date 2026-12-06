@@ -543,7 +543,8 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(45) {
+        match rng.below(46) {
+            45 => WebEvent::OverMemory { view },
             44 => WebEvent::Memory {
                 used: rng.next(),
                 budget: rng.next(),

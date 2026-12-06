@@ -290,6 +290,7 @@ fn main() {
                         format!("certificate {view} {fingerprint} until {not_after}: {subject} / {issuer}")
                     }
                     WebEvent::KeysIn { view } => format!("keys {view}"),
+                    WebEvent::OverMemory { view } => format!("over memory {view}"),
                     WebEvent::Memory { used, budget, short, pages } => {
                         format!(
                             "memory {} of {} MB{}, {pages} pages",

@@ -143,7 +143,9 @@ pub enum Change {
     /// The link under the pointer (empty: none).
     Hover(usize, String),
     /// Its web process ended unasked.
-    Crashed(usize),
+    /// Its page process ended; whether WebKit ended it for holding more
+    /// memory than a page may (memory.rs page_limits).
+    Crashed(usize, bool),
     /// A new page began loading (what was mixed about the last is forgotten).
     LoadStarted(usize),
     /// The new page took the old one's place (its frames from now on).
@@ -256,8 +258,11 @@ unsafe extern "C" fn on_history(_list: GPointer, _added: GPointer, _removed: GPo
     push_change(Change::State(web as usize));
 }
 
-unsafe extern "C" fn on_terminated(web: GPointer, _reason: c_uint, _: GPointer) {
-    push_change(Change::Crashed(web as usize));
+/// WebKitWebProcessTerminationReason's WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT.
+const EXCEEDED_MEMORY_LIMIT: c_uint = 1;
+
+unsafe extern "C" fn on_terminated(web: GPointer, reason: c_uint, _: GPointer) {
+    push_change(Change::Crashed(web as usize, reason == EXCEEDED_MEMORY_LIMIT));
 }
 
 unsafe extern "C" fn on_mouse_target(web: GPointer, hit: GPointer, _modifiers: c_uint, _: GPointer) {

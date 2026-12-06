@@ -41,6 +41,24 @@ pub fn budget(m: Machine, used: u64) -> u64 {
     share.min(room).max(FLOOR)
 }
 
+/// What one page process may hold, for WebKit's memory pressure settings:
+/// a limit of a quarter of the machine (in MB, at least 1 GB), caches
+/// dropped gently past a fifth of it and hard past two fifths, and the
+/// process ended past the whole of it (a runaway page ends alone; its tab
+/// says so).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageLimits {
+    pub limit_mb: u32,
+    pub conservative: f64,
+    pub strict: f64,
+    pub kill: f64,
+}
+
+pub fn page_limits(total: u64) -> PageLimits {
+    let limit_mb = ((total / 4) >> 20).clamp(1024, u32::MAX as u64) as u32;
+    PageLimits { limit_mb, conservative: 0.2, strict: 0.4, kill: 1.0 }
+}
+
 /// The machine's memory (Linux /proc/meminfo, FreeBSD's sysctls).
 pub fn machine() -> Machine {
     let m = vergence_sysinfo::memory();
@@ -145,6 +163,15 @@ mod tests {
         // the floor stays.
         assert_eq!(budget(m(8, 1), 0), FLOOR);
         assert_eq!(budget(m(8, 1), 2 * GB), 2 * GB, "1 GB free and 2 held, less the 1 GB reserve");
+    }
+
+    #[test]
+    fn a_page_process_may_hold_a_quarter_of_the_machine() {
+        assert_eq!(page_limits(8 * GB).limit_mb, 2048);
+        assert_eq!(page_limits(16 * GB).limit_mb, 4096);
+        assert_eq!(page_limits(2 * GB).limit_mb, 1024, "at least a gigabyte");
+        let l = page_limits(123 * GB);
+        assert!(l.conservative < l.strict && l.strict < l.kill);
     }
 
     #[test]

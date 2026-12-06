@@ -256,6 +256,12 @@ struct Tab {
     /// When its page last said it may not (text typed and not sent): passed
     /// over for unload_after(), so the tabs behind it in line can go.
     kept_since: Cell<Option<std::time::Instant>>,
+    /// Its page process was ended for holding more memory than a page may
+    /// (told just before the page's end).
+    over_memory: bool,
+    /// The address and title its page last had (a page whose process ended
+    /// has neither by the time Navigate hears of it).
+    known: (String, String),
     /// Its page unloaded, long in back: the address and title it had, loaded
     /// again when the tab comes to the front.
     unloaded: Option<(String, String)>,
@@ -592,6 +598,8 @@ impl Navigate {
             back_since: Cell::new(None),
             asking_unload: Cell::new(false),
             kept_since: Cell::new(None),
+            over_memory: false,
+            known: (String::new(), String::new()),
             unloaded: None,
             from_start: false,
             start_ahead: false,
@@ -900,7 +908,10 @@ impl Navigate {
     }
 
     fn show_front_address(&mut self) {
-        self.address = self.front_tab().map(|t| t.web.facts().uri).unwrap_or_default();
+        self.address = self
+            .front_tab()
+            .map(|t| t.unloaded.as_ref().map(|(uri, _)| uri.clone()).unwrap_or_else(|| t.web.facts().uri))
+            .unwrap_or_default();
         self.typing = false;
     }
 
@@ -2244,6 +2255,21 @@ impl Navigate {
         t.web.forward();
     }
 
+    /// The front page loaded again; one let go of (its page process ended)
+    /// loaded from its address.
+    fn reload_front(&mut self) {
+        let front = self.front;
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) else { return };
+        match t.unloaded.take() {
+            Some((uri, _)) => {
+                t.note = None;
+                t.web.load(&uri);
+                self.show_front();
+            }
+            None => t.web.reload(),
+        }
+    }
+
     /// Tab `id` brought to the front.
     fn choose_tab(&mut self, id: u32) {
         // An unloaded page loaded again, where it was.
@@ -2282,10 +2308,11 @@ impl Navigate {
     fn unload_tab(&mut self, id: u32) {
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
         let f = t.web.facts();
-        if f.uri.is_empty() || f.uri == "about:blank" {
+        let (uri, title) = if f.uri.is_empty() || f.uri == "about:blank" { t.known.clone() } else { (f.uri, f.title) };
+        if uri.is_empty() || t.unloaded.is_some() {
             return;
         }
-        t.unloaded = Some((f.uri, f.title));
+        t.unloaded = Some((uri, title));
         t.web = Navigate::tab_web(self.prefs.page_color_site);
         t.inset.set(0.0);
         t.zoomed.set((1.0, false));
@@ -2357,7 +2384,7 @@ impl Navigate {
         match message {
             Msg::Back => self.go_back(),
             Msg::Forward => self.go_forward(),
-            Msg::Reload => web.iter().for_each(WebView::reload),
+            Msg::Reload => self.reload_front(),
             Msg::Stop => web.iter().for_each(WebView::stop),
             Msg::Address(a) => {
                 self.address = a;
@@ -2776,7 +2803,10 @@ impl Program for Navigate {
 
     fn title(&self) -> String {
         // The start page is Navigate's own, whatever page waits behind it.
-        match self.front_tab().filter(|t| !t.start).map(|t| t.web.facts().title).filter(|t| !t.is_empty()) {
+        // A page let go of (its process ended) keeps the title it had.
+        let title =
+            |t: &Tab| t.unloaded.as_ref().map(|(_, title)| title.clone()).unwrap_or_else(|| t.web.facts().title);
+        match self.front_tab().filter(|t| !t.start).map(title).filter(|t| !t.is_empty()) {
             Some(t) => format!("{t} — {NAME}"),
             None => NAME.into(),
         }
@@ -3335,11 +3365,7 @@ impl Program for Navigate {
                     let _ = std::process::Command::new(me).arg(handoff::NEW_WINDOW).spawn();
                 }
             }
-            cmd::RELOAD => {
-                if let Some(t) = self.front_tab() {
-                    t.web.reload();
-                }
-            }
+            cmd::RELOAD => self.reload_front(),
             // F11 (and Escape's command while a page holds the keyboard): out
             // of a page's fullscreen.
             cmd::FULLSCREEN => {
@@ -3432,6 +3458,7 @@ impl Navigate {
         let mut flooded = false;
         let mut flooded_downloads = false;
         let mut unload = Vec::new();
+        let mut crashed = Vec::new();
         let mut to_start = Vec::new();
         let front = self.front;
         // The front tab's page refused for its certificate: its address shown.
@@ -3561,6 +3588,11 @@ impl Navigate {
                     WebEvent::NoHistory { back: true, .. } if tab.from_start && !tab.start => {
                         to_start.push(tab.id);
                     }
+                    WebEvent::OverMemory { .. } => tab.over_memory = true,
+                    // Its page process ended: the tab is let go of as if
+                    // unloaded (address and title kept), loaded again when
+                    // chosen or, in front, at Reload.
+                    WebEvent::Crashed { .. } => crashed.push((tab.id, std::mem::take(&mut tab.over_memory))),
                     WebEvent::MayUnload { ok, .. } => {
                         tab.asking_unload.set(false);
                         if !ok {
@@ -3696,6 +3728,26 @@ impl Navigate {
         }
         for id in unload {
             self.unload_tab(id);
+        }
+        for t in &mut self.tabs {
+            let f = t.web.facts();
+            if t.unloaded.is_none() && !f.uri.is_empty() && f.uri != "about:blank" {
+                t.known = (f.uri, f.title);
+            }
+        }
+        for (id, memory) in crashed {
+            self.unload_tab(id);
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.id == front && t.unloaded.is_some()) {
+                t.note = Some(if memory {
+                    "This page held more memory than a page may, so it was stopped. Reload to open it again.".into()
+                } else {
+                    "This page stopped working. Reload to open it again.".into()
+                });
+            }
+            if id == front {
+                self.show_front_address();
+            }
+            self.show_front();
         }
         // The service's word on memory (asked by look_to_unload), the last.
         if let Some(m) = self.tabs.iter().filter_map(|t| t.web.take_memory()).last() {
