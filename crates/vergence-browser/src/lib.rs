@@ -171,9 +171,6 @@ pub struct Prefs {
     /// A site's own color (its theme-color) taken when it sets one (on
     /// until turned off); off, the colors in view alone.
     pub page_color_site: bool,
-    /// Pages scroll smoothly, each wheel step eased (off until turned on:
-    /// a notch moves the page at once, as everywhere in Vergence).
-    pub smooth_scrolling: bool,
 }
 
 /// When the bookmarks toolbar shows: always, on new tabs (the start page:
@@ -232,7 +229,6 @@ impl Default for Prefs {
             page_color_level: 40,
             page_color_transition: MOOD_TRANSITION,
             page_color_site: true,
-            smooth_scrolling: false,
         }
     }
 }
@@ -261,9 +257,6 @@ impl Prefs {
         if self.page_color_site != d.page_color_site {
             t.push_str(&format!("page-color-site {}\n", on(self.page_color_site)));
         }
-        if self.smooth_scrolling != d.smooth_scrolling {
-            t.push_str(&format!("smooth-scrolling {}\n", on(self.smooth_scrolling)));
-        }
         t
     }
 
@@ -289,8 +282,6 @@ impl Prefs {
                 if let Some(i) = MOOD_TRANSITIONS.iter().position(|(_, key, _)| *key == v.trim()) {
                     p.page_color_transition = i;
                 }
-            } else if let Some(v) = line.strip_prefix("smooth-scrolling ") {
-                p.smooth_scrolling = v.trim() == "on";
             } else if let Some(v) = line.strip_prefix("page-color-site ") {
                 p.page_color_site = v.trim() != "off";
             } else if let Some(v) = line.strip_prefix("page-color ") {
@@ -528,12 +519,10 @@ mod tests {
             page_color_level: 70,
             page_color_transition: 3,
             page_color_site: false,
-            smooth_scrolling: true,
         };
         assert_eq!(Prefs::parse(&p.text()), p);
         assert!(Prefs::default().page_color_site && !Prefs::default().text().contains("page-color-site"));
         assert!(!Prefs::parse("page-color-site off\npage-color on").page_color_site);
-        assert!(!Prefs::default().smooth_scrolling && Prefs::parse("smooth-scrolling on").smooth_scrolling);
         assert_eq!(p.page_color_strength(), 0.0);
         assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
         assert_eq!(Prefs { page_color_level: 60, ..Prefs::default() }.page_color_strength(), 0.6);

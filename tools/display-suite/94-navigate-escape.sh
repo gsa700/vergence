@@ -1,7 +1,6 @@
 # Escape stops a page still loading, as the Stop button does: with the page
 # holding the keyboard (the web service stops it, and the page has the key
-# too) and with the address field holding it (Navigate stops it). And
-# Settings > Pages > Smooth scrolling: off by default, turned on and kept.
+# too) and with the address field holding it (Navigate stops it).
 # The page that never finishes: a server here that sends its start and
 # holds the rest. Skipped where WebKit is not installed.
 scenario() {
@@ -11,9 +10,8 @@ scenario() {
     fi
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
     state=$HOME/.cache/vergence-headless/home/.local/state/vergence
-    prefs=$state/navigate-prefs
     mkdir -p "$state"
-    rm -f "$state/navigate-tabs" "$prefs"
+    rm -f "$state/navigate-tabs"
     rm -f "$OUT/port"
     python3 -c "
 import http.server, time
@@ -67,19 +65,6 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl key Escape >/dev/null
     check "$(yes_if 'gone "button \"Stop\""')" "Escape in the address field: stopped"
 
-    # Smooth scrolling in Settings > Pages: off by default, turned on and kept.
-    vctl key ctrl+, >/dev/null
-    i=0; while ! vctl windows | grep -q '"Navigate Settings"' && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-    sw=$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)
-    vctl act "$sw" "$(node 'button "page: Pages"')" press >/dev/null
-    check "$(yes_if 'has "switch \"Smooth scrolling\""')" "Settings > Pages: Smooth scrolling"
-    check "$(yes_if '! tree | grep "switch \"Smooth scrolling\"" | grep -q " on"')" "off by default"
-    vctl act "$sw" "$(node 'switch "Smooth scrolling"')" press >/dev/null
-    i=0; while ! grep -q '^smooth-scrolling on' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-    check "$(yes_if "grep -q '^smooth-scrolling on' '$prefs'")" "turned on, and kept"
-    sleep 0.5
-    shot MEM-1 settings >/dev/null
-
     kill $srv 2>/dev/null
-    rm -f "$prefs" "$state/navigate-tabs"
+    rm -f "$state/navigate-tabs"
 }

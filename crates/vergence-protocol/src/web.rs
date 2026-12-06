@@ -82,8 +82,6 @@
 //! site's own theme-color counts; without it, the colors in view alone.
 //! And told when a view's page takes the keyboard (a click in it): the
 //! program's own fields let it go (an address field then shows the site).
-//! Version 22: a view's smooth scrolling turned on or off (off as a view
-//! starts, as everywhere in Vergence).
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -97,7 +95,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 21;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -781,12 +779,6 @@ pub enum WebRequest {
         view: u32,
         on: bool,
     },
-    /// The view scrolls smoothly (`on`) or a wheel's notch at a time, as a
-    /// view starts (version 22).
-    Smooth {
-        view: u32,
-        on: bool,
-    },
 }
 
 impl WebRequest {
@@ -807,7 +799,6 @@ impl WebRequest {
             WebRequest::AcceptCertificate { .. } | WebRequest::ForgetCertificate { .. } => 17,
             WebRequest::Download { .. } | WebRequest::ReloadFrame { .. } => 18,
             WebRequest::SiteColor { .. } => 21,
-            WebRequest::Smooth { .. } => 22,
             _ => OLDEST,
         }
     }
@@ -1094,7 +1085,6 @@ mod op {
     pub const DOWNLOAD_ASK: u16 = 60;
     pub const RELOAD_FRAME: u16 = 61;
     pub const SITE_COLOR: u16 = 62;
-    pub const SMOOTH: u16 = 63;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1362,11 +1352,6 @@ impl WebRequest {
                 e.u32(*view).bool(*on);
                 e
             }
-            WebRequest::Smooth { view, on } => {
-                let mut e = Encoder::frame(op::SMOOTH);
-                e.u32(*view).bool(*on);
-                e
-            }
             WebRequest::Watch { view, part } => {
                 let mut e = Encoder::frame(op::WATCH);
                 e.u32(*view).bool(*part);
@@ -1494,7 +1479,6 @@ impl WebRequest {
             op::DOWNLOAD_ASK => WebRequest::Download { view: d.u32()?, uri: d.str()? },
             op::RELOAD_FRAME => WebRequest::ReloadFrame { view: d.u32()?, uri: d.str()? },
             op::SITE_COLOR => WebRequest::SiteColor { view: d.u32()?, on: d.bool()? },
-            op::SMOOTH => WebRequest::Smooth { view: d.u32()?, on: d.bool()? },
             op::SET_SITE_AUTOPLAY => WebRequest::SetSiteAutoplay { site: d.str()?, allow: d.bool()? },
             other => return Err(WireError::UnknownOpcode(other)),
         })
@@ -2430,7 +2414,6 @@ mod tests {
             WebRequest::Download { view: 1, uri: "https://example.org/a.html".into() },
             WebRequest::ReloadFrame { view: 1, uri: "https://mail.example/body".into() },
             WebRequest::SiteColor { view: 1, on: false },
-            WebRequest::Smooth { view: 1, on: true },
         ]
     }
 

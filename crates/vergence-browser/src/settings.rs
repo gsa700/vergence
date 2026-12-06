@@ -52,8 +52,6 @@ pub enum Ask {
     PageColorTransition(usize),
     /// A site's own color taken for Mood Lighting, or the colors in view alone.
     PageColorSite(bool),
-    /// Pages scroll smoothly, or a wheel's notch at a time.
-    SmoothScrolling(bool),
     /// A certificate the person accepted taken back.
     ForgetCertificate(String),
     /// History kept this many days (0: all of it); cleared from a time on
@@ -134,8 +132,6 @@ pub struct Link {
     pub page_color_level: u32,
     pub page_color_transition: usize,
     pub page_color_site: bool,
-    /// Pages scroll smoothly.
-    pub smooth_scrolling: bool,
     /// How many days history is kept, as last told (0: all of it).
     pub history_days: Option<u32>,
     /// The settings window is open (one at a time), on this page.
@@ -163,7 +159,6 @@ impl Link {
             page_color_level: 40,
             page_color_transition: vergence_browser::MOOD_TRANSITION,
             page_color_site: true,
-            smooth_scrolling: false,
             history_days: None,
             open: false,
             page: Page::Protection,
@@ -243,7 +238,6 @@ pub enum Msg {
     PageColorLevel(f32),
     PageColorTransition(usize),
     PageColorSite(bool),
-    SmoothScrolling(bool),
     ForgetCertificate(String),
     KeepHistory(usize),
     /// Clear History: asked (the range chosen, named trails kept), the
@@ -653,28 +647,6 @@ impl Settings {
             .wrap()
             .width(Length::FILL),
         ];
-        let smooth = self.link.borrow().smooth_scrolling;
-        lines.push(space().height(Length::Fixed(8.0)));
-        lines.push(label("Scrolling").weight(600));
-        lines.push(
-            row(vec![
-                label("Smooth scrolling").width(Length::FILL),
-                vergence_widgets::switch(smooth, Msg::SmoothScrolling).name("Smooth scrolling"),
-            ])
-            .spacing(10.0)
-            .align(vergence_widgets::Align::Center)
-            .width(Length::FILL),
-        );
-        lines.push(
-            label(
-                "Each turn of the mouse wheel glides the page instead of moving it at once. A touchpad follows \
-                 your fingers either way.",
-            )
-            .size(t.text_size - 1.0)
-            .color(t.dim)
-            .wrap()
-            .width(Length::FILL),
-        );
         if zoomed > 0 {
             let sites = if zoomed == 1 { "1 site has".to_string() } else { format!("{zoomed} sites have") };
             lines.push(
@@ -942,7 +914,6 @@ impl Program for Settings {
             Msg::PageColor(on) => Link::ask(&self.link, Ask::PageColor(on)),
             Msg::PageColorTransition(i) => Link::ask(&self.link, Ask::PageColorTransition(i)),
             Msg::PageColorSite(on) => Link::ask(&self.link, Ask::PageColorSite(on)),
-            Msg::SmoothScrolling(on) => Link::ask(&self.link, Ask::SmoothScrolling(on)),
             // In steps of 5: the toolbar follows the slider, and the file is
             // written at most twenty times across it.
             Msg::PageColorLevel(v) => {

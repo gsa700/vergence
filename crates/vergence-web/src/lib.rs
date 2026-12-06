@@ -435,16 +435,6 @@ impl WebView {
         unsafe { (lib().webkit_web_view_stop_loading)(self.web) }
     }
 
-    /// Smooth scrolling on (WebKit eases each wheel step) or off (a notch
-    /// moves the page at once, as everywhere in Vergence).
-    pub fn set_smooth(&self, on: bool) {
-        let lib = lib();
-        // SAFETY: our view and its settings.
-        unsafe {
-            (lib.webkit_settings_set_enable_smooth_scrolling)((lib.webkit_web_view_get_settings)(self.web), on as c_int)
-        }
-    }
-
     /// Shows `html` as a page whose relative links are read against `base`.
     pub fn load_html(&self, html: &str, base: &str) {
         let (Ok(h), Ok(b)) = (CString::new(html), CString::new(base)) else { return };

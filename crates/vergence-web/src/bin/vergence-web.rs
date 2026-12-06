@@ -971,7 +971,6 @@ impl Service {
             | WebRequest::Download { view, .. }
             | WebRequest::ReloadFrame { view, .. }
             | WebRequest::SiteColor { view, .. }
-            | WebRequest::Smooth { view, .. }
             | WebRequest::Close { view } => *view,
             WebRequest::Hello { .. }
             | WebRequest::Open { .. }
@@ -1072,7 +1071,6 @@ impl Service {
                     }
                 }
             }
-            WebRequest::Smooth { on, .. } => v.web.set_smooth(on),
             WebRequest::Back { .. } => v.web.back(),
             WebRequest::Forward { .. } => v.web.forward(),
             WebRequest::Reload { .. } => v.web.reload(),
