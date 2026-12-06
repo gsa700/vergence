@@ -447,6 +447,7 @@ impl Navigate {
             let mut l = n.link.borrow_mut();
             (l.zoom_text_only, l.zoomed_sites) = (n.zooms.text_only, n.zooms.sites.len());
             l.bookmarks_bar = n.prefs.bookmarks_bar;
+            l.smooth_scrolling = n.prefs.smooth_scrolling;
             (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site) =
                 (n.prefs.page_color, n.prefs.page_color_level, n.prefs.page_color_transition, n.prefs.page_color_site);
         }
@@ -503,12 +504,16 @@ impl Navigate {
     /// A new tab, in front or behind the one in front (a link opened with
     /// Ctrl held or the middle button: the page stays where it is).
     /// A tab's view, as every tab's starts.
-    fn tab_web(site_color: bool) -> WebView {
+    fn tab_web(prefs: &vergence_browser::Prefs) -> WebView {
         // A tab's pages gather into trails (a private window's would not).
         let web = WebView::new(Policy { trails: true, ..Policy::default() });
         // Mood Lighting's source: a view takes its site's color until told not to.
-        if !site_color {
+        if !prefs.page_color_site {
             web.set_site_color(false);
+        }
+        // A view starts scrolling a notch at a time.
+        if prefs.smooth_scrolling {
+            web.set_smooth(true);
         }
         web.offer_watch(true);
         // A browser's lines in its right-click menu (bookmarks, Save As, the
@@ -534,7 +539,7 @@ impl Navigate {
             }
             return;
         }
-        let web = Navigate::tab_web(self.prefs.page_color_site);
+        let web = Navigate::tab_web(&self.prefs);
         let id = self.next_id;
         self.next_id += 1;
         match uri {
@@ -712,6 +717,21 @@ impl Navigate {
                 zooms_changed = true;
                 false
             }
+            settings::Ask::SmoothScrolling(on) => {
+                self.prefs.smooth_scrolling = *on;
+                if let Some(p) = prefs_path() {
+                    let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
+                }
+                for t in &self.tabs {
+                    t.web.set_smooth(*on);
+                }
+                let mut l = self.link.borrow_mut();
+                l.smooth_scrolling = *on;
+                if let Some(w) = &l.settings {
+                    w.wake();
+                }
+                false
+            }
             settings::Ask::PageColor(_)
             | settings::Ask::PageColorLevel(_)
             | settings::Ask::PageColorTransition(_)
@@ -787,7 +807,8 @@ impl Navigate {
                     | settings::Ask::PageColor(_)
                     | settings::Ask::PageColorLevel(_)
                     | settings::Ask::PageColorTransition(_)
-                    | settings::Ask::PageColorSite(_) => {}
+                    | settings::Ask::PageColorSite(_)
+                    | settings::Ask::SmoothScrolling(_) => {}
                 }
             }
         }
@@ -2281,7 +2302,7 @@ impl Navigate {
             return;
         }
         t.unloaded = Some((f.uri, f.title));
-        t.web = Navigate::tab_web(self.prefs.page_color_site);
+        t.web = Navigate::tab_web(&self.prefs);
         t.inset.set(0.0);
         t.zoomed.set((1.0, false));
         t.shown.set(None);
@@ -2700,6 +2721,17 @@ impl Program for Navigate {
                 t.web.take_keys(!t.start);
                 self.to_address = t.start;
             }
+            return Some(true);
+        }
+        // Escape stops the page loading, as the Stop button does (while the
+        // page has the keyboard, the web service does it).
+        if *sym == 0xff1b
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.logo
+            && let Some(t) = self.front_tab().filter(|t| !t.start && t.web.facts().progress.1)
+        {
+            t.web.stop();
             return Some(true);
         }
         // Tabs by keys: Ctrl+Tab and Ctrl+Page Down on, with Shift or Page Up back.

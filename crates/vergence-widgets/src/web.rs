@@ -593,6 +593,12 @@ impl WebView {
         self.ask(WebRequest::SiteColor { view: VIEW, on });
     }
 
+    /// Smooth scrolling on or off (off as a view starts; an older service:
+    /// always off).
+    pub fn set_smooth(&self, on: bool) {
+        self.ask(WebRequest::Smooth { view: VIEW, on });
+    }
+
     /// History kept for `days` days (0: all of it).
     pub fn set_history_days(&self, days: u32) {
         self.ask(WebRequest::SetHistoryDays { days });

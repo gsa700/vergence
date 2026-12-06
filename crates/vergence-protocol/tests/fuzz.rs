@@ -441,12 +441,13 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(63) {
+        match rng.below(64) {
             58 => WebRequest::AcceptCertificate { view },
             59 => WebRequest::ForgetCertificate { host: rng.string(40) },
             60 => WebRequest::Download { view, uri: rng.string(80) },
             61 => WebRequest::ReloadFrame { view, uri: rng.string(80) },
             62 => WebRequest::SiteColor { view, on: rng.below(2) == 0 },
+            63 => WebRequest::Smooth { view, on: rng.below(2) == 0 },
             55 => WebRequest::Visits { query: rng.string(40), from: rng.next() as u32 },
             56 => WebRequest::SetHistoryDays { days: rng.next() as u32 },
             57 => WebRequest::ClearHistory { since: rng.next(), keep_named: rng.below(2) == 0 },
