@@ -301,8 +301,10 @@ fn mix(a: Color, b: Color, share: f32) -> Color {
 
 /// The suggestion popup: under the cursor's cell, its left edge at the word
 /// being typed, above the cursor where there's no room below; each row an
-/// option's spellings, its argument dim, and what it does dimmer. Returns
-/// where its rows are, for clicks: (left, top, row height, width).
+/// option's spellings, its argument dim, and what it does dimmer; under the
+/// rows, a dim line saying which keys take them (the popup's keys are held
+/// with Alt, which nothing else would tell). Returns where its rows are, for
+/// clicks: (left, top, row height, width).
 #[allow(clippy::too_many_arguments)]
 fn draw_suggestions(
     scene: &mut Scene,
@@ -331,9 +333,10 @@ fn draw_suggestions(
         .unwrap_or(0)
         .min(most.saturating_sub(label_cells + 3))
         .min(60);
-    let cells = label_cells + if about_cells > 0 { 3 + about_cells } else { 0 };
+    let hint = "Alt+Enter to use \u{b7} Alt+\u{2191}\u{2193} to choose";
+    let cells = (label_cells + if about_cells > 0 { 3 + about_cells } else { 0 }).max(hint.chars().count());
     let w = cells as f32 * cw + 2.0 * pad;
-    let h = rows.len() as f32 * row_h + pad;
+    let h = (rows.len() + 1) as f32 * row_h + pad;
     let typed = sg.context.as_ref().map(|c| c.word.chars().count()).unwrap_or(0);
     let x = (cursor.0 - typed as f32 * cw - pad).clamp(area.x, (area.x + area.w - w).max(area.x));
     let below = cursor.1 + ch + 2.0;
@@ -380,6 +383,12 @@ fn draw_suggestions(
             );
         }
     }
+    // The keys, at the foot, smaller and dimmer than the rows.
+    let hy = top + rows.len() as f32 * row_h;
+    scene.fill(Rect::new(x + pad / 2.0, hy, w - pad, 1.0), Color::rgba(p.fg.r, p.fg.g, p.fg.b, 30));
+    let hint_dim = mix(ground, p.fg, 0.42);
+    let hbase = (hy + (row_h - ch) / 2.0 + mt.baseline).round();
+    vergence_render::text(scene, fonts, mt.regular, (size * 0.9).round(), hint_dim, Point::new(x + pad, hbase), hint);
     (x, top, row_h, w)
 }
 
