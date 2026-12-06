@@ -26,10 +26,24 @@
 # patches/content-blocked.patch tells the program each load a content
 # blocker blocked (WebKit's content rule list notification, which the GLib
 # API left out), for the count on Navigate's shield.
+#
+# libxml2 and libxslt are built here too, static and with their symbols
+# hidden inside libWPEWebKit: they parse what pages send (HTML, XML, SVG,
+# XSLT), and the system's copies can lag far behind upstream's security
+# fixes, so they follow upstream's releases with WebKit's. Static, not a
+# private shared copy: other libraries in the web process (libavif,
+# GStreamer's manifest and subtitle plugins) still load the system's
+# libxml2, and two copies exporting the same xml* symbols in one process
+# would bind unpredictably. Both go into one archive, so the linker
+# resolves libxslt's calls into libxml2 whatever the link order.
 pkgname=wpewebkit
-version=2.54.3
-revision=6
+version=2.54.4
+revision=1
+_xml2_version=2.15.4
+_xslt_version=1.1.45
 build_style=cmake
+build_wrksrc="wpewebkit-${version}"
+patch_args="-Np1 -d wpewebkit-${version}"
 configure_args="-DPORT=WPE -DCMAKE_SKIP_RPATH=ON
  -DENABLE_DOCUMENTATION=OFF -DENABLE_INTROSPECTION=OFF
  -DENABLE_JOURNALD_LOG=OFF
@@ -43,15 +57,19 @@ configure_args="-DPORT=WPE -DCMAKE_SKIP_RPATH=ON
  -DENABLE_MEDIA_SOURCE=ON -DENABLE_MEDIA_STREAM=OFF -DENABLE_MEDIA_RECORDER=OFF
  -DENABLE_ENCRYPTED_MEDIA=OFF -DUSE_GSTREAMER_WEBRTC=OFF
  -DENABLE_MINIBROWSER=OFF -DENABLE_SPELLCHECK=OFF -DENABLE_GAMEPAD=OFF
- -DENABLE_WEBDRIVER=ON"
+ -DENABLE_WEBDRIVER=ON
+ -DLIBXML2_INCLUDE_DIR=${XBPS_BUILDDIR}/${pkgname}-${version}/private/include/libxml2
+ -DLIBXML2_LIBRARY=${XBPS_BUILDDIR}/${pkgname}-${version}/private/lib/libwpexml.a
+ -DLIBXSLT_INCLUDE_DIR=${XBPS_BUILDDIR}/${pkgname}-${version}/private/include
+ -DLIBXSLT_LIBRARY=${XBPS_BUILDDIR}/${pkgname}-${version}/private/lib/libwpexml.a"
 # which: keeps WebKit's ccache detection from wrapping the compiler (as in
 # Void's libwebkit2gtk41).
 hostmakedepends="perl python3 ruby pkg-config gperf unifdef gettext
  glib-devel which"
 makedepends="glib-devel harfbuzz-devel icu-devel libjpeg-turbo-devel
  libepoxy-devel libgcrypt-devel libsoup3-devel libtasn1-devel
- libxkbcommon-devel libxml2-devel libxslt-devel libpng-devel sqlite-devel
- libwebp-devel zlib-devel freetype-devel fontconfig-devel woff2-devel
+ libxkbcommon-devel libpng-devel sqlite-devel
+ libwebp-devel zlib-devel freetype-devel fontconfig-devel
  libavif-devel libjxl-devel lcms2-devel MesaLib-devel libdrm-devel
  gstreamer1-devel gst-plugins-base1-devel gst-plugins-bad1-devel"
 # TLS for libsoup at run time; GStreamer's free codecs and its sinks
@@ -60,10 +78,14 @@ makedepends="glib-devel harfbuzz-devel icu-devel libjpeg-turbo-devel
 depends="glib-networking gst-plugins-base1 gst-plugins-good1 gst-plugins-bad1"
 short_desc="WPE port of the WebKit browser engine (for vergence-web)"
 maintainer="Vergence <298062495+gsa700@users.noreply.github.com>"
-license="LGPL-2.1-or-later, BSD-2-Clause"
+license="LGPL-2.1-or-later, BSD-2-Clause, MIT"
 homepage="https://wpewebkit.org/"
-distfiles="https://wpewebkit.org/releases/wpewebkit-${version}.tar.xz"
-checksum=787afd32ae23eac061621465390f44a462e874a9ebaba0b65521d7237fa8a5e4
+distfiles="https://wpewebkit.org/releases/wpewebkit-${version}.tar.xz
+ ${GNOME_SITE}/libxml2/${_xml2_version%.*}/libxml2-${_xml2_version}.tar.xz
+ ${GNOME_SITE}/libxslt/${_xslt_version%.*}/libxslt-${_xslt_version}.tar.xz"
+checksum="1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7
+ 98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
+ 9acfe68419c4d06a45c550321b3212762d92f41465062ca4ea19e632ee5d216e"
 make_check=no # WebKit's own test suites need its developer mode
 
 export CFLAGS="-DNDEBUG"
@@ -75,13 +97,51 @@ case "$XBPS_TARGET_MACHINE" in
 	*) configure_args+=" -DENABLE_WEBASSEMBLY=OFF -DENABLE_C_LOOP=ON" ;;
 esac
 
+# The private libxml2 and libxslt: only what WebKit uses (no catalogs, no
+# loadable modules, no programs), hidden symbols, position independent so
+# they can go into a shared library.
+_build_private() {
+	local priv="$wrksrc/private"
+	local common="-G Ninja -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=$priv
+	 -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF
+	 -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+	 -DCMAKE_C_VISIBILITY_PRESET=hidden -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON"
+
+	cmake -S "$wrksrc/libxml2-${_xml2_version}" -B "$wrksrc/build-libxml2" $common \
+		-DLIBXML2_WITH_CATALOG=OFF -DLIBXML2_WITH_DEBUG=OFF \
+		-DLIBXML2_WITH_MODULES=OFF -DLIBXML2_WITH_PROGRAMS=OFF \
+		-DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PYTHON=OFF \
+		-DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_ICU=OFF \
+		-DLIBXML2_WITH_HTTP=OFF -DLIBXML2_WITH_READLINE=OFF
+	cmake --build "$wrksrc/build-libxml2" -j "$XBPS_MAKEJOBS"
+	cmake --install "$wrksrc/build-libxml2"
+
+	cmake -S "$wrksrc/libxslt-${_xslt_version}" -B "$wrksrc/build-libxslt" $common \
+		-DLibXml2_DIR="$priv/lib/cmake/libxml2" \
+		-DLIBXSLT_WITH_PROGRAMS=OFF -DLIBXSLT_WITH_TESTS=OFF \
+		-DLIBXSLT_WITH_PYTHON=OFF -DLIBXSLT_WITH_PROFILER=OFF \
+		-DLIBXSLT_WITH_MODULES=OFF -DLIBXSLT_WITH_CRYPTO=OFF
+	cmake --build "$wrksrc/build-libxslt" -j "$XBPS_MAKEJOBS"
+	cmake --install "$wrksrc/build-libxslt"
+
+	# One archive holding both (see the top of this file).
+	printf 'CREATE %s\nADDLIB %s\nADDLIB %s\nSAVE\nEND\n' \
+		"$priv/lib/libwpexml.a" "$priv/lib/libxslt.a" "$priv/lib/libxml2.a" |
+		${AR:-ar} -M
+}
+
 pre_configure() {
+	_build_private
+	# Their symbols stay inside libWPEWebKit, never exported.
+	export LDFLAGS+=" -Wl,--exclude-libs,libwpexml.a"
 	# Full debug info makes the libraries enormous.
 	export CFLAGS="${CFLAGS/-g/-g1}"
 	export CXXFLAGS="${CXXFLAGS/-g/-g1}"
 }
 
 post_install() {
+	vlicense "$wrksrc/libxml2-${_xml2_version}/Copyright" LICENSE-libxml2
+	vlicense "$wrksrc/libxslt-${_xslt_version}/Copyright" LICENSE-libxslt
 	vlicense Source/WebCore/LICENSE-APPLE
 	vlicense Source/WebCore/LICENSE-LGPL-2.1
 	vlicense Source/WebCore/LICENSE-LGPL-2

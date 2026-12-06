@@ -2560,6 +2560,25 @@ fn new_session(paths: &Paths) -> bool {
 /// screening (eBay) refuse it as a robot's.
 const TLS_PRIORITY: &str = "PFS:-VERS-TLS1.0:-VERS-TLS1.1:-VERS-DTLS-ALL:-DHE-RSA:-DHE-DSS";
 
+/// GStreamer elements the web process must never pick for a page's media on
+/// its own: both parse XML with the system's libxml2 (the copy carried inside
+/// our WebKit doesn't reach them), and no page needs them. Smooth Streaming
+/// manifests went out with Silverlight; SVG is drawn by WebKit, never decoded
+/// as video. WebKit already does the same for its DASH and HLS demuxers
+/// (sites fall back to Media Source).
+const GST_DEMOTED: &str = "mssdemux:NONE,rsvgdec:NONE";
+
+/// GST_PLUGIN_FEATURE_RANK for the web processes: ours first, so a person's
+/// own entries, read later, still win.
+fn gst_feature_rank(theirs: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    let mut value = std::ffi::OsString::from(GST_DEMOTED);
+    if let Some(theirs) = theirs.filter(|t| !t.is_empty()) {
+        value.push(",");
+        value.push(theirs);
+    }
+    value
+}
+
 /// The umask the service was started with (downloads get its modes).
 static SESSION_UMASK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0o022);
 
@@ -2615,6 +2634,10 @@ fn main() {
         // SAFETY: at the very start, before any thread is made.
         unsafe { std::env::set_var("G_TLS_GNUTLS_PRIORITY", TLS_PRIORITY) };
     }
+    // Likewise before GStreamer starts (in the web process, which inherits it).
+    let rank = gst_feature_rank(std::env::var_os("GST_PLUGIN_FEATURE_RANK").as_deref());
+    // SAFETY: at the very start, before any thread is made.
+    unsafe { std::env::set_var("GST_PLUGIN_FEATURE_RANK", rank) };
     let (listener, _lock) = match listen() {
         Ok(l) => l,
         Err(e) => {
@@ -2909,5 +2932,17 @@ fn main() {
     service.borrow_mut().views.clear();
     if let Some(p) = &socket {
         let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gst_feature_rank_keeps_a_persons_own_entries_last() {
+        assert_eq!(gst_feature_rank(None), GST_DEMOTED);
+        assert_eq!(gst_feature_rank(Some("".as_ref())), GST_DEMOTED);
+        assert_eq!(gst_feature_rank(Some("rsvgdec:PRIMARY".as_ref())), "mssdemux:NONE,rsvgdec:NONE,rsvgdec:PRIMARY");
     }
 }
