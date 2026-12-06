@@ -207,11 +207,11 @@ impl MarksBar {
 /// long a fade takes. The middle one the default: slow enough that a color
 /// becomes the next unnoticed.
 pub const MOOD_TRANSITIONS: [(&str, &str, u64); 5] = [
-    ("Quick", "quick", 1000),
-    ("Easy", "easy", 2000),
-    ("Gentle", "gentle", 4000),
-    ("Slow", "slow", 6000),
-    ("Very slow", "very-slow", 8000),
+    ("Quick", "quick", 2000),
+    ("Easy", "easy", 4000),
+    ("Gentle", "gentle", 8000),
+    ("Slow", "slow", 12000),
+    ("Very slow", "very-slow", 16000),
 ];
 
 /// The default transition: the middle one.
@@ -511,12 +511,12 @@ mod tests {
         assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
         assert_eq!(Prefs { page_color_level: 60, ..Prefs::default() }.page_color_strength(), 0.6);
         assert_eq!(Prefs::default().page_color_strength(), 0.4);
-        assert_eq!(Prefs::default().page_color_fade(), std::time::Duration::from_secs(4));
-        assert_eq!(p.page_color_fade(), std::time::Duration::from_secs(6));
+        assert_eq!(Prefs::default().page_color_fade(), std::time::Duration::from_secs(8));
+        assert_eq!(p.page_color_fade(), std::time::Duration::from_secs(12));
         assert_eq!(Prefs::parse("page-color-transition sideways").page_color_transition, MOOD_TRANSITION);
         assert_eq!(
             Prefs::parse("page-color-transition very-slow").page_color_fade(),
-            std::time::Duration::from_secs(8)
+            std::time::Duration::from_secs(16)
         );
         assert_eq!(Prefs { bookmarks_bar: MarksBar::Always, ..Prefs::default() }.text(), "bookmarks-bar always\n");
         assert_eq!(Prefs::default().text(), "");

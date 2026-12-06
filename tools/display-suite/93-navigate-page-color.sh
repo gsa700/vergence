@@ -25,7 +25,8 @@ scenario() {
     marks=$HOME/.cache/vergence-headless/home/.local/share/vergence/web/bookmarks
     mkdir -p "$(dirname "$marks")"
     printf 'vergence-bookmarks 1\nlast 3\nmark 3 1 0 file://%s/color-plain.html A bookmark\n' "$web" >"$marks"
-    # Full strength, and the quickest transition (1 s) to wait for.
+    # Full strength, and the quickest transition (2 s) to wait for: a
+    # page's first color fades in too.
     printf 'bookmarks-bar on\npage-color-level 100\npage-color-transition quick\n' >"$prefs"
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
@@ -49,7 +50,7 @@ raise SystemExit(0 if len(a) == 3 and len(b) == 3 and all(abs(x - y) <= 8 for x,
     set -- $(nav_line | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/') 0 0 0 0
     x=$1 y=$2 w=$3 h=$4
     # Where the page starts: its green mark is 300 points down its left edge.
-    sleep 1.2
+    sleep 3.5
     s=$(shot MEM-1 theme)
     oy=$(python3 -c "
 import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
@@ -86,7 +87,7 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     vctl pointer $((x + 120)) $((oy + 190)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
     check "$(yes_if 'titled "color header — Navigate"')" "the second page ($(nav_title))"
-    sleep 1.2
+    sleep 3.5
     s=$(shot MEM-1 header)
     st=$(strip "$s") tb=$(tab "$s")
     set -- $st
@@ -96,7 +97,7 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     vctl pointer $((x + 120)) $((oy + 190)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
     check "$(yes_if 'titled "color plain — Navigate"')" "the third page ($(nav_title))"
-    sleep 1.2
+    sleep 3.5
     s=$(shot MEM-1 plain)
     st=$(strip "$s")
     tb=$(tab "$s")
@@ -109,7 +110,7 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     vctl pointer $((x + 120)) $((oy + 190)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
     check "$(yes_if 'titled "color content — Navigate"')" "a page with no theme-color ($(nav_title))"
-    sleep 1.8
+    sleep 3.5
     s=$(shot MEM-1 content)
     st=$(strip "$s") tb=$(tab "$s")
     set -- $st
@@ -118,7 +119,7 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     vctl pointer $((x + 700)) $((oy + 600)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.2
     n=0; while [ $n -lt 6 ]; do vctl key Page_Down >/dev/null; n=$((n + 1)); done
-    sleep 2.6
+    sleep 3.5
     s=$(shot MEM-1 scrolled)
     st=$(strip "$s") tb=$(tab "$s")
     set -- $st
@@ -128,7 +129,7 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     titled "color plain — Navigate"
 
     # Back to the theme-color page, then the setting: its switch and its
-    # strength in Settings > Pages; turned off, the toolbar gray at once.
+    # strength in Settings > Pages; turned off, the toolbar the accent's tone.
     vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null; sleep 0.3
     vctl act "$(nav_line | cut -d' ' -f1)" "$(node 'button "Back"')" press >/dev/null
     titled "color header — Navigate"
@@ -141,18 +142,23 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     check "$(yes_if 'has "switch \"Mood Lighting\""')" "Settings > Pages: Mood Lighting's switch"
     check "$(yes_if 'has "slider \"Mood Lighting strength\""')" "and its strength"
     check "$(yes_if 'has "choice \"Mood Lighting transition\" = \"Quick\""')" "and its transition, Quick as set"
+    sleep 0.6
+    shot MEM-1 settings >/dev/null
+    # Slow chosen and kept, then Quick again (Slow is 12 s: the fade that
+    # turning off begins would outlast the check after it; and the choice
+    # is dimmed once Mood Lighting is off).
     vctl act "$sw" "$(node 'choice "Mood Lighting transition"')" choose Slow >/dev/null
     i=0; while ! grep -q '^page-color-transition slow' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "grep -q '^page-color-transition slow' '$prefs'")" "Slow chosen, and kept"
-    sleep 0.6
-    shot MEM-1 settings >/dev/null
+    vctl act "$sw" "$(node 'choice "Mood Lighting transition"')" choose Quick >/dev/null
+    i=0; while ! grep -q '^page-color-transition quick' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     vctl act "$sw" "$(node 'switch "Mood Lighting"')" press >/dev/null
     i=0; while ! grep -q '^page-color off' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "grep -q '^page-color off' '$prefs'")" "turned off, and kept"
-    sleep 0.8
+    sleep 2.6
     s=$(shot MEM-1 turned-off)
     st=$(strip "$s")
-    check "$(yes_if "near '$st' '$plain'")" "the theme-color page's toolbar the accent's tone at once ($st)"
+    check "$(yes_if "near '$st' '$plain'")" "the theme-color page's toolbar the accent's tone (a fade under way ends there) ($st)"
 
     rm -f "$prefs" "$state/navigate-tabs"
 }

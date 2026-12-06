@@ -237,9 +237,6 @@ struct Tab {
     /// The page it was going to, refused for its certificate: a warning
     /// shows in its place until the person goes back or accepts it.
     refused: Option<Refused>,
-    /// A color has come for the page it shows: another for the same page is
-    /// a look again (scrolled), faded to.
-    colored: bool,
     /// Downloads asked for from the page's menu, by address and when: to
     /// be saved where the person says (Save As), or read in Edit (a source);
     /// and the downloads of sources under way.
@@ -573,7 +570,6 @@ impl Navigate {
             dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
             downloads: Vec::new(),
             refused: None,
-            colored: false,
             wanted: Vec::new(),
             sources: Vec::new(),
             page_host: String::new(),
@@ -3407,7 +3403,9 @@ impl Navigate {
                     // page shows its trails as they are now.
                     WebEvent::HistoryCleared if tab.start => tab.web.trails(""),
                     WebEvent::Address { uri, .. } => {
-                        tab.colored = false;
+                        // The toolbar's tones may change with it (the start
+                        // page's or a warning's for a page's): faded.
+                        refaded |= tab.id == front;
                         // Gone elsewhere: a refused page's warning goes.
                         if tab.refused.as_ref().is_some_and(|r| r.uri != uri) {
                             tab.refused = None;
@@ -3554,15 +3552,11 @@ impl Navigate {
                         let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                         tab.web.save_download(download, &path);
                     }
-                    // A look again at the page in front (scrolled): faded
-                    // to, not jumped to. A page's first color, or a tab's
-                    // in back, is at once.
-                    WebEvent::PageColor { theme, .. } => {
-                        if tab.id == front && tab.colored && !theme {
-                            refaded = true;
-                        }
-                        tab.colored = true;
-                    }
+                    // The page in front's color, its first or a look again
+                    // (scrolled): faded to at the person's speed, never
+                    // jumped to (subtle: not to draw the eye). Another tab
+                    // chosen is at once (its toolbar should match it).
+                    WebEvent::PageColor { .. } => refaded |= tab.id == front,
                     _ => {}
                 }
             }
