@@ -82,6 +82,8 @@
 //! site's own theme-color counts; without it, the colors in view alone.
 //! And told when a view's page takes the keyboard (a click in it): the
 //! program's own fields let it go (an address field then shows the site).
+//! Version 22 (navigate memory milestone 1): what the pages use against the
+//! machine's budget for them, and how many of the program's pages to let go.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -95,7 +97,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 21;
+pub const VERSION: u32 = 22;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -779,6 +781,9 @@ pub enum WebRequest {
         view: u32,
         on: bool,
     },
+    /// What the pages use against the machine's budget for them, told with
+    /// [`WebEvent::Memory`] (version 22).
+    Memory,
 }
 
 impl WebRequest {
@@ -799,6 +804,7 @@ impl WebRequest {
             WebRequest::AcceptCertificate { .. } | WebRequest::ForgetCertificate { .. } => 17,
             WebRequest::Download { .. } | WebRequest::ReloadFrame { .. } => 18,
             WebRequest::SiteColor { .. } => 21,
+            WebRequest::Memory => 22,
             _ => OLDEST,
         }
     }
@@ -1000,6 +1006,11 @@ pub enum WebEvent {
     /// The view's page took the keyboard (version 21), by a click in it or
     /// as the program asked: nothing of the program's own has it now.
     KeysIn { view: u32 },
+    /// The answer to Memory (version 22): bytes the pages of every program
+    /// use now, the budget the machine gives them, whether the machine is
+    /// short of memory now, and how many live pages there are in all (a
+    /// program's share of what to let go: [`let_go`]).
+    Memory { used: u64, budget: u64, short: bool, pages: u32 },
 }
 
 impl WebEvent {
@@ -1014,9 +1025,31 @@ impl WebEvent {
             WebEvent::Certificate { .. } => 19,
             WebEvent::PageColor { .. } => 20,
             WebEvent::KeysIn { .. } => 21,
+            WebEvent::Memory { .. } => 22,
             _ => OLDEST,
         }
     }
+}
+
+/// How many of a program's `mine` live pages to let go (navigate memory
+/// milestone 1), told [`WebEvent::Memory`]'s `used`, `budget`, `short` and
+/// `pages` (live pages in all): over the budget, enough of what is over to be
+/// under 90% of it (a margin, so pages do not come and go at the line), its
+/// share by how many of the pages are its own, in whole pages rounded up;
+/// short of memory, one more each time it asks.
+pub fn let_go(used: u64, budget: u64, short: bool, pages: u32, mine: u32) -> u32 {
+    let mine = mine.min(pages);
+    let mut n = 0;
+    if mine > 0 && used > budget {
+        let per_page = (used / pages as u64).max(1);
+        let over = used - budget / 10 * 9;
+        let part = over as u128 * mine as u128 / pages as u128;
+        n = part.div_ceil(per_page as u128).min(mine as u128) as u32;
+    }
+    if short && mine > 0 {
+        n = (n + 1).min(mine);
+    }
+    n
 }
 
 /// The most sites a [`WebEvent::BlockedReport`] names.
@@ -1085,6 +1118,7 @@ mod op {
     pub const DOWNLOAD_ASK: u16 = 60;
     pub const RELOAD_FRAME: u16 = 61;
     pub const SITE_COLOR: u16 = 62;
+    pub const MEMORY_ASK: u16 = 63;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1131,6 +1165,7 @@ mod op {
     pub const CERTIFICATE: u16 = 142;
     pub const PAGE_COLOR: u16 = 143;
     pub const KEYS_IN: u16 = 144;
+    pub const MEMORY: u16 = 145;
 }
 
 impl WebRequest {
@@ -1197,6 +1232,7 @@ impl WebRequest {
                 e
             }
             WebRequest::ProtectionStatus => Encoder::frame(op::PROTECTION_STATUS),
+            WebRequest::Memory => Encoder::frame(op::MEMORY_ASK),
             WebRequest::SetProtection { on } => {
                 let mut e = Encoder::frame(op::SET_PROTECTION);
                 e.bool(*on);
@@ -1426,6 +1462,7 @@ impl WebRequest {
             }
             op::SAVE_DOWNLOAD => WebRequest::SaveDownload { download: d.u32()?, path: d.str()? },
             op::PROTECTION_STATUS => WebRequest::ProtectionStatus,
+            op::MEMORY_ASK => WebRequest::Memory,
             op::SET_PROTECTION => WebRequest::SetProtection { on: d.bool()? },
             op::UPDATE_LISTS => WebRequest::UpdateLists,
             op::SET_SITE_PROTECTION => WebRequest::SetSiteProtection { site: d.str()?, on: d.bool()? },
@@ -1674,6 +1711,11 @@ impl WebEvent {
                 e
             }
             WebEvent::KeysIn { view } => view_only(op::KEYS_IN, *view),
+            WebEvent::Memory { used, budget, short, pages } => {
+                let mut e = Encoder::frame(op::MEMORY);
+                e.u64(*used).u64(*budget).bool(*short).u32(*pages);
+                e
+            }
             WebEvent::Certificate { view, subject, issuer, not_after, fingerprint } => {
                 let mut e = Encoder::frame(op::CERTIFICATE);
                 e.u32(*view).str(subject).str(issuer).u64(*not_after).str(fingerprint);
@@ -2037,6 +2079,7 @@ impl WebEvent {
                 theme: d.bool()?,
             },
             op::KEYS_IN => WebEvent::KeysIn { view: d.u32()? },
+            op::MEMORY => WebEvent::Memory { used: d.u64()?, budget: d.u64()?, short: d.bool()?, pages: d.u32()? },
             op::CERTIFICATE => WebEvent::Certificate {
                 view: d.u32()?,
                 subject: d.str()?,
@@ -2109,6 +2152,7 @@ impl WebEvent {
             | WebEvent::Imported { .. }
             | WebEvent::Visits { .. }
             | WebEvent::HistoryCleared
+            | WebEvent::Memory { .. }
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Watching { view, .. }
             | WebEvent::MayUnload { view, .. }
@@ -2414,6 +2458,7 @@ mod tests {
             WebRequest::Download { view: 1, uri: "https://example.org/a.html".into() },
             WebRequest::ReloadFrame { view: 1, uri: "https://mail.example/body".into() },
             WebRequest::SiteColor { view: 1, on: false },
+            WebRequest::Memory,
         ]
     }
 
@@ -2623,6 +2668,7 @@ mod tests {
             },
             WebEvent::HistoryCleared,
             WebEvent::KeysIn { view: 1 },
+            WebEvent::Memory { used: 6 << 30, budget: 5 << 30, short: false, pages: 52 },
             WebEvent::Imported { bookmarks: 802, folders: 70, already: 0, skipped: 3, error: String::new() },
             WebEvent::Imported { bookmarks: 0, folders: 0, already: 0, skipped: 0, error: "no such file".into() },
             WebEvent::Watches {
@@ -2707,5 +2753,33 @@ mod tests {
     fn a_zoom_that_is_not_a_number_is_refused() {
         let bytes = WebRequest::Zoom { view: 1, level: f64::NAN, text_only: false }.encode().unwrap();
         assert!(WebRequest::decode(&frame(&bytes)).is_err());
+    }
+
+    #[test]
+    fn a_program_lets_go_its_share_of_what_is_over() {
+        const MB: u64 = 1 << 20;
+        // Under or at the budget: none.
+        assert_eq!(let_go(5000 * MB, 6000 * MB, false, 40, 40), 0);
+        assert_eq!(let_go(6000 * MB, 6000 * MB, false, 40, 40), 0);
+        // 104 pages of 115 MB on a 16 GB machine's 6.4 GB budget: enough to
+        // be under 90% of it, and no more.
+        let (used, budget) = (104 * 115 * MB, 16 * 1024 * MB / 5 * 2);
+        let n = let_go(used, budget, false, 104, 104) as u64;
+        assert!(used - n * 115 * MB <= budget / 10 * 9);
+        assert!(used - (n - 1) * 115 * MB > budget / 10 * 9);
+        // Two windows, 30 and 10 pages: the bigger lets go more, together
+        // enough.
+        let (used, budget) = (4000 * MB, 3000 * MB);
+        let (a, c) = (let_go(used, budget, false, 40, 30), let_go(used, budget, false, 40, 10));
+        let need = (used - budget / 10 * 9).div_ceil(100 * MB) as u32;
+        assert!(a + c >= need && a + c <= need + 2, "{a} + {c} for {need}");
+        assert!(a > 2 * c);
+        // None of its own: none, whatever else.
+        assert_eq!(let_go(used, budget, true, 40, 0), 0);
+        // Short of memory: one more each time, never more than it has.
+        assert_eq!(let_go(2000 * MB, 6000 * MB, true, 20, 5), 1);
+        assert_eq!(let_go(9000 * MB, 1000 * MB, true, 20, 3), 3);
+        // A count of pages that disagrees (a page loading as asked): kept sane.
+        assert_eq!(let_go(9000 * MB, 1000 * MB, false, 0, 3), 0);
     }
 }

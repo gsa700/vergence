@@ -86,6 +86,17 @@ impl PageColor {
     }
 }
 
+/// What every program's pages use against the machine's budget for them,
+/// and how many live pages there are in all (web::let_go makes a program's
+/// share of what to let go of it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Memory {
+    pub used: u64,
+    pub budget: u64,
+    pub short: bool,
+    pub pages: u32,
+}
+
 /// What a page told last, kept for the program to read at any time.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
@@ -307,6 +318,8 @@ struct Inner {
     /// The page took the keyboard (a click in it) since the toolkit last
     /// looked: the window's own fields let it go.
     keys_in: bool,
+    /// The service's last answer to [`WebView::ask_memory`], not yet taken.
+    memory: Option<Memory>,
     /// Its right-click menu offers Watch This Part.
     offer_watch: bool,
     /// Its right-click menu offers a browser's lines, and those chosen.
@@ -356,6 +369,7 @@ impl WebView {
             waker: None,
             keys_wanted: None,
             keys_in: false,
+            memory: None,
             offer_watch: false,
             offer_page: false,
             page_choices: Vec::new(),
@@ -761,6 +775,18 @@ impl WebView {
         std::mem::take(&mut self.0.borrow_mut().keys_in)
     }
 
+    /// What the pages use against the machine's budget for them, told once
+    /// as [`WebView::take_memory`] (version 22; an older service says
+    /// nothing).
+    pub fn ask_memory(&self) {
+        self.ask(WebRequest::Memory);
+    }
+
+    /// The service's answer to [`WebView::ask_memory`], once.
+    pub fn take_memory(&self) -> Option<Memory> {
+        self.0.borrow_mut().memory.take()
+    }
+
     /// As if the service had said `e` (the toolkit's tests).
     #[cfg(test)]
     pub(crate) fn heard(&self, e: WebEvent) {
@@ -978,6 +1004,9 @@ impl WebView {
                 }
                 WebEvent::HoveredLink { uri, .. } => f.hovered = uri.clone(),
                 WebEvent::KeysIn { .. } => inner.keys_in = true,
+                WebEvent::Memory { used, budget, short, pages } => {
+                    inner.memory = Some(Memory { used: *used, budget: *budget, short: *short, pages: *pages })
+                }
                 WebEvent::Site { site, protection, keep, permissions, autoplay, .. } => {
                     (f.site, f.protected, f.keep, f.permissions, f.autoplay) =
                         (site.clone(), *protection, *keep, permissions.clone(), *autoplay)

@@ -2649,6 +2649,7 @@ dependencies = [
  "vergence-look",
  "vergence-protocol",
  "vergence-render",
+ "vergence-sysinfo",
  "vergence-tls",
  "vergence-types",
 ]

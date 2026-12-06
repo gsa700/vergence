@@ -542,6 +542,11 @@ impl Service {
                 self.send(program, &e);
                 return true;
             }
+            WebRequest::Memory => {
+                let e = self.memory_event();
+                self.send(program, &e);
+                return true;
+            }
             WebRequest::SetProtection { on } => {
                 if self.guard.settings.on != on {
                     self.guard.settings.on = on;
@@ -976,6 +981,7 @@ impl Service {
             | WebRequest::Open { .. }
             | WebRequest::SaveDownload { .. }
             | WebRequest::ProtectionStatus
+            | WebRequest::Memory
             | WebRequest::SetProtection { .. }
             | WebRequest::UpdateLists
             | WebRequest::SetSiteProtection { .. }
@@ -1135,6 +1141,7 @@ impl Service {
             | WebRequest::Open { .. }
             | WebRequest::SaveDownload { .. }
             | WebRequest::ProtectionStatus
+            | WebRequest::Memory
             | WebRequest::SetProtection { .. }
             | WebRequest::UpdateLists
             | WebRequest::SetSiteProtection { .. }
@@ -1973,6 +1980,32 @@ impl Service {
             }
             _ => {}
         }
+    }
+
+    /// What the pages use against the machine's budget (memory.rs); the
+    /// program works out its share to let go (web::let_go). A live page: one
+    /// that has loaded something (a start page or an unloaded tab has no
+    /// page process). Under VERGENCE_WEB_BUDGET_MB (tests) each live page
+    /// counts PER_PAGE, so a test's pages weigh the same on any machine.
+    fn memory_event(&self) -> WebEvent {
+        use vergence_web::memory;
+        let pages = self
+            .views
+            .values()
+            .filter(|v| {
+                let u = v.web.uri();
+                !u.is_empty() && u != "about:blank"
+            })
+            .count() as u32;
+        let m = memory::machine();
+        let (used, budget) = match memory::forced_budget() {
+            Some(b) => (pages as u64 * memory::PER_PAGE, b),
+            None => {
+                let used = memory::pages_used(pages);
+                (used, memory::budget(m, used))
+            }
+        };
+        WebEvent::Memory { used, budget, short: memory::short(m), pages }
     }
 
     /// Repeats start `n`'s key after the delay, then at the rate, until it

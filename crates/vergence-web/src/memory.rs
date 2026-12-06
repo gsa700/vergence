@@ -1,0 +1,177 @@
+//! What the pages may use (navigate memory milestone 1): a budget from the
+//! machine, what the service's page processes use now, whether the machine
+//! is short of memory, and how many pages in back a program lets go so the
+//! pages fit. Nobody chooses: a big machine keeps every page, a small one
+//! fewer.
+//!
+//! The budget: about 40% of the machine's memory, and never more than what
+//! is free now (counting what the pages hold already) less a reserve for
+//! everything else, the larger of 1 GB and a tenth of the machine. How many
+//! pages a program lets go of that: vergence_protocol::web::let_go, as each
+//! connection is a page, and only the program knows which pages are its own.
+//! Short of memory: the kernel says tasks wait on it, or free memory is
+//! under half the reserve.
+
+use std::path::Path;
+
+/// A gigabyte.
+const GB: u64 = 1 << 30;
+/// The least budget: a page or so even where the machine is full.
+const FLOOR: u64 = 512 << 20;
+/// What a live page is taken to use where its processes cannot be read
+/// (the 104-tab load test of Nov 30: about 115 MB a tab).
+pub const PER_PAGE: u64 = 115 << 20;
+
+/// The machine's memory now: all of it, and what is free to take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Machine {
+    pub total: u64,
+    pub available: u64,
+}
+
+/// The reserve kept for everything but the pages.
+pub fn reserve(total: u64) -> u64 {
+    (total / 10).max(GB)
+}
+
+/// The pages' budget on `m`, with `used` held by them now.
+pub fn budget(m: Machine, used: u64) -> u64 {
+    let share = m.total / 5 * 2;
+    let room = (m.available + used).saturating_sub(reserve(m.total));
+    share.min(room).max(FLOOR)
+}
+
+/// The machine's memory (Linux /proc/meminfo, FreeBSD's sysctls).
+pub fn machine() -> Machine {
+    let m = vergence_sysinfo::memory();
+    Machine { total: m.total, available: m.available }
+}
+
+/// Whether the machine is short of memory now: the kernel's pressure
+/// (/proc/pressure/memory: some task waited on memory more than a tenth of
+/// the last ten seconds), or free memory under half the reserve.
+pub fn short(m: Machine) -> bool {
+    let waiting = std::fs::read_to_string("/proc/pressure/memory").ok().and_then(|t| pressure_some(&t));
+    waiting.is_some_and(|p| p > 10.0) || m.available < reserve(m.total) / 2
+}
+
+/// "some avg10=" of /proc/pressure/memory, in percent.
+pub fn pressure_some(text: &str) -> Option<f64> {
+    text.lines()
+        .find(|l| l.starts_with("some "))?
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("avg10="))?
+        .parse()
+        .ok()
+}
+
+/// What the service and every process under it (WebKit's page and network
+/// processes) use: their proportional set sizes (Linux smaps_rollup's Pss,
+/// shared libraries counted once across them); where that cannot be read,
+/// `live` pages at PER_PAGE.
+pub fn pages_used(live: u32) -> u64 {
+    pss_tree(Path::new("/proc"), std::process::id()).unwrap_or(live as u64 * PER_PAGE)
+}
+
+/// The Pss of `root` and its descendants under `proc` (None: no /proc).
+pub fn pss_tree(proc: &Path, root: u32) -> Option<u64> {
+    let mut parent = Vec::new();
+    for e in std::fs::read_dir(proc).ok()?.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if let Some(ppid) = std::fs::read_to_string(e.path().join("stat")).ok().as_deref().and_then(stat_ppid) {
+            parent.push((pid, ppid));
+        }
+    }
+    let mut tree = vec![root];
+    let mut i = 0;
+    while i < tree.len() {
+        let p = tree[i];
+        tree.extend(parent.iter().filter(|(_, pp)| *pp == p).map(|(c, _)| *c));
+        i += 1;
+    }
+    let mut sum = 0;
+    let mut read_any = false;
+    for pid in tree {
+        if let Some(kb) = std::fs::read_to_string(proc.join(pid.to_string()).join("smaps_rollup"))
+            .ok()
+            .as_deref()
+            .and_then(rollup_pss)
+        {
+            sum += kb * 1024;
+            read_any = true;
+        }
+    }
+    read_any.then_some(sum)
+}
+
+/// The parent's pid from /proc/<pid>/stat (after the name in parentheses,
+/// which may hold spaces and parentheses itself).
+pub fn stat_ppid(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// "Pss:" of smaps_rollup, in kB.
+pub fn rollup_pss(text: &str) -> Option<u64> {
+    text.lines().find_map(|l| l.strip_prefix("Pss:"))?.split_whitespace().next()?.parse().ok()
+}
+
+/// A budget in MB from VERGENCE_WEB_BUDGET_MB (tests: a small machine on a
+/// big one), else None.
+pub fn forced_budget() -> Option<u64> {
+    std::env::var("VERGENCE_WEB_BUDGET_MB").ok()?.parse::<u64>().ok().map(|mb| mb << 20)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MB: u64 = 1 << 20;
+
+    fn m(total_gb: u64, available_gb: u64) -> Machine {
+        Machine { total: total_gb * GB, available: available_gb * GB }
+    }
+
+    #[test]
+    fn the_budget_follows_the_machine() {
+        // A Pi 5: 8 GB, the desktop and a few apps holding 2.5 of it.
+        let pi = budget(Machine { total: 8 * GB, available: 5 * GB + 512 * MB }, 0);
+        assert!((3 * GB..=3 * GB + 300 * MB).contains(&pi), "{}", pi / MB);
+        // 16 GB, the usual: about 6.4 GB.
+        let mid = budget(m(16, 12), 0);
+        assert_eq!(mid, 16 * GB / 5 * 2);
+        // kepler: 123 GB holds 104 tabs (~12 GB) and far more.
+        assert!(budget(m(123, 110), 12 * GB) > 40 * GB);
+        // A full machine: what the pages hold counts as theirs to keep, and
+        // the floor stays.
+        assert_eq!(budget(m(8, 1), 0), FLOOR);
+        assert_eq!(budget(m(8, 1), 2 * GB), 2 * GB, "1 GB free and 2 held, less the 1 GB reserve");
+    }
+
+    #[test]
+    fn the_kernel_s_words_read() {
+        let t = "some avg10=12.50 avg60=3.00 avg300=1.00 total=123\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=9\n";
+        assert_eq!(pressure_some(t), Some(12.5));
+        assert_eq!(pressure_some("nonsense"), None);
+        assert_eq!(stat_ppid("4242 (WPE Web (Process)) S 4100 4242 ..."), Some(4100));
+        assert_eq!(rollup_pss("Rss:  2000 kB\nPss:   1234 kB\nShared_Clean: 1 kB\n"), Some(1234));
+    }
+
+    #[test]
+    fn a_process_tree_adds_up() {
+        let dir = std::env::temp_dir().join(format!("vergence-web-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let proc = |pid: u32, ppid: u32, pss: u64| {
+            let d = dir.join(pid.to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("stat"), format!("{pid} (x y) S {ppid} 1 1")).unwrap();
+            std::fs::write(d.join("smaps_rollup"), format!("Rss: 9 kB\nPss: {pss} kB\n")).unwrap();
+        };
+        proc(10, 1, 100);
+        proc(11, 10, 200);
+        proc(12, 11, 300);
+        proc(13, 1, 4000);
+        assert_eq!(pss_tree(&dir, 10), Some(600 * 1024));
+        assert_eq!(pss_tree(&dir.join("none"), 10), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

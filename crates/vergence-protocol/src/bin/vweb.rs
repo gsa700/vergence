@@ -290,6 +290,14 @@ fn main() {
                         format!("certificate {view} {fingerprint} until {not_after}: {subject} / {issuer}")
                     }
                     WebEvent::KeysIn { view } => format!("keys {view}"),
+                    WebEvent::Memory { used, budget, short, pages } => {
+                        format!(
+                            "memory {} of {} MB{}, {pages} pages",
+                            used >> 20,
+                            budget >> 20,
+                            if short { " short" } else { "" }
+                        )
+                    }
                     WebEvent::PageColor { view, hue, saturation, highlight, theme } => {
                         let from = if theme { "theme-color" } else { "page" };
                         format!(
@@ -545,6 +553,7 @@ fn request(line: &str) -> Option<WebRequest> {
             };
             WebRequest::Visits { query: words.into(), from }
         }
+        "memory" => WebRequest::Memory,
         "historydays" => WebRequest::SetHistoryDays { days: rest.trim().parse().unwrap_or(0) },
         "clearhistory" => {
             let mut f = rest.split_whitespace();

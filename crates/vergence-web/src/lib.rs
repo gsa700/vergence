@@ -21,6 +21,7 @@ pub mod color;
 mod ffi;
 pub mod filters;
 pub mod host;
+pub mod memory;
 pub mod nowplaying;
 pub mod page;
 mod platform;

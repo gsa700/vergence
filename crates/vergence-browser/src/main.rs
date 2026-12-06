@@ -253,6 +253,9 @@ struct Tab {
     back_since: Cell<Option<std::time::Instant>>,
     /// Its page was asked whether it may be unloaded, no answer yet.
     asking_unload: Cell<bool>,
+    /// When its page last said it may not (text typed and not sent): passed
+    /// over for unload_after(), so the tabs behind it in line can go.
+    kept_since: Cell<Option<std::time::Instant>>,
     /// Its page unloaded, long in back: the address and title it had, loaded
     /// again when the tab comes to the front.
     unloaded: Option<(String, String)>,
@@ -588,6 +591,7 @@ impl Navigate {
             shown: Cell::new(None),
             back_since: Cell::new(None),
             asking_unload: Cell::new(false),
+            kept_since: Cell::new(None),
             unloaded: None,
             from_start: false,
             start_ahead: false,
@@ -1826,9 +1830,10 @@ mod timer {
 /// something happens; an idle window would keep the old one till then.
 const DESKTOP_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A tab in back this long has its page unloaded (not while it plays sound
-/// or holds text typed and not sent): five minutes, or the seconds
-/// VERGENCE_TAB_UNLOAD_SECS says (tests).
+/// A tab in back less than this is kept even over the budget, unless the
+/// machine is short of memory (someone going between a few tabs never waits
+/// for one): five minutes, or the seconds VERGENCE_TAB_UNLOAD_SECS says
+/// (tests).
 fn unload_after() -> std::time::Duration {
     static AFTER: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
     *AFTER.get_or_init(|| {
@@ -1837,7 +1842,7 @@ fn unload_after() -> std::time::Duration {
     })
 }
 
-/// How often tabs in back are looked at: a tenth of the wait, 1 to 30 s.
+/// How often the pages' memory is looked at: a tenth of that, 1 to 30 s.
 fn unload_every() -> std::time::Duration {
     (unload_after() / 10).clamp(std::time::Duration::from_secs(1), std::time::Duration::from_secs(30))
 }
@@ -2301,21 +2306,39 @@ impl Navigate {
         }
     }
 
-    /// Tabs in back past unload_after(), not playing: their pages asked whether
-    /// they may be unloaded.
+    /// The service asked what the pages use against the machine's budget
+    /// (navigate memory milestone 1); its answer comes to let_go_tabs. Any
+    /// tab's connection serves: the answer is about every page.
     fn look_to_unload(&mut self) {
-        for t in &self.tabs {
-            let long = t.back_since.get().is_some_and(|at| at.elapsed() >= unload_after());
-            if long
-                && t.id != self.front
-                && t.unloaded.is_none()
-                && !t.start
-                && !t.asking_unload.get()
-                && !t.web.facts().playing
-            {
-                t.asking_unload.set(true);
-                t.web.may_unload();
-            }
+        if let Some(t) = self.tabs.iter().find(|t| t.id == self.front).or(self.tabs.first()) {
+            t.web.ask_memory();
+        }
+    }
+
+    /// Over the budget (or the machine short of memory): this window's share
+    /// of pages to let go (web::let_go), the tabs in back used longest ago
+    /// first, each page asked first whether it may go (not while text typed
+    /// in it is unsent). Kept: the front tab, one playing, and one in back
+    /// less than unload_after() unless the machine is short. Nothing goes on
+    /// a machine with memory to spare.
+    fn let_go_tabs(&mut self, m: vergence_widgets::web::Memory) {
+        let live = |t: &&Tab| t.unloaded.is_none() && !t.start;
+        let mine = self.tabs.iter().filter(live).count() as u32;
+        let asking = self.tabs.iter().filter(|t| t.asking_unload.get()).count() as u32;
+        let n = vergence_protocol::web::let_go(m.used, m.budget, m.short, m.pages, mine).saturating_sub(asking);
+        let mut back: Vec<(&Tab, std::time::Instant)> = self
+            .tabs
+            .iter()
+            .filter(live)
+            .filter(|t| t.id != self.front && !t.asking_unload.get() && !t.web.facts().playing)
+            .filter(|t| !t.kept_since.get().is_some_and(|at| at.elapsed() < unload_after()))
+            .filter_map(|t| t.back_since.get().map(|at| (t, at)))
+            .filter(|(_, at)| m.short || at.elapsed() >= unload_after())
+            .collect();
+        back.sort_by_key(|(_, at)| *at);
+        for (t, _) in back.into_iter().take(n as usize) {
+            t.asking_unload.set(true);
+            t.web.may_unload();
         }
     }
 
@@ -3540,6 +3563,9 @@ impl Navigate {
                     }
                     WebEvent::MayUnload { ok, .. } => {
                         tab.asking_unload.set(false);
+                        if !ok {
+                            tab.kept_since.set(Some(std::time::Instant::now()));
+                        }
                         if ok && tab.id != front && tab.unloaded.is_none() {
                             unload.push(tab.id);
                         }
@@ -3670,6 +3696,10 @@ impl Navigate {
         }
         for id in unload {
             self.unload_tab(id);
+        }
+        // The service's word on memory (asked by look_to_unload), the last.
+        if let Some(m) = self.tabs.iter().filter_map(|t| t.web.take_memory()).last() {
+            self.let_go_tabs(m);
         }
         for id in to_start {
             if id == self.front {
