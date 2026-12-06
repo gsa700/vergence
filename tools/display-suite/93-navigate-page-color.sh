@@ -2,7 +2,9 @@
 # takes the front page's tone (vergence-look's palette, as AlbumWall's play
 # bar takes a cover's) and gives it to the server for the tab in front, so
 # the tab and the toolbar are one color: a page's theme-color, a colored band
-# across a page's top, and a plain white page keeping the gray strip.
+# across a page's top, and a plain white page keeping the gray strip; and
+# with the setting turned off in Settings > Pages, the gray at once, and the
+# choice kept.
 # Skipped where WebKit is not installed.
 scenario() {
     if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
@@ -10,9 +12,16 @@ scenario() {
         return
     fi
     web=$ROOT/tools/display-suite/web
+    state=$HOME/.cache/vergence-headless/home/.local/state/vergence
+    prefs=$state/navigate-prefs
+    mkdir -p "$state"
+    rm -f "$state/navigate-tabs" "$prefs"
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
+    tree() { vctl tree | sed -n '/vergence-browser/,$p'; }
+    has() { i=0; while ! tree | grep -q "$1" && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; tree | grep -q "$1"; }
+    node() { tree | grep -E "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
     # avg <shot> <x> <y> <w> <h>: the mean color there.
     avg() { python3 -c "
 import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
@@ -68,4 +77,29 @@ print(-1)")
     s=$(shot MEM-1 plain)
     st=$(strip "$s")
     check "$(yes_if "near '$st' '197 202 211'")" "a plain white page: the gray strip ($st)"
+
+    # Back to the theme-color page, then the setting: its switch and its
+    # strength in Settings > Pages; turned off, the toolbar gray at once.
+    vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null; sleep 0.3
+    vctl act "$(nav_line | cut -d' ' -f1)" "$(node 'button "Back"')" press >/dev/null
+    titled "color header — Navigate"
+    vctl act "$(nav_line | cut -d' ' -f1)" "$(node 'button "Back"')" press >/dev/null
+    check "$(yes_if 'titled "color theme — Navigate"')" "back to the first page ($(nav_title))"
+    vctl key ctrl+, >/dev/null
+    i=0; while ! vctl windows | grep -q '"Navigate Settings"' && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    sw=$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)
+    vctl act "$sw" "$(node 'button "page: Pages"')" press >/dev/null
+    check "$(yes_if 'has "switch \"Show the page.s color in the toolbar\""')" "Settings > Pages: the page color switch"
+    check "$(yes_if 'has "slider \"Page color strength\""')" "and its strength"
+    sleep 0.6
+    shot MEM-1 settings >/dev/null
+    vctl act "$sw" "$(node 'switch "Show the page.s color in the toolbar"')" press >/dev/null
+    i=0; while ! grep -q '^page-color off' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if "grep -q '^page-color off' '$prefs'")" "turned off, and kept"
+    sleep 0.8
+    s=$(shot MEM-1 turned-off)
+    st=$(strip "$s")
+    check "$(yes_if "near '$st' '197 202 211'")" "the theme-color page's toolbar gray at once ($st)"
+
+    rm -f "$prefs" "$state/navigate-tabs"
 }

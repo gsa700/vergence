@@ -433,6 +433,7 @@ impl Navigate {
             let mut l = n.link.borrow_mut();
             (l.zoom_text_only, l.zoomed_sites) = (n.zooms.text_only, n.zooms.sites.len());
             l.bookmarks_bar = n.prefs.bookmarks_bar;
+            (l.page_color, l.page_color_level) = (n.prefs.page_color, n.prefs.page_color_level);
         }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -692,6 +693,22 @@ impl Navigate {
                 zooms_changed = true;
                 false
             }
+            settings::Ask::PageColor(_) | settings::Ask::PageColorLevel(_) => {
+                match a {
+                    settings::Ask::PageColor(on) => self.prefs.page_color = *on,
+                    settings::Ask::PageColorLevel(n) => self.prefs.page_color_level = (*n).min(100),
+                    _ => {}
+                }
+                if let Some(p) = prefs_path() {
+                    let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
+                }
+                let mut l = self.link.borrow_mut();
+                (l.page_color, l.page_color_level) = (self.prefs.page_color, self.prefs.page_color_level);
+                if let Some(w) = &l.settings {
+                    w.wake();
+                }
+                false
+            }
             settings::Ask::BookmarksBar(on) => {
                 self.prefs.bookmarks_bar = *on;
                 if let Some(p) = prefs_path() {
@@ -728,7 +745,11 @@ impl Navigate {
                     settings::Ask::HistoryDays(days) => t.web.set_history_days(days),
                     settings::Ask::ClearHistory(since, keep_named) => t.web.clear_history(since, keep_named),
                     settings::Ask::HistoryStatus => t.web.history(""),
-                    settings::Ask::ZoomTextOnly(_) | settings::Ask::ResetZooms | settings::Ask::BookmarksBar(_) => {}
+                    settings::Ask::ZoomTextOnly(_)
+                    | settings::Ask::ResetZooms
+                    | settings::Ask::BookmarksBar(_)
+                    | settings::Ask::PageColor(_)
+                    | settings::Ask::PageColorLevel(_) => {}
                 }
             }
         }
@@ -1630,10 +1651,6 @@ fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64) -> Option<
         marks_ink: color(p.text),
     })
 }
-
-/// How strongly the page's color shows in the toolbar, 0 to 1 (the
-/// setting comes in step 5).
-const PAGE_COLOR_LEVEL: f64 = 1.0;
 
 /// The light strip's gray (#C5CAD3), the ground with no page color.
 const GRAY_STRIP: vergence_look::Rgb = vergence_look::Rgb(0xC5, 0xCA, 0xD3);
@@ -2653,7 +2670,7 @@ impl Program for Navigate {
         let tones = self
             .front_tab()
             .filter(|tab| !t.dark && !tab.start && tab.refused.is_none())
-            .and_then(|_| page_tones(facts.page_color, PAGE_COLOR_LEVEL));
+            .and_then(|_| page_tones(facts.page_color, self.prefs.page_color_strength()));
         self.page_tone.set(tones.map(|x| (x.strip.r as u32) << 16 | (x.strip.g as u32) << 8 | x.strip.b as u32));
         let address = panel(
             row(vec![

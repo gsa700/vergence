@@ -45,6 +45,9 @@ pub enum Ask {
     ResetZooms,
     /// The bookmarks toolbar shown or not.
     BookmarksBar(bool),
+    /// The page's color in the toolbar on or off, and how strongly (percent).
+    PageColor(bool),
+    PageColorLevel(u32),
     /// A certificate the person accepted taken back.
     ForgetCertificate(String),
     /// History kept this many days (0: all of it); cleared from a time on
@@ -120,6 +123,9 @@ pub struct Link {
     pub zoomed_sites: usize,
     /// The bookmarks toolbar is shown.
     pub bookmarks_bar: bool,
+    /// The page's color in the toolbar, and how strongly (percent).
+    pub page_color: bool,
+    pub page_color_level: u32,
     /// How many days history is kept, as last told (0: all of it).
     pub history_days: Option<u32>,
     /// The settings window is open (one at a time), on this page.
@@ -143,6 +149,8 @@ impl Link {
             zoom_text_only: false,
             zoomed_sites: 0,
             bookmarks_bar: false,
+            page_color: true,
+            page_color_level: 100,
             history_days: None,
             open: false,
             page: Page::Protection,
@@ -218,6 +226,8 @@ pub enum Msg {
     ZoomTextOnly(bool),
     ResetZooms,
     BookmarksBar(bool),
+    PageColor(bool),
+    PageColorLevel(f32),
     ForgetCertificate(String),
     KeepHistory(usize),
     /// Clear History: asked (the range chosen, named trails kept), the
@@ -641,6 +651,46 @@ impl Settings {
                 .width(Length::FILL),
             );
         }
+        let (on, level) = {
+            let l = self.link.borrow();
+            (l.page_color, l.page_color_level)
+        };
+        lines.push(space().height(Length::Fixed(8.0)));
+        lines.push(label("Page color").weight(600));
+        lines.push(
+            row(vec![
+                label("Show the page's color in the toolbar").width(Length::FILL),
+                vergence_widgets::switch(on, Msg::PageColor).name("Show the page's color in the toolbar"),
+            ])
+            .spacing(10.0)
+            .align(vergence_widgets::Align::Center)
+            .width(Length::FILL),
+        );
+        if on {
+            lines.push(
+                row(vec![
+                    label("Strength").width(Length::FILL),
+                    vergence_widgets::slider(0.0, 100.0, level as f32, Msg::PageColorLevel)
+                        .name("Page color strength")
+                        .width(Length::Fixed(220.0)),
+                    label(format!("{level}%")).align(vergence_widgets::Align::End).width(Length::Fixed(44.0)),
+                ])
+                .spacing(10.0)
+                .align(vergence_widgets::Align::Center)
+                .width(Length::FILL),
+            );
+        }
+        lines.push(
+            label(
+                "The toolbar and the tab in front take a soft tone of the page's own color: the color the site \
+                 names for itself, or the color across the top of the page. Plain white pages, the start page \
+                 and warnings keep the gray.",
+            )
+            .size(t.text_size - 1.0)
+            .color(t.dim)
+            .wrap()
+            .width(Length::FILL),
+        );
         column(lines).spacing(10.0).width(Length::FILL)
     }
 
@@ -821,6 +871,15 @@ impl Program for Settings {
             Msg::ZoomTextOnly(on) => Link::ask(&self.link, Ask::ZoomTextOnly(on)),
             Msg::ResetZooms => Link::ask(&self.link, Ask::ResetZooms),
             Msg::BookmarksBar(on) => Link::ask(&self.link, Ask::BookmarksBar(on)),
+            Msg::PageColor(on) => Link::ask(&self.link, Ask::PageColor(on)),
+            // In steps of 5: the toolbar follows the slider, and the file is
+            // written at most twenty times across it.
+            Msg::PageColorLevel(v) => {
+                let n = ((v / 5.0).round() * 5.0).clamp(0.0, 100.0) as u32;
+                if n != self.link.borrow().page_color_level {
+                    Link::ask(&self.link, Ask::PageColorLevel(n));
+                }
+            }
             Msg::ForgetCertificate(host) => Link::ask(&self.link, Ask::ForgetCertificate(host)),
             Msg::KeepHistory(i) => {
                 if let Some((_, days)) = KEEP_DAYS.get(i) {

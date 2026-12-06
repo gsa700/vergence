@@ -157,27 +157,55 @@ pub fn certificate_problems(flags: u32) -> Vec<&'static str> {
 }
 
 /// Navigate's own choices that are not the web service's: kept in its state
-/// folder, one "<name> on|off" a line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// folder, one "<name> <value>" a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefs {
     /// The bookmarks toolbar under the address field (off until turned on).
     pub bookmarks_bar: bool,
+    /// The toolbar and the tab in front shaded by the page's color (on until
+    /// turned off), and how strongly, 0 to 100 percent.
+    pub page_color: bool,
+    pub page_color_level: u32,
+}
+
+impl Default for Prefs {
+    fn default() -> Prefs {
+        Prefs { bookmarks_bar: false, page_color: true, page_color_level: 100 }
+    }
 }
 
 impl Prefs {
     pub fn text(&self) -> String {
-        format!("bookmarks-bar {}\n", if self.bookmarks_bar { "on" } else { "off" })
+        let on = |b: bool| if b { "on" } else { "off" };
+        format!(
+            "bookmarks-bar {}\npage-color {}\npage-color-level {}\n",
+            on(self.bookmarks_bar),
+            on(self.page_color),
+            self.page_color_level
+        )
     }
 
-    /// Read from the file's text; a line it doesn't know is skipped.
+    /// Read from the file's text; a line it doesn't know is skipped, and a
+    /// choice it doesn't name keeps its default.
     pub fn parse(text: &str) -> Prefs {
         let mut p = Prefs::default();
         for line in text.lines() {
             if let Some(v) = line.strip_prefix("bookmarks-bar ") {
                 p.bookmarks_bar = v.trim() == "on";
+            } else if let Some(v) = line.strip_prefix("page-color-level ") {
+                if let Ok(n) = v.trim().parse::<u32>() {
+                    p.page_color_level = n.min(100);
+                }
+            } else if let Some(v) = line.strip_prefix("page-color ") {
+                p.page_color = v.trim() != "off";
             }
         }
         p
+    }
+
+    /// How strongly the page's color shows in the toolbar, 0 to 1 (0: off).
+    pub fn page_color_strength(&self) -> f64 {
+        if self.page_color { self.page_color_level.min(100) as f64 / 100.0 } else { 0.0 }
     }
 }
 
@@ -387,6 +415,18 @@ pub fn fingerprint_lines(f: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn prefs_round_trip_and_default_to_page_color_on() {
+        use super::Prefs;
+        let d = Prefs::parse("bookmarks-bar on\n");
+        assert!(d.bookmarks_bar && d.page_color && d.page_color_level == 100);
+        let p = Prefs { bookmarks_bar: false, page_color: false, page_color_level: 40 };
+        assert_eq!(Prefs::parse(&p.text()), p);
+        assert_eq!(p.page_color_strength(), 0.0);
+        assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
+        assert_eq!(Prefs { page_color_level: 60, ..Prefs::default() }.page_color_strength(), 0.6);
+    }
+
+    #[test]
     fn certificate_names_and_fingerprints_read_well() {
         assert_eq!(
             super::dn_words("C=US,O=SSL Corporation,CN=Cloudflare TLS Issuing ECC CA 3"),
@@ -450,7 +490,7 @@ mod tests {
     #[test]
     fn prefs_kept_and_read() {
         assert!(!Prefs::default().bookmarks_bar, "the bookmarks toolbar starts off");
-        let p = Prefs { bookmarks_bar: true };
+        let p = Prefs { bookmarks_bar: true, ..Prefs::default() };
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(Prefs::parse("nonsense\nbookmarks-bar maybe\n"), Prefs::default());
     }
