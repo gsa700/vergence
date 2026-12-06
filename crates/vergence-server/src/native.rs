@@ -383,6 +383,18 @@ pub struct NativeInput {
     primary_kinds: Option<Vec<String>>,
 }
 
+/// A selection's kinds as native clients may be told them: at most
+/// MAX_KINDS, none with a name over MAX_KIND_NAME (security pass, Dec 2026,
+/// finding 4b). A client refuses a longer list, and a refused message ends
+/// it: an X11 or Wayland program offering hundreds of kinds would otherwise
+/// end every native app.
+fn offerable(kinds: Vec<String>) -> Vec<String> {
+    use vergence_protocol::window::MAX_KINDS;
+    /// The toolkit's own limit on a kind's name (vergence-ui lib.rs).
+    const MAX_KIND_NAME: usize = 256;
+    kinds.into_iter().filter(|k| k.len() <= MAX_KIND_NAME).take(MAX_KINDS).collect()
+}
+
 /// Who owns a selection the server holds for someone (Smithay's server-side
 /// selection user data): Xwayland, or a native client by its bus id.
 #[derive(Debug, Clone, PartialEq)]
@@ -2747,6 +2759,7 @@ impl Server {
         match target {
             SelectionTarget::Clipboard => self.native_clipboard_offer(kinds),
             SelectionTarget::Primary => {
+                let kinds = offerable(kinds);
                 self.native_input.primary_kinds = (!kinds.is_empty()).then(|| kinds.clone());
                 let mut clients: Vec<u32> = self.natives.keys().map(|(c, _)| *c).collect();
                 clients.sort_unstable();
@@ -2761,6 +2774,7 @@ impl Server {
     /// The clipboard changed: every native client hears what kinds it holds
     /// (empty: nothing).
     pub fn native_clipboard_offer(&mut self, kinds: Vec<String>) {
+        let kinds = offerable(kinds);
         self.native_input.clip_kinds = (!kinds.is_empty()).then(|| kinds.clone());
         let mut clients: Vec<u32> = self.natives.keys().map(|(c, _)| *c).collect();
         clients.sort_unstable();
@@ -2987,5 +3001,19 @@ mod scene_fuzz {
             }
         }
         assert!(accepted > 0, "some damaged scenes still decode (colors, numbers)");
+    }
+}
+
+#[cfg(test)]
+mod offer_tests {
+    /// A selection offered in hundreds of kinds (X11's TARGETS) is told to
+    /// native clients as at most MAX_KINDS, none with an overlong name.
+    #[test]
+    fn a_long_list_of_kinds_is_cut_for_native_clients() {
+        let mut kinds: Vec<String> = (0..500).map(|i| format!("kind/{i}")).collect();
+        kinds.insert(0, "x".repeat(300));
+        let told = super::offerable(kinds);
+        assert_eq!(told.len(), vergence_protocol::window::MAX_KINDS);
+        assert_eq!(told[0], "kind/0");
     }
 }

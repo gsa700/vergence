@@ -92,6 +92,30 @@ pub fn user_socket_path() -> PathBuf {
     PathBuf::from(format!("/tmp/vergence-term-keeper-{uid}/keeper.sock"))
 }
 
+/// Whether `dir` is this user's alone: a folder (not a link to one), ours,
+/// with no access for anyone else.
+pub fn private_folder(dir: &std::path::Path) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    let Ok(m) = std::fs::symlink_metadata(dir) else { return false };
+    // SAFETY: geteuid takes nothing and cannot fail.
+    m.is_dir() && m.uid() == unsafe { geteuid() } && m.permissions().mode() & 0o077 == 0
+}
+
+/// Connects to `path`, giving up after two seconds (a socket whose listener
+/// never takes connections would otherwise hold the caller forever). The
+/// connect left waiting ends with its own thread.
+fn connect_within(path: &std::path::Path) -> io::Result<UnixStream> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    std::thread::Builder::new().name("keeper-connect".into()).spawn(move || {
+        let _ = tx.send(UnixStream::connect(path));
+    })?;
+    rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut)))
+}
+
 /// The session launcher's pid, if this is a Vergence session.
 pub fn session_pid() -> Option<u32> {
     std::env::var(SESSION_ENV).ok()?.trim().parse().ok().filter(|p| *p > 1)
@@ -271,20 +295,26 @@ fn start_keeper(outlive: bool) -> io::Result<()> {
 fn connect(start: bool) -> io::Result<UnixStream> {
     let session = socket_path().ok_or_else(|| io::Error::other(format!("no {SESSION_ENV} or XDG_RUNTIME_DIR")))?;
     let user = user_socket_path();
-    if let Ok(s) = UnixStream::connect(&user)
+    // The user's folder only if it is ours alone (tmux's rule for its own
+    // folder in /tmp): another user can make that name first, and a socket
+    // of theirs that never answers would hold every Terminal up (security
+    // pass, Dec 2026, finding 1). Not ours: as if there were no user keeper.
+    let user_ok = user.parent().is_some_and(private_folder);
+    if user_ok
+        && let Ok(s) = connect_within(&user)
         && sock::same_user(&s)
     {
         return Ok(s);
     }
     let outlive = OUTLIVE.load(std::sync::atomic::Ordering::SeqCst);
-    let path = if outlive && UnixStream::connect(&session).is_err() { user } else { session };
+    let path = if outlive && user_ok && UnixStream::connect(&session).is_err() { user } else { session };
     // Whoever answers must be this user: the environment and every key typed
     // go to it (a runtime directory others could write to would let them
     // answer first; the keeper refuses one, but this side checks too).
     let mine = |s: UnixStream| {
         if sock::same_user(&s) { Ok(s) } else { Err(io::Error::other("the keeper's socket is another user's")) }
     };
-    if let Ok(s) = UnixStream::connect(&path) {
+    if let Ok(s) = connect_within(&path) {
         return mine(s);
     }
     if !start {
@@ -570,5 +600,31 @@ mod tests {
     fn a_header_is_padded_and_cut() {
         assert_eq!(&header("ok 1 2 3")[..9], b"ok 1 2 3 ");
         assert_eq!(header(&"x".repeat(100)).len(), HEADER);
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The user's keeper folder is used only if it is ours alone: open to
+    /// others, or a link, it is passed over (security pass, Dec 2026, finding 1).
+    #[test]
+    fn only_a_private_folder_of_ours_is_used() {
+        let base = std::env::temp_dir().join(format!("vg-keeper-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mine = base.join("mine");
+        std::fs::create_dir(&mine).unwrap();
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(super::private_folder(&mine));
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!super::private_folder(&mine));
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&mine, &link).unwrap();
+        assert!(!super::private_folder(&link));
+        assert!(!super::private_folder(&base.join("none")));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

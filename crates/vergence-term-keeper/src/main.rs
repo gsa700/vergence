@@ -417,6 +417,13 @@ fn watch_user(path: &Path, lock_path: &Path, state: &Shared, allowed: &Path) {
         };
         let logged_out = sessions && !now;
         sessions = now;
+        // While no session it serves is there, root's shells are looked for
+        // at every turn, not only at the logout (security pass, Dec 2026,
+        // finding 3): a root process can start later (a sudo ticket still
+        // valid, a job that waited).
+        if !now && !logged_out {
+            hang_up_root(state);
+        }
         if logged_out {
             if !keep_after_logout() {
                 lock(state).exiting = true;
@@ -425,13 +432,7 @@ fn watch_user(path: &Path, lock_path: &Path, state: &Shared, allowed: &Path) {
                 end_all(state);
                 std::process::exit(0);
             }
-            let shells: Vec<Arc<Mutex<Shell>>> = lock(state).shells.values().cloned().collect();
-            for s in shells {
-                let mut s = lock(&s);
-                if s.pid != 0 && !s.hung && root_on_terminal(s.pid) {
-                    s.hang_up();
-                }
-            }
+            hang_up_root(state);
         }
         let idle = {
             let mut st = lock(state);
@@ -443,6 +444,18 @@ fn watch_user(path: &Path, lock_path: &Path, state: &Shared, allowed: &Path) {
             let _ = std::fs::remove_file(path);
             let _ = std::fs::remove_file(lock_path);
             std::process::exit(0);
+        }
+    }
+}
+
+/// Hangs up every shell with a process of root's on its terminal (or one
+/// that can't be told about).
+fn hang_up_root(state: &Shared) {
+    let shells: Vec<Arc<Mutex<Shell>>> = lock(state).shells.values().cloned().collect();
+    for s in shells {
+        let mut s = lock(&s);
+        if s.pid != 0 && !s.hung && root_on_terminal(s.pid) {
+            s.hang_up();
         }
     }
 }
@@ -459,21 +472,34 @@ fn root_on_terminal(pid: u32) -> bool {
         stat.rsplit(')').next()?.split_whitespace().nth(4)?.parse().ok()
     };
     let Some(tty) = tty_of(&pid.to_string()).filter(|t| *t != 0) else { return true };
+    // Other users' processes hidden (/proc mounted with hidepid): init can't
+    // be seen, and neither could a root process on the terminal. Fail closed
+    // (security pass, Dec 2026, finding 2).
+    if std::fs::metadata("/proc/1/stat").is_err() {
+        return true;
+    }
     let Ok(dir) = std::fs::read_dir("/proc") else { return true };
     dir.flatten().any(|e| {
         let name = e.file_name();
         let Some(p) = name.to_str().filter(|n| n.bytes().all(|b| b.is_ascii_digit())) else { return false };
-        tty_of(p) == Some(tty) && root_ids(p)
+        match std::fs::read_to_string(format!("/proc/{p}/stat")) {
+            // A process that can't be read (gone between the listing and now: not counted).
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            Ok(_) => tty_of(p) == Some(tty) && root_ids(p),
+        }
     })
 }
 
-/// Whether process `p`'s real or effective uid is root's (/proc/<p>/status).
+/// Whether process `p`'s real or effective uid is root's (/proc/<p>/status);
+/// a status that can't be read (but for a process just gone) counts as root's.
 fn root_ids(p: &str) -> bool {
-    let Ok(status) = std::fs::read_to_string(format!("/proc/{p}/status")) else { return false };
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("Uid:"))
-        .is_some_and(|ids| ids.split_whitespace().take(2).any(|id| id == "0"))
+    match std::fs::read_to_string(format!("/proc/{p}/status")) {
+        Ok(status) => status
+            .lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .is_none_or(|ids| ids.split_whitespace().take(2).any(|id| id == "0")),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// The setting, read again at each logout (it may have been turned off since

@@ -261,8 +261,9 @@ pub struct Grid {
     /// Notifications programs asked for (OSC 9, 777, 99): (title, body),
     /// plain text, a few at most until the window takes them (notify.rs).
     pub notes: Vec<(String, String)>,
-    /// A kitty notification (OSC 99) arriving in parts: (title, body) so far.
-    note_parts: Option<(String, String)>,
+    /// A kitty notification (OSC 99) arriving in parts: its id, and its
+    /// (title, body) so far.
+    note_parts: Option<(String, String, String)>,
     /// When the command the shell is running started (OSC 133;C), and, once
     /// it ended (133;D), how long it took and its exit status: for the
     /// "command finished" notification (a setting).
@@ -1449,13 +1450,16 @@ impl Grid {
 
     /// kitty's OSC 99: `d=0` says more parts follow, `p=body` (or the
     /// default, `p=title`) says which part this is, `e=1` that the payload is
-    /// base64. Other keys (ids, icons, buttons) are not used.
+    /// base64, `i` which notification the part is of (a part of another
+    /// drops the unfinished one). Other keys (icons, buttons) are not used.
     fn kitty_note(&mut self, meta: &str, payload: &str) {
         let mut done = true;
         let mut body = false;
         let mut base64 = false;
+        let mut id = "";
         for kv in meta.split(':') {
             match kv.split_once('=') {
+                Some(("i", i)) => id = i,
                 Some(("d", "0")) => done = false,
                 Some(("p", "body")) => body = true,
                 Some(("p", p)) if p != "title" => return,
@@ -1472,12 +1476,20 @@ impl Grid {
         } else {
             payload.to_string()
         };
-        let parts = self.note_parts.get_or_insert_with(Default::default);
-        let part = if body { &mut parts.1 } else { &mut parts.0 };
-        if part.len() < 2048 {
-            part.push_str(&text);
+        if self.note_parts.as_ref().is_some_and(|(i, ..)| i != id) {
+            self.note_parts = None;
         }
-        if done && let Some((title, body)) = self.note_parts.take() {
+        let parts = self.note_parts.get_or_insert_with(|| (id.to_string(), String::new(), String::new()));
+        let part = if body { &mut parts.2 } else { &mut parts.1 };
+        part.push_str(&text);
+        if part.len() > 2048 {
+            let mut end = 2048;
+            while !part.is_char_boundary(end) {
+                end -= 1;
+            }
+            part.truncate(end);
+        }
+        if done && let Some((_, title, body)) = self.note_parts.take() {
             self.note(&title, &body);
         }
     }
@@ -1947,6 +1959,16 @@ mod tests {
                 ("hi".to_string(), String::new()),
             ]
         );
+    }
+
+    /// A kitty notification left unfinished is dropped when a part of
+    /// another comes, not glued onto it.
+    #[test]
+    fn kitty_parts_of_another_notification_start_afresh() {
+        let mut g = Grid::new(80, 24);
+        feed(&mut g, "\x1b]99;i=1:d=0;stale\x07");
+        feed(&mut g, "\x1b]99;i=2;fresh\x07");
+        assert_eq!(g.notes, vec![("fresh".to_string(), String::new())]);
     }
 
     /// A command's run is timed between OSC 133;C and 133;D, with its status.

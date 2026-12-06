@@ -70,10 +70,12 @@ pub(crate) fn clicked(window: u64) -> Vec<u32> {
     mine.into_iter().map(|(_, t)| t).collect()
 }
 
-/// Plain text: control characters become spaces, runs of space one, cut at
-/// `most` characters.
+/// Plain text: control characters become spaces, invisible format
+/// characters go (direction overrides and isolates, zero-width ones: they
+/// could make the words read otherwise than they are; security pass, Dec
+/// 2026, finding 8), runs of space become one, cut at `most` characters.
 pub(crate) fn clean(text: &str, most: usize) -> String {
-    let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat: String = text.chars().filter(|c| !invisible(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let words: Vec<&str> = flat.split_whitespace().collect();
     let joined = words.join(" ");
     if joined.chars().count() > most {
@@ -81,6 +83,15 @@ pub(crate) fn clean(text: &str, most: usize) -> String {
     } else {
         joined
     }
+}
+
+/// Unicode's format characters that change how text reads without showing:
+/// soft hyphen, Arabic letter mark, Mongolian vowel separator, zero-width
+/// and direction marks, embeddings and overrides, invisible operators,
+/// isolates, the byte order mark.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 /// The thread: connects when the first notification comes, sends each, and
@@ -166,5 +177,6 @@ mod tests {
         assert_eq!(super::clean("build\x1b[31m done\n\tok", 80), "build [31m done ok");
         assert_eq!(super::clean(&"x".repeat(300), 10).chars().count(), 10);
         assert_eq!(super::clean("  spaced   out  ", 80), "spaced out");
+        assert_eq!(super::clean("pay\u{202e}gnp.exe\u{200b}", 80), "paygnp.exe");
     }
 }

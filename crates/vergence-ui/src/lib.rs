@@ -112,6 +112,30 @@ const PASTE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_KINDS: usize = 64;
 const MAX_KIND_NAME: usize = 256;
 /// The kinds of text put on the clipboard and looked for on it, best first.
+/// Selection writes on their way (send_selection).
+static SENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The most at once: a paster that never reads holds one each.
+const MAX_SENDING: usize = 4;
+
+/// Writes what we copied or selected to someone pasting it, on a thread of
+/// its own (the reader may be slow, or never read). At most MAX_SENDING at
+/// once (security pass, Dec 2026, finding 6): past that the pipe is closed
+/// unwritten, and that paste gets nothing.
+pub(crate) fn send_selection(text: Arc<str>, pipe: std::os::fd::OwnedFd) {
+    use std::sync::atomic::Ordering;
+    if SENDING.fetch_add(1, Ordering::SeqCst) >= MAX_SENDING {
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("selection".into()).spawn(move || {
+        let _ = std::fs::File::from(pipe).write_all(text.as_bytes());
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 const TEXT_KINDS: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
 
 /// What a frame is being drawn for.
@@ -2053,11 +2077,7 @@ impl<'a> Runner<'a> {
                     && *ours == source
                     && TEXT_KINDS.contains(&mime.as_str())
                 {
-                    // Written on a thread of its own: the reader may be slow, or never read.
-                    let text = text.clone();
-                    std::thread::spawn(move || {
-                        let _ = std::fs::File::from(pipe).write_all(text.as_bytes());
-                    });
+                    send_selection(text.clone(), pipe);
                 }
             }
             Event::SourceCancelled { source } => {

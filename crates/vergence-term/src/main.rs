@@ -845,7 +845,10 @@ impl App for Terminal {
                 let name = if session.title.is_empty() { "Terminal".to_string() } else { session.title.clone() };
                 let mut said = None;
                 if let Some((title, body)) = notes.into_iter().last() {
-                    said = Some(if title.is_empty() { (name.clone(), body) } else { (title, body) });
+                    // Always said to be Terminal's: what a program names it can't pass
+                    // for another app or the system (security pass, Dec 2026, finding 8).
+                    let what = if title.is_empty() { name.clone() } else { title };
+                    said = Some((format!("Terminal: {what}"), body));
                 } else if let Some((took, status)) = finished
                     && self.notify_finished
                     && took >= FINISHED_AFTER
@@ -854,7 +857,7 @@ impl App for Terminal {
                         Some(0) | None => "finished".to_string(),
                         Some(code) => format!("failed (status {code})"),
                     };
-                    said = Some((name.clone(), format!("A command {how} after {}", took_words(took))));
+                    said = Some((format!("Terminal: {name}"), format!("A command {how} after {}", took_words(took))));
                 }
                 if let Some((summary, body)) = said
                     && !seen

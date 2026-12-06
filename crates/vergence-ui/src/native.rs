@@ -27,7 +27,7 @@
 //! as the program asks. The program ends when its last window closes.
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     os::fd::AsRawFd,
     sync::{
         Arc,
@@ -595,7 +595,9 @@ impl<'a> Native<'a> {
     /// program where the server speaks bus v61, else for this one. Empty:
     /// let go of it.
     fn select(&mut self, text: String) -> io::Result<()> {
-        let speaks = self.client.speaks(61);
+        // The server takes a Select only from the window with the keyboard:
+        // without it, sent anyway, the echo expected would be another's offer.
+        let speaks = self.client.speaks(61) && self.focus.is_some();
         if text.is_empty() {
             if self.primary.take().is_some() && speaks {
                 self.send(WinRequest::Select { kinds: Vec::new() })?;
@@ -846,6 +848,7 @@ impl<'a> Native<'a> {
             WinEvent::KeyboardLeave { window } => {
                 if self.focus == Some(window) {
                     self.focus = None;
+                    self.own_primary_due = false;
                 }
                 self.repeat = None;
                 if let Some(k) = &mut self.keyboard {
@@ -884,12 +887,9 @@ impl<'a> Native<'a> {
                 if let Some(text) = &self.copied
                     && TEXT_KINDS.contains(&kind.as_str())
                 {
-                    // Written on a thread of its own: the reader may be slow, or never read.
                     let text = text.clone();
                     let pipe = Arc::try_unwrap(fd.0).map_or_else(|a| a.try_clone(), Ok)?;
-                    std::thread::spawn(move || {
-                        let _ = std::fs::File::from(pipe).write_all(text.as_bytes());
-                    });
+                    crate::send_selection(text, pipe);
                 }
             }
             WinEvent::PrimaryOffer { kinds } => {
@@ -906,9 +906,7 @@ impl<'a> Native<'a> {
                 {
                     let text = text.clone();
                     let pipe = Arc::try_unwrap(fd.0).map_or_else(|a| a.try_clone(), Ok)?;
-                    std::thread::spawn(move || {
-                        let _ = std::fs::File::from(pipe).write_all(text.as_bytes());
-                    });
+                    crate::send_selection(text, pipe);
                 }
             }
             WinEvent::ClipboardData { serial, fd } => {

@@ -265,7 +265,18 @@ impl XwmHandler for Server {
         }
     }
 
-    fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+    fn new_selection(&mut self, xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        // Only an X window with the keyboard sets a selection for the rest of
+        // the desktop (security pass, Dec 2026, finding 4a: a program in the
+        // background must not choose what the next middle click pastes into
+        // a shell); reads have the same rule (allow_selection_access).
+        let focused = matches!(
+            self.seat.get_keyboard().and_then(|k| k.current_focus()),
+            Some(KeyboardFocus::X11(x)) if x.xwm_id() == Some(xwm)
+        );
+        if !focused {
+            return tracing::debug!("X11 {selection:?} set from the background; not passed on");
+        }
         self.selection_set(selection, mime_types.clone(), crate::native::ClipOwner::X11);
         self.native_selection_offer(selection, mime_types);
     }
