@@ -245,6 +245,25 @@ certificate's dates were checked (the helper sets TZ=UTC0 first).
 X11 applications, off by default. Review: keep as the only
 X11 route, or drop X11 entirely; an X server of our own is not planned.
 
+### WPE WebKit (LGPL-2.1 and BSD), loaded from the system at run time
+
+Navigate's pages, and any program's page (ARCHITECTURE.md, the web
+service). Only the web service `vergence-web` loads it, through our own
+small FFI (crates/vergence-web/src/ffi.rs; no bindings crate), behind a
+WPE platform of our own; no program links it. Not shipped: the system's
+package (wpewebkit on Void). WebKit runs each site's pages in its own
+sandboxed web processes, and the service keeps what it is given (cookies,
+site data) under the person's own data folder. Review: keep; a web engine
+of our own is not planned. Watch: its releases for security fixes (the
+security watcher), and blank pages seen with 2.54.4.
+
+It brings **PDF.js** (Mozilla's PDF viewer, Apache-2.0, the one Firefox
+uses) inside the library: a PDF opened in Navigate is shown by it, as a
+page in WebKit's sandbox (WebKit's `PDFJSViewerEnabled` setting, on by
+default; Navigate leaves it as it is). Our own PDF reader (vergence-pdf:
+Reader, FileView's preview) does not use it. Review: keep;
+a later "Open in Reader" could hand a PDF to our own reader.
+
 ### ab_glyph, owned_ttf_parser, ab_glyph_rasterizer (Apache-2.0)
 
 Glyph outlines and rasterizing, in the server's title bars and in
