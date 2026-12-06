@@ -2702,6 +2702,17 @@ impl Program for Navigate {
             }
             return Some(true);
         }
+        // Escape stops the page loading, as the Stop button does (while the
+        // page has the keyboard, the web service does it).
+        if *sym == 0xff1b
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.logo
+            && let Some(t) = self.front_tab().filter(|t| !t.start && t.web.facts().progress.1)
+        {
+            t.web.stop();
+            return Some(true);
+        }
         // Tabs by keys: Ctrl+Tab and Ctrl+Page Down on, with Shift or Page Up back.
         if modifiers.ctrl && !modifiers.alt && !modifiers.logo {
             let id = match *sym {

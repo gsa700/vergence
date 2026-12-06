@@ -17,6 +17,9 @@ use vergence_protocol::{
 
 use crate::{Frame, GpuFrame, Host, WebView};
 
+/// Escape's key, as the server sends keys (evdev's code).
+const KEY_ESCAPE: u32 = 1;
+
 /// The frame a view shows now, kept for a look at its colors (color.rs:
 /// Navigate's page color, from the page as shown): the picture in shared
 /// memory WebKit's processor frames are copied into, or its GPU frame's
@@ -224,6 +227,11 @@ pub fn handle_event(client: &Rc<RefCell<Client>>, window: u32, view: &mut WebVie
         WinEvent::Modifiers { depressed, locked, .. } => view.modifiers(depressed, locked),
         WinEvent::Key { serial, time_ms, key, pressed, .. } => {
             LAST_INPUT.with(|l| l.set(serial));
+            // Escape stops a page still loading, as the Stop button does
+            // (a browser's way); the page has the key too, for its own use.
+            if key == KEY_ESCAPE && pressed && view.progress().1 {
+                view.stop();
+            }
             view.key(time_ms, key, pressed)
         }
         _ => {}
