@@ -188,7 +188,13 @@ fn a_press_says_where_its_button_is() {
     let mut ui = laid(two_buttons(), 300.0, 100.0);
     let b = bounds(&ui, "B");
     let at = |ui: &mut Ui<Msg>, x: f32, pressed: bool| {
-        ui.input(&Input::Button { button: MouseButton::Left, pressed, x, y: b.y + 3.0, modifiers: Modifiers::default() })
+        ui.input(&Input::Button {
+            button: MouseButton::Left,
+            pressed,
+            x,
+            y: b.y + 3.0,
+            modifiers: Modifiers::default(),
+        })
     };
     at(&mut ui, b.x + b.w - 2.0, true);
     let r = at(&mut ui, b.x + b.w - 2.0, false);
