@@ -22,7 +22,7 @@
 //!
 //! Start reading: `Navigate::view`, then `woken` (what pages said).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use vergence_protocol::web::{BOOKMARKS_TOOLBAR, Every, Keep, Policy, ProtectionState, WebEvent};
 use vergence_ui::{AppCommand as C, Bar, BarTab, MenuLine, Role, TabEvent};
 use vergence_widgets::toolbar::{self, Icon};
@@ -306,7 +306,12 @@ struct Navigate {
     /// is it and the toolbar.
     top: Cell<f32>,
     /// desktop.toml's text, for the look (read once, at the start).
-    desktop: String,
+    /// desktop.toml as last read, and when it was written: read again when
+    /// it changes (the accent chosen in Settings, light or dark), so the
+    /// toolbar follows it as every other window does.
+    desktop: RefCell<(String, Option<std::time::SystemTime>)>,
+    /// The look at desktop.toml's time is going (timer::DESKTOP).
+    desktop_armed: bool,
     /// The address field lets go of the keyboard (after Return: the page's).
     let_go: bool,
     /// The address field takes the keyboard, its text chosen (Ctrl+L, a new tab).
@@ -393,7 +398,8 @@ impl Navigate {
             size: (0.0, 0.0),
             load: LoadLine::new(),
             top: Cell::new(0.0),
-            desktop: desktop_text(),
+            desktop: RefCell::new(desktop_text()),
+            desktop_armed: false,
             let_go: false,
             to_address: false,
             kept: String::new(),
@@ -1793,7 +1799,14 @@ mod timer {
     pub const WARNING: u64 = 4;
     /// Tabs long in back looked at, to unload their pages.
     pub const UNLOAD: u64 = 5;
+    /// desktop.toml's time looked at (DESKTOP_EVERY).
+    pub const DESKTOP: u64 = 6;
 }
+
+/// How often desktop.toml's time is looked at: nothing tells a window the
+/// person chose another accent, and the view is made again only when
+/// something happens; an idle window would keep the old one till then.
+const DESKTOP_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A tab in back this long has its page unloaded (not while it plays sound
 /// or holds text typed and not sent): five minutes, or the seconds
@@ -1919,11 +1932,22 @@ fn session_path() -> Option<std::path::PathBuf> {
 }
 
 /// desktop.toml's text (the look the person chose), or nothing.
-fn desktop_text() -> String {
+fn desktop_text() -> (String, Option<std::time::SystemTime>) {
+    match desktop_file() {
+        Some(p) => (std::fs::read_to_string(&p).unwrap_or_default(), desktop_written(&p)),
+        None => (String::new(), None),
+    }
+}
+
+fn desktop_file() -> Option<std::path::PathBuf> {
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")));
-    dir.and_then(|d| std::fs::read_to_string(d.join("vergence/desktop.toml")).ok()).unwrap_or_default()
+    dir.map(|d| d.join("vergence/desktop.toml"))
+}
+
+fn desktop_written(p: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 impl Navigate {
@@ -2596,7 +2620,13 @@ impl Program for Navigate {
     /// The desktop's look; no spelling marks (addresses are not words, as
     /// FileView's names are not).
     fn theme(&self) -> Theme {
-        let t = Theme::from_desktop(&self.desktop, false, "[browser]");
+        // Asked each time the view is built: a look at the file's time, and
+        // the file again only when it was written since.
+        let written = desktop_file().as_deref().and_then(desktop_written);
+        if written != self.desktop.borrow().1 {
+            *self.desktop.borrow_mut() = desktop_text();
+        }
+        let t = Theme::from_desktop(&self.desktop.borrow().0, false, "[browser]");
         // A point larger: the address is read and typed all day.
         Theme { spell: false, text_size: t.text_size + 1.0, ..t }
     }
@@ -3037,6 +3067,10 @@ impl Program for Navigate {
         if !handed.is_empty() {
             window.activate();
         }
+        if !self.desktop_armed {
+            self.desktop_armed = true;
+            window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
+        }
         self.woken_pages(window) || !handed.is_empty()
     }
 
@@ -3095,6 +3129,11 @@ impl Program for Navigate {
 
     /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
+        if id == timer::DESKTOP {
+            window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
+            // Made again only when it was written (theme() reads it then).
+            return desktop_file().as_deref().and_then(desktop_written) != self.desktop.borrow().1;
+        }
         if id == timer::UNLOAD {
             self.unload_armed = false;
             self.look_to_unload();

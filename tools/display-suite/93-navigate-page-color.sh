@@ -160,5 +160,17 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     st=$(strip "$s")
     check "$(yes_if "near '$st' '$plain'")" "the theme-color page's toolbar the accent's tone (a fade under way ends there) ($st)"
 
+    # Another accent chosen (Settings writes desktop.toml): the toolbar,
+    # Mood Lighting off, follows it while open, as every window does.
+    cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
+    kept=$(cat "$cfg" 2>/dev/null)
+    printf '%s\n\n[appearance]\naccent = "#c01c28"\n' "$kept" >"$cfg"
+    sleep 3.5
+    s=$(shot MEM-1 accent-red)
+    st=$(strip "$s")
+    set -- $st
+    check "$(yes_if "[ ${1:-0} -gt $(( ${3:-0} + 15 )) ]")" "another accent chosen: the toolbar its tone, while open ($st)"
+    printf '%s\n' "$kept" >"$cfg"
+
     rm -f "$prefs" "$state/navigate-tabs"
 }
