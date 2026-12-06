@@ -160,14 +160,47 @@ pub fn certificate_problems(flags: u32) -> Vec<&'static str> {
 /// folder, one "<name> <value>" a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefs {
-    /// The bookmarks toolbar under the address field (off until turned on).
-    pub bookmarks_bar: bool,
+    /// When the bookmarks toolbar shows under the address field.
+    pub bookmarks_bar: MarksBar,
     /// Mood Lighting: the toolbar and the tab in front shaded by the page's
     /// color (on until turned off), how strongly (0 to 100 percent), and how
     /// fast a new color fades in (an index of MOOD_TRANSITIONS).
     pub page_color: bool,
     pub page_color_level: u32,
     pub page_color_transition: usize,
+}
+
+/// When the bookmarks toolbar shows: always, on new tabs (the start page:
+/// there when a new tab opens to choose where to go, out of the way once a
+/// page is chosen), or never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarksBar {
+    Always,
+    NewTabs,
+    Never,
+}
+
+/// The choices in order: their names in Settings and words in the file.
+pub const MARKS_BARS: [(MarksBar, &str, &str); 3] = [
+    (MarksBar::Always, "Always", "always"),
+    (MarksBar::NewTabs, "On new tabs", "new-tabs"),
+    (MarksBar::Never, "Never", "never"),
+];
+
+impl MarksBar {
+    /// Shown over a tab: on the start page or not.
+    pub fn shown(self, start_page: bool) -> bool {
+        match self {
+            MarksBar::Always => true,
+            MarksBar::NewTabs => start_page,
+            MarksBar::Never => false,
+        }
+    }
+
+    /// Its place among MARKS_BARS.
+    pub fn index(self) -> usize {
+        MARKS_BARS.iter().position(|(m, ..)| *m == self).unwrap_or(1)
+    }
 }
 
 /// Mood Lighting's transitions: a name, its word in the prefs file, and how
@@ -187,17 +220,25 @@ pub const MOOD_TRANSITION: usize = 2;
 impl Default for Prefs {
     fn default() -> Prefs {
         // Subtle: it should not take the eye from the page.
-        Prefs { bookmarks_bar: false, page_color: true, page_color_level: 40, page_color_transition: MOOD_TRANSITION }
+        Prefs {
+            bookmarks_bar: MarksBar::NewTabs,
+            page_color: true,
+            page_color_level: 40,
+            page_color_transition: MOOD_TRANSITION,
+        }
     }
 }
 
 impl Prefs {
-    /// The page color's lines only where they are not the default: one
-    /// never changed follows a later default.
+    /// Each line only where it is not the default: a choice never changed
+    /// follows a later default.
     pub fn text(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         let d = Prefs::default();
-        let mut t = format!("bookmarks-bar {}\n", on(self.bookmarks_bar));
+        let mut t = String::new();
+        if self.bookmarks_bar != d.bookmarks_bar {
+            t.push_str(&format!("bookmarks-bar {}\n", MARKS_BARS[self.bookmarks_bar.index()].2));
+        }
         if self.page_color != d.page_color {
             t.push_str(&format!("page-color {}\n", on(self.page_color)));
         }
@@ -218,7 +259,14 @@ impl Prefs {
         let mut p = Prefs::default();
         for line in text.lines() {
             if let Some(v) = line.strip_prefix("bookmarks-bar ") {
-                p.bookmarks_bar = v.trim() == "on";
+                // "on" and "off" from when it was a switch: on is always,
+                // off (then the default, and written whatever was changed)
+                // the default now.
+                p.bookmarks_bar = match v.trim() {
+                    "on" | "always" => MarksBar::Always,
+                    "never" => MarksBar::Never,
+                    _ => MarksBar::NewTabs,
+                };
             } else if let Some(v) = line.strip_prefix("page-color-level ") {
                 if let Ok(n) = v.trim().parse::<u32>() {
                     p.page_color_level = n.min(100);
@@ -455,8 +503,9 @@ mod tests {
     fn prefs_round_trip_and_default_to_page_color_on() {
         use super::Prefs;
         let d = Prefs::parse("bookmarks-bar on\n");
-        assert!(d.bookmarks_bar && d.page_color && d.page_color_level == 40);
-        let p = Prefs { bookmarks_bar: false, page_color: false, page_color_level: 70, page_color_transition: 3 };
+        assert!(d.bookmarks_bar == MarksBar::Always && d.page_color && d.page_color_level == 40);
+        let p =
+            Prefs { bookmarks_bar: MarksBar::Never, page_color: false, page_color_level: 70, page_color_transition: 3 };
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(p.page_color_strength(), 0.0);
         assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
@@ -469,7 +518,8 @@ mod tests {
             Prefs::parse("page-color-transition very-slow").page_color_fade(),
             std::time::Duration::from_secs(8)
         );
-        assert_eq!(Prefs { bookmarks_bar: true, ..Prefs::default() }.text(), "bookmarks-bar on\n");
+        assert_eq!(Prefs { bookmarks_bar: MarksBar::Always, ..Prefs::default() }.text(), "bookmarks-bar always\n");
+        assert_eq!(Prefs::default().text(), "");
     }
 
     #[test]
@@ -535,10 +585,15 @@ mod tests {
 
     #[test]
     fn prefs_kept_and_read() {
-        assert!(!Prefs::default().bookmarks_bar, "the bookmarks toolbar starts off");
-        let p = Prefs { bookmarks_bar: true, ..Prefs::default() };
-        assert_eq!(Prefs::parse(&p.text()), p);
+        assert_eq!(Prefs::default().bookmarks_bar, MarksBar::NewTabs, "the bookmarks toolbar on new tabs");
+        for (m, ..) in MARKS_BARS {
+            let p = Prefs { bookmarks_bar: m, ..Prefs::default() };
+            assert_eq!(Prefs::parse(&p.text()), p);
+        }
+        assert_eq!(Prefs::parse("bookmarks-bar off\n").bookmarks_bar, MarksBar::NewTabs);
         assert_eq!(Prefs::parse("nonsense\nbookmarks-bar maybe\n"), Prefs::default());
+        assert!(MarksBar::NewTabs.shown(true) && !MarksBar::NewTabs.shown(false));
+        assert!(MarksBar::Always.shown(false) && !MarksBar::Never.shown(true));
     }
 
     #[test]

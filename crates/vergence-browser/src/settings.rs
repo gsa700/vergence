@@ -43,8 +43,8 @@ pub enum Ask {
     ZoomTextOnly(bool),
     /// Every site back at its own size.
     ResetZooms,
-    /// The bookmarks toolbar shown or not.
-    BookmarksBar(bool),
+    /// When the bookmarks toolbar shows.
+    BookmarksBar(vergence_browser::MarksBar),
     /// Mood Lighting on or off, how strongly (percent), how fast (an index
     /// of MOOD_TRANSITIONS).
     PageColor(bool),
@@ -124,7 +124,7 @@ pub struct Link {
     pub zoom_text_only: bool,
     pub zoomed_sites: usize,
     /// The bookmarks toolbar is shown.
-    pub bookmarks_bar: bool,
+    pub bookmarks_bar: vergence_browser::MarksBar,
     /// Mood Lighting, how strongly (percent), how fast.
     pub page_color: bool,
     pub page_color_level: u32,
@@ -151,7 +151,7 @@ impl Link {
             site_data: None,
             zoom_text_only: false,
             zoomed_sites: 0,
-            bookmarks_bar: false,
+            bookmarks_bar: vergence_browser::MarksBar::NewTabs,
             page_color: true,
             page_color_level: 40,
             page_color_transition: vergence_browser::MOOD_TRANSITION,
@@ -229,7 +229,7 @@ pub enum Msg {
     AutoplayOff(String),
     ZoomTextOnly(bool),
     ResetZooms,
-    BookmarksBar(bool),
+    BookmarksBar(usize),
     PageColor(bool),
     PageColorLevel(f32),
     PageColorTransition(usize),
@@ -715,14 +715,20 @@ impl Settings {
             label("Bookmarks").weight(600),
             row(vec![
                 label("Show the bookmarks toolbar").width(Length::FILL),
-                vergence_widgets::switch(bar, Msg::BookmarksBar).name("Show the bookmarks toolbar"),
+                choice(
+                    vergence_browser::MARKS_BARS.iter().map(|(_, n, _)| n.to_string()).collect(),
+                    Some(bar.index()),
+                    Msg::BookmarksBar,
+                )
+                .name("Show the bookmarks toolbar"),
             ])
             .spacing(10.0)
             .align(vergence_widgets::Align::Center)
             .width(Length::FILL),
             label(
                 "A row under the address field with the bookmarks in the Toolbar folder: a folder opens as a \
-                 menu, and a right click opens one in a new tab, edits it or removes it.",
+                 menu, and a right click opens one in a new tab, edits it or removes it. On new tabs, it is \
+                 there when a new tab opens and out of the way once you go to a page.",
             )
             .size(t.text_size - 1.0)
             .color(t.dim)
@@ -885,7 +891,11 @@ impl Program for Settings {
             Msg::UpdateLists => Link::ask(&self.link, Ask::UpdateLists),
             Msg::ZoomTextOnly(on) => Link::ask(&self.link, Ask::ZoomTextOnly(on)),
             Msg::ResetZooms => Link::ask(&self.link, Ask::ResetZooms),
-            Msg::BookmarksBar(on) => Link::ask(&self.link, Ask::BookmarksBar(on)),
+            Msg::BookmarksBar(i) => {
+                if let Some((m, ..)) = vergence_browser::MARKS_BARS.get(i) {
+                    Link::ask(&self.link, Ask::BookmarksBar(*m));
+                }
+            }
             Msg::PageColor(on) => Link::ask(&self.link, Ask::PageColor(on)),
             Msg::PageColorTransition(i) => Link::ask(&self.link, Ask::PageColorTransition(i)),
             // In steps of 5: the toolbar follows the slider, and the file is

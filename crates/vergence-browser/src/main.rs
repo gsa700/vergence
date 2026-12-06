@@ -39,10 +39,10 @@ use vergence_browser::{
 
 mod dialog;
 mod library;
+mod loadline;
 mod settings;
 mod start;
-mod throbber;
-use throbber::{State as Throb, throbber};
+use loadline::LoadLine;
 
 const APP_ID: &str = "vergence-browser";
 const NAME: &str = "Navigate";
@@ -302,8 +302,8 @@ struct Navigate {
     /// the site alone, as Safari's; navigate look milestone 1).
     address_focus: bool,
     size: (f32, f32),
-    /// The throbber, following the front tab's loading.
-    throb: Throb,
+    /// The load line, following the front tab's loading.
+    load: LoadLine,
     /// The bar's height the view was last built for (Theme::top): the glass
     /// is it and the toolbar.
     top: Cell<f32>,
@@ -392,7 +392,7 @@ impl Navigate {
             drawn_tones: Cell::new(None),
             fade: Cell::new(None),
             size: (0.0, 0.0),
-            throb: Throb::Still,
+            load: LoadLine::new(),
             top: Cell::new(0.0),
             desktop: desktop_text(),
             let_go: false,
@@ -724,13 +724,13 @@ impl Navigate {
                 }
                 false
             }
-            settings::Ask::BookmarksBar(on) => {
-                self.prefs.bookmarks_bar = *on;
+            settings::Ask::BookmarksBar(m) => {
+                self.prefs.bookmarks_bar = *m;
                 if let Some(p) = prefs_path() {
                     let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
                 }
                 let mut l = self.link.borrow_mut();
-                l.bookmarks_bar = *on;
+                l.bookmarks_bar = *m;
                 if let Some(w) = &l.settings {
                     w.wake();
                 }
@@ -2142,10 +2142,23 @@ impl Navigate {
         window.open_window(vergence_widgets::window(d));
     }
 
-    /// The glass over the pages: the toolbar, and the bookmarks toolbar
-    /// when it is shown.
+    /// The glass over the front tab: the toolbar, and the bookmarks toolbar
+    /// when it shows there.
     fn glass_h(&self) -> f32 {
-        BAR_H + if self.prefs.bookmarks_bar { MARKS_H } else { 0.0 }
+        BAR_H + if self.marks_shown() { MARKS_H } else { 0.0 }
+    }
+
+    /// The bookmarks toolbar shows over the front tab.
+    fn marks_shown(&self) -> bool {
+        self.prefs.bookmarks_bar.shown(self.front_tab().is_some_and(|t| t.start))
+    }
+
+    /// What a page is told to leave at its top: the toolbar, and the
+    /// bookmarks toolbar where it shows over pages (always). On new tabs it
+    /// shows over the start page alone, which is not a page of the web: the
+    /// pages are told the same whatever tab is in front, and never reflow.
+    fn page_glass_h(&self) -> f32 {
+        BAR_H + if self.prefs.bookmarks_bar.shown(false) { MARKS_H } else { 0.0 }
     }
 
     /// The star's editor closed: its name and folder kept if `save`.
@@ -2196,7 +2209,10 @@ impl Navigate {
         self.site_panel = false;
         self.editing = None;
         self.show_front_address();
-        self.throb = Throb::Still;
+        if let Some(t) = self.front_tab() {
+            let (progress, loading) = t.web.facts().progress;
+            self.load.snap(progress, loading, std::time::Instant::now());
+        }
         // The chosen tab's page takes the keyboard (not one hidden
         // behind it); its address field does on the start page.
         if let Some(t) = self.front_tab() {
@@ -2799,7 +2815,7 @@ impl Program for Navigate {
         };
         self.drawn_tones.set(tones);
         self.page_tone.set(tones.map(|x| (x.tab.r as u32) << 16 | (x.tab.g as u32) << 8 | x.tab.b as u32));
-        let address = panel(
+        let address = panel(stack(vec![
             row(vec![
                 site_icon(facts.security, self.site_panel),
                 field(shown, Msg::Address)
@@ -2815,7 +2831,9 @@ impl Program for Navigate {
             .spacing(2.0)
             .align(vergence_widgets::Align::Center)
             .width(Length::FILL),
-        )
+            // The load line along its bottom edge, in the accent.
+            self.load.element(t.accent, std::time::Instant::now()),
+        ]))
         .color(tones.map_or(field_ground(t.dark), |x| x.field))
         .edge(if self.address_focus { t.accent } else { t.line }, if self.address_focus { 2.0 } else { 1.0 })
         .radius(6.0)
@@ -2833,16 +2851,15 @@ impl Program for Navigate {
                 },
             ]),
             address,
-            // Protection's shield: its panel, shaded while open.
+            // Protection's shield: its panel, shaded while open; the last
+            // thing (the load line in the field says a page is coming).
             shield(facts.blocked, self.panel),
-            // The throbber at the far right.
-            throbber(self.throb),
         ];
         // The glass: the bar and the toolbar, frosted by the server over the
         // page, which scrolls up under them (its top inset the same height).
         self.top.set(t.top);
         // Fullscreen: the page alone, nothing over it and nothing under glass.
-        let glass = if self.fullscreen { 0.0 } else { t.top + self.glass_h() };
+        let glass = if self.fullscreen { 0.0 } else { t.top + self.page_glass_h() };
         // Every tab's page is laid out over the whole window, under the
         // glass; those in back at no size, so they keep their pages hidden.
         let pages: Vec<Element<Msg>> = self
@@ -2960,9 +2977,9 @@ impl Program for Navigate {
             }
             None => space().height(Length::Fixed(0.0)),
         };
-        let marks = match facts.bookmarks.as_ref().filter(|_| self.prefs.bookmarks_bar) {
+        let marks = match facts.bookmarks.as_ref().filter(|_| self.marks_shown()) {
             Some(list) => Some(marks_bar(list, self.size.0, None, t)),
-            None if self.prefs.bookmarks_bar => Some(space().height(Length::Fixed(MARKS_H - 1.0))),
+            None if self.marks_shown() => Some(space().height(Length::Fixed(MARKS_H - 1.0))),
             None => None,
         };
         let over = column(vec![
@@ -3111,9 +3128,9 @@ impl Program for Navigate {
     }
 
     fn animating(&self) -> bool {
-        // The throbber; the fullscreen notice's time; a permission bar's Allow
-        // coming alive.
-        self.throb.moving()
+        // The load line; the fullscreen notice's time; a permission bar's
+        // Allow coming alive.
+        self.load.moving(std::time::Instant::now())
             || self.fullscreen_at.is_some_and(|at| at.elapsed() < FULLSCREEN_NOTICE)
             || self.front_tab().and_then(|t| t.asks.first()).is_some_and(|a| a.at.elapsed() < ALLOW_AFTER)
     }
@@ -3598,15 +3615,10 @@ impl Navigate {
         if flooded || flooded_downloads {
             window.wake_after(timer::WARNING, WARNING_FOR + std::time::Duration::from_millis(30));
         }
-        // The throbber follows the front tab: sweeping while it loads, a
-        // glint when it has come.
-        let loading = self.front_tab().is_some_and(|t| t.web.facts().progress.1);
-        self.throb = match (self.throb, loading) {
-            (Throb::Sweeping(_), true) => self.throb,
-            (_, true) => Throb::Sweeping(std::time::Instant::now()),
-            (Throb::Sweeping(_), false) => Throb::Glinting(std::time::Instant::now()),
-            (t, false) => t,
-        };
+        // The load line follows the front tab.
+        if let Some((progress, loading)) = self.front_tab().map(|t| t.web.facts().progress) {
+            self.load.follow(progress, loading, std::time::Instant::now());
+        }
         if !self.keep(false) {
             window.wake_after(timer::KEEP, KEEP_EVERY);
         }

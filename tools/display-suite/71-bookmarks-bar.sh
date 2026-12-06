@@ -1,4 +1,6 @@
-# Navigate's bookmarks toolbar: off until turned on; on, a row under the
+# Navigate's bookmarks toolbar: by default on new tabs only (on the start
+# page, out of the way once a bookmark is chosen, not over pages); always,
+# a row under the
 # address field with the Toolbar folder's bookmarks, a folder's as a menu,
 # "»" for those that don't fit; a bookmark pressed opens in the tab; the
 # page's glass reaches under the row. A folder of more than a menu holds,
@@ -50,12 +52,24 @@ scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     vctl spawn "env VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser file://$other" >/dev/null
     has 'button "Bookmark This Page"' >/dev/null
-    check "$(yes_if '! tree | grep -q "bookmark Suite page"')" "off until turned on"
+    check "$(yes_if '! tree | grep -q "bookmark Suite page"')" "by default, not over a page"
     close_nav
 
-    echo "bookmarks-bar on" >"$prefs"
+    # A new tab (no page asked, no tabs kept): the start page, the toolbar
+    # on it; a bookmark chosen, its page, and the toolbar out of the way.
+    rm -f "$home/.local/state/vergence/navigate-tabs"
+    vctl spawn "env VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser" >/dev/null
+    check "$(yes_if 'has "button \"bookmark Suite page\""')" "a new tab: the bookmarks toolbar on it"
+    shot MEM-1 bookmarks-new-tab >/dev/null; sleep 2
+    press 'button "bookmark Suite page"'
+    check "$(yes_if 'has "field \"Address\".*page.html"')" "a bookmark chosen: its page"
+    i=0; while tree | grep -q "bookmark Suite page" && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if '! tree | grep -q "bookmark Suite page"')" "and the toolbar out of the way"
+    close_nav
+
+    echo "bookmarks-bar always" >"$prefs"
     vctl spawn "env VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser file://$other" >/dev/null
-    check "$(yes_if 'has "button \"bookmark Suite page\""')" "turned on: the bookmarks toolbar"
+    check "$(yes_if 'has "button \"bookmark Suite page\""')" "always: the bookmarks toolbar over a page"
     check "$(yes_if 'has "button \"folder Radio\""')" "its folder in it"
     check "$(yes_if 'has "button \"More bookmarks\""')" "» for those that don't fit"
     shot MEM-1 bookmarks-bar >/dev/null; sleep 2
@@ -69,7 +83,7 @@ scenario() {
     shot MEM-1 bookmarks-folder-menu >/dev/null; sleep 2
     check "$(yes_if '[ -n "$(nav_line)" ]')" "a folder of 72 with a long name: its menu, Navigate still there"
     vctl key Escape >/dev/null
-    # The test session's home outlives the scenario: the toolbar off again
+    # The test session's home outlives the scenario: the toolbar back to its default
     # and the bookmarks gone, as the other scenarios expect.
     close_nav
     rm -f "$prefs" "$marks"
