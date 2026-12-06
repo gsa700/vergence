@@ -107,7 +107,7 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     vctl pointer $((x + 700)) $((oy + 600)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.2
     n=0; while [ $n -lt 6 ]; do vctl key Page_Down >/dev/null; n=$((n + 1)); done
-    sleep 1.8
+    sleep 2.6
     s=$(shot MEM-1 scrolled)
     st=$(strip "$s") tb=$(tab "$s")
     set -- $st

@@ -1684,7 +1684,9 @@ const GRAY_TONES: Tones = Tones {
 };
 
 /// A fade to a page's new color: its length, and how often it is drawn.
-const FADE_TIME: std::time::Duration = std::time::Duration::from_millis(400);
+/// Slow enough to read as one color becoming another as the page goes by,
+/// not as a picture arriving.
+const FADE_TIME: std::time::Duration = std::time::Duration::from_millis(1200);
 const FADE_STEP: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// The tones of a page's color; None for no color (a white or gray page:
@@ -2764,8 +2766,10 @@ impl Program for Navigate {
                 tones
             }
             Some((from, tab, at)) if tab == self.front && at.elapsed() < FADE_TIME => {
+                // Eased in and out along a half cosine: no step at either end.
                 let k = at.elapsed().as_secs_f64() / FADE_TIME.as_secs_f64();
-                Some(Tones::between(from.unwrap_or(GRAY_TONES), tones.unwrap_or(GRAY_TONES), k * k * (3.0 - 2.0 * k)))
+                let eased = (1.0 - (std::f64::consts::PI * k).cos()) / 2.0;
+                Some(Tones::between(from.unwrap_or(GRAY_TONES), tones.unwrap_or(GRAY_TONES), eased))
             }
             _ => tones,
         };
