@@ -1,15 +1,16 @@
-# Navigate look milestone 1, step 6: the page's color. Navigate's toolbar
+# Navigate look milestone 1, step 6: Mood Lighting, the page's color. Navigate's toolbar
 # takes the front page's tone (vergence-look's palette, as AlbumWall's play
 # bar takes a cover's) and gives it to the server for the tab in front, so
 # the tab and the toolbar are one color, the bookmarks bar a deeper step of
 # it above a hairline: a page's theme-color, a colored band
-# across a page's top (mixed at the default 75% from the toolbar's own
-# color, a soft tone of the accent: here the default blue), and a plain
+# across a page's top (mixed at full strength, set here: the default 40%
+# is too subtle to tell colors apart by, from the toolbar's own color, a
+# soft tone of the accent: here the default blue), and a plain
 # white page in that tone alone; a
 # page with no theme-color colored by what is in view (a picture), and
 # again, faded to, once scrolled to another; and
-# with the setting turned off in Settings > Pages, the gray at once, and the
-# choice kept.
+# with Mood Lighting turned off in Settings > Pages, the accent's tone at
+# once, and the choice kept; its transition chosen and kept.
 # Skipped where WebKit is not installed.
 scenario() {
     if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
@@ -24,7 +25,7 @@ scenario() {
     marks=$HOME/.cache/vergence-headless/home/.local/share/vergence/web/bookmarks
     mkdir -p "$(dirname "$marks")"
     printf 'vergence-bookmarks 1\nlast 3\nmark 3 1 0 file://%s/color-plain.html A bookmark\n' "$web" >"$marks"
-    printf 'bookmarks-bar on\n' >"$prefs"
+    printf 'bookmarks-bar on\npage-color-level 100\n' >"$prefs"
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
@@ -132,11 +133,15 @@ raise SystemExit(0 if deeper and sum(h) < sum(m) - 20 else 1)\"")" "the bookmark
     i=0; while ! vctl windows | grep -q '"Navigate Settings"' && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     sw=$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)
     vctl act "$sw" "$(node 'button "page: Pages"')" press >/dev/null
-    check "$(yes_if 'has "switch \"Show the page.s color in the toolbar\""')" "Settings > Pages: the page color switch"
-    check "$(yes_if 'has "slider \"Page color strength\""')" "and its strength"
+    check "$(yes_if 'has "switch \"Mood Lighting\""')" "Settings > Pages: Mood Lighting's switch"
+    check "$(yes_if 'has "slider \"Mood Lighting strength\""')" "and its strength"
+    check "$(yes_if 'has "choice \"Mood Lighting transition\" = \"Gentle\""')" "and its transition, Gentle at first"
+    vctl act "$sw" "$(node 'choice "Mood Lighting transition"')" choose Slow >/dev/null
+    i=0; while ! grep -q '^page-color-transition slow' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    check "$(yes_if "grep -q '^page-color-transition slow' '$prefs'")" "Slow chosen, and kept"
     sleep 0.6
     shot MEM-1 settings >/dev/null
-    vctl act "$sw" "$(node 'switch "Show the page.s color in the toolbar"')" press >/dev/null
+    vctl act "$sw" "$(node 'switch "Mood Lighting"')" press >/dev/null
     i=0; while ! grep -q '^page-color off' "$prefs" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "grep -q '^page-color off' '$prefs'")" "turned off, and kept"
     sleep 0.8

@@ -45,9 +45,11 @@ pub enum Ask {
     ResetZooms,
     /// The bookmarks toolbar shown or not.
     BookmarksBar(bool),
-    /// The page's color in the toolbar on or off, and how strongly (percent).
+    /// Mood Lighting on or off, how strongly (percent), how fast (an index
+    /// of MOOD_TRANSITIONS).
     PageColor(bool),
     PageColorLevel(u32),
+    PageColorTransition(usize),
     /// A certificate the person accepted taken back.
     ForgetCertificate(String),
     /// History kept this many days (0: all of it); cleared from a time on
@@ -123,9 +125,10 @@ pub struct Link {
     pub zoomed_sites: usize,
     /// The bookmarks toolbar is shown.
     pub bookmarks_bar: bool,
-    /// The page's color in the toolbar, and how strongly (percent).
+    /// Mood Lighting, how strongly (percent), how fast.
     pub page_color: bool,
     pub page_color_level: u32,
+    pub page_color_transition: usize,
     /// How many days history is kept, as last told (0: all of it).
     pub history_days: Option<u32>,
     /// The settings window is open (one at a time), on this page.
@@ -150,7 +153,8 @@ impl Link {
             zoomed_sites: 0,
             bookmarks_bar: false,
             page_color: true,
-            page_color_level: 75,
+            page_color_level: 40,
+            page_color_transition: 1,
             history_days: None,
             open: false,
             page: Page::Protection,
@@ -228,6 +232,7 @@ pub enum Msg {
     BookmarksBar(bool),
     PageColor(bool),
     PageColorLevel(f32),
+    PageColorTransition(usize),
     ForgetCertificate(String),
     KeepHistory(usize),
     /// Clear History: asked (the range chosen, named trails kept), the
@@ -651,16 +656,16 @@ impl Settings {
                 .width(Length::FILL),
             );
         }
-        let (on, level) = {
+        let (on, level, transition) = {
             let l = self.link.borrow();
-            (l.page_color, l.page_color_level)
+            (l.page_color, l.page_color_level, l.page_color_transition)
         };
         lines.push(space().height(Length::Fixed(8.0)));
-        lines.push(label("Page color").weight(600));
+        lines.push(label("Mood Lighting").weight(600));
         lines.push(
             row(vec![
-                label("Show the page's color in the toolbar").width(Length::FILL),
-                vergence_widgets::switch(on, Msg::PageColor).name("Show the page's color in the toolbar"),
+                label("Shade the toolbar with the page's colors").width(Length::FILL),
+                vergence_widgets::switch(on, Msg::PageColor).name("Mood Lighting"),
             ])
             .spacing(10.0)
             .align(vergence_widgets::Align::Center)
@@ -671,9 +676,19 @@ impl Settings {
                 row(vec![
                     label("Strength").width(Length::FILL),
                     vergence_widgets::slider(0.0, 100.0, level as f32, Msg::PageColorLevel)
-                        .name("Page color strength")
+                        .name("Mood Lighting strength")
                         .width(Length::Fixed(220.0)),
                     label(format!("{level}%")).align(vergence_widgets::Align::End).width(Length::Fixed(44.0)),
+                ])
+                .spacing(10.0)
+                .align(vergence_widgets::Align::Center)
+                .width(Length::FILL),
+            );
+            let names: Vec<String> = vergence_browser::MOOD_TRANSITIONS.iter().map(|(n, ..)| n.to_string()).collect();
+            lines.push(
+                row(vec![
+                    label("Transition").width(Length::FILL),
+                    choice(names, Some(transition), Msg::PageColorTransition).name("Mood Lighting transition"),
                 ])
                 .spacing(10.0)
                 .align(vergence_widgets::Align::Center)
@@ -683,8 +698,8 @@ impl Settings {
         lines.push(
             label(
                 "The toolbar and the tab in front take a soft tone of the page's own color: the color the site \
-                 names for itself, or the colors of what is in view. Plain white pages, the start page and \
-                 warnings take a soft tone of your accent color.",
+                 names for itself, or the colors of what is in view, changing as you scroll at the speed \
+                 chosen. Plain white pages, the start page and warnings take a soft tone of your accent color.",
             )
             .size(t.text_size - 1.0)
             .color(t.dim)
@@ -872,6 +887,7 @@ impl Program for Settings {
             Msg::ResetZooms => Link::ask(&self.link, Ask::ResetZooms),
             Msg::BookmarksBar(on) => Link::ask(&self.link, Ask::BookmarksBar(on)),
             Msg::PageColor(on) => Link::ask(&self.link, Ask::PageColor(on)),
+            Msg::PageColorTransition(i) => Link::ask(&self.link, Ask::PageColorTransition(i)),
             // In steps of 5: the toolbar follows the slider, and the file is
             // written at most twenty times across it.
             Msg::PageColorLevel(v) => {

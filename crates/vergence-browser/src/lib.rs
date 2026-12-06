@@ -162,15 +162,22 @@ pub fn certificate_problems(flags: u32) -> Vec<&'static str> {
 pub struct Prefs {
     /// The bookmarks toolbar under the address field (off until turned on).
     pub bookmarks_bar: bool,
-    /// The toolbar and the tab in front shaded by the page's color (on until
-    /// turned off), and how strongly, 0 to 100 percent.
+    /// Mood Lighting: the toolbar and the tab in front shaded by the page's
+    /// color (on until turned off), how strongly (0 to 100 percent), and how
+    /// fast a new color fades in (an index of MOOD_TRANSITIONS).
     pub page_color: bool,
     pub page_color_level: u32,
+    pub page_color_transition: usize,
 }
+
+/// Mood Lighting's transitions: a name, and how long a fade takes.
+pub const MOOD_TRANSITIONS: [(&str, &str, u64); 4] =
+    [("Quick", "quick", 600), ("Gentle", "gentle", 1200), ("Slow", "slow", 2500), ("Very slow", "very-slow", 4000)];
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { bookmarks_bar: false, page_color: true, page_color_level: 75 }
+        // Subtle: it should not take the eye from the page.
+        Prefs { bookmarks_bar: false, page_color: true, page_color_level: 40, page_color_transition: 1 }
     }
 }
 
@@ -187,6 +194,11 @@ impl Prefs {
         if self.page_color_level != d.page_color_level {
             t.push_str(&format!("page-color-level {}\n", self.page_color_level));
         }
+        if self.page_color_transition != d.page_color_transition
+            && let Some((_, key, _)) = MOOD_TRANSITIONS.get(self.page_color_transition)
+        {
+            t.push_str(&format!("page-color-transition {key}\n"));
+        }
         t
     }
 
@@ -201,11 +213,21 @@ impl Prefs {
                 if let Ok(n) = v.trim().parse::<u32>() {
                     p.page_color_level = n.min(100);
                 }
+            } else if let Some(v) = line.strip_prefix("page-color-transition ") {
+                if let Some(i) = MOOD_TRANSITIONS.iter().position(|(_, key, _)| *key == v.trim()) {
+                    p.page_color_transition = i;
+                }
             } else if let Some(v) = line.strip_prefix("page-color ") {
                 p.page_color = v.trim() != "off";
             }
         }
         p
+    }
+
+    /// How long Mood Lighting's fade to a new color takes.
+    pub fn page_color_fade(&self) -> std::time::Duration {
+        let (_, _, ms) = MOOD_TRANSITIONS.get(self.page_color_transition).unwrap_or(&MOOD_TRANSITIONS[1]);
+        std::time::Duration::from_millis(*ms)
     }
 
     /// How strongly the page's color shows in the toolbar, 0 to 1 (0: off).
@@ -423,13 +445,16 @@ mod tests {
     fn prefs_round_trip_and_default_to_page_color_on() {
         use super::Prefs;
         let d = Prefs::parse("bookmarks-bar on\n");
-        assert!(d.bookmarks_bar && d.page_color && d.page_color_level == 75);
-        let p = Prefs { bookmarks_bar: false, page_color: false, page_color_level: 40 };
+        assert!(d.bookmarks_bar && d.page_color && d.page_color_level == 40);
+        let p = Prefs { bookmarks_bar: false, page_color: false, page_color_level: 70, page_color_transition: 3 };
         assert_eq!(Prefs::parse(&p.text()), p);
         assert_eq!(p.page_color_strength(), 0.0);
         assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
         assert_eq!(Prefs { page_color_level: 60, ..Prefs::default() }.page_color_strength(), 0.6);
-        assert_eq!(Prefs::default().page_color_strength(), 0.75);
+        assert_eq!(Prefs::default().page_color_strength(), 0.4);
+        assert_eq!(Prefs::default().page_color_fade(), std::time::Duration::from_millis(1200));
+        assert_eq!(p.page_color_fade(), std::time::Duration::from_secs(4));
+        assert_eq!(Prefs::parse("page-color-transition sideways").page_color_transition, 1);
         assert_eq!(Prefs { bookmarks_bar: true, ..Prefs::default() }.text(), "bookmarks-bar on\n");
     }
 

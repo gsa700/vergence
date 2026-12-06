@@ -442,7 +442,8 @@ impl Navigate {
             let mut l = n.link.borrow_mut();
             (l.zoom_text_only, l.zoomed_sites) = (n.zooms.text_only, n.zooms.sites.len());
             l.bookmarks_bar = n.prefs.bookmarks_bar;
-            (l.page_color, l.page_color_level) = (n.prefs.page_color, n.prefs.page_color_level);
+            (l.page_color, l.page_color_level, l.page_color_transition) =
+                (n.prefs.page_color, n.prefs.page_color_level, n.prefs.page_color_transition);
         }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -703,17 +704,21 @@ impl Navigate {
                 zooms_changed = true;
                 false
             }
-            settings::Ask::PageColor(_) | settings::Ask::PageColorLevel(_) => {
+            settings::Ask::PageColor(_) | settings::Ask::PageColorLevel(_) | settings::Ask::PageColorTransition(_) => {
                 match a {
                     settings::Ask::PageColor(on) => self.prefs.page_color = *on,
                     settings::Ask::PageColorLevel(n) => self.prefs.page_color_level = (*n).min(100),
+                    settings::Ask::PageColorTransition(i) => {
+                        self.prefs.page_color_transition = (*i).min(vergence_browser::MOOD_TRANSITIONS.len() - 1)
+                    }
                     _ => {}
                 }
                 if let Some(p) = prefs_path() {
                     let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
                 }
                 let mut l = self.link.borrow_mut();
-                (l.page_color, l.page_color_level) = (self.prefs.page_color, self.prefs.page_color_level);
+                (l.page_color, l.page_color_level, l.page_color_transition) =
+                    (self.prefs.page_color, self.prefs.page_color_level, self.prefs.page_color_transition);
                 if let Some(w) = &l.settings {
                     w.wake();
                 }
@@ -759,7 +764,8 @@ impl Navigate {
                     | settings::Ask::ResetZooms
                     | settings::Ask::BookmarksBar(_)
                     | settings::Ask::PageColor(_)
-                    | settings::Ask::PageColorLevel(_) => {}
+                    | settings::Ask::PageColorLevel(_)
+                    | settings::Ask::PageColorTransition(_) => {}
                 }
             }
         }
@@ -1683,10 +1689,8 @@ const GRAY_TONES: Tones = Tones {
     tab: vergence_scene::Color::rgb(0xFA, 0xFA, 0xFB),
 };
 
-/// A fade to a page's new color: its length, and how often it is drawn.
-/// Slow enough to read as one color becoming another as the page goes by,
-/// not as a picture arriving.
-const FADE_TIME: std::time::Duration = std::time::Duration::from_millis(1200);
+/// How often a fade to a page's new color is drawn (its length is the
+/// person's choice: Prefs::page_color_fade).
 const FADE_STEP: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// The tones of a page's color, mixed by `level` from `ground` (the
@@ -2785,9 +2789,9 @@ impl Program for Navigate {
                 self.fade.set(None);
                 tones
             }
-            Some((from, tab, at)) if tab == self.front && at.elapsed() < FADE_TIME => {
+            Some((from, tab, at)) if tab == self.front && at.elapsed() < self.prefs.page_color_fade() => {
                 // Eased in and out along a half cosine: no step at either end.
-                let k = at.elapsed().as_secs_f64() / FADE_TIME.as_secs_f64();
+                let k = at.elapsed().as_secs_f64() / self.prefs.page_color_fade().as_secs_f64();
                 let eased = (1.0 - (std::f64::consts::PI * k).cos()) / 2.0;
                 Some(Tones::between(from.unwrap_or(GRAY_TONES), tones.unwrap_or(GRAY_TONES), eased))
             }
@@ -3051,7 +3055,9 @@ impl Program for Navigate {
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
         if id == timer::FADE {
             match self.fade.get() {
-                Some((.., at)) if at.elapsed() < FADE_TIME => window.wake_after(timer::FADE, FADE_STEP),
+                Some((.., at)) if at.elapsed() < self.prefs.page_color_fade() => {
+                    window.wake_after(timer::FADE, FADE_STEP)
+                }
                 _ => self.fade.set(None),
             }
             return true;
