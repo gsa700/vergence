@@ -41,6 +41,23 @@ pub fn budget(m: Machine, used: u64) -> u64 {
     share.min(room).max(FLOOR)
 }
 
+/// How long a page closed lately counts as gone though its process may
+/// not have ended yet (they end within a minute or so; till then the memory
+/// measured still holds them).
+pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// What the pages use measured as `used`, `settling` pages closed lately
+/// counted as gone already (each taken at the mean of the `pages` live and
+/// `settling` together), so a program does not let go of more for memory
+/// already on its way back.
+pub fn used_settled(used: u64, pages: u32, settling: u32) -> u64 {
+    let all = pages as u64 + settling as u64;
+    if all == 0 {
+        return used;
+    }
+    used.saturating_sub(used / all * settling as u64)
+}
+
 /// What one page process may hold, for WebKit's memory pressure settings:
 /// a limit of a quarter of the machine (in MB, at least 1 GB), caches
 /// dropped gently past a fifth of it and hard past two fifths, and the
@@ -205,6 +222,17 @@ mod tests {
         // the floor stays.
         assert_eq!(budget(m(8, 1), 0), FLOOR);
         assert_eq!(budget(m(8, 1), 2 * GB), 2 * GB, "1 GB free and 2 held, less the 1 GB reserve");
+    }
+
+    #[test]
+    fn pages_closed_lately_count_as_gone() {
+        assert_eq!(used_settled(3000 * MB, 20, 0), 3000 * MB);
+        assert_eq!(used_settled(3000 * MB, 20, 10), 2000 * MB);
+        assert_eq!(used_settled(3000 * MB, 0, 0), 3000 * MB);
+        assert_eq!(used_settled(3000 * MB, 0, 5), 0, "all of it on its way back");
+        // 104 tabs' 4 GB on a 3.3 GB budget, 30 just closed: no more due.
+        let used = used_settled(4100 * MB, 74, 30);
+        assert_eq!(vergence_protocol::web::let_go(used, 3276 * MB, false, 74, 74), 0);
     }
 
     #[test]

@@ -376,9 +376,6 @@ struct Navigate {
     kept_at: Option<std::time::Instant>,
     /// The look at tabs long in back is due (timer::UNLOAD).
     unload_armed: bool,
-    /// When tabs were let go of for memory, the last SETTLE: their pages'
-    /// memory is still on its way back.
-    let_go_at: Vec<std::time::Instant>,
     /// The mouse's forward button was pressed over the start page (acted on
     /// in saw_changed).
     side_forward: bool,
@@ -449,7 +446,6 @@ impl Navigate {
             fullscreen_at: None,
             kept_at: None,
             unload_armed: false,
-            let_go_at: Vec::new(),
             side_forward: false,
             right_at: (0.0, 0.0),
             page_menu: None,
@@ -1885,10 +1881,6 @@ fn unload_every() -> std::time::Duration {
     (unload_after() / 10).clamp(std::time::Duration::from_secs(1), std::time::Duration::from_secs(30))
 }
 
-/// How long a page let go of for memory counts as gone though its process
-/// may not have ended yet (they end within a minute or so).
-const SETTLE: std::time::Duration = std::time::Duration::from_secs(90);
-
 /// How long a page's picture stays under it while it comes again: past the
 /// first, once it has loaded; never past the second.
 const PICTURE_AT_LEAST: std::time::Duration = std::time::Duration::from_secs(1);
@@ -2416,9 +2408,7 @@ impl Navigate {
         let live = |t: &&Tab| t.unloaded.is_none() && !t.start;
         let mine = self.tabs.iter().filter(live).count() as u32;
         let asking = self.tabs.iter().filter(|t| t.asking_unload.get()).count() as u32;
-        self.let_go_at.retain(|at| at.elapsed() < SETTLE);
-        let used = vergence_protocol::web::used_settled(m.used, m.pages, self.let_go_at.len() as u32);
-        let n = vergence_protocol::web::let_go(used, m.budget, m.short, m.pages, mine).saturating_sub(asking);
+        let n = vergence_protocol::web::let_go(m.used, m.budget, m.short, m.pages, mine).saturating_sub(asking);
         let mut back: Vec<(&Tab, std::time::Instant)> = self
             .tabs
             .iter()
@@ -2436,11 +2426,9 @@ impl Navigate {
                 n.min(back.len() as u32)
             );
         }
-        let now = std::time::Instant::now();
         for (t, _) in back.into_iter().take(n as usize) {
             t.asking_unload.set(true);
             t.web.may_unload();
-            self.let_go_at.push(now);
         }
     }
 

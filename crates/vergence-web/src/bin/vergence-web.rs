@@ -219,6 +219,9 @@ struct Service {
     /// minute apart, and as the service ends).
     trails: Trails,
     trails_changed: bool,
+    /// When pages closed, the last memory::SETTLE: their processes may
+    /// not have ended, their memory still measured.
+    closed_at: Vec<std::time::Instant>,
     trails_saved: Instant,
     /// Pages a trail's page asked to open in a new view (a link to a new
     /// tab), and when: the view the program opens for one joins the trail.
@@ -1899,6 +1902,10 @@ impl Service {
     /// server already has). Its program is told.
     fn close(&mut self, window: u32, ours: bool) {
         let Some(v) = self.views.remove(&window) else { return };
+        let u = v.web.uri();
+        if !u.is_empty() && u != "about:blank" {
+            self.closed_at.push(std::time::Instant::now());
+        }
         vergence_web::scriptlets::manage(v.web.id(), None);
         self.repeat.leave(window);
         if ours && v.joined {
@@ -2041,7 +2048,7 @@ impl Service {
     /// that has loaded something (a start page or an unloaded tab has no
     /// page process). Under VERGENCE_WEB_BUDGET_MB (tests) each live page
     /// counts PER_PAGE, so a test's pages weigh the same on any machine.
-    fn memory_event(&self) -> WebEvent {
+    fn memory_event(&mut self) -> WebEvent {
         use vergence_web::memory;
         let pages = self
             .views
@@ -2055,7 +2062,9 @@ impl Service {
         let (used, budget) = match memory::forced_budget() {
             Some(b) => (pages as u64 * memory::PER_PAGE, b),
             None => {
-                let used = memory::pages_used(pages);
+                // Measured: pages closed lately may still be in it.
+                self.closed_at.retain(|at| at.elapsed() < memory::SETTLE);
+                let used = memory::used_settled(memory::pages_used(pages), pages, self.closed_at.len() as u32);
                 (used, memory::budget(m, used))
             }
         };
@@ -2907,6 +2916,7 @@ fn main() {
         leaving: Vec::new(),
         trails: Paths::home().map(|p| Trails::load(&p.trails)).unwrap_or_default(),
         trails_changed: false,
+        closed_at: Vec::new(),
         trails_saved: Instant::now(),
         children: Vec::new(),
         bookmarks: Paths::home().map(|p| Bookmarks::load(&p.bookmarks)).unwrap_or_default(),
