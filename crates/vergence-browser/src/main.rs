@@ -256,6 +256,9 @@ struct Tab {
     /// When its page last said it may not (text typed and not sent): passed
     /// over for unload_after(), so the tabs behind it in line can go.
     kept_since: Cell<Option<std::time::Instant>>,
+    /// Its page has been in front since it was opened: one opened behind
+    /// and never looked at is not "used lately", and goes first.
+    seen: Cell<bool>,
     /// Its page process was ended for holding more memory than a page may
     /// (told just before the page's end).
     over_memory: bool,
@@ -609,6 +612,7 @@ impl Navigate {
             back_since: Cell::new(None),
             asking_unload: Cell::new(false),
             kept_since: Cell::new(None),
+            seen: Cell::new(false),
             over_memory: false,
             known: (String::new(), String::new()),
             saving: Vec::new(),
@@ -2041,6 +2045,9 @@ impl Navigate {
                 t.shown.set(Some(shown));
                 t.web.set_shown(shown);
                 t.back_since.set((!shown).then(std::time::Instant::now));
+                if shown {
+                    t.seen.set(true);
+                }
             }
         }
     }
@@ -2393,9 +2400,10 @@ impl Navigate {
     /// Over the budget (or the machine short of memory): this window's share
     /// of pages to let go (web::let_go), the tabs in back used longest ago
     /// first, each page asked first whether it may go (not while text typed
-    /// in it is unsent). Kept: the front tab, one playing, and one in back
-    /// less than unload_after() unless the machine is short. Nothing goes on
-    /// a machine with memory to spare.
+    /// in it is unsent). Kept: the front tab, one playing, and one looked at
+    /// and in back less than unload_after() unless the machine is short (one
+    /// opened behind and never looked at goes first). Nothing goes on a
+    /// machine with memory to spare.
     fn let_go_tabs(&mut self, m: vergence_widgets::web::Memory) {
         let live = |t: &&Tab| t.unloaded.is_none() && !t.start;
         let mine = self.tabs.iter().filter(live).count() as u32;
@@ -2408,9 +2416,10 @@ impl Navigate {
             .filter(|t| t.id != self.front && !t.asking_unload.get() && !t.web.facts().playing)
             .filter(|t| !t.kept_since.get().is_some_and(|at| at.elapsed() < unload_after()))
             .filter_map(|t| t.back_since.get().map(|at| (t, at)))
-            .filter(|(_, at)| m.short || at.elapsed() >= unload_after())
+            .filter(|(t, at)| m.short || !t.seen.get() || at.elapsed() >= unload_after())
             .collect();
-        back.sort_by_key(|(_, at)| *at);
+        // Those never looked at first, then the one used longest ago.
+        back.sort_by_key(|(t, at)| (t.seen.get(), *at));
         if n > 0 && std::env::var_os("VERGENCE_MEMORY_LOG").is_some_and(|v| v == "1") {
             eprintln!(
                 "vergence-browser: memory: {mine} live tabs here, letting go of {} ({n} due)",
