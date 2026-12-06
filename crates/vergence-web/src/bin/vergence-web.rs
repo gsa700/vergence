@@ -2059,7 +2059,18 @@ impl Service {
                 (used, memory::budget(m, used))
             }
         };
-        WebEvent::Memory { used, budget, short: memory::short(m), pages }
+        let short = memory::short(m);
+        if memory::logging() {
+            eprintln!(
+                "vergence-web: memory: pages {pages} use {} MB of {} MB{}; machine {} MB, {} MB free",
+                used >> 20,
+                budget >> 20,
+                if short { ", short" } else { "" },
+                m.total >> 20,
+                m.available >> 20
+            );
+        }
+        WebEvent::Memory { used, budget, short, pages }
     }
 
     /// Repeats start `n`'s key after the delay, then at the rate, until it

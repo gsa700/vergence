@@ -2411,6 +2411,12 @@ impl Navigate {
             .filter(|(_, at)| m.short || at.elapsed() >= unload_after())
             .collect();
         back.sort_by_key(|(_, at)| *at);
+        if n > 0 && std::env::var_os("VERGENCE_MEMORY_LOG").is_some_and(|v| v == "1") {
+            eprintln!(
+                "vergence-browser: memory: {mine} live tabs here, letting go of {} ({n} due)",
+                n.min(back.len() as u32)
+            );
+        }
         for (t, _) in back.into_iter().take(n as usize) {
             t.asking_unload.set(true);
             t.web.may_unload();

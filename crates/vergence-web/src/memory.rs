@@ -59,10 +59,28 @@ pub fn page_limits(total: u64) -> PageLimits {
     PageLimits { limit_mb, conservative: 0.2, strict: 0.4, kill: 1.0 }
 }
 
-/// The machine's memory (Linux /proc/meminfo, FreeBSD's sysctls).
+/// The machine's memory (Linux /proc/meminfo, FreeBSD's sysctls). Load
+/// tests play a smaller machine with VERGENCE_WEB_MACHINE_GB: its total, and
+/// free what that total leaves past what is used now in truth.
 pub fn machine() -> Machine {
     let m = vergence_sysinfo::memory();
-    Machine { total: m.total, available: m.available }
+    let real = Machine { total: m.total, available: m.available };
+    match std::env::var("VERGENCE_WEB_MACHINE_GB").ok().and_then(|v| v.parse::<u64>().ok()) {
+        Some(gb) => smaller(real, gb * GB),
+        None => real,
+    }
+}
+
+/// `real` as if it had `total`, the same memory in use.
+pub fn smaller(real: Machine, total: u64) -> Machine {
+    let used = real.total.saturating_sub(real.available);
+    Machine { total, available: total.saturating_sub(used) }
+}
+
+/// Whether to log what is measured and let go (VERGENCE_MEMORY_LOG=1: load
+/// tests).
+pub fn logging() -> bool {
+    std::env::var_os("VERGENCE_MEMORY_LOG").is_some_and(|v| v == "1")
 }
 
 /// Whether the machine is short of memory now: the kernel's pressure
@@ -206,6 +224,13 @@ mod tests {
         let p = png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
         assert_eq!(&p[1..4], b"PNG");
         assert_eq!(png(2, 2, &[0; 4]), None, "the wrong length");
+    }
+
+    #[test]
+    fn a_smaller_machine_is_played_with_what_is_used_in_truth() {
+        let s = smaller(m(31, 25), 8 * GB);
+        assert_eq!(s, Machine { total: 8 * GB, available: 2 * GB });
+        assert_eq!(smaller(m(31, 2), 8 * GB).available, 0);
     }
 
     #[test]
