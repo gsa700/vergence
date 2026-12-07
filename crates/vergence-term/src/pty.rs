@@ -177,6 +177,29 @@ impl Pty {
         }
     }
 
+    /// The window closed for the session: the shell is the keeper's to end
+    /// with the session or keep, never hung up from here (not when dropped).
+    pub fn leave_to_keeper(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the shell outlives the session: the keeper holding it is the
+    /// user's, told by the socket the connection reached, and the setting is
+    /// on now (turned off, that keeper ends its shells at this logout).
+    pub fn outlives_session(&self) -> bool {
+        if !keeper::outlive() {
+            return false;
+        }
+        match &self.kind {
+            Kind::Kept { conn, .. } => conn
+                .peer_addr()
+                .ok()
+                .and_then(|a| a.as_pathname().map(|p| p == keeper::user_socket_path()))
+                .unwrap_or(false),
+            Kind::Own(_) => false,
+        }
+    }
+
     /// The keeper's number for the shell, if the keeper holds it.
     pub fn kept_id(&self) -> Option<u64> {
         match self.kind {

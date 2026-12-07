@@ -422,7 +422,7 @@ impl Session {
     /// The program the shell is running, if it is running one: the
     /// terminal's foreground process group is then not the shell's own
     /// (settings milestone 2: closing asks first). Its name, or "a program".
-    fn running(&self) -> Option<String> {
+    pub(crate) fn running(&self) -> Option<String> {
         if lock(&self.screen).exited {
             return None;
         }

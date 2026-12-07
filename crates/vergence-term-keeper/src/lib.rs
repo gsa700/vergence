@@ -81,6 +81,11 @@ pub fn set_outlive(on: bool) {
     OUTLIVE.store(on, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// The setting as Terminal last read it.
+pub fn outlive() -> bool {
+    OUTLIVE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The socket of the keeper that outlives sessions: one per user, in a
 /// folder of its own in /tmp (0700, the keeper refuses any other).
 pub fn user_socket_path() -> PathBuf {

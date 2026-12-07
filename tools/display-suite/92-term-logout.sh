@@ -3,9 +3,12 @@
 # the user's (its socket in a private folder in /tmp) and outlives the
 # session. Two tabs, a counter running in one, and a third where su waits
 # at its password prompt (a process of root's on that terminal); the session
-# ends (its launcher and the server go): the first two shells run on, the
-# third is hung up; a new session's Terminal comes back to the two. With the setting turned off, the next logout
-# ends the keeper and its shells, as without it.
+# ends as Log Out ends it (each window told the session is ending, then
+# closed; the server and its launcher go): Terminal asks nothing, keeps its
+# window (its token, its tabs), the first two shells run on, the third is
+# hung up; a new session's Terminal comes back to the two. With the setting
+# turned off, the next logout ends the keeper and its shells, as without it,
+# and the window is kept with its tabs' folders but no shells to attach to.
 #
 # The user's keeper serves every session of this user on the machine, so the
 # scenario ends with that second logout whatever happened before it.
@@ -47,12 +50,20 @@ scenario() {
             tr '\0' '\n' < "$d/cmdline" 2>/dev/null | grep -qx -- "--outlive-session" && basename "$d"
         done
     }
-    # A logout: the launcher goes, and the server with it.
+    # A logout as Log Out does it: the dialog (Log Out is its default), each
+    # window told the session is ending and asked to close, the server ending
+    # once they are gone; then the launcher goes.
     log_out() {
+        vctl action session.exit >/dev/null; sleep 0.5
+        vctl key Return >/dev/null
+        i=0; while vctl windows >/dev/null 2>&1 && [ $i -lt 60 ]; do sleep 0.2; i=$((i + 1)); done
         kill "$1"; wait "$1" 2>/dev/null
-        vctl restart >/dev/null 2>&1
-        sleep 4
+        sleep 2
     }
+    # The window's persistence token, by which the server puts it back where
+    # it was (a test screen's places are never written, so the place itself
+    # can't be checked across the server's restart here).
+    token_kept() { grep '^window ' "$state" 2>/dev/null | head -1 | cut -d' ' -f2; }
 
     sh "$home/vg-logout/vergence-session" &
     first=$!
@@ -74,7 +85,9 @@ scenario() {
     check "$(yes_if "[ -S '$sock' ] && [ -n '$kp' ]")" "the setting on: the terminal started the user's keeper ($kp)"
     check "$(yes_if "[ -n '$one' ] && [ -n '$two' ] && [ '$one' != '$two' ]")" "two tabs, two shells ($one, $two)"
 
+    tok1=$(token_kept)
     log_out "$first"
+    check "$(yes_if "[ -n '$tok1' ] && [ \"\$(token_kept)\" = '$tok1' ]")" "the logout kept Terminal's window ($tok1)"
     a=$(cat "$OUT/tick.txt" 2>/dev/null); sleep 1.5; b=$(cat "$OUT/tick.txt" 2>/dev/null)
     check "$(yes_if "alive '$kp' && [ -S '$sock' ]")" "the keeper outlived the logout"
     check "$(yes_if "alive '$one' && alive '$two' && [ \"\${b:-0}\" -gt \"\${a:-0}\" ]")" "both shells ran on, the counter still counting ($a, then $b)"
@@ -88,15 +101,21 @@ scenario() {
     open_term "$second"
     say "vgpid three"
     check "$(yes_if "[ \"\$(pid_of three)\" = '$one' ]")" "the next login's first tab came back to its shell ($(pid_of three))"
+    check "$(yes_if "[ \"\$(token_kept)\" = '$tok1' ]")" "the next login's Terminal presented the same window token"
     vctl key ctrl+Tab >/dev/null; sleep 0.8
     vctl tree > "$OUT/tree.txt" 2>/dev/null
     check "$(yes_if "grep -q 'tick[0-9]' '$OUT/tree.txt'")" "the second tab shows the counter's output"
 
     # The setting off again: the next logout ends the keeper and its shells.
+    # The counter stopped first: with nothing running that would end, the
+    # logout asks nothing.
+    vctl key ctrl+c >/dev/null; sleep 0.5
     cp "$OUT/desktop.toml.before" "$cfg"
+    sleep 2
     log_out "$second"
     i=0; while { alive "$one" || alive "$two" || alive "$kp"; } && [ $i -lt 40 ]; do sleep 0.2; i=$((i + 1)); done
     check "$(yes_if "! alive '$one' && ! alive '$two' && ! alive '$kp' && [ ! -S '$sock' ]")" "the setting off: the logout ended the keeper and its shells"
+    check "$(yes_if "[ -n \"\$(token_kept)\" ] && grep -q '^tab ' '$state' && ! grep -q '^keep ' '$state'")" "the setting off: the window kept, its tabs' folders, no shells to attach to"
 
     # Whatever failed above: nothing of this scenario's is left running.
     alive "$kp" && kill "$kp"
