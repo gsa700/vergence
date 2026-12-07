@@ -104,6 +104,19 @@ pub fn private_folder(dir: &std::path::Path) -> bool {
     m.is_dir() && m.uid() == unsafe { geteuid() } && m.permissions().mode() & 0o077 == 0
 }
 
+/// Whether the user keeper's folder can be used. With the setting on it is
+/// made first (0700) if missing, as tmux makes /tmp/tmux-<uid>: /tmp starts
+/// empty after a reboot, and only checking left the setting doing nothing
+/// until something else made the folder. A name another user took first
+/// still fails the check.
+fn user_folder(dir: &std::path::Path, create: bool) -> bool {
+    use std::os::unix::fs::DirBuilderExt;
+    if create {
+        let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+    }
+    private_folder(dir)
+}
+
 /// Connects to `path`, giving up after two seconds (a socket whose listener
 /// never takes connections would otherwise hold the caller forever). The
 /// connect left waiting ends with its own thread.
@@ -299,14 +312,14 @@ fn connect(start: bool) -> io::Result<UnixStream> {
     // folder in /tmp): another user can make that name first, and a socket
     // of theirs that never answers would hold every Terminal up (security
     // pass, Dec 2026, finding 1). Not ours: as if there were no user keeper.
-    let user_ok = user.parent().is_some_and(private_folder);
+    let outlive = OUTLIVE.load(std::sync::atomic::Ordering::SeqCst);
+    let user_ok = user.parent().is_some_and(|d| user_folder(d, outlive));
     if user_ok
         && let Ok(s) = connect_within(&user)
         && sock::same_user(&s)
     {
         return Ok(s);
     }
-    let outlive = OUTLIVE.load(std::sync::atomic::Ordering::SeqCst);
     let path = if outlive && user_ok && UnixStream::connect(&session).is_err() { user } else { session };
     // Whoever answers must be this user: the environment and every key typed
     // go to it (a runtime directory others could write to would let them
@@ -625,6 +638,30 @@ mod folder_tests {
         std::os::unix::fs::symlink(&mine, &link).unwrap();
         assert!(!super::private_folder(&link));
         assert!(!super::private_folder(&base.join("none")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_setting_on_makes_a_missing_folder_and_only_that() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("vg-keeper-make-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join("keeper");
+        // The setting off: nothing made.
+        assert!(!super::user_folder(&dir, false));
+        assert!(!dir.exists());
+        // On, after a reboot emptied /tmp: made, private, used.
+        assert!(super::user_folder(&dir, true));
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        // One already there that others can reach is left as it is, unused.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!super::user_folder(&dir, true));
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
+        // Nor is a link followed.
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&base, &link).unwrap();
+        assert!(!super::user_folder(&link, true));
         let _ = std::fs::remove_dir_all(&base);
     }
 }
