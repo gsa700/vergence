@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- The dock's apps button: the Vergence tile, the project's mark (a V of
+       one stroke and a focal dot under it) on its Dusk tile, with a lit rim
+       so the dark tile keeps its shape on a dark dock. Drawn by the project. -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a3c78"/><stop offset="1" stop-color="#14152a"/></linearGradient>
+    <radialGradient id="glow" cx="32" cy="66" r="34" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8a7fd8" stop-opacity="0.75"/><stop offset="1" stop-color="#8a7fd8" stop-opacity="0"/></radialGradient>
+    <clipPath id="t"><rect x="2" y="2" width="60" height="60" rx="14"/></clipPath>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#g)"/>
+  <rect x="2" y="2" width="60" height="60" fill="url(#glow)" clip-path="url(#t)"/>
+  <g transform="translate(32 33) scale(0.7) translate(-32 -32)">
+    <polyline points="14,10.5 32,41.5 50,10.5" fill="none" stroke="#c9c4ff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="32" cy="52.5" r="4.8" fill="#ffffff"/>
+  </g>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" fill="none" stroke="#a9a2f0" stroke-opacity="0.7" stroke-width="1.5"/>
+</svg>

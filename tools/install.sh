@@ -199,6 +199,8 @@ for t in $tools; do
     install -m 644 "$root/data/applications/$t.desktop" "$applications/$t.desktop"
     install -m 644 "$root/data/icons/$t.svg" "$icons/$t.svg"
 done
+# The dock's apps button (the Vergence tile): for any icon theme, by hicolor.
+install -m 644 "$root/data/icons/vergence-apps.svg" "$icons/vergence-apps.svg"
 for p in $programs; do install -m 755 "$release/$p" "$bin/$p"; done
 # vdm, VDM's root daemon (VDM milestone 1): it checks the lock
 # screen's password for the account that asks, and always runs (question 3).
