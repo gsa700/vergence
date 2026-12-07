@@ -301,25 +301,28 @@ _vg_precmd() {
 
   _vg_is_yes terminal.integration && [[ $TERM != (linux|dumb) ]] || return 0
   # OSC 133 D: the command before this prompt finished, with its exit code.
-  (( _vg_ran_command )) && print -n "\e]133;D;$st\a"
+  (( _vg_ran_command )) && printf '\e]133;D;%s\a' "$st"
   _vg_ran_command=0
   # OSC 7: the folder we are in, so a new tab opens here.
   _vg_urlencode $PWD
-  print -n "\e]7;file://${HOST}${REPLY}\e\\"
+  printf '\e]7;file://%s%s\e\\' "$HOST" "$REPLY"
   # OSC 2: tab title = folder while at the prompt.
-  print -Pn "\e]2;%~\a"
+  printf '\e]2;%s\a' "${${(%):-%~}//[[:cntrl:]]/}"
 }
 
 _vg_preexec() {
   _vg_is_yes terminal.integration && [[ $TERM != (linux|dumb) ]] || return 0
   _vg_ran_command=1
   # OSC 133 C: command output starts here.
-  print -n "\e]133;C\a"
+  printf '\e]133;C\a'
   # OSC 2: tab title = the command while it runs (first 60 characters).
   local t=${1[1,60]}
-  print -n "\e]2;${t//[[:cntrl:]]/}\a"
+  printf '\e]2;%s\a' "${t//[[:cntrl:]]/}"
 }
 
+# Every report is printf with the text as arguments: print (and a format
+# holding the text) would turn a \e or \a in what was typed, a command or a
+# folder's name into a real escape, a sequence the shell never meant to send.
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd  _vg_precmd
 add-zsh-hook preexec _vg_preexec
@@ -334,11 +337,11 @@ if [[ $TERM_PROGRAM == vergence-term ]]; then
   _vg_line_report() {
     _vg_is_yes terminal.integration || return 0
     _vg_pct "$BUFFER" '^[:cntrl:]%;'
-    print -n "\e]6973;L;$CURSOR;$REPLY\a"
+    printf '\e]6973;L;%s;%s\a' "$CURSOR" "$REPLY"
   }
   _vg_line_done() {
     _vg_is_yes terminal.integration || return 0
-    print -n "\e]6973;E\a"
+    printf '\e]6973;E\a'
   }
   # Suggestion plugins already running: Terminal's own stay out of their way.
   _vg_plugins_report() {
@@ -347,7 +350,7 @@ if [[ $TERM_PROGRAM == vergence-term ]]; then
     (( $+functions[_zsh_autosuggest_start] )) && found+=(zsh-autosuggestions)
     (( $+functions[fzf-tab-complete] )) && found+=(fzf-tab)
     (( ${#${(M)${(k)functions}:#.autocomplete*}} )) && found+=(zsh-autocomplete)
-    print -n "\e]6973;P;${(j:,:)found}\a"
+    printf '\e]6973;P;%s\a' "${(j:,:)found}"
   }
   autoload -Uz add-zle-hook-widget
   add-zle-hook-widget line-pre-redraw _vg_line_report
