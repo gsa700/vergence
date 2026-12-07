@@ -603,8 +603,15 @@ fn run_session(h: &pam::Handle, plan: &LoginPlan) -> c_int {
         }
     };
     // Whatever the session left running ends with it (review C6): asked,
-    // then, after 3 s, made to.
-    end_leftovers(&a.name);
+    // then, after 3 s, made to. Except Terminal's keeper of this user's
+    // when their "Keep shells running after logging out" is on: the one
+    // thing the user asked to outlive the logout (it then ends root's
+    // shells, or all of them if the setting is off by then, by its own rules).
+    let kept = users_keepers(a);
+    if !kept.is_empty() {
+        log(&format!("session for {}: Terminal's keeper {kept:?} left running (keep-after-logout)", a.name));
+    }
+    end_leftovers(&a.name, &kept);
     let r = h.close_session();
     if r != pam::SUCCESS {
         log(&format!("session for {}: closing the PAM session: {}", a.name, pam::describe(r)));
@@ -636,9 +643,74 @@ fn wait_reaping(pid: u32) -> std::io::Result<std::process::ExitStatus> {
     }
 }
 
-/// Every process left below the worker: SIGTERM, up to 3 s for them to go,
-/// then SIGKILL; each one reaped.
-fn end_leftovers(who: &str) {
+/// The setting in desktop.toml's text: `keep-after-logout = true` under
+/// `[terminal]` (Terminal's own reading of it, vergence-term-keeper's).
+fn keep_after_logout(text: &str) -> bool {
+    let mut in_terminal = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_terminal = line == "[terminal]";
+        } else if in_terminal
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == "keep-after-logout"
+        {
+            return v.split('#').next().unwrap_or("").trim() == "true";
+        }
+    }
+    false
+}
+
+/// Whether `pid` is the installed `keeper` (vergence-term-keeper beside
+/// vdm, root's to replace), started to outlive sessions, as `uid` alone
+/// (every uid of its status line). An update replacing it while it runs
+/// shows " (deleted)" after the same path.
+#[cfg(target_os = "linux")]
+fn is_users_keeper(pid: u32, uid: u32, keeper: &std::path::Path) -> bool {
+    let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else { return false };
+    let deleted = std::path::PathBuf::from(format!("{} (deleted)", keeper.display()));
+    if exe != keeper && exe != deleted {
+        return false;
+    }
+    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+    if !cmdline.split(|b| *b == 0).skip(1).any(|a| a == b"--outlive-session") {
+        return false;
+    }
+    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else { return false };
+    status.lines().find_map(|l| l.strip_prefix("Uid:")).is_some_and(|ids| {
+        let ids: Vec<&str> = ids.split_whitespace().collect();
+        ids.len() == 4 && ids.iter().all(|i| i.parse::<u32>() == Ok(uid))
+    })
+}
+
+/// The keepers of `a`'s left below the worker that outlive the session, if
+/// `a`'s setting is on (desktop.toml read as them: their home is theirs).
+/// Linux only: elsewhere every leftover ends, as before.
+fn users_keepers(a: &Account) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(keeper) =
+            SERVER.get().cloned().flatten().and_then(|s| s.parent().map(|d| d.join("vergence-term-keeper")))
+        else {
+            return Vec::new();
+        };
+        let groups = sys::groups_of(&a.name, a.gid);
+        let path = format!("{}/.config/vergence/desktop.toml", a.home);
+        let on = read_as(a.uid, a.gid, &groups, &path).is_ok_and(|b| keep_after_logout(&String::from_utf8_lossy(&b)));
+        if !on {
+            return Vec::new();
+        }
+        sys::descendants(std::process::id()).into_iter().filter(|&p| is_users_keeper(p, a.uid, &keeper)).collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = a;
+        Vec::new()
+    }
+}
+
+/// Every process left below the worker but `spare` and those below them:
+/// SIGTERM, up to 3 s for them to go, then SIGKILL; each one reaped.
+fn end_leftovers(who: &str, spare: &[u32]) {
     let reap = || loop {
         let mut status: c_int = 0;
         // SAFETY: an out-parameter we own.
@@ -647,14 +719,14 @@ fn end_leftovers(who: &str) {
         }
     };
     reap();
-    let asked = sys::signal_descendants(15);
+    let asked = sys::signal_descendants(15, spare);
     if asked == 0 {
         return;
     }
     let until = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < until {
         reap();
-        if sys::count_descendants() == 0 {
+        if sys::count_descendants(spare) == 0 {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -663,11 +735,11 @@ fn end_leftovers(who: &str) {
     // signalled, so one that forks in a loop needs more than one pass).
     let mut killed = 0;
     for _ in 0..10 {
-        let n = sys::signal_descendants(9);
+        let n = sys::signal_descendants(9, spare);
         killed += n;
         std::thread::sleep(Duration::from_millis(100));
         reap();
-        if n == 0 || sys::count_descendants() == 0 {
+        if n == 0 || sys::count_descendants(spare) == 0 {
             break;
         }
     }
@@ -985,7 +1057,7 @@ fn greeter_worker(
                     unsafe { kill(child.id() as c_int, 15) };
                 }
                 let _ = wait_reaping(child.id());
-                end_leftovers("the login screen");
+                end_leftovers("the login screen", &[]);
                 0
             }
             Err(e) => {
@@ -2845,6 +2917,48 @@ fn main() {
 mod tests {
     use super::*;
 
+    /// Tests that start children hold this: one that waits for any child
+    /// would otherwise reap another test's.
+    static CHILDREN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Terminal's setting as desktop.toml says it, and nothing else.
+    #[test]
+    fn the_keep_after_logout_setting() {
+        assert!(keep_after_logout("[terminal]\nopacity = 0.97\nkeep-after-logout = true\n"));
+        assert!(keep_after_logout("[terminal]\nkeep-after-logout = true # on\n"));
+        assert!(!keep_after_logout("[terminal]\nkeep-after-logout = false\n"));
+        assert!(!keep_after_logout("[other]\nkeep-after-logout = true\n[terminal]\n"));
+        assert!(!keep_after_logout("keep-after-logout = true\n"));
+        assert!(!keep_after_logout(""));
+    }
+
+    /// Only the keeper program itself, started to outlive sessions, as this
+    /// user alone, is taken for the user's keeper.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_users_keeper_is_known_by_program_flag_and_owner() {
+        let _one = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
+        // Two commands, so bash stays itself rather than becoming the sleep.
+        let bash = std::fs::canonicalize("/bin/bash").unwrap();
+        let mut kept =
+            std::process::Command::new(&bash).args(["-c", "sleep 5; :", "--outlive-session"]).spawn().unwrap();
+        let mut plain = std::process::Command::new(&bash).args(["-c", "sleep 5; :", "--other"]).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        unsafe extern "C" {
+            fn getuid() -> u32;
+        }
+        // SAFETY: getuid takes nothing and cannot fail.
+        let me = unsafe { getuid() };
+        assert!(is_users_keeper(kept.id(), me, &bash));
+        assert!(!is_users_keeper(plain.id(), me, &bash), "no --outlive-session");
+        assert!(!is_users_keeper(kept.id(), me + 1, &bash), "another user's");
+        assert!(
+            !is_users_keeper(kept.id(), me, std::path::Path::new("/usr/bin/vergence-term-keeper")),
+            "another program"
+        );
+        let _ = (kept.kill(), plain.kill(), kept.wait(), plain.wait());
+    }
+
     /// /etc/locale.conf's settings, and nothing that does not belong there.
     #[test]
     fn the_system_locale() {
@@ -2896,6 +3010,7 @@ mod tests {
     // Both children are reaped by waitpid, not by Child::wait.
     #[allow(clippy::zombie_processes)]
     fn orphans_are_reaped_while_waiting() {
+        let _one = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
         if !sys::become_reaper() {
             eprintln!("no reaper role on this system; skipped");
             return;

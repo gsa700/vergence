@@ -305,11 +305,12 @@ pub fn become_reaper() -> bool {
     }
 }
 
-/// Send `sig` to every process below this one (the reaper's). FreeBSD:
-/// PROC_REAP_KILL 6, all descendants (flags 0). Linux: the tree from
+/// Send `sig` to every process below this one (the reaper's), except
+/// `spare` and the processes below them. FreeBSD: PROC_REAP_KILL 6, all
+/// descendants (flags 0; nothing is spared there yet). Linux: the tree from
 /// /proc's parent links (orphans have come back to us as the reaper).
 /// How many were sent it.
-pub fn signal_descendants(sig: c_int) -> usize {
+pub fn signal_descendants(sig: c_int, spare: &[u32]) -> usize {
     #[cfg(target_os = "freebsd")]
     {
         #[repr(C)]
@@ -321,6 +322,7 @@ pub fn signal_descendants(sig: c_int) -> usize {
             fpid: c_int,
             pad: [u32; 15],
         }
+        let _ = spare;
         let mut k = ReaperKill { sig, flags: 0, subtree: 0, killed: 0, fpid: 0, pad: [0; 15] };
         // SAFETY: our own pid and a struct procctl_reaper_kill we own.
         unsafe { procctl(0, std::process::id() as i64, 6, (&mut k as *mut ReaperKill).cast()) };
@@ -331,7 +333,7 @@ pub fn signal_descendants(sig: c_int) -> usize {
         unsafe extern "C" {
             fn kill(pid: c_int, sig: c_int) -> c_int;
         }
-        let pids = descendants(std::process::id());
+        let pids = descendants_sparing(std::process::id(), spare);
         for &p in &pids {
             // SAFETY: a plain signal to a process below us.
             unsafe { kill(p as c_int, sig) };
@@ -340,9 +342,10 @@ pub fn signal_descendants(sig: c_int) -> usize {
     }
 }
 
-/// How many processes are below this one (the reaper's). FreeBSD:
-/// PROC_REAP_STATUS 4's rs_descendants; Linux: /proc's tree.
-pub fn count_descendants() -> usize {
+/// How many processes are below this one (the reaper's), not counting
+/// `spare` and those below them. FreeBSD: PROC_REAP_STATUS 4's
+/// rs_descendants (all of them); Linux: /proc's tree.
+pub fn count_descendants(spare: &[u32]) -> usize {
     #[cfg(target_os = "freebsd")]
     {
         #[repr(C)]
@@ -354,6 +357,7 @@ pub fn count_descendants() -> usize {
             pid: c_int,
             pad: [u32; 15],
         }
+        let _ = spare;
         let mut st = ReaperStatus { flags: 0, children: 0, descendants: 0, reaper: 0, pid: 0, pad: [0; 15] };
         // SAFETY: our own pid and a struct procctl_reaper_status we own.
         if unsafe { procctl(0, std::process::id() as i64, 4, (&mut st as *mut ReaperStatus).cast()) } != 0 {
@@ -363,13 +367,19 @@ pub fn count_descendants() -> usize {
     }
     #[cfg(not(target_os = "freebsd"))]
     {
-        descendants(std::process::id()).len()
+        descendants_sparing(std::process::id(), spare).len()
     }
 }
 
 /// Every process below `root`, from `/proc/<pid>/stat`'s parent field.
 #[cfg(not(target_os = "freebsd"))]
 pub fn descendants(root: u32) -> Vec<u32> {
+    descendants_sparing(root, &[])
+}
+
+/// Every process below `root` except `spare` and the processes below them.
+#[cfg(not(target_os = "freebsd"))]
+pub fn descendants_sparing(root: u32, spare: &[u32]) -> Vec<u32> {
     let mut parent: Vec<(u32, u32)> = Vec::new();
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
@@ -384,7 +394,7 @@ pub fn descendants(root: u32) -> Vec<u32> {
     let mut frontier = vec![root];
     while let Some(p) = frontier.pop() {
         for &(c, pp) in &parent {
-            if pp == p && !out.contains(&c) {
+            if pp == p && !out.contains(&c) && !spare.contains(&c) {
                 out.push(c);
                 frontier.push(c);
             }
@@ -411,6 +421,30 @@ pub fn uptime() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A spared process and everything below it are left out of the tree.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_spared_process_keeps_its_whole_subtree() {
+        let me = std::process::id();
+        // A shell with a sleep of its own below it, and a plain sleep.
+        let mut keeper = std::process::Command::new("sh").args(["-c", "sleep 5 & wait"]).spawn().unwrap();
+        let mut other = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let all = descendants(me);
+        let below = descendants(keeper.id());
+        assert_eq!(below.len(), 1, "the shell's sleep");
+        assert!(all.contains(&keeper.id()) && all.contains(&below[0]) && all.contains(&other.id()));
+        let left = descendants_sparing(me, &[keeper.id()]);
+        assert!(!left.contains(&keeper.id()) && !left.contains(&below[0]));
+        assert!(left.contains(&other.id()));
+        let _ = (keeper.kill(), other.kill(), keeper.wait(), other.wait());
+        unsafe extern "C" {
+            fn kill(pid: c_int, sig: c_int) -> c_int;
+        }
+        // SAFETY: the shell's own sleep, a child of ours no more.
+        unsafe { kill(below[0] as c_int, 9) };
+    }
 
     #[test]
     fn a_locked_page_is_wiped() {
