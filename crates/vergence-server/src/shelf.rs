@@ -1904,7 +1904,7 @@ impl Server {
             let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
             let face = fonts.face("sans-serif", 700, false).or_else(|| fonts.face("sans-serif", 400, false));
             // The apps button at its head: the Vergence tile, the project's
-            // mark on its Dusk tile (Dave, 2026-12-07), an icon as the
+            // mark on its violet tile, an icon as the
             // applications' are. Until it has come, or where its file is
             // missing, the drawing it replaced, in the dock's own colors: a
             // search field and six apps in a window's outline.
