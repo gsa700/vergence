@@ -663,6 +663,25 @@ fn icon(scene: &mut Scene, r: &Rect, what: Part, size: f32, ink: Color) {
     }
 }
 
+/// `title` as it fits in `room` points: whole, or cut at a character and ended in "…".
+fn fit<'a>(fonts: &mut Fonts, face: FaceId, size: f32, title: &'a str, room: f32) -> std::borrow::Cow<'a, str> {
+    if fonts.layout(face, size, title).1 <= room {
+        return std::borrow::Cow::Borrowed(title);
+    }
+    let ends: Vec<usize> = title.char_indices().map(|(i, _)| i).skip(1).collect();
+    // The longest start that fits with its "…": the widths grow with the length.
+    let (mut lo, mut hi) = (0, ends.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cut = format!("{}…", title[..ends[mid - 1]].trim_end());
+        if fonts.layout(face, size, &cut).1 <= room { lo = mid } else { hi = mid - 1 }
+    }
+    if lo == 0 {
+        return std::borrow::Cow::Owned("…".into());
+    }
+    std::borrow::Cow::Owned(format!("{}…", title[..ends[lo - 1]].trim_end()))
+}
+
 /// A tab's speaker box: square, beside the title.
 const SOUND_W: f32 = 18.0;
 
@@ -972,11 +991,12 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
         if let (Some(face), Some(title)) = (look.font, look.titles.get(i))
             && text_to - text_from > 10.0
         {
-            // The title is cut where the tab's room ends.
+            // A title longer than the tab's room ends in "…" (the clip keeps a stray pixel in).
             scene.push_clip(Rect::new(text_from, tab.y, text_to - text_from, tab.h), 0.0);
             let m = fonts.metrics(face, look.font_size);
             let baseline = tab.y + ((tab.h - (m.ascent + m.descent)) / 2.0 + m.ascent).round() - 1.0;
-            text(scene, fonts, face, look.font_size, tab_ink, Point::new(text_from, baseline), title);
+            let title = fit(fonts, face, look.font_size, title, text_to - text_from);
+            text(scene, fonts, face, look.font_size, tab_ink, Point::new(text_from, baseline), &title);
             scene.pop_clip();
         }
     }
@@ -1066,7 +1086,9 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
                 text(scene, fonts, face, size, title_ink, Point::new(at + w, baseline), rest);
             }
             None => {
-                text(scene, fonts, face, size, title_ink, Point::new(at, baseline), look.title);
+                let room = if look.root { room.x + room.w - at - 8.0 } else { room.w };
+                let title = fit(fonts, face, size, look.title, room);
+                text(scene, fonts, face, size, title_ink, Point::new(at, baseline), &title);
             }
         }
         scene.pop_clip();
@@ -1207,6 +1229,24 @@ pub fn reorder<T>(items: &mut Vec<T>, from: usize, to: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A title that fits is kept whole; a longer one is cut at a character and ends in "…",
+    /// within the room; with no room for a letter, "…" alone.
+    #[test]
+    fn a_long_title_ends_in_an_ellipsis() {
+        let mut fonts = Fonts::system();
+        let face = fonts.face("sans-serif", 400, false).expect("a sans-serif face");
+        let size = 13.0;
+        let short = "Docs";
+        assert_eq!(fit(&mut fonts, face, size, short, 200.0), short);
+        let long = "Phys.org - News and Articles on Science and Technology";
+        let cut = fit(&mut fonts, face, size, long, 150.0);
+        assert!(cut.ends_with('…') && cut.len() < long.len(), "{cut}");
+        assert!(fonts.layout(face, size, &cut).1 <= 150.0);
+        assert!(long.starts_with(cut.trim_end_matches('…')));
+        assert!(!cut.trim_end_matches('…').ends_with(' '), "no space before the …");
+        assert_eq!(fit(&mut fonts, face, size, "ééééé ünïcødé", 1.0), "…");
+    }
 
     #[test]
     fn too_many_tabs_scroll_and_the_front_one_shows() {
