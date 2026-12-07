@@ -25,7 +25,7 @@ use smithay::{
         damage::OutputDamageTracker,
         element::{
             AsRenderElements, Element, Id, Kind, RenderElement, memory::MemoryRenderBufferRenderElement,
-            surface::WaylandSurfaceRenderElement, texture::TextureRenderElement,
+            solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement, texture::TextureRenderElement,
         },
         gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture},
         utils::{CommitCounter, DamageSet, OpaqueRegions},
@@ -88,11 +88,38 @@ pub fn fit(content: Size<i32, Logical>, room: Size<i32, Physical>) -> (f64, Size
 /// Window `w` drawn at `k` pixels a point into a new texture `px` big.
 fn draw(renderer: &mut GlesRenderer, w: &Win, k: f64, px: Size<i32, Physical>) -> Result<GlesTexture, String> {
     let mut elements: Vec<SceneElement> = Vec::new();
-    let size_pt = Size::<i32, Logical>::from((px.w, px.h));
+    // A native window's picture and its regions' are drawn at `k` pixels a
+    // point, as the screen draws them at its scale; a Wayland or X11
+    // window's surfaces are given `k` themselves, drawn one for one.
+    let mut drawn_at = 1.0;
     if let Some(n) = w.native() {
+        drawn_at = k;
         let p = n.picture().ok_or("no picture")?;
         // All of its pixels (as decor.rs: given with the size, or the size is not used).
         let whole = Rectangle::<f64, Logical>::from_size((p.px.w as f64, p.px.h as f64).into());
+        // The windows filling its regions (Navigate's pages), as the screen
+        // draws them (decor.rs): in front of its picture, or behind it with
+        // glass, on white, the picture's band frosted over them. Without them
+        // the picture shows only the window's frame around a hole.
+        let embeds = crate::decor::embed_elements(renderer, n, Point::from((0, 0)), k, None, n.scale());
+        let mut behind = Vec::new();
+        if n.glass() == 0 {
+            elements.extend(embeds);
+        } else {
+            behind = embeds;
+            for r in n.regions().into_iter().filter(|r| r.rect.size.w > 0 && r.rect.size.h > 0) {
+                let rect = Rectangle::<f64, Logical>::new(r.rect.loc.to_f64(), r.rect.size.to_f64())
+                    .to_physical(k)
+                    .to_i32_round();
+                behind.push(SceneElement::Solid(SolidColorRenderElement::new(
+                    Id::new(),
+                    rect,
+                    CommitCounter::default(),
+                    [1.0, 1.0, 1.0, 1.0],
+                    Kind::Unspecified,
+                )));
+            }
+        }
         match &p.content {
             crate::native::Content::Memory(buffer) => {
                 let e = MemoryRenderBufferRenderElement::from_buffer(
@@ -101,7 +128,7 @@ fn draw(renderer: &mut GlesRenderer, w: &Win, k: f64, px: Size<i32, Physical>) -
                     buffer,
                     None,
                     Some(whole),
-                    Some(size_pt),
+                    Some(p.logical),
                     Kind::Unspecified,
                 )
                 .map_err(|e| format!("{e:?}"))?;
@@ -114,11 +141,12 @@ fn draw(renderer: &mut GlesRenderer, w: &Win, k: f64, px: Size<i32, Physical>) -
                     &t,
                     None,
                     Some(whole),
-                    Some(size_pt),
+                    Some(p.logical),
                     Kind::Unspecified,
                 )));
             }
         }
+        elements.extend(behind);
     } else {
         // From the window's geometry's corner (a client's own shadow left out).
         let at: Point<i32, Physical> =
@@ -132,7 +160,7 @@ fn draw(renderer: &mut GlesRenderer, w: &Win, k: f64, px: Size<i32, Physical>) -
         renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, buf).map_err(|e| e.to_string())?;
     {
         let mut fb = renderer.bind(&mut tex).map_err(|e| e.to_string())?;
-        let mut damage = OutputDamageTracker::new(px, 1.0, Transform::Normal);
+        let mut damage = OutputDamageTracker::new(px, drawn_at, Transform::Normal);
         damage.render_output(renderer, &mut fb, 0, &elements, [0.0, 0.0, 0.0, 0.0]).map_err(|e| format!("{e:?}"))?;
     }
     Ok(tex)

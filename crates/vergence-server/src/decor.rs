@@ -455,7 +455,9 @@ pub fn picture_elements(
 /// milestone 2), front to back (the last region made in front), each drawn
 /// one pixel for one into its rectangle; `top` is the host picture's top
 /// left corner, from the screen's. A picture larger than its region (drawn
-/// before a resize reached it) is cropped, never squeezed.
+/// before a resize reached it) is cropped, never squeezed: to the region's
+/// size at `pictures_at` pixels a point (the screen's scale, or the host's
+/// own when it is drawn small).
 /// A host window's corners for its regions: the rounding program, the
 /// window's picture in the screen's pixels, and whether its top corners are
 /// its own (drawn under its bar) as well as its bottom ones.
@@ -472,6 +474,7 @@ pub(crate) fn embed_elements(
     top: Point<i32, Logical>,
     scale: f64,
     mut corners: Option<Corners<'_>>,
+    pictures_at: f64,
 ) -> Vec<SceneElement> {
     let mut out = Vec::new();
     for r in host.regions().iter().rev() {
@@ -483,7 +486,9 @@ pub(crate) fn embed_elements(
         let at = top + r.rect.loc;
         let at_f = at.to_f64().to_physical(scale);
         let cover = edges_px(at, r.rect.size, scale);
-        let src = shown_px((p.px.w, p.px.h), cover.size);
+        // Cropped to the region at the scale its picture is drawn for (the
+        // screen's, or the host's own for its small picture, thumbs.rs).
+        let src = shown_px((p.px.w, p.px.h), edges_px(at, r.rect.size, pictures_at).size);
         match &p.content {
             crate::native::Content::Memory(buffer) => {
                 match MemoryRenderBufferRenderElement::from_buffer(
@@ -1938,7 +1943,7 @@ impl Server {
                     }
                     _ => None,
                 };
-                let embeds = embed_elements(renderer, n, top - out.loc, scale, corners);
+                let embeds = embed_elements(renderer, n, top - out.loc, scale, corners, scale);
                 let glass_h = n.glass();
                 let mut behind_picture = Vec::new();
                 if glass_h > 0 {
