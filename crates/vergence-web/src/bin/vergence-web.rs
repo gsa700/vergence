@@ -839,9 +839,19 @@ impl Service {
                 }
                 return true;
             }
-            WebRequest::ResumeTrail { view, trail } => {
+            // Where it was left, or at the page asked for (one of its own):
+            // the pages that led there are behind it for Back (WebView::resume).
+            WebRequest::ResumeTrail { view, trail } | WebRequest::ResumeTrailAt { view, trail, .. } => {
                 let now = now_secs();
-                let at = self.trails.get(trail).and_then(|t| t.pages.get(t.last)).map(|p| p.uri.clone());
+                let asked = match &r {
+                    WebRequest::ResumeTrailAt { uri, .. } => Some(uri.as_str()),
+                    _ => None,
+                };
+                let at = self.trails.get(trail).and_then(|t| match asked {
+                    Some(uri) => t.pages.iter().find(|p| p.uri == uri),
+                    None => t.pages.get(t.last),
+                });
+                let at = at.map(|p| p.uri.clone());
                 let window = self.window_of(program, view);
                 if let (Some(uri), Some(w)) = (at, window) {
                     self.trails_changed |= self.trails.set_closed(trail, false, now);
@@ -851,7 +861,7 @@ impl Service {
                             v.reached = now;
                         }
                         v.asked = false;
-                        v.web.load(&uri);
+                        v.web.resume(&uri);
                     }
                 }
                 return true;
@@ -1016,6 +1026,7 @@ impl Service {
             | WebRequest::SetHistoryDays { .. }
             | WebRequest::ClearHistory { .. }
             | WebRequest::ResumeTrail { .. }
+            | WebRequest::ResumeTrailAt { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }
             | WebRequest::CloseTrail { .. }
@@ -1189,6 +1200,7 @@ impl Service {
             | WebRequest::SetHistoryDays { .. }
             | WebRequest::ClearHistory { .. }
             | WebRequest::ResumeTrail { .. }
+            | WebRequest::ResumeTrailAt { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }
             | WebRequest::CloseTrail { .. }
@@ -1678,7 +1690,10 @@ impl Service {
             v.trail.filter(|t| self.trails.open(*t) && !v.asked && now.saturating_sub(v.reached) < trails::PAUSE);
         match go_on {
             Some(t) => self.trails.visit(t, now, uri, &title),
-            None => v.trail = Some(self.trails.start(now, uri, &title)),
+            None => {
+                v.trail = Some(self.trails.start(now, uri, &title));
+                v.web.leave_trail();
+            }
         }
         v.asked = false;
         v.reached = now;
@@ -2226,7 +2241,9 @@ impl Service {
                 | Change::NoHistory(id, _)
                 | Change::WatchText(id, _)
                 | Change::PageColor(id, _)
-                | Change::Committed(id) => *id,
+                | Change::Committed(id)
+                | Change::Painted(id)
+                | Change::Stepped(id) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -2340,7 +2357,32 @@ impl Service {
                     out.push((program, WebEvent::MediaUnsupported { view, src, kind, playable }))
                 }
                 // The frame kept is the last page's until this one draws.
-                Change::Committed(_) => v.shown.borrow_mut().fresh = false,
+                Change::Committed(id) => {
+                    {
+                        let mut shown = v.shown.borrow_mut();
+                        shown.fresh = false;
+                        shown.awaited = Some(id);
+                    }
+                    // At a resumed trail's page, Back goes to the page of
+                    // the trail that led to the one shown.
+                    let trail = v.trail.and_then(|t| self.trails.get(t));
+                    v.web.committed(|uri| {
+                        let t = trail?;
+                        let from = t.pages.iter().find(|p| p.uri == uri)?.from?;
+                        t.pages.get(from).map(|p| p.uri.clone())
+                    });
+                    let history = v.web.history();
+                    if v.told.history != Some(history) {
+                        out.push((program, WebEvent::History { view, back: history.0, forward: history.1 }));
+                        v.told.history = Some(history);
+                    }
+                }
+                // A step along its trail: the page coming is the trail's.
+                Change::Stepped(_) => {
+                    v.asked = false;
+                    v.reached = now_secs();
+                }
+                Change::Painted(_) => out.push((program, WebEvent::Painted { view })),
                 Change::LoadStarted(_) => {
                     v.mixed = false;
                     v.blocked_urls.clear();
@@ -2387,7 +2429,10 @@ impl Service {
                     }
                     out.push((program, WebEvent::Crashed { view }))
                 }
-                Change::LoadFailed(_, uri, message) => out.push((program, WebEvent::LoadFailed { view, uri, message })),
+                Change::LoadFailed(_, uri, message) => {
+                    v.web.step_failed();
+                    out.push((program, WebEvent::LoadFailed { view, uri, message }))
+                }
                 Change::OpenLink(_, uri, behind) => {
                     if let Some(t) = v.trail.filter(|_| v.trails) {
                         self.children.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(30));

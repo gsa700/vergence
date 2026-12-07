@@ -48,15 +48,15 @@ HTML
     vctl focus "$(w)" >/dev/null; sleep 0.3
     vctl key ctrl+t >/dev/null
     check "$(yes_if 'has "button \"Resume Branch Start\""')" "one trail on the start page"
-    check "$(yes_if 'has "label \"Old Way\""')" "the page left is kept"
-    check "$(yes_if 'has "New Way  ← left here"')" "the new branch, where it was left"
+    check "$(yes_if 'has "button \"Go to Old Way in Branch Start\""')" "the page left is kept"
+    check "$(yes_if 'has "Go to New Way in Branch Start, where it was left"')" "the new branch, where it was left"
     sleep 0.6
     shot MEM-1 branch >/dev/null; sleep 2
     # A right click on the branch's page: its menu at the pointer; the third
     # line, Remove This Branch.
     set -- $(nav_line | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/')
     gx=$1 gy=$2
-    at=$(tree | grep -F 'New Way  ← left here' | head -1 | sed -E 's/.* at (-?[0-9]+),(-?[0-9]+) .*/\1 \2/')
+    at=$(tree | grep -F 'Go to New Way in Branch Start, where it was left' | head -1 | sed -E 's/.* at (-?[0-9]+),(-?[0-9]+) .*/\1 \2/')
     set -- $at
     # The tree's places are the window picture's, which Navigate draws under
     # its bar; the window's place is its content's, below the bar.
@@ -69,6 +69,6 @@ HTML
     vctl press left >/dev/null; vctl release left >/dev/null
     sleep 1
     shot MEM-1 branch-removed >/dev/null; sleep 2
-    check "$(yes_if 'gone "New Way  ← left here"')" "Remove This Branch: its page gone from the trail"
-    check "$(yes_if 'has "label \"Old Way\""')" "the trail's own line left"
+    check "$(yes_if 'gone "Go to New Way in Branch Start, where it was left"')" "Remove This Branch: its page gone from the trail"
+    check "$(yes_if 'has "button \"Go to Old Way in Branch Start\""')" "the trail's own line left"
 }

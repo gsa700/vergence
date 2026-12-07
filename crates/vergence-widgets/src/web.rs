@@ -651,6 +651,16 @@ impl WebView {
         self.ask(WebRequest::ResumeTrail { view: VIEW, trail });
     }
 
+    /// As [`WebView::resume_trail`], at the trail's page `uri` (version 23;
+    /// an older service is asked to resume where the trail was left).
+    pub fn resume_trail_at(&self, trail: u64, uri: &str) {
+        if self.tells_painted() {
+            self.ask(WebRequest::ResumeTrailAt { view: VIEW, trail, uri: uri.into() });
+        } else {
+            self.resume_trail(trail);
+        }
+    }
+
     pub fn rename_trail(&self, trail: u64, name: &str) {
         self.ask(WebRequest::RenameTrail { trail, name: name.into() });
     }
@@ -780,6 +790,14 @@ impl WebView {
     /// nothing).
     pub fn ask_memory(&self) {
         self.ask(WebRequest::Memory);
+    }
+
+    /// Whether the service tells when a new page has drawn its first frame
+    /// (WebEvent::Painted, version 23); false until it has answered.
+    pub fn tells_painted(&self) -> bool {
+        let inner = self.0.borrow();
+        let conn = inner.shared.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.as_ref().is_some_and(|c| c.version >= 23)
     }
 
     /// A state the service told in WebEvent::SavedState given back: the page
