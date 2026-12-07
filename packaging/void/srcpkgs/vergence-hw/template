@@ -4,7 +4,7 @@ pkgname=vergence-hw
 version=0.6.2
 revision=3
 # Built from the same commit as vergence-core, alone.
-_commit=9c865410ec06437f3d27f70337c5022450d64a82
+_commit=9c212d4c1bd752e59468876523707299e130690c
 build_style=cargo
 make_build_args="-p vergence-hw"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=6d562c8c3f9a07848d37b527bcd20041683e5c496f73334a2feb09332c153a8f
+checksum=d81f706326c618d0aa2738e7ab64e88314123f1e2b707accb955293b2ac11c25
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-hw
