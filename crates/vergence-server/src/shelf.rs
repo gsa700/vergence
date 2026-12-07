@@ -1771,6 +1771,8 @@ impl Server {
         let Some(strip) = self.shelf_dock(items.len()).filter(|r| r.overlaps(out)) else { return Vec::new() };
         let pixels = (running::icon_for(self.shelf_size()) as f64 * scale).round() as u32;
         let icons: Vec<Option<Arc<Icon>>> = items.iter().map(|(item, _)| self.shelf_icon(&item.icon, pixels)).collect();
+        // The apps button's: the Vergence tile (data/icons/vergence-apps.svg).
+        let apps_icon = self.shelf_icon("vergence-apps", pixels);
         let accent = self.accent();
         // Each application's windows, and how many of them are minimized: a
         // dot for each window under its icon, hollow for a minimized one
@@ -1842,6 +1844,7 @@ impl Server {
             _ => (0..items.len()).map(Some).collect(),
         };
         order.hash(&mut hasher);
+        apps_icon.is_some().hash(&mut hasher);
         // The live tiles after the applications (tiles.rs).
         let tiles = self.tiles_on_dock();
         tiles.hash(&mut hasher);
@@ -1900,18 +1903,28 @@ impl Server {
             );
             let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
             let face = fonts.face("sans-serif", 700, false).or_else(|| fonts.face("sans-serif", 400, false));
-            // The apps button at its head, saying the apps live there (after
-            // macOS's Apps icon; the apps roadmap): a search field across the
-            // top and six apps under it, two rows of three, inside a window's
-            // outline, in the dock's own colors (the nine dots are the drawer's).
-            // All of it in the outline of a window, so it reads as the apps'
-            // place rather than one app.
+            // The apps button at its head: the Vergence tile, the project's
+            // mark on its Dusk tile (Dave, 2026-12-07), an icon as the
+            // applications' are. Until it has come, or where its file is
+            // missing, the drawing it replaced, in the dock's own colors: a
+            // search field and six apps in a window's outline.
             let r = |x: f32, y: f32, w: f32, h: f32| SceneRect::new(x * k, y * k, w * k, h * k);
-            scene.stroke(r(7.5, 7.5, 33.0, 33.0), 6.0 * k, 1.3 * k.sqrt(), color(s.mark));
-            scene.stroke(r(13.0, 13.0, 22.0, 4.5), 2.25 * k, 1.1 * k.sqrt(), color(s.mark));
-            for i in 0..6 {
-                let (column, row) = ((i % 3) as f32, (i / 3) as f32);
-                scene.fill_rounded(r(13.0 + column * 8.5, 21.5 + row * 8.0, 5.0, 5.0), 1.4 * k, color(s.mark));
+            match &apps_icon {
+                Some(icon) => {
+                    let (iw, ih) = (icon.width as f32 / scale as f32, icon.height as f32 / scale as f32);
+                    let side = running::SLOT as f32 * k;
+                    let picture =
+                        scene.image(Image { width: icon.width, height: icon.height, rgba: icon.rgba.clone() });
+                    scene.draw_image(picture, SceneRect::new((side - iw) / 2.0, (side - ih) / 2.0, iw, ih), 1.0);
+                }
+                None => {
+                    scene.stroke(r(7.5, 7.5, 33.0, 33.0), 6.0 * k, 1.3 * k.sqrt(), color(s.mark));
+                    scene.stroke(r(13.0, 13.0, 22.0, 4.5), 2.25 * k, 1.1 * k.sqrt(), color(s.mark));
+                    for i in 0..6 {
+                        let (column, row) = ((i % 3) as f32, (i / 3) as f32);
+                        scene.fill_rounded(r(13.0 + column * 8.5, 21.5 + row * 8.0, 5.0, 5.0), 1.4 * k, color(s.mark));
+                    }
+                }
             }
             let local = Rect::new(0, 0, strip.size.w, strip.size.h);
             for (place, shown) in order.iter().enumerate() {
