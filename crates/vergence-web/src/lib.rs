@@ -150,6 +150,8 @@ pub enum Change {
     LoadStarted(usize),
     /// The new page took the old one's place (its frames from now on).
     Committed(usize),
+    /// The new page drew its first frame.
+    Painted(usize),
     /// Some of the page came over plain HTTP.
     Mixed(usize),
     /// A page could not load: its address, why.

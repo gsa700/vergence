@@ -84,6 +84,8 @@
 //! program's own fields let it go (an address field then shows the site).
 //! Version 22 (navigate memory milestone 1): what the pages use against the
 //! machine's budget for them, and how many of the program's pages to let go.
+//! Version 23: a program is told when a view's new page has drawn its first
+//! frame (till then the view shows the page before it).
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -97,7 +99,7 @@ use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -1036,6 +1038,10 @@ pub enum WebEvent {
     /// MayUnload says yes (version 22): shown in the page's place, under it,
     /// while it comes again, till its first frame covers it.
     Picture { view: u32, part: Vec<u8>, more: bool },
+    /// Its page drew its first frame since it took the last page's place
+    /// (version 23): what the view shows is this page from now on, no longer
+    /// the one before it.
+    Painted { view: u32 },
 }
 
 impl WebEvent {
@@ -1054,6 +1060,7 @@ impl WebEvent {
             | WebEvent::OverMemory { .. }
             | WebEvent::SavedState { .. }
             | WebEvent::Picture { .. } => 22,
+            WebEvent::Painted { .. } => 23,
             _ => OLDEST,
         }
     }
@@ -1215,6 +1222,7 @@ mod op {
     pub const OVER_MEMORY: u16 = 146;
     pub const SAVED_STATE: u16 = 147;
     pub const PICTURE: u16 = 148;
+    pub const PAINTED: u16 = 149;
 }
 
 impl WebRequest {
@@ -1771,6 +1779,7 @@ impl WebEvent {
                 e
             }
             WebEvent::KeysIn { view } => view_only(op::KEYS_IN, *view),
+            WebEvent::Painted { view } => view_only(op::PAINTED, *view),
             WebEvent::OverMemory { view } => view_only(op::OVER_MEMORY, *view),
             WebEvent::SavedState { view, part, more } => {
                 let mut e = Encoder::frame(op::SAVED_STATE);
@@ -2150,6 +2159,7 @@ impl WebEvent {
                 theme: d.bool()?,
             },
             op::KEYS_IN => WebEvent::KeysIn { view: d.u32()? },
+            op::PAINTED => WebEvent::Painted { view: d.u32()? },
             op::OVER_MEMORY => WebEvent::OverMemory { view: d.u32()? },
             op::SAVED_STATE => WebEvent::SavedState { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
             op::PICTURE => WebEvent::Picture { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
@@ -2237,7 +2247,8 @@ impl WebEvent {
             | WebEvent::KeysIn { view }
             | WebEvent::OverMemory { view }
             | WebEvent::SavedState { view, .. }
-            | WebEvent::Picture { view, .. } => Some(*view),
+            | WebEvent::Picture { view, .. }
+            | WebEvent::Painted { view } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -2712,6 +2723,7 @@ mod tests {
             WebEvent::Watching { view: 1, watch: 0, part: String::new(), error: "nothing is selected".into() },
             WebEvent::MayUnload { view: 1, ok: true },
             WebEvent::NoHistory { view: 1, back: true },
+            WebEvent::Painted { view: 1 },
             WebEvent::Bookmarks {
                 revision: 7,
                 total: 3,

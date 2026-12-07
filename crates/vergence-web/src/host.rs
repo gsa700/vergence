@@ -33,6 +33,9 @@ pub struct Shown {
     /// A frame has come since its page took the last one's place: until
     /// then what is kept is the last page's, not this one's.
     pub fresh: bool,
+    /// The page (WebKit's view) whose first frame is waited for, to be told
+    /// when it comes.
+    pub awaited: Option<usize>,
 }
 
 pub struct KeptFrame {
@@ -115,6 +118,9 @@ impl Host for ServerHost {
         let mut shown = self.shown.borrow_mut();
         shown.gpu = None;
         shown.fresh = true;
+        if let Some(page) = shown.awaited.take() {
+            crate::push_change(crate::Change::Painted(page));
+        }
         if shown.picture.as_ref().is_none_or(|(_, w, h)| (*w, *h) != (f.width, f.height)) {
             match ShmFile::new(size) {
                 Ok(shm) => shown.picture = Some((shm, f.width, f.height)),
@@ -170,7 +176,11 @@ impl Host for ServerHost {
             format: f.format,
             modifier: f.modifier,
         });
-        *self.shown.borrow_mut() = Shown { picture: None, gpu: kept, fresh: true };
+        let awaited = self.shown.borrow_mut().awaited.take();
+        *self.shown.borrow_mut() = Shown { picture: None, gpu: kept, fresh: true, awaited: None };
+        if let Some(page) = awaited {
+            crate::push_change(crate::Change::Painted(page));
+        }
         let damage = f.damage.iter().map(|&(x, y, w, h)| Damage { x, y, w, h }).collect();
         let buffer =
             Buffer::Dmabuf { planes, width: f.width, height: f.height, format: f.format, modifier: f.modifier };

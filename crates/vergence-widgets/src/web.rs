@@ -782,6 +782,14 @@ impl WebView {
         self.ask(WebRequest::Memory);
     }
 
+    /// Whether the service tells when a new page has drawn its first frame
+    /// (WebEvent::Painted, version 23); false until it has answered.
+    pub fn tells_painted(&self) -> bool {
+        let inner = self.0.borrow();
+        let conn = inner.shared.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.as_ref().is_some_and(|c| c.version >= 23)
+    }
+
     /// A state the service told in WebEvent::SavedState given back: the page
     /// takes its history and comes back where it was; `fallback` (its
     /// address) is loaded instead when the state cannot be read, or by an

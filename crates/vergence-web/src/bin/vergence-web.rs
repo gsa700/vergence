@@ -2226,7 +2226,8 @@ impl Service {
                 | Change::NoHistory(id, _)
                 | Change::WatchText(id, _)
                 | Change::PageColor(id, _)
-                | Change::Committed(id) => *id,
+                | Change::Committed(id)
+                | Change::Painted(id) => *id,
             };
             let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
@@ -2340,7 +2341,12 @@ impl Service {
                     out.push((program, WebEvent::MediaUnsupported { view, src, kind, playable }))
                 }
                 // The frame kept is the last page's until this one draws.
-                Change::Committed(_) => v.shown.borrow_mut().fresh = false,
+                Change::Committed(id) => {
+                    let mut shown = v.shown.borrow_mut();
+                    shown.fresh = false;
+                    shown.awaited = Some(id);
+                }
+                Change::Painted(_) => out.push((program, WebEvent::Painted { view })),
                 Change::LoadStarted(_) => {
                     v.mixed = false;
                     v.blocked_urls.clear();

@@ -284,6 +284,11 @@ struct Tab {
     /// again (kept behind it), while `start_ahead`.
     from_start: bool,
     start_ahead: bool,
+    /// A page opened from the start page, since when: the view has nothing
+    /// to show yet (or still holds the page left by Back), so the start page
+    /// stays, the view kept hidden, until the new page has drawn, or
+    /// ARRIVING_AT_MOST.
+    arriving: Option<std::time::Instant>,
 }
 
 impl Tab {
@@ -294,9 +299,21 @@ impl Tab {
     fn leave_start(&mut self) {
         if self.start {
             self.from_start = true;
+            // The view shows nothing yet, or the page left by Back, until
+            // the new one draws (a service that does not tell when is not
+            // waited for).
+            if self.web.tells_painted() {
+                self.arriving = Some(std::time::Instant::now());
+            }
         }
         self.start = false;
         self.start_ahead = false;
+    }
+
+    /// The start page is what it shows: its own, or still, while the page
+    /// opened from it has drawn nothing.
+    fn on_start(&self) -> bool {
+        self.start || self.arriving.is_some_and(|at| at.elapsed() < ARRIVING_AT_MOST)
     }
 }
 
@@ -621,6 +638,7 @@ impl Navigate {
             unloaded: None,
             from_start: false,
             start_ahead: false,
+            arriving: None,
         });
         if front {
             self.front = id;
@@ -1863,6 +1881,8 @@ mod timer {
     pub const UNLOAD: u64 = 5;
     /// desktop.toml's time looked at (DESKTOP_EVERY).
     pub const DESKTOP: u64 = 6;
+    /// A page opened from the start page has had ARRIVING_AT_MOST to draw.
+    pub const ARRIVING: u64 = 7;
 }
 
 /// How often desktop.toml's time is looked at: nothing tells a window the
@@ -1889,6 +1909,10 @@ fn unload_every() -> std::time::Duration {
 
 /// How long a page's picture stays under it while it comes again: past the
 /// first, once it has loaded; never past the second.
+/// How long the start page stays for a page opened from it that draws
+/// nothing (a slow site, or a download: nothing to draw): then the view is
+/// shown as it is, as before.
+const ARRIVING_AT_MOST: std::time::Duration = std::time::Duration::from_secs(3);
 const PICTURE_AT_LEAST: std::time::Duration = std::time::Duration::from_secs(1);
 const PICTURE_AT_MOST: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -2262,7 +2286,7 @@ impl Navigate {
 
     /// The bookmarks toolbar shows over the front tab.
     fn marks_shown(&self) -> bool {
-        self.prefs.bookmarks_bar.shown(self.front_tab().is_some_and(|t| t.start))
+        self.prefs.bookmarks_bar.shown(self.front_tab().is_some_and(|t| t.on_start()))
     }
 
     /// What a page is told to leave at its top: the toolbar, and the
@@ -3080,7 +3104,7 @@ impl Program for Navigate {
                     tab.inset.set(glass);
                 }
                 let v = web_view(&tab.web);
-                if tab.id == self.front && !tab.start && tab.refused.is_none() {
+                if tab.id == self.front && !tab.on_start() && tab.refused.is_none() {
                     // Its last picture under it while it comes again: the
                     // page's region draws nothing till its first frame,
                     // which then covers the picture.
@@ -3173,7 +3197,7 @@ impl Program for Navigate {
         // The front tab's start page, or a refused page's warning, in its
         // page's place under the glass.
         let refused = self.front_tab().filter(|tab| !tab.start).and_then(|tab| tab.refused.as_ref());
-        let start = match self.front_tab().filter(|tab| tab.start) {
+        let start = match self.front_tab().filter(|tab| tab.on_start()) {
             None if refused.is_some() => cert_warning(refused.expect("checked"), t.top + self.glass_h(), t),
             Some(_) => {
                 let protection = self.tabs.iter().find_map(|tab| tab.web.facts().protection);
@@ -3305,7 +3329,7 @@ impl Program for Navigate {
             let _ = self.keep(false);
             return false;
         }
-        matches!(id, timer::ALLOW | timer::NOTICE | timer::WARNING)
+        matches!(id, timer::ALLOW | timer::NOTICE | timer::WARNING | timer::ARRIVING)
     }
 
     fn saw_changed(&mut self) -> bool {
@@ -3668,6 +3692,7 @@ impl Navigate {
                         to_start.push(tab.id);
                     }
                     WebEvent::OverMemory { .. } => tab.over_memory = true,
+                    WebEvent::Painted { .. } => tab.arriving = None,
                     WebEvent::Picture { part, more, .. } => {
                         tab.picturing.extend_from_slice(&part);
                         if !more {
@@ -3830,6 +3855,11 @@ impl Navigate {
             {
                 t.known = (f.uri.clone(), f.title);
             }
+            // A page opened from the start page that has drawn nothing in
+            // ARRIVING_AT_MOST, or cannot be shown: no longer waited for.
+            if t.arriving.is_some_and(|at| at.elapsed() > ARRIVING_AT_MOST) || t.refused.is_some() || t.start {
+                t.arriving = None;
+            }
             // The picture let go of once its page has loaded (it is covered
             // by then), or after a while whatever the page does.
             if t.showing.as_ref().is_some_and(|(_, at)| {
@@ -3866,6 +3896,9 @@ impl Navigate {
         self.check_fullscreen(window);
         if asked {
             window.wake_after(timer::ALLOW, ALLOW_AFTER + std::time::Duration::from_millis(30));
+        }
+        if self.tabs.iter().any(|t| t.arriving.is_some()) {
+            window.wake_after(timer::ARRIVING, ARRIVING_AT_MOST + std::time::Duration::from_millis(30));
         }
         // A warning goes by itself after a while (the view made again then).
         if flooded || flooded_downloads {
