@@ -85,7 +85,8 @@
 //! Version 22 (navigate memory milestone 1): what the pages use against the
 //! machine's budget for them, and how many of the program's pages to let go.
 //! Version 23: a program is told when a view's new page has drawn its first
-//! frame (till then the view shows the page before it).
+//! frame (till then the view shows the page before it); and a trail is
+//! resumed at any of its pages, the pages that led there behind it for Back.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -637,6 +638,13 @@ pub enum WebRequest {
         view: u32,
         trail: u64,
     },
+    /// As ResumeTrail, at the trail's page `uri` (version 23; not one of its
+    /// pages: nothing).
+    ResumeTrailAt {
+        view: u32,
+        trail: u64,
+        uri: String,
+    },
     /// A trail named by the person (empty: named from its pages again).
     RenameTrail {
         trail: u64,
@@ -818,6 +826,7 @@ impl WebRequest {
             WebRequest::Download { .. } | WebRequest::ReloadFrame { .. } => 18,
             WebRequest::SiteColor { .. } => 21,
             WebRequest::Memory | WebRequest::RestoreState { .. } => 22,
+            WebRequest::ResumeTrailAt { .. } => 23,
             _ => OLDEST,
         }
     }
@@ -1172,6 +1181,7 @@ mod op {
     pub const SITE_COLOR: u16 = 62;
     pub const MEMORY_ASK: u16 = 63;
     pub const RESTORE_STATE: u16 = 64;
+    pub const RESUME_TRAIL_AT: u16 = 65;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1353,6 +1363,11 @@ impl WebRequest {
             WebRequest::ResumeTrail { view, trail } => {
                 let mut e = Encoder::frame(op::RESUME_TRAIL);
                 e.u32(*view).u64(*trail);
+                e
+            }
+            WebRequest::ResumeTrailAt { view, trail, uri } => {
+                let mut e = Encoder::frame(op::RESUME_TRAIL_AT);
+                e.u32(*view).u64(*trail).str(uri);
                 e
             }
             WebRequest::RenameTrail { trail, name } => {
@@ -1548,6 +1563,7 @@ impl WebRequest {
             op::BLOCKED_REPORT_ASK => WebRequest::BlockedReport,
             op::TRAILS_ASK => WebRequest::Trails { query: d.str()? },
             op::RESUME_TRAIL => WebRequest::ResumeTrail { view: d.u32()?, trail: d.u64()? },
+            op::RESUME_TRAIL_AT => WebRequest::ResumeTrailAt { view: d.u32()?, trail: d.u64()?, uri: d.str()? },
             op::RENAME_TRAIL => WebRequest::RenameTrail { trail: d.u64()?, name: d.str()? },
             op::CLOSE_TRAIL => WebRequest::CloseTrail { trail: d.u64()? },
             op::WATCH => WebRequest::Watch { view: d.u32()?, part: d.bool()? },
@@ -2484,6 +2500,7 @@ mod tests {
             WebRequest::Trails { query: String::new() },
             WebRequest::Trails { query: "power supply".into() },
             WebRequest::ResumeTrail { view: 1, trail: u64::MAX },
+            WebRequest::ResumeTrailAt { view: 1, trail: 7, uri: "https://example.org/a".into() },
             WebRequest::RenameTrail { trail: 7, name: "Power supplies".into() },
             WebRequest::CloseTrail { trail: 7 },
             WebRequest::RemoveBranch { trail: 7, uri: "https://a.example/b".into() },

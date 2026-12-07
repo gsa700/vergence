@@ -651,6 +651,16 @@ impl WebView {
         self.ask(WebRequest::ResumeTrail { view: VIEW, trail });
     }
 
+    /// As [`WebView::resume_trail`], at the trail's page `uri` (version 23;
+    /// an older service is asked to resume where the trail was left).
+    pub fn resume_trail_at(&self, trail: u64, uri: &str) {
+        if self.tells_painted() {
+            self.ask(WebRequest::ResumeTrailAt { view: VIEW, trail, uri: uri.into() });
+        } else {
+            self.resume_trail(trail);
+        }
+    }
+
     pub fn rename_trail(&self, trail: u64, name: &str) {
         self.ask(WebRequest::RenameTrail { trail, name: name.into() });
     }

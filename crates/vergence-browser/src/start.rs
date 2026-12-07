@@ -239,7 +239,8 @@ fn trail_card(tr: &TrailInfo, renaming: Option<&str>, t: &Theme) -> Element<Msg>
     ];
     // The last few pages in the order they were reached (where it was left
     // among them), earlier ones counted; a branch's a step in, under the page
-    // it came from. A right click: open it, or remove its branch.
+    // it came from. A click: the trail resumed at that page. A right click:
+    // open it, or remove its branch.
     let last = (tr.last as usize).min(tr.pages.len().saturating_sub(1));
     let from = tr.pages.len().saturating_sub(PAGES_SHOWN).min(last);
     let end = (from + PAGES_SHOWN).min(tr.pages.len());
@@ -251,8 +252,14 @@ fn trail_card(tr: &TrailInfo, renaming: Option<&str>, t: &Theme) -> Element<Msg>
         let here = i == last;
         let branch = tr.branched.get(i).copied().unwrap_or(false);
         let words = page_name(uri, title);
-        let l = label(if here { format!("{words}  ← left here") } else { words }).size(small).elide();
+        let l = label(if here { format!("{words}  ← left here") } else { words.clone() }).size(small).elide();
         let l = if here { l.weight(600) } else { l.color(t.dim) }.width(Length::FILL);
+        // A link: the trail resumed at this page.
+        let l: Element<Msg> = vergence_widgets::button(l)
+            .look(vergence_widgets::ButtonLook::Plain)
+            .name(format!("Go to {words} in {}{}", tr.name, if here { ", where it was left" } else { "" }))
+            .on_press(Msg::ResumeAt(id, uri.clone()))
+            .width(Length::FILL);
         let line: Element<Msg> =
             if branch { row(vec![space().width(Length::Fixed(16.0)), l]).width(Length::FILL) } else { l };
         lines.push(line.on_menu(Msg::PageMenu(id, uri.clone(), branch)));

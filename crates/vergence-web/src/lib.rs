@@ -52,6 +52,15 @@ pub struct WebView {
     find_text: String,
     /// The size (points) and scale last configured.
     size: (f64, f64, f64),
+    /// A trail resumed in it: the entry of its history the trail's page was
+    /// loaded in (null: none), where Back goes to the page that led there
+    /// (`behind`, its address) in place of the view's own history, and
+    /// Forward along the pages stepped back from (`ahead`). `stepping`: a
+    /// resume or step is under way, its entry not known yet.
+    floor: GPointer,
+    stepping: bool,
+    behind: Option<String>,
+    ahead: Vec<String>,
 }
 
 thread_local! {
@@ -152,6 +161,9 @@ pub enum Change {
     Committed(usize),
     /// The new page drew its first frame.
     Painted(usize),
+    /// The view stepped along its trail (Back or Forward at a resumed
+    /// trail's page): the page coming is the trail's, not a new errand.
+    Stepped(usize),
     /// Some of the page came over plain HTTP.
     Mixed(usize),
     /// A page could not load: its address, why.
@@ -339,7 +351,18 @@ impl WebView {
         let view = unsafe { (lib().webkit_web_view_get_wpe_view)(web) };
         // SAFETY: as above.
         unsafe { page::connect_page(web) };
-        WebView { web, view, modifiers: 0, pointer: (0.0, 0.0), find_text: String::new(), size: (0.0, 0.0, 1.0) }
+        WebView {
+            web,
+            view,
+            modifiers: 0,
+            pointer: (0.0, 0.0),
+            find_text: String::new(),
+            size: (0.0, 0.0, 1.0),
+            floor: std::ptr::null_mut(),
+            stepping: false,
+            behind: None,
+            ahead: Vec::new(),
+        }
     }
 
     pub(crate) fn wpe_view(&self) -> GPointer {
@@ -369,8 +392,8 @@ impl WebView {
         }
     }
 
-    /// Whether Back and Forward can go anywhere.
-    pub fn history(&self) -> (bool, bool) {
+    /// Whether the view's own history can go back and forward.
+    fn own_history(&self) -> (bool, bool) {
         let lib = lib();
         // SAFETY: our view.
         unsafe {
@@ -378,14 +401,111 @@ impl WebView {
         }
     }
 
-    pub fn back(&self) {
+    /// The entry of its history the view is at (compared, never read).
+    fn entry(&self) -> GPointer {
+        let lib = lib();
+        // SAFETY: our view; its list lives as long as it does.
+        unsafe {
+            (lib.webkit_back_forward_list_get_current_item)((lib.webkit_web_view_get_back_forward_list)(self.web))
+        }
+    }
+
+    /// At the entry a resumed trail's page is in, nothing under way.
+    fn at_floor(&self) -> bool {
+        !self.stepping && !self.floor.is_null() && self.entry() == self.floor
+    }
+
+    /// Whether Back and Forward can go anywhere: in the view's own history,
+    /// or, at a resumed trail's page, along the trail.
+    pub fn history(&self) -> (bool, bool) {
+        let (back, forward) = self.own_history();
+        let floor = self.at_floor();
+        (back || (floor && self.behind.is_some()), forward || (floor && !self.ahead.is_empty()))
+    }
+
+    /// Back: at a resumed trail's page, to the page of the trail that led
+    /// there (the view's own history has only what was open before the
+    /// trail was resumed); else in the view's own history.
+    pub fn back(&mut self) {
+        if self.stepping {
+            return;
+        }
+        if self.at_floor()
+            && let Some(to) = self.behind.take()
+        {
+            self.ahead.push(self.uri());
+            self.step(&to);
+            return;
+        }
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_go_back)(self.web) }
     }
 
-    pub fn forward(&self) {
+    /// Forward: in the view's own history; where that ends at a resumed
+    /// trail's page, to the page stepped back from.
+    pub fn forward(&mut self) {
+        if self.stepping {
+            return;
+        }
+        if !self.own_history().1
+            && self.at_floor()
+            && let Some(to) = self.ahead.pop()
+        {
+            self.step(&to);
+            return;
+        }
         // SAFETY: our view.
         unsafe { (lib().webkit_web_view_go_forward)(self.web) }
+    }
+
+    /// A trail resumed at its page `uri`: loaded, its entry where Back goes
+    /// along the trail from then on.
+    pub fn resume(&mut self, uri: &str) {
+        self.stepping = true;
+        self.behind = None;
+        self.ahead.clear();
+        self.load(uri);
+    }
+
+    /// A step along the trail: `uri` takes the place of the entry the view
+    /// is at (the page's own location.replace, in our world: a load would
+    /// add an entry, and Back would then lead forward along the trail).
+    fn step(&mut self, uri: &str) {
+        self.stepping = true;
+        self.behind = None;
+        self.run_isolated(&format!("location.replace({})", protection::js_string(uri)));
+        push_change(Change::Stepped(self.web as usize));
+    }
+
+    /// A page took the last one's place. After a resume or a step, the entry
+    /// it is in is the trail's from now on; `behind` gives the address of the
+    /// page that led to the one shown, asked while the view is at that entry.
+    /// Gone on from it by other means, there is nothing ahead along the
+    /// trail any more.
+    pub fn committed(&mut self, behind: impl FnOnce(&str) -> Option<String>) {
+        if self.stepping {
+            self.floor = self.entry();
+            self.stepping = false;
+        } else if self.floor.is_null() || self.entry() != self.floor {
+            self.ahead.clear();
+        }
+        if self.at_floor() {
+            self.behind = behind(&self.uri());
+        }
+    }
+
+    /// A resume or step that came to nothing (its page could not load).
+    pub fn step_failed(&mut self) {
+        self.stepping = false;
+    }
+
+    /// No trail behind the view any more (its page starts another, or its
+    /// process ended).
+    pub fn leave_trail(&mut self) {
+        self.floor = std::ptr::null_mut();
+        self.stepping = false;
+        self.behind = None;
+        self.ahead.clear();
     }
 
     /// `uri` downloaded as a link's download would be: the program is told

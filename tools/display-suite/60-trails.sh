@@ -47,8 +47,8 @@ scenario() {
     check "$(yes_if 'titled "Trail C — Navigate"')" "a page leads to a second, and that to a third ($(nav_title))"
     new_tab
     check "$(yes_if 'has "button \"Resume Trail A\""')" "one trail, named from its first page, with Resume"
-    check "$(yes_if 'has "Trail C  ← left here"')" "its pages in order, where it was left marked"
-    check "$(yes_if 'has "label \"Trail B\""')" "the page between them on it"
+    check "$(yes_if 'has "Go to Trail C in Trail A, where it was left"')" "its pages in order, where it was left marked"
+    check "$(yes_if 'has "button \"Go to Trail B in Trail A\""')" "the page between them on it"
 
     open_address "file://$site/d.html"
     check "$(yes_if 'titled "Other Thing — Navigate"')" "an address typed in the field ($(nav_title))"

@@ -119,6 +119,8 @@ enum Msg {
     /// A trail resumed in the front tab, closed, renamed (begun, typed,
     /// done); the words closed trails are found by.
     Resume(u64),
+    /// A trail resumed at one of its pages (its address).
+    ResumeAt(u64, String),
     CloseTrail(u64),
     Rename(u64),
     RenameText(String),
@@ -2630,12 +2632,16 @@ impl Navigate {
                 web.iter().for_each(|w| w.set_protection(on));
                 self.just_on = on;
             }
-            Msg::Resume(id) => {
+            resume @ (Msg::Resume(_) | Msg::ResumeAt(..)) => {
                 self.leave_start();
                 let front = self.front;
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == front) {
                     tab.leave_start();
-                    tab.web.resume_trail(id);
+                    match &resume {
+                        Msg::ResumeAt(id, uri) => tab.web.resume_trail_at(*id, uri),
+                        Msg::Resume(id) => tab.web.resume_trail(*id),
+                        _ => {}
+                    }
                     tab.web.take_keys(true);
                 }
                 self.typing = false;
