@@ -33,6 +33,19 @@ pub fn question(tabs: usize, running: &[String]) -> Option<(String, String)> {
     }
 }
 
+/// What it says at a logout, restart or shut down, about the programs that
+/// would end (none: no question; the tabs themselves come back).
+pub fn at_logout(ending: &[String]) -> Option<(String, String)> {
+    let first = ending.first()?;
+    Some(match ending.len() {
+        1 => (format!("{first} is running in Terminal. End it?"), "Logging out ends it.".into()),
+        k => (
+            format!("Programs are running in {k} of Terminal's tabs ({first} and more). End them?"),
+            "Logging out ends them.".into(),
+        ),
+    })
+}
+
 /// The dialog. Its answer goes back through `close` and a wake of the
 /// terminal's window, which then closes itself; Cancel, or the dialog's own
 /// close button, leaves it be.
@@ -135,5 +148,12 @@ mod tests {
         assert_eq!(question(3, &[]).unwrap().0, "Close 3 tabs?");
         assert!(question(3, &["make".into()]).unwrap().1.starts_with("make is running"));
         assert!(question(2, &["make".into(), "vi".into()]).unwrap().1.contains("2 of them"));
+    }
+
+    #[test]
+    fn at_a_logout_only_programs_that_would_end_ask() {
+        assert_eq!(at_logout(&[]), None);
+        assert_eq!(at_logout(&["vim".into()]).unwrap().0, "vim is running in Terminal. End it?");
+        assert!(at_logout(&["make".into(), "ssh".into()]).unwrap().0.contains("2 of Terminal's tabs (make and more)"));
     }
 }

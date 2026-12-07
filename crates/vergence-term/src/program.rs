@@ -153,6 +153,16 @@ impl Program {
         self.write();
     }
 
+    /// The session is ending: of the window's shells, only those `stays`
+    /// says outlive it are attached to next time; the other tabs come back
+    /// in their folders with new shells.
+    pub fn forget_shells(&mut self, key: u64, stays: impl Fn(u64) -> bool) {
+        if let Some(w) = self.windows.iter_mut().find(|(k, _)| *k == key) {
+            w.1.keeps.retain(|(_, id)| stays(*id));
+        }
+        self.write();
+    }
+
     /// The user closed the window: it is not opened again.
     pub fn remove(&mut self, key: u64) {
         self.windows.retain(|(k, _)| *k != key);
@@ -392,6 +402,18 @@ mod tests {
     }
 
     /// OSC 7's folder is used only when the shell is on this machine.
+    #[test]
+    fn at_a_logout_only_shells_that_outlive_it_are_kept() {
+        let mut p = Program::default();
+        let a = p.add();
+        let tabs = vec!["/home/d".to_string(), "/tmp".to_string(), "/srv".to_string()];
+        p.update(a, WindowState { token: "t".repeat(32), tabs: tabs.clone(), keeps: vec![(0, 7), (2, 9)] });
+        p.forget_shells(a, |id| id == 9);
+        assert_eq!(p.written, vec![WindowState { token: "t".repeat(32), tabs: tabs.clone(), keeps: vec![(2, 9)] }]);
+        p.forget_shells(a, |_| false);
+        assert_eq!(p.written, vec![WindowState { token: "t".repeat(32), tabs, keeps: vec![] }]);
+    }
+
     #[test]
     fn local_folders_only() {
         assert_eq!(local_folder("", "/tmp", "laptop").as_deref(), Some("/tmp"));

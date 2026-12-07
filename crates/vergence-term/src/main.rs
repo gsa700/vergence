@@ -166,6 +166,12 @@ struct Terminal {
     primary: bool,
     /// The window is on the native road (it was given a token).
     native: bool,
+    /// When the server said the session is ending: the close that follows
+    /// is the session's, not the user's (vergence_widgets::session::ending).
+    session_told: Option<std::time::Instant>,
+    /// Closed for the session: what it keeps is written, and stays as it was
+    /// then (its shells ending after it, with the session, change nothing).
+    kept_for_session: bool,
     /// Where the first tabs' programs start (restored tabs), and where the
     /// rest do (a window opened from a request); none: where we stand.
     start_dirs: Vec<String>,
@@ -378,6 +384,8 @@ impl Terminal {
             inbox: Arc::new(Mutex::new(Vec::new())),
             primary: false,
             native: false,
+            session_told: None,
+            kept_for_session: false,
             start_dirs: Vec::new(),
             start_keeps: Vec::new(),
             start_cwd: None,
@@ -545,12 +553,26 @@ impl App for Terminal {
     }
 
     /// Several tabs, or a program running in one: ask first (confirm.rs).
+    /// At a logout only a program that would end asks: the window comes back
+    /// with its tabs, and a shell the user's keeper holds runs on.
     fn close_asked(&mut self, window: &mut Window) -> bool {
         if !self.ask_close {
             return true;
         }
-        let running: Vec<String> = self.tabs.iter().flat_map(Tab::running).collect();
-        let Some((heading, detail)) = confirm::question(self.tabs.len(), &running) else { return true };
+        let question = if vergence_widgets::session::ending(self.session_told) {
+            let ending: Vec<String> = self
+                .tabs
+                .iter()
+                .flat_map(|t| t.panes.iter())
+                .filter(|(_, s)| !s.pty.outlives_session())
+                .filter_map(|(_, s)| s.running())
+                .collect();
+            confirm::at_logout(&ending)
+        } else {
+            let running: Vec<String> = self.tabs.iter().flat_map(Tab::running).collect();
+            confirm::question(self.tabs.len(), &running)
+        };
+        let Some((heading, detail)) = question else { return true };
         if !self.asking.get() {
             self.asking.set(true);
             let theme = vergence_widgets::Theme::from_desktop(&config("desktop.toml"), true, "[terminal]");
@@ -566,14 +588,40 @@ impl App for Terminal {
         false
     }
 
+    fn session_ending(&mut self) {
+        self.session_told = Some(std::time::Instant::now());
+    }
+
     fn closed(&mut self) {
-        // Closed by the user or the program, never by the server going away
-        // (the toolkit doesn't call this then): its shells end now.
+        self.wids.borrow_mut().retain(|(_, k)| *k != self.key);
+        // Closed for a logout, restart or shut down: the window is kept, to
+        // come back where it was by its token, its tabs in their folders. Its
+        // shells are left to the keeper, which ends them with the session or,
+        // with "Keep shells running after logging out", keeps them; only
+        // those it keeps are attached to again (the rest open anew there,
+        // with no note that a shell ended).
+        if vergence_widgets::session::ending(self.session_told) {
+            self.keep();
+            let staying: Vec<u64> = self
+                .tabs
+                .iter()
+                .flat_map(|t| t.panes.iter())
+                .filter(|(_, s)| s.pty.outlives_session())
+                .filter_map(|(_, s)| s.pty.kept_id())
+                .collect();
+            self.program.borrow_mut().forget_shells(self.key, |id| staying.contains(&id));
+            self.kept_for_session = true;
+            for (_, s) in self.tabs.iter().flat_map(|t| t.panes.iter()) {
+                s.pty.leave_to_keeper();
+            }
+            return;
+        }
+        // Closed by the user or the program (never by the server going away:
+        // the toolkit doesn't call this then): its shells end now.
         for (_, s) in self.tabs.iter().flat_map(|t| t.panes.iter()) {
             s.pty.close();
         }
         self.program.borrow_mut().remove(self.key);
-        self.wids.borrow_mut().retain(|(_, k)| *k != self.key);
     }
 
     fn opened(&mut self, id: u32) {

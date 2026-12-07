@@ -19,6 +19,9 @@ impl Terminal {
     /// directories, the keeper's shell for each), for the state file
     /// (program.rs). A tab of split panes keeps its active pane's.
     pub(crate) fn keep(&mut self) {
+        if self.kept_for_session {
+            return;
+        }
         let (mut tabs, mut keeps) = (Vec::new(), Vec::new());
         for s in self.tabs.iter().filter_map(|t| t.session(t.active)) {
             let Some(dir) = program::cwd_of(s.pty.pid()) else { continue };
