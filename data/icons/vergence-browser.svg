@@ -7,9 +7,9 @@
        blue arc. Drawn by the project. -->
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#0a1034"/>
-      <stop offset="0.65" stop-color="#25206a"/>
-      <stop offset="1" stop-color="#3b2a7c"/>
+      <stop offset="0" stop-color="#1a2a7e"/>
+      <stop offset="0.65" stop-color="#3a34a0"/>
+      <stop offset="1" stop-color="#5a40b0"/>
     </linearGradient>
     <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
       <stop offset="0" stop-color="#fff6d8" stop-opacity="0.95"/>
@@ -72,6 +72,7 @@
   <circle cx="32" cy="22" r="17" fill="url(#glow)"/>
   <path d="M32 5 L34.8 19.2 L46 22 L34.8 24.8 L32 39 L29.2 24.8 L18 22 L29.2 19.2 Z" fill="url(#star)"/>
   <path d="M32 5 L34.8 19.2 L32 22 Z M46 22 L34.8 24.8 L32 22 Z M32 39 L29.2 24.8 L32 22 Z M18 22 L29.2 19.2 L32 22 Z" fill="#c98a2a" fill-opacity="0.35"/>
-  <!-- The tile's fine edge, as the other icons'. -->
-  <rect x="2.5" y="2.5" width="59" height="59" rx="13.5" fill="none" stroke="#ffffff" stroke-opacity="0.22"/>
+  <!-- The tile's edge: a lit rim, so the night sky keeps its shape on a
+       dark dock (as Terminal's dark screen has its own). -->
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" fill="none" stroke="#9fb0f4" stroke-opacity="0.7" stroke-width="1.5"/>
 </svg>
