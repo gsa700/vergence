@@ -57,7 +57,6 @@ EXTRA_PROGRAMS = {
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
     # _2: the toolkit's menus (a press tells where its button is; long menus cut for an older core).
-    "vergence-term": 2,
     # _2: the toolkit's scroll bars. _3: the toolkit's primary selection. _4: the toolkit's menus.
     "vergence-edit": 4,
     "vergence-calc": 4,
