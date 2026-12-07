@@ -1,0 +1,185 @@
+# What every Vergence app does
+
+A list for whoever writes or ports an app, person or agent: the things an
+app does so that it works like the others. Read it whole before starting; it
+is kept short enough for that. ARCHITECTURE.md says how the parts fit and
+CONTRIBUTING.md how to build and test; this says what an app must not leave
+out.
+
+Each rule has a number that stays (a rule taken out retires its number), the
+rule, why it is one, and how it is checked:
+
+- **toolkit**: the toolkit does it; the rule is only not to work around it.
+- **check**: `tools/app-check.sh` tests it on the app in a headless session.
+- **review**: a person looks; the milestone plan's checklist names it.
+
+A rule is here because an app once left it out, or would have. A new rule
+needs the same: what was missed, and how it will be checked. What cannot be
+checked or looked at in a minute belongs in the whitepaper, not here.
+
+Draft: the rules marked **check** are checked once `tools/app-check.sh`
+exists; until then they are **review**.
+
+## The window and the session
+
+**APP-1. The window comes back where it was.** `token()` returns the token
+kept from the last run ("new" the first time) and `token_given` keeps what the
+server gives; a second kind of window has its own `role()`.
+*Why:* window memory is the server's, by token; an app that keeps none opens
+in the middle of the screen every time.
+*How:* check (open, move, close, open again: the same place).
+
+**APP-2. A session's end is not the person closing the window.**
+`session_ending()` is handled: what the app keeps of its window and its
+contents (tabs, the document open, the page) stays for the next session,
+and nothing is asked that the session's own dialog already asked.
+*Why:* an app that treats the logout's close as the person's forgets its
+window at every real logout, and only then; a test that ends the server
+never sees it.
+*How:* check (Log Out from the session dialog, log in: the window and what
+it held are back).
+
+**APP-3. What was open comes back.** After a logout or a crash the app
+opens what it had (documents, tabs, folders, the place scrolled to where it
+keeps one); closed by the person, it starts fresh.
+*Why:* "remember where I was" is asked of every app sooner or later.
+*How:* check, with APP-2.
+
+**APP-4. Secondary windows close only.** Settings, Properties, About and
+other windows beside the main one have a close button and no minimize or
+maximize (`style()`).
+*How:* check (the window's kind in `vctl windows`).
+
+**APP-5. Idle is idle.** A window that is not seen (`seen(false)`), or in
+which nothing changes, draws nothing and holds no timer; `animating()` is
+true only while something moves. A caret blinks only in the window with the
+keyboard (the toolkit's fields do this).
+*Why:* CONTRIBUTING.md, "Mind the battery".
+*How:* check (the app left alone for ten seconds: no frames, no wakeups).
+
+## Menus, keys and the pointer
+
+**APP-6. The app menu holds the app's commands.** `commands()` gives them,
+each with its shortcut where it has one; the app has no menu bar and no
+menu button of its own. About and Quit are the server's and need nothing.
+*Why:* one place for commands in every app; a shortcut that is not in the
+menu is not found.
+*How:* check (the app menu is not empty; every shortcut the app answers to
+is named in it: review).
+
+**APP-7. Right-click menus are the server's.** A menu is opened with
+`Window::menu` (or an element's `on_menu`), never drawn by the app.
+*Why:* one kind of menu, placed, scrolled and themed in one way.
+*How:* review (no popup of the app's own acting as a menu).
+
+**APP-8. The standard keys do the standard things.** Ctrl+Q is the
+server's; Ctrl+W closes the tab or window; Ctrl+, opens the app's settings;
+Ctrl+F finds; Ctrl+Z and Ctrl+Shift+Z undo and redo where there is
+something to undo; Escape cancels what is under way; F1 is not taken.
+*How:* check, for those the app has (Ctrl+, opens a window named
+"<App> Settings").
+
+**APP-9. Back and Forward wherever there is history.** An app with places
+gone through (folders, pages) answers the mouse's side buttons and
+Alt+Left and Alt+Right as its Back and Forward buttons.
+*How:* check.
+
+## What can be read of it
+
+**APP-10. Every control has a name.** Each button, field, switch, choice,
+slider and list row has a `name()` that says what it is for without the
+picture or its neighbors ("Rename Errand 1", not "Rename"); a control that
+shows a value gives it (`value()`).
+*Why:* the meaning tree is what a screen reader, the agent interface and
+the display suite all read. An unnamed button is invisible to all three.
+*How:* check (`vctl tree`: no control with an empty name, none with the
+same name twice in a window unless they do the same thing).
+
+**APP-11. A part that changes kind keeps a name the tests can find.** When
+a label becomes a button, or a row a link, its name is chosen on purpose
+and the scenarios that looked for the old one are run.
+*Why:* the tree is an interface; changing it without looking breaks
+whatever read it.
+*How:* the display suite (run the app's scenarios before pushing).
+
+**APP-12. Text is the toolkit's.** Labels, fields and text areas come from
+the toolkit, so they follow the text size, the font and the scale; no text
+is drawn into a picture.
+*How:* review; check (the text factor changed: nothing clipped).
+
+## The toolkit's parts
+
+**APP-13. Scrolling is the toolkit's `scroll`.** Never a scroll bar of the
+app's own; content keeps clear of the bar.
+*Why:* thin bars, the wheel's speed, smooth scrolling and touch are set in
+one place.
+*How:* review (no drawing or dragging code for a scroll bar in the app).
+
+**APP-14. Open and Save are the toolkit's file dialog; choices are its
+dialogs.** Likewise the color picker and the About window.
+*How:* review.
+
+**APP-15. Settings are a window of the toolkit's settings kind,** with
+pages down its side where there is more than one, opened by Ctrl+, and from
+the app menu; a setting takes effect at once, with no OK or Apply.
+*How:* check (APP-8), review.
+
+**APP-16. Untrusted files are read in a confined helper.** Pictures,
+archives, documents and media from outside are decoded by vergence-decode
+(or a helper confined the same way), never in the app's own process.
+*Why:* CONTRIBUTING.md, Security.
+*How:* review.
+
+## The look
+
+**APP-17. Light and dark, the accent, every scale.** Colors come from the
+`Theme` given to `view`; none is written into the app, except a picture's
+own. The app is looked at in both looks, with another accent, and at
+scales 1, 1.25, 1.5 and 2.
+*How:* check (shots in both looks and four scales: nothing unreadable,
+nothing clipped: review of the shots).
+
+**APP-18. The icon holds on a dark dock and a light one.** A tile with an
+edge of its own, drawn on the 64 grid, readable at 16 pixels; a dark tile
+has a lit rim.
+*Why:* a near-black tile has no outline on a dark dock and disappears.
+*How:* check (the icon on both docks: its edge differs from the dock
+around it).
+
+**APP-19. Changes of look that reach every app are shown first.** A before
+and an after, and the maintainer's yes (CLAUDE.md, Working with the
+maintainer).
+*How:* review.
+
+## Files, privacy and the network
+
+**APP-20. What the app keeps is the person's alone.** State and settings
+are written owner-only (the toolkit's `session::write_private`), in the
+state and config folders, never in the home folder's top level.
+*How:* check (files made by the app: mode 0600, under
+`~/.local/state/vergence`, `~/.config/vergence` or the app's data folder).
+
+**APP-21. No network unless that is what the app is for,** and then only
+what the person asked for: opening the app fetches nothing.
+*How:* check (the app opened and left alone: no connection made).
+
+## Packaging and tests
+
+**APP-22. A package of its own, a version that says how done it is.** A
+desktop entry and an icon named after the program; the crate's version on
+the scale in docs/packaging.md; `bus_needs()` the oldest bus it works with.
+*How:* check (the entry and icon exist and name each other; the package
+template is the generated one).
+
+**APP-23. At least one scenario in the display suite.** It opens the app,
+does the main thing the app is for, and checks the result by the tree and
+by pixels. A fix for something missed adds the check that would have found
+it.
+*How:* check (a scenario names the app).
+
+## Not rules yet
+
+Things seen once and not yet written as rules, until it is clear what the
+rule is and how to check it: padding and sizes between apps (the layout
+system still to be written), the pointer's shape over each kind of control,
+drag and drop between apps, printing.
