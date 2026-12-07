@@ -64,6 +64,24 @@ for yy in range($y, $y + $h):
         print(yy - 300); sys.exit()
 print(-1)")
     check "$(yes_if "[ $oy -gt $y ]")" "the page found under the toolbar (its top at $((oy - y)))"
+    # Its picture (the dock's picker, Alt+Tab) shows the page, at the
+    # picture's scale, not a hole where the page's window fills Navigate's
+    # region: the page's green mark is in it, at its left edge.
+    nav=$(nav_line | cut -d' ' -f1)
+    rm -f "$SHOTS/thumb-$nav.png"
+    vctl thumb "$nav" 480 >/dev/null
+    i=0; while [ ! -s "$SHOTS/thumb-$nav.png" ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
+    mark=$(python3 -c "
+import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
+img = region.read('$SHOTS/thumb-$nav.png')
+w, h = img[0], img[1]
+for yy in range(h):
+    for xx in range(w // 8):
+        p = region.region(img, xx, yy, 1, 1)[0]
+        if p[1] > 180 and p[0] < 90 and p[2] < 90 and p[3] > 250:
+            print(xx, yy, 'of', w, h); sys.exit()
+print('none in', w, h)" 2>/dev/null || echo error)
+    check "$(yes_if "echo '$mark' | grep -q ' of '")" "Navigate's window picture shows its page (the page's mark at $mark)"
     # The strip: at the window's right edge, above the bookmarks bar (30
     # points, its last the hairline) above the page; the tab in front: in the
     # server's bar (above the window's own top), past its title.
