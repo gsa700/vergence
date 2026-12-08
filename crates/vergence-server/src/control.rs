@@ -495,6 +495,29 @@ impl Server {
             }
             "dbus" => self.dbus_report(),
             "notes" => self.notify_report(),
+            // The battery running out, without running one down (low_battery.rs):
+            // `battery 4` has the server take the machine for on its battery at
+            // 4 %; `battery real` goes back to what the machine says. vdm reads
+            // the real battery, so a pretended one ends in sleep, not a shut down.
+            "battery" => {
+                let arg = line["battery".len()..].trim();
+                match (arg, arg.parse::<u8>()) {
+                    ("real", _) => self.low_battery.pretend = None,
+                    (_, Ok(p)) if p <= 100 => self.low_battery.pretend = Some(p),
+                    ("", _) => {}
+                    _ => return "battery: a charge from 0 to 100, or real".into(),
+                }
+                format!(
+                    "battery: {}; shown {:?}{}{}",
+                    match self.low_battery.pretend {
+                        Some(p) => format!("pretending {p} % on battery"),
+                        None => "as the machine says".into(),
+                    },
+                    self.low_battery.shown,
+                    if self.low_battery.until.is_some() { ", counting" } else { "" },
+                    if self.low_battery.canceled { ", canceled" } else { "" },
+                )
+            }
             "spawn" => {
                 let command = line["spawn".len()..].trim();
                 if command.is_empty() {

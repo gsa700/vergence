@@ -36,4 +36,5 @@ pub mod secret;
 pub mod sessions;
 pub mod sys;
 pub mod vt;
+pub mod wakers;
 pub mod wifi;

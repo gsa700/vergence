@@ -6,7 +6,7 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, Event, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
-        PointerButtonEvent,
+        PointerButtonEvent, Switch, SwitchState, SwitchToggleEvent,
     },
     input::{keyboard::FilterResult, pointer::AxisFrame},
     utils::SERIAL_COUNTER,
@@ -227,13 +227,23 @@ impl Server {
         // Only what a person does counts: a device coming or going is not input
         // (a monitor's USB touchscreen dropped off when the screens went off and came
         // back ~14 s later, waking them every 10 min all night).
-        let by_hand = !matches!(
-            event,
-            InputEvent::DeviceAdded { .. }
-                | InputEvent::DeviceRemoved { .. }
-                | InputEvent::TouchCancel { .. }
-                | InputEvent::Special(_)
-        );
+        // The lid (energy.rs): opening it is a person at the machine; shutting
+        // it is the opposite, and must not bring the screens back or count as use.
+        let mut lid_shut = false;
+        if let InputEvent::SwitchToggle { event } = &event
+            && event.switch() == Some(Switch::Lid)
+        {
+            lid_shut = event.state() == SwitchState::On;
+            self.energy_lid(lid_shut);
+        }
+        let by_hand = !lid_shut
+            && !matches!(
+                event,
+                InputEvent::DeviceAdded { .. }
+                    | InputEvent::DeviceRemoved { .. }
+                    | InputEvent::TouchCancel { .. }
+                    | InputEvent::Special(_)
+            );
         if by_hand
             && self.energy_activity()
             && matches!(
