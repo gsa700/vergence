@@ -171,7 +171,19 @@ pub struct Prefs {
     /// A site's own color (its theme-color) taken when it sets one (on
     /// until turned off); off, the colors in view alone.
     pub page_color_site: bool,
+    /// The start page: how many trails it shows at most before "Show all"
+    /// (fewer in a short window: as many as fit), which of its sections are
+    /// folded away (What changed, Trails, the Privacy Report), and whether
+    /// What changed lists every watched page under what changed.
+    pub trails_shown: u32,
+    pub hide_changes: bool,
+    pub hide_trails: bool,
+    pub hide_report: bool,
+    pub watch_list: bool,
 }
+
+/// The choices for [`Prefs::trails_shown`], in Settings.
+pub const TRAILS_SHOWN: [u32; 4] = [3, 6, 9, 12];
 
 /// When the bookmarks toolbar shows: always, on new tabs (the start page:
 /// there when a new tab opens to choose where to go, out of the way once a
@@ -229,6 +241,11 @@ impl Default for Prefs {
             page_color_level: 40,
             page_color_transition: MOOD_TRANSITION,
             page_color_site: true,
+            trails_shown: 6,
+            hide_changes: false,
+            hide_trails: false,
+            hide_report: false,
+            watch_list: true,
         }
     }
 }
@@ -256,6 +273,19 @@ impl Prefs {
         }
         if self.page_color_site != d.page_color_site {
             t.push_str(&format!("page-color-site {}\n", on(self.page_color_site)));
+        }
+        if self.trails_shown != d.trails_shown {
+            t.push_str(&format!("trails-shown {}\n", self.trails_shown));
+        }
+        for (hidden, name) in
+            [(self.hide_changes, "changes"), (self.hide_trails, "trails"), (self.hide_report, "report")]
+        {
+            if hidden {
+                t.push_str(&format!("start-hide {name}\n"));
+            }
+        }
+        if self.watch_list != d.watch_list {
+            t.push_str(&format!("watch-list {}\n", on(self.watch_list)));
         }
         t
     }
@@ -286,6 +316,19 @@ impl Prefs {
                 p.page_color_site = v.trim() != "off";
             } else if let Some(v) = line.strip_prefix("page-color ") {
                 p.page_color = v.trim() != "off";
+            } else if let Some(v) = line.strip_prefix("trails-shown ") {
+                if let Ok(n) = v.trim().parse::<u32>() {
+                    p.trails_shown = n.clamp(1, 50);
+                }
+            } else if let Some(v) = line.strip_prefix("start-hide ") {
+                match v.trim() {
+                    "changes" => p.hide_changes = true,
+                    "trails" => p.hide_trails = true,
+                    "report" => p.hide_report = true,
+                    _ => {}
+                }
+            } else if let Some(v) = line.strip_prefix("watch-list ") {
+                p.watch_list = v.trim() != "off";
             }
         }
         p
@@ -519,8 +562,19 @@ mod tests {
             page_color_level: 70,
             page_color_transition: 3,
             page_color_site: false,
+            trails_shown: 9,
+            hide_changes: true,
+            hide_trails: false,
+            hide_report: true,
+            watch_list: false,
         };
         assert_eq!(Prefs::parse(&p.text()), p);
+        // The start page as it comes: six trails, nothing folded away, the
+        // watched pages listed.
+        let d = Prefs::default();
+        assert!(d.trails_shown == 6 && !d.hide_changes && !d.hide_trails && !d.hide_report && d.watch_list);
+        assert_eq!(Prefs::parse("trails-shown 0\nstart-hide trails\nstart-hide nothing").trails_shown, 1);
+        assert!(Prefs::parse("start-hide trails").hide_trails && !Prefs::parse("start-hide trails").hide_changes);
         assert!(Prefs::default().page_color_site && !Prefs::default().text().contains("page-color-site"));
         assert!(!Prefs::parse("page-color-site off\npage-color on").page_color_site);
         assert_eq!(p.page_color_strength(), 0.0);
