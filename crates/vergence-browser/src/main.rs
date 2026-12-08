@@ -139,7 +139,6 @@ enum Msg {
     SetWatch(u64, Every, bool),
     Unwatch(u64),
     CheckNow,
-    WatchList,
     /// The note under the toolbar (a page watched, or why not) closed, by tab.
     CloseNote(u32),
     /// The front page back at its own size (the zoom's badge).
@@ -2783,10 +2782,6 @@ impl Navigate {
             Msg::Unwatch(id) => web.iter().for_each(|w| w.unwatch(id)),
             Msg::CheckNow => web.iter().for_each(WebView::check_watches),
             Msg::ZoomReset => self.zoom_front(None),
-            Msg::WatchList => {
-                self.prefs.watch_list = !self.prefs.watch_list;
-                self.save_prefs();
-            }
             Msg::Fold(section) => {
                 let hidden = match section {
                     start::Section::Changes => &mut self.prefs.hide_changes,
@@ -3287,7 +3282,6 @@ impl Program for Navigate {
                 let found = facts.found_trails.as_ref().filter(|(q, _)| *q == self.trail_query.trim());
                 let watches = start::WatchesView {
                     watches: facts.watches.as_deref(),
-                    list_open: self.prefs.watch_list,
                     hidden: self.prefs.hide_changes,
                     pictures: &self.watch_pictures,
                 };

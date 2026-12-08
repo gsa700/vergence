@@ -429,8 +429,6 @@ pub struct WatchesView<'a> {
     pub hidden: bool,
     /// Each watch's picture, where the service has made one.
     pub pictures: &'a Pictures,
-    /// The list of every watch, with its settings, is open.
-    pub list_open: bool,
 }
 
 /// A watch's name: its page's title, else its host; a part's text after it.
@@ -623,22 +621,11 @@ fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
     }
     let n = watches.len();
     let count = if n == 1 { "Watching 1 page".to_string() } else { format!("Watching {n} pages") };
-    let toggle = if v.list_open { "Hide" } else { "Show" };
-    items.push(
-        row(vec![
-            label(count).color(t.dim).width(Length::FILL),
-            vergence_widgets::button(label(toggle).color(t.accent))
-                .look(vergence_widgets::ButtonLook::Plain)
-                .name(format!("{toggle} watched pages"))
-                .on_press(Msg::WatchList),
-        ])
-        .align(Align::Center)
-        .width(Length::FILL),
-    );
-    if v.list_open {
-        for w in watches {
-            items.push(watch_row(w, v.pictures, t));
-        }
+    // Every watched page under what changed, whenever the part is open (a
+    // Hide of the list's own beside the part's read as two of one).
+    items.push(label(count).color(t.dim));
+    for w in watches {
+        items.push(watch_row(w, v.pictures, t));
     }
     column(items).spacing(10.0).width(Length::Fixed(CARD_W))
 }
