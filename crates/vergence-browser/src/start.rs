@@ -243,6 +243,11 @@ fn trails_fitting(open: &[TrailInfo], most: usize, room: f32) -> usize {
 /// The width of the trails' column.
 const TRAILS_W: f32 = 560.0;
 
+/// Between the trails and What changed beside them, and the window's width
+/// from which both and the Privacy Report's column fit side by side.
+const BESIDE_GAP: f32 = 32.0;
+const BESIDE_FROM: f32 = FIELD_X + 4.0 + TRAILS_W + BESIDE_GAP + CARD_W + 16.0 + CARD_W + 10.0;
+
 /// A page as a trail's card names it: its title, else its address's host.
 fn page_name(uri: &str, title: &str) -> String {
     if title.trim().is_empty() {
@@ -676,7 +681,7 @@ pub fn start_page(
     watches: &WatchesView,
     trails: &TrailsView,
     hints: vergence_browser::Hints,
-    top: f32,
+    (top, wide): (f32, f32),
     lit: Option<Color>,
     t: &Theme,
 ) -> Element<Msg> {
@@ -686,15 +691,23 @@ pub fn start_page(
     if hints.search_hint() {
         left.push(search_hint(t));
     }
-    left.push(row(vec![space().width(Length::Fixed(FIELD_X + 4.0)), trails_section(trails, t)]));
+    // What changed beside the trails where the window has the room for
+    // both and the Privacy Report's column; in a narrower one, under the
+    // report.
+    let beside = wide >= BESIDE_FROM;
+    let mut main = vec![space().width(Length::Fixed(FIELD_X + 4.0)), trails_section(trails, t)];
+    if beside {
+        main.push(space().width(Length::Fixed(BESIDE_GAP)));
+        main.push(changes_section(watches, t));
+    }
+    left.push(row(main));
     left.push(space().height(Length::Fixed(24.0)));
-    let right = column(vec![
-        report_column(report, hints.shield_arrow(), t),
-        changes_section(watches, t),
-        space().height(Length::Fixed(24.0)),
-    ])
-    .spacing(20.0)
-    .width(Length::Fixed(CARD_W));
+    let mut right = vec![report_column(report, hints.shield_arrow(), t)];
+    if !beside {
+        right.push(changes_section(watches, t));
+    }
+    right.push(space().height(Length::Fixed(24.0)));
+    let right = column(right).spacing(20.0).width(Length::Fixed(CARD_W));
     let content = row(vec![
         scroll(column(left).spacing(20.0).width(Length::FILL)),
         scroll(right).width(Length::Fixed(CARD_W)).height(Length::FILL),

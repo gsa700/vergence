@@ -23,9 +23,11 @@ use crate::{
 /// How often one window's tint is worked out again at most.
 const EVERY: Duration = Duration::from_millis(200);
 
-/// A tint sent: the color (None: no tint), where the window was, the grids' number.
+/// A tint sent: the color (None: no tint), the wallpaper's color told
+/// beside it (None: not told), where the window was, the grids' number.
 struct Sent {
     rgb: Option<u32>,
+    wall: Option<u32>,
     at: Point<i32, Logical>,
     grids: u64,
     when: Instant,
@@ -62,13 +64,19 @@ impl Server {
         self.tint_on = tint_wanted_from_file();
     }
 
-    /// Whether windows are tinted now: the switch, dark style, neither Reduce
-    /// transparency nor High contrast.
-    fn tinting(&self) -> bool {
+    /// Whether windows are told the wallpaper's color behind them: the
+    /// switch, neither Reduce transparency nor High contrast.
+    fn wallpaper_told(&self) -> bool {
         let high_contrast =
             self.settings.current.get(&(crate::settings::APPEARANCE.to_string(), "contrast".to_string()))
                 == Some(&vergence_protocol::bus::SettingValue::U32(1));
-        self.tint_on && !self.light_style() && !self.reduce_transparency() && !high_contrast
+        self.tint_on && !self.reduce_transparency() && !high_contrast
+    }
+
+    /// Whether windows are tinted now: told the wallpaper's color, and dark
+    /// style (in light style the tint did not show).
+    fn tinting(&self) -> bool {
+        self.wallpaper_told() && !self.light_style()
     }
 
     /// The wallpaper's average color under a window: the grid cells its
@@ -98,16 +106,19 @@ impl Server {
         (n > 0).then(|| ((r / n) << 16) | ((g / n) << 8) | (b / n))
     }
 
-    /// Each frame: tell native windows their tint when it changed.
+    /// Each frame: tell native windows their tint, and the wallpaper's color
+    /// behind them, when it changed.
     pub fn tint_tick(&mut self) {
-        let on = self.tinting();
+        let (on, told) = (self.tinting(), self.wallpaper_told());
         let grids = self.wallpaper.as_ref().map_or(0, |w| w.grid_gen);
         self.tints.sent.retain(|w, _| w.alive());
         let windows: Vec<Win> = self.space.elements().filter(|w| w.native().is_some()).cloned().collect();
         for w in windows {
             let Some(at) = self.space.element_location(&w) else { continue };
+            let wall_last = self.tints.sent.get(&w).map(|s| s.wall);
             let last = self.tints.sent.get(&w).map(|s| (s.at, s.grids, s.rgb, s.when));
-            let moved = last.is_none_or(|(a, g, r, _)| a != at || g != grids || (r.is_some() != on));
+            let moved = last.is_none_or(|(a, g, r, _)| a != at || g != grids || (r.is_some() != on))
+                || wall_last.is_none_or(|l| l.is_some() != told);
             if !moved {
                 continue;
             }
@@ -116,7 +127,8 @@ impl Server {
                 self.redraw_at(when + EVERY);
                 continue;
             }
-            let rgb = if on { self.wallpaper_under(&w) } else { None };
+            let wall = if told { self.wallpaper_under(&w) } else { None };
+            let rgb = if on { wall } else { None };
             let changed = last.is_none_or(|(_, _, r, _)| !near(r, rgb));
             if changed && let Some(n) = w.native() {
                 self.bus_send(
@@ -127,8 +139,21 @@ impl Server {
                     }),
                 );
             }
+            // The same color in light style as in dark, to a program new
+            // enough to hear it (the bus sends an older one nothing).
+            let wall_changed = wall_last.is_none_or(|l| !near(l, wall));
+            if wall_changed && let Some(n) = w.native() {
+                self.bus_send(
+                    n.client,
+                    vergence_protocol::bus::ServerMsg::Window(vergence_protocol::window::WinEvent::Wallpaper {
+                        window: n.id,
+                        rgb: wall,
+                    }),
+                );
+            }
             let rgb = if changed { rgb } else { last.and_then(|(_, _, r, _)| r) };
-            self.tints.sent.insert(w, Sent { rgb, at, grids, when: Instant::now() });
+            let wall = if wall_changed { wall } else { wall_last.flatten() };
+            self.tints.sent.insert(w, Sent { rgb, wall, at, grids, when: Instant::now() });
         }
     }
 }

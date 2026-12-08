@@ -1169,6 +1169,14 @@ pub enum WinEvent {
         window: u32,
         rgb: Option<u32>,
     },
+    /// The wallpaper's average color behind the window (0xRRGGBB), as
+    /// `Tint`'s but in light style too, for a program that colors something
+    /// of its own with it (Navigate's start page); None: not told (the
+    /// switch off, Reduce transparency or High contrast). Bus v63.
+    Wallpaper {
+        window: u32,
+        rgb: Option<u32>,
+    },
     /// A command of the window's app menu was chosen (its id), from the menu
     /// or its search.
     Command {
@@ -1334,6 +1342,7 @@ impl WinEvent {
             | WinEvent::EmbedState { .. }
             | WinEvent::ReadText { .. } => 58,
             WinEvent::PrimaryOffer { .. } | WinEvent::PrimarySend { .. } => 61,
+            WinEvent::Wallpaper { .. } => 63,
         }
     }
 }
@@ -1448,6 +1457,7 @@ pub(crate) mod op {
     pub const PASTE_PRIMARY: u16 = 148;
     pub const PRIMARY_OFFER: u16 = 149;
     pub const PRIMARY_SEND: u16 = 150;
+    pub const WALLPAPER: u16 = 151;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -2529,6 +2539,15 @@ impl WinEvent {
                 e.u32(*window).str(why);
                 e
             }
+            WinEvent::Wallpaper { window, rgb } => {
+                let mut e = Encoder::frame(op::WALLPAPER);
+                e.u32(*window);
+                match rgb {
+                    Some(c) => e.bool(true).u32(*c & 0xff_ffff),
+                    None => e.bool(false),
+                };
+                e
+            }
             WinEvent::Tint { window, rgb } => {
                 let mut e = Encoder::frame(op::TINT);
                 e.u32(*window);
@@ -2659,6 +2678,11 @@ impl WinEvent {
                 let window = d.u32()?;
                 let rgb = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
                 WinEvent::Tint { window, rgb }
+            }
+            op::WALLPAPER => {
+                let window = d.u32()?;
+                let rgb = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
+                WinEvent::Wallpaper { window, rgb }
             }
             op::COMMAND => WinEvent::Command { window: d.u32()?, id: d.u32()? },
             op::DRAG_OVER => {
@@ -3219,6 +3243,8 @@ mod tests {
             WinEvent::BarButton { window: 1, id: 2 },
             WinEvent::Tint { window: 1, rgb: Some(0x203a5c) },
             WinEvent::Tint { window: 1, rgb: None },
+            WinEvent::Wallpaper { window: 1, rgb: Some(0x203a5c) },
+            WinEvent::Wallpaper { window: 1, rgb: None },
             WinEvent::Command { window: 1, id: 7 },
             WinEvent::DragOver { window: 1, x: 10.5, y: 20.0, kinds: vec!["text/uri-list".into()], mods: DRAG_CTRL },
             WinEvent::DragLeave { window: 1 },

@@ -178,11 +178,16 @@
 //! each submenu as many ([`crate::window::MAX_MENU_LINES`]); long menus
 //! scroll. A client cuts its menus to 64 lines for an older server
 //! ([`crate::window::MAX_MENU_LINES_BEFORE`]).
+//!
+//! Version 63: `WinEvent::Wallpaper`, the wallpaper's color behind a window
+//! in light style as in dark (what `Tint` tells in dark style alone, by the
+//! same switch and the same looks), for a program that colors something of
+//! its own with it. An older program is not sent it.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 62;
+pub const VERSION: u32 = 63;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

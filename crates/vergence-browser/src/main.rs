@@ -410,7 +410,6 @@ struct Navigate {
     library: library::Shared,
     /// The start page's Privacy Report is opened to its sites; Protection
     /// was turned on since a start page was last opened.
-    sites_open: bool,
     just_on: bool,
     /// How far the start page's hints have done their work.
     hints: Hints,
@@ -423,6 +422,10 @@ struct Navigate {
     /// Every open trail shown on the start page, past the most it shows
     /// (Show all; this window, until Show fewer).
     all_trails: bool,
+    /// The window's size changed since its view was built (the toolkit
+    /// tells the size after building): built again at the next wake, so
+    /// what is laid out by the window's width follows it at once.
+    resized: bool,
     /// The trail being renamed and the name typed; the field takes the
     /// keyboard when it opens.
     renaming: Option<(u64, String)>,
@@ -477,13 +480,13 @@ impl Navigate {
             page_menu: None,
             link: settings::Link::new(),
             library: library::Link::new(),
-            sites_open: false,
             just_on: false,
             hints: hints_path()
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| Hints::parse(&t))
                 .unwrap_or_default(),
             all_trails: false,
+            resized: false,
             watch_pictures: std::collections::HashMap::new(),
             zooms: zoom_path()
                 .and_then(|p| std::fs::read_to_string(p).ok())
@@ -601,7 +604,6 @@ impl Navigate {
                 web.blocked_report();
                 web.trails("");
                 web.watches();
-                self.sites_open = false;
                 self.just_on = false;
                 self.renaming = None;
                 self.trail_query.clear();
@@ -2803,7 +2805,8 @@ impl Navigate {
                 }
             }
             Msg::ReportSites => {
-                self.sites_open = !self.sites_open;
+                self.prefs.report_sites = !self.prefs.report_sites;
+                self.save_prefs();
                 // Counted again as it opens.
                 web.iter().for_each(WebView::blocked_report);
             }
@@ -3285,7 +3288,7 @@ impl Program for Navigate {
                 let report = start::Report {
                     protection: protection.as_ref(),
                     blocked: blocked.as_ref(),
-                    sites_open: self.sites_open,
+                    sites_open: self.prefs.report_sites,
                     just_on: self.just_on,
                     hidden: self.prefs.hide_report,
                 };
@@ -3309,15 +3312,19 @@ impl Program for Navigate {
                     // under the cards, to the window's foot.
                     room: self.size.1 - (t.top + self.glass_h()) - 110.0,
                 };
-                // Mood Lighting on the start page: the toolbar's own tone
-                // (the accent's) let down into the page (light style; the
-                // dark one keeps its plain ground, as its strip does).
+                // Mood Lighting on the start page: a soft tone of the
+                // wallpaper behind the window let down into the page, as the
+                // desktop looks (the accent's, the toolbar's own, where the
+                // server tells none: an older one, or the tint switched off).
+                // Light style; the dark one keeps its plain ground, as its
+                // strip does.
                 let lit = (self.prefs.page_color && !t.dark).then(|| {
-                    let g = accent_ground(t.accent);
+                    let g = accent_ground(t.wallpaper.unwrap_or(t.accent));
                     let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * START_WASH).round() as u8;
                     vergence_scene::Color::rgb(m(t.page.r, g.0), m(t.page.g, g.1), m(t.page.b, g.2))
                 });
-                start::start_page(&report, &watches, &trails, self.hints, t.top + self.glass_h() - BAR_H, lit, t)
+                let top = t.top + self.glass_h() - BAR_H;
+                start::start_page(&report, &watches, &trails, self.hints, (top, self.size.0), lit, t)
             }
             None => space().height(Length::Fixed(0.0)),
         };
@@ -3348,6 +3355,7 @@ impl Program for Navigate {
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
+        let resized = std::mem::take(&mut self.resized);
         // Addresses another start handed over: each a new tab in front, the window brought forward.
         let handed: Vec<String> = std::mem::take(&mut *self.handed.lock().unwrap_or_else(|e| e.into_inner()));
         for uri in &handed {
@@ -3360,7 +3368,7 @@ impl Program for Navigate {
             self.desktop_armed = true;
             window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
         }
-        self.woken_pages(window) || !handed.is_empty()
+        self.woken_pages(window) || !handed.is_empty() || resized
     }
 
     /// Protection's panel closes when the window lets go of the keyboard
@@ -3477,7 +3485,13 @@ impl Program for Navigate {
     }
 
     fn resized(&mut self, width: f32, height: f32) {
-        self.size = (width, height);
+        if self.size != (width, height) {
+            self.size = (width, height);
+            self.resized = true;
+            if let Some(w) = &self.link.borrow().browser {
+                w.wake();
+            }
+        }
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {

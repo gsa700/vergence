@@ -43,6 +43,10 @@ pub struct Theme {
     /// How much of the wallpaper's color a tinted window's grounds take
     /// (desktop.toml `[appearance] tint-strength`: subtle, standard, strong).
     pub tint_mix: f32,
+    /// The wallpaper's color behind the window, in light style as in dark,
+    /// for a program that colors something of its own with it; None: not
+    /// told. The theme's own colors do not take it (`tinted` is for that).
+    pub wallpaper: Option<Color>,
 }
 
 fn c(rgb: Rgb) -> Color {
@@ -74,6 +78,7 @@ impl Theme {
             top: 0.0,
             spell: true,
             tint_mix: TINT_MIX,
+            wallpaper: None,
         };
         if high_contrast {
             // Text on pure black or white, edges as strong as the text.

@@ -87,5 +87,41 @@ scenario() {
     press 'button "Show the Privacy Report"'
     check "$(yes_if 'has "Turn Protection on"')" "and the Privacy Report"
     check "$(yes_if "! grep -q '^start-hide' '$prefs'")" "nothing kept folded"
+    # A window wide enough for all three side by side (maximized, by its
+    # button): What changed beside the trails, level with them, and left of
+    # the Privacy Report.
+    set -- $(nav_line | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/') 0 0 0 0
+    vctl pointer $(($1 + 90)) $(($2 - 22)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; vctl release left >/dev/null
+    i=0; while [ "$(top_of 'label "What changed"')" != "$(top_of 'label "Trails"')" ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
+    tx=$(left_of 'label "Trails"') ty=$(top_of 'label "Trails"')
+    cx=$(left_of 'label "What changed"') cy=$(top_of 'label "What changed"')
+    rx=$(left_of 'label "Privacy Report"')
+    d=$(( ${cy:-0} - ${ty:-999} ))
+    check "$(yes_if "[ $d -ge -4 ] && [ $d -le 4 ]")" "a wide window: What changed level with Trails ($cy, Trails at $ty)"
+    check "$(yes_if "[ '${cx:-0}' -gt $(( ${tx:-0} + 500 )) ] && [ '${cx:-9999}' -lt $(( ${rx:-0} - 300 )) ]")" "beside them, left of the Privacy Report ($tx, $cx, $rx)"
+    shot MEM-1 wide >/dev/null
+    # Mood Lighting on the start page takes the wallpaper's color behind the
+    # window (told by the server in light style too, bus v63): a red
+    # wallpaper chosen, the page's top turns toward red; before, with none
+    # set in the suite's profile, it was the accent's blue.
+    top_color() { # the page's ground just under the bars, at the window's left: r g b
+        pic=$1
+        set -- $(nav_line | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2/') 0 0
+        python3 -c "
+import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
+px = region.region(region.read('$pic'), $(($1 + 12)), $(($2 + 78)), 20, 6)
+print(*(sum(p[i] for p in px) // len(px) for i in range(3)))"
+    }
+    set -- $(top_color "$OUT/wide.png") 0 0 0
+    check "$(yes_if "[ $3 -ge $1 ]")" "no wallpaper told: the page's top in the accent's tone ($1 $2 $3)"
+    cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
+    kept=$(cat "$cfg" 2>/dev/null)
+    printf '%s\n\n[wallpaper]\ncolor = "#b02020"\nimage = ""\n' "$kept" >"$cfg"
+    sleep 3.5
+    s=$(shot MEM-1 red-wallpaper)
+    set -- $(top_color "$s") 0 0 0
+    check "$(yes_if "[ $1 -gt $(( $3 + 8 )) ]")" "a red wallpaper chosen: the page's top takes its color ($1 $2 $3)"
+    printf '%s\n' "$kept" >"$cfg"
     rm -f "$prefs"
 }

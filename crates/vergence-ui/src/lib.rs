@@ -167,6 +167,10 @@ pub struct Frame {
     /// grounds (window styles milestone 1: the server sends it in dark style
     /// only); None: no tint.
     pub tint: Option<Color>,
+    /// The wallpaper's color behind the window in either style, for a
+    /// program that colors something of its own with it (bus v63); None:
+    /// not told (an older server, or the tint's switch off).
+    pub wallpaper: Option<Color>,
     /// Text on this screen is drawn this much larger than its sizes say
     /// (the server's text factor, bus v21; 1 on the Wayland road): sizes are
     /// as on a screen at its calculated scale, so they look the same on
@@ -2385,6 +2389,7 @@ impl<'a> Runner<'a> {
             bar_by_server: false,
             top: 0.0,
             tint: None,
+            wallpaper: None,
             text: 1.0,
             native: false,
         };
