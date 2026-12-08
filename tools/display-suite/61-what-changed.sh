@@ -106,7 +106,7 @@ print(sum(1 for p in px if p[2] > p[0] + 10 and p[0] > 200))" 2>/dev/null)
     vctl key ctrl+t >/dev/null
     check "$(yes_if 'has "Nothing new since you last looked."')" "looked at: nothing new on the next start page"
 
-    # The watched pages are listed as it comes (Hide folds the list away).
+    # The watched pages are listed whenever the part is open.
     check "$(yes_if 'has "choice \"How often Suite Shop"')" "the list: how often each is read"
     # The whole part folds away, and that is kept; Show brings it back.
     prefs=$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-prefs

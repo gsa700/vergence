@@ -65,8 +65,7 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl focus "$(w)" >/dev/null; sleep 0.3
     vctl key ctrl+t >/dev/null
     check "$(yes_if 'has "1 ad or tracker blocked this week."')" "a new tab's card counts it for the week"
-    vctl act "$(w)" "$(node 'button "Show Sites"')" press >/dev/null
-    check "$(yes_if 'has "label \"127.0.0.1\""')" "Show Sites names the site it was blocked on"
+    check "$(yes_if 'has "label \"127.0.0.1\""')" "the card names the site it was blocked on"
     sleep 0.5
     shot MEM-1 report-sites >/dev/null
 

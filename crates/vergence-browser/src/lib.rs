@@ -173,16 +173,11 @@ pub struct Prefs {
     pub page_color_site: bool,
     /// The start page: how many trails it shows at most before "Show all"
     /// (fewer in a short window: as many as fit), which of its sections are
-    /// folded away (What changed, Trails, the Privacy Report), and whether
-    /// What changed lists every watched page under what changed.
+    /// folded away (What changed, Trails, the Privacy Report).
     pub trails_shown: u32,
     pub hide_changes: bool,
     pub hide_trails: bool,
     pub hide_report: bool,
-    pub watch_list: bool,
-    /// The Privacy Report lists the sites it blocked on (Show Sites), until
-    /// the person hides them again.
-    pub report_sites: bool,
 }
 
 /// The choices for [`Prefs::trails_shown`], in Settings.
@@ -248,8 +243,6 @@ impl Default for Prefs {
             hide_changes: false,
             hide_trails: false,
             hide_report: false,
-            report_sites: false,
-            watch_list: true,
         }
     }
 }
@@ -287,12 +280,6 @@ impl Prefs {
             if hidden {
                 t.push_str(&format!("start-hide {name}\n"));
             }
-        }
-        if self.watch_list != d.watch_list {
-            t.push_str(&format!("watch-list {}\n", on(self.watch_list)));
-        }
-        if self.report_sites != d.report_sites {
-            t.push_str(&format!("report-sites {}\n", on(self.report_sites)));
         }
         t
     }
@@ -334,10 +321,6 @@ impl Prefs {
                     "report" => p.hide_report = true,
                     _ => {}
                 }
-            } else if let Some(v) = line.strip_prefix("watch-list ") {
-                p.watch_list = v.trim() != "off";
-            } else if let Some(v) = line.strip_prefix("report-sites ") {
-                p.report_sites = v.trim() == "on";
             }
         }
         p
@@ -575,14 +558,12 @@ mod tests {
             hide_changes: true,
             hide_trails: false,
             hide_report: true,
-            watch_list: false,
-            report_sites: true,
         };
         assert_eq!(Prefs::parse(&p.text()), p);
         // The start page as it comes: six trails, nothing folded away, the
         // watched pages listed.
         let d = Prefs::default();
-        assert!(d.trails_shown == 6 && !d.hide_changes && !d.hide_trails && !d.hide_report && d.watch_list);
+        assert!(d.trails_shown == 6 && !d.hide_changes && !d.hide_trails && !d.hide_report);
         assert_eq!(Prefs::parse("trails-shown 0\nstart-hide trails\nstart-hide nothing").trails_shown, 1);
         assert!(Prefs::parse("start-hide trails").hide_trails && !Prefs::parse("start-hide trails").hide_changes);
         assert!(Prefs::default().page_color_site && !Prefs::default().text().contains("page-color-site"));

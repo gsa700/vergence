@@ -115,7 +115,6 @@ enum Msg {
     /// The bar saying a video cannot play, closed (by tab).
     CloseUnplayable(u32),
     /// The start page's Privacy Report opened to its sites, or closed.
-    ReportSites,
     /// A trail resumed in the front tab, closed, renamed (begun, typed,
     /// done); the words closed trails are found by.
     /// A part of the start page folded away, or shown again; every open
@@ -140,7 +139,6 @@ enum Msg {
     SetWatch(u64, Every, bool),
     Unwatch(u64),
     CheckNow,
-    WatchList,
     /// The note under the toolbar (a page watched, or why not) closed, by tab.
     CloseNote(u32),
     /// The front page back at its own size (the zoom's badge).
@@ -2784,10 +2782,6 @@ impl Navigate {
             Msg::Unwatch(id) => web.iter().for_each(|w| w.unwatch(id)),
             Msg::CheckNow => web.iter().for_each(WebView::check_watches),
             Msg::ZoomReset => self.zoom_front(None),
-            Msg::WatchList => {
-                self.prefs.watch_list = !self.prefs.watch_list;
-                self.save_prefs();
-            }
             Msg::Fold(section) => {
                 let hidden = match section {
                     start::Section::Changes => &mut self.prefs.hide_changes,
@@ -2803,12 +2797,6 @@ impl Navigate {
                     tab.note = None;
                     tab.warning = None;
                 }
-            }
-            Msg::ReportSites => {
-                self.prefs.report_sites = !self.prefs.report_sites;
-                self.save_prefs();
-                // Counted again as it opens.
-                web.iter().for_each(WebView::blocked_report);
             }
             Msg::ProtectSite(site, on) => {
                 if let Some(w) = web.filter(|_| !site.is_empty()) {
@@ -3288,14 +3276,12 @@ impl Program for Navigate {
                 let report = start::Report {
                     protection: protection.as_ref(),
                     blocked: blocked.as_ref(),
-                    sites_open: self.prefs.report_sites,
                     just_on: self.just_on,
                     hidden: self.prefs.hide_report,
                 };
                 let found = facts.found_trails.as_ref().filter(|(q, _)| *q == self.trail_query.trim());
                 let watches = start::WatchesView {
                     watches: facts.watches.as_deref(),
-                    list_open: self.prefs.watch_list,
                     hidden: self.prefs.hide_changes,
                     pictures: &self.watch_pictures,
                 };

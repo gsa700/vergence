@@ -42,8 +42,6 @@ pub struct Report<'a> {
     pub protection: Option<&'a vergence_widgets::Protection>,
     /// What it blocked over the last days (none yet: not told).
     pub blocked: Option<&'a vergence_widgets::BlockedReport>,
-    /// The card is opened to the sites.
-    pub sites_open: bool,
     /// Turned on from this card since the start page was opened: the
     /// filters' line is shown once they are ready.
     pub just_on: bool,
@@ -141,18 +139,10 @@ fn privacy_card(report: &Report, t: &Theme) -> Element<Msg> {
         }
         let total = report.blocked.map_or(0, |b| b.total);
         let sites = report.blocked.map(|b| b.sites.as_slice()).unwrap_or_default();
-        let mut quiet = vec![label(blocked_words(total)).wrap().width(Length::FILL)];
-        if !sites.is_empty() {
-            let words = if report.sites_open { "Hide Sites" } else { "Show Sites" };
-            quiet.push(
-                vergence_widgets::button(label(words).color(t.accent))
-                    .look(vergence_widgets::ButtonLook::Plain)
-                    .name(words)
-                    .on_press(Msg::ReportSites),
-            );
-        }
-        lines.push(row(quiet).spacing(10.0).align(Align::Center).width(Length::FILL));
-        if report.sites_open {
+        // One Hide for the card: open, it names the sites too (a second
+        // Show and Hide for them beside the card's own read as two of one).
+        lines.push(label(blocked_words(total)).wrap().width(Length::FILL));
+        {
             for (site, n) in sites.iter().take(SITES_SHOWN) {
                 lines.push(
                     row(vec![
@@ -439,8 +429,6 @@ pub struct WatchesView<'a> {
     pub hidden: bool,
     /// Each watch's picture, where the service has made one.
     pub pictures: &'a Pictures,
-    /// The list of every watch, with its settings, is open.
-    pub list_open: bool,
 }
 
 /// A watch's name: its page's title, else its host; a part's text after it.
@@ -633,22 +621,11 @@ fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
     }
     let n = watches.len();
     let count = if n == 1 { "Watching 1 page".to_string() } else { format!("Watching {n} pages") };
-    let toggle = if v.list_open { "Hide" } else { "Show" };
-    items.push(
-        row(vec![
-            label(count).color(t.dim).width(Length::FILL),
-            vergence_widgets::button(label(toggle).color(t.accent))
-                .look(vergence_widgets::ButtonLook::Plain)
-                .name(format!("{toggle} watched pages"))
-                .on_press(Msg::WatchList),
-        ])
-        .align(Align::Center)
-        .width(Length::FILL),
-    );
-    if v.list_open {
-        for w in watches {
-            items.push(watch_row(w, v.pictures, t));
-        }
+    // Every watched page under what changed, whenever the part is open (a
+    // Hide of the list's own beside the part's read as two of one).
+    items.push(label(count).color(t.dim));
+    for w in watches {
+        items.push(watch_row(w, v.pictures, t));
     }
     column(items).spacing(10.0).width(Length::Fixed(CARD_W))
 }
@@ -666,7 +643,9 @@ fn wash(from: Color) -> Element<Msg> {
             let k = v * v * (3.0 - 2.0 * v);
             let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k).round() as u8;
             let c = Color::rgb(m(from.r, t.page.r), m(from.g, t.page.g), m(from.b, t.page.b));
-            scene.fill(Rect::new(r.x, r.y + y, r.w, BAND.min(reach - y)), c);
+            // A point over the next band: no seam between them at a
+            // fractional scale.
+            scene.fill(Rect::new(r.x, r.y + y, r.w, BAND.min(reach - y) + 1.0), c);
             y += BAND;
         }
     })
