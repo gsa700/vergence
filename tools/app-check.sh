@@ -128,13 +128,24 @@ check_running() {
     fi
     [ "$3" != 0 ] && said APP-10 NOTE "$3 names used twice: $twice"
 
-    # APP-5: left alone for ten seconds, pointer away, how often it woke.
+    # APP-5: left alone for ten seconds, how often it woke: the pointer
+    # away, and the keyboard in another window (a caret blinks in the window
+    # that has it, as it should; a quiet app stands by to take it).
+    by=vergence-calc
+    [ "$app" = "$by" ] && by=vergence-closeup
+    vctl spawn "$TARGET/$by" >/dev/null
+    i=0
+    while ! vctl windows | grep -q "\"$by\"" && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+    by_line=$(vctl windows | grep "\"$by\"" | head -1)
+    vctl focus "$(echo "$by_line" | cut -d' ' -f1)" >/dev/null
     vctl pointer 5 5 >/dev/null
     sleep 2
     before=$(wakeups "$pid")
     sleep 10
     after=$(wakeups "$pid")
     woke=$((after - before))
+    by_pid=$(echo "$by_line" | sed -n -E 's/.* pid ([0-9]+).*/\1/p')
+    [ -n "$by_pid" ] && kill "$by_pid" 2>/dev/null && gone_pid "$by_pid"
     if [ "$woke" -le "$IDLE_MOST" ]; then
         said APP-5 PASS "woke $woke times in ten seconds left alone"
     else
