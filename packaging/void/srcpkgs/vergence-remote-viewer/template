@@ -4,7 +4,7 @@ pkgname=vergence-remote-viewer
 version=0.3.0
 revision=4
 # Built from the same commit as vergence-core, alone.
-_commit=9c212d4c1bd752e59468876523707299e130690c
+_commit=1dc00007538467bc56cb404310818c870d04fa52
 build_style=cargo
 make_build_args="-p vergence-remote-viewer"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=d81f706326c618d0aa2738e7ab64e88314123f1e2b707accb955293b2ac11c25
+checksum=edbcc2c592362bc7cbb934b768522061f67cba8db22ea31ef7e32d2ffcf096c5
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-remote-viewer
