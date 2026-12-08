@@ -239,7 +239,7 @@ impl App {
                         .look(ButtonLook::Accent)
                         .padding(Padding::hv(4.0, 14.0))
                         .on_press(Message::Vpn(VpnMsg::Add))
-                        .name(&format!("Add {name}")),
+                        .name(format!("Add {name}")),
                 ])
                 .spacing(8.0)
                 .width(Length::FILL);
