@@ -588,6 +588,13 @@ impl App for Terminal {
         false
     }
 
+    /// The settings files were written (bus v64): read at the next wake, as
+    /// when the watching thread finds it (settings.rs), which now only rests.
+    fn desktop_changed(&mut self, window: &mut Window) {
+        self.settings_changed.store(true, Ordering::SeqCst);
+        self.woken(window);
+    }
+
     fn session_ending(&mut self) {
         self.session_told = Some(std::time::Instant::now());
     }

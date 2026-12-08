@@ -15,7 +15,7 @@
 //! [`handle`] is the protocol, pure (tested without a bus); [`Service`] is the thread
 //! that owns the connection and answers from the window's latest [`State`].
 
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -275,22 +275,35 @@ impl Service {
     }
 }
 
+/// How long one wait on the bus for a call lasts before the next begins:
+/// long, as nothing is done between them.
+const WAIT: Duration = Duration::from_secs(3600);
+
 fn serve(mut c: Client, state: Arc<Mutex<State>>, rx: Receiver<Out>, cmds: Sender<Cmd>, wake: impl Fn()) {
     let now = || state.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    loop {
-        loop {
-            let sent = match rx.try_recv() {
-                Ok(Out::Changed) => c.emit(PATH, PROPERTIES, "PropertiesChanged", &changed_args(&now())),
-                Ok(Out::Seeked(at)) => c.emit(PATH, PLAYER, "Seeked", &[Value::I64(at)]),
-                Err(TryRecvError::Empty) => break,
-                // The window is gone: so is the player.
-                Err(TryRecvError::Disconnected) => return,
+    // The player's news goes out from a thread of its own that waits for
+    // it, and this one waits on the bus for calls: neither asks on a timer
+    // (asking the bus every 50 ms woke the app twenty times a second with
+    // nothing playing). When either ends, the connection is closed and the
+    // other ends with it.
+    let Ok(out) = c.emitter() else { return };
+    let said = state.clone();
+    let _ = std::thread::Builder::new().name("mpris-out".into()).spawn(move || {
+        let now = || said.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // Ends when the window is gone (so is the player) or the bus is.
+        while let Ok(o) = rx.recv() {
+            let sent = match o {
+                Out::Changed => out.emit(PATH, PROPERTIES, "PropertiesChanged", &changed_args(&now())),
+                Out::Seeked(at) => out.emit(PATH, PLAYER, "Seeked", &[Value::I64(at)]),
             };
             if sent.is_err() {
-                return;
+                break;
             }
         }
-        match c.next_message(Duration::from_millis(50)) {
+        out.close();
+    });
+    loop {
+        match c.next_message(WAIT) {
             Ok(Some(m)) if m.kind == message::METHOD_CALL => {
                 if m.path.as_deref() != Some(PATH) {
                     let _ = c.reply_error(&m, "org.freedesktop.DBus.Error.UnknownObject", "no such object");

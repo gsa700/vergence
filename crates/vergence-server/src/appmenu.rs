@@ -1095,7 +1095,6 @@ impl Server {
         if blinking && self.motion_wanted() {
             self.redraw_in_ms(crate::wake::until_next_step(since, CARET_BLINK_MS));
         }
-        let Some(o) = self.app_menu.open.as_ref() else { return Vec::new() };
         let mut elements = Vec::new();
         for (slot, rect, lines, chosen, typed, keyboard_here) in panels {
             if !rect.overlaps(out) {

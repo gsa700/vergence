@@ -1913,9 +1913,9 @@ mod timer {
     pub const ARRIVING: u64 = 7;
 }
 
-/// How often desktop.toml's time is looked at: nothing tells a window the
-/// person chose another accent, and the view is made again only when
-/// something happens; an idle window would keep the old one till then.
+/// How often desktop.toml's time is looked at where the server does not
+/// tell it was written (bus v64 does): the view is made again only when
+/// something happens, and an idle window would keep the old accent till then.
 const DESKTOP_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A tab in back less than this is kept even over the budget, unless the
@@ -3350,7 +3350,9 @@ impl Program for Navigate {
         if !handed.is_empty() {
             window.activate();
         }
-        if !self.desktop_armed {
+        // desktop.toml's time looked at on a timer only where nothing tells
+        // it was written (an older server, the Wayland road).
+        if !self.desktop_armed && !vergence_ui::desktop_told() {
             self.desktop_armed = true;
             window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
         }
