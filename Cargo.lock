@@ -2201,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-browser"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "png 0.18.1",
  "vergence-look",
@@ -2572,7 +2572,7 @@ version = "0.5.0"
 
 [[package]]
 name = "vergence-term"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "base64",
  "vergence-actions",

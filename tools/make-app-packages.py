@@ -70,7 +70,8 @@ REVISIONS = {
     "vergence-calc": 4,
     "vergence-closeup": 4,
     "vergence-disks": 4,
-    "vergence-albumwall": 5,
+    # AlbumWall _6: its MPRIS service waits (no asking every 50 ms).
+    "vergence-albumwall": 6,
     "vergence-remote-viewer": 4,
     # _2: the toolkit's primary selection. _3: the toolkit's menus.
     "vergence-reader": 3,
