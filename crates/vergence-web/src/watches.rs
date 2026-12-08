@@ -383,6 +383,8 @@ pub fn typed_script(handler: &str) -> String {
     )
 }
 
+/// Read: "read" (then, for a part, where it is in the view: its left, top,
+/// width and height in points), the title, the text.
 pub fn read_script(handler: &str, path: &str) -> String {
     let path = path.replace('\\', "\\\\").replace('"', "\\\"");
     format!(
@@ -392,14 +394,185 @@ pub fn read_script(handler: &str, path: &str) -> String {
   var path = "{path}";
   var e = path ? document.querySelector(path) : document.body;
   if (!e) {{ tell("gone\n" + title); return; }}
-  tell("read\n" + title + "\n" + (e.innerText || ""));
+  var at = "";
+  if (path) {{
+    // Where its content is (a short text in a block as wide as the page is
+    // where the text is, not the block), else the element itself.
+    var r = e.getBoundingClientRect();
+    try {{
+      var range = document.createRange();
+      range.selectNodeContents(e);
+      var c = range.getBoundingClientRect();
+      if (c.width > 0 && c.height > 0) {{ r = c; }}
+    }} catch (x) {{}}
+    at = " " + [r.left, r.top, r.width, r.height].map(Math.round).join(" ");
+  }}
+  tell("read" + at + "\n" + title + "\n" + (e.innerText || ""));
 }})();"##
     )
+}
+
+/// The part watched brought into the middle of the view, a moment before
+/// the page is read: its picture is then of the part (nothing for a whole
+/// page, pictured from its top).
+pub fn show_script(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    let path = path.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        r##"(function () {{
+  var e = document.querySelector("{path}");
+  if (e) {{ e.scrollIntoView({{ block: "center", inline: "center" }}); }}
+}})();"##
+    )
+}
+
+/// Where a part is, from a reading's first line ("read 10 20 300 40"): its
+/// left, top, width and height in the view's points; None for a whole page.
+pub fn part_at(kind: &str) -> Option<(f64, f64, f64, f64)> {
+    let mut n = kind.split_whitespace().skip(1).map(|v| v.parse::<f64>().ok());
+    let at = (n.next()??, n.next()??, n.next()??, n.next()??);
+    (at.2 > 0.0 && at.3 > 0.0).then_some(at)
+}
+
+/// The size a watch's picture is kept at: twice what the start page shows
+/// it at (96 x 68 points), for sharp screens.
+pub const PICTURE_W: u32 = 192;
+pub const PICTURE_H: u32 = 136;
+
+/// The part of a frame `w` x `h` a watch's picture is cut from: the whole
+/// width from the top for a page; for a part at `at`, the part with room
+/// around it (never closer than twice the picture's size, so small text is
+/// not blown up; never farther than six times, so it can be read), in the
+/// picture's shape, kept inside the frame.
+pub fn picture_cut(w: u32, h: u32, at: Option<(f64, f64, f64, f64)>) -> (u32, u32, u32, u32) {
+    let (w, h) = (w.max(1) as f64, h.max(1) as f64);
+    let shape = PICTURE_W as f64 / PICTURE_H as f64;
+    let (cw, ch, cx, cy) = match at {
+        None => {
+            let cw = w.min(h * shape);
+            (cw, cw / shape, (w - cw) / 2.0, 0.0)
+        }
+        Some((x, y, pw, ph)) => {
+            // As tall as the part needs, and no wider than three times the
+            // least: a part wider than that is pictured from its start
+            // (where its words begin), large enough to read.
+            let least = PICTURE_W as f64 * 2.0;
+            let mut cw = (pw + 32.0).min(least * 3.0).max((ph + 32.0) * shape).max(least);
+            cw = cw.min(w).min(h * shape);
+            let ch = cw / shape;
+            let cx = if pw + 32.0 > cw { x - 16.0 } else { x + pw / 2.0 - cw / 2.0 };
+            (cw, ch, cx, y + ph / 2.0 - ch / 2.0)
+        }
+    };
+    let cx = cx.clamp(0.0, (w - cw).max(0.0));
+    let cy = cy.clamp(0.0, (h - ch).max(0.0));
+    (cx.round() as u32, cy.round() as u32, (cw.round() as u32).max(1), (ch.round() as u32).max(1))
+}
+
+/// A watch's picture: `cut` (left, top, width, height) of the frame `rgba`
+/// (`w` x `h`), shrunk to PICTURE_W x PICTURE_H, each pixel the mean of
+/// those it covers. None if the frame is not what its size says.
+pub fn picture(rgba: &[u8], w: u32, h: u32, cut: (u32, u32, u32, u32)) -> Option<Vec<u8>> {
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 || rgba.len() != w * h * 4 {
+        return None;
+    }
+    let (cx, cy, cw, ch) = (cut.0 as usize, cut.1 as usize, (cut.2 as usize).max(1), (cut.3 as usize).max(1));
+    let (pw, ph) = (PICTURE_W as usize, PICTURE_H as usize);
+    let mut out = vec![255u8; pw * ph * 4];
+    for py in 0..ph {
+        let (y0, y1) = (cy + py * ch / ph, cy + ((py + 1) * ch / ph).max(py * ch / ph + 1));
+        for px in 0..pw {
+            let (x0, x1) = (cx + px * cw / pw, cx + ((px + 1) * cw / pw).max(px * cw / pw + 1));
+            let mut sum = [0u32; 3];
+            let mut n = 0u32;
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    let p = (y * w + x) * 4;
+                    sum[0] += rgba[p] as u32;
+                    sum[1] += rgba[p + 1] as u32;
+                    sum[2] += rgba[p + 2] as u32;
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                let o = (py * pw + px) * 4;
+                out[o] = (sum[0] / n) as u8;
+                out[o + 1] = (sum[1] / n) as u8;
+                out[o + 2] = (sum[2] / n) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Where watch `id`'s picture is kept, beside the watches' own file
+/// (`watches`): the start page reads it from there
+/// (`vergence_protocol::web::watch_picture_path`, which must agree).
+pub fn picture_path(watches: &Path, id: u64) -> std::path::PathBuf {
+    watches.with_file_name("watch-pictures").join(format!("{id}.png"))
+}
+
+/// A watch's picture kept (PNG bytes), the person's alone.
+pub fn save_picture(path: &Path, png: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    let tmp = path.with_extension("new");
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(png)?;
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watch_s_picture_is_cut_around_its_part_inside_the_frame() {
+        // A whole page: the frame's width from its top, in the picture's shape.
+        let (x, y, w, h) = picture_cut(1280, 900, None);
+        assert!(x <= 5 && y == 0, "{x},{y}");
+        assert!(w <= 1280 && h <= 900 && (w as f64 / h as f64 - 192.0 / 136.0).abs() < 0.01, "{w} x {h}");
+        // A small part: room around it, never closer than twice the picture.
+        let (x, y, w, h) = picture_cut(1280, 900, Some((600.0, 440.0, 80.0, 20.0)));
+        assert_eq!((w, h), (384, 272));
+        assert!(x <= 600 && x + w >= 680 && y <= 440 && y + h >= 460, "the part inside: {x},{y}");
+        // At the frame's edge: kept inside it.
+        let (x, y, w, h) = picture_cut(1280, 900, Some((1250.0, 880.0, 30.0, 20.0)));
+        assert!(x + w <= 1280 && y + h <= 900);
+        // Far wider than a picture can show and be read: from its start.
+        let (x, _, w, _) = picture_cut(1280, 900, Some((40.0, 100.0, 4000.0, 50.0)));
+        assert_eq!((x, w), (24, 1152));
+        assert_eq!(part_at("read 10 20 300 40"), Some((10.0, 20.0, 300.0, 40.0)));
+        assert_eq!(part_at("read"), None);
+        assert_eq!(part_at("read 10 20 0 40"), None);
+        assert_eq!(part_at("read 10 x 30 40"), None);
+    }
+
+    #[test]
+    fn a_watch_s_picture_is_the_mean_of_what_it_covers() {
+        // Left half red, right half blue, 384 x 272: shrunk by two each way.
+        let (w, h) = (384usize, 272usize);
+        let mut rgba = vec![255u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let p = (y * w + x) * 4;
+                (rgba[p], rgba[p + 1], rgba[p + 2]) = if x < w / 2 { (200, 0, 0) } else { (0, 0, 200) };
+            }
+        }
+        let out = picture(&rgba, w as u32, h as u32, (0, 0, w as u32, h as u32)).unwrap();
+        assert_eq!(out.len(), (PICTURE_W * PICTURE_H * 4) as usize);
+        assert_eq!(&out[..3], &[200, 0, 0]);
+        let last = out.len() - 4;
+        assert_eq!(&out[last..last + 3], &[0, 0, 200]);
+        assert!(picture(&rgba[..8], w as u32, h as u32, (0, 0, 1, 1)).is_none());
+        assert_eq!(picture_path(Path::new("/d/web/watches"), 7), Path::new("/d/web/watch-pictures/7.png"));
+    }
 
     #[test]
     fn a_part_changes_as_a_whole_the_first_reading_is_not_a_change() {

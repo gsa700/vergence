@@ -13,6 +13,7 @@ scenario() {
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
     home=$HOME/.cache/vergence-headless/home
     rm -rf "$home/.local/share/vergence/web/watches" "$home/.local/share/vergence/web/trails" \
+        "$home/.local/share/vergence/web/watch-pictures" \
         "$home/.local/state/vergence/navigate-tabs"
     site=$OUT/site
     mkdir -p "$site"
@@ -80,6 +81,22 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl act "$(w)" "$(node 'button "Check watched pages now"')" press >/dev/null
     check "$(yes_if 'has "label \"\$179.99\"" 300')" "Check Now: the page read again, the new price shown"
     check "$(yes_if 'has "label \"\$199.99\""')" "beside the old one"
+    # Its picture, made of the frame the reading drew (no page fetched for
+    # it): kept beside the watches, the part watched in it (the price's pale
+    # blue band), shown on the start page.
+    pics=$home/.local/share/vergence/web/watch-pictures
+    i=0; while ! ls "$pics"/*.png >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
+    pic=$(ls "$pics"/*.png 2>/dev/null | head -1)
+    size=$([ -n "$pic" ] && od -An -tu1 -j16 -N8 "$pic" | awk '{ printf "%d %d", $3*256+$4, $7*256+$8 }')
+    check "$(yes_if "[ '$size' = '192 136' ]")" "the watch's picture kept (${size:-none})"
+    check "$(yes_if "[ -n '$pic' ] && [ \"\$(stat -c %a '$pic')\" = 600 ]")" "the person's alone"
+    blue=$([ -n "$pic" ] && python3 -c "
+import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
+img = region.read('$pic')
+px = region.region(img, 0, 0, img[0], img[1])
+print(sum(1 for p in px if p[2] > p[0] + 10 and p[0] > 200))" 2>/dev/null)
+    check "$(yes_if "[ '${blue:-0}' -gt 2000 ]")" "the price's band in it (${blue:-0} of its pixels)"
+    check "$(yes_if 'has "Picture of Suite Shop"' )" "and shown beside the watch"
     sleep 0.5
     shot MEM-1 changed >/dev/null
 
@@ -101,5 +118,6 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     check "$(yes_if "! grep -q '^start-hide changes' '$prefs'")" "and that kept too"
     vctl act "$(w)" "$(node 'button "Unwatch Suite Shop')" press >/dev/null
     check "$(yes_if 'has "Watch a page from the menu"')" "Unwatch: nothing watched again"
+    check "$(yes_if "! ls '$pics'/*.png >/dev/null 2>&1")" "and its picture gone"
     kill $srv 2>/dev/null
 }

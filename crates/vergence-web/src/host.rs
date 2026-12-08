@@ -100,6 +100,68 @@ impl Host for NoHost {
     fn cursor(&mut self, _: &str) {}
 }
 
+/// What a watched page read in the background draws into: nothing is shown,
+/// but its last frame is kept, for the picture of it the start page shows
+/// beside its watch (watches.rs).
+pub struct KeepHost {
+    shown: Rc<RefCell<Shown>>,
+}
+
+impl KeepHost {
+    /// Its frames kept in `shown` (shared with whoever looks at them).
+    pub fn new(shown: Rc<RefCell<Shown>>) -> KeepHost {
+        KeepHost { shown }
+    }
+}
+
+impl Host for KeepHost {
+    fn frame(&mut self, f: Frame) {
+        let size = f.width as usize * f.height as usize * 4;
+        let mut shown = self.shown.borrow_mut();
+        shown.gpu = None;
+        shown.fresh = true;
+        if shown.picture.as_ref().is_none_or(|(_, w, h)| (*w, *h) != (f.width, f.height)) {
+            match ShmFile::new(size) {
+                Ok(shm) => shown.picture = Some((shm, f.width, f.height)),
+                Err(_) => return,
+            }
+        }
+        let Some((shm, w, h)) = shown.picture.as_mut() else { return };
+        let row = *w as usize * 4;
+        let dst = shm.bytes();
+        for y in 0..*h as usize {
+            let s = y * f.stride as usize;
+            if s + row > f.pixels.len() {
+                break;
+            }
+            dst[y * row..(y + 1) * row].copy_from_slice(&f.pixels[s..s + row]);
+        }
+    }
+
+    fn gpu_frame(&mut self, f: GpuFrame) {
+        use std::os::fd::BorrowedFd;
+        // Descriptors of our own: WebKit's live only as long as its buffer.
+        let kept: Option<Vec<_>> = f
+            .planes
+            .iter()
+            .map(|(fd, offset, stride)| {
+                // SAFETY: WebKit's descriptor, open for this call.
+                unsafe { BorrowedFd::borrow_raw(*fd) }.try_clone_to_owned().ok().map(|own| (own, *offset, *stride))
+            })
+            .collect();
+        let kept = kept.map(|planes| KeptFrame {
+            planes,
+            width: f.width,
+            height: f.height,
+            format: f.format,
+            modifier: f.modifier,
+        });
+        *self.shown.borrow_mut() = Shown { picture: None, gpu: kept, fresh: true, awaited: None };
+    }
+
+    fn cursor(&mut self, _: &str) {}
+}
+
 impl ServerHost {
     pub fn new(client: Rc<RefCell<Client>>, window: u32) -> ServerHost {
         ServerHost { client, window, shown: Rc::default(), cursor: 1 }

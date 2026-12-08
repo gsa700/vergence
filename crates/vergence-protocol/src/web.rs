@@ -108,6 +108,14 @@ pub fn socket_path() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("vergence-web.sock"))
 }
 
+/// Where the service keeps the picture of watch `id` (PNG, 192 x 136, made
+/// when the watch is read; none until its first reading): a program showing
+/// the watches reads it from there, and again when the file is newer.
+pub fn watch_picture_path(id: u64) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(home.join(".local/share/vergence/web/watch-pictures").join(format!("{id}.png")))
+}
+
 /// The newest version both sides speak, if their windows meet.
 pub fn agree(min: u32, max: u32) -> Option<u32> {
     let v = max.min(VERSION);
