@@ -195,9 +195,8 @@ enum Message {
     OpenHardware,
     /// The Wi-Fi page (wifi.rs).
     Wifi(wifi::WifiMsg),
-    /// The Bluetooth page's switch (bluetooth.rs), and the radio read again after it.
-    Bluetooth(bool),
-    BluetoothRead,
+    /// The Bluetooth page (bluetooth.rs).
+    Bluetooth(bluetooth::BluetoothMsg),
     /// Time to read the battery again (battery.rs).
     BatterySample,
     /// A screen's resolution or refresh rate picked (modes.rs), and the
@@ -377,6 +376,8 @@ struct App {
     wifi: wifi::Wifi,
     /// The Bluetooth radio as last read; None where there is none (bluetooth.rs).
     bluetooth: Option<vergence_dm::bluetooth::Radio>,
+    /// The Bluetooth page's devices, while it is open (bluetooth.rs).
+    bt: bluetooth::Devices,
     /// The Battery page's state (battery.rs).
     battery: battery::BatteryPage,
     /// Apps that have sent cards, newest first (notify.rs, read when the page opens).
@@ -557,6 +558,7 @@ impl App {
             advanced: HashSet::new(),
             wifi: Default::default(),
             bluetooth: vergence_dm::bluetooth::state(),
+            bt: Default::default(),
             battery: Default::default(),
             notify_apps: Vec::new(),
             shell: shell::ShellState::default(),
@@ -857,6 +859,9 @@ impl App {
         }
         if p == Page::Bluetooth {
             self.bluetooth_read();
+            self.bluetooth_open();
+        } else {
+            self.bluetooth_close();
         }
         if matches!(p, Page::Windows | Page::Apps | Page::AppPage) {
             places::fetch(self.mail.clone());
@@ -908,8 +913,7 @@ impl App {
                 }
             }
             Message::Wifi(m) => self.wifi_handle(m),
-            Message::Bluetooth(on) => self.bluetooth_set(on),
-            Message::BluetoothRead => self.bluetooth_read(),
+            Message::Bluetooth(m) => self.bluetooth_handle(m),
             Message::BatterySample => self.battery_sample(),
             Message::Notify(m) => self.notify_message(m),
             Message::Shell(m) => self.shell_message(m),

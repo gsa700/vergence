@@ -34,3 +34,5 @@ vergence-power.workspace = true
 vergence-sysinfo.workspace = true
 # Elevation prompts (vdm's elevate socket and protocol; PAM is not called here).
 vergence-dm.workspace = true
+# The Bluetooth page's devices (bluetooth.rs): our client of BlueZ.
+vergence-bluetooth.workspace = true

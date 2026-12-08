@@ -2200,6 +2200,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-bluetooth"
+version = "0.5.0"
+dependencies = [
+ "vergence-dbus",
+]
+
+[[package]]
 name = "vergence-browser"
 version = "0.6.4"
 dependencies = [
@@ -2520,6 +2527,7 @@ version = "0.5.0"
 dependencies = [
  "image",
  "toml",
+ "vergence-bluetooth",
  "vergence-config",
  "vergence-decode",
  "vergence-dm",

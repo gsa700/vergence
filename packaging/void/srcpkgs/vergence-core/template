@@ -24,7 +24,11 @@ makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel li
 # asks it; tools/linux/50-vergence-realtime.rules lets the seat's users).
 # nano is the zsh setup's default terminal editor (data/shell/zshrc sets
 # EDITOR only to a program that exists; a base Void has none of its own).
+# bluez is the Bluetooth daemon Settings pairs devices through (enabled by
+# vergence-setup where there is a radio); libspa-bluetooth is PipeWire's
+# side of it, without which paired headphones make no sound.
 depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh nano
+ bluez libspa-bluetooth
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
  noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit"
 short_desc="Vergence's core: its display server, login screen, settings and file manager"

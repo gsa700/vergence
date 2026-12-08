@@ -313,6 +313,33 @@ session may do. FreeBSD uses the base system's automounter instead
 setuid helper media-eject). Review: our own root helper that finds and
 mounts drives on Linux too, if udisks ever stands in the way.
 
+### BlueZ's bluetoothd (GPL-2.0-or-later; a system daemon, talked to over D-Bus)
+
+Pairs, connects and remembers Bluetooth devices (Bluetooth, step 2). Not
+linked or shipped: vergence-bluetooth talks to it on the system bus with our
+own D-Bus client, and our pairing agent answers its questions from the
+settings app's Bluetooth page, only while that page is open. The daemon
+holds the link keys and hands mice and keyboards to the kernel's input
+layer, so a paired one works at the login screen. PipeWire reaches paired
+headphones through its own BlueZ plugin (libspa-bluetooth), also not ours.
+The radio's switch does not need it (vergence-dm's bluetooth.rs, rfkill).
+
+Why borrowed: our own would be HCI, L2CAP, the Security Manager's pairing
+and keys, GATT, the HID profile, and for sound A2DP with its codecs: months
+of protocol work where a mistake is a security hole.
+
+Review, and before this is called done, **who may use it**: BlueZ's D-Bus
+policy as shipped lets any local account call it, one logged in over the
+network as well as the person at the machine, and a keyboard paired by
+anyone types into the session on the screen. Wi-Fi had the same shape
+(wpa_supplicant's socket open to a group) and got a root helper that passes
+on only what Vergence sends (vdm-wifi). To decide: a D-Bus policy of ours
+that narrows `org.bluez` to the people at the machine, or a helper kept by
+vdm as Wi-Fi's is. Also to look at: what a device's own strings can reach
+(its name is cut and cleaned in vergence-bluetooth before it is shown), and
+whether the agent should refuse `AuthorizeService` from a trusted device
+while the page is open.
+
 ### Fonts and themes from the system
 
 Read at run time (fontconfig names, the GTK theme name for X11 apps). Not
