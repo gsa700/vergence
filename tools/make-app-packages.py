@@ -65,15 +65,16 @@ EXTRA_PROGRAMS = {
 REVISIONS = {
     # _2: the toolkit's menus (a press tells where its button is; long menus cut for an older core).
     # _2: the toolkit's scroll bars. _3: the toolkit's primary selection. _4: the toolkit's menus.
-    "vergence-edit": 4,
+    # Edit, AlbumWall _5 and System Monitor _4: a magnifying glass in their search fields.
+    "vergence-edit": 5,
     "vergence-calc": 4,
     "vergence-closeup": 4,
     "vergence-disks": 4,
-    "vergence-albumwall": 4,
+    "vergence-albumwall": 5,
     "vergence-remote-viewer": 4,
     # _2: the toolkit's primary selection. _3: the toolkit's menus.
     "vergence-reader": 3,
-    "vergence-hw": 3,
+    "vergence-hw": 4,
 }
 
 
