@@ -4,7 +4,7 @@ pkgname=vergence-calc
 version=0.8.0
 revision=4
 # Built from the same commit as vergence-core, alone.
-_commit=1dc00007538467bc56cb404310818c870d04fa52
+_commit=068b331dee213171a19e93a96ac907c38a27b143
 build_style=cargo
 make_build_args="-p vergence-calc"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=edbcc2c592362bc7cbb934b768522061f67cba8db22ea31ef7e32d2ffcf096c5
+checksum=0e6c4333dcd368922f906cc95385734b8c532eda6fa169a6dc85c3b32260012b
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-calc
