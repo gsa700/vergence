@@ -1848,6 +1848,9 @@ fn accent_ground(accent: vergence_scene::Color) -> vergence_look::Rgb {
     from_hsl(h, s.min(ACCENT_SATURATION), ACCENT_LIGHTNESS)
 }
 
+/// How much of the toolbar's tone the start page's ground takes at its top.
+const START_WASH: f32 = 0.45;
+
 const ACCENT_SATURATION: f64 = 0.30;
 const ACCENT_LIGHTNESS: f64 = 0.79;
 
@@ -3306,7 +3309,15 @@ impl Program for Navigate {
                     // under the cards, to the window's foot.
                     room: self.size.1 - (t.top + self.glass_h()) - 110.0,
                 };
-                start::start_page(&report, &watches, &trails, self.hints, t.top + self.glass_h() - BAR_H, t)
+                // Mood Lighting on the start page: the toolbar's own tone
+                // (the accent's) let down into the page (light style; the
+                // dark one keeps its plain ground, as its strip does).
+                let lit = (self.prefs.page_color && !t.dark).then(|| {
+                    let g = accent_ground(t.accent);
+                    let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * START_WASH).round() as u8;
+                    vergence_scene::Color::rgb(m(t.page.r, g.0), m(t.page.g, g.1), m(t.page.b, g.2))
+                });
+                start::start_page(&report, &watches, &trails, self.hints, t.top + self.glass_h() - BAR_H, lit, t)
             }
             None => space().height(Length::Fixed(0.0)),
         };

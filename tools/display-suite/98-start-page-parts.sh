@@ -64,6 +64,11 @@ scenario() {
     check "$(yes_if "[ -n '$tx' ] && [ -n '$cx' ] && [ '${cx:-0}' -gt $(( ${tx:-0} + 500 )) ]")" "What changed in the column beside Trails ($cx, Trails at $tx)"
     check "$(yes_if "[ '${cy:-0}' -gt '${ry:-9999}' ]")" "under the Privacy Report ($cy, the report at $ry)"
     check "$(yes_if "[ '${ty:-9999}' -lt '${cy:-0}' ]")" "Trails from the top of the page ($ty)"
+    # The arrow over the Privacy Report stands under the shield (both as
+    # wide: the same left edge, within a point's rounding).
+    ax=$(left_of "Protection's settings are under the shield") sx=$(left_of '"Protection"')
+    d=$(( ${ax:-0} - ${sx:-999} ))
+    check "$(yes_if "[ -n '$ax' ] && [ $d -ge -1 ] && [ $d -le 1 ]")" "the arrow under the shield (arrow $ax, shield $sx)"
     shot MEM-1 parts >/dev/null
     press 'button "Show all 4 trails"'
     check "$(yes_if 'has "button \"Show fewer\""')" "Show all: Show fewer in its place"
