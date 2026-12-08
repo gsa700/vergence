@@ -115,7 +115,6 @@ enum Msg {
     /// The bar saying a video cannot play, closed (by tab).
     CloseUnplayable(u32),
     /// The start page's Privacy Report opened to its sites, or closed.
-    ReportSites,
     /// A trail resumed in the front tab, closed, renamed (begun, typed,
     /// done); the words closed trails are found by.
     /// A part of the start page folded away, or shown again; every open
@@ -2804,12 +2803,6 @@ impl Navigate {
                     tab.warning = None;
                 }
             }
-            Msg::ReportSites => {
-                self.prefs.report_sites = !self.prefs.report_sites;
-                self.save_prefs();
-                // Counted again as it opens.
-                web.iter().for_each(WebView::blocked_report);
-            }
             Msg::ProtectSite(site, on) => {
                 if let Some(w) = web.filter(|_| !site.is_empty()) {
                     w.set_site_protection(&site, on);
@@ -3288,7 +3281,6 @@ impl Program for Navigate {
                 let report = start::Report {
                     protection: protection.as_ref(),
                     blocked: blocked.as_ref(),
-                    sites_open: self.prefs.report_sites,
                     just_on: self.just_on,
                     hidden: self.prefs.hide_report,
                 };

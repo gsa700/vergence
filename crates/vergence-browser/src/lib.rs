@@ -180,9 +180,6 @@ pub struct Prefs {
     pub hide_trails: bool,
     pub hide_report: bool,
     pub watch_list: bool,
-    /// The Privacy Report lists the sites it blocked on (Show Sites), until
-    /// the person hides them again.
-    pub report_sites: bool,
 }
 
 /// The choices for [`Prefs::trails_shown`], in Settings.
@@ -248,7 +245,6 @@ impl Default for Prefs {
             hide_changes: false,
             hide_trails: false,
             hide_report: false,
-            report_sites: false,
             watch_list: true,
         }
     }
@@ -290,9 +286,6 @@ impl Prefs {
         }
         if self.watch_list != d.watch_list {
             t.push_str(&format!("watch-list {}\n", on(self.watch_list)));
-        }
-        if self.report_sites != d.report_sites {
-            t.push_str(&format!("report-sites {}\n", on(self.report_sites)));
         }
         t
     }
@@ -336,8 +329,6 @@ impl Prefs {
                 }
             } else if let Some(v) = line.strip_prefix("watch-list ") {
                 p.watch_list = v.trim() != "off";
-            } else if let Some(v) = line.strip_prefix("report-sites ") {
-                p.report_sites = v.trim() == "on";
             }
         }
         p
@@ -576,7 +567,6 @@ mod tests {
             hide_trails: false,
             hide_report: true,
             watch_list: false,
-            report_sites: true,
         };
         assert_eq!(Prefs::parse(&p.text()), p);
         // The start page as it comes: six trails, nothing folded away, the
