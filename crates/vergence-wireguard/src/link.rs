@@ -29,6 +29,7 @@ const IFA_LOCAL: u16 = 2;
 
 const RTA_DST: u16 = 1;
 const RTA_OIF: u16 = 4;
+const RTA_PRIORITY: u16 = 6;
 const RTA_TABLE: u16 = 15;
 const TABLE_MAIN: u32 = 254;
 /// Who made a route: "static", set by an administrator's program.
@@ -162,6 +163,13 @@ fn rtmsg(fam: u8, dst_len: u8, table: u32, protocol: u8, scope: u8, kind: u8, fl
     b
 }
 
+/// How far down a route of ours stands among routes to the same network (a larger number
+/// loses): below any the machine has for a network it is on itself (the kernel's own stand
+/// at 0, a DHCP client's in the low thousands). At home, with a tunnel to home turned on, the
+/// home network is reached directly as before, and its route is neither replaced nor lost
+/// when the tunnel goes; away, ours is the only one.
+pub const METRIC: u32 = 20_000;
+
 /// A route to `to` through the interface, in the main table or the one named.
 pub fn add_route(s: &mut Socket, index: u32, to: &Net, table: Option<u32>) -> io::Result<()> {
     let to = to.network();
@@ -172,6 +180,7 @@ pub fn add_route(s: &mut Socket, index: u32, to: &Net, table: Option<u32>) -> io
         &rtmsg(family(&to.addr), to.prefix, table, PROTO_STATIC, SCOPE_LINK, UNICAST, 0),
     );
     m.attr(RTA_DST, &bytes(&to.addr)).attr_u32(RTA_OIF, index).attr_u32(RTA_TABLE, table);
+    m.attr_u32(RTA_PRIORITY, METRIC);
     s.request(m).map(|_| ())
 }
 

@@ -166,3 +166,47 @@ fn what_is_not_ours_is_left_alone() {
     assert!(vergence_wireguard::up("vglost", &lost).unwrap_err().contains("could not be found"));
     assert_eq!(link::find(&mut route, "vglost").unwrap(), None);
 }
+
+#[test]
+fn a_network_the_machine_is_on_keeps_its_own_route() {
+    if !namespace() {
+        eprintln!("skipped: run by tools/linux/wireguard-check.sh, in a network namespace of its own");
+        return;
+    }
+    let ip = |args: &str| {
+        std::process::Command::new("ip")
+            .args(args.split(char::is_whitespace))
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    if ip("-V").is_err() {
+        eprintln!("skipped: no `ip` to make the home network with");
+        return;
+    }
+    let mut route = Socket::open(ROUTE).unwrap();
+    let mut generic = Socket::open(GENERIC).unwrap();
+    prepare(&mut route);
+    // "Home": a network this machine is on directly, its route as a DHCP client leaves it.
+    ip("link add home0 type veth peer name home1").unwrap();
+    ip("link set home0 up").unwrap();
+    ip("link set home1 up").unwrap();
+    ip("addr add 10.9.5.14/24 dev home0 noprefixroute").unwrap();
+    ip("route add 10.9.5.0/24 dev home0 metric 3003").unwrap();
+    let before = ip("route show 10.9.5.0/24").unwrap();
+    assert!(before.contains("dev home0") && before.contains("metric 3003"), "{before}");
+    // A tunnel to that same network, turned on while at home.
+    let (private, public) = keys(&mut route, &mut generic, 0x66);
+    let c = conf::parse(&settings(&private, "10.9.6.4/32", 51007, &public, "10.9.5.0/24, 10.9.6.0/24", None)).unwrap();
+    vergence_wireguard::up("vghome", &c).unwrap();
+    let both = ip("route show 10.9.5.0/24").unwrap();
+    assert!(both.contains("dev home0") && both.contains("dev vghome"), "{both}");
+    // Home is still reached directly; what only the tunnel carries goes through it.
+    let home = ip("route get 10.9.5.7").unwrap();
+    assert!(home.contains("dev home0") && !home.contains("vghome"), "{home}");
+    assert!(ip("route get 10.9.6.1").unwrap().contains("dev vghome"));
+    // Up again over itself, then down: home's route is as it was.
+    vergence_wireguard::up("vghome", &c).unwrap();
+    assert_eq!(vergence_wireguard::down("vghome"), Ok(true));
+    assert_eq!(ip("route show 10.9.5.0/24").unwrap(), before);
+    ip("link del home0").unwrap();
+}

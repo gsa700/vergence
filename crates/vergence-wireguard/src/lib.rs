@@ -12,7 +12,9 @@
 //! - [`up`], [`down`], [`status`]: a whole tunnel, from those.
 //!
 //! A tunnel that carries only some networks (the usual way into a home or an office) gets a
-//! route to each through its interface, and nothing else changes. One that carries everything
+//! route to each through its interface, and nothing else changes; a network the machine is on
+//! itself keeps its own, better route ([`link::METRIC`]), so a tunnel to home left on at home
+//! takes nothing away. One that carries everything
 //! (`AllowedIPs = 0.0.0.0/0`) cannot simply become the default route: its own encrypted
 //! packets must still leave by the real one. So, as `wg-quick` does: the tunnel's packets
 //! carry a mark ([`MARK`]); a table of their own ([`TABLE`]) holds the route into the tunnel;
