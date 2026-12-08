@@ -27,9 +27,9 @@ use crate::{BAR_H, Msg, TOOL};
 /// padding, Back, Forward and Reload (a group, 2 points apart), its spacing.
 const FIELD_X: f32 = 10.0 + 3.0 * TOOL + 2.0 * 2.0 + 10.0;
 
-/// From the window's right to the shield's middle: the toolbar's padding,
-/// the throbber, the spacing between them, half the shield.
-pub(crate) const SHIELD_FROM_RIGHT: f32 = 10.0 + TOOL + 10.0 + TOOL / 2.0;
+/// From the window's right to the shield's middle: the toolbar's padding
+/// and half the shield (the last thing in the toolbar).
+pub(crate) const SHIELD_FROM_RIGHT: f32 = 10.0 + TOOL / 2.0;
 
 /// The card's width (as Protection's panel).
 const CARD_W: f32 = 320.0;
@@ -698,12 +698,14 @@ pub fn start_page(
     let content = row(vec![
         scroll(column(left).spacing(20.0).width(Length::FILL)),
         scroll(right).width(Length::Fixed(CARD_W)).height(Length::FILL),
-        space().width(Length::Fixed(10.0)),
     ])
     .spacing(16.0)
     .width(Length::FILL)
     .height(Length::FILL);
     // The gap under the bars is inside the wash, not a plain strip above it.
+    // The narrow column ends where the toolbar does (its padding from the
+    // window's edge), so the arrow over it stands under the shield.
+    let content = row(vec![content, space().width(Length::Fixed(10.0))]).width(Length::FILL).height(Length::FILL);
     let content = column(vec![space().height(Length::Fixed(4.0)), content]).width(Length::FILL).height(Length::FILL);
     let content = match lit {
         Some(from) => vergence_widgets::stack(vec![wash(from), content]).width(Length::FILL).height(Length::FILL),
