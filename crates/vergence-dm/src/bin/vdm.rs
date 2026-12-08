@@ -2467,6 +2467,27 @@ fn main() {
                 }
             } else {
                 let answer = match line.trim() {
+                    // Bluetooth on or off (bluetooth.rs): for root and anyone with a
+                    // session here, as a screen's brightness.
+                    l if vergence_dm::bluetooth::wanted(l).is_some() => {
+                        let on = vergence_dm::bluetooth::wanted(l) == Some(true);
+                        let word = if on { "on" } else { "off" };
+                        if !uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u))) {
+                            log(&format!("bluetooth {word} for {who}: refused (no session here)"));
+                            "no: only someone logged in at this machine can do that".to_string()
+                        } else {
+                            match vergence_dm::bluetooth::set(on) {
+                                Ok(()) => {
+                                    log(&format!("bluetooth {word} for {who}"));
+                                    "ok".to_string()
+                                }
+                                Err(e) => {
+                                    log(&format!("bluetooth {word} for {who}: {e}"));
+                                    format!("no: {e}")
+                                }
+                            }
+                        }
+                    }
                     // What the settings app's Login page shows (anyone may ask).
                     "login-state" => {
                         let auto = std::fs::read_to_string(paths::autologin_file())
