@@ -37,8 +37,10 @@ use crate::notify::{Origin, Request};
 use crate::state::Server;
 
 pub const LOW: u8 = 10;
-pub const VERY_LOW: u8 = 5;
-pub const CRITICAL: u8 = 3;
+pub const VERY_LOW: u8 = 7;
+/// Not lower: under a heavy load the count itself took 2 % of a worn battery,
+/// and a machine that loses power while counting has gained nothing.
+pub const CRITICAL: u8 = 5;
 /// How long the last card counts before the machine is shut down.
 pub const COUNTDOWN: Duration = Duration::from_secs(60);
 /// The charge as energy.rs's thread stores it when there is no battery.
@@ -260,10 +262,10 @@ mod tests {
         assert_eq!(stage(true, 100), Stage::Fine);
         assert_eq!(stage(true, 11), Stage::Fine);
         assert_eq!(stage(true, 10), Stage::Low);
-        assert_eq!(stage(true, 6), Stage::Low);
-        assert_eq!(stage(true, 5), Stage::VeryLow);
-        assert_eq!(stage(true, 4), Stage::VeryLow);
-        assert_eq!(stage(true, 3), Stage::Critical);
+        assert_eq!(stage(true, 8), Stage::Low);
+        assert_eq!(stage(true, 7), Stage::VeryLow);
+        assert_eq!(stage(true, 6), Stage::VeryLow);
+        assert_eq!(stage(true, 5), Stage::Critical);
         assert_eq!(stage(true, 0), Stage::Critical);
         // Plugged in, however low; and a machine with no battery.
         assert_eq!(stage(false, 2), Stage::Fine);

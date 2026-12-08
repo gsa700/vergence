@@ -61,7 +61,7 @@ impl Power {
 pub const BATTERY_SHUT_DOWN: &str = "shut-down-battery";
 /// At or under this charge, on the battery, vdm agrees. A little over the server's own mark:
 /// the two read the battery at different moments.
-pub const BATTERY_ALMOST_EMPTY: u8 = 5;
+pub const BATTERY_ALMOST_EMPTY: u8 = 7;
 
 /// Whether a machine with this power is about to run out: on its battery, and low.
 pub fn battery_almost_empty(p: &vergence_power::Power) -> bool {
@@ -136,8 +136,8 @@ mod tests {
             batteries: vec![Battery { percent: Some(percent), state: State::Discharging, ..Default::default() }],
         };
         assert!(battery_almost_empty(&p(false, 3)));
-        assert!(battery_almost_empty(&p(false, 5)));
-        assert!(!battery_almost_empty(&p(false, 6)));
+        assert!(battery_almost_empty(&p(false, 7)));
+        assert!(!battery_almost_empty(&p(false, 8)));
         assert!(!battery_almost_empty(&p(true, 2)), "plugged in");
         assert!(!battery_almost_empty(&P { on_mains: Some(false), batteries: vec![] }), "no battery to read");
         assert!(!battery_almost_empty(&P::default()));
