@@ -431,6 +431,8 @@ pub struct WatchesView<'a> {
     pub watches: Option<&'a [WatchInfo]>,
     /// Folded away: its name alone.
     pub hidden: bool,
+    /// Each watch's picture, where the service has made one.
+    pub pictures: &'a Pictures,
     /// The list of every watch, with its settings, is open.
     pub list_open: bool,
 }
@@ -448,15 +450,44 @@ fn watch_name(w: &WatchInfo) -> String {
 
 /// What changed on one watch, as its card says it: a part as it was and is
 /// now, a page by the lines that came and went.
-fn change_card(w: &WatchInfo, t: &Theme) -> Element<Msg> {
+/// A watch's picture as the start page shows it (the page, or the part
+/// watched, as it looked when last read), or its place while there is none.
+fn watch_picture(w: &WatchInfo, pictures: &Pictures, t: &Theme) -> Element<Msg> {
+    match pictures.get(&w.id) {
+        Some((_, p)) => vergence_widgets::picture(p.clone())
+            .fit(vergence_widgets::Fit::Cover)
+            .radius(6.0)
+            .width(Length::Fixed(PICTURE_W))
+            .height(Length::Fixed(PICTURE_H))
+            .name(format!("Picture of {}", watch_name(w))),
+        None => panel(space())
+            .color(t.card)
+            .edge(t.line, 1.0)
+            .radius(6.0)
+            .width(Length::Fixed(PICTURE_W))
+            .height(Length::Fixed(PICTURE_H)),
+    }
+}
+
+/// The watches' pictures by watch (with each file's time), and the size one
+/// is shown at (the service keeps them at twice that).
+pub type Pictures = std::collections::HashMap<u64, (std::time::SystemTime, std::sync::Arc<vergence_scene::Image>)>;
+const PICTURE_W: f32 = 96.0;
+const PICTURE_H: f32 = 68.0;
+
+fn change_card(w: &WatchInfo, pictures: &Pictures, t: &Theme) -> Element<Msg> {
     let small = t.text_size - 1.0;
     let mut lines = vec![
         row(vec![
-            label(watch_name(w)).weight(600).elide().width(Length::FILL),
-            label(crate::settings::when_words(w.changed)).size(small).color(t.dim),
+            watch_picture(w, pictures, t),
+            column(vec![
+                label(watch_name(w)).weight(600).wrap().width(Length::FILL),
+                label(crate::settings::when_words(w.changed)).size(small).color(t.dim),
+            ])
+            .spacing(4.0)
+            .width(Length::FILL),
         ])
         .spacing(10.0)
-        .align(Align::Center)
         .width(Length::FILL),
     ];
     let one = |s: &str| s.lines().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>();
@@ -498,7 +529,7 @@ fn change_card(w: &WatchInfo, t: &Theme) -> Element<Msg> {
 
 /// One watch in the list of them all: how often it is read, whether a change
 /// is notified, Unwatch; when it was last read, or why it could not be.
-fn watch_row(w: &WatchInfo, t: &Theme) -> Element<Msg> {
+fn watch_row(w: &WatchInfo, pictures: &Pictures, t: &Theme) -> Element<Msg> {
     let small = t.text_size - 1.0;
     let id = w.id;
     let every = ["Hourly", "Daily", "Weekly"].map(String::from).to_vec();
@@ -515,17 +546,20 @@ fn watch_row(w: &WatchInfo, t: &Theme) -> Element<Msg> {
     } else {
         format!("Read {}.", crate::settings::when_words(w.checked))
     };
-    // In the narrow column beside the trails: its name, then how often it is
-    // read and whether a change is notified, then when it was last read.
+    // In the narrow column beside the trails: its picture with its name and
+    // when it was last read, then how often it is read and whether a change
+    // is notified.
     column(vec![
         row(vec![
-            label(watch_name(w)).elide().width(Length::FILL),
-            vergence_widgets::button(label("Unwatch").size(small))
-                .name(format!("Unwatch {}", watch_name(w)))
-                .on_press(Msg::Unwatch(id)),
+            watch_picture(w, pictures, t),
+            column(vec![
+                label(watch_name(w)).elide().width(Length::FILL),
+                label(state).size(small).color(t.dim).wrap().width(Length::FILL),
+            ])
+            .spacing(4.0)
+            .width(Length::FILL),
         ])
         .spacing(10.0)
-        .align(Align::Center)
         .width(Length::FILL),
         row(vec![
             vergence_widgets::choice(every, Some(at), move |i| {
@@ -539,13 +573,15 @@ fn watch_row(w: &WatchInfo, t: &Theme) -> Element<Msg> {
                 Msg::SetWatch(id, [Every::Hour, Every::Day, Every::Week][at], on)
             })
             .name(format!("Notify when {} changes", watch_name(w))),
+            vergence_widgets::button(label("Unwatch").size(small))
+                .name(format!("Unwatch {}", watch_name(w)))
+                .on_press(Msg::Unwatch(id)),
         ])
         .spacing(10.0)
         .align(Align::Center)
         .width(Length::FILL),
-        label(state).size(small).color(t.dim).elide().width(Length::FILL),
     ])
-    .spacing(4.0)
+    .spacing(6.0)
     .width(Length::FILL)
 }
 
@@ -587,7 +623,7 @@ fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
         items.push(label("Nothing new since you last looked.").color(t.dim));
     }
     for w in new {
-        items.push(change_card(w, t));
+        items.push(change_card(w, v.pictures, t));
     }
     let n = watches.len();
     let count = if n == 1 { "Watching 1 page".to_string() } else { format!("Watching {n} pages") };
@@ -605,7 +641,7 @@ fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
     );
     if v.list_open {
         for w in watches {
-            items.push(watch_row(w, t));
+            items.push(watch_row(w, v.pictures, t));
         }
     }
     column(items).spacing(10.0).width(Length::Fixed(CARD_W))

@@ -47,7 +47,7 @@ use vergence_web::{
     bookmarks::Bookmarks,
     certs::{self, Accepteds},
     filters::{Filter, Manager, Store},
-    host::{NoHost, ServerHost, handle_event},
+    host::{KeepHost, NoHost, ServerHost, Shown, handle_event},
     page::{Dialog, Download, OptionMenu, Permission},
     protection::{self, Paths, Settings},
     repeat::KeyRepeat,
@@ -256,6 +256,12 @@ struct Check {
     /// When it was seen loaded, and when it was asked for its text.
     loaded: Option<Instant>,
     asked: Option<Instant>,
+    /// Its last frame, for the watch's picture; whether its part was brought
+    /// into view for it; and, once read, where the part is in the view (None:
+    /// a whole page), its picture taken at the checks' next turn.
+    shown: Rc<RefCell<Shown>>,
+    brought: bool,
+    read: Option<Option<(f64, f64, f64, f64)>>,
 }
 
 /// Watches read at once at most (each a page process).
@@ -910,6 +916,9 @@ impl Service {
                 if self.watches.remove(watch) {
                     self.watches_changed = true;
                     self.queue.retain(|w| *w != watch);
+                    if let Some(paths) = self.guard.paths.as_ref() {
+                        let _ = std::fs::remove_file(watches::picture_path(&paths.watches, watch));
+                    }
                     // Ended as every check is (its manager out of the scriptlets' table).
                     self.end_check(watch);
                     self.tell_watches();
@@ -1519,7 +1528,9 @@ impl Service {
             let id = self.queue.remove(0);
             let Some(uri) = self.watches.get(id).map(|w| w.uri.clone()) else { continue };
             let manager = Manager::new().ok();
-            let mut web = self.platform.web_view(Box::new(NoHost), manager.as_ref());
+            // Its frames kept (not shown): the watch's picture is made of the last.
+            let shown: Rc<RefCell<Shown>> = Rc::default();
+            let mut web = self.platform.web_view(Box::new(KeepHost::new(shown.clone())), manager.as_ref());
             web.set_scripts(true);
             vergence_web::scriptlets::manage(web.id(), manager.as_ref().map(Manager::raw));
             // Protection on for it, whether or not it is for the person's own
@@ -1538,14 +1549,40 @@ impl Service {
                 started: Instant::now(),
                 loaded: None,
                 asked: None,
+                shown,
+                brought: false,
+                read: None,
             });
         }
         let now = now_secs();
+        // Those read at the last turn: their pictures taken, and done with.
+        let read: Vec<u64> = self.checks.iter().filter(|c| c.read.is_some()).map(|c| c.watch).collect();
+        for watch in read {
+            self.keep_picture(watch);
+            self.end_check(watch);
+            self.tell_watches();
+        }
         let mut failed = Vec::new();
         for c in &mut self.checks {
+            // Nobody shows its frames: each is done with at once, so the
+            // page can draw its next (one a turn is plenty for a picture).
+            c.web.frame_done();
             let (fraction, loading) = c.web.progress();
             if c.loaded.is_none() && !loading && fraction > 0.0 && c.started.elapsed() > Duration::from_secs(1) {
                 c.loaded = Some(Instant::now());
+            }
+            // The part watched into view a turn before the page is read, so
+            // the frame its picture is made of shows it.
+            if let Some(at) = c.loaded
+                && !c.brought
+                && at.elapsed() >= Duration::from_secs(2)
+            {
+                c.brought = true;
+                let path = self.watches.get(c.watch).map(|w| w.path.clone()).unwrap_or_default();
+                let script = watches::show_script(&path);
+                if !script.is_empty() {
+                    c.web.run_isolated(&script);
+                }
             }
             if let Some(at) = c.loaded
                 && c.asked.is_none()
@@ -1554,6 +1591,9 @@ impl Service {
                 let path = self.watches.get(c.watch).map(|w| w.path.clone()).unwrap_or_default();
                 c.web.run_isolated(&watches::read_script(vergence_web::scriptlets::WATCH_HANDLER, &path));
                 c.asked = Some(Instant::now());
+            }
+            if c.read.is_some() {
+                continue;
             }
             if c.asked.is_some_and(|at| at.elapsed() > Duration::from_secs(15)) {
                 failed.push((c.watch, "the page could not be read"));
@@ -1566,6 +1606,27 @@ impl Service {
             self.watches.failed(watch, now, why);
             self.watches_changed = true;
             self.tell_watches();
+        }
+    }
+
+    /// Watch `watch`'s picture made of its check's last frame and kept beside
+    /// the watches' file: the page from its top, or the part read with room
+    /// around it. Without a frame (the page drew nothing) the last one stays.
+    fn keep_picture(&mut self, watch: u64) {
+        let Some(c) = self.checks.iter().find(|c| c.watch == watch) else { return };
+        let Some(paths) = self.guard.paths.as_ref() else { return };
+        let at = c.read.flatten();
+        let Some((w, h, rgba)) = vergence_web::color::sample_at(&mut c.shown.borrow_mut(), |w, h| (w, h)) else {
+            return;
+        };
+        let cut = watches::picture_cut(w, h, at);
+        let Some(png) = watches::picture(&rgba, w, h, cut)
+            .and_then(|p| vergence_web::memory::png(watches::PICTURE_W, watches::PICTURE_H, &p))
+        else {
+            return;
+        };
+        if let Err(e) = watches::save_picture(&watches::picture_path(&paths.watches, watch), &png) {
+            eprintln!("vergence-web: a watched page's picture could not be kept: {e}");
         }
     }
 
@@ -1589,14 +1650,23 @@ impl Service {
         let now = now_secs();
         let mut lines = text.splitn(3, '\n');
         let (kind, a, b) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or(""));
-        if let Some(watch) = self.checks.iter().find(|c| c.web.id() == id).map(|c| c.watch) {
-            self.end_check(watch);
-            let changed = match kind {
-                "read" => self.watches.read(watch, now, a, b),
-                _ => {
-                    self.watches.failed(watch, now, "the part watched is no longer on the page");
-                    false
-                }
+        if let Some(c) = self.checks.iter_mut().find(|c| c.web.id() == id) {
+            let watch = c.watch;
+            if c.read.is_some() {
+                return;
+            }
+            let read = kind == "read" || kind.starts_with("read ");
+            if read {
+                // Kept a turn more for its picture (run_checks ends it).
+                c.read = Some(watches::part_at(kind));
+            } else {
+                self.end_check(watch);
+            }
+            let changed = if read {
+                self.watches.read(watch, now, a, b)
+            } else {
+                self.watches.failed(watch, now, "the part watched is no longer on the page");
+                false
             };
             self.watches_changed = true;
             self.tell_watches();

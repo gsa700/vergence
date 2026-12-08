@@ -417,6 +417,9 @@ struct Navigate {
     /// Each site's zoom, and whether zooming grows the text alone.
     zooms: Zooms,
     /// The start page's list of every watch is open.
+    /// The watched pages' pictures as last read from the service's files,
+    /// each with its file's time (read again when the file is newer).
+    watch_pictures: start::Pictures,
     /// Every open trail shown on the start page, past the most it shows
     /// (Show all; this window, until Show fewer).
     all_trails: bool,
@@ -481,6 +484,7 @@ impl Navigate {
                 .map(|t| Hints::parse(&t))
                 .unwrap_or_default(),
             all_trails: false,
+            watch_pictures: std::collections::HashMap::new(),
             zooms: zoom_path()
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| Zooms::parse(&t))
@@ -2053,6 +2057,32 @@ fn source_path(uri: &str, taken: &[std::path::PathBuf]) -> Option<std::path::Pat
 
 /// Where Navigate keeps its own choices.
 impl Navigate {
+    /// The watched pages' pictures for the start page in front: each read
+    /// from the service's file when there is none yet or the file is newer
+    /// (a look at each file's time: only while the start page shows them);
+    /// a watch that is gone, forgotten.
+    fn read_watch_pictures(&mut self) {
+        let Some(watches) = self.front_tab().filter(|t| t.on_start()).and_then(|t| t.web.facts().watches) else {
+            return;
+        };
+        if self.prefs.hide_changes {
+            return;
+        }
+        self.watch_pictures.retain(|id, _| watches.iter().any(|w| w.id == *id));
+        for w in watches.iter() {
+            let Some(path) = vergence_protocol::web::watch_picture_path(w.id) else { continue };
+            let Ok(written) = std::fs::metadata(&path).and_then(|m| m.modified()) else { continue };
+            if self.watch_pictures.get(&w.id).is_some_and(|(at, _)| *at == written) {
+                continue;
+            }
+            // Ours alone, and small (the service writes 192 x 136).
+            let Some(picture) = std::fs::read(&path).ok().filter(|b| b.len() < 1 << 20).and_then(|b| unpng(&b)) else {
+                continue;
+            };
+            self.watch_pictures.insert(w.id, (written, picture));
+        }
+    }
+
     /// Navigate's choices kept (navigate-prefs).
     fn save_prefs(&self) {
         if let Some(p) = prefs_path() {
@@ -3261,6 +3291,7 @@ impl Program for Navigate {
                     watches: facts.watches.as_deref(),
                     list_open: self.prefs.watch_list,
                     hidden: self.prefs.hide_changes,
+                    pictures: &self.watch_pictures,
                 };
                 let trails = start::TrailsView {
                     open: facts.trails.as_ref().map(|(open, _)| open.as_slice()),
@@ -3927,6 +3958,7 @@ impl Navigate {
                 t.showing = None;
             }
         }
+        self.read_watch_pictures();
         for (id, memory) in crashed {
             self.unload_tab(id);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.id == front && t.unloaded.is_some()) {
