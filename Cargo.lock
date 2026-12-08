@@ -2686,6 +2686,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-wireguard"
+version = "0.5.0"
+
+[[package]]
 name = "vergence-wl"
 version = "0.5.0"
 dependencies = [

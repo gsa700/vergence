@@ -1,0 +1,12 @@
+[package]
+name = "vergence-wireguard"
+description = "Vergence's WireGuard: a tunnel's settings file read strictly, and the kernel asked directly (netlink) for its interface, addresses, routes, keys and peers (Linux)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Our own code only (whitepaper §8): the kernel's WireGuard through its own
+# netlink interfaces. No wireguard-tools, no wg-quick (which runs a settings
+# file's shell commands as root), no library.
+[dependencies]
