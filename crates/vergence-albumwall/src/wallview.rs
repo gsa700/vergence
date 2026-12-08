@@ -350,7 +350,11 @@ pub fn bar(
     panel(
         row(vec![
             label(status).size(11.0).color(color(g.text_dim)).elide().width(Length::FILL),
-            field(query, Msg::Search).placeholder("Search artist or album…").name("search").width(Length::Fixed(320.0)),
+            field(query, Msg::Search)
+                .placeholder("Search artist or album…")
+                .search()
+                .name("search")
+                .width(Length::Fixed(320.0)),
             row(vec![space().width(Length::FILL), row(right).spacing(14.0).align(Align::Center)])
                 .align(Align::Center)
                 .width(Length::FILL),

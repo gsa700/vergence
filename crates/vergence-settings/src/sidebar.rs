@@ -166,6 +166,7 @@ impl App {
         let mut items: Vec<Element<Message>> = vec![
             field(&self.search, Message::Search)
                 .placeholder("Search")
+                .search()
                 .on_submit(Message::SearchGo)
                 .width(Length::FILL)
                 .name("Search settings"),

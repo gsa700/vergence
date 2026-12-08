@@ -247,6 +247,9 @@ struct Open {
     offset: f32,
 }
 
+/// The room a search field's magnifying glass takes before its text.
+const SEARCH_GLASS: f32 = 22.0;
+
 const BLINK: Duration = Duration::from_millis(530);
 const SLIDE: Duration = Duration::from_millis(120);
 /// A finger moves this far before a press becomes a scroll.
@@ -1606,7 +1609,8 @@ impl<M: Clone> Ui<M> {
 
     fn field_offset(&self, i: usize, x: f32) -> usize {
         let Some(f) = self.fields.get(&self.nodes[i].id) else { return 0 };
-        let local = x - (self.shown(i).x + FIELD_PAD_H) + f.shift;
+        let glass = if matches!(self.nodes[i].what, What::Field { search: true, .. }) { SEARCH_GLASS } else { 0.0 };
+        let local = x - (self.shown(i).x + FIELD_PAD_H + glass) + f.shift;
         f.stops.iter().min_by(|a, b| (a.1 - local).abs().total_cmp(&(b.1 - local).abs())).map_or(f.text.len(), |s| s.0)
     }
 
@@ -3012,7 +3016,7 @@ impl<M: Clone> Ui<M> {
                         ring(scene, thumb, THUMB / 2.0);
                     }
                 }
-                What::Field { placeholder, secret, on_input, size, baseline, bare, .. } => {
+                What::Field { placeholder, secret, on_input, size, baseline, bare, search, .. } => {
                     let focused = self.focus == Some(n.id);
                     let usable = on_input.is_some();
                     // A place to type, as it reads at a glance: roomy, a little
@@ -3032,10 +3036,18 @@ impl<M: Clone> Ui<M> {
                             scene.stroke(r, radius, 1.0, edge_c);
                         }
                     }
+                    // A search field's glass, before its text.
+                    let glass = if *search { SEARCH_GLASS } else { 0.0 };
+                    if *search {
+                        let ink = if focused { theme.text } else { theme.dim };
+                        let (cx, cy, rad) = (r.x + FIELD_PAD_H + 5.5, r.y + r.h / 2.0 - 1.0, 5.0);
+                        scene.stroke(Rect::new(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), rad, 1.6, ink);
+                        scene.line(Point::new(cx + 3.6, cy + 3.6), Point::new(cx + 8.0, cy + 8.0), 1.8, ink);
+                    }
                     let inner = Rect::new(
-                        r.x + FIELD_PAD_H,
+                        r.x + FIELD_PAD_H + glass,
                         r.y + 1.0,
-                        (r.w - 2.0 * FIELD_PAD_H).max(0.0),
+                        (r.w - 2.0 * FIELD_PAD_H - glass).max(0.0),
                         (r.h - 2.0).max(0.0),
                     );
                     if let Some(f) = face(fonts, 400) {

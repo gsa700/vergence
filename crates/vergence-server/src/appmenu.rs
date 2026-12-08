@@ -11,6 +11,7 @@
 // command's key (its role, or its menu and label), not its id.
 
 use std::hash::{Hash, Hasher};
+use std::time::Instant;
 
 use smithay::{
     backend::{
@@ -34,6 +35,9 @@ use vergence_protocol::window::{self, MenuLine};
 
 use crate::{Server, decor::SceneElement, win::Win};
 
+/// The search field's caret: on and off this long each, as the toolkit's.
+const CARET_BLINK_MS: u64 = 530;
+
 #[derive(Default)]
 pub struct AppMenu {
     open: Option<Open>,
@@ -48,6 +52,9 @@ pub struct AppMenu {
     /// The window last told of the menu over it, and what it was told (its
     /// chosen line and nodes): told again only when that changes.
     told: Option<(Win, u64, Vec<Node>)>,
+    /// What the search field last showed (its text, caret and anchor) and
+    /// since when: the caret blinks from there, shown at once after a change.
+    blink: Option<((String, usize, usize), Instant)>,
 }
 
 /// The meaning nodes of the server's menu over a window (bookmark menus
@@ -1075,6 +1082,20 @@ impl Server {
         };
         panels.push((0, o.top_rect(), top, o.state.top, o.state.typed.clone(), o.state.sub.is_none()));
         let open_sub = o.state.open;
+        // The search field's caret blinks while the keyboard is its panel's,
+        // as a field's does in any app (steady where motion is not wanted);
+        // each change shows it at once and starts the blink over.
+        let shows = (o.state.typed.clone(), field.0, field.1);
+        if self.app_menu.blink.as_ref().map(|(was, _)| was) != Some(&shows) {
+            self.app_menu.blink = Some((shows, Instant::now()));
+        }
+        let blinking = o.state.sub.is_none() && panels.iter().any(|p| p.2.iter().any(|l| matches!(l, Line::Search)));
+        let since = self.app_menu.blink.as_ref().map_or(0, |(_, at)| at.elapsed().as_millis());
+        let caret_on = !self.motion_wanted() || (since / CARET_BLINK_MS as u128).is_multiple_of(2);
+        if blinking && self.motion_wanted() {
+            self.redraw_in_ms(crate::wake::until_next_step(since, CARET_BLINK_MS));
+        }
+        let Some(o) = self.app_menu.open.as_ref() else { return Vec::new() };
         let mut elements = Vec::new();
         for (slot, rect, lines, chosen, typed, keyboard_here) in panels {
             if !rect.overlaps(out) {
@@ -1089,7 +1110,7 @@ impl Server {
                 chosen,
                 &typed,
                 field,
-                keyboard_here,
+                (caret_on || !keyboard_here, keyboard_here),
                 open_sub,
                 scale.to_bits(),
                 light,
@@ -1104,7 +1125,7 @@ impl Server {
                     rect,
                     &lines,
                     chosen,
-                    (&typed, field),
+                    (&typed, field, keyboard_here.then_some(caret_on)),
                     slot == 0 && !typed.trim().is_empty(),
                     &menus,
                     open_sub.filter(|_| slot == 0),
@@ -1142,7 +1163,7 @@ impl Server {
         rect: Rectangle<i32, Logical>,
         lines: &[Line],
         chosen: Option<usize>,
-        (typed, (caret, anchor)): (&str, (usize, usize)),
+        (typed, (caret, anchor), caret_on): (&str, (usize, usize), Option<bool>),
         results: bool,
         menus: &[String],
         open_sub: Option<usize>,
@@ -1179,15 +1200,18 @@ impl Server {
                 Line::Search => {
                     let f = SceneRect::new(r.x, r.y + 2.0, r.w, r.h - 6.0);
                     scene.fill_rounded(f, vergence_look::MENU_ROW_RADIUS, color(s.field));
-                    // The menu has the keyboard, so the field always shows it
-                    // has: an outline in the accent, and a caret (without them it
-                    // looked as if it could not be typed in until typed in).
-                    scene.stroke(
-                        f,
-                        vergence_look::MENU_ROW_RADIUS,
-                        vergence_look::EDGE,
-                        Color::rgb(accent.r, accent.g, accent.b),
-                    );
+                    // The menu has the keyboard, so the field shows it has, as
+                    // a field in an app does: an outline in the accent and a
+                    // blinking caret (without them it looked as if it could
+                    // not be typed in until typed in). The keyboard in the
+                    // submenu: a plain edge and no caret.
+                    let has_keys = caret_on.is_some();
+                    let caret_shown = caret_on == Some(true);
+                    if has_keys {
+                        scene.stroke(f, vergence_look::MENU_ROW_RADIUS, 2.0, Color::rgb(accent.r, accent.g, accent.b));
+                    } else {
+                        scene.stroke(f, vergence_look::MENU_ROW_RADIUS, vergence_look::EDGE, color(s.menu_ink_off));
+                    }
                     // A magnifier.
                     let (cx, cy) = (f.x + 14.0, f.y + f.h / 2.0 - 1.0);
                     scene.stroke(SceneRect::new(cx - 4.5, cy - 4.5, 9.0, 9.0), 4.5, 1.25, color(s.menu_ink_off));
@@ -1203,7 +1227,9 @@ impl Server {
                         let base = (f.y + (f.h - (m.ascent + m.descent)) / 2.0 + m.ascent).round();
                         scene.push_clip(SceneRect::new(f.x + 26.0, f.y, f.w - 34.0, f.h), 0.0);
                         if typed.is_empty() {
-                            scene.fill(SceneRect::new(f.x + 28.0, f.y + 7.0, 1.0, f.h - 14.0), color(s.menu_ink));
+                            if caret_shown {
+                                scene.fill(SceneRect::new(f.x + 28.0, f.y + 5.0, 1.5, f.h - 10.0), color(s.menu_ink));
+                            }
                             vergence_render::text(
                                 &mut scene,
                                 fonts,
@@ -1235,8 +1261,13 @@ impl Server {
                                 ScenePoint::new(f.x + 28.0, base),
                                 typed,
                             );
-                            let xc = x_of(fonts, caret);
-                            scene.fill(SceneRect::new(f.x + 28.0 + xc, f.y + 7.0, 1.0, f.h - 14.0), color(s.menu_ink));
+                            if caret_shown && a == b {
+                                let xc = x_of(fonts, caret);
+                                scene.fill(
+                                    SceneRect::new((f.x + 28.0 + xc).round() - 0.5, f.y + 5.0, 1.5, f.h - 10.0),
+                                    color(s.menu_ink),
+                                );
+                            }
                         }
                         scene.pop_clip();
                     }

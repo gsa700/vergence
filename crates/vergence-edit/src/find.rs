@@ -155,6 +155,7 @@ impl EditWindow {
         };
         let find_field = field(f.needle.clone(), Msg::FindTyped)
             .placeholder("Find")
+            .search()
             .on_submit(Msg::FindNext)
             .key(self.focus_turn)
             .autofocus()

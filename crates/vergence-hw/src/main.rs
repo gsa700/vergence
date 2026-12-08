@@ -1338,6 +1338,7 @@ impl Program for Hardware {
         let chosen = pages.iter().position(|(p, _)| *p == self.page).unwrap_or(0);
         let search = vergence_widgets::field(self.search.clone(), Msg::Search)
             .placeholder("Search")
+            .search()
             .width(Length::Fixed(170.0))
             .name("Search processes");
         let bar = toolbar(
