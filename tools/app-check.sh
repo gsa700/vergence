@@ -10,7 +10,8 @@
 #   APP-5   idle is idle (wakeups in ten seconds left alone)
 #   APP-8   Ctrl+, opens the app's settings (where it has any)
 #   APP-10  every control has a name (none empty; names used twice are listed)
-#   APP-20  what the app keeps is the person's alone (files it made: 0600)
+#   APP-20  what the app keeps is the person's alone (files it made: 0600;
+#           and, at the end, everything kept in the test home)
 #   APP-22  a desktop entry and an icon that name each other
 #   APP-23  a scenario in the display suite
 #
@@ -211,6 +212,17 @@ for app in $APPS; do
     fi
 done 2>&1 | tee "$RUN/log.txt"
 "$ROOT/tools/vergence-headless" stop >/dev/null 2>&1
+
+# APP-20 again, over everything Vergence keeps in the test home, whenever it
+# was written (an app checked above is only seen writing what it wrote in
+# this run): what others can read, to be traced to its app by its path.
+find "$home/.config/vergence" "$home/.local/state/vergence" "$home/.local/share/vergence" -type f -perm /077 \
+    2>/dev/null | sed "s|^$home/||" > "$RUN/open-files"
+if [ -s "$RUN/open-files" ]; then
+    echo
+    echo "APP-20, kept in the test home from this run or an earlier one, readable by others:"
+    sed 's/^/  /' "$RUN/open-files"
+fi | tee -a "$RUN/log.txt"
 
 # The table: an app a row, a rule a column; the worst a rule got (a NOTE
 # beside a PASS shows as "pass*").
