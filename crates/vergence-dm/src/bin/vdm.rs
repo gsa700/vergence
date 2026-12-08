@@ -99,6 +99,9 @@ const WNOHANG: c_int = 1;
 /// monitor over DDC/CI is slow), and how many may be at once.
 static BRIGHTNESS_BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const BRIGHTNESS_AT_ONCE: usize = 4;
+/// The same for the VPNs' list and switches (vpn.rs).
+static VPN_BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const VPN_AT_ONCE: usize = 4;
 
 fn log(msg: &str) {
     #[cfg(target_os = "freebsd")]
@@ -1328,6 +1331,13 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             }
         }
         Action::WallpapersRemove(n) => wallpapers_job(*n, false),
+        // What was read and checked before the prompt is what is kept (vpn.rs).
+        Action::VpnAdd { read: Some(r), .. } => match action.refused_now() {
+            Some(why) => Err(why),
+            None => vergence_dm::vpn::save(r).map(|()| format!("the VPN {} is kept; turn it on in Settings", r.name)),
+        },
+        Action::VpnAdd { read: None, .. } => Err("the settings file was not read".into()),
+        Action::VpnRemove(n) => vergence_dm::vpn::remove(n).map(|()| format!("the VPN {n} is removed")),
         Action::ProcessNice { pid, started, nice } => {
             if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
                 return Err(why);
@@ -2451,7 +2461,28 @@ fn main() {
             // anyone with a session here, as Sleep; the screen named by its
             // connector, its control found again in vergence_dm. On a thread:
             // a monitor over DDC/CI takes its time, and vdm's loop must not wait.
-            if line.trim().starts_with("brightness") {
+            // The VPNs the machine keeps (vpn.rs): the list, and one up or down,
+            // for root and anyone with a session here. On a thread too: a
+            // tunnel's server is found by name, which can take seconds.
+            if let Some(wanted) = vergence_dm::vpn::Wanted::from_line(&line) {
+                let allowed = uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u)));
+                if !allowed {
+                    log(&format!("{} for {who}: refused (no session here)", wanted.words()));
+                    let _ = s.write_all(b"no: only someone logged in at this machine can do that\n");
+                } else if VPN_BUSY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= VPN_AT_ONCE {
+                    VPN_BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = s.write_all(b"no: busy\n");
+                } else {
+                    std::thread::spawn(move || {
+                        let answer = vergence_dm::vpn::answer(&wanted);
+                        if wanted != vergence_dm::vpn::Wanted::List {
+                            log(&format!("{} for {who}: {}", wanted.words(), answer.split(' ').next().unwrap_or("?")));
+                        }
+                        let _ = s.write_all(format!("{answer}\n").as_bytes());
+                        VPN_BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
+            } else if line.trim().starts_with("brightness") {
                 let parts: Vec<String> = line.split_whitespace().map(str::to_string).collect();
                 let allowed = uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u)));
                 let known = (parts.len() == 1 && parts[0] == "brightness-list")
@@ -2731,35 +2762,44 @@ fn main() {
                         (Some(_), Ok(action)) if action.refused_now().is_some() => {
                             refuse_with(c, &action.refused_now().unwrap_or_default())
                         }
-                        (Some(a), Ok(action)) => {
-                            let id = vergence_dm::elevate::random_id();
-                            let what = action.describe();
-                            // Every server of the person's (finding 5: not only the last to register).
-                            let mut sent = false;
-                            for (_, st) in sessions.iter_mut().filter(|(u, _)| *u == uid) {
-                                let _ = st.set_write_timeout(Some(Duration::from_secs(1)));
-                                sent |= proto::send_from_vdm(
-                                    st,
-                                    &FromVdm::Ask { id, what: what.clone(), who: who.clone() },
-                                )
-                                .is_ok();
+                        // A VPN's settings file is read now, as the person who asks, and
+                        // checked whole: the prompt says what the tunnel is, and a file
+                        // that is not one never reaches a prompt.
+                        (Some(a), Ok(action)) => match action
+                            .with_file(|path| read_as(a.uid, a.gid, &sys::groups_of(&a.name, a.gid), path))
+                            .and_then(|action| action.refused_now().map_or(Ok(action), Err))
+                        {
+                            Err(why) => refuse_with(c, &why),
+                            Ok(action) => {
+                                let id = vergence_dm::elevate::random_id();
+                                let what = action.describe();
+                                // Every server of the person's (finding 5: not only the last to register).
+                                let mut sent = false;
+                                for (_, st) in sessions.iter_mut().filter(|(u, _)| *u == uid) {
+                                    let _ = st.set_write_timeout(Some(Duration::from_secs(1)));
+                                    sent |= proto::send_from_vdm(
+                                        st,
+                                        &FromVdm::Ask { id, what: what.clone(), who: who.clone() },
+                                    )
+                                    .is_ok();
+                                }
+                                if sent {
+                                    log(&format!("elevation: {} asks for {} ({})", who, action.name(), a.name));
+                                    elevations.push(Elevation {
+                                        id,
+                                        uid,
+                                        name: a.name,
+                                        action,
+                                        who,
+                                        program: c,
+                                        checking: None,
+                                        since: std::time::Instant::now(),
+                                    });
+                                } else {
+                                    refuse_with(c, "the prompt could not be shown");
+                                }
                             }
-                            if sent {
-                                log(&format!("elevation: {} asks for {} ({})", who, action.name(), a.name));
-                                elevations.push(Elevation {
-                                    id,
-                                    uid,
-                                    name: a.name,
-                                    action,
-                                    who,
-                                    program: c,
-                                    checking: None,
-                                    since: std::time::Instant::now(),
-                                });
-                            } else {
-                                refuse_with(c, "the prompt could not be shown");
-                            }
-                        }
+                        },
                     }
                 }
                 // The person's server answers prompt `id`: its PAM check, in a worker.
