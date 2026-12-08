@@ -31,6 +31,7 @@
 //! moves); there is no Apply button.
 
 mod battery;
+mod bluetooth;
 mod datetime;
 mod disp;
 mod lockscreen;
@@ -114,6 +115,8 @@ enum Page {
     WiFi,
     /// Cables and a phone by USB (step 5; wifi.rs).
     Network,
+    /// The Bluetooth radio on or off (bluetooth.rs); only where there is one.
+    Bluetooth,
     Appearance,
     Theme,
     Windows,
@@ -192,6 +195,9 @@ enum Message {
     OpenHardware,
     /// The Wi-Fi page (wifi.rs).
     Wifi(wifi::WifiMsg),
+    /// The Bluetooth page's switch (bluetooth.rs), and the radio read again after it.
+    Bluetooth(bool),
+    BluetoothRead,
     /// Time to read the battery again (battery.rs).
     BatterySample,
     /// A screen's resolution or refresh rate picked (modes.rs), and the
@@ -369,6 +375,8 @@ struct App {
     advanced: HashSet<&'static str>,
     /// The Wi-Fi page's state (wifi.rs).
     wifi: wifi::Wifi,
+    /// The Bluetooth radio as last read; None where there is none (bluetooth.rs).
+    bluetooth: Option<vergence_dm::bluetooth::Radio>,
     /// The Battery page's state (battery.rs).
     battery: battery::BatteryPage,
     /// Apps that have sent cards, newest first (notify.rs, read when the page opens).
@@ -548,6 +556,7 @@ impl App {
             search: String::new(),
             advanced: HashSet::new(),
             wifi: Default::default(),
+            bluetooth: vergence_dm::bluetooth::state(),
             battery: Default::default(),
             notify_apps: Vec::new(),
             shell: shell::ShellState::default(),
@@ -846,6 +855,9 @@ impl App {
         if matches!(p, Page::WiFi | Page::Network) {
             self.wifi_read();
         }
+        if p == Page::Bluetooth {
+            self.bluetooth_read();
+        }
         if matches!(p, Page::Windows | Page::Apps | Page::AppPage) {
             places::fetch(self.mail.clone());
         }
@@ -896,6 +908,8 @@ impl App {
                 }
             }
             Message::Wifi(m) => self.wifi_handle(m),
+            Message::Bluetooth(on) => self.bluetooth_set(on),
+            Message::BluetoothRead => self.bluetooth_read(),
             Message::BatterySample => self.battery_sample(),
             Message::Notify(m) => self.notify_message(m),
             Message::Shell(m) => self.shell_message(m),
@@ -1092,6 +1106,7 @@ impl Program for App {
             Page::Keyboard => "Keyboard".into(),
             Page::WiFi => "Wi-Fi".into(),
             Page::Network => "Network".into(),
+            Page::Bluetooth => "Bluetooth".into(),
             Page::Battery => "Battery".into(),
             Page::Mouse => "Mouse".into(),
             Page::Touchpad => "Touchpad".into(),
@@ -1176,6 +1191,7 @@ impl Program for App {
             Page::Keyboard => self.keyboard(),
             Page::WiFi => self.wifi_page(),
             Page::Network => self.network_page(),
+            Page::Bluetooth => self.bluetooth_page(),
             Page::Battery => self.battery_page(),
             Page::Mouse => self.mouse_page(),
             Page::Touchpad => self.touchpad_page(),
