@@ -3023,7 +3023,7 @@ impl<M: Clone> Ui<M> {
                     // rounder than a button, and set into the surface (a shade
                     // darker than what it sits on). A bare one is framed by its
                     // program.
-                    let radius = if *search { r.h / 2.0 } else { FIELD_RADIUS };
+                    let radius = FIELD_RADIUS;
                     if !*bare {
                         scene.fill_rounded(r, radius, if usable { theme.page } else { theme.card });
                         if usable {

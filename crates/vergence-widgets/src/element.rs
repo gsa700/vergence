@@ -424,9 +424,9 @@ impl<M> Element<M> {
     /// A field with no ground, shade or border of its own: the program frames
     /// it, with what belongs inside (Navigate's address field, the zoom and
     /// the star in the same frame). Its text, caret and selection as any.
-    /// A field to search with: a magnifying glass at its start and rounded
-    /// ends, so it reads as a place to type what to look for before it has
-    /// the keyboard (a plain field with gray words in it read as a label).
+    /// A field to search with: a magnifying glass at its start, so it reads
+    /// as a place to type what to look for before it has the keyboard (a
+    /// plain field with gray words in it read as a label).
     pub fn search(mut self) -> Self {
         if let Kind::Field { search, .. } = &mut self.kind {
             *search = true;
