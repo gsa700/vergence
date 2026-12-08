@@ -162,7 +162,10 @@ check_running() {
     sleep 0.3
 
     # APP-1: moved, ended, started again: where it was put.
-    vctl move "$(app_line | cut -d' ' -f1)" 123 77 >/dev/null
+    # Moved sideways only: a tall window put lower would not fit above the
+    # dock, and the server brings such a window back onto the screen.
+    set -- $(app_at) 0 0
+    vctl move "$(app_line | cut -d' ' -f1)" 123 "$2" >/dev/null
     sleep 1
     put=$(app_at)
     kill "$pid" 2>/dev/null
