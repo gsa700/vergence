@@ -3088,6 +3088,15 @@ pub fn remote_count(state: &Server) -> usize {
     state.backend.as_ref().map_or(0, |b| b.remotes.len())
 }
 
+/// How many screens there are besides a laptop's own panel (energy.rs: with
+/// one, the lid may be shut and the machine stay awake).
+pub fn other_screens(state: &Server) -> usize {
+    state
+        .backend
+        .as_ref()
+        .map_or(0, |b| b.surfaces.values().filter(|s| !crate::displays::is_builtin(&s.connector)).count())
+}
+
 /// Each view: its id, screen, size, scale and frames drawn.
 pub fn remote_list(state: &Server) -> Vec<String> {
     state

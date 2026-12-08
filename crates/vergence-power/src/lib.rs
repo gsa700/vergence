@@ -10,6 +10,8 @@
 //!   devices in `/sys/bus/pci/devices`, awake or asleep by their runtime power state.
 //! - FreeBSD: ACPI's sysctls `hw.acpi.battery.{life,time,state,rate}` and `hw.acpi.acline`; no
 //!   per-GPU sleep (the GPU list is empty there).
+//! - The lid ([`lid_closed`]): Linux's `/proc/acpi/button/lid/*/state`; FreeBSD does not say
+//!   (None there, as on a machine with no lid).
 //!
 //! Start reading: [`Power`] and [`Battery`], then the `sys` module for your system, then
 //! [`history`].
@@ -228,6 +230,25 @@ mod sys {
         power_in(Path::new("/sys/class/power_supply"))
     }
 
+    /// The lid under `root` (`/proc/acpi/button/lid`): each lid's `state` file is one line,
+    /// "state:      open" or "state:      closed". Closed when any lid says so; None with no
+    /// lid, or none that can be read.
+    pub fn lid_in(root: &Path) -> Option<bool> {
+        let mut closed = None;
+        for d in std::fs::read_dir(root).ok()?.flatten() {
+            match read(&d.path(), "state")?.rsplit(' ').next() {
+                Some("closed") => closed = Some(true),
+                Some("open") => closed = closed.or(Some(false)),
+                _ => {}
+            }
+        }
+        closed
+    }
+
+    pub fn lid_closed() -> Option<bool> {
+        lid_in(Path::new("/proc/acpi/button/lid"))
+    }
+
     /// The display-class PCI devices under `root` (`/sys/bus/pci/devices`).
     pub fn gpus_in(root: &Path) -> Vec<Gpu> {
         let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
@@ -338,6 +359,11 @@ mod sys {
         Some(String::from_utf8_lossy(&buf).trim_end_matches('\0').to_string())
     }
 
+    /// ACPI tells devd when the lid moves but keeps no state to read.
+    pub fn lid_closed() -> Option<bool> {
+        None
+    }
+
     /// Each display device the kernel's vgapci driver holds (any user may read these sysctls),
     /// with the DRM driver hw.dri names for its slot. Whether it sleeps: FreeBSD does not say.
     pub fn gpus() -> Vec<Gpu> {
@@ -370,6 +396,12 @@ pub fn power() -> Power {
 /// Its GPUs and whether each is awake (Linux says; FreeBSD lists them without).
 pub fn gpus() -> Vec<Gpu> {
     sys::gpus()
+}
+
+/// Whether the laptop's lid is closed now. None where there is no lid, or the system does not
+/// say (FreeBSD): a caller takes None as "not known", never as open or closed.
+pub fn lid_closed() -> Option<bool> {
+    sys::lid_closed()
 }
 
 /// "3 h 20 min", "45 min".
@@ -421,6 +453,18 @@ mod tests {
             std::fs::write(p, format!("{text}\n")).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn the_lid_open_closed_or_not_there() {
+        assert_eq!(sys::lid_in(&fake_sys(&[("LID0/state", "state:      open")])), Some(false));
+        assert_eq!(sys::lid_in(&fake_sys(&[("LID0/state", "state:      closed")])), Some(true));
+        // Two lids (a dock's): closed when either is.
+        let two = fake_sys(&[("LID0/state", "state:      open"), ("LID1/state", "state:      closed")]);
+        assert_eq!(sys::lid_in(&two), Some(true));
+        // A desktop has no such directory; a line that says neither is not an answer.
+        assert_eq!(sys::lid_in(&fake_sys(&[]).join("nothing-here")), None);
+        assert_eq!(sys::lid_in(&fake_sys(&[("LID0/state", "state:      ajar")])), None);
     }
 
     #[test]

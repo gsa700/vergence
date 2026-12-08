@@ -1827,6 +1827,11 @@ fn main() {
     let control = bind(paths::CONTROL_SOCKET, 0o600);
     // Sleep, Restart, Shut Down (step 6): anyone may ask; vdm decides by who.
     let power = bind(paths::POWER_SOCKET, 0o666);
+    // What may wake the machine, counted before each sleep, and what had its
+    // waking taken for waking a laptop with its lid shut (wakers.rs).
+    let usb = std::path::Path::new(vergence_dm::wakers::USB);
+    let mut wake_counts = vergence_dm::wakers::Counts::new();
+    let mut wake_muted: Vec<vergence_dm::wakers::Muted> = Vec::new();
     // Elevation (elevation milestone 1): anyone may ask; vdm decides.
     let elevate = bind(paths::ELEVATE_SOCKET, 0o666);
     // The login screen's socket: its account's only (threat model T9).
@@ -2342,7 +2347,10 @@ fn main() {
                 let mut line = String::new();
                 let _ = BufReader::new(&s).read_line(&mut line);
                 let answer = match line.trim() {
-                    "before-sleep" => lock_all(&mut sessions),
+                    "before-sleep" => {
+                        wake_counts = vergence_dm::wakers::counts(usb);
+                        lock_all(&mut sessions)
+                    }
                     "greeter" if greeter_account.is_none() => format!("no {} account (tools/install.sh makes it)", paths::GREETER_USER),
                     // Not over someone's session: the login screen would take the screen
                     // from it (it once started over a running session by mistake).
@@ -2414,6 +2422,13 @@ fn main() {
             let has_session =
                 |u: u32| sessions.iter().any(|(x, _)| *x == u) || logins.values().any(|l| l.yes && l.uid == u);
             let others = |u: u32| sessions.iter().any(|(x, _)| *x != u) || logins.values().any(|l| l.yes && l.uid != u);
+            // Who may ask for sleep: root, the login screen with nobody logged in,
+            // and anyone with a session at the machine.
+            let at_machine = |u: u32| {
+                u == 0
+                    || (Some(u) == greeter_uid && !logins.values().any(|l| l.yes))
+                    || (u >= paths::MIN_UID && has_session(u))
+            };
             let who = uid.map(|u| user_name(u).unwrap_or_else(|| u.to_string())).unwrap_or_else(|| "?".into());
             // A screen's brightness (brightness milestone 1): for root and
             // anyone with a session here, as Sleep; the screen named by its
@@ -2468,12 +2483,50 @@ fn main() {
                             }
                         )
                     }
-                    word => match (vergence_dm::power::Power::from_word(word), uid) {
+                    // The lid opened (the server at the machine says): what was kept
+                    // from waking the machine may wake it again (wakers.rs).
+                    vergence_dm::power::LID_OPEN => {
+                        if !uid.is_some_and(at_machine) {
+                            "no: only someone logged in at this machine can do that".to_string()
+                        } else {
+                            for m in wake_muted.drain(..) {
+                                match vergence_dm::wakers::restore(usb, &m) {
+                                    Ok(true) => log(&format!("wake: {} ({}) may wake the machine again", m.id, m.name)),
+                                    Ok(false) => {}
+                                    Err(e) => log(&format!("wake: {} ({}): not given back: {e}", m.id, m.name)),
+                                }
+                            }
+                            "ok".to_string()
+                        }
+                    }
+                    word => match (
+                        vergence_dm::power::Power::from_word(if word == vergence_dm::power::LID_SLEEP {
+                            vergence_dm::power::Power::Sleep.word()
+                        } else {
+                            word
+                        }),
+                        uid,
+                    ) {
                         (None, _) | (_, None) => "no: not understood".to_string(),
                         (Some(p), Some(u)) => {
-                            let allowed = u == 0
-                                || (Some(u) == greeter_uid && !logins.values().any(|l| l.yes))
-                                || (u >= paths::MIN_UID && has_session(u));
+                            let allowed = at_machine(u);
+                            // Awake with the lid shut: whatever has signaled a waking since
+                            // the last sleep began woke it, and would again.
+                            if allowed && word == vergence_dm::power::LID_SLEEP {
+                                let now = vergence_dm::wakers::counts(usb);
+                                for m in vergence_dm::wakers::risen(&wake_counts, &now) {
+                                    match vergence_dm::wakers::mute(usb, &m) {
+                                        Ok(()) => {
+                                            log(&format!(
+                                                "wake: {} ({}) woke the machine with its lid shut; it cannot until the lid opens",
+                                                m.id, m.name
+                                            ));
+                                            wake_muted.push(m);
+                                        }
+                                        Err(e) => log(&format!("wake: {} ({}): still may wake it: {e}", m.id, m.name)),
+                                    }
+                                }
+                            }
                             if !allowed {
                                 log(&format!("power: {} for {who}: refused (no session here)", p.word()));
                                 "no: only someone logged in at this machine can do that".to_string()

@@ -2,6 +2,10 @@
 //! the login screen and for the people with a session at the machine. The
 //! request is one line on the power socket ("sleep", "restart",
 //! "shut-down"); the answer is one line, "ok" or "`no: <why>`".
+//!
+//! Two more lines are the server's, about a laptop's lid (wakers.rs): [`LID_SLEEP`], a
+//! sleep asked for because the machine is awake with its lid shut (vdm first takes the waking
+//! from whatever woke it), and [`LID_OPEN`], the lid opened (vdm gives it back).
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -49,11 +53,34 @@ impl Power {
     }
 }
 
+/// Sleep, for a machine awake with its lid shut.
+pub const LID_SLEEP: &str = "sleep-lid";
+/// The lid opened.
+pub const LID_OPEN: &str = "lid-open";
+
 /// Ask the running vdm (from the login screen or a session); its answer.
 pub fn ask(p: Power) -> Result<(), String> {
+    say(p.word())
+}
+
+/// Ask for sleep because the lid is shut. A vdm from before it knew the line (still running
+/// after an update) is asked for plain sleep.
+pub fn ask_lid_sleep() -> Result<(), String> {
+    match say(LID_SLEEP) {
+        Err(e) if e == "not understood" => ask(Power::Sleep),
+        answer => answer,
+    }
+}
+
+/// Tell vdm the lid opened.
+pub fn tell_lid_open() -> Result<(), String> {
+    say(LID_OPEN)
+}
+
+fn say(word: &str) -> Result<(), String> {
     let mut s = UnixStream::connect(crate::paths::POWER_SOCKET).map_err(|e| format!("vdm is not running ({e})"))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    s.write_all(format!("{}\n", p.word()).as_bytes()).map_err(|e| e.to_string())?;
+    s.write_all(format!("{word}\n").as_bytes()).map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(&s).read_line(&mut line).map_err(|e| e.to_string())?;
     match line.trim() {
@@ -72,5 +99,8 @@ mod tests {
             assert_eq!(Power::from_word(p.word()), Some(p));
         }
         assert_eq!(Power::from_word("halt"), None);
+        // The lid's lines are not powers of their own: vdm reads them first.
+        assert_eq!(Power::from_word(LID_SLEEP), None);
+        assert_eq!(Power::from_word(LID_OPEN), None);
     }
 }
