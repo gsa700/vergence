@@ -18,7 +18,7 @@
 //! after a few uses of the address field, and a few openings of the shield.
 
 use vergence_protocol::web::{Every, TrailInfo, WatchInfo};
-use vergence_scene::{Color, Point};
+use vergence_scene::{Color, Point, Rect};
 use vergence_widgets::{Align, Element, Length, Padding, Theme, column, drawing, label, panel, row, scroll, space};
 
 use crate::{BAR_H, Msg, TOOL};
@@ -647,14 +647,37 @@ fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
     column(items).spacing(10.0).width(Length::Fixed(CARD_W))
 }
 
+/// The page's ground washed with `from` at its top, fading to the page's own
+/// color three quarters of the way down: thin bands, each less than a level
+/// from the next (the toolkit draws no gradients).
+fn wash(from: Color) -> Element<Msg> {
+    drawing(move |scene, _, r, t: &Theme| {
+        const BAND: f32 = 4.0;
+        let reach = (r.h * 0.75).max(1.0);
+        let mut y = 0.0;
+        while y < reach {
+            let v = (y / reach).clamp(0.0, 1.0);
+            let k = v * v * (3.0 - 2.0 * v);
+            let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k).round() as u8;
+            let c = Color::rgb(m(from.r, t.page.r), m(from.g, t.page.g), m(from.b, t.page.b));
+            scene.fill(Rect::new(r.x, r.y + y, r.w, BAND.min(reach - y)), c);
+            y += BAND;
+        }
+    })
+    .width(Length::FILL)
+    .height(Length::FILL)
+}
+
 /// The start page over the window, its top under the glass (`top`: the
-/// bar's height; the toolbar's follows).
+/// bar's height; the toolbar's follows). `lit`: the color its ground is
+/// washed with from the top (Mood Lighting), or plain.
 pub fn start_page(
     report: &Report,
     watches: &WatchesView,
     trails: &TrailsView,
     hints: vergence_browser::Hints,
     top: f32,
+    lit: Option<Color>,
     t: &Theme,
 ) -> Element<Msg> {
     // Trails from the top of the page, in the wide column; the Privacy
@@ -680,10 +703,16 @@ pub fn start_page(
     .spacing(16.0)
     .width(Length::FILL)
     .height(Length::FILL);
+    // The gap under the bars is inside the wash, not a plain strip above it.
+    let content = column(vec![space().height(Length::Fixed(4.0)), content]).width(Length::FILL).height(Length::FILL);
+    let content = match lit {
+        Some(from) => vergence_widgets::stack(vec![wash(from), content]).width(Length::FILL).height(Length::FILL),
+        None => content,
+    };
     panel(content)
         .color(t.page)
         .radius(0.0)
-        .padding(Padding { top: top + BAR_H + 4.0, bottom: 0.0, left: 0.0, right: 0.0 })
+        .padding(Padding { top: top + BAR_H, bottom: 0.0, left: 0.0, right: 0.0 })
         .width(Length::FILL)
         .height(Length::FILL)
         .name("Start page")
