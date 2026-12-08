@@ -391,6 +391,8 @@ impl Server {
                 let now = stamps();
                 if now != state.settings.stamps {
                     state.settings.stamps = now;
+                    // Every program told (bus v64), so none looks on a timer of its own.
+                    state.bus_desktop_changed();
                     // Screens' scale and arrangement (displays.rs), when they changed.
                     let displays = crate::displays::load();
                     if displays != state.displays {

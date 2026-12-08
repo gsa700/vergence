@@ -220,6 +220,7 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
             return Ok(None);
         }
     };
+    crate::DESKTOP_TOLD.store(client.speaks(64), std::sync::atomic::Ordering::Relaxed);
     let (bar_by_server, request) = create_request(app, 1, 0, size);
     let created = client.request(|serial| {
         let mut r = request.clone();
@@ -670,6 +671,14 @@ impl<'a> Native<'a> {
     fn handle(&mut self, m: ServerMsg) -> io::Result<()> {
         let ev = match m {
             ServerMsg::Window(ev) => ev,
+            // The settings files were written (bus v64): each window's program told.
+            ServerMsg::DesktopChanged => {
+                let ids: Vec<u32> = self.windows.iter().map(|w| w.id).collect();
+                for id in ids {
+                    self.with_window(id, |app, w| app.desktop_changed(w))?;
+                }
+                return Ok(());
+            }
             // Asked whether the loop runs (Force Quit's "not responding"): it does.
             ServerMsg::Alive { serial } => {
                 self.client.send(&ClientMsg::Alive { serial }).map_err(client_error)?;

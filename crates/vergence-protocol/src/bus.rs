@@ -183,11 +183,17 @@
 //! in light style as in dark (what `Tint` tells in dark style alone, by the
 //! same switch and the same looks), for a program that colors something of
 //! its own with it. An older program is not sent it.
+//!
+//! Version 64: `ServerMsg::DesktopChanged`, the settings files
+//! (desktop.toml, settings.toml) were written: every program is told, so
+//! none has to look at their times on a timer of its own to follow the look
+//! (Mind the battery). It says only that they changed; a program reads them
+//! as it did.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 63;
+pub const VERSION: u32 = 64;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
@@ -829,6 +835,9 @@ pub enum ServerMsg {
         serial: u32,
         drives: Vec<DriveInfo>,
     },
+    /// The settings files (desktop.toml, settings.toml) were written (bus
+    /// v64): told to every program, which reads them as it did before.
+    DesktopChanged,
     /// A drive action done: where the drive or image is mounted (empty for an eject).
     DriveDone {
         serial: u32,
@@ -916,6 +925,7 @@ impl ServerMsg {
             | ServerMsg::TileClicked { .. }
             | ServerMsg::TileAction { .. }
             | ServerMsg::Agent { .. } => 58,
+            ServerMsg::DesktopChanged => 64,
         }
     }
 }
@@ -966,6 +976,7 @@ mod op {
     pub const DRIVES: u16 = 19;
     pub const DRIVE_DONE: u16 = 20;
     pub const SERVER_GPU_INFO: u16 = 21;
+    pub const DESKTOP_CHANGED: u16 = 22;
 }
 
 fn put_setting_value(e: &mut Encoder, v: &SettingValue) {
@@ -1345,6 +1356,7 @@ impl ServerMsg {
                 e.u32(*id).u32(*reason);
                 e
             }
+            ServerMsg::DesktopChanged => Encoder::frame(op::DESKTOP_CHANGED),
             ServerMsg::ActionInvoked { id, key } => {
                 let mut e = Encoder::frame(op::ACTION_INVOKED);
                 e.u32(*id).str(key);
@@ -1531,6 +1543,7 @@ impl ServerMsg {
             op::NOTIFIED => ServerMsg::Notified { serial: d.u32()?, id: d.u32()? },
             op::NOTIFICATION_CLOSED => ServerMsg::NotificationClosed { id: d.u32()?, reason: d.u32()? },
             op::ACTION_INVOKED => ServerMsg::ActionInvoked { id: d.u32()?, key: d.str()? },
+            op::DESKTOP_CHANGED => ServerMsg::DesktopChanged,
             op::ALIVE => ServerMsg::Alive { serial: d.u32()? },
             op::CARD_OPENED => ServerMsg::CardOpened { id: d.str()? },
             op::CARD_CLOSED => ServerMsg::CardClosed { id: d.str()? },
@@ -1879,6 +1892,7 @@ mod tests {
             ServerMsg::Notified { serial: 15, id: 3 },
             ServerMsg::NotificationClosed { id: 3, reason: 2 },
             ServerMsg::ActionInvoked { id: 3, key: "log".into() },
+            ServerMsg::DesktopChanged,
             ServerMsg::Inputs {
                 serial: 0,
                 devices: vec![

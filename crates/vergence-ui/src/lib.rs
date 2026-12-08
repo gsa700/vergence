@@ -557,6 +557,15 @@ enum Command {
     CaptureKeys(bool),
     Fullscreen(bool),
 }
+/// Whether the server tells this program when the settings files are written
+/// ([`App::desktop_changed`], bus v64): true once the native road is taken
+/// with a server that does. False on the Wayland road and with an older
+/// server, where a program that follows the settings looks at them itself.
+pub fn desktop_told() -> bool {
+    DESKTOP_TOLD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) static DESKTOP_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What a program may ask of its window while it handles input.
 #[derive(Default)]
@@ -1036,6 +1045,12 @@ pub trait App {
     /// while it is minimized or the session is locked, `true` again after.
     /// A window starts seen. On the native road only.
     fn seen(&mut self, _seen: bool, _window: &mut Window) {}
+
+    /// The settings files (desktop.toml, settings.toml) were written (bus
+    /// v64): what the program takes from them is read again. Told to each
+    /// of its windows; where [`desktop_told`] is false nothing tells, and a
+    /// program looks for itself as before.
+    fn desktop_changed(&mut self, _window: &mut Window) {}
 
     /// A drag is over the window at (x, y) with these kinds: what a drop
     /// would do ([`DROP_NONE`], [`DROP_COPY`], [`DROP_MOVE`]).

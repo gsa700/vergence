@@ -824,6 +824,15 @@ impl Server {
         self.bus_send(client, ServerMsg::ActionInvoked { id, key: key.into() });
     }
 
+    /// The settings files were written (settings.rs): every program is
+    /// told (one that speaks an older bus is sent nothing).
+    pub fn bus_desktop_changed(&mut self) {
+        let ids: Vec<u32> = self.bus.clients.keys().copied().collect();
+        for id in ids {
+            self.bus_send(id, ServerMsg::DesktopChanged);
+        }
+    }
+
     /// Settings changed (settings.rs): subscribers get the changed ones.
     pub fn bus_settings_changed(&mut self, changed: &[vergence_protocol::bus::Setting]) {
         let ids: Vec<u32> =
