@@ -19,7 +19,7 @@ is not tested now (its code paths remain; a port is welcome).
   Left: the desk login taking the monitorless session onto the monitors,
   and full screen for every app (proposed).
 
-**Since v0.5.0** (lab builds 0.5.1pre1 to pre25, toward the next release):
+**Since v0.5.0** (lab builds 0.5.1pre1 to pre39, toward the next release):
 
 - **Performance** (performance milestone 1, steps 1-3, measured on a
   Raspberry Pi 5 at 4K): the pointer on the display's cursor plane (moving
@@ -107,6 +107,17 @@ is not tested now (its code paths remain; a port is welcome).
   with ZFS pools.
 - **Brightness** (brightness milestone 1): panels through vdm, external
   screens over DDC/CI, the brightness keys and a Display tile.
+- **A laptop's lid and battery:** a laptop awake with its lid shut and no
+  other screen is put back to sleep, and what woke it (a USB device) cannot
+  again until the lid opens; on the battery, a card at 10 %, one that stays
+  at 7 %, and at 5 % a count of a minute, then a shut down (or sleep, or
+  nothing: `[energy.battery] critical`).
+- **Bluetooth** (steps 1 and 2): Settings > Bluetooth turns the radio on or
+  off, and pairs, connects and forgets devices through BlueZ, a pairing's
+  question asked in the page. Pairing is root's on the system bus (BlueZ's
+  own policy lets any local account pair a keyboard): vdm's helper does it
+  for the people at the machine. Sound to a paired speaker is PipeWire's.
+  By hand so far: a speaker and a mouse; no pairing question yet.
 - **Security passes** on the web service and on the rest of Vergence:
   Wi-Fi through vdm-wifi, Remote connections asked about at the desk,
   agent grants tied to a key, downloads marked with where they came from.
