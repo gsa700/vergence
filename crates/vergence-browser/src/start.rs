@@ -47,6 +47,26 @@ pub struct Report<'a> {
     /// Turned on from this card since the start page was opened: the
     /// filters' line is shown once they are ready.
     pub just_on: bool,
+    /// Folded away: its name alone.
+    pub hidden: bool,
+}
+
+/// The start page's parts, each folded away or shown as the person left it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Changes,
+    Trails,
+    Report,
+}
+
+/// Hide (or Show) beside a part's name.
+fn fold(section: Section, hidden: bool, what: &str, t: &Theme) -> Element<Msg> {
+    let word = if hidden { "Show" } else { "Hide" };
+    vergence_widgets::button(label(word).color(t.accent).size(t.text_size - 1.0))
+        .look(vergence_widgets::ButtonLook::Plain)
+        .padding(Padding::hv(2.0, 6.0))
+        .name(format!("{word} {what}"))
+        .on_press(Msg::Fold(section))
 }
 
 /// "412 ads and trackers blocked this week".
@@ -89,8 +109,16 @@ fn search_hint(t: &Theme) -> Element<Msg> {
 fn privacy_card(report: &Report, t: &Theme) -> Element<Msg> {
     let p = report.protection;
     let on = p.is_some_and(|p| p.on);
-    let mut lines = vec![label("Privacy Report").weight(600)];
-    if p.is_none() {
+    let mut lines = vec![
+        row(vec![
+            label("Privacy Report").weight(600).width(Length::FILL),
+            fold(Section::Report, report.hidden, "the Privacy Report", t),
+        ])
+        .align(Align::Center)
+        .width(Length::FILL),
+    ];
+    if report.hidden {
+    } else if p.is_none() {
         lines.push(label("Asking the web service…").color(t.dim));
     } else if !on {
         lines.push(label("Protection is off. Ads and trackers can follow you.").wrap().width(Length::FILL));
@@ -154,7 +182,7 @@ fn privacy_card(report: &Report, t: &Theme) -> Element<Msg> {
 /// shield's middle.
 fn report_column(report: &Report, arrow: bool, t: &Theme) -> Element<Msg> {
     let mut items = Vec::new();
-    if arrow {
+    if arrow && !report.hidden {
         items.push(
             row(vec![
                 space().width(Length::FILL),
@@ -178,11 +206,39 @@ pub struct TrailsView<'a> {
     pub found: Option<&'a [TrailInfo]>,
     /// The trail being renamed, and the name typed so far.
     pub renaming: Option<(u64, &'a str)>,
+    /// Folded away; else the most open ones shown (fewer where the window
+    /// is short: as many as fit in `room` points), or all of them.
+    pub hidden: bool,
+    pub most: usize,
+    pub all: bool,
+    pub room: f32,
 }
 
-/// The most open trails shown, and pages of one.
-const TRAILS_SHOWN: usize = 12;
+/// The most pages of a trail shown.
 const PAGES_SHOWN: usize = 5;
+
+/// About how tall a trail's card is (points): its name, its pages' lines and
+/// its last line, for counting how many fit.
+fn card_height(tr: &TrailInfo) -> f32 {
+    let earlier = tr.pages.len() > PAGES_SHOWN;
+    let lines = tr.pages.len().min(PAGES_SHOWN) + usize::from(earlier);
+    84.0 + 28.0 * lines as f32
+}
+
+/// How many of `open` the start page shows: as many as fit in `room` (one
+/// at least), `most` at most.
+fn trails_fitting(open: &[TrailInfo], most: usize, room: f32) -> usize {
+    let mut used = 0.0;
+    let mut n = 0;
+    for tr in open.iter().take(most.max(1)) {
+        used += card_height(tr) + 10.0;
+        if n > 0 && used > room {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
 
 /// The width of the trails' column.
 const TRAILS_W: f32 = 560.0;
@@ -257,6 +313,7 @@ fn trail_card(tr: &TrailInfo, renaming: Option<&str>, t: &Theme) -> Element<Msg>
         // A link: the trail resumed at this page.
         let l: Element<Msg> = vergence_widgets::button(l)
             .look(vergence_widgets::ButtonLook::Plain)
+            .padding(Padding::hv(2.0, 6.0))
             .name(format!("Go to {words} in {}{}", tr.name, if here { ", where it was left" } else { "" }))
             .on_press(Msg::ResumeAt(id, uri.clone()))
             .width(Length::FILL);
@@ -286,7 +343,17 @@ fn trail_card(tr: &TrailInfo, renaming: Option<&str>, t: &Theme) -> Element<Msg>
 
 /// The Trails column: the open trails, then the closed ones found by words.
 fn trails_section(v: &TrailsView, t: &Theme) -> Element<Msg> {
-    let mut items = vec![label("Trails").weight(600).size(t.text_size + 3.0)];
+    let mut items = vec![
+        row(vec![
+            label("Trails").weight(600).size(t.text_size + 3.0).width(Length::FILL),
+            fold(Section::Trails, v.hidden, "Trails", t),
+        ])
+        .align(Align::Center)
+        .width(Length::FILL),
+    ];
+    if v.hidden {
+        return column(items).spacing(10.0).width(Length::Fixed(TRAILS_W));
+    }
     match v.open {
         None => {}
         Some([]) => items.push(
@@ -299,9 +366,23 @@ fn trails_section(v: &TrailsView, t: &Theme) -> Element<Msg> {
             .width(Length::FILL),
         ),
         Some(open) => {
-            for tr in open.iter().take(TRAILS_SHOWN) {
+            let fitting = trails_fitting(open, v.most, v.room);
+            for tr in open.iter().take(if v.all { open.len() } else { fitting }) {
                 let renaming = v.renaming.filter(|(id, _)| *id == tr.id).map(|(_, text)| text);
                 items.push(trail_card(tr, renaming, t));
+            }
+            if open.len() > fitting {
+                let words = if v.all { "Show fewer".to_string() } else { format!("Show all {} trails", open.len()) };
+                items.push(
+                    row(vec![
+                        space().width(Length::FILL),
+                        vergence_widgets::button(label(words.clone()).color(t.accent))
+                            .look(vergence_widgets::ButtonLook::Plain)
+                            .name(words)
+                            .on_press(Msg::AllTrails),
+                    ])
+                    .width(Length::FILL),
+                );
             }
         }
     }
@@ -348,6 +429,8 @@ fn trails_section(v: &TrailsView, t: &Theme) -> Element<Msg> {
 pub struct WatchesView<'a> {
     /// Every watch as last told (none yet: not told).
     pub watches: Option<&'a [WatchInfo]>,
+    /// Folded away: its name alone.
+    pub hidden: bool,
     /// The list of every watch, with its settings, is open.
     pub list_open: bool,
 }
@@ -432,18 +515,11 @@ fn watch_row(w: &WatchInfo, t: &Theme) -> Element<Msg> {
     } else {
         format!("Read {}.", crate::settings::when_words(w.checked))
     };
+    // In the narrow column beside the trails: its name, then how often it is
+    // read and whether a change is notified, then when it was last read.
     column(vec![
         row(vec![
             label(watch_name(w)).elide().width(Length::FILL),
-            vergence_widgets::choice(every, Some(at), move |i| {
-                Msg::SetWatch(id, [Every::Hour, Every::Day, Every::Week][i.min(2)], notify)
-            })
-            .name(format!("How often {} is read", watch_name(w)))
-            .width(Length::Fixed(100.0)),
-            vergence_widgets::switch(w.notify, move |on| {
-                Msg::SetWatch(id, [Every::Hour, Every::Day, Every::Week][at], on)
-            })
-            .name(format!("Notify when {} changes", watch_name(w))),
             vergence_widgets::button(label("Unwatch").size(small))
                 .name(format!("Unwatch {}", watch_name(w)))
                 .on_press(Msg::Unwatch(id)),
@@ -451,14 +527,30 @@ fn watch_row(w: &WatchInfo, t: &Theme) -> Element<Msg> {
         .spacing(10.0)
         .align(Align::Center)
         .width(Length::FILL),
+        row(vec![
+            vergence_widgets::choice(every, Some(at), move |i| {
+                Msg::SetWatch(id, [Every::Hour, Every::Day, Every::Week][i.min(2)], notify)
+            })
+            .name(format!("How often {} is read", watch_name(w)))
+            .width(Length::Fixed(100.0)),
+            space().width(Length::FILL),
+            label("Notify").size(small).color(t.dim),
+            vergence_widgets::switch(w.notify, move |on| {
+                Msg::SetWatch(id, [Every::Hour, Every::Day, Every::Week][at], on)
+            })
+            .name(format!("Notify when {} changes", watch_name(w))),
+        ])
+        .spacing(10.0)
+        .align(Align::Center)
+        .width(Length::FILL),
         label(state).size(small).color(t.dim).elide().width(Length::FILL),
     ])
-    .spacing(2.0)
+    .spacing(4.0)
     .width(Length::FILL)
 }
 
-/// The What changed column: the changes not yet looked at, then the
-/// watches themselves (opened on asking).
+/// What changed, in the narrow column: the changes not yet looked at, then
+/// the watches themselves (listed until hidden).
 fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
     let Some(watches) = v.watches else { return space().height(Length::Fixed(0.0)) };
     let mut head = vec![label("What changed").weight(600).size(t.text_size + 3.0).width(Length::FILL)];
@@ -470,7 +562,14 @@ fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
                 .on_press(Msg::CheckNow),
         );
     }
+    if !watches.is_empty() && v.hidden {
+        head.pop();
+    }
+    head.push(fold(Section::Changes, v.hidden, "What changed", t));
     let mut items = vec![row(head).spacing(10.0).align(Align::Center).width(Length::FILL)];
+    if v.hidden {
+        return column(items).spacing(10.0).width(Length::Fixed(CARD_W));
+    }
     if watches.is_empty() {
         items.push(
             label(
@@ -481,7 +580,7 @@ fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
             .wrap()
             .width(Length::FILL),
         );
-        return column(items).spacing(10.0).width(Length::Fixed(TRAILS_W));
+        return column(items).spacing(10.0).width(Length::Fixed(CARD_W));
     }
     let new: Vec<&WatchInfo> = watches.iter().filter(|w| !w.seen && w.changed > 0).collect();
     if new.is_empty() {
@@ -509,7 +608,7 @@ fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
             items.push(watch_row(w, t));
         }
     }
-    column(items).spacing(10.0).width(Length::Fixed(TRAILS_W))
+    column(items).spacing(10.0).width(Length::Fixed(CARD_W))
 }
 
 /// The start page over the window, its top under the glass (`top`: the
@@ -522,16 +621,24 @@ pub fn start_page(
     top: f32,
     t: &Theme,
 ) -> Element<Msg> {
+    // Trails from the top of the page, in the wide column; the Privacy
+    // Report and What changed beside them, in the narrow one.
     let mut left = Vec::new();
     if hints.search_hint() {
         left.push(search_hint(t));
     }
-    left.push(row(vec![space().width(Length::Fixed(FIELD_X + 4.0)), changes_section(watches, t)]));
     left.push(row(vec![space().width(Length::Fixed(FIELD_X + 4.0)), trails_section(trails, t)]));
     left.push(space().height(Length::Fixed(24.0)));
+    let right = column(vec![
+        report_column(report, hints.shield_arrow(), t),
+        changes_section(watches, t),
+        space().height(Length::Fixed(24.0)),
+    ])
+    .spacing(20.0)
+    .width(Length::Fixed(CARD_W));
     let content = row(vec![
         scroll(column(left).spacing(20.0).width(Length::FILL)),
-        column(vec![report_column(report, hints.shield_arrow(), t)]).height(Length::FILL),
+        scroll(right).width(Length::Fixed(CARD_W)).height(Length::FILL),
         space().width(Length::Fixed(10.0)),
     ])
     .spacing(16.0)
@@ -544,4 +651,34 @@ pub fn start_page(
         .width(Length::FILL)
         .height(Length::FILL)
         .name("Start page")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trail(pages: usize) -> TrailInfo {
+        TrailInfo {
+            id: 1,
+            name: "a trail".into(),
+            pages: (0..pages).map(|i| (format!("https://example.org/{i}"), format!("page {i}"))).collect(),
+            last: 0,
+            branched: Vec::new(),
+            updated: 0,
+            closed: false,
+        }
+    }
+
+    #[test]
+    fn as_many_trails_as_fit_one_at_least_the_most_at_most() {
+        // One page: 112 points and 10 between; five or more: 224 or 252.
+        let short: Vec<TrailInfo> = (0..8).map(|_| trail(1)).collect();
+        assert_eq!(trails_fitting(&short, 6, 2000.0), 6, "room for all: the most");
+        assert_eq!(trails_fitting(&short, 6, 400.0), 3, "a short window: those that fit");
+        assert_eq!(trails_fitting(&short, 6, 10.0), 1, "never none");
+        assert_eq!(trails_fitting(&short[..2], 6, 2000.0), 2, "no more than there are");
+        let long: Vec<TrailInfo> = (0..4).map(|_| trail(9)).collect();
+        assert_eq!(trails_fitting(&long, 6, 600.0), 2, "taller cards, fewer");
+        assert_eq!(trails_fitting(&[], 6, 600.0), 0);
+    }
 }

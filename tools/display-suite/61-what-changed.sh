@@ -47,6 +47,7 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
     tree() { vctl tree | sed -n '/vergence-browser/,$p'; }
     has() { i=0; while ! tree | grep -q "$1" && [ $i -lt ${2:-100} ]; do sleep 0.1; i=$((i + 1)); done; tree | grep -q "$1"; }
+    gone() { i=0; while tree | grep -q "$1" && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done; ! tree | grep -q "$1"; }
     node() { tree | grep -E "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
     w() { nav_line | cut -d' ' -f1; }
 
@@ -88,8 +89,16 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl key ctrl+t >/dev/null
     check "$(yes_if 'has "Nothing new since you last looked."')" "looked at: nothing new on the next start page"
 
-    vctl act "$(w)" "$(node 'button "Show watched pages"')" press >/dev/null
+    # The watched pages are listed as it comes (Hide folds the list away).
     check "$(yes_if 'has "choice \"How often Suite Shop"')" "the list: how often each is read"
+    # The whole part folds away, and that is kept; Show brings it back.
+    prefs=$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-prefs
+    vctl act "$(w)" "$(node 'button "Hide What changed"')" press >/dev/null
+    check "$(yes_if 'gone "choice \"How often Suite Shop"')" "Hide: What changed folded away"
+    check "$(yes_if "grep -q '^start-hide changes' '$prefs'")" "and kept so"
+    vctl act "$(w)" "$(node 'button "Show What changed"')" press >/dev/null
+    check "$(yes_if 'has "choice \"How often Suite Shop"')" "Show: there again"
+    check "$(yes_if "! grep -q '^start-hide changes' '$prefs'")" "and that kept too"
     vctl act "$(w)" "$(node 'button "Unwatch Suite Shop')" press >/dev/null
     check "$(yes_if 'has "Watch a page from the menu"')" "Unwatch: nothing watched again"
     kill $srv 2>/dev/null

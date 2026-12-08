@@ -118,6 +118,10 @@ enum Msg {
     ReportSites,
     /// A trail resumed in the front tab, closed, renamed (begun, typed,
     /// done); the words closed trails are found by.
+    /// A part of the start page folded away, or shown again; every open
+    /// trail shown, or the most it shows again.
+    Fold(start::Section),
+    AllTrails,
     Resume(u64),
     /// A trail resumed at one of its pages (its address).
     ResumeAt(u64, String),
@@ -413,7 +417,9 @@ struct Navigate {
     /// Each site's zoom, and whether zooming grows the text alone.
     zooms: Zooms,
     /// The start page's list of every watch is open.
-    watch_list: bool,
+    /// Every open trail shown on the start page, past the most it shows
+    /// (Show all; this window, until Show fewer).
+    all_trails: bool,
     /// The trail being renamed and the name typed; the field takes the
     /// keyboard when it opens.
     renaming: Option<(u64, String)>,
@@ -474,7 +480,7 @@ impl Navigate {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| Hints::parse(&t))
                 .unwrap_or_default(),
-            watch_list: false,
+            all_trails: false,
             zooms: zoom_path()
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| Zooms::parse(&t))
@@ -489,6 +495,7 @@ impl Navigate {
             l.bookmarks_bar = n.prefs.bookmarks_bar;
             (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site) =
                 (n.prefs.page_color, n.prefs.page_color_level, n.prefs.page_color_transition, n.prefs.page_color_site);
+            l.trails_shown = n.prefs.trails_shown;
         }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -795,6 +802,17 @@ impl Navigate {
                 }
                 false
             }
+            settings::Ask::TrailsShown(n) => {
+                self.prefs.trails_shown = (*n).clamp(1, 50);
+                self.all_trails = false;
+                self.save_prefs();
+                let mut l = self.link.borrow_mut();
+                l.trails_shown = self.prefs.trails_shown;
+                if let Some(w) = &l.settings {
+                    w.wake();
+                }
+                false
+            }
             settings::Ask::BookmarksBar(m) => {
                 self.prefs.bookmarks_bar = *m;
                 if let Some(p) = prefs_path() {
@@ -837,7 +855,8 @@ impl Navigate {
                     | settings::Ask::PageColor(_)
                     | settings::Ask::PageColorLevel(_)
                     | settings::Ask::PageColorTransition(_)
-                    | settings::Ask::PageColorSite(_) => {}
+                    | settings::Ask::PageColorSite(_)
+                    | settings::Ask::TrailsShown(_) => {}
                 }
             }
         }
@@ -2033,6 +2052,15 @@ fn source_path(uri: &str, taken: &[std::path::PathBuf]) -> Option<std::path::Pat
 }
 
 /// Where Navigate keeps its own choices.
+impl Navigate {
+    /// Navigate's choices kept (navigate-prefs).
+    fn save_prefs(&self) {
+        if let Some(p) = prefs_path() {
+            let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
+        }
+    }
+}
+
 fn prefs_path() -> Option<std::path::PathBuf> {
     vergence_widgets::session::state_dir().map(|d| d.join("navigate-prefs"))
 }
@@ -2721,7 +2749,20 @@ impl Navigate {
             Msg::Unwatch(id) => web.iter().for_each(|w| w.unwatch(id)),
             Msg::CheckNow => web.iter().for_each(WebView::check_watches),
             Msg::ZoomReset => self.zoom_front(None),
-            Msg::WatchList => self.watch_list = !self.watch_list,
+            Msg::WatchList => {
+                self.prefs.watch_list = !self.prefs.watch_list;
+                self.save_prefs();
+            }
+            Msg::Fold(section) => {
+                let hidden = match section {
+                    start::Section::Changes => &mut self.prefs.hide_changes,
+                    start::Section::Trails => &mut self.prefs.hide_trails,
+                    start::Section::Report => &mut self.prefs.hide_report,
+                };
+                *hidden = !*hidden;
+                self.save_prefs();
+            }
+            Msg::AllTrails => self.all_trails = !self.all_trails,
             Msg::CloseNote(id) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                     tab.note = None;
@@ -3213,15 +3254,26 @@ impl Program for Navigate {
                     blocked: blocked.as_ref(),
                     sites_open: self.sites_open,
                     just_on: self.just_on,
+                    hidden: self.prefs.hide_report,
                 };
                 let found = facts.found_trails.as_ref().filter(|(q, _)| *q == self.trail_query.trim());
-                let watches = start::WatchesView { watches: facts.watches.as_deref(), list_open: self.watch_list };
+                let watches = start::WatchesView {
+                    watches: facts.watches.as_deref(),
+                    list_open: self.prefs.watch_list,
+                    hidden: self.prefs.hide_changes,
+                };
                 let trails = start::TrailsView {
                     open: facts.trails.as_ref().map(|(open, _)| open.as_slice()),
                     closed: facts.trails.as_ref().map_or(0, |(_, closed)| *closed),
                     query: &self.trail_query,
                     found: found.map(|(_, f)| f.as_slice()),
                     renaming: self.renaming.as_ref().map(|(id, text)| (*id, text.as_str())),
+                    hidden: self.prefs.hide_trails,
+                    most: self.prefs.trails_shown as usize,
+                    all: self.all_trails,
+                    // Under the toolbar, the section's name and the line
+                    // under the cards, to the window's foot.
+                    room: self.size.1 - (t.top + self.glass_h()) - 110.0,
                 };
                 start::start_page(&report, &watches, &trails, self.hints, t.top + self.glass_h() - BAR_H, t)
             }
