@@ -11,3 +11,11 @@ publish.workspace = true
 # itself is a system daemon we do not link (docs/borrowed-review.md).
 [dependencies]
 vergence-dbus.workspace = true
+# The helper's socket, who connected to it, and vdm's word on who is at the
+# machine (helper.rs).
+vergence-dm.workspace = true
+
+# Root's, started and kept by vdm (helper.rs).
+[[bin]]
+name = "vdm-bluetooth"
+path = "src/bin/vdm-bluetooth.rs"

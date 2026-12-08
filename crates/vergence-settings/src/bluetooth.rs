@@ -7,8 +7,10 @@
 // changed. Shown only where the machine has a Bluetooth radio.
 //
 // The devices: BlueZ's, through vergence-bluetooth. While the page is open
-// (and only then) a thread holds the conversation with bluetoothd, with our
-// pairing agent on it, and looks for devices in range; leaving the page ends
+// (and only then) root's vdm-bluetooth holds a conversation with bluetoothd
+// for this page (pairing is root's on the system bus, and the helper does it
+// only for someone at the machine), with our pairing agent on it, and looks
+// for devices in range; a thread here passes commands and events; leaving the page ends
 // it, so nothing scans and nothing answers pairing questions behind the
 // person's back. "My devices" are the paired ones (Connect, Disconnect,
 // Forget); "Nearby devices" are those in range that say a name (Pair). A
@@ -80,9 +82,9 @@ impl App {
         }
         let (tx, rx) = channel();
         let mail = self.mail.clone();
-        let started = std::thread::Builder::new()
-            .name("bluetooth".into())
-            .spawn(move || vergence_bluetooth::run(rx, |e| mail.send(Message::Bluetooth(BluetoothMsg::Event(e)))));
+        let started = std::thread::Builder::new().name("bluetooth".into()).spawn(move || {
+            vergence_bluetooth::helper::through_vdm(rx, |e| mail.send(Message::Bluetooth(BluetoothMsg::Event(e))))
+        });
         if started.is_ok() {
             let _ = tx.send(Command::Scan(true));
             self.bt = Devices { tx: Some(tx), ..Default::default() };

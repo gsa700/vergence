@@ -42,6 +42,14 @@ pub const WIFI_UP_DIR: &str = "/run/vdm/wifi-up";
 #[cfg(not(target_os = "linux"))]
 pub const WIFI_UP_DIR: &str = "/var/run/vdm/wifi-up";
 
+/// vdm-bluetooth's socket (vergence-bluetooth's helper.rs): BlueZ asked for
+/// the people at the machine. Any local account may connect; the helper
+/// decides by who it is, on vdm's word.
+#[cfg(target_os = "linux")]
+pub const BLUETOOTH_SOCKET: &str = "/run/vdm/bluetooth";
+#[cfg(not(target_os = "linux"))]
+pub const BLUETOOTH_SOCKET: &str = "/var/run/vdm/bluetooth";
+
 /// The PAM service the elevation prompt's check runs.
 pub const ELEVATE_SERVICE: &str = "vdm-elevate";
 

@@ -318,7 +318,8 @@ mounts drives on Linux too, if udisks ever stands in the way.
 Pairs, connects and remembers Bluetooth devices (Bluetooth, step 2). Not
 linked or shipped: vergence-bluetooth talks to it on the system bus with our
 own D-Bus client, and our pairing agent answers its questions from the
-settings app's Bluetooth page, only while that page is open. The daemon
+settings app's Bluetooth page, only while that page is open (through root's
+vdm-bluetooth: see who may use it, below). The daemon
 holds the link keys and hands mice and keyboards to the kernel's input
 layer, so a paired one works at the login screen. PipeWire reaches paired
 headphones through its own BlueZ plugin (libspa-bluetooth), also not ours.
@@ -328,17 +329,41 @@ Why borrowed: our own would be HCI, L2CAP, the Security Manager's pairing
 and keys, GATT, the HID profile, and for sound A2DP with its codecs: months
 of protocol work where a mistake is a security hole.
 
-Review, and before this is called done, **who may use it**: BlueZ's D-Bus
-policy as shipped lets any local account call it, one logged in over the
-network as well as the person at the machine, and a keyboard paired by
-anyone types into the session on the screen. Wi-Fi had the same shape
-(wpa_supplicant's socket open to a group) and got a root helper that passes
-on only what Vergence sends (vdm-wifi). To decide: a D-Bus policy of ours
-that narrows `org.bluez` to the people at the machine, or a helper kept by
-vdm as Wi-Fi's is. Also to look at: what a device's own strings can reach
-(its name is cut and cleaned in vergence-bluetooth before it is shown), and
-whether the agent should refuse `AuthorizeService` from a trusted device
-while the page is open.
+Who may use it: BlueZ's D-Bus policy as shipped lets any local account call
+it, one logged in over the network as well as the person at the machine, and
+a keyboard paired by anyone types into the session on the screen. Wi-Fi had
+the same shape (wpa_supplicant's socket open to a group) and got a root
+helper (vdm-wifi); Bluetooth has the same answer in two parts:
+
+- **Our D-Bus policy** (tools/linux/vergence-bluetooth.conf, installed in
+  /etc/dbus-1/system.d so that it is read after BlueZ's) leaves to root:
+  the agent manager, everything of an adapter (looking for devices,
+  forgetting one, its filter), a device's `Pair` and `CancelPairing`, the
+  admin policy, and setting an adapter's properties (Discoverable,
+  Pairable, Powered).
+- **vdm-bluetooth** (vergence-bluetooth's helper.rs), root's and kept by
+  vdm, does those for an account vdm says has a session at the machine. The
+  settings app sends it only Vergence's commands, each on a device's path
+  (wire.rs); the conversation with BlueZ, the looking and the pairing agent
+  last only while the page is open.
+
+Left open to every account, because the session's sound service calls them
+as the person (PipeWire's BlueZ plugin): reading BlueZ's objects, the media
+and profile interfaces, a device's `Connect` and `Disconnect`, and setting a
+device's or a transport's properties (the volume). What that leaves: any
+local account can connect or disconnect a device already paired, mark one
+trusted or blocked, and offer a sound endpoint. None of it pairs anything.
+Members of the system's `bluetooth` group keep everything, as BlueZ's own
+policy gives it: nobody is put in it by Vergence.
+
+The cost: another desktop on the same machine that pairs devices as the
+person (GNOME's or KDE's Bluetooth panel) is refused; `bluetoothctl` works
+as root.
+
+Review: a real pairing question of each kind (compare digits, type a code,
+a PIN) on hardware; whether the agent should refuse `AuthorizeService` from
+a trusted device while the page is open; and the policy again when BlueZ
+adds an interface.
 
 ### Fonts and themes from the system
 

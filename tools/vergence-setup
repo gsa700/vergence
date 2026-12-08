@@ -227,9 +227,10 @@ steps() {
 
     # ---- Bluetooth devices (Linux with runit; BlueZ's daemon) ----
     # Settings pairs and connects devices through bluetoothd on the system
-    # bus (vergence-bluetooth). It is enabled only where the machine has a
-    # Bluetooth radio; the radio's own switch (Settings > Bluetooth) needs
-    # nothing of this.
+    # bus (vergence-bluetooth; vdm's helper asks it for the people at the
+    # machine, and Vergence's D-Bus policy leaves pairing to root). It is
+    # enabled only where the machine has a Bluetooth radio; the radio's own
+    # switch (Settings > Bluetooth) needs nothing of this.
     if [ -n "$runit" ]; then
         radio=
         for d in /sys/class/rfkill/*; do

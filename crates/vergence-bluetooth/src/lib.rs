@@ -15,16 +15,24 @@
 //!   are taken as they come.
 //! - [`Prompt`] and [`Answer`]: a pairing question for the person, and what they said.
 //!
-//! Used by the settings app's Bluetooth page, and only while that page is open: there is no
+//! Used for the settings app's Bluetooth page, and only while that page is open: there is no
 //! agent otherwise, so a device that asks to pair when nobody is looking is refused by BlueZ.
 //!
-//! Start reading: [`parse`], then [`run`], then [`agent`].
+//! Who runs it: root's vdm-bluetooth ([`helper`]), for the people at the machine. Pairing, the
+//! agent, looking for devices and forgetting them are root's alone under Vergence's D-Bus
+//! policy (BlueZ's own lets any local account, one logged in over the network too, pair a
+//! keyboard that then types into the session on the screen). The page runs
+//! [`helper::through_vdm`] instead, the same [`Command`]s and [`Event`]s as lines ([`wire`]).
+//!
+//! Start reading: [`parse`], then [`run`], then [`agent`], then [`helper`].
 //!
 //! Rules: everything BlueZ sends is untrusted (a device chooses its own name: it is cut to
 //! [`NAME_MOST`] characters and its control characters dropped before anyone sees it). No
 //! timer while nothing is asked: the thread waits on the bus.
 
 pub mod agent;
+pub mod helper;
+pub mod wire;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -270,6 +278,12 @@ pub enum Problem {
     NoDaemon,
     /// The conversation broke off.
     Lost(String),
+    /// vdm's helper, which asks BlueZ for the people at the machine, could not be reached.
+    NoHelper(String),
+    /// The helper will not ask for this account: it has no session at the machine.
+    Refused,
+    /// The helper has as many conversations as it takes at once.
+    Busy,
 }
 
 impl Problem {
@@ -282,6 +296,18 @@ impl Problem {
                 "Devices are paired and connected by the system's Bluetooth service (BlueZ's bluetoothd). Install it, or turn its service on, to see them here.".into(),
             ),
             Problem::Lost(e) => ("The Bluetooth service stopped answering".into(), format!("{e}. Open this page again to try once more.")),
+            Problem::NoHelper(e) => (
+                "Bluetooth devices cannot be set up here".into(),
+                format!("Vergence's login service (vdm) pairs and connects devices for the people at this computer, and its Bluetooth helper could not be reached ({e})."),
+            ),
+            Problem::Refused => (
+                "Bluetooth devices cannot be set up from here".into(),
+                "Only someone logged in at this computer can pair, connect or forget its Bluetooth devices.".into(),
+            ),
+            Problem::Busy => (
+                "Bluetooth devices are being set up elsewhere".into(),
+                "Too many settings windows have this page open. Close one, then open this page again.".into(),
+            ),
         }
     }
 }

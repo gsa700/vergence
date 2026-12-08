@@ -1666,8 +1666,10 @@ fn lock_all(sessions: &mut Vec<(u32, UnixStream)>) -> String {
 /// log out failed to start.
 static SERVER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
-/// A helper vdm keeps running: vdm-wifi.
+/// A helper vdm keeps running: vdm-wifi, vdm-bluetooth.
 struct KeptChild {
+    /// Its file's name in libexec/vergence.
+    name: &'static str,
     pid: c_int,
     next: std::time::Instant,
     quick: u32,
@@ -1675,15 +1677,19 @@ struct KeptChild {
 }
 
 impl KeptChild {
-    /// libexec/vergence/vdm-wifi beside vdm's prefix (sbin or bin).
-    fn program() -> Option<std::path::PathBuf> {
+    fn new(name: &'static str) -> KeptChild {
+        KeptChild { name, pid: 0, next: std::time::Instant::now(), quick: 0, started: std::time::Instant::now() }
+    }
+
+    /// libexec/vergence/<name> beside vdm's prefix (sbin or bin).
+    fn program(&self) -> Option<std::path::PathBuf> {
         let exe = std::env::current_exe().ok()?;
-        let p = exe.parent()?.parent()?.join("libexec/vergence/vdm-wifi");
+        let p = exe.parent()?.parent()?.join("libexec/vergence").join(self.name);
         p.is_file().then_some(p)
     }
 
     fn start(&mut self) {
-        let Some(program) = Self::program() else {
+        let Some(program) = self.program() else {
             // Not installed: looked for again in a minute.
             self.next = std::time::Instant::now() + Duration::from_secs(60);
             return;
@@ -1696,7 +1702,7 @@ impl KeptChild {
                 std::mem::forget(child);
             }
             Err(e) => {
-                log(&format!("vdm-wifi: could not start: {e}"));
+                log(&format!("{}: could not start: {e}", self.name));
                 self.next = std::time::Instant::now() + Duration::from_secs(60);
             }
         }
@@ -1706,7 +1712,7 @@ impl KeptChild {
         self.pid = 0;
         self.quick = if self.started.elapsed() < Duration::from_secs(30) { self.quick + 1 } else { 0 };
         let pause = 1u64 << self.quick.min(8);
-        log(&format!("vdm-wifi ended (status {status:#x}); started again in {pause} s"));
+        log(&format!("{} ended (status {status:#x}); started again in {pause} s", self.name));
         self.next = std::time::Instant::now() + Duration::from_secs(pause);
     }
 }
@@ -1938,8 +1944,12 @@ fn main() {
     // vdm-wifi (vergence_dm::wifi): wpa_supplicant's sockets with only
     // Vergence's commands passed on; started now, again if it ends (after
     // a pause that grows while it keeps ending).
-    let mut wifi_run =
-        KeptChild { pid: 0, next: std::time::Instant::now(), quick: 0, started: std::time::Instant::now() };
+    let mut wifi_run = KeptChild::new("vdm-wifi");
+    // vdm-bluetooth (vergence-bluetooth's helper.rs): BlueZ asked for the
+    // people at the machine, who it learns of here (`at-machine`). Kept the
+    // same way; it waits on its socket and does nothing until someone opens
+    // the settings app's Bluetooth page.
+    let mut bluetooth_run = KeptChild::new("vdm-bluetooth");
     let mut greeter_run = Greeter {
         on: at_boot,
         pid: 0,
@@ -2074,6 +2084,10 @@ fn main() {
             let pid = unsafe { waitpid(-1, &mut status, WNOHANG) };
             if pid <= 0 {
                 break;
+            }
+            if pid == bluetooth_run.pid {
+                bluetooth_run.ended(status);
+                continue;
             }
             if pid == wifi_run.pid {
                 wifi_run.ended(status);
@@ -2222,6 +2236,9 @@ fn main() {
             {
                 devd = Some((s, Vec::new()));
             }
+        }
+        if bluetooth_run.pid == 0 && std::time::Instant::now() >= bluetooth_run.next {
+            bluetooth_run.start();
         }
         if wifi_run.pid == 0 && std::time::Instant::now() >= wifi_run.next {
             wifi_run.start();
@@ -2467,6 +2484,18 @@ fn main() {
                 }
             } else {
                 let answer = match line.trim() {
+                    // Whether an account has a session here (bluetooth.rs): asked by
+                    // root's vdm-bluetooth before it asks BlueZ for that account.
+                    // Told to root alone: who is logged in is nobody else's to ask.
+                    l if vergence_dm::bluetooth::at_machine_wanted(l).is_some() => {
+                        match (uid, vergence_dm::bluetooth::at_machine_wanted(l)) {
+                            (Some(0), Some(u)) if u == 0 || (u >= paths::MIN_UID && has_session(u)) => {
+                                "yes".to_string()
+                            }
+                            (Some(0), Some(_)) => "no".to_string(),
+                            _ => "no: not understood".to_string(),
+                        }
+                    }
                     // Bluetooth on or off (bluetooth.rs): for root and anyone with a
                     // session here, as a screen's brightness.
                     l if vergence_dm::bluetooth::wanted(l).is_some() => {
