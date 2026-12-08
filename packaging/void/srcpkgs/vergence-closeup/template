@@ -4,7 +4,7 @@ pkgname=vergence-closeup
 version=0.6.0
 revision=4
 # Built from the same commit as vergence-core, alone.
-_commit=bb342bf47a7f67b6f88ab7f1eb8533178139c255
+_commit=aa2c57cf2b473c6a767b5e0fb43cae7977e5c6ac
 build_style=cargo
 make_build_args="-p vergence-closeup"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=1088bf72dd3ddd1b001a3e347229edf126a8fbbe9d5f6bb348ccd5c3d0ab5b65
+checksum=d46ab552ffcb09fbc6c0db00a4a0ecdcd6140a456ec2b097ddd3721f6144a542
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-closeup

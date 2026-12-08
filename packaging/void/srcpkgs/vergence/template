@@ -3,10 +3,10 @@
 # What a base install holds is not decided yet: until it is, this brings in
 # the core and every app, as the one package did.
 pkgname=vergence
-version=0.5.1pre38
+version=0.5.1pre39
 revision=1
 metapackage=yes
-depends="vergence-core>=0.5.1pre38 vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer"
+depends="vergence-core>=0.5.1pre39 vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer"
 short_desc="Desktop with its own display server, toolkit and applications"
 maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
