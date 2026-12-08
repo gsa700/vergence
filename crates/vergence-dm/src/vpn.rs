@@ -28,6 +28,9 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// The longest settings file taken.
+pub use vergence_wireguard::conf::FILE_MOST;
+
 /// The longest name, and the most tunnels kept.
 pub const NAME_MOST: usize = 32;
 pub const TUNNELS_MOST: usize = 32;

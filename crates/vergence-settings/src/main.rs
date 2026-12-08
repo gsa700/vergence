@@ -76,6 +76,7 @@ mod screens;
 mod session;
 mod sidebar;
 mod sound;
+mod vpn;
 mod wallpaper;
 mod windows;
 use dock::read_applets;
@@ -117,6 +118,8 @@ enum Page {
     Network,
     /// The Bluetooth radio on or off (bluetooth.rs); only where there is one.
     Bluetooth,
+    /// The WireGuard tunnels vdm keeps (vpn.rs).
+    Vpn,
     Appearance,
     Theme,
     Windows,
@@ -197,6 +200,8 @@ enum Message {
     Wifi(wifi::WifiMsg),
     /// The Bluetooth page (bluetooth.rs).
     Bluetooth(bluetooth::BluetoothMsg),
+    /// The VPN page (vpn.rs).
+    Vpn(vpn::VpnMsg),
     /// Time to read the battery again (battery.rs).
     BatterySample,
     /// A screen's resolution or refresh rate picked (modes.rs), and the
@@ -378,6 +383,8 @@ struct App {
     bluetooth: Option<vergence_dm::bluetooth::Radio>,
     /// The Bluetooth page's devices, while it is open (bluetooth.rs).
     bt: bluetooth::Devices,
+    /// The VPN page's tunnels (vpn.rs).
+    vpn: vpn::Vpns,
     /// The Battery page's state (battery.rs).
     battery: battery::BatteryPage,
     /// Apps that have sent cards, newest first (notify.rs, read when the page opens).
@@ -559,6 +566,7 @@ impl App {
             wifi: Default::default(),
             bluetooth: vergence_dm::bluetooth::state(),
             bt: Default::default(),
+            vpn: Default::default(),
             battery: Default::default(),
             notify_apps: Vec::new(),
             shell: shell::ShellState::default(),
@@ -863,6 +871,11 @@ impl App {
         } else {
             self.bluetooth_close();
         }
+        if p == Page::Vpn {
+            self.vpn_open();
+        } else {
+            self.vpn_close();
+        }
         if matches!(p, Page::Windows | Page::Apps | Page::AppPage) {
             places::fetch(self.mail.clone());
         }
@@ -914,6 +927,7 @@ impl App {
             }
             Message::Wifi(m) => self.wifi_handle(m),
             Message::Bluetooth(m) => self.bluetooth_handle(m),
+            Message::Vpn(m) => self.vpn_handle(m),
             Message::BatterySample => self.battery_sample(),
             Message::Notify(m) => self.notify_message(m),
             Message::Shell(m) => self.shell_message(m),
@@ -1111,6 +1125,7 @@ impl Program for App {
             Page::WiFi => "Wi-Fi".into(),
             Page::Network => "Network".into(),
             Page::Bluetooth => "Bluetooth".into(),
+            Page::Vpn => "VPN".into(),
             Page::Battery => "Battery".into(),
             Page::Mouse => "Mouse".into(),
             Page::Touchpad => "Touchpad".into(),
@@ -1196,6 +1211,7 @@ impl Program for App {
             Page::WiFi => self.wifi_page(),
             Page::Network => self.network_page(),
             Page::Bluetooth => self.bluetooth_page(),
+            Page::Vpn => self.vpn_page(),
             Page::Battery => self.battery_page(),
             Page::Mouse => self.mouse_page(),
             Page::Touchpad => self.touchpad_page(),
@@ -1286,6 +1302,10 @@ impl Program for App {
         }
         if let Message::Shell(ShellMsg::Copy(line)) = &m {
             window.copy(line);
+        }
+        // The file dialog for a VPN's settings file is a window of this one's.
+        if matches!(m, Message::Vpn(vpn::VpnMsg::Import)) {
+            self.vpn_choose(window);
         }
         if matches!(m, Message::CopySummary) {
             window.copy(&self.summary_text());
