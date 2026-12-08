@@ -291,12 +291,16 @@ pub fn read_to_vdm(r: &mut impl Read) -> Result<ToVdm, ProtoError> {
                     && !w.starts_with('-')
                     && w.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
             };
-            // The one action that names a file: its path may hold any
-            // character a file name can; elevate::Action::parse checks it as
-            // a path (absolute, no control, invisible or reordering
-            // characters), as it is shown at the prompt and logged.
-            let picture = words.len() == 2 && words[0] == "login-wallpaper.set" && words[1].starts_with('/');
-            let fits = if picture { ok(&words[0]) } else { len <= 256 && words.len() <= 8 && words.iter().all(ok) };
+            // The actions that name a file (the login screen's picture, a
+            // VPN's settings): its path may hold any character a file name
+            // can; elevate::Action::parse checks it as a path (absolute, no
+            // control, invisible or reordering characters), as it is shown
+            // at the prompt and logged.
+            let names_a_file = words.len() == 2
+                && matches!(words[0].as_str(), "login-wallpaper.set" | "vpn.add")
+                && words[1].starts_with('/');
+            let fits =
+                if names_a_file { ok(&words[0]) } else { len <= 256 && words.len() <= 8 && words.iter().all(ok) };
             if !fits {
                 return Err(ProtoError::Bad("act"));
             }
@@ -473,9 +477,26 @@ mod tests {
         let mut b = Vec::new();
         send_to_vdm(&mut b, &ToVdm::Act(vec!["login-wallpaper.set".into(), path.clone()])).unwrap();
         assert!(matches!(read_to_vdm(&mut Cursor::new(b)).unwrap(), ToVdm::Act(w) if w[1] == path));
-        for bad in
-            [vec!["autologin.on".to_string(), path.clone()], vec!["login-wallpaper.set".into(), "rel/a.png".into()]]
-        {
+        // A VPN's settings file the same, as the settings app sends it, and on
+        // to the action it asks for.
+        let conf = "/home/someone/Downloads/Lab WG (home).conf".to_string();
+        let mut b = Vec::new();
+        send_to_vdm(&mut b, &ToVdm::Act(vec!["vpn.add".into(), conf.clone()])).unwrap();
+        let ToVdm::Act(words) = read_to_vdm(&mut Cursor::new(b)).unwrap() else { panic!("not an action") };
+        assert_eq!(
+            crate::elevate::Action::parse(&words),
+            Ok(crate::elevate::Action::VpnAdd { path: conf.clone(), read: None })
+        );
+        let mut b = Vec::new();
+        send_to_vdm(&mut b, &ToVdm::Act(vec!["vpn.remove".into(), "Lab-WG".into()])).unwrap();
+        assert!(matches!(read_to_vdm(&mut Cursor::new(b)).unwrap(), ToVdm::Act(w) if w[1] == "Lab-WG"));
+        for bad in [
+            vec!["autologin.on".to_string(), path.clone()],
+            vec!["login-wallpaper.set".into(), "rel/a.png".into()],
+            vec!["vpn.add".into(), "Lab WG.conf".into()],
+            vec!["vpn.remove".into(), conf.clone()],
+            vec!["vpn.add".into(), conf.clone(), "extra".into()],
+        ] {
             let mut b = Vec::new();
             send_to_vdm(&mut b, &ToVdm::Act(bad.clone())).unwrap();
             assert!(read_to_vdm(&mut Cursor::new(b)).is_err(), "{bad:?}");
