@@ -32,6 +32,13 @@ SRCPKGS = os.path.join(ROOT, "packaging", "void", "srcpkgs")
 # window: app packages milestone 1). Raise it when an app needs a newer bus.
 CORE_MIN = "0.5.1pre8"
 
+# An app that needs a newer core than CORE_MIN for something beside the bus.
+CORE_NEEDS = {
+    # The web service's protocol 23 (a page's first frame told; a trail
+    # resumed at a page) and the pictures of watched pages.
+    "vergence-browser": "0.5.1pre35",
+}
+
 # Package (= crate = program), what it is, extra run-time dependencies.
 APPS = [
     ("vergence-term", "Vergence Terminal", ""),
@@ -56,8 +63,6 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # _2: its icon (a bluer sky and a lit rim, for a dark dock).
-    "vergence-browser": 2,
     # _2: the toolkit's menus (a press tells where its button is; long menus cut for an older core).
     # _2: the toolkit's scroll bars. _3: the toolkit's primary selection. _4: the toolkit's menus.
     "vergence-edit": 4,
@@ -104,7 +109,7 @@ for pkg, desc, extra in APPS:
     programs = [pkg] + EXTRA_PROGRAMS.get(pkg, [])
     build_args = " ".join(f"-p {p}" for p in programs)
     vbins = "".join(f"\tvbin target/${{RUST_TARGET}}/release/{p}\n" for p in programs)
-    deps = f"vergence-core>={CORE_MIN}" + (f" {extra}" if extra else "")
+    deps = f"vergence-core>={CORE_NEEDS.get(pkg, CORE_MIN)}" + (f" {extra}" if extra else "")
     # Its desktop entry and icon, where it has them (Remote Viewer is started by Settings).
     entry = ""
     if os.path.exists(os.path.join(ROOT, "data", "applications", f"{pkg}.desktop")):
