@@ -452,6 +452,7 @@ impl Program for Library {
         let mut top = vec![
             field(self.query.clone(), Msg::Search)
                 .placeholder("Search bookmarks and history")
+                .search()
                 .name("Search bookmarks and history")
                 .width(Length::FILL),
             button(label("Import from Firefox…")).name("Import from Firefox").on_press(Msg::Import),

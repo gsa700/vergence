@@ -366,6 +366,8 @@ struct Host<P: Program> {
     bar_style_sent: Option<vergence_ui::BarStyle>,
     /// The tint the theme was last built with.
     tint: Option<Color>,
+    /// The wallpaper's color the theme was last built with.
+    wallpaper: Option<Color>,
     /// The title last given to the window (at first, the one it opens with).
     title_sent: String,
     /// A finger down and still (touch and hold, so a right-click menu such
@@ -850,6 +852,7 @@ impl<P: Program> Host<P> {
             || self.laid_at != (frame.width, frame.height)
             || self.theme.top != frame.top
             || self.tint != frame.tint
+            || self.wallpaper != frame.wallpaper
             || self.theme.text_factor != frame.text
         {
             self.theme = self.program.theme();
@@ -865,6 +868,8 @@ impl<P: Program> Host<P> {
                 self.theme = self.theme.tinted(c);
             }
             self.tint = frame.tint;
+            self.theme.wallpaper = frame.wallpaper;
+            self.wallpaper = frame.wallpaper;
             for (name, offset) in self.program.scroll_to() {
                 self.ui.set_scroll_place(&name, offset);
             }
@@ -946,6 +951,7 @@ pub fn window<P: Program + 'static>(program: P) -> Box<dyn vergence_ui::App> {
         commands_sent: None,
         bar_style_sent: None,
         tint: None,
+        wallpaper: None,
         title_sent,
         hold: None,
         held: None,
@@ -978,6 +984,7 @@ pub fn run<P: Program>(program: P, size: (u32, u32)) -> io::Result<()> {
         commands_sent: None,
         bar_style_sent: None,
         tint: None,
+        wallpaper: None,
         title_sent,
         hold: None,
         held: None,

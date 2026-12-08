@@ -145,6 +145,8 @@ struct Win<'a> {
     meaning: Option<MeaningTree>,
     /// The wallpaper's color behind it, as the server last said (Tint).
     tint: Option<Color>,
+    /// The wallpaper's color behind it in either style (Wallpaper, bus v63).
+    wallpaper: Option<Color>,
     /// The style last told the server (None: none yet), so a change while
     /// the window is open is sent again (the terminal's frosted glass
     /// follows its opacity; frost milestone 1).
@@ -387,6 +389,7 @@ impl<'a> Win<'a> {
             inset: 0.0,
             meaning: None,
             tint: None,
+            wallpaper: None,
             style: None,
         }
     }
@@ -1016,6 +1019,13 @@ impl<'a> Native<'a> {
                     w.dirty = true;
                 }
             }
+            WinEvent::Wallpaper { window, rgb } => {
+                if let Some(i) = self.index(window) {
+                    let w = &mut self.windows[i];
+                    w.wallpaper = rgb.map(|c| Color::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+                    w.dirty = true;
+                }
+            }
             WinEvent::TabClose { window, tab } => {
                 self.with_window(window, |app, w| app.tab(TabEvent::Close(tab), w))?
             }
@@ -1244,6 +1254,7 @@ impl<'a> Native<'a> {
             bar_by_server: w.bar_by_server,
             top: w.inset,
             tint: w.tint,
+            wallpaper: w.wallpaper,
             text: w.text as f32,
             native: true,
         };
