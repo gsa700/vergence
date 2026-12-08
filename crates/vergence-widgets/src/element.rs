@@ -215,6 +215,8 @@ pub(crate) enum Kind<M> {
         on_submit: Option<M>,
         /// No ground, shade or border of its own ([`Element::bare`]).
         bare: bool,
+        /// A place to search ([`Element::search`]).
+        search: bool,
     },
     Choice {
         options: Vec<String>,
@@ -422,6 +424,16 @@ impl<M> Element<M> {
     /// A field with no ground, shade or border of its own: the program frames
     /// it, with what belongs inside (Navigate's address field, the zoom and
     /// the star in the same frame). Its text, caret and selection as any.
+    /// A field to search with: a magnifying glass at its start and rounded
+    /// ends, so it reads as a place to type what to look for before it has
+    /// the keyboard (a plain field with gray words in it read as a label).
+    pub fn search(mut self) -> Self {
+        if let Kind::Field { search, .. } = &mut self.kind {
+            *search = true;
+        }
+        self
+    }
+
     pub fn bare(mut self) -> Self {
         if let Kind::Field { bare, .. } = &mut self.kind {
             *bare = true;
@@ -825,6 +837,7 @@ pub fn field<M>(value: impl Into<String>, on_input: impl Fn(String) -> M + 'stat
             on_input: Some(Box::new(on_input)),
             on_submit: None,
             bare: false,
+            search: false,
         },
         Length::FILL,
         Length::Shrink,

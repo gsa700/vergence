@@ -393,6 +393,7 @@ fn trails_section(v: &TrailsView, t: &Theme) -> Element<Msg> {
                 label(closed).color(t.dim).width(Length::FILL),
                 vergence_widgets::field(v.query.to_string(), Msg::FindTrails)
                     .placeholder("Search closed trails")
+                    .search()
                     .name("Search closed trails")
                     .width(Length::Fixed(240.0)),
             ])
