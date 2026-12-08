@@ -118,6 +118,14 @@ is not tested now (its code paths remain; a port is welcome).
   own policy lets any local account pair a keyboard): vdm's helper does it
   for the people at the machine. Sound to a paired speaker is PipeWire's.
   By hand so far: a speaker and a mouse; no pairing question yet.
+- **VPN** (VPN milestone 1): Settings > VPN keeps WireGuard tunnels, each
+  added from the settings file its server or provider hands out and turned
+  on with a switch. Our own code asks the kernel directly (no wg-quick, so
+  nothing a settings file says is ever run: one that asks for a command is
+  refused). vdm keeps the keys, root's alone; anyone at the machine may turn
+  a tunnel on, an administrator adds or removes one at the prompt. A tunnel
+  for some networks or for everything. Not yet: the file's DNS, a tunnel
+  on by itself away from home, a sign on the dock. By hand: not yet.
 - **Security passes** on the web service and on the rest of Vergence:
   Wi-Fi through vdm-wifi, Remote connections asked about at the desk,
   agent grants tied to a key, downloads marked with where they came from.
