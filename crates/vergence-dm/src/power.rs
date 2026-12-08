@@ -2,6 +2,11 @@
 //! the login screen and for the people with a session at the machine. The
 //! request is one line on the power socket ("sleep", "restart",
 //! "shut-down"); the answer is one line, "ok" or "`no: <why>`".
+//!
+//! "shut-down-battery" ([`BATTERY_SHUT_DOWN`]) is the server's when the battery is almost empty.
+//! Two more lines are the server's, about a laptop's lid (wakers.rs): [`LID_SLEEP`], a
+//! sleep asked for because the machine is awake with its lid shut (vdm first takes the waking
+//! from whatever woke it), and [`LID_OPEN`], the lid opened (vdm gives it back).
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -49,11 +54,56 @@ impl Power {
     }
 }
 
+/// Shut down because the battery is almost empty (vergence-server's low_battery.rs). Unlike
+/// "shut-down" it is carried out with other people logged in, since the machine is about to
+/// lose power under all of them; vdm takes nobody's word for that and reads the battery itself
+/// ([`battery_almost_empty`]).
+pub const BATTERY_SHUT_DOWN: &str = "shut-down-battery";
+/// At or under this charge, on the battery, vdm agrees. A little over the server's own mark:
+/// the two read the battery at different moments.
+pub const BATTERY_ALMOST_EMPTY: u8 = 7;
+
+/// Whether a machine with this power is about to run out: on its battery, and low.
+pub fn battery_almost_empty(p: &vergence_power::Power) -> bool {
+    p.on_battery() && p.batteries.first().and_then(|b| b.percent).is_some_and(|c| c <= BATTERY_ALMOST_EMPTY)
+}
+
+/// Ask for the battery's shut down. A vdm from before it knew the line is asked for a plain one.
+pub fn ask_battery_shut_down() -> Result<(), String> {
+    match say(BATTERY_SHUT_DOWN) {
+        Err(e) if e == "not understood" => ask(Power::ShutDown),
+        answer => answer,
+    }
+}
+
+/// Sleep, for a machine awake with its lid shut.
+pub const LID_SLEEP: &str = "sleep-lid";
+/// The lid opened.
+pub const LID_OPEN: &str = "lid-open";
+
 /// Ask the running vdm (from the login screen or a session); its answer.
 pub fn ask(p: Power) -> Result<(), String> {
+    say(p.word())
+}
+
+/// Ask for sleep because the lid is shut. A vdm from before it knew the line (still running
+/// after an update) is asked for plain sleep.
+pub fn ask_lid_sleep() -> Result<(), String> {
+    match say(LID_SLEEP) {
+        Err(e) if e == "not understood" => ask(Power::Sleep),
+        answer => answer,
+    }
+}
+
+/// Tell vdm the lid opened.
+pub fn tell_lid_open() -> Result<(), String> {
+    say(LID_OPEN)
+}
+
+fn say(word: &str) -> Result<(), String> {
     let mut s = UnixStream::connect(crate::paths::POWER_SOCKET).map_err(|e| format!("vdm is not running ({e})"))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    s.write_all(format!("{}\n", p.word()).as_bytes()).map_err(|e| e.to_string())?;
+    s.write_all(format!("{word}\n").as_bytes()).map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(&s).read_line(&mut line).map_err(|e| e.to_string())?;
     match line.trim() {
@@ -72,5 +122,24 @@ mod tests {
             assert_eq!(Power::from_word(p.word()), Some(p));
         }
         assert_eq!(Power::from_word("halt"), None);
+        // The lid's lines are not powers of their own: vdm reads them first.
+        assert_eq!(Power::from_word(LID_SLEEP), None);
+        assert_eq!(Power::from_word(LID_OPEN), None);
+        assert_eq!(Power::from_word(BATTERY_SHUT_DOWN), None);
+    }
+
+    #[test]
+    fn only_a_battery_almost_empty_and_in_use() {
+        use vergence_power::{Battery, Power as P, State};
+        let p = |mains: bool, percent: u8| P {
+            on_mains: Some(mains),
+            batteries: vec![Battery { percent: Some(percent), state: State::Discharging, ..Default::default() }],
+        };
+        assert!(battery_almost_empty(&p(false, 3)));
+        assert!(battery_almost_empty(&p(false, 7)));
+        assert!(!battery_almost_empty(&p(false, 8)));
+        assert!(!battery_almost_empty(&p(true, 2)), "plugged in");
+        assert!(!battery_almost_empty(&P { on_mains: Some(false), batteries: vec![] }), "no battery to read");
+        assert!(!battery_almost_empty(&P::default()));
     }
 }

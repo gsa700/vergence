@@ -2273,6 +2273,7 @@ dependencies = [
 name = "vergence-dm"
 version = "0.5.0"
 dependencies = [
+ "vergence-power",
  "vergence-sysinfo",
 ]
 
