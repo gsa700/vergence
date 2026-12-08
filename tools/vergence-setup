@@ -17,7 +17,8 @@
 # Steps, each skipped when already so: the seat (seatd, and its group for the
 # person and the login screen's account), the vdm service, the login screen at
 # boot, the system bus and polkitd for drives (where udisks2 is installed),
-# wpa_supplicant (where there is a Wi-Fi card), acpid leaving the power key to
+# wpa_supplicant (where there is a Wi-Fi card), bluetoothd (where there is a
+# Bluetooth radio and BlueZ is installed), acpid leaving the power key to
 # a running session, a system log for vdm, ALSA programs routed through
 # PipeWire (Linux, where alsa-pipewire is installed: the session starts
 # PipeWire), rtkit for sound's real-time priority (where installed), the
@@ -221,6 +222,28 @@ steps() {
         fi
         if [ -n "$cards" ] && [ -n "$user" ] && ! in_group "$user" wheel; then
             echo "wifi: $user is not in wheel, so Settings cannot use Wi-Fi (add them to wheel to allow it)"
+        fi
+    fi
+
+    # ---- Bluetooth devices (Linux with runit; BlueZ's daemon) ----
+    # Settings pairs and connects devices through bluetoothd on the system
+    # bus (vergence-bluetooth; vdm's helper asks it for the people at the
+    # machine, and Vergence's D-Bus policy leaves pairing to root). It is
+    # enabled only where the machine has a Bluetooth radio; the radio's own
+    # switch (Settings > Bluetooth) needs nothing of this.
+    if [ -n "$runit" ]; then
+        radio=
+        for d in /sys/class/rfkill/*; do
+            [ "$(cat "$d/type" 2>/dev/null)" = bluetooth ] && radio=1
+        done
+        if [ -z "$radio" ]; then
+            echo "bluetooth: no Bluetooth radio; nothing to do"
+        elif [ -e /var/service/bluetoothd ]; then
+            echo "bluetooth: bluetoothd is enabled"
+        elif [ ! -d /etc/sv/bluetoothd ]; then
+            echo "bluetooth: BlueZ is not installed, so devices cannot be paired from Settings (Void: xbps-install bluez)" >&2
+        elif ask "bluetooth: enable bluetoothd (runit; Settings pairs and connects devices through it)?"; then
+            runit_enable dbus && runit_enable bluetoothd && echo "bluetooth: bluetoothd enabled"
         fi
     fi
 

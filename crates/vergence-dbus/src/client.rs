@@ -235,6 +235,19 @@ impl Client {
         }
     }
 
+    /// The next message of any kind, replies and errors among them, waiting at
+    /// most `timeout`: for a client that sends its calls with [`Client::send`]
+    /// and goes on answering calls made to it while their replies are awaited
+    /// (BlueZ asks its caller's agent in the middle of the caller's Pair).
+    /// Such a client does not use [`Client::call`] meanwhile, which would take
+    /// its own reply and let the others go.
+    pub fn next_incoming(&mut self, timeout: Duration) -> io::Result<Option<Message>> {
+        if let Some(m) = self.queued.pop_front() {
+            return Ok(Some(m));
+        }
+        self.read(timeout)
+    }
+
     /// Asks the bus for a well-known name: 1 we own it now, 2 queued, 3 another
     /// owns it (with DO_NOT_QUEUE), 4 we owned it already.
     pub fn request_name(&mut self, name: &str, flags: u32) -> io::Result<u32> {

@@ -24,7 +24,13 @@ makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel li
 # asks it; tools/linux/50-vergence-realtime.rules lets the seat's users).
 # nano is the zsh setup's default terminal editor (data/shell/zshrc sets
 # EDITOR only to a program that exists; a base Void has none of its own).
+# bluez is the Bluetooth daemon devices are paired through (enabled by
+# vergence-setup where there is a radio; asked by vdm-bluetooth for the
+# people at the machine, its D-Bus policy narrowed by ours);
+# libspa-bluetooth is PipeWire's side of it, without which paired
+# headphones make no sound.
 depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh nano
+ bluez libspa-bluetooth
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
  noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit"
 short_desc="Vergence's core: its display server, login screen, settings and file manager"
@@ -77,6 +83,8 @@ do_install() {
 	vinstall tools/linux/50-vergence-drives.rules 644 usr/share/polkit-1/rules.d
 	vinstall tools/linux/50-vergence-realtime.rules 644 usr/share/polkit-1/rules.d
 	vinstall tools/linux/vergence-i2c.conf 644 usr/lib/modules-load.d
+	# In /etc, not /usr/share: read after BlueZ's own policy, which it narrows.
+	vinstall tools/linux/vergence-bluetooth.conf 644 etc/dbus-1/system.d
 	vinstall "${FILESDIR}/90-vergence-fonts.conf" 644 usr/share/fontconfig/conf.avail
 	vmkdir etc/fonts/conf.d
 	ln -s /usr/share/fontconfig/conf.avail/90-vergence-fonts.conf \

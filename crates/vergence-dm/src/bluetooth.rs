@@ -12,6 +12,10 @@
 //! plugged in later starts the same way.
 //!
 //! Where there is no rfkill (FreeBSD) [`state`] is None and the page is not shown.
+//!
+//! Step 2, the devices, is vergence-bluetooth's: its root helper (vdm-bluetooth, kept by vdm)
+//! asks BlueZ for the people at the machine, and learns who they are here: `at-machine <uid>`
+//! on the power socket ([`at_machine`]), answered `yes` or `no`, and to root alone.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -83,6 +87,35 @@ pub fn wanted(line: &str) -> Option<bool> {
         (Some(WORD), Some("on"), None) => Some(true),
         (Some(WORD), Some("off"), None) => Some(false),
         _ => None,
+    }
+}
+
+/// The line root asks vdm whether an account has a session at the machine with.
+pub const AT_MACHINE: &str = "at-machine";
+
+/// The account a line on the power socket asks about: Some(uid) for `at-machine <uid>`.
+pub fn at_machine_wanted(line: &str) -> Option<u32> {
+    let mut words = line.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some(AT_MACHINE), Some(uid), None) if uid.len() <= 10 && uid.bytes().all(|b| b.is_ascii_digit()) => {
+            uid.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// Ask the running vdm whether `uid` has a session at the machine (root asks; anyone else is
+/// told nothing). Err when vdm is not there or does not know the line: taken as no.
+pub fn at_machine(uid: u32) -> Result<bool, String> {
+    let mut s = UnixStream::connect(crate::paths::POWER_SOCKET).map_err(|e| format!("vdm is not running ({e})"))?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    s.write_all(format!("{AT_MACHINE} {uid}\n").as_bytes()).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(&s).read_line(&mut line).map_err(|e| e.to_string())?;
+    match line.trim() {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        other => Err(other.strip_prefix("no: ").unwrap_or(other).to_string()),
     }
 }
 
@@ -161,5 +194,13 @@ mod tests {
         assert_eq!(wanted("bluetooth on now"), None);
         assert_eq!(wanted("bluetooth-list"), None);
         assert_eq!(wanted("brightness eDP-1 50"), None);
+        assert_eq!(at_machine_wanted("at-machine 1000\n"), Some(1000));
+        assert_eq!(at_machine_wanted("at-machine 0"), Some(0));
+        assert_eq!(at_machine_wanted("at-machine"), None);
+        assert_eq!(at_machine_wanted("at-machine -1"), None);
+        assert_eq!(at_machine_wanted("at-machine 1000 1001"), None);
+        assert_eq!(at_machine_wanted("at-machine 99999999999"), None);
+        assert_eq!(at_machine_wanted("at-machine root"), None);
+        assert_eq!(wanted("at-machine 1000"), None);
     }
 }
