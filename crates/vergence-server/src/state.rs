@@ -232,6 +232,8 @@ pub struct Server {
     pub gpus: Vec<crate::gpus::GpuInfo>,
     /// The idle clock, screens off and sleep (energy.rs).
     pub energy: crate::energy::Energy,
+    /// The battery running out: its cards and what is done (low_battery.rs).
+    pub low_battery: crate::low_battery::LowBattery,
     pub popups: PopupManager,
 
     pub seat: Seat<Self>,
@@ -430,6 +432,7 @@ impl Server {
             gpus: Vec::new(),
             touch: Default::default(),
             energy: crate::energy::Energy::new(),
+            low_battery: Default::default(),
             popups,
             seat,
             regions: Vec::new(),

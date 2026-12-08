@@ -2499,11 +2499,19 @@ fn main() {
                             "ok".to_string()
                         }
                     }
+                    // The battery is almost empty, the server says: vdm reads it too,
+                    // and only then shuts down whoever else is logged in (power.rs).
+                    vergence_dm::power::BATTERY_SHUT_DOWN
+                        if !vergence_dm::power::battery_almost_empty(&vergence_power::power()) =>
+                    {
+                        log(&format!("power: shut-down for the battery, for {who}: refused (it is not that low)"));
+                        "no: the battery is not that low".to_string()
+                    }
                     word => match (
-                        vergence_dm::power::Power::from_word(if word == vergence_dm::power::LID_SLEEP {
-                            vergence_dm::power::Power::Sleep.word()
-                        } else {
-                            word
+                        vergence_dm::power::Power::from_word(match word {
+                            vergence_dm::power::LID_SLEEP => vergence_dm::power::Power::Sleep.word(),
+                            vergence_dm::power::BATTERY_SHUT_DOWN => vergence_dm::power::Power::ShutDown.word(),
+                            w => w,
                         }),
                         uid,
                     ) {
@@ -2530,7 +2538,11 @@ fn main() {
                             if !allowed {
                                 log(&format!("power: {} for {who}: refused (no session here)", p.word()));
                                 "no: only someone logged in at this machine can do that".to_string()
-                            } else if p != vergence_dm::power::Power::Sleep && u != 0 && others(u) {
+                            } else if p != vergence_dm::power::Power::Sleep
+                                && word != vergence_dm::power::BATTERY_SHUT_DOWN
+                                && u != 0
+                                && others(u)
+                            {
                                 log(&format!("power: {} for {who}: refused (someone else is logged in)", p.word()));
                                 "no: someone else is logged in".to_string()
                             } else {

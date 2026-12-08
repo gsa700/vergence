@@ -4,6 +4,8 @@
 // work not saved asks about it), and the session ends once they are gone.
 // If any is still open after GRACE (a question waiting for its answer), the
 // exit stops there and a card says why: nothing is lost by exiting.
+// (Not when the machine is shutting down for its battery, low_battery.rs:
+// that will not wait, so the session ends with the question unanswered.)
 // The session's list of running apps (session.rs) is held while they close,
 // so the next session starts them again. Ctrl+Alt+Backspace still ends the
 // session at once.
@@ -62,6 +64,11 @@ impl Server {
             let left = state.exit_waits_for();
             if left.is_empty() {
                 tracing::info!("exit: every app closed; the session ends");
+                state.loop_signal.stop();
+                return smithay::reexports::calloop::timer::TimeoutAction::Drop;
+            }
+            if started.elapsed() >= GRACE && state.low_battery.shutting_down {
+                tracing::info!("exit: {} window(s) still open; the battery will not wait", left.len());
                 state.loop_signal.stop();
                 return smithay::reexports::calloop::timer::TimeoutAction::Drop;
             }

@@ -75,6 +75,7 @@ mod inputs;
 mod keys;
 mod launcher;
 mod lock;
+mod low_battery;
 mod meaning;
 mod memory;
 mod menu;
@@ -223,6 +224,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ran?;
     // Restart or Shut Down from the log out dialog: the apps have closed;
     // vdm does it (while this session is still registered with it).
+    // Shut down for a battery almost empty (low_battery.rs).
+    if state.low_battery.shutting_down {
+        crate::low_battery::shut_down();
+    }
     if let Some(p) = state.session_dialog.after_exit.take() {
         match vergence_dm::power::ask(p) {
             Ok(()) => tracing::info!("session: vdm will {}", p.word()),

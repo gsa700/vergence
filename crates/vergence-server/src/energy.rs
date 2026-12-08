@@ -62,7 +62,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -142,8 +142,10 @@ pub struct Energy {
     pub screens_off: bool,
     /// Sleep was requested in this idle stretch (once per stretch).
     pub slept: bool,
-    /// On battery, as the power thread last read it.
+    /// On battery, as the power thread last read it, and the battery's
+    /// charge then (low_battery.rs; NO_BATTERY where there is none).
     pub on_battery: Arc<AtomicBool>,
+    pub percent: Arc<AtomicU8>,
     /// What energy_tick last used (to log a change once).
     pub was_on_battery: bool,
     /// The lid is shut: libinput's switch (input.rs), what the system said at
@@ -166,6 +168,7 @@ impl Energy {
             screens_off: false,
             slept: false,
             on_battery: Arc::new(AtomicBool::new(false)),
+            percent: Arc::new(AtomicU8::new(crate::low_battery::NO_BATTERY)),
             was_on_battery: false,
             lid_closed: Arc::new(AtomicBool::new(false)),
             lid_since: None,
@@ -240,13 +243,15 @@ pub fn lid_wait(asked: u32) -> Duration {
 /// Read battery or mains every 30 s; a machine with no battery is read once.
 /// The lid is read once, before the first of its events: a server started
 /// with it shut (a session begun over the network, a restart) knows.
-fn follow_power(flag: Arc<AtomicBool>, lid: Arc<AtomicBool>) {
+fn follow_power(flag: Arc<AtomicBool>, percent: Arc<AtomicU8>, lid: Arc<AtomicBool>) {
     if vergence_power::lid_closed() == Some(true) {
         lid.store(true, Ordering::Relaxed);
     }
     loop {
         let p = vergence_power::power();
         flag.store(p.on_battery(), Ordering::Relaxed);
+        let charge = p.batteries.first().and_then(|b| b.percent);
+        percent.store(charge.unwrap_or(crate::low_battery::NO_BATTERY), Ordering::Relaxed);
         if p.batteries.is_empty() && p.on_mains.is_none_or(|m| m) {
             return;
         }
@@ -271,7 +276,10 @@ impl Server {
         }
         let flag = self.energy.on_battery.clone();
         let lid = self.energy.lid_closed.clone();
-        if let Err(e) = std::thread::Builder::new().name("energy-power".into()).spawn(move || follow_power(flag, lid)) {
+        let percent = self.energy.percent.clone();
+        if let Err(e) =
+            std::thread::Builder::new().name("energy-power".into()).spawn(move || follow_power(flag, percent, lid))
+        {
             tracing::warn!("energy: can't follow the power: {e}");
         }
         log_config(&self.energy.config);
@@ -359,7 +367,7 @@ impl Server {
     /// thread looks at the lid once more before asking, and if the system
     /// says it is open (an opening that reached nobody as an event) only
     /// notes that, so a machine someone is at is never put to sleep under them.
-    fn energy_sleep(&mut self, c: &Config, for_lid: bool) {
+    pub fn energy_sleep(&mut self, c: &Config, for_lid: bool) {
         if c.lock_before_sleep {
             self.lock_for_idle("sleep");
         }
@@ -485,6 +493,7 @@ impl Server {
             self.energy_sleep(&c, false);
         }
         self.energy_lid_tick(&c);
+        self.low_battery_tick(battery, self.energy.percent.load(Ordering::Relaxed));
     }
 }
 
