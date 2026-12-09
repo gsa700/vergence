@@ -628,7 +628,11 @@ fi
 # is read after BlueZ's; the system bus sees the new file by itself, and is
 # told as well.
 if [ "$(uname -s)" = Linux ] && [ -z "$destdir" ] && [ -d /etc/dbus-1/system.d ]; then
-    { echo "<!-- Written by Vergence's tools/install.sh (removed by --uninstall). -->"; cat "$here/linux/vergence-bluetooth.conf"; } > /etc/dbus-1/system.d/vergence-bluetooth.conf
+    # The mark that says the file is ours to remove is a comment in the file's
+    # own language, and an XML comment may not hold two dashes together: with
+    # "--uninstall" in it the system bus took the whole file for broken and
+    # used none of it.
+    { echo "<!-- Written by Vergence's tools/install.sh, which removes it again when asked to uninstall. -->"; cat "$here/linux/vergence-bluetooth.conf"; } > /etc/dbus-1/system.d/vergence-bluetooth.conf
     chmod 644 /etc/dbus-1/system.d/vergence-bluetooth.conf
     dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig 2>/dev/null || true
     echo "bluetooth: pairing and looking for devices are root's on the system bus (/etc/dbus-1/system.d/vergence-bluetooth.conf); Settings goes through vdm"
