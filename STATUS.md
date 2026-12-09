@@ -124,8 +124,11 @@ is not tested now (its code paths remain; a port is welcome).
   nothing a settings file says is ever run: one that asks for a command is
   refused). vdm keeps the keys, root's alone; anyone at the machine may turn
   a tunnel on, an administrator adds or removes one at the prompt. A tunnel
-  for some networks or for everything. Not yet: the file's DNS, a tunnel
-  on by itself away from home, a sign on the dock. By hand: not yet.
+  for some networks or for everything; the far network's name servers asked
+  first while it is up (where /etc/resolv.conf is a plain file, as with
+  dhcpcd). Not yet: systemd-resolved, a tunnel on by itself away from home,
+  a sign on the dock. By hand: connected to a real server from inside its
+  own network; not yet from outside.
 - **Security passes** on the web service and on the rest of Vergence:
   Wi-Fi through vdm-wifi, Remote connections asked about at the desk,
   agent grants tied to a key, downloads marked with where they came from.
