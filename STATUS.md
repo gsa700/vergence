@@ -19,7 +19,7 @@ is not tested now (its code paths remain; a port is welcome).
   Left: the desk login taking the monitorless session onto the monitors,
   and full screen for every app (proposed).
 
-**Since v0.5.0** (lab builds 0.5.1pre1 to pre39, toward the next release):
+**Since v0.5.0** (lab builds 0.5.1pre1 to pre40, toward the next release):
 
 - **Performance** (performance milestone 1, steps 1-3, measured on a
   Raspberry Pi 5 at 4K): the pointer on the display's cursor plane (moving
@@ -127,8 +127,9 @@ is not tested now (its code paths remain; a port is welcome).
   for some networks or for everything; the far network's name servers asked
   first while it is up (where /etc/resolv.conf is a plain file, as with
   dhcpcd). Not yet: systemd-resolved, a tunnel on by itself away from home,
-  a sign on the dock. By hand: connected to a real server from inside its
-  own network; not yet from outside.
+  a sign on the dock. By hand: a laptop to a home network's server, from
+  inside that network and from a phone's hotspot outside it, names found
+  through the tunnel.
 - **Security passes** on the web service and on the rest of Vergence:
   Wi-Fi through vdm-wifi, Remote connections asked about at the desk,
   agent grants tied to a key, downloads marked with where they came from.
