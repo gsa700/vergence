@@ -35,7 +35,6 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 
 use vergence_ui::{AppCommand as C, Bar, BarStyle, BarTab, TabEvent};
 use vergence_widgets::edit::Ending;
@@ -118,7 +117,7 @@ struct EditWindow {
     me: Option<u32>,
     waker: Option<Waker>,
     desktop: String,
-    stamp: Option<SystemTime>,
+    stamp: Option<vergence_config::Stamp>,
     /// Ctrl+= and Ctrl+−, for this window while it is open.
     zoom: f32,
     prefs_open: Rc<Cell<bool>>,

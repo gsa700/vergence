@@ -16,3 +16,5 @@ vergence-protocol.workspace = true
 vergence-look.workspace = true
 # The bar (bar milestone 1): the same one the server draws.
 vergence-bar.workspace = true
+# A table's line and a value read as every reader of desktop.toml reads them (table_value).
+vergence-config.workspace = true

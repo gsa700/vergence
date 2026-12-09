@@ -91,6 +91,13 @@ impl App {
         }
     }
 
+    /// Nothing is under way that the person is in the middle of: no pairing question
+    /// showing, nothing asked of a device and not yet answered. Only then is the conversation
+    /// ended for a window that is not seen (main.rs's `seen`).
+    pub fn bluetooth_idle(&self) -> bool {
+        self.bt.prompt.is_none() && self.bt.busy.is_none()
+    }
+
     /// Another page: the thread ends with its sender (it stops looking, and its agent goes).
     pub fn bluetooth_close(&mut self) {
         self.bt = Devices::default();

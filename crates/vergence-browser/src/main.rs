@@ -353,7 +353,7 @@ struct Navigate {
     /// desktop.toml as last read, and when it was written: read again when
     /// it changes (the accent chosen in Settings, light or dark), so the
     /// toolbar follows it as every other window does.
-    desktop: RefCell<(String, Option<std::time::SystemTime>)>,
+    desktop: RefCell<(String, Option<vergence_config::Stamp>)>,
     /// The look at desktop.toml's time is going (timer::DESKTOP).
     desktop_armed: bool,
     /// The address field lets go of the keyboard (after Return: the page's).
@@ -2109,22 +2109,15 @@ fn session_path() -> Option<std::path::PathBuf> {
 }
 
 /// desktop.toml's text (the look the person chose), or nothing.
-fn desktop_text() -> (String, Option<std::time::SystemTime>) {
-    match desktop_file() {
-        Some(p) => (std::fs::read_to_string(&p).unwrap_or_default(), desktop_written(&p)),
-        None => (String::new(), None),
-    }
+/// As every program reads it (vergence-config): what is in effect, the shipped defaults and
+/// the machine's under the person's own, and a stamp that changes when any of them does.
+fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
+    let p = vergence_config::user_path();
+    (vergence_config::effective_text_with(p.as_deref()), desktop_written())
 }
 
-fn desktop_file() -> Option<std::path::PathBuf> {
-    let dir = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")));
-    dir.map(|d| d.join("vergence/desktop.toml"))
-}
-
-fn desktop_written(p: &std::path::Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+fn desktop_written() -> Option<vergence_config::Stamp> {
+    Some(vergence_config::stamp_with(vergence_config::user_path().as_deref()))
 }
 
 impl Navigate {
@@ -2852,7 +2845,7 @@ impl Program for Navigate {
     fn theme(&self) -> Theme {
         // Asked each time the view is built: a look at the file's time, and
         // the file again only when it was written since.
-        let written = desktop_file().as_deref().and_then(desktop_written);
+        let written = desktop_written();
         if written != self.desktop.borrow().1 {
             *self.desktop.borrow_mut() = desktop_text();
         }
@@ -3413,7 +3406,7 @@ impl Program for Navigate {
         if id == timer::DESKTOP {
             window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
             // Made again only when it was written (theme() reads it then).
-            return desktop_file().as_deref().and_then(desktop_written) != self.desktop.borrow().1;
+            return desktop_written() != self.desktop.borrow().1;
         }
         if id == timer::UNLOAD {
             self.unload_armed = false;

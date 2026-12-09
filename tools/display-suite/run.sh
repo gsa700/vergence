@@ -42,7 +42,9 @@ export VERGENCE_REMOTE_LOCAL=allow
 if [ $# -gt 0 ]; then
     list=$(for n in "$@"; do ls "$ROOT"/tools/display-suite/"$n"*.sh; done)
 else
-    list=$(ls "$ROOT"/tools/display-suite/[0-9][0-9]-*.sh)
+    # Every numbered scenario, in the order of their numbers (two digits or
+    # more: with only two looked for, the hundredth was never run).
+    list=$(ls "$ROOT"/tools/display-suite/[0-9][0-9]*-*.sh | sort -V)
 fi
 failed=0
 total=0

@@ -509,7 +509,8 @@ fn home() -> PathBuf {
 }
 
 fn desktop_path() -> PathBuf {
-    home().join(".config/vergence/desktop.toml")
+    // Where every program finds it (vergence-config), `$XDG_CONFIG_HOME` honored.
+    vergence_config::user_path().unwrap_or_else(|| home().join(".config/vergence/desktop.toml"))
 }
 
 /// desktop.toml as in effect, for showing: Vergence's shipped defaults and
@@ -519,24 +520,12 @@ fn read_desktop() -> toml::Table {
     vergence_config::effective_with(Some(&desktop_path()))
 }
 
-/// Change desktop.toml in place: read it fresh, let `f` edit it, write it back
-/// (beside it, then renamed, so the server never reads half a file).
+/// Change desktop.toml in place: read it fresh, let `f` edit it, write it back,
+/// as every writer of it does (vergence-config's edit.rs: one at a time, a file
+/// that cannot be read or is not valid TOML never replaced, the server never
+/// reading half a file).
 fn update_desktop(f: impl FnOnce(&mut toml::Table)) -> Result<toml::Table, String> {
-    let path = desktop_path();
-    let mut table = match std::fs::read_to_string(&path) {
-        Ok(text) => text
-            .parse::<toml::Table>()
-            .map_err(|e| format!("{} is not valid TOML ({e}); not overwriting it", path.display()))?,
-        Err(_) => toml::Table::new(),
-    };
-    f(&mut table);
-    let text = toml::to_string(&table).map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("toml.new");
-    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string())?;
-    Ok(table)
+    vergence_config::change_table(&desktop_path(), f)
 }
 
 /// A screen's name: the EDID's, or the connector when the EDID only names the port type.
@@ -1364,6 +1353,27 @@ impl Program for App {
     fn command(&mut self, id: u32, window: &mut Window) {
         if id == 1 {
             self.open_own_settings(window);
+        }
+    }
+
+    /// Not seen (minimized, or the session locked): the pages that read
+    /// again every few seconds, or hold a conversation open, stop until the
+    /// window is seen again (Mind the battery; a pairing under way goes on).
+    fn seen(&mut self, seen: bool, _window: &mut Window) {
+        if !seen {
+            self.vpn_pause();
+            if self.bluetooth_idle() {
+                self.bluetooth_close();
+            }
+            return;
+        }
+        match self.page {
+            Page::Vpn => self.vpn_open(),
+            Page::Bluetooth => {
+                self.bluetooth_read();
+                self.bluetooth_open();
+            }
+            _ => {}
         }
     }
 
