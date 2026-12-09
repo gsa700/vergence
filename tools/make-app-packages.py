@@ -66,16 +66,21 @@ REVISIONS = {
     # _2: the toolkit's menus (a press tells where its button is; long menus cut for an older core).
     # _2: the toolkit's scroll bars. _3: the toolkit's primary selection. _4: the toolkit's menus.
     # Edit, AlbumWall _5 and System Monitor _4: a magnifying glass in their search fields.
-    "vergence-edit": 5,
-    "vergence-calc": 4,
-    "vergence-closeup": 4,
-    "vergence-disks": 4,
+    # Every app one more (core 0.5.1pre41): desktop.toml found, read and changed through
+    # vergence-config, in the toolkit and in the apps that change it themselves.
+    "vergence-edit": 6,
+    "vergence-calc": 5,
+    "vergence-closeup": 5,
+    "vergence-disks": 5,
     # AlbumWall _6: its MPRIS service waits (no asking every 50 ms).
-    "vergence-albumwall": 6,
-    "vergence-remote-viewer": 4,
+    "vergence-albumwall": 7,
+    "vergence-remote-viewer": 5,
     # _2: the toolkit's primary selection. _3: the toolkit's menus.
-    "vergence-reader": 3,
-    "vergence-hw": 4,
+    "vergence-reader": 4,
+    "vergence-hw": 5,
+    # Navigate reads what is in effect (the machine's and the shipped defaults too).
+    "vergence-browser": 2,
+    "vergence-term": 2,
 }
 
 
