@@ -75,7 +75,8 @@ REVISIONS = {
     # Disks _6 and System Monitor _6: nothing read while the window is not seen.
     "vergence-disks": 6,
     # AlbumWall _6: its MPRIS service waits (no asking every 50 ms).
-    "vergence-albumwall": 7,
+    # _8: its session file is written owner-only.
+    "vergence-albumwall": 8,
     "vergence-remote-viewer": 5,
     # _2: the toolkit's primary selection. _3: the toolkit's menus.
     # Reader _5: Go to Page's key reached.

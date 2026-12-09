@@ -19,7 +19,7 @@ is not tested now (its code paths remain; a port is welcome).
   Left: clipboard and files (step 5), the desk login taking the monitorless
   session onto the monitors, and full screen for every app (proposed).
 
-**Since v0.5.0** (lab builds 0.5.1pre1 to pre42, toward 0.6.0):
+**Since v0.5.0** (lab builds 0.5.1pre1 to pre43, toward 0.6.0):
 
 - **Performance** (performance milestone 1, steps 1-3, measured on a
   Raspberry Pi 5 at 4K): the pointer on the display's cursor plane (moving
@@ -84,7 +84,8 @@ is not tested now (its code paths remain; a port is welcome).
 - Fixes: AlbumWall picks up where it was after any session end; a file
   opened from elsewhere goes to the running Navigate as a tab; the lock
   screen goes dark again 30 seconds after waking there; white under a web
-  page while it first draws.
+  page while it first draws; AlbumWalls session file is its owners only,
+  as its list of libraries is.
 
 **v0.5.0 released 2026-12-02**, after a day's soak as the lab build
 0.4.2pre72. Closed since v0.4.1, all in 0.5.0:
@@ -118,8 +119,9 @@ is not tested now (its code paths remain; a port is welcome).
   own policy lets any local account pair a keyboard): vdm's helper does it
   for the people at the machine. Sound to a paired speaker is PipeWire's.
   Devices that say what they are are listed first, the rest in range kept
-  out of the way. By hand so far: a speaker and a mouse, an adapter on USB;
-  no pairing question yet.
+  out of the way. By hand: a speaker, a mouse and a phone (its six digits
+  asked in the page), sound to the speaker with the session locked, and an
+  adapter on USB pulled and put back with the page open.
 - **One way to read and change desktop.toml:** every program finds the
   person's file in the same place and reads what is in effect (Navigate
   missed the machine's settings); every change to it, from Settings, an
