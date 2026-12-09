@@ -47,6 +47,8 @@
 pub use vergence_bar as bar;
 pub mod keyboard;
 mod native;
+mod seen;
+pub use seen::Seen;
 pub mod touch;
 
 use std::{

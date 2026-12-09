@@ -25,7 +25,7 @@ use vergence_scene::{Color, Point, Rect};
 use vergence_sysinfo::{
     CoreKind, CpuDetails, DiskIo, FileSystem, GpuDetails, Memory, Temp, Ticks, Topology, bytes_text,
 };
-use vergence_ui::{AppCommand as C, BarStyle, Role};
+use vergence_ui::{AppCommand as C, BarStyle, Role, Seen};
 use vergence_widgets::chart::{chart, meter};
 use vergence_widgets::{
     Align, Element, Length, Padding, Program, Theme, Waker, Window, column, drawing, label, panel, row, rule, scroll,
@@ -159,35 +159,6 @@ fn push(h: &mut VecDeque<f64>, v: f64) {
 struct BusNews {
     server_gpu: Option<(u32, Vec<vergence_sysinfo::drm::Client>)>,
     apps: Option<Vec<vergence_protocol::bus::AppInfo>>,
-}
-
-/// Whether the window is seen, for the threads that read once a second: while it is not
-/// (minimized, or the session locked) they wait here, asleep, and read nothing. Nobody is
-/// looking at the graphs then, and a monitor that keeps the machine awake to draw what
-/// nobody sees is the thing it is there to find (CONTRIBUTING.md, Mind the battery). The
-/// graphs show the time away as one step: the first reading back covers all of it.
-#[derive(Default)]
-struct Seen {
-    unseen: Mutex<bool>,
-    again: std::sync::Condvar,
-}
-
-impl Seen {
-    /// Told by the window (`seen`).
-    fn set(&self, seen: bool) {
-        *self.unseen.lock().unwrap_or_else(|e| e.into_inner()) = !seen;
-        if seen {
-            self.again.notify_all();
-        }
-    }
-
-    /// Returns at once while the window is seen; otherwise when it next is.
-    fn wait(&self) {
-        let mut unseen = self.unseen.lock().unwrap_or_else(|e| e.into_inner());
-        while *unseen {
-            unseen = self.again.wait(unseen).unwrap_or_else(|e| e.into_inner());
-        }
-    }
 }
 
 /// The server's GPU statistics once a second and the apps every five, while
@@ -1539,7 +1510,10 @@ impl Program for Hardware {
     }
 
     /// Not seen (minimized, or the session locked): the reading stops until it is seen
-    /// again ([`Seen`]); then it begins at once.
+    /// again (the toolkit's [`Seen`]); then it begins at once. Nobody is looking at the
+    /// graphs meanwhile, and a monitor that keeps the machine awake to draw what nobody sees
+    /// is the thing it is there to find. The graphs show the time away as one step: the
+    /// first reading back covers all of it.
     fn seen(&mut self, seen: bool, _window: &mut Window) {
         self.seen.set(seen);
     }
@@ -1684,30 +1658,6 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_reading_waits_while_the_window_is_not_seen() {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        let seen = Arc::new(Seen::default());
-        let reads = Arc::new(AtomicU32::new(0));
-        // Seen from the start: a reader goes straight through.
-        seen.wait();
-        seen.set(false);
-        let (s, r) = (seen.clone(), reads.clone());
-        let reader = std::thread::spawn(move || {
-            for _ in 0..3 {
-                s.wait();
-                r.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        // Not seen: nothing is read, however long.
-        std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(reads.load(Ordering::SeqCst), 0);
-        // Seen again: it goes on at once.
-        seen.set(true);
-        reader.join().unwrap();
-        assert_eq!(reads.load(Ordering::SeqCst), 3);
-    }
-
     use super::*;
 
     #[test]
