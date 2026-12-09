@@ -4,7 +4,7 @@ pkgname=vergence-reader
 version=0.5.1
 revision=3
 # Built from the same commit as vergence-core, alone.
-_commit=aa2c57cf2b473c6a767b5e0fb43cae7977e5c6ac
+_commit=da8639693124c68d9e7729d01ec666e868b6ae0a
 build_style=cargo
 make_build_args="-p vergence-reader"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=d46ab552ffcb09fbc6c0db00a4a0ecdcd6140a456ec2b097ddd3721f6144a542
+checksum=7d3a23b9c4a6cd7f0c51dd06ac89ef01cf9a228f76a9601b3849b13c4c4bde6e
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-reader
