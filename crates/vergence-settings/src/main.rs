@@ -848,6 +848,10 @@ impl App {
     fn open(&mut self, p: Page) {
         self.page = p;
         self.reread();
+        // Whether there is a Bluetooth radio, looked at again at each change of
+        // page (a file or two in /sys): an adapter plugged in or pulled out
+        // while the window is open gains or loses its page in the sidebar.
+        self.bluetooth_read();
         if p == Page::Sound {
             self.sound_read();
         }
@@ -1367,12 +1371,11 @@ impl Program for App {
             }
             return;
         }
+        // An adapter may have come or gone while the window was away.
+        self.bluetooth_read();
         match self.page {
             Page::Vpn => self.vpn_open(),
-            Page::Bluetooth => {
-                self.bluetooth_read();
-                self.bluetooth_open();
-            }
+            Page::Bluetooth => self.bluetooth_open(),
             _ => {}
         }
     }

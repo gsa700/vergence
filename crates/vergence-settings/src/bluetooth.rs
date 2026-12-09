@@ -13,7 +13,9 @@
 // for devices in range; a thread here passes commands and events; leaving the page ends
 // it, so nothing scans and nothing answers pairing questions behind the
 // person's back. "My devices" are the paired ones (Connect, Disconnect,
-// Forget); "Nearby devices" are those in range that say a name (Pair). A
+// Forget); "Nearby devices" are those in range that say a name and what they
+// are (Pair); the rest in range, which say a name and no kind (sensors,
+// beacons, mostly), are under "Other devices nearby", closed until opened. A
 // pairing's question (the same six digits on both? type these on the
 // keyboard; the device's PIN) is asked in the page, above the lists, as the
 // Wi-Fi page asks a password. A device's own name is shown as
@@ -297,17 +299,15 @@ impl App {
         if !mine.is_empty() {
             items.push(self.group(Some("My devices"), mine));
         }
-        let mut nearby: Vec<Element<Message>> = b
-            .state
-            .nearby()
-            .map(|d| {
-                let action: Element<Message> = match doing(d) {
-                    Some(words) => label(words).dim(),
-                    None => small("Pair", BluetoothMsg::Pair(d.path.clone()), format!("Pair {}", d.name)),
-                };
-                setting(&d.name, d.kind.words(), action)
-            })
-            .collect();
+        let row_of = |d: &Device| -> Element<Message> {
+            let action: Element<Message> = match doing(d) {
+                Some(words) => label(words).dim(),
+                None => small("Pair", BluetoothMsg::Pair(d.path.clone()), format!("Pair {}", d.name)),
+            };
+            setting(&d.name, d.kind.words(), action)
+        };
+        // What says it is a mouse, a keyboard, headphones: what one pairs with a computer.
+        let mut nearby: Vec<Element<Message>> = b.state.nearby_known().map(row_of).collect();
         if nearby.is_empty() {
             nearby.push(setting(
                 "Looking for devices\u{2026}",
@@ -316,6 +316,12 @@ impl App {
             ));
         }
         items.push(self.group(Some("Nearby devices"), nearby));
+        // Everything else in range that says a name and no kind: in a house, mostly sensors
+        // and beacons. Kept out of the way, and still there for the device that is one of them.
+        let other: Vec<Element<Message>> = b.state.nearby_other().map(row_of).collect();
+        if !other.is_empty() {
+            items.push(self.disclosure("bluetooth-other", "Other devices nearby", other));
+        }
         self.page_layout("Bluetooth", about, items)
     }
 }

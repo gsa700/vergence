@@ -170,6 +170,19 @@ impl State {
     pub fn nearby(&self) -> impl Iterator<Item = &Device> {
         self.devices.iter().filter(|d| !d.paired && d.named && d.rssi.is_some())
     }
+
+    /// Those of them that say what they are (a mouse, a keyboard, headphones, a phone): what
+    /// a person is looking for when they pair something with a computer.
+    pub fn nearby_known(&self) -> impl Iterator<Item = &Device> {
+        self.nearby().filter(|d| d.kind != Kind::Other)
+    }
+
+    /// The rest: whatever else is in range and says a name but not a kind. In a house that is
+    /// mostly sensors, beacons, light bulbs and battery monitors, announcing themselves all
+    /// day and not for pairing with a computer; a device that is, and says no kind, is here too.
+    pub fn nearby_other(&self) -> impl Iterator<Item = &Device> {
+        self.nearby().filter(|d| d.kind == Kind::Other)
+    }
 }
 
 /// Text from a device or the daemon, made safe to show: no control characters, not long.
@@ -740,6 +753,17 @@ mod tests {
         assert_eq!(st.mine().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["Ears", "Old Mouse"]);
         // One that has said no name is not offered for pairing.
         assert_eq!(st.nearby().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["Near Keys", "Far Speaker"]);
+        // A battery monitor announcing itself says a name and no kind: in range, and apart
+        // from what a person pairs with a computer.
+        let mut house = machine();
+        house.push((
+            "/org/bluez/hci0/dev_shunt".into(),
+            object(vec![(DEVICE, device(Some("SmartShunt HQ1"), "", false, false, Some(-35)))]),
+        ));
+        let st = parse(&house);
+        assert_eq!(st.nearby().count(), 3);
+        assert_eq!(st.nearby_known().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["Near Keys", "Far Speaker"]);
+        assert_eq!(st.nearby_other().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["SmartShunt HQ1"]);
         assert_eq!(parse(&[]), State::default());
     }
 
