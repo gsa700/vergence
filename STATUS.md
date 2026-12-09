@@ -15,9 +15,9 @@ is not tested now (its code paths remain; a port is welcome).
 ## In progress
 
 - **Vergence Remote** (remote milestone 1, for a later release): steps 1
-  to 5 and the first part of step 6 built; paused for AlbumWall and the web.
-  Left: the desk login taking the monitorless session onto the monitors,
-  and full screen for every app (proposed).
+  to 4 and the first part of step 6 built; paused for AlbumWall and the web.
+  Left: clipboard and files (step 5), the desk login taking the monitorless
+  session onto the monitors, and full screen for every app (proposed).
 
 **Since v0.5.0** (lab builds 0.5.1pre1 to pre42, toward 0.6.0):
 
