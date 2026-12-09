@@ -16,14 +16,16 @@
 //!
 //! The parts, in the order to read them: [`fields`] (what a person edits and
 //! each format's key for it), [`flac`] (a FLAC file's metadata, parsed and put
-//! back together exactly), [`change`] (what an edit is, and making it),
+//! back together exactly), [`id3`] and [`mp4`] (the same for MP3 and M4A),
+//! [`format`] (which a file is), [`change`] (what an edit is, and making it),
 //! [`verify`] (the checks a written copy must pass), [`backup`] (what Undo
 //! needs, small), and [`write`] (the files on disk: Write and Undo).
 //!
-//! Formats: FLAC in this step. MP3 (ID3v2) and M4A come next, through the
-//! same [`change`], [`verify`] and [`write`]; Hymie already reads all three.
+//! Formats: FLAC, MP3 (ID3v2.3 and 2.4) and M4A (iTunes tags), the three
+//! the Avalonia Marginal writes, through the same [`change`], [`verify`] and
+//! [`write`]. Every check is made twice where Hymie reads the field too.
 //!
-//! Rules for this crate: [`flac`], [`change`], [`verify`] and [`backup`] work
+//! Rules for this crate: every module but [`write`] works
 //! on bytes in memory and touch no file, so they can run in a confined helper
 //! (whitepaper §6.10) when the window comes; only [`write`] opens files. A
 //! file that does not parse exactly is refused, never written "as best we can".
@@ -34,6 +36,7 @@ pub mod fields;
 pub mod flac;
 pub mod format;
 pub mod id3;
+pub mod mp4;
 pub mod verify;
 pub mod write;
 
@@ -50,3 +53,5 @@ pub fn hex_sha256(data: &[u8]) -> String {
 mod tests;
 #[cfg(test)]
 mod tests_mp3;
+#[cfg(test)]
+mod tests_mp4;

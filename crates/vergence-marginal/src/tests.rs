@@ -357,6 +357,8 @@ fn scratch_copies_write_and_undo() {
         let round = match kind {
             Format::Flac => Flac::parse(&before).and_then(|f| f.to_bytes()),
             Format::Mp3 => crate::id3::Mp3::parse(&before).and_then(|f| f.to_bytes()),
+            // An M4A is not rebuilt from parts unless it is edited: parsing must succeed.
+            Format::M4a => crate::mp4::M4a::parse(&before).map(|_| before.clone()),
         };
         assert_eq!(round.unwrap_or_else(|e| panic!("{name}: {e}")), before, "{name} does not round-trip");
         let get = |f| format::get(kind, &before, f).unwrap();
@@ -387,13 +389,55 @@ fn scratch_copies_write_and_undo() {
         );
         assert!(undo(&w.batch.unwrap()).is_empty());
         assert_eq!(fs::read(&path).unwrap(), before, "{name} not undone exactly");
+
+        // An M4A again, with more than its free space can take (half a MB of
+        // lyrics): the audio moves, and every chunk offset must move with it.
+        if kind == Format::M4a {
+            let big = vec![Change::set_field(&path, LYRICS, get(LYRICS), Some("la ".repeat(180_000)))];
+            let w = write::write(&big, &root);
+            assert!(w.problems.is_empty(), "{name}: {:?}", w.problems);
+            let written = fs::read(&path).unwrap();
+            let now = format::audio_range(kind, &written).unwrap();
+            assert!(now.start > was.start + 100_000, "{name}: the audio was meant to move");
+            assert_eq!(decoded(&written), a, "{name} decodes differently once its audio moved");
+            println!("{name}: moved {} bytes, same: yes", now.start - was.start);
+            assert!(undo(&w.batch.unwrap()).is_empty());
+            assert_eq!(fs::read(&path).unwrap(), before, "{name} not undone exactly after the move");
+        }
     }
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A stand-in for AAC, whose decoder (GPL) this crate never contains: each
+/// frame's "samples" are its own bytes. Hymie's MP4 reader still finds every
+/// frame by the sample tables, so if they lead to the same bytes after a
+/// write as before, a real decoder would play the same sound.
+struct FrameBytes;
+
+impl vergence_hymie::FrameDecoder for FrameBytes {
+    fn rate(&self) -> u32 {
+        44_100
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn frame_length(&self) -> usize {
+        1024
+    }
+    fn decode(&mut self, frame: &[u8], out: &mut [f32]) -> Result<usize, vergence_hymie::Error> {
+        out.fill(0.0);
+        for (o, b) in out.iter_mut().zip(frame) {
+            *o = *b as f32 / 256.0;
+        }
+        out[out.len() - 1] = frame.len() as f32;
+        Ok(1024)
+    }
+    fn reset(&mut self) {}
+}
+
 /// Every sample Hymie decodes from `data`: how many, and their hash.
 fn decoded(data: &[u8]) -> (usize, String) {
-    let mut t = vergence_hymie::open(data.to_vec()).expect("Hymie plays it");
+    let mut t = vergence_hymie::open_with(data.to_vec(), &|_| Ok(Box::new(FrameBytes))).expect("Hymie plays it");
     let mut buf = vec![0f32; 4096 * t.channels() as usize];
     let mut bytes = Vec::new();
     let mut n = 0;

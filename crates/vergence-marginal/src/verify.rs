@@ -14,6 +14,7 @@ use crate::fields::{self, DISC, LYRICS, TRACK};
 use crate::flac::{self, Flac};
 use crate::format::Format;
 use crate::id3::{self, Mp3};
+use crate::mp4::{self, M4a};
 
 /// `Ok` when `after` holds exactly what `changes` asked of `before`, and
 /// nothing else is different; otherwise what is wrong, in words.
@@ -21,6 +22,7 @@ pub fn verify(before: &[u8], after: &[u8], changes: &[Change]) -> Result<(), Str
     match changes.first().and_then(|c| Format::of(&c.path)).unwrap_or(Format::Flac) {
         Format::Flac => verify_flac(before, after, changes),
         Format::Mp3 => verify_mp3(before, after, changes),
+        Format::M4a => verify_m4a(before, after, changes),
     }
 }
 
@@ -277,6 +279,128 @@ fn verify_mp3(before: &[u8], after: &[u8], changes: &[Change]) -> Result<(), Str
             v
         };
         if others(&pics_was, old_front) != others(&pics_now, front) {
+            return Err("another embedded picture changed".into());
+        }
+    } else if pics_was != pics_now {
+        return Err("the embedded pictures changed".into());
+    }
+    Ok(())
+}
+
+/// The same checks for an M4A: the audio the same bytes, every chunk offset
+/// moved by exactly as much as the audio moved, every box but the tags the
+/// same bytes, every item not touched the same bytes, each field reading
+/// back as asked (here and in Hymie).
+fn verify_m4a(before: &[u8], after: &[u8], changes: &[Change]) -> Result<(), String> {
+    let was = M4a::parse(before).map_err(|e| format!("the original does not read: {e}"))?;
+    let now = M4a::parse(after).map_err(|e| format!("the written copy does not read: {e}"))?;
+    if before[was.audio_range()] != after[now.audio_range()] {
+        return Err("the audio changed".into());
+    }
+    // Every top-level box but moov, and the free space after it, as it was.
+    let others = |m: &M4a| -> Vec<Vec<u8>> {
+        m.top
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.start != m.moov.start)
+            .filter(|(i, b)| {
+                let after_moov = *i > 0 && m.top[i - 1].start == m.moov.start;
+                !(after_moov && matches!(&b.kind, b"free" | b"skip"))
+            })
+            .map(|(_, b)| {
+                // mdat by its header and audio, checked above: here by its type only.
+                if &b.kind == b"mdat" { b"mdat".to_vec() } else { m.data[b.start..b.end].to_vec() }
+            })
+            .collect()
+    };
+    if others(&was) != others(&now) {
+        return Err("a box outside the movie changed".into());
+    }
+    if mp4::skeleton(&was.data, was.moov)? != mp4::skeleton(&now.data, now.moov)? {
+        return Err("a box in the movie that holds no tags changed".into());
+    }
+    let moved = now.mdat.body as i64 - was.mdat.body as i64;
+    let (a, b) = (mp4::offsets(&was.data, was.moov)?, mp4::offsets(&now.data, now.moov)?);
+    let moov_first = was.moov.start < was.mdat.start;
+    let expect: Vec<u64> = a.iter().map(|&o| if moov_first { (o as i64 + moved) as u64 } else { o }).collect();
+    if a.len() != b.len() || b != expect {
+        return Err("the chunk offsets do not follow the audio".into());
+    }
+    if was.udta.is_some() && mp4::udta_rest(&was)? != mp4::udta_rest(&now)? {
+        return Err("a box beside the tags changed".into());
+    }
+
+    let hymie = vergence_hymie::tags(after);
+    for c in changes.iter().filter(|c| c.op == Op::SetField) {
+        let field = c.field.ok_or("a field change without its field")?;
+        let asked = c.to.as_deref().filter(|v| !v.trim().is_empty());
+        let got = now.get(field);
+        let same = if field == LYRICS {
+            got.as_deref().map(fields::tidy_lyrics) == asked.map(fields::tidy_lyrics)
+        } else if field == TRACK || field == DISC {
+            id3::same_pair(got.as_deref(), asked)
+        } else if field == fields::COMPILATION {
+            got.as_deref().map(|g| g == "1") == asked.map(|a| a.trim() == "1")
+        } else {
+            got.as_deref() == asked
+        };
+        if !same {
+            return Err(format!(
+                "{} reads back as \"{}\", not \"{}\"",
+                field.name,
+                got.unwrap_or_default(),
+                asked.unwrap_or_default()
+            ));
+        }
+        if let Some(theirs) = mp4::hymie_value(&hymie, field) {
+            let theirs = theirs.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+            let ours = got.map(|v| v.trim().to_string());
+            let agree = if field == TRACK || field == DISC {
+                id3::same_pair(theirs.as_deref(), ours.as_deref())
+            } else {
+                // Hymie keeps the first value; ours joins several with "; ".
+                match (&theirs, &ours) {
+                    (Some(t), Some(o)) => o == t || o.starts_with(&format!("{t}; ")),
+                    (t, o) => t == o,
+                }
+            };
+            if !agree {
+                return Err(format!("{} reads back differently in Hymie", field.name));
+            }
+        }
+    }
+    for c in changes.iter().filter(|c| c.op == Op::RemoveFrame) {
+        if now.find(&c.key).is_some() {
+            return Err(format!("{} is still there", c.key));
+        }
+    }
+    let touched: HashSet<String> = changes.iter().flat_map(mp4::touched).map(|k| k.to_lowercase()).collect();
+    let untouched = |m: &M4a| -> Result<Vec<Vec<u8>>, String> {
+        let mut v: Vec<Vec<u8>> = m
+            .items()?
+            .into_iter()
+            .filter(|i| !touched.contains(&mp4::key_of(i).to_lowercase()))
+            .map(|i| i.bytes)
+            .collect();
+        v.sort();
+        Ok(v)
+    };
+    if untouched(&was)? != untouched(&now)? {
+        return Err("another tag item changed".into());
+    }
+    let (pics_was, pics_now) = (was.pictures(), now.pictures());
+    if let Some(embed) = changes.iter().find(|c| c.op == Op::EmbedFront) {
+        let image = embed.data.as_deref().unwrap_or_default();
+        if pics_now.first().is_none_or(|p| p.data != image) {
+            return Err("the new front cover did not go in".into());
+        }
+        let old_front = flac::cover_index(&pics_was);
+        let mut kept_was: Vec<_> =
+            pics_was.iter().enumerate().filter(|(i, _)| Some(*i) != old_front).map(|(_, p)| p.data.clone()).collect();
+        let mut kept_now: Vec<_> = pics_now.iter().skip(1).map(|p| p.data.clone()).collect();
+        kept_was.sort();
+        kept_now.sort();
+        if kept_was != kept_now {
             return Err("another embedded picture changed".into());
         }
     } else if pics_was != pics_now {

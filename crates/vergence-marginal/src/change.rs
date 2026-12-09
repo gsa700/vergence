@@ -105,6 +105,7 @@ pub fn apply(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, String> {
     match changes.first().and_then(|c| Format::of(&c.path)).unwrap_or(Format::Flac) {
         Format::Flac => apply_flac(data, changes),
         Format::Mp3 => crate::id3::apply(data, changes),
+        Format::M4a => crate::mp4::apply(data, changes),
     }
 }
 

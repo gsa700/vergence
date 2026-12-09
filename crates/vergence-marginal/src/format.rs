@@ -10,14 +10,16 @@ use std::path::Path;
 
 use crate::flac::Flac;
 use crate::id3::Mp3;
+use crate::mp4::M4a;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Flac,
     Mp3,
+    M4a,
 }
 
-pub const EXTENSIONS: [&str; 2] = ["flac", "mp3"];
+pub const EXTENSIONS: [&str; 3] = ["flac", "mp3", "m4a"];
 
 impl Format {
     pub fn of(path: &Path) -> Option<Format> {
@@ -25,6 +27,7 @@ impl Format {
         match ext.as_str() {
             "flac" => Some(Format::Flac),
             "mp3" => Some(Format::Mp3),
+            "m4a" => Some(Format::M4a),
             _ => None,
         }
     }
@@ -34,13 +37,14 @@ impl Format {
         match self {
             Format::Flac => field.flac,
             Format::Mp3 => field.id3v2,
+            Format::M4a => field.mp4,
         }
     }
 }
 
 /// The format of the file at `path`, or why it is not one Marginal writes.
 pub fn format_of(path: &Path) -> Result<Format, String> {
-    Format::of(path).ok_or_else(|| "is not a FLAC or MP3 file".to_string())
+    Format::of(path).ok_or_else(|| "is not a FLAC, MP3 or M4A file".to_string())
 }
 
 /// Where the audio is in `data`.
@@ -48,6 +52,7 @@ pub fn audio_range(format: Format, data: &[u8]) -> Result<Range<usize>, String> 
     Ok(match format {
         Format::Flac => Flac::parse(data)?.audio_range(),
         Format::Mp3 => Mp3::parse(data)?.audio_range(),
+        Format::M4a => M4a::parse(data)?.audio_range(),
     })
 }
 
@@ -56,6 +61,7 @@ pub fn pictures(format: Format, data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     let pics = match format {
         Format::Flac => Flac::parse(data)?.pictures(),
         Format::Mp3 => Mp3::parse(data)?.pictures(),
+        Format::M4a => M4a::parse(data)?.pictures(),
     };
     Ok(pics.into_iter().map(|p| p.data).collect())
 }
@@ -65,5 +71,6 @@ pub fn get(format: Format, data: &[u8], field: crate::Field) -> Result<Option<St
     Ok(match format {
         Format::Flac => Flac::parse(data)?.get(field),
         Format::Mp3 => Mp3::parse(data)?.get(field),
+        Format::M4a => M4a::parse(data)?.get(field),
     })
 }
