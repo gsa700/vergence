@@ -476,7 +476,15 @@ impl App {
                         if let Some((_, name)) = self.wifi.joining.take() {
                             if let Some(c) = self.wifi_client() {
                                 let _ = c.enable_auto();
-                                let _ = c.save();
+                                // A network joined only when chosen is enabled while it
+                                // is in use: kept now, wpa_supplicant would join it by
+                                // itself at the next start. It is kept (disabled) when
+                                // it is left; nothing of it changed by being chosen.
+                                let chosen_only =
+                                    c.networks().is_ok_and(|all| all.iter().any(|k| k.current && k.manual));
+                                if !chosen_only {
+                                    let _ = c.save();
+                                }
                             }
                             self.wifi.said = format!("Joined {}.", wpa::ssid_text(&name));
                         }

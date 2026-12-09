@@ -264,14 +264,19 @@ impl Client {
     }
 
     /// Keep the networks joined only when chosen disabled while they are
-    /// not in use, once the interface has settled on a network: while one
-    /// is being joined (it is not yet the one in use) nothing is touched,
-    /// or choosing a hotspot would be undone. True if any changed (saved).
-    pub fn keep_manual(&self) -> Result<bool> {
-        if !self.status()?.connected() {
-            return Ok(false);
+    /// not in use: one look, from a watch that looks every couple of
+    /// seconds and remembers between looks ([`Manual`] decides which). True
+    /// if any changed (saved).
+    pub fn keep_manual(&self, watch: &mut Manual) -> Result<bool> {
+        let settled = self.status()?.connected();
+        let gone = watch.look(&self.networks()?, settled);
+        for id in &gone {
+            self.ok(&format!("DISABLE_NETWORK {id}"))?;
         }
-        self.keep_manual_now()
+        if !gone.is_empty() {
+            self.save()?;
+        }
+        Ok(!gone.is_empty())
     }
 
     /// The same at once (Wi-Fi just turned off, or the mark just set).
@@ -771,6 +776,57 @@ pub struct Known {
     pub manual: bool,
 }
 
+/// What a watch remembers, between its looks, of the networks joined only when chosen
+/// ([`Client::keep_manual`]), to tell one that was left from one being joined.
+///
+/// Choosing such a network enables it (SELECT_NETWORK), and wpa_supplicant joins an enabled
+/// network by itself whenever it is in range: so it must be disabled again once it is no
+/// longer wanted, and not a moment sooner, or the choosing is undone. It is no longer wanted:
+///
+/// - when the interface has settled on another network (at once);
+/// - when it was in use and has not been for [`Manual::LEFT_AFTER`] looks: the hotspot was
+///   switched off, or walked away from. This is the case with no other network in range,
+///   away from home, where a phone's hotspot otherwise came back by itself every time;
+/// - when it was chosen and never joined in [`Manual::NEVER_JOINED_AFTER`] looks (it was not
+///   in range after all).
+#[derive(Debug, Default)]
+pub struct Manual {
+    /// By network: whether it has been in use, and the looks since it was (or since it was
+    /// first seen enabled).
+    seen: std::collections::HashMap<u32, (bool, u32)>,
+}
+
+impl Manual {
+    /// Looks for one that was in use to be gone before it is disabled: a few seconds, so a
+    /// moment between two access points, or a phone's hotspot napping, is not a leaving.
+    pub const LEFT_AFTER: u32 = 3;
+    /// Looks for one chosen to be joined (finding it, its password, its address): a minute.
+    pub const NEVER_JOINED_AFTER: u32 = 30;
+
+    /// One look at the known networks; `settled`: the interface is joined to a network. The
+    /// ids to disable now.
+    pub fn look(&mut self, known: &[Known], settled: bool) -> Vec<u32> {
+        let mut gone = Vec::new();
+        self.seen.retain(|id, _| known.iter().any(|k| k.id == *id && k.manual && !k.disabled));
+        for k in known.iter().filter(|k| k.manual && !k.disabled) {
+            let entry = self.seen.entry(k.id).or_insert((false, 0));
+            if k.current {
+                *entry = (true, 0);
+                continue;
+            }
+            entry.1 += 1;
+            let (was_in_use, looks) = *entry;
+            let left = was_in_use && looks >= Self::LEFT_AFTER;
+            let never = !was_in_use && looks >= Self::NEVER_JOINED_AFTER;
+            if settled || left || never {
+                gone.push(k.id);
+                self.seen.remove(&k.id);
+            }
+        }
+        gone
+    }
+}
+
 /// LIST_NETWORKS: a header, then "id\tssid\tbssid\tflags".
 pub fn parse_networks(text: &str) -> Vec<Known> {
     let mut out = Vec::new();
@@ -1059,6 +1115,78 @@ mod tests {
         let c = Client::open(&f.path).unwrap();
         assert!(matches!(c.join(b"Home", Some("correct horse"), Keys::default()), Err(Error::Failed(_))));
         assert_eq!(f.sent.lock().unwrap().last().map(String::as_str), Some("REMOVE_NETWORK 5"));
+    }
+
+    fn known(id: u32, current: bool, disabled: bool, manual: bool) -> Known {
+        Known {
+            id,
+            ssid: format!("net{id}"),
+            ssid_raw: format!("net{id}").into_bytes(),
+            current,
+            disabled,
+            temp_disabled: false,
+            manual,
+        }
+    }
+
+    #[test]
+    fn a_hotspot_left_with_no_other_network_in_range_does_not_come_back_by_itself() {
+        let phone = |current, disabled| vec![known(4, current, disabled, true), known(5, false, true, false)];
+        let mut m = Manual::default();
+        // Chosen: enabled, being joined, nothing else in range. Left alone while it joins.
+        for _ in 0..10 {
+            assert!(m.look(&phone(false, false), false).is_empty());
+        }
+        // In use, for as long as it is.
+        for _ in 0..50 {
+            assert!(m.look(&phone(true, false), true).is_empty());
+        }
+        // A moment without it (two looks): not a leaving.
+        assert!(m.look(&phone(false, false), false).is_empty());
+        assert!(m.look(&phone(false, false), false).is_empty());
+        assert!(m.look(&phone(true, false), true).is_empty());
+        // The hotspot switched off: after a few looks it is disabled, once.
+        assert!(m.look(&phone(false, false), false).is_empty());
+        assert!(m.look(&phone(false, false), false).is_empty());
+        assert_eq!(m.look(&phone(false, false), false), vec![4]);
+        assert!(m.look(&phone(false, true), false).is_empty());
+        // Chosen again later: it starts afresh.
+        assert!(m.look(&phone(false, false), false).is_empty());
+        assert!(m.look(&phone(true, false), true).is_empty());
+    }
+
+    #[test]
+    fn a_hotspot_chosen_and_never_joined_is_let_go_after_a_minute() {
+        let phone = vec![known(4, false, false, true)];
+        let mut m = Manual::default();
+        for i in 1..Manual::NEVER_JOINED_AFTER {
+            assert!(m.look(&phone, false).is_empty(), "look {i}");
+        }
+        assert_eq!(m.look(&phone, false), vec![4]);
+    }
+
+    #[test]
+    fn settled_on_another_network_a_hotspot_is_disabled_at_once_and_others_never() {
+        let home = vec![
+            known(4, false, false, true),
+            known(5, true, false, false),
+            known(6, false, false, false),
+            known(7, false, true, true),
+        ];
+        let mut m = Manual::default();
+        assert_eq!(m.look(&home, true), vec![4]);
+        // A network joined by itself is never touched, in use or not, however long.
+        let mut m = Manual::default();
+        let plain = vec![known(5, false, false, false), known(6, true, false, false)];
+        for _ in 0..100 {
+            assert!(m.look(&plain, true).is_empty());
+            assert!(m.look(&plain, false).is_empty());
+        }
+        // One forgotten meanwhile is forgotten here too.
+        let mut m = Manual::default();
+        m.look(&[known(4, true, false, true)], true);
+        assert!(m.look(&[], false).is_empty());
+        assert!(m.look(&[known(4, false, false, true)], false).is_empty(), "another network with that number: afresh");
     }
 
     #[test]

@@ -236,6 +236,9 @@ fn watch(tx: Sender<Said>) {
     // known networks were last looked at for WPA3.
     let mut tuned: Vec<(String, Option<String>, bool)> = Vec::new();
     let mut upgraded_at: Option<Instant> = None;
+    // What is remembered between looks of the networks joined only when
+    // chosen, per interface (vergence-net's Manual).
+    let mut manual: std::collections::HashMap<String, wpa::Manual> = std::collections::HashMap::new();
     let mut bluetooth_asked: Option<(bool, Instant)> = None;
     loop {
         follow_bluetooth(&mut bluetooth_asked);
@@ -300,10 +303,12 @@ fn watch(tx: Sender<Said>) {
             }
         }
         // Networks joined only when chosen (a phone's hotspot) are kept from
-        // being joined by themselves once left (vergence-net's keep_manual).
+        // being joined by themselves once left (vergence-net's keep_manual),
+        // whether or not another network is in range to settle on.
         if applied.as_ref().is_some_and(|(w, _)| *w) {
-            for (_, path) in &socks {
-                if let Ok(true) = wpa::Client::open(path).and_then(|c| c.keep_manual()) {
+            for (name, path) in &socks {
+                let watch = manual.entry(name.clone()).or_default();
+                if let Ok(true) = wpa::Client::open(path).and_then(|c| c.keep_manual(watch)) {
                     tracing::info!("network: a network joined only when chosen was left; kept from joining by itself");
                 }
             }
