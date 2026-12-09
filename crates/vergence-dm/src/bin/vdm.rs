@@ -1955,6 +1955,12 @@ fn main() {
     // Vergence's commands passed on; started now, again if it ends (after
     // a pause that grows while it keeps ending).
     let mut wifi_run = KeptChild::new("vdm-wifi");
+    // A VPN's name servers are asked first only while its tunnel is up, and
+    // they are kept where a restart does not clear them (resolv.rs): those of
+    // tunnels that are not up are taken out now.
+    for name in vergence_dm::vpn::sweep_names() {
+        log(&format!("vpn {name}: not up; its name servers taken out"));
+    }
     // vdm-bluetooth (vergence-bluetooth's helper.rs): BlueZ asked for the
     // people at the machine, who it learns of here (`at-machine`). Kept the
     // same way; it waits on its socket and does nothing until someone opens
