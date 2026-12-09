@@ -336,9 +336,11 @@ impl Picture {
         out
     }
 
-    /// Whether its bytes are a JPEG or a PNG: what a cover is taken to be.
+    /// Whether its bytes are an image (JPEG, PNG or GIF), once repaired:
+    /// what a cover is taken to be.
     pub fn is_image(&self) -> bool {
-        is_jpeg(&self.data) || is_png(&self.data)
+        let d = repair(&self.data);
+        is_jpeg(&d) || is_png(&d) || d.starts_with(b"GIF8")
     }
 }
 
@@ -348,6 +350,14 @@ pub fn is_jpeg(b: &[u8]) -> bool {
 
 pub fn is_png(b: &[u8]) -> bool {
     b.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// The front of an image put back where a malformed ID3 picture frame (no
+/// MIME type, no description) made readers eat it: Hymie's own repair,
+/// which AlbumWall shows covers through, so Marginal and AlbumWall agree on
+/// what a cover is. Only shapes that can be restored with certainty.
+pub fn repair(d: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    vergence_hymie::facts::repair(d)
 }
 
 /// The index among `pictures` of the file's cover: the first typed front

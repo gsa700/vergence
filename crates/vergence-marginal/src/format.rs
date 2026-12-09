@@ -1,0 +1,69 @@
+//! Which format a file is, and what Write and Undo need of any format: where
+//! its audio is, and its pictures (for the backup to leave out).
+//!
+//! The format is the file's extension, as the Avalonia Marginal decides it,
+//! and the bytes must agree: a ".flac" that is not FLAC is refused, never
+//! written as something else.
+
+use std::ops::Range;
+use std::path::Path;
+
+use crate::flac::Flac;
+use crate::id3::Mp3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Flac,
+    Mp3,
+}
+
+pub const EXTENSIONS: [&str; 2] = ["flac", "mp3"];
+
+impl Format {
+    pub fn of(path: &Path) -> Option<Format> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "flac" => Some(Format::Flac),
+            "mp3" => Some(Format::Mp3),
+            _ => None,
+        }
+    }
+
+    /// A field's key in this format.
+    pub fn key(self, field: crate::Field) -> &'static str {
+        match self {
+            Format::Flac => field.flac,
+            Format::Mp3 => field.id3v2,
+        }
+    }
+}
+
+/// The format of the file at `path`, or why it is not one Marginal writes.
+pub fn format_of(path: &Path) -> Result<Format, String> {
+    Format::of(path).ok_or_else(|| "is not a FLAC or MP3 file".to_string())
+}
+
+/// Where the audio is in `data`.
+pub fn audio_range(format: Format, data: &[u8]) -> Result<Range<usize>, String> {
+    Ok(match format {
+        Format::Flac => Flac::parse(data)?.audio_range(),
+        Format::Mp3 => Mp3::parse(data)?.audio_range(),
+    })
+}
+
+/// The pictures' bytes, in the file's order.
+pub fn pictures(format: Format, data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    let pics = match format {
+        Format::Flac => Flac::parse(data)?.pictures(),
+        Format::Mp3 => Mp3::parse(data)?.pictures(),
+    };
+    Ok(pics.into_iter().map(|p| p.data).collect())
+}
+
+/// A field's value as stored.
+pub fn get(format: Format, data: &[u8], field: crate::Field) -> Result<Option<String>, String> {
+    Ok(match format {
+        Format::Flac => Flac::parse(data)?.get(field),
+        Format::Mp3 => Mp3::parse(data)?.get(field),
+    })
+}

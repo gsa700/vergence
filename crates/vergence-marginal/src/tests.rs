@@ -219,8 +219,7 @@ fn a_copy_that_is_not_what_was_asked_is_caught() {
     assert!(verify(&b, &also, &changes).unwrap_err().contains("another entry changed"));
 
     // The asked-for value did not go in.
-    let none = apply(&b, &[]).unwrap();
-    assert!(verify(&b, &none, &changes).unwrap_err().contains("reads back as"));
+    assert!(verify(&b, &b, &changes).unwrap_err().contains("reads back as"));
 
     // A picture changed though no cover was asked for.
     let pic = apply(&b, &[Change::embed_front(P, jpeg(5, 6000))]).unwrap();
@@ -340,47 +339,75 @@ fn links_and_damaged_manifests_are_refused() {
 }
 
 /// Real albums, on SCRATCH COPIES only: set MARGINAL_SCRATCH to a folder of
-/// copied FLAC files (never the library itself). Each file gets every kind
-/// of change, is checked, and is undone to the same bytes.
+/// copied music files (never the library itself). Each file gets a field set,
+/// another added and a new front cover, is checked, has its audio decoded
+/// whole and compared, and is undone to the same bytes.
 #[test]
 fn scratch_copies_write_and_undo() {
+    use crate::format::{self, Format};
     let Some(dir) = std::env::var_os("MARGINAL_SCRATCH").map(PathBuf::from) else { return };
-    let mut files: Vec<PathBuf> =
-        walk(&dir).into_iter().filter(|p| p.extension().is_some_and(|e| e == "flac")).collect();
+    let mut files: Vec<PathBuf> = walk(&dir).into_iter().filter(|p| Format::of(p).is_some()).collect();
     files.sort();
-    assert!(!files.is_empty(), "no FLAC files under {}", dir.display());
+    assert!(!files.is_empty(), "no music files under {}", dir.display());
     let root = std::env::temp_dir().join(format!("marginal-scratch-backups-{}", std::process::id()));
     for path in files {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let kind = Format::of(&path).unwrap();
         let before = fs::read(&path).unwrap();
-        let f = Flac::parse(&before).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_eq!(f.to_bytes().unwrap(), before, "{} does not round-trip", path.display());
+        let round = match kind {
+            Format::Flac => Flac::parse(&before).and_then(|f| f.to_bytes()),
+            Format::Mp3 => crate::id3::Mp3::parse(&before).and_then(|f| f.to_bytes()),
+        };
+        assert_eq!(round.unwrap_or_else(|e| panic!("{name}: {e}")), before, "{name} does not round-trip");
+        let get = |f| format::get(kind, &before, f).unwrap();
         let changes = vec![
-            Change::set_field(&path, GENRE, f.get(GENRE), Some("Marginal test".into())),
-            Change::set_field(&path, ALBUM_ARTIST, f.get(ALBUM_ARTIST), Some("Marginal test artist".into())),
+            Change::set_field(&path, GENRE, get(GENRE), Some("Marginal test".into())),
+            Change::set_field(&path, ALBUM_ARTIST, get(ALBUM_ARTIST), Some("Marginal test artist".into())),
             Change::embed_front(&path, jpeg(3, 4000)),
         ];
         let w = write::write(&changes, &root);
-        assert!(w.problems.is_empty(), "{}: {:?}", path.display(), w.problems);
+        assert!(w.problems.is_empty(), "{name}: {:?}", w.problems);
         let written = fs::read(&path).unwrap();
-        assert!(vergence_hymie::open(written.clone()).is_ok(), "{} no longer plays", path.display());
-        // Decoded whole, the samples still match the MD5 the file keeps of them.
-        let md5 = vergence_hymie::flac_check(&written).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
-        assert_ne!(md5, Some(false), "{} decodes to other audio", path.display());
-        assert_eq!(md5, vergence_hymie::flac_check(&before).unwrap(), "{}", path.display());
-        let after = Flac::parse(&written).unwrap();
+        // The audio is the same audio: FLAC by the MD5 it keeps of its
+        // samples, any format by decoding both whole and comparing.
+        if kind == Format::Flac {
+            let md5 = vergence_hymie::flac_check(&written).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_ne!(md5, Some(false), "{name} decodes to other audio");
+        }
+        let (a, b) = (decoded(&before), decoded(&written));
+        assert!(a.0 > 0, "{name}: nothing decoded");
+        assert_eq!(a, b, "{name} decodes differently after the write");
+        let (was, now) = (format::audio_range(kind, &before).unwrap(), format::audio_range(kind, &written).unwrap());
         println!(
-            "{}: {} blocks, audio at {} (was {}), {} bytes longer, MD5 {:?}",
-            path.file_name().unwrap().to_string_lossy(),
-            after.blocks.len(),
-            after.audio_range().start,
-            f.audio_range().start,
+            "{name}: audio at {} (was {}), {:+} bytes, {} samples, same: yes",
+            now.start,
+            was.start,
             written.len() as i64 - before.len() as i64,
-            md5
+            a.0
         );
         assert!(undo(&w.batch.unwrap()).is_empty());
-        assert_eq!(fs::read(&path).unwrap(), before, "{} not undone exactly", path.display());
+        assert_eq!(fs::read(&path).unwrap(), before, "{name} not undone exactly");
     }
     let _ = fs::remove_dir_all(&root);
+}
+
+/// Every sample Hymie decodes from `data`: how many, and their hash.
+fn decoded(data: &[u8]) -> (usize, String) {
+    let mut t = vergence_hymie::open(data.to_vec()).expect("Hymie plays it");
+    let mut buf = vec![0f32; 4096 * t.channels() as usize];
+    let mut bytes = Vec::new();
+    let mut n = 0;
+    loop {
+        let got = t.read(&mut buf).expect("it decodes");
+        if got == 0 {
+            break;
+        }
+        n += got;
+        for x in &buf[..got] {
+            bytes.extend_from_slice(&x.to_bits().to_le_bytes());
+        }
+    }
+    (n, crate::hex_sha256(&bytes))
 }
 
 fn walk(dir: &Path) -> Vec<PathBuf> {

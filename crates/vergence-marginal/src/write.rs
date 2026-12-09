@@ -30,7 +30,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::backup::{self, Cut};
 use crate::change::{self, Change};
-use crate::flac::Flac;
+use crate::format::{self, Format};
 use crate::hex_sha256;
 use crate::verify::verify;
 
@@ -141,6 +141,7 @@ fn write_one(path: &Path, changes: &[Change], folder: &Path, name: &str) -> Resu
     if let Some(p) = write_problem(path) {
         return Err(p);
     }
+    let kind = format::format_of(path)?;
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
     let original = fs::read(path).map_err(|e| format!("cannot be read: {e}"))?;
     let new = change::apply(&original, changes)?;
@@ -160,8 +161,8 @@ fn write_one(path: &Path, changes: &[Change], folder: &Path, name: &str) -> Resu
         }
 
         // The backup is on disk before the original is touched.
-        let kept: Vec<Vec<u8>> = Flac::parse(&on_disk)?.pictures().into_iter().map(|p| p.data).collect();
-        let entry = save_backup(path, &original, folder, name, &kept)?;
+        let kept = format::pictures(kind, &on_disk)?;
+        let entry = save_backup(kind, path, &original, folder, name, &kept)?;
         fs::rename(&temp, path).map_err(|e| format!("could not be put in place: {e}"))?;
         sync_dir(path);
         Ok(entry)
@@ -174,9 +175,15 @@ fn write_one(path: &Path, changes: &[Change], folder: &Path, name: &str) -> Resu
 
 /// The original's head and tail (pictures still in the new file left out),
 /// and its hashes.
-fn save_backup(path: &Path, original: &[u8], folder: &Path, name: &str, kept: &[Vec<u8>]) -> Result<Entry, String> {
-    let f = Flac::parse(original)?;
-    let audio = f.audio_range();
+fn save_backup(
+    kind: Format,
+    path: &Path,
+    original: &[u8],
+    folder: &Path,
+    name: &str,
+    kept: &[Vec<u8>],
+) -> Result<Entry, String> {
+    let audio = format::audio_range(kind, original)?;
     let mut cuts: Vec<Cut> = Vec::new();
     let head = backup::leave_out(&original[..audio.start], false, kept, &mut cuts);
     let tail = backup::leave_out(&original[audio.end..], true, kept, &mut cuts);
@@ -286,9 +293,9 @@ fn undo_one(entry: &Entry) -> Result<(), String> {
         return Err(p);
     }
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    let kind = format::format_of(path)?;
     let now = fs::read(path).map_err(|e| e.to_string())?;
-    let f = Flac::parse(&now)?;
-    let audio = f.audio_range();
+    let audio = format::audio_range(kind, &now)?;
     if hex_sha256(&now[audio.clone()]) != entry.audio_sha256 {
         return Err("its audio has changed since the write, so there is nothing to go back to".into());
     }
@@ -296,7 +303,7 @@ fn undo_one(entry: &Entry) -> Result<(), String> {
     let (mut head, mut tail) = (read(&entry.head)?, read(&entry.tail)?);
     if let Some(pics) = &entry.pictures {
         let cuts = backup::parse_cuts(&fs::read_to_string(pics).map_err(|_| "the backup is gone".to_string())?)?;
-        let pictures: Vec<Vec<u8>> = f.pictures().into_iter().map(|p| p.data).collect();
+        let pictures = format::pictures(kind, &now)?;
         head = backup::put_back(&head, false, &cuts, &pictures)?;
         tail = backup::put_back(&tail, true, &cuts, &pictures)?;
     }
@@ -439,7 +446,7 @@ fn is_link(p: &Path) -> bool {
 fn is_target(p: &Path) -> bool {
     p.is_absolute()
         && p.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-        && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flac"))
+        && Format::of(p).is_some()
         && !name_of(p).starts_with(TEMP_PREFIX)
 }
 

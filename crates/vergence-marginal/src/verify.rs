@@ -12,10 +12,19 @@ use std::collections::HashSet;
 use crate::change::{Change, Op};
 use crate::fields::{self, DISC, LYRICS, TRACK};
 use crate::flac::{self, Flac};
+use crate::format::Format;
+use crate::id3::{self, Mp3};
 
 /// `Ok` when `after` holds exactly what `changes` asked of `before`, and
 /// nothing else is different; otherwise what is wrong, in words.
 pub fn verify(before: &[u8], after: &[u8], changes: &[Change]) -> Result<(), String> {
+    match changes.first().and_then(|c| Format::of(&c.path)).unwrap_or(Format::Flac) {
+        Format::Flac => verify_flac(before, after, changes),
+        Format::Mp3 => verify_mp3(before, after, changes),
+    }
+}
+
+fn verify_flac(before: &[u8], after: &[u8], changes: &[Change]) -> Result<(), String> {
     let was = Flac::parse(before).map_err(|e| format!("the original does not read: {e}"))?;
     let now = Flac::parse(after).map_err(|e| format!("the written copy does not read: {e}"))?;
 
@@ -148,4 +157,130 @@ fn touched(c: &Change) -> Vec<String> {
         _ => {}
     }
     keys
+}
+
+/// The same checks for an MP3: everything after the tag the same bytes, the
+/// tag's version and flags as they were, every frame not touched the same
+/// bytes, each field reading back as asked (here and in Hymie).
+fn verify_mp3(before: &[u8], after: &[u8], changes: &[Change]) -> Result<(), String> {
+    let was = Mp3::parse(before).map_err(|e| format!("the original does not read: {e}"))?;
+    let now = Mp3::parse(after).map_err(|e| format!("the written copy does not read: {e}"))?;
+    if before[was.audio_range()] != after[now.audio_range()] {
+        return Err("the audio changed".into());
+    }
+    if was.rest != now.rest {
+        return Err("the bytes after the tag changed (an ID3v1 or APE tag)".into());
+    }
+    if let (Some(a), Some(b)) = (&was.tag, &now.tag)
+        && (a.version, a.revision, a.flags) != (b.version, b.revision, b.flags)
+    {
+        return Err("the tag's version or flags changed".into());
+    }
+
+    let hymie = vergence_hymie::tags(after);
+    for c in changes.iter().filter(|c| c.op == Op::SetField) {
+        let field = c.field.ok_or("a field change without its field")?;
+        let asked = c.to.as_deref().filter(|v| !v.trim().is_empty());
+        let got = now.get(field);
+        let same = if field == LYRICS {
+            got.as_deref().map(fields::tidy_lyrics) == asked.map(fields::tidy_lyrics)
+        } else if field == TRACK || field == DISC {
+            id3::same_pair(got.as_deref(), asked)
+        } else if now.version() == 3 && (field == fields::DATE || field == fields::ORIGINAL_DATE) {
+            // 2.3 keeps a date's year and day only: what it can hold must be what was asked.
+            match (got.as_deref(), asked) {
+                (Some(g), Some(a)) => a.starts_with(&g[..g.len().min(4)]) && (g.len() == 4 || g == a),
+                (g, a) => g == a,
+            }
+        } else {
+            got.as_deref() == asked
+        };
+        if !same {
+            return Err(format!(
+                "{} reads back as \"{}\", not \"{}\"",
+                field.name,
+                got.unwrap_or_default(),
+                asked.unwrap_or_default()
+            ));
+        }
+        if let Some(theirs) = id3::hymie_value(&hymie, field) {
+            let theirs = theirs.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+            let ours = id3::first_value(&now, field).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+            if theirs != ours {
+                return Err(format!("{} reads back differently in Hymie", field.name));
+            }
+        }
+    }
+    for c in changes.iter().filter(|c| c.op == Op::RemoveFrame) {
+        let gone_before = was.raw().iter().filter(|(k, v)| k == &c.key && Some(v) == c.from.as_ref()).count();
+        let gone_after = now.raw().iter().filter(|(k, v)| k == &c.key && Some(v) == c.from.as_ref()).count();
+        if gone_before > 0 && gone_after + 1 != gone_before {
+            return Err(format!("{} was not removed", c.key));
+        }
+    }
+
+    // Every frame not touched: the same bytes, as many of each.
+    let touched: HashSet<String> = changes.iter().flat_map(id3::touched).map(|k| k.to_ascii_uppercase()).collect();
+    let untouched = |m: &Mp3| -> Vec<(String, Vec<u8>)> {
+        let mut v: Vec<(String, Vec<u8>)> = m
+            .frames()
+            .iter()
+            .filter(|f| !touched.contains(&id3::key_of(f).to_ascii_uppercase()))
+            .filter(|f| !touched.contains(&String::from_utf8_lossy(&f.id).into_owned()))
+            .map(|f| {
+                let mut bytes = f.flags.to_be_bytes().to_vec();
+                bytes.extend_from_slice(&f.data);
+                (id3::key_of(f), bytes)
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let mut was_frames = untouched(&was);
+    for c in changes.iter().filter(|c| c.op == Op::RemoveFrame) {
+        // The one frame removed: the first the Raw view showed so.
+        let from = c.from.clone().unwrap_or_default();
+        if let Some(f) = was.frames().iter().find(|f| {
+            let (k, v) = id3::raw(f);
+            k.eq_ignore_ascii_case(&c.key) && v == from
+        }) {
+            let mut bytes = f.flags.to_be_bytes().to_vec();
+            bytes.extend_from_slice(&f.data);
+            if let Some(i) = was_frames.iter().position(|(_, b)| *b == bytes) {
+                was_frames.remove(i);
+            }
+        }
+    }
+    let now_frames = untouched(&now);
+    if was_frames != now_frames {
+        let lost = was_frames.iter().find(|l| !now_frames.contains(l)).map(|(k, _)| k.clone());
+        let gained = now_frames.iter().find(|l| !was_frames.contains(l)).map(|(k, _)| k.clone());
+        return Err(match (lost, gained) {
+            (Some(k), _) => format!("another frame changed: {k}"),
+            (None, Some(k)) => format!("a frame appeared: {k}"),
+            _ => "a frame was repeated or lost".into(),
+        });
+    }
+
+    let (pics_was, pics_now) = (was.pictures(), now.pictures());
+    if let Some(embed) = changes.iter().find(|c| c.op == Op::EmbedFront) {
+        let image = embed.data.as_deref().unwrap_or_default();
+        let front = flac::cover_index(&pics_now);
+        if front.is_none_or(|i| pics_now[i].data != image || pics_now[i].kind != flac::FRONT) {
+            return Err("the new front cover did not go in".into());
+        }
+        let old_front = flac::cover_index(&pics_was);
+        let others = |pics: &[flac::Picture], skip: Option<usize>| {
+            let mut v: Vec<Vec<u8>> =
+                pics.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, p)| p.data.clone()).collect();
+            v.sort();
+            v
+        };
+        if others(&pics_was, old_front) != others(&pics_now, front) {
+            return Err("another embedded picture changed".into());
+        }
+    } else if pics_was != pics_now {
+        return Err("the embedded pictures changed".into());
+    }
+    Ok(())
 }

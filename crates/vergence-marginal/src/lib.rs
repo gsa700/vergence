@@ -32,6 +32,8 @@ pub mod backup;
 pub mod change;
 pub mod fields;
 pub mod flac;
+pub mod format;
+pub mod id3;
 pub mod verify;
 pub mod write;
 
@@ -46,3 +48,5 @@ pub fn hex_sha256(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_mp3;

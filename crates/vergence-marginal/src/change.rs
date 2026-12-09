@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use crate::Field;
 use crate::fields::{self, DISC, LYRICS, TRACK};
 use crate::flac::{self, Block, Comments, Flac, Picture};
+use crate::format::Format;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
@@ -46,16 +47,25 @@ pub struct Change {
 
 impl Change {
     /// A field set (or removed, `to` None) in a FLAC file, from what it reads now.
+    /// A field set (or removed, `to` None), from what it reads now. Its key
+    /// is the field's in the file's format (by its extension).
     pub fn set_field(path: impl Into<PathBuf>, field: Field, from: Option<String>, to: Option<String>) -> Change {
-        Change { path: path.into(), op: Op::SetField, key: field.flac.into(), from, to, field: Some(field), data: None }
+        let path = path.into();
+        let key = Format::of(&path).unwrap_or(Format::Flac).key(field).into();
+        Change { path, op: Op::SetField, key, from, to, field: Some(field), data: None }
     }
 
     /// One Raw line removed.
     pub fn remove_frame(path: impl Into<PathBuf>, key: &str, value: &str) -> Change {
+        let path = path.into();
         Change {
-            path: path.into(),
+            path: path.clone(),
             op: Op::RemoveFrame,
-            key: key.to_ascii_uppercase(),
+            key: if Format::of(&path).unwrap_or(Format::Flac) == Format::Flac {
+                key.to_ascii_uppercase()
+            } else {
+                key.into()
+            },
             from: Some(value.into()),
             to: None,
             field: None,
@@ -89,6 +99,16 @@ impl Change {
 /// `data` (a FLAC file) with `changes` made, as new bytes. Changes for other
 /// files are a mistake and refused.
 pub fn apply(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, String> {
+    if let Some(c) = changes.iter().find(|c| changes[0].path != c.path) {
+        return Err(format!("changes for more than one file were given together ({})", c.path.display()));
+    }
+    match changes.first().and_then(|c| Format::of(&c.path)).unwrap_or(Format::Flac) {
+        Format::Flac => apply_flac(data, changes),
+        Format::Mp3 => crate::id3::apply(data, changes),
+    }
+}
+
+fn apply_flac(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, String> {
     let before = Flac::parse(data)?;
     let mut f = before.clone();
     let mut comments = match f.comments() {
@@ -96,9 +116,6 @@ pub fn apply(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, String> {
         None => Comments { vendor: b"Marginal for Vergence".to_vec(), entries: Vec::new(), trailing: Vec::new() },
     };
     for c in changes {
-        if changes.first().is_some_and(|first| first.path != c.path) {
-            return Err("changes for more than one file were given together".into());
-        }
         match c.op {
             Op::SetField => {
                 let field = c.field.ok_or("a field change without its field")?;
