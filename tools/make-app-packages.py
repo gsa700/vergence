@@ -69,15 +69,18 @@ REVISIONS = {
     # Every app one more (core 0.5.1pre41): desktop.toml found, read and changed through
     # vergence-config, in the toolkit and in the apps that change it themselves.
     "vergence-edit": 6,
-    "vergence-calc": 5,
+    # Calculator _6: Ctrl+N answered.
+    "vergence-calc": 6,
     "vergence-closeup": 5,
-    "vergence-disks": 5,
+    # Disks _6 and System Monitor _6: nothing read while the window is not seen.
+    "vergence-disks": 6,
     # AlbumWall _6: its MPRIS service waits (no asking every 50 ms).
     "vergence-albumwall": 7,
     "vergence-remote-viewer": 5,
     # _2: the toolkit's primary selection. _3: the toolkit's menus.
-    "vergence-reader": 4,
-    "vergence-hw": 5,
+    # Reader _5: Go to Page's key reached.
+    "vergence-reader": 5,
+    "vergence-hw": 6,
     # Navigate reads what is in effect (the machine's and the shipped defaults too).
     "vergence-browser": 2,
     "vergence-term": 2,

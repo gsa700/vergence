@@ -19,7 +19,7 @@ is not tested now (its code paths remain; a port is welcome).
   Left: the desk login taking the monitorless session onto the monitors,
   and full screen for every app (proposed).
 
-**Since v0.5.0** (lab builds 0.5.1pre1 to pre41, toward the next release):
+**Since v0.5.0** (lab builds 0.5.1pre1 to pre42, toward 0.6.0):
 
 - **Performance** (performance milestone 1, steps 1-3, measured on a
   Raspberry Pi 5 at 4K): the pointer on the display's cursor plane (moving
@@ -126,6 +126,10 @@ is not tested now (its code paths remain; a port is welcome).
   app's settings window or the dock, is made the same way: one at a time,
   never over a file that could not be read, owner-only. A table's line may
   carry a comment; a layer that is not used is said so.
+- **At rest while nobody looks:** System Monitor and Disks read nothing
+  while their windows are minimized or the session is locked (the toolkit's
+  `Seen`, for any app that reads on a timer); Settings' VPN page reads again
+  only while a tunnel is up.
 - **VPN** (VPN milestone 1): Settings > VPN keeps WireGuard tunnels, each
   added from the settings file its server or provider hands out and turned
   on with a switch. Our own code asks the kernel directly (no wg-quick, so
