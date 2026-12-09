@@ -59,7 +59,12 @@ EOF
 fi
 # The stand-in may own the name, whoever runs this.
 printf '<busconfig><policy context="default"><allow own="org.bluez"/></policy></busconfig>\n' > "$T/first/zz-stand-in.conf"
-cp "$here/vergence-bluetooth.conf" "$T/after/"
+# Ours as tools/install.sh writes it: under the line that marks it as the
+# installer's. (That line once held two dashes together, which an XML comment
+# may not: the bus used none of the file, and nothing here saw it.)
+mark=$(sed -n 's/.*echo "\(<!-- Written by[^"]*-->\)".*/\1/p' "$here/../install.sh" | head -1)
+[ -n "$mark" ] || { echo "bluetooth-policy-check: tools/install.sh no longer marks the policy file as this expects" >&2; exit 2; }
+{ printf '%s\n' "$mark"; cat "$here/vergence-bluetooth.conf"; } > "$T/after/vergence-bluetooth.conf"
 cat > "$T/bus.conf" <<EOF
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -108,6 +113,13 @@ pass() {
     i=0
     while [ ! -S "$T/bus" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     [ -S "$T/bus" ] || { echo "bluetooth-policy-check: the test bus did not start:" >&2; cat "$T/daemon.log" >&2; exit 2; }
+    # A file the bus cannot read is passed over with a line in its log, and
+    # every rule in it with it.
+    if grep -q "Encountered error" "$T/daemon.log"; then
+        echo "bluetooth-policy-check: the bus could not read a policy file:" >&2
+        grep "Encountered error" "$T/daemon.log" | head -2 >&2
+        exit 1
+    fi
     DBUS_SESSION_BUS_ADDRESS="unix:path=$T/bus" dbus-test-tool echo --session --name=org.bluez >/dev/null 2>&1 &
     echo_pid=$!
     sleep 0.5
