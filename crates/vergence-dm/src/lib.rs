@@ -33,6 +33,7 @@ pub mod paths;
 pub mod power;
 pub mod powerkey;
 pub mod proto;
+pub mod resolv;
 pub mod secret;
 pub mod sessions;
 pub mod sys;

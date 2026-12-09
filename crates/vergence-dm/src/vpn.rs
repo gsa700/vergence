@@ -18,6 +18,9 @@
 //! nothing here sends a key anywhere but to the kernel. The list says a tunnel's name, where
 //! it goes and how it is doing, never a key.
 //!
+//! A tunnel's settings may name the far network's name servers: they are asked first while
+//! it is up, and not a moment longer (resolv.rs; [`sweep_names`] at vdm's start).
+//!
 //! A tunnel is known by its [`name_ok`] name, from the file's; its network interface is named
 //! from that ([`interface`]), so the two are found again after vdm restarts.
 //!
@@ -168,14 +171,40 @@ pub fn remove(name: &str) -> Result<(), String> {
     std::fs::remove_file(file(name)).map_err(|e| e.to_string())
 }
 
+/// The tunnel up, then its name servers put first among the machine's (resolv.rs). A tunnel
+/// whose servers could not be set is up all the same: it is logged, and names on its far side
+/// are not found.
 #[cfg(target_os = "linux")]
 fn bring_up(name: &str) -> Result<(), String> {
-    vergence_wireguard::up(&interface(name), &load(name)?)
+    let config = load(name)?;
+    vergence_wireguard::up(&interface(name), &config)?;
+    match crate::resolv::set(&crate::resolv::Files::system(), name, &config.dns) {
+        Ok(true) => eprintln!("vdm: vpn {name}: its name servers are asked first"),
+        Ok(false) => {}
+        Err(why) => eprintln!("vdm: vpn {name}: its name servers were not set: {why}"),
+    }
+    Ok(())
 }
 
+/// Its name servers out first, while they can still be told from the network's own, then
+/// the tunnel down.
 #[cfg(target_os = "linux")]
 fn bring_down(name: &str) -> Result<(), String> {
+    if let Err(why) = crate::resolv::clear(&crate::resolv::Files::system(), name) {
+        eprintln!("vdm: vpn {name}: its name servers were not taken out: {why}");
+    }
     vergence_wireguard::down(&interface(name)).map(|_| ())
+}
+
+/// Takes out the name servers of every tunnel that is not up (root): at vdm's start, since
+/// they are kept in a file that outlives a restart and the tunnels are not (resolv.rs). The
+/// tunnels whose servers were taken out.
+pub fn sweep_names() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    let up = |name: &str| matches!(vergence_wireguard::status(&interface(name)), Ok(Some(_)));
+    #[cfg(not(target_os = "linux"))]
+    let up = |_: &str| false;
+    crate::resolv::sweep(&crate::resolv::Files::system(), up)
 }
 
 #[cfg(not(target_os = "linux"))]
