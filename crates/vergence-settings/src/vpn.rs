@@ -13,10 +13,11 @@
 // anything is asked of vdm. vdm reads and checks the file again itself; what
 // it says at its prompt is what counts.
 //
-// While the page is open and its window seen, the list is read again every
-// few seconds, so a tunnel's line follows it (waiting for its server,
-// connected, how much has gone through); never while the page is shut, the
-// window minimized or the session locked.
+// While a tunnel is up, the page open and its window seen, the list is read
+// again every few seconds, so the tunnel's line follows it (waiting for its
+// server, connected, how much has gone through). With every tunnel off the
+// page is at rest; so it is while shut, the window minimized or the session
+// locked.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -86,7 +87,18 @@ impl App {
         });
     }
 
-    /// The reading ends (the window is not seen); [`App::vpn_open`] begins it again.
+    /// The list now, and again every few seconds for as long as a tunnel is up: after
+    /// something was asked that may have changed it, wherever the reading stood.
+    fn vpn_read_on(&mut self) {
+        if self.vpn.open.is_some() {
+            self.vpn_handle(VpnMsg::Read);
+        } else if self.page == Page::Vpn {
+            self.vpn_open();
+        }
+    }
+
+    /// The reading ends (the window is not seen, or no tunnel is up); [`App::vpn_open`]
+    /// begins it again.
     pub fn vpn_pause(&mut self) {
         if let Some(open) = self.vpn.open.take() {
             open.store(false, Ordering::Relaxed);
@@ -134,10 +146,17 @@ impl App {
                 });
             }
             VpnMsg::Listed(Ok(list)) => {
+                // With no tunnel up nothing on the page changes by itself: the reading
+                // rests until something is asked here (a switch, a VPN added or removed).
+                if !reads_again(&list, self.vpn.busy.is_some()) {
+                    self.vpn_pause();
+                }
                 self.vpn.list = list;
                 self.vpn.problem = None;
             }
             VpnMsg::Listed(Err(why)) => {
+                // vdm is not answering: asked again when the page is next opened, not for ever.
+                self.vpn_pause();
                 self.vpn.list.clear();
                 self.vpn.problem = Some(why);
             }
@@ -158,7 +177,7 @@ impl App {
                 if let Err(why) = done {
                     self.vpn.said = format!("{name} was not turned {}: {why}.", if on { "on" } else { "off" });
                 }
-                self.vpn_handle(VpnMsg::Read);
+                self.vpn_read_on();
             }
             // The dialog itself is opened by update (vpn_choose).
             VpnMsg::Import => {}
@@ -178,7 +197,7 @@ impl App {
                     Ok(said) => sentence(&said),
                     Err(why) => format!("Not done: {why}."),
                 };
-                self.vpn_handle(VpnMsg::Read);
+                self.vpn_read_on();
             }
         }
     }
@@ -276,6 +295,13 @@ impl App {
         }
         self.page_layout("VPN", about, items)
     }
+}
+
+/// Whether the list is read again in a few seconds: only while a tunnel is up (its line
+/// follows its server answering and what has gone through) or is being turned on or off.
+/// With every tunnel off the page is at rest: no timer, nothing asked of vdm.
+pub fn reads_again(list: &[Entry], busy: bool) -> bool {
+    busy || list.iter().any(|e| e.up)
 }
 
 /// A chosen file as the page reads it, as the person: at most the size a settings file may
@@ -398,6 +424,16 @@ mod tests {
         );
         let nowhere = Entry { server: String::new(), ..lab() };
         assert!(entry_words(&nowhere).starts_with("Off. To no fixed server"));
+    }
+
+    #[test]
+    fn the_page_rests_while_no_tunnel_is_up() {
+        let off = lab();
+        let on = Entry { up: true, ..lab() };
+        assert!(!reads_again(&[], false));
+        assert!(!reads_again(&[off.clone()], false));
+        assert!(reads_again(&[off.clone(), on], false));
+        assert!(reads_again(&[off], true), "one is being turned on: its line is about to change");
     }
 
     #[test]
