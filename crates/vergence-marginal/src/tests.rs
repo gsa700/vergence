@@ -361,7 +361,22 @@ fn scratch_copies_write_and_undo() {
         ];
         let w = write::write(&changes, &root);
         assert!(w.problems.is_empty(), "{}: {:?}", path.display(), w.problems);
-        assert!(vergence_hymie::open(fs::read(&path).unwrap()).is_ok(), "{} no longer plays", path.display());
+        let written = fs::read(&path).unwrap();
+        assert!(vergence_hymie::open(written.clone()).is_ok(), "{} no longer plays", path.display());
+        // Decoded whole, the samples still match the MD5 the file keeps of them.
+        let md5 = vergence_hymie::flac_check(&written).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+        assert_ne!(md5, Some(false), "{} decodes to other audio", path.display());
+        assert_eq!(md5, vergence_hymie::flac_check(&before).unwrap(), "{}", path.display());
+        let after = Flac::parse(&written).unwrap();
+        println!(
+            "{}: {} blocks, audio at {} (was {}), {} bytes longer, MD5 {:?}",
+            path.file_name().unwrap().to_string_lossy(),
+            after.blocks.len(),
+            after.audio_range().start,
+            f.audio_range().start,
+            written.len() as i64 - before.len() as i64,
+            md5
+        );
         assert!(undo(&w.batch.unwrap()).is_empty());
         assert_eq!(fs::read(&path).unwrap(), before, "{} not undone exactly", path.display());
     }
