@@ -139,14 +139,12 @@ impl Rows for FilesRows {
 impl Viewer {
     pub(crate) fn write_key(&mut self, key: &str, value: Option<&str>) {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return };
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let new = vergence_widgets::prefs::set_key(&text, SECTION, key, value);
-        if new != text {
-            let beside = path.with_extension("toml.new");
-            let _ = std::fs::write(&beside, &new).and_then(|_| std::fs::rename(&beside, &path));
+        match vergence_config::change_text(&path, |text| Some(vergence_config::set_key(text, SECTION, key, value))) {
+            // Seen at once, not at the next look at the file: what is in effect, as it is read.
+            Ok(Some(_)) => self.desktop = vergence_config::effective_text_with(Some(&path)),
+            Ok(None) => {}
+            Err(e) => eprintln!("files: {e}"),
         }
-        // Seen at once, not at the next look at the file.
-        self.desktop = new;
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window) {

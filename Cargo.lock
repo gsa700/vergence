@@ -2212,6 +2212,7 @@ name = "vergence-browser"
 version = "0.6.4"
 dependencies = [
  "png 0.18.1",
+ "vergence-config",
  "vergence-look",
  "vergence-protocol",
  "vergence-scene",
@@ -2643,6 +2644,7 @@ name = "vergence-ui"
 version = "0.5.0"
 dependencies = [
  "vergence-bar",
+ "vergence-config",
  "vergence-look",
  "vergence-protocol",
  "vergence-render",

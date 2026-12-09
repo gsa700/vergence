@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use crate::{
     Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, choice, column, label, panel,
@@ -152,7 +152,7 @@ pub struct Prefs {
     /// Told after each change it writes (the app shows it at once).
     pub on_write: Option<Box<dyn Fn()>>,
     text: String,
-    stamp: Option<SystemTime>,
+    stamp: Option<vergence_config::Stamp>,
     alive: Arc<AtomicBool>,
     /// What is typed in a percentage's field, by key, until it is a value.
     drafts: std::collections::HashMap<String, String>,
@@ -192,7 +192,7 @@ impl Prefs {
     /// desktop.toml again, if it changed. True if it did.
     fn reread(&mut self) -> bool {
         let Some(path) = desktop_path() else { return false };
-        let stamp = vergence_config::modified_with(Some(&path));
+        let stamp = Some(vergence_config::stamp_with(Some(&path)));
         if stamp == self.stamp && self.stamp.is_some() {
             return false;
         }
@@ -206,21 +206,19 @@ impl Prefs {
     /// Writes `key` in the app's table (None: takes it away).
     fn write(&mut self, key: &str, value: Option<&Value>) {
         let Some(path) = desktop_path() else { return };
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let new = set_key(&text, &self.section, key, value.map(Value::written).as_deref());
-        if new == text {
-            return;
+        let written = value.map(Value::written);
+        // One change, as every writer of desktop.toml makes it (vergence-config).
+        match vergence_config::change_text(&path, |text| Some(set_key(text, &self.section, key, written.as_deref()))) {
+            Ok(Some(_)) => {}
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("{} settings: {e}", self.app_id);
+                return;
+            }
         }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let beside = path.with_extension("toml.new");
-        if let Err(e) = std::fs::write(&beside, &new).and_then(|_| std::fs::rename(&beside, &path)) {
-            eprintln!("{} settings: can't write {}: {e}", self.app_id, path.display());
-            return;
-        }
-        self.text = new;
-        self.stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        // What is shown is what is in effect, as `reread` has it.
+        self.text = vergence_config::effective_text_with(Some(&path));
+        self.stamp = Some(vergence_config::stamp_with(Some(&path)));
         if let Some(f) = &self.on_write {
             f();
         }
@@ -475,10 +473,10 @@ impl Program for Prefs {
     fn waker(&mut self, waker: Waker) {
         let alive = self.alive.clone();
         let _ = std::thread::Builder::new().name("prefs-watch".into()).spawn(move || {
-            let mut last = vergence_config::modified_with(desktop_path().as_deref());
+            let mut last = vergence_config::stamp_with(desktop_path().as_deref());
             while alive.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_secs(1));
-                let now = vergence_config::modified_with(desktop_path().as_deref());
+                let now = vergence_config::stamp_with(desktop_path().as_deref());
                 if now != last {
                     last = now;
                     waker.wake();
@@ -601,11 +599,7 @@ fn percent_of(digits: &str, min: u32) -> Option<f32> {
 
 /// ~/.config/vergence/desktop.toml.
 pub fn desktop_path() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
-    Some(base.join("vergence/desktop.toml"))
+    vergence_config::user_path()
 }
 
 /// desktop.toml's text with `key` in table `section` ("`[terminal]`") set to
@@ -613,50 +607,7 @@ pub fn desktop_path() -> Option<std::path::PathBuf> {
 /// every other line, comments included, stays as it was; a missing table is
 /// added at the end.
 pub fn set_key(text: &str, section: &str, key: &str, value: Option<&str>) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.iter().position(|l| l.trim() == section);
-    let Some(start) = start else {
-        let Some(v) = value else { return text.to_string() };
-        let mut out = text.to_string();
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&format!("{section}\n{key} = {v}\n"));
-        return out;
-    };
-    let end = lines
-        .iter()
-        .enumerate()
-        .skip(start + 1)
-        .find(|(_, l)| l.trim_start().starts_with('['))
-        .map_or(lines.len(), |(i, _)| i);
-    let found = (start + 1..end).find(|&i| {
-        lines[i].split_once('=').is_some_and(|(k, _)| k.trim() == key) && !lines[i].trim_start().starts_with('#')
-    });
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    match (found, value) {
-        (Some(i), Some(v)) => out[i] = format!("{key} = {v}"),
-        (Some(i), None) => {
-            out.remove(i);
-        }
-        (None, Some(v)) => {
-            // After the table's last line that is not blank.
-            let mut at = end;
-            while at > start + 1 && out[at - 1].trim().is_empty() {
-                at -= 1;
-            }
-            out.insert(at, format!("{key} = {v}"));
-        }
-        (None, None) => return text.to_string(),
-    }
-    let mut s = out.join("\n");
-    if text.ends_with('\n') || text.is_empty() {
-        s.push('\n');
-    }
-    s
+    vergence_config::set_key(text, section, key, value)
 }
 
 #[cfg(test)]

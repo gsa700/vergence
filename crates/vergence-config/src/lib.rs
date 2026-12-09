@@ -14,11 +14,15 @@
 //! Tables merge key by key at every depth; any other value, arrays and arrays
 //! of tables included (`[[wallpaper.monitor]]`), is replaced whole by the
 //! layer above, so a person's list of monitors is never mixed with the
-//! machine's. A layer that is not valid TOML is skipped: the rest still apply.
+//! machine's. A layer that is not valid TOML is skipped, and said so once on
+//! the program's error output: the rest still apply.
 //!
-//! Only readers use this. Whatever writes desktop.toml reads and writes the
-//! person's own file alone, so a default is never copied into it (it would
-//! stop following the default when that changes).
+//! Every program finds the person's file with [`user_path`] and reads what is
+//! in effect here, so a setting means the same to all of them. Whatever
+//! changes desktop.toml changes the person's own file alone, so a default is
+//! never copied into it (it would stop following the default when that
+//! changes), and changes it through [`change_text`] or [`change_table`]
+//! (edit.rs): one way to read, change and write it, for all of them.
 //!
 //! `VERGENCE_DEFAULTS=none` leaves out layers 1 and 2 (a test session that
 //! must not depend on what this machine has installed); any other value is
@@ -27,6 +31,9 @@
 use std::path::{Path, PathBuf};
 
 pub use toml::Table;
+
+mod edit;
+pub use edit::{change_table, change_text, header, header_is, set_key, value};
 
 /// The person's own desktop.toml: `$XDG_CONFIG_HOME` when set and absolute,
 /// else `~/.config`.
@@ -94,26 +101,59 @@ pub fn effective_text() -> String {
     effective_text_with(user_path().as_deref())
 }
 
-/// The newest change time among the layers and the person's file, for code
-/// that reloads when desktop.toml changes: a change to the machine's or the
-/// shipped file counts too.
-pub fn modified_with(user: Option<&Path>) -> Option<std::time::SystemTime> {
-    layer_paths()
-        .iter()
-        .map(PathBuf::as_path)
-        .chain(user)
-        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-        .max()
+/// What the layers and the person's file are now, for code that reloads when
+/// desktop.toml changes: which of them are there and when each was written.
+/// Two that are equal mean nothing changed; one added, taken away or written
+/// again, the machine's and the shipped one included, makes them differ (the
+/// newest time alone would not: a layer taken away leaves it as it was).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Stamp(u64);
+
+pub fn stamp_with(user: Option<&Path>) -> Stamp {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in layer_paths().iter().map(PathBuf::as_path).chain(user) {
+        p.hash(&mut h);
+        std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok())).hash(&mut h);
+    }
+    Stamp(h.finish())
 }
 
-/// The files merged in order, later over earlier; missing or invalid ones
-/// are skipped.
+/// A layer that is there and was not used, said once for each time it is
+/// written (the layers are read again and again; the fault is one).
+fn skipped(path: &Path, why: &str) {
+    static SAID: std::sync::Mutex<Vec<(PathBuf, Option<std::time::SystemTime>)>> = std::sync::Mutex::new(Vec::new());
+    let written = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.iter().any(|(p, w)| p == path && *w == written) {
+        return;
+    }
+    said.retain(|(p, _)| p != path);
+    said.push((path.to_path_buf(), written));
+    eprintln!("vergence: {} is not used ({why}); every setting in it is as if it were not there", path.display());
+}
+
+/// The files merged in order, later over earlier. One that is not there is
+/// passed over; one that cannot be read or is not valid TOML is too, and
+/// said so ([`skipped`]): the rest still apply.
 pub fn merge_files(paths: &[PathBuf]) -> Table {
     let mut out = Table::new();
     for p in paths {
-        let Ok(text) = std::fs::read_to_string(p) else { continue };
-        let Ok(table) = text.parse::<Table>() else { continue };
-        merge(&mut out, table);
+        let text = match std::fs::read_to_string(p) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                skipped(p, &format!("it could not be read: {e}"));
+                continue;
+            }
+        };
+        match text.parse::<Table>() {
+            Ok(table) => merge(&mut out, table),
+            Err(e) => {
+                let first = e.to_string().lines().next().unwrap_or_default().to_string();
+                skipped(p, &format!("it is not valid TOML: {first}"));
+            }
+        }
     }
     out
 }
@@ -183,6 +223,36 @@ mod tests {
         let list = t["wallpaper"]["monitor"].as_array().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["id"].as_str(), Some("3"));
+    }
+
+    #[test]
+    fn a_layer_added_written_or_taken_away_changes_the_stamp() {
+        let d = dir("stamp");
+        let user = d.join("user.toml");
+        let none = stamp_with(Some(&user));
+        assert_eq!(none, stamp_with(Some(&user)));
+        std::fs::write(
+            &user,
+            "[energy]
+sleep = 0
+",
+        )
+        .unwrap();
+        let there = stamp_with(Some(&user));
+        assert_ne!(there, none);
+        // Written again with other text of another length: differs, whatever the clock's grain.
+        std::fs::write(
+            &user,
+            "[energy]
+sleep = 10
+",
+        )
+        .unwrap();
+        assert_ne!(stamp_with(Some(&user)), there);
+        // Taken away: as when there was none. The newest time among what is left says nothing of it.
+        std::fs::remove_file(&user).unwrap();
+        assert_eq!(stamp_with(Some(&user)), none);
+        assert_ne!(stamp_with(Some(&d.join("another.toml"))), none, "another file is another stamp");
     }
 
     #[test]

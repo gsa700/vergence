@@ -13,9 +13,10 @@
 // anything is asked of vdm. vdm reads and checks the file again itself; what
 // it says at its prompt is what counts.
 //
-// While the page is open the list is read again every few seconds, so a
-// tunnel's line follows it (waiting for its server, connected, how much has
-// gone through); never while the page is shut.
+// While the page is open and its window seen, the list is read again every
+// few seconds, so a tunnel's line follows it (waiting for its server,
+// connected, how much has gone through); never while the page is shut, the
+// window minimized or the session locked.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,11 +86,16 @@ impl App {
         });
     }
 
-    /// Another page: the reading ends, and a file chosen but not added is let go.
-    pub fn vpn_close(&mut self) {
+    /// The reading ends (the window is not seen); [`App::vpn_open`] begins it again.
+    pub fn vpn_pause(&mut self) {
         if let Some(open) = self.vpn.open.take() {
             open.store(false, Ordering::Relaxed);
         }
+    }
+
+    /// Another page: the reading ends, and a file chosen but not added is let go.
+    pub fn vpn_close(&mut self) {
+        self.vpn_pause();
         self.vpn.chosen = None;
     }
 

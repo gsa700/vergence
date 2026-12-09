@@ -235,7 +235,7 @@ pub struct Prefs {
     pub link: Shared,
     pub app_id: String,
     desktop: String,
-    stamp: Option<std::time::SystemTime>,
+    stamp: Option<vergence_config::Stamp>,
     settings: Settings,
     /// The sliders while held.
     held: Option<(u32, u32)>,
@@ -265,7 +265,7 @@ impl Prefs {
 
     fn reread(&mut self) -> bool {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return false };
-        let stamp = vergence_config::modified_with(Some(&path));
+        let stamp = Some(vergence_config::stamp_with(Some(&path)));
         if stamp == self.stamp && self.stamp.is_some() {
             return false;
         }
@@ -278,17 +278,9 @@ impl Prefs {
     /// The choices written to the person's own desktop.toml, and the wall told.
     fn write(&mut self, s: Settings) {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return };
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let new = s.write_into(&text);
-        if new != text {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let beside = path.with_extension("toml.new");
-            if let Err(e) = std::fs::write(&beside, &new).and_then(|_| std::fs::rename(&beside, &path)) {
-                eprintln!("albumwall settings: can't write {}: {e}", path.display());
-                return;
-            }
+        if let Err(e) = vergence_config::change_text(&path, |text| Some(s.write_into(text))) {
+            eprintln!("albumwall settings: {e}");
+            return;
         }
         self.settings = s;
         self.stamp = None;

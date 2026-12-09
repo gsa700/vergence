@@ -146,7 +146,8 @@ struct LockFile {
 }
 
 pub fn desktop_path() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/vergence/desktop.toml"))
+    // Where every program finds it (vergence-config), `$XDG_CONFIG_HOME` honored.
+    vergence_config::user_path()
 }
 
 /// desktop.toml as in effect: Vergence's shipped defaults and the machine's
@@ -195,7 +196,7 @@ struct Done {
 
 pub struct Wallpaper {
     pub config: WallpaperConfig,
-    mtime: Option<SystemTime>,
+    mtime: Option<vergence_config::Stamp>,
     generation: u64,
     /// Per output name: its picture (size, what it was drawn from, pixels).
     pictures: HashMap<String, (u32, u32, Look, MemoryRenderBuffer)>,
@@ -447,7 +448,7 @@ impl Wallpaper {
     fn reload_if_changed(&mut self) -> bool {
         // The newest of the person's file and the layers under it, so a
         // changed default (a package update) is seen too.
-        let mtime = vergence_config::modified_with(desktop_path().as_deref());
+        let mtime = Some(vergence_config::stamp_with(desktop_path().as_deref()));
         // The administrator's chosen login picture counts too: the login
         // screen shows it, and the lock may (`[lock] wallpaper = "login"`).
         // Its path and time on their own, not folded into the newest of all

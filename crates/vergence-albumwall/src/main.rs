@@ -268,7 +268,7 @@ struct AlbumWall {
     /// The choices in desktop.toml's [albumwall] (step 8), and when that
     /// file was last read.
     settings: Settings,
-    stamp: Option<std::time::SystemTime>,
+    stamp: Option<vergence_config::Stamp>,
     /// Shared with the settings windows.
     link: prefswin::Shared,
     /// The numbers of the library on the wall, worked out when it was read.
@@ -373,7 +373,7 @@ impl AlbumWall {
         let libraries = list_path.as_deref().map(Libraries::load).unwrap_or_default();
         let path = vergence_widgets::prefs::desktop_path();
         let desktop = path.as_ref().map(|p| vergence_config::effective_text_with(Some(p))).unwrap_or_default();
-        let stamp = path.as_ref().and_then(|p| vergence_config::modified_with(Some(p)));
+        let stamp = path.as_ref().and_then(|p| Some(vergence_config::stamp_with(Some(p))));
         let settings = Settings::from_text(&desktop);
         AlbumWall {
             settings,
@@ -1235,7 +1235,7 @@ impl AlbumWall {
     /// desktop.toml again, if it changed: the choices applied at once.
     fn reread(&mut self) -> bool {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return false };
-        let stamp = vergence_config::modified_with(Some(&path));
+        let stamp = Some(vergence_config::stamp_with(Some(&path)));
         if stamp == self.stamp {
             return false;
         }
@@ -1257,16 +1257,8 @@ impl AlbumWall {
     /// written to desktop.toml as Settings would write it.
     fn write_settings(&mut self, s: Settings) {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return };
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let new = s.write_into(&text);
-        if new != text {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let beside = path.with_extension("toml.new");
-            if let Err(e) = std::fs::write(&beside, &new).and_then(|_| std::fs::rename(&beside, &path)) {
-                eprintln!("albumwall: can't write {}: {e}", path.display());
-            }
+        if let Err(e) = vergence_config::change_text(&path, |text| Some(s.write_into(text))) {
+            eprintln!("albumwall: {e}");
         }
         self.settings = s;
         self.reread();

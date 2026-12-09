@@ -240,7 +240,7 @@ struct Viewer {
     free: Arc<Mutex<std::collections::HashMap<PathBuf, Option<u64>>>>,
     free_asked: RefCell<std::collections::HashSet<PathBuf>>,
     desktop: String,
-    stamp: Option<SystemTime>,
+    stamp: Option<vergence_config::Stamp>,
     waker: Option<Waker>,
     view: ViewKind,
     pane: bool,
@@ -349,11 +349,11 @@ enum Msg {
 }
 
 /// desktop.toml's text.
-fn desktop_text() -> (String, Option<SystemTime>) {
+fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
     // As in effect (the shipped defaults and the machine's under the
     // person's own); the writers here read the person's file alone.
     let p = vergence_widgets::prefs::desktop_path();
-    (vergence_config::effective_text_with(p.as_deref()), vergence_config::modified_with(p.as_deref()))
+    (vergence_config::effective_text_with(p.as_deref()), Some(vergence_config::stamp_with(p.as_deref())))
 }
 
 /// A notification card (the session's, over the bus), as File Viewer.
