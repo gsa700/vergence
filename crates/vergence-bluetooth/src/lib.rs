@@ -293,7 +293,7 @@ impl Problem {
             Problem::NoBus(e) => ("Bluetooth devices cannot be shown".into(), format!("The system's message bus could not be reached ({e}).")),
             Problem::NoDaemon => (
                 "The Bluetooth service is not running".into(),
-                "Devices are paired and connected by the system's Bluetooth service (BlueZ's bluetoothd). Install it, or turn its service on, to see them here.".into(),
+                "Devices are paired and connected by the system's Bluetooth service (BlueZ's bluetoothd), which is not running. An administrator turns it on by running vergence-setup in a terminal (as root, or with sudo); then open this page again.".into(),
             ),
             Problem::Lost(e) => ("The Bluetooth service stopped answering".into(), format!("{e}. Open this page again to try once more.")),
             Problem::NoHelper(e) => (
@@ -382,6 +382,17 @@ fn error_of(m: &Message) -> String {
     error_words(m.error_name.as_deref().unwrap_or("error"), &text)
 }
 
+/// Whether the first call's error says bluetoothd is not there to be asked, rather than
+/// that it went wrong: nobody owns its name, or the bus tried to start it for us and could
+/// not. (BlueZ ships a file that lets the bus start it; asked as root, as the helper asks,
+/// the bus tries, and where the service is not set up that fails with one of the bus's
+/// `Spawn` errors instead of saying the name has no owner.)
+fn daemon_gone(error: &str) -> bool {
+    ["ServiceUnknown", "NameHasNoOwner", "no reply", "DBus.Error.Spawn.", "ServiceNotFound"]
+        .iter()
+        .any(|sign| error.contains(sign))
+}
+
 /// What a reply we wait for is the reply to.
 enum Pending {
     Objects,
@@ -422,8 +433,7 @@ pub fn run(commands: Receiver<Command>, mut events: impl FnMut(Event) -> bool) {
         match c.call(ask_objects(), Duration::from_secs(5)).map_err(|e| e.to_string()).and_then(|r| objects(&r)) {
             Ok(o) => parse(&o),
             Err(e) => {
-                let gone = e.contains("ServiceUnknown") || e.contains("NameHasNoOwner") || e.contains("no reply");
-                events(Event::Problem(if gone { Problem::NoDaemon } else { Problem::Lost(e) }));
+                events(Event::Problem(if daemon_gone(&e) { Problem::NoDaemon } else { Problem::Lost(e) }));
                 return;
             }
         };
@@ -777,6 +787,26 @@ mod tests {
         let st = parse(&[("/org/bluez/hci0/dev_x".into(), object(vec![(DEVICE, evil)]))]);
         // Nothing left of its name: its address stands in, and it is not counted as named.
         assert_eq!((st.devices[0].name.as_str(), st.devices[0].named), ("AA:BB", false));
+    }
+
+    #[test]
+    fn a_service_that_is_not_there_is_told_from_one_that_failed() {
+        // As an ordinary account is told; and as root is, when the bus tries to start it and cannot.
+        for gone in [
+            "org.freedesktop.DBus.Error.ServiceUnknown: The name org.bluez was not provided by any .service files",
+            "org.freedesktop.DBus.Error.NameHasNoOwner: Name \"org.bluez\" does not exist",
+            "org.freedesktop.DBus.Error.Spawn.ChildExited: Launch helper exited with unknown return code 1",
+            "org.freedesktop.DBus.Error.Spawn.ExecFailed: Failed to execute program",
+            "no reply",
+        ] {
+            assert!(daemon_gone(gone), "{gone}");
+        }
+        for failed in
+            ["org.bluez.Error.NotReady: Resource Not Ready", "org.freedesktop.DBus.Error.AccessDenied: no", ""]
+        {
+            assert!(!daemon_gone(failed), "{failed}");
+        }
+        assert!(Problem::NoDaemon.words().1.contains("vergence-setup"));
     }
 
     #[test]
