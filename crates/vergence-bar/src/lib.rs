@@ -129,6 +129,18 @@ pub fn without_app_menu((mut left, mut right): (Vec<WinButton>, Vec<WinButton>))
     (left, right)
 }
 
+/// Whether the window's own buttons (close, minimize, maximize) are on the left: where Close
+/// is, or with no Close where the others are. The app button does not count: with the
+/// controls on the right it stands alone on the left, and a tab's close stayed on the left
+/// with it.
+pub fn controls_on_left(left: &[WinButton], right: &[WinButton]) -> bool {
+    let window = |b: &WinButton| *b != WinButton::AppMenu;
+    if left.contains(&WinButton::Close) || right.contains(&WinButton::Close) {
+        return left.contains(&WinButton::Close);
+    }
+    left.iter().any(window) && !right.iter().any(window)
+}
+
 /// The button layout when none has been chosen: close, minimize, maximize
 /// on the left (see bar milestone 1).
 pub const DEFAULT_LAYOUT: &str = "close,minimize,maximize:";
@@ -327,7 +339,8 @@ pub struct Layout {
     pub title: Option<Rect>,
     /// The program's own buttons ([`Layout::tools_sized`]), left to right.
     pub tools: Vec<Rect>,
-    /// True if the window's buttons are on the left: tabs then close on their left too.
+    /// True if the window's buttons are on the left ([`controls_on_left`]): tabs then close on
+    /// their left too.
     pub controls_left: bool,
     /// The proportions it was laid out at.
     pub sizes: Sizes,
@@ -385,7 +398,7 @@ impl Layout {
         } else {
             (natural.clamp(TAB_MIN, TAB_W), count, 0)
         };
-        let controls_left = !left.is_empty();
+        let controls_left = controls_on_left(left, right);
         // The tabs a touch taller than the buttons, reaching up from the
         // bottom edge, so they stand apart from the centered controls: 3 points
         // at Standard and Large, 2 at Compact.
@@ -468,7 +481,7 @@ impl Layout {
             plus: Rect::new(end, top, 0.0, z.item_h),
             title: Some(title),
             tools: Vec::new(),
-            controls_left: !left.is_empty(),
+            controls_left: controls_on_left(left, right),
             sizes: z,
         }
     }
@@ -521,7 +534,7 @@ impl Layout {
             plus: Rect::new(end, top, 0.0, z.item_h),
             title: Some(title),
             tools: rects,
-            controls_left: !left.is_empty(),
+            controls_left: controls_on_left(left, right),
             sizes: z,
         }
     }
@@ -1413,6 +1426,29 @@ mod tests {
         assert!(l.tabs[0].w > 150.0 && l.plus.x + l.plus.w < 1264.0, "tab width {}", l.tabs[0].w);
         // One tab is no wider than a tab should be.
         assert_eq!(Layout::new(1264.0, 1, 0, &LEFT, &[]).tabs[0].w, TAB_W);
+    }
+
+    #[test]
+    fn a_tabs_close_is_on_the_side_the_windows_controls_are() {
+        use WinButton::{AppMenu, Close, Maximize, Minimize};
+        assert!(controls_on_left(&[Close, Minimize], &[AppMenu]));
+        // On the right, the app button alone on the left: not the controls.
+        assert!(!controls_on_left(&[AppMenu], &[Minimize, Close]));
+        assert!(!controls_on_left(&[], &[Minimize, Maximize, Close]));
+        // Close on one side and the others on the other: where Close is.
+        assert!(controls_on_left(&[Close], &[Minimize, Maximize]));
+        assert!(!controls_on_left(&[Minimize], &[Close]));
+        // No Close at all: where the others are; nothing but the app button: not on the left.
+        assert!(controls_on_left(&[Minimize], &[AppMenu]));
+        assert!(!controls_on_left(&[AppMenu], &[]));
+        assert!(!controls_on_left(&[], &[]));
+        // And so the tabs: their close at the left end, or at the right.
+        let l = Layout::new(820.0, 2, 0, &[Close, Minimize], &[AppMenu]);
+        let (tab, close) = (l.tabs[1], l.closes[1].unwrap());
+        assert!(l.controls_left && close.x < tab.x + tab.w / 2.0);
+        let r = Layout::new(820.0, 2, 0, &[AppMenu], &[Minimize, Close]);
+        let (tab, close) = (r.tabs[1], r.closes[1].unwrap());
+        assert!(!r.controls_left && close.x > tab.x + tab.w / 2.0);
     }
 
     #[test]

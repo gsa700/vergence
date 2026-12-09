@@ -153,6 +153,9 @@ impl Viewer {
                 0x63 | 0x43 if m.ctrl => Some(cmd::COPY),
                 0x61 | 0x41 if m.ctrl => Some(cmd::SELECT_ALL),
                 0x66 | 0x46 if m.ctrl => Some(cmd::FIND),
+                // Ctrl+Alt+G before Ctrl+G: the first line that fits is taken, and with Find Next
+                // above it Go to Page could never be reached.
+                0x67 | 0x47 if m.ctrl && m.alt => Some(cmd::GO_TO_PAGE),
                 0x67 | 0x47 if m.ctrl => Some(if m.shift { cmd::FIND_PREVIOUS } else { cmd::FIND_NEXT }),
                 0x6f | 0x4f if m.ctrl => Some(cmd::OPEN),
                 0x6e | 0x4e if m.ctrl => Some(cmd::NEW_WINDOW),
@@ -161,7 +164,6 @@ impl Viewer {
                 0x3d | 0x2b | KP_ADD if m.ctrl => Some(cmd::ZOOM_IN),
                 0x2d | KP_SUB if m.ctrl => Some(cmd::ZOOM_OUT),
                 0x30 if m.ctrl => Some(cmd::FIT),
-                0x67 | 0x47 if m.ctrl && m.alt => Some(cmd::GO_TO_PAGE),
                 0x72 | 0x52 if m.ctrl => Some(cmd::TURN_RIGHT),
                 0x69 | 0x49 if m.ctrl => Some(cmd::INFO),
                 0x6c | 0x4c if m.ctrl => Some(cmd::TURN_LEFT),
