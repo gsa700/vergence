@@ -1,6 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- Vergence's settings: three sliders. Drawn by the project. -->
+  <!-- Vergence's settings: three sliders on a dark tile with a lit rim. Drawn by the project. -->
   <rect x="4" y="4" width="56" height="56" rx="10" fill="#333d52"/>
+  <!-- A lit rim, as the terminal's dark tile has: without one a dark tile has no edge on a dark dock. -->
+  <rect x="5" y="5" width="54" height="54" rx="9" fill="none" stroke="#6b7a9e" stroke-width="2"/>
   <g stroke="#9aa5bd" stroke-width="4" stroke-linecap="round">
     <line x1="16" y1="20" x2="48" y2="20"/>
     <line x1="16" y1="32" x2="48" y2="32"/>

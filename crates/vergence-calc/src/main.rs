@@ -210,6 +210,11 @@ impl Calc {
                     self.open_settings(window);
                     return false;
                 }
+                // Ctrl+N, as its line in the app menu says.
+                0x6e | 0x4e => {
+                    self.command(cmd::NEW_WINDOW, window);
+                    return false;
+                }
                 _ => return false,
             }
         }
