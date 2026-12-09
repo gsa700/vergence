@@ -1,0 +1,16 @@
+[package]
+name = "vergence-marginal"
+# Its own version, released when it changes (as AlbumWall's).
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Marginal for Vergence: the tags, cover art and lyrics of a music library, written safely"
+
+# Marginal rebuilt in Rust (marginal milestone 1, step 1: the engine, no
+# window). Its rules are ported from the Avalonia Marginal's own code
+# (Marginal.Core TagWriter, TrackReader, FieldMap), which its author brings
+# under Vergence's license, as AlbumWall's and Hymie's were.
+[dependencies]
+vergence-hymie.workspace = true
+vergence-types.workspace = true

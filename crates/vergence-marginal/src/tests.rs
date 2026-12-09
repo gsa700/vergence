@@ -1,0 +1,378 @@
+//! The engine from end to end, on FLAC files made here: parsed and put back
+//! exactly, each kind of change made and checked, a tampered copy caught, and
+//! Write then Undo on disk in a folder of its own. Real albums are tried on
+//! scratch copies only (`MARGINAL_SCRATCH`, see `scratch_copies_write_and_undo`).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::change::{Change, apply};
+use crate::fields::{self, ALBUM, ALBUM_ARTIST, DISC, GENRE, LYRICS, TITLE, TRACK};
+use crate::flac::{self, Block, Comments, Entry, Flac, Picture};
+use crate::verify::verify;
+use crate::write::{self, latest, undo};
+
+fn jpeg(seed: u8, len: usize) -> Vec<u8> {
+    // SOI, a SOF0 of 600 x 500 with three components, then filler.
+    let mut b = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 8, 0x01, 0xF4, 0x02, 0x58, 3];
+    b.extend((0..len).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)));
+    b
+}
+
+/// A FLAC file: STREAMINFO, a SEEKTABLE, the comments, a back cover and a
+/// front cover, padding, then "audio" (any bytes: frames are not parsed).
+fn sample(comments: &[(&str, &str)]) -> Vec<u8> {
+    let mut streaminfo = vec![0u8; 34];
+    streaminfo[18..34].copy_from_slice(b"0123456789abcdef");
+    let c = Comments {
+        vendor: b"reference libFLAC 1.4.3 20230623".to_vec(),
+        entries: comments.iter().map(|(k, v)| Entry::new(k, v)).collect(),
+        trailing: Vec::new(),
+    };
+    let picture = |kind, seed| Picture {
+        kind,
+        mime: "image/jpeg".into(),
+        description: Vec::new(),
+        width: 600,
+        height: 500,
+        depth: 24,
+        colors: 0,
+        data: jpeg(seed, 5000),
+    };
+    let f = Flac {
+        prefix: Vec::new(),
+        blocks: vec![
+            Block { kind: flac::STREAMINFO, data: streaminfo },
+            Block { kind: 3, data: vec![1; 18] },
+            Block { kind: flac::VORBIS_COMMENT, data: c.to_bytes() },
+            Block { kind: flac::PICTURE, data: picture(4, 1).to_bytes() },
+            Block { kind: flac::PICTURE, data: picture(flac::FRONT, 2).to_bytes() },
+            Block { kind: flac::PADDING, data: vec![0; 8192] },
+        ],
+        rest: (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect(),
+        audio_len: 100_000,
+    };
+    f.to_bytes().unwrap()
+}
+
+const TAGS: &[(&str, &str)] = &[
+    ("TITLE", "Madhouse"),
+    ("ARTIST", "Anthrax"),
+    ("ALBUM", "Spreading The Disease"),
+    ("TRACKNUMBER", "3"),
+    ("TOTALTRACKS", "9"),
+    ("DATE", "1985"),
+    ("genre", "Metal"),
+    ("COMMENT", "one"),
+    ("COMMENT", "two"),
+    ("REPLAYGAIN_TRACK_GAIN", "-9.10 dB"),
+];
+
+const P: &str = "/music/a/03.flac";
+
+#[test]
+fn a_file_is_put_back_exactly_as_it_was_parsed() {
+    let b = sample(TAGS);
+    assert_eq!(Flac::parse(&b).unwrap().to_bytes().unwrap(), b);
+    // With an ID3v2 tag in front and an ID3v1 tag at the end, neither allowed, both found.
+    let mut odd = b"ID3\x03\x00\x00\x00\x00\x00\x05hello".to_vec();
+    odd.extend_from_slice(&b);
+    odd.extend_from_slice(b"TAG");
+    odd.extend_from_slice(&[0; 125]);
+    let f = Flac::parse(&odd).unwrap();
+    assert!(f.has_id3v1());
+    assert_eq!(f.prefix.len(), 15);
+    assert_eq!(f.to_bytes().unwrap(), odd);
+    assert_eq!(f.audio_range().len(), 100_000);
+}
+
+#[test]
+fn what_is_not_flac_or_is_damaged_is_refused() {
+    assert!(Flac::parse(b"RIFF....").is_err());
+    let b = sample(TAGS);
+    assert!(Flac::parse(&b[..60]).is_err(), "cut inside the metadata");
+    let mut no_audio = Flac::parse(&b).unwrap();
+    no_audio.rest.clear();
+    no_audio.audio_len = 0;
+    assert!(Flac::parse(&no_audio.to_bytes().unwrap()).is_err());
+    // A comment count far past the block.
+    let mut f = Flac::parse(&b).unwrap();
+    let c = f.blocks.iter_mut().find(|b| b.kind == flac::VORBIS_COMMENT).unwrap();
+    let at = 4 + u32::from_le_bytes(c.data[..4].try_into().unwrap()) as usize;
+    c.data[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(Flac::parse(&f.to_bytes().unwrap()).is_err());
+}
+
+#[test]
+fn fields_read_as_the_avalonia_marginal_reads_them() {
+    let f = Flac::parse(&sample(TAGS)).unwrap();
+    assert_eq!(f.get(TRACK).as_deref(), Some("3/9"), "the old TOTALTRACKS still counts");
+    assert_eq!(f.get(GENRE).as_deref(), Some("Metal"), "keys in any case");
+    assert_eq!(f.get(ALBUM_ARTIST), None);
+    let raw = f.raw();
+    assert_eq!(raw.iter().filter(|(k, _)| k == "COMMENT").count(), 2, "duplicates shown");
+}
+
+#[test]
+fn a_field_is_changed_and_nothing_else() {
+    let b = sample(TAGS);
+    let changes = [
+        Change::set_field(P, ALBUM_ARTIST, None, Some("Anthrax".into())),
+        Change::set_field(P, GENRE, Some("Metal".into()), Some("Thrash Metal".into())),
+        Change::set_field(P, TRACK, Some("3/9".into()), Some("3/9".into())),
+    ];
+    let new = apply(&b, &changes).unwrap();
+    verify(&b, &new, &changes).unwrap();
+    let f = Flac::parse(&new).unwrap();
+    assert_eq!(f.get(ALBUM_ARTIST).as_deref(), Some("Anthrax"));
+    assert_eq!(f.get(GENRE).as_deref(), Some("Thrash Metal"));
+    assert_eq!(f.find("TRACKTOTAL").as_deref(), Some("9"));
+    assert_eq!(f.find("TOTALTRACKS"), None, "the old key goes");
+    // GENRE kept its place among the entries.
+    let keys: Vec<String> = f.raw().into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys.iter().position(|k| k == "GENRE"), Some(5));
+    // The padding took the growth: the audio starts where it did.
+    assert_eq!(f.audio_range(), Flac::parse(&b).unwrap().audio_range());
+    assert_eq!(new.len(), b.len());
+}
+
+#[test]
+fn a_field_is_removed_and_lyrics_with_their_old_key() {
+    let b = sample(&[("TITLE", "x"), ("UNSYNCEDLYRICS", "old words"), ("DATE", "1985")]);
+    let changes = [
+        Change::set_field(P, LYRICS, Some("old words".into()), None),
+        Change::set_field(P, fields::DATE, Some("1985".into()), None),
+    ];
+    let new = apply(&b, &changes).unwrap();
+    verify(&b, &new, &changes).unwrap();
+    let f = Flac::parse(&new).unwrap();
+    assert_eq!(f.get(LYRICS), None);
+    assert_eq!(f.get(fields::DATE), None);
+    assert_eq!(f.raw(), vec![("TITLE".to_string(), "x".to_string())]);
+}
+
+#[test]
+fn lyrics_are_written_and_read_back_tidied() {
+    let b = sample(TAGS);
+    let changes = [Change::set_field(P, LYRICS, None, Some("line one  \r\nline two\r\n".into()))];
+    let new = apply(&b, &changes).unwrap();
+    verify(&b, &new, &changes).unwrap();
+}
+
+#[test]
+fn one_raw_line_is_removed_with_its_equal_duplicates() {
+    let b = sample(TAGS);
+    let changes = [Change::remove_frame(P, "COMMENT", "one")];
+    let new = apply(&b, &changes).unwrap();
+    verify(&b, &new, &changes).unwrap();
+    let comments: Vec<String> =
+        Flac::parse(&new).unwrap().raw().into_iter().filter(|(k, _)| k == "COMMENT").map(|(_, v)| v).collect();
+    assert_eq!(comments, vec!["two"]);
+}
+
+#[test]
+fn a_new_front_cover_takes_the_old_ones_place() {
+    let b = sample(TAGS);
+    let cover = jpeg(9, 7000);
+    let changes = [Change::embed_front(P, cover.clone())];
+    let new = apply(&b, &changes).unwrap();
+    verify(&b, &new, &changes).unwrap();
+    let pics = Flac::parse(&new).unwrap().pictures();
+    assert_eq!(pics.len(), 2);
+    assert_eq!(pics[0].kind, 4, "the back cover stays first, as it was");
+    assert_eq!(pics[1].data, cover);
+    assert_eq!((pics[1].width, pics[1].height, pics[1].depth), (600, 500, 24));
+    assert!(apply(&b, &[Change::embed_front(P, b"not an image".to_vec())]).is_err());
+}
+
+#[test]
+fn a_file_with_no_comments_gets_them() {
+    let mut f = Flac::parse(&sample(&[])).unwrap();
+    f.blocks.retain(|b| b.kind != flac::VORBIS_COMMENT);
+    let b = f.to_bytes().unwrap();
+    let changes = [Change::set_field(P, TITLE, None, Some("Madhouse".into()))];
+    let new = apply(&b, &changes).unwrap();
+    verify(&b, &new, &changes).unwrap();
+    let after = Flac::parse(&new).unwrap();
+    assert_eq!(after.blocks[2].kind, flac::VORBIS_COMMENT, "after STREAMINFO and the SEEKTABLE");
+    assert_eq!(after.get(TITLE).as_deref(), Some("Madhouse"));
+}
+
+#[test]
+fn a_copy_that_is_not_what_was_asked_is_caught() {
+    let b = sample(TAGS);
+    let changes = [Change::set_field(P, GENRE, Some("Metal".into()), Some("Thrash Metal".into()))];
+    let good = apply(&b, &changes).unwrap();
+    verify(&b, &good, &changes).unwrap();
+    let audio = Flac::parse(&good).unwrap().audio_range();
+
+    let mut bad = good.clone();
+    bad[audio.start + 500] ^= 1;
+    assert_eq!(verify(&b, &bad, &changes).unwrap_err(), "the audio changed");
+
+    let mut f = Flac::parse(&good).unwrap();
+    f.blocks[0].data[20] ^= 1;
+    assert!(verify(&b, &f.to_bytes().unwrap(), &changes).unwrap_err().contains("STREAMINFO"));
+
+    // Another entry changed along with it.
+    let also = apply(&good, &[Change::set_field(P, ALBUM, None, Some("Other".into()))]).unwrap();
+    assert!(verify(&b, &also, &changes).unwrap_err().contains("another entry changed"));
+
+    // The asked-for value did not go in.
+    let none = apply(&b, &[]).unwrap();
+    assert!(verify(&b, &none, &changes).unwrap_err().contains("reads back as"));
+
+    // A picture changed though no cover was asked for.
+    let pic = apply(&b, &[Change::embed_front(P, jpeg(5, 6000))]).unwrap();
+    let both = apply(&pic, &changes).unwrap();
+    assert_eq!(verify(&b, &both, &changes).unwrap_err(), "the embedded pictures changed");
+}
+
+// ---- on disk ----------------------------------------------------------------------
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("marginal-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("album")).unwrap();
+        Scratch(dir)
+    }
+    fn root(&self) -> PathBuf {
+        self.0.join("backups")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn leftovers(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(write::TEMP_PREFIX))
+        .collect()
+}
+
+#[test]
+fn write_then_undo_gives_back_every_byte() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("undo");
+    let (a, b) = (s.0.join("album/01.flac"), s.0.join("album/02.flac"));
+    let (orig_a, orig_b) = (sample(TAGS), sample(&[("TITLE", "Lone Justice")]));
+    fs::write(&a, &orig_a).unwrap();
+    fs::write(&b, &orig_b).unwrap();
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o640)).unwrap();
+
+    let changes = vec![
+        Change::set_field(&a, ALBUM_ARTIST, None, Some("Anthrax".into())),
+        Change::embed_front(&a, jpeg(9, 7000)),
+        Change::set_field(&b, DISC, None, Some("1/1".into())),
+    ];
+    let w = write::write(&changes, &s.root());
+    assert!(w.problems.is_empty(), "{:?}", w.problems);
+    let batch = w.batch.unwrap();
+    assert_eq!(batch.files.len(), 2);
+    assert_ne!(fs::read(&a).unwrap(), orig_a);
+    assert_eq!(Flac::parse(&fs::read(&b).unwrap()).unwrap().get(DISC).as_deref(), Some("1/1"));
+    assert_eq!(fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o640, "the file keeps its mode");
+    assert!(leftovers(&s.0.join("album")).is_empty());
+    // The pictures still in the file are left out of the backup: it is small.
+    let backup_size: u64 = fs::read_dir(&batch.folder).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum();
+    assert!(backup_size < 30_000, "backup is {backup_size} bytes");
+    assert_eq!(fs::metadata(&batch.folder).unwrap().permissions().mode() & 0o777, 0o700);
+
+    let found = latest(&s.root()).unwrap();
+    assert_eq!(found, batch);
+    assert!(undo(&found).is_empty());
+    assert_eq!(fs::read(&a).unwrap(), orig_a);
+    assert_eq!(fs::read(&b).unwrap(), orig_b);
+    assert_eq!(latest(&s.root()), None, "undone, so nothing more to undo");
+}
+
+#[test]
+fn undo_refuses_a_file_whose_audio_changed_and_keeps_it_for_later() {
+    let s = Scratch::new("reripped");
+    let a = s.0.join("album/01.flac");
+    fs::write(&a, sample(TAGS)).unwrap();
+    let w = write::write(&[Change::set_field(&a, GENRE, None, Some("Speed Metal".into()))], &s.root());
+    let batch = w.batch.unwrap();
+    // A re-rip: the same tags, other audio.
+    let mut f = Flac::parse(&fs::read(&a).unwrap()).unwrap();
+    f.rest[10] ^= 0xFF;
+    fs::write(&a, f.to_bytes().unwrap()).unwrap();
+    let problems = undo(&batch);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].1.contains("audio has changed"));
+    assert!(latest(&s.root()).is_some(), "still there to try again");
+}
+
+#[test]
+fn links_and_damaged_manifests_are_refused() {
+    let s = Scratch::new("refused");
+    let a = s.0.join("album/01.flac");
+    fs::write(&a, sample(TAGS)).unwrap();
+    let link = s.0.join("album/link.flac");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let w = write::write(&[Change::set_field(&link, GENRE, None, Some("x".into()))], &s.root());
+    assert!(w.batch.is_none());
+    assert!(w.problems[0].1.contains("link"));
+
+    let w = write::write(&[Change::set_field(&a, GENRE, None, Some("x".into()))], &s.root());
+    let batch = w.batch.unwrap();
+    let manifest = batch.folder.join("manifest.tsv");
+    let good = fs::read_to_string(&manifest).unwrap();
+    // A line naming a file outside the batch, or a path with "..": not used at all.
+    fs::write(&manifest, good.replace("\t0001 01.flac.head", "\t../../etc/passwd")).unwrap();
+    assert_eq!(latest(&s.root()), None);
+    fs::write(&manifest, good.replace("/album/", "/album/../album/")).unwrap();
+    assert_eq!(latest(&s.root()), None);
+    // A last line cut short by a crash is left out; the rest is used.
+    fs::write(&manifest, good.trim_end_matches('\n')).unwrap();
+    assert_eq!(latest(&s.root()), None, "its only line was cut, so nothing to undo");
+    fs::write(&manifest, &good).unwrap();
+    assert!(latest(&s.root()).is_some());
+}
+
+/// Real albums, on SCRATCH COPIES only: set MARGINAL_SCRATCH to a folder of
+/// copied FLAC files (never the library itself). Each file gets every kind
+/// of change, is checked, and is undone to the same bytes.
+#[test]
+fn scratch_copies_write_and_undo() {
+    let Some(dir) = std::env::var_os("MARGINAL_SCRATCH").map(PathBuf::from) else { return };
+    let mut files: Vec<PathBuf> =
+        walk(&dir).into_iter().filter(|p| p.extension().is_some_and(|e| e == "flac")).collect();
+    files.sort();
+    assert!(!files.is_empty(), "no FLAC files under {}", dir.display());
+    let root = std::env::temp_dir().join(format!("marginal-scratch-backups-{}", std::process::id()));
+    for path in files {
+        let before = fs::read(&path).unwrap();
+        let f = Flac::parse(&before).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(f.to_bytes().unwrap(), before, "{} does not round-trip", path.display());
+        let changes = vec![
+            Change::set_field(&path, GENRE, f.get(GENRE), Some("Marginal test".into())),
+            Change::set_field(&path, ALBUM_ARTIST, f.get(ALBUM_ARTIST), Some("Marginal test artist".into())),
+            Change::embed_front(&path, jpeg(3, 4000)),
+        ];
+        let w = write::write(&changes, &root);
+        assert!(w.problems.is_empty(), "{}: {:?}", path.display(), w.problems);
+        assert!(vergence_hymie::open(fs::read(&path).unwrap()).is_ok(), "{} no longer plays", path.display());
+        assert!(undo(&w.batch.unwrap()).is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before, "{} not undone exactly", path.display());
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() { out.extend(walk(&p)) } else { out.push(p) }
+    }
+    out
+}

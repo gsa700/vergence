@@ -1,0 +1,48 @@
+//! Marginal for Vergence: an editor for the tags, cover art and lyrics of a
+//! music library a person owns. This crate is its engine (marginal milestone
+//! 1, step 1): no window yet.
+//!
+//! Ported from the Avalonia Marginal (github.com/gsa700/marginal,
+//! Marginal.Core at 6af740e), whose spec (docs/spec.md) still holds. Its
+//! rules, which are the reason the app exists:
+//!
+//! - Nothing is written until Write: edits are [`Change`]s, looked over first.
+//! - The audio is never touched. Only tag blocks and pictures change; for
+//!   FLAC the audio bytes and STREAMINFO (with its MD5) must be the same after.
+//! - Safe writes: the new file is made beside the old one, read back from
+//!   disk and checked ([`verify`]), the old tags backed up, and only then put
+//!   in place by one rename. A power cut leaves the old file or the new one.
+//! - Undo, from the backup, byte for byte.
+//!
+//! The parts, in the order to read them: [`fields`] (what a person edits and
+//! each format's key for it), [`flac`] (a FLAC file's metadata, parsed and put
+//! back together exactly), [`change`] (what an edit is, and making it),
+//! [`verify`] (the checks a written copy must pass), [`backup`] (what Undo
+//! needs, small), and [`write`] (the files on disk: Write and Undo).
+//!
+//! Formats: FLAC in this step. MP3 (ID3v2) and M4A come next, through the
+//! same [`change`], [`verify`] and [`write`]; Hymie already reads all three.
+//!
+//! Rules for this crate: [`flac`], [`change`], [`verify`] and [`backup`] work
+//! on bytes in memory and touch no file, so they can run in a confined helper
+//! (whitepaper §6.10) when the window comes; only [`write`] opens files. A
+//! file that does not parse exactly is refused, never written "as best we can".
+
+pub mod backup;
+pub mod change;
+pub mod fields;
+pub mod flac;
+pub mod verify;
+pub mod write;
+
+pub use change::{Change, Op};
+pub use fields::Field;
+
+/// SHA-256 as upper-case hex, as the Avalonia Marginal writes it in a
+/// backup's manifest (Convert.ToHexString).
+pub fn hex_sha256(data: &[u8]) -> String {
+    vergence_types::sha256::sha256(data).iter().map(|b| format!("{b:02X}")).collect()
+}
+
+#[cfg(test)]
+mod tests;

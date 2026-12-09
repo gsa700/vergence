@@ -2377,6 +2377,14 @@ name = "vergence-look"
 version = "0.5.0"
 
 [[package]]
+name = "vergence-marginal"
+version = "0.1.0"
+dependencies = [
+ "vergence-hymie",
+ "vergence-types",
+]
+
+[[package]]
 name = "vergence-media"
 version = "0.5.0"
 dependencies = [
