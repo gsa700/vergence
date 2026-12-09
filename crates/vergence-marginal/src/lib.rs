@@ -25,9 +25,9 @@
 //! the Avalonia Marginal writes, through the same [`change`], [`verify`] and
 //! [`write`]. Every check is made twice where Hymie reads the field too.
 //!
-//! Rules for this crate: every module but [`write`] works
-//! on bytes in memory and touch no file, so they can run in a confined helper
-//! (whitepaper §6.10) when the window comes; only [`write`] opens files. A
+//! Rules for this crate: every module but [`write`] works on bytes in memory
+//! and touches no file, so it can run in a confined helper (whitepaper
+//! §6.10) when the window comes; only [`write`] opens files. A
 //! file that does not parse exactly is refused, never written "as best we can".
 
 pub mod backup;
