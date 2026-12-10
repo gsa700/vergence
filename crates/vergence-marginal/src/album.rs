@@ -198,8 +198,11 @@ impl Album {
     pub fn sort_key(&self) -> String {
         let mut a = self.artist();
         for article in ["The ", "A ", "An "] {
-            if a.len() >= article.len() && a[..article.len()].eq_ignore_ascii_case(article) {
-                a = &a[article.len()..];
+            // By get: a name starting "Mö" has no character boundary at 2.
+            if let (Some(head), Some(rest)) = (a.get(..article.len()), a.get(article.len()..))
+                && head.eq_ignore_ascii_case(article)
+            {
+                a = rest;
                 break;
             }
         }
@@ -737,6 +740,23 @@ mod tests {
         assert!(best_of_title("Gold"));
         assert!(!best_of_title("Goldfinger"));
         assert!(!best_of_title("Facelift"));
+    }
+
+    #[test]
+    fn sort_keys_drop_an_article_and_survive_any_name() {
+        let named = |artist: &str| {
+            let mut t = crate::read::Track::default();
+            t.set_for_test(fields::ALBUM_ARTIST, artist);
+            t.set_for_test(fields::ALBUM, "X");
+            let f = TrackFile { path: "/m/a/01.flac".into(), seconds: 0.0, kbps: 0, read: Ok(t), lrc: false };
+            Album::new("/m/a".into(), vec![f], None, None).sort_key()
+        };
+        assert!(named("The Alan Parsons Project").starts_with("alan parsons"));
+        assert!(named("An Emotional Fish").starts_with("emotional fish"));
+        assert!(named("Mötley Crüe").starts_with("mötley"));
+        assert!(named("Aö").starts_with("aö"));
+        assert!(named("Thé Band").starts_with("thé band"));
+        assert!(named("A").starts_with("a "));
     }
 
     #[test]

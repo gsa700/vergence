@@ -506,6 +506,7 @@ fn real_library_reads() {
         };
         let a = library::read_album(f, lengths);
         files += a.tracks.len();
+        let _ = (a.sort_key(), a.formats(), a.seconds());
         for t in &a.tracks {
             if let Err(e) = &t.read {
                 unreadable.push(format!("{}: {e}", t.path.display()));
