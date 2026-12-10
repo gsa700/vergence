@@ -11,7 +11,11 @@
 //! made in the confined decode helper (vergence-decode's art module), and
 //! every preview is decoded there too, on this window's own thread.
 //!
-//! The Cover Art Archive's pictures come next (step 5, part 1b).
+//! The Cover Art Archive's pictures come in as it answers, asked only now
+//! that the person opened the picker (APP-21), on a thread of this window's:
+//! the release the files are tagged with, else MusicBrainz's clear match for
+//! the album; then other editions of it (online.rs). A thumbnail first; the
+//! picture itself is downloaded when it is picked.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -23,6 +27,7 @@ use vergence_decode::art::{Job, Made, Shape};
 use vergence_marginal::album::{Album, SMALL_ART, nearly_square};
 use vergence_marginal::change::Change;
 use vergence_marginal::library;
+use vergence_marginal::online::{self, Web};
 use vergence_marginal::pending::describe_picture;
 use vergence_scene::Image;
 use vergence_widgets::{
@@ -60,11 +65,18 @@ enum From {
     Embedded(PathBuf),
     /// A file the person chose.
     Chosen(PathBuf),
+    /// The Cover Art Archive: the picture's address.
+    Archive(String),
 }
 
 struct Candidate {
-    /// "in the folder", "in the files", "chosen".
+    /// "in the folder", "in the files", "chosen", "this pressing", "best
+    /// match", "other edition".
     place: &'static str,
+    /// Which picture it is, for the archive's (None: shown for either).
+    slot: Option<Slot>,
+    /// Its picture has been asked for (the archive's, when first picked).
+    asked: bool,
     name: String,
     from: From,
     bytes: Option<Arc<Vec<u8>>>,
@@ -78,9 +90,40 @@ enum Task {
     Make(u64, Arc<Vec<u8>>, Job),
 }
 
+/// One of the archive's pictures, as the network thread finds it.
+struct Found {
+    slot: Slot,
+    edition: String,
+    place: &'static str,
+    thumbnail: String,
+    image: String,
+}
+
+/// What the network thread is asked: the album as the tags say.
+struct Ask {
+    release: Option<String>,
+    group: Option<String>,
+    artist: String,
+    title: String,
+    tracks: usize,
+}
+
 enum Mail {
-    Loaded { index: usize, bytes: Option<Arc<Vec<u8>>>, thumb: Option<Arc<Image>>, problem: Option<String> },
-    Made { generation: u64, made: Result<(Made, Option<Arc<Image>>), String> },
+    /// What the network is doing, or what came of it.
+    Status(String),
+    Found(Vec<Found>),
+    /// A thumbnail, by its picture's address.
+    Thumb(String, Option<Arc<Image>>),
+    Loaded {
+        index: usize,
+        bytes: Option<Arc<Vec<u8>>>,
+        thumb: Option<Arc<Image>>,
+        problem: Option<String>,
+    },
+    Made {
+        generation: u64,
+        made: Result<(Made, Option<Arc<Image>>), String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +137,7 @@ pub enum Msg {
     Strip(bool),
     Save(bool),
     Embed(bool),
+    OtherEditions(bool),
     Add,
     Cancel,
 }
@@ -127,6 +171,12 @@ pub struct ArtPicker {
     waker: Option<Waker>,
     tasks: Option<Sender<Task>>,
     mail: Option<Receiver<Mail>>,
+    /// The album, for the network thread when the window is shown.
+    ask: Option<Ask>,
+    /// What the archive search is doing.
+    status: String,
+    other_editions: bool,
+    mail_sender: Option<Sender<Mail>>,
 }
 
 impl ArtPicker {
@@ -144,6 +194,8 @@ impl ArtPicker {
                 place: "in the folder",
                 name: img.name.clone(),
                 from: From::Folder(folder.join(&img.name)),
+                slot: None,
+                asked: false,
                 bytes: None,
                 thumb: None,
                 problem: None,
@@ -154,6 +206,8 @@ impl ArtPicker {
                 place: "in the files",
                 name: t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 from: From::Embedded(t.path.clone()),
+                slot: None,
+                asked: false,
                 bytes: None,
                 thumb: None,
                 problem: None,
@@ -191,6 +245,16 @@ impl ArtPicker {
             waker: None,
             tasks: None,
             mail: None,
+            ask: Some(Ask {
+                release: album.field(vergence_marginal::fields::MUSICBRAINZ_RELEASE).map(str::to_string),
+                group: album.field(vergence_marginal::fields::MUSICBRAINZ_RELEASE_GROUP).map(str::to_string),
+                artist: album.artist().to_string(),
+                title: album.title(),
+                tracks: album.tracks.len(),
+            }),
+            status: String::new(),
+            other_editions: true,
+            mail_sender: None,
         };
         p.selected = p.default_pick();
         p
@@ -203,6 +267,17 @@ impl ArtPicker {
         own.or_else(|| {
             (self.slot == Slot::Front).then(|| self.candidates.iter().position(|c| c.place == "in the files")).flatten()
         })
+    }
+
+    /// The candidates shown: the album's own always, the archive's for the
+    /// slot being chosen (and other editions' when asked for).
+    fn visible(&self) -> Vec<usize> {
+        (0..self.candidates.len())
+            .filter(|&i| {
+                let c = &self.candidates[i];
+                c.slot.is_none_or(|s| s == self.slot) && (self.other_editions || c.place != "other edition")
+            })
+            .collect()
     }
 
     fn job(&self) -> Job {
@@ -224,6 +299,18 @@ impl ArtPicker {
                 let _ = t.send(Task::Make(self.generation, b.clone(), self.job()));
             }
             _ => self.making = c.problem.is_none(),
+        }
+    }
+
+    /// An archive picture's bytes, asked for the first time it is picked.
+    fn fetch(&mut self, i: usize) {
+        if let Some(c) = self.candidates.get_mut(i)
+            && matches!(c.from, From::Archive(_))
+            && c.bytes.is_none()
+            && !c.asked
+        {
+            c.asked = true;
+            self.load(i);
         }
     }
 
@@ -320,13 +407,11 @@ impl ArtPicker {
 
     fn left(&self) -> Element<Msg> {
         let mut rows: Vec<Element<Msg>> = Vec::new();
-        for chunk in (0..self.candidates.len()).collect::<Vec<_>>().chunks(3) {
+        for chunk in self.visible().chunks(3) {
             rows.push(row(chunk.iter().map(|&i| self.tile(i, &self.candidates[i])).collect()).spacing(6.0));
         }
-        if self.candidates.is_empty() {
-            rows.push(
-                label("This album has no art yet. Choose a picture from a file.").dim().wrap().width(Length::FILL),
-            );
+        if self.visible().is_empty() {
+            rows.push(label("No pictures yet for this. Choose one from a file.").dim().wrap().width(Length::FILL));
         }
         column(vec![
             row(vec![
@@ -338,11 +423,24 @@ impl ArtPicker {
             ])
             .align(Align::Center)
             .width(Length::FILL),
-            label("What the album has, then any file you choose. The Cover Art Archive comes in a later build.")
+            label("What the album has, any file you choose, then the Cover Art Archive's.")
                 .size(11.0)
                 .dim()
                 .wrap()
                 .width(Length::FILL),
+            row(vec![
+                label(self.status.clone())
+                    .size(11.0)
+                    .wrap()
+                    .width(Length::FILL)
+                    .name(format!("Archive: {}", self.status)),
+                checkbox(self.other_editions, "Other editions too")
+                    .on_press(Msg::OtherEditions(!self.other_editions))
+                    .name("Other editions too"),
+            ])
+            .spacing(8.0)
+            .align(Align::Center)
+            .width(Length::FILL),
             scroll(column(rows).spacing(6.0).width(Length::FILL)).height(Length::FILL).name("Pictures to choose from"),
         ])
         .spacing(8.0)
@@ -489,12 +587,33 @@ fn worker(tasks: Receiver<Task>, out: Sender<Mail>, waker: Waker) {
         let f = p.frames.into_iter().next()?;
         Some(Arc::new(Image { width: p.width, height: p.height, rgba: f.rgba }))
     };
+    let mut web: Option<Web> = None;
     while let Ok(task) = tasks.recv() {
         let mail = match task {
+            Task::Load(index, From::Archive(url)) => {
+                let w = web.get_or_insert_with(|| Web::new().expect("asked only after the network thread made one"));
+                match w.image(&url) {
+                    Ok(Some(b)) => {
+                        let t = thumb(&b);
+                        let problem = t.is_none().then(|| "not a picture that can be shown".to_string());
+                        Mail::Loaded { index, bytes: Some(Arc::new(b)), thumb: t, problem }
+                    }
+                    Ok(None) => Mail::Loaded {
+                        index,
+                        bytes: None,
+                        thumb: None,
+                        problem: Some("the archive no longer has it".into()),
+                    },
+                    Err(e) => {
+                        Mail::Loaded { index, bytes: None, thumb: None, problem: Some(format!("the archive: {e}")) }
+                    }
+                }
+            }
             Task::Load(index, from) => {
                 let bytes = match &from {
                     From::Folder(p) | From::Chosen(p) => library::picture_file(p),
                     From::Embedded(p) => library::front_cover(p),
+                    From::Archive(_) => None,
                 };
                 match bytes {
                     Some(b) => {
@@ -526,6 +645,155 @@ fn worker(tasks: Receiver<Task>, out: Sender<Mail>, waker: Waker) {
     }
 }
 
+/// The archive's pictures for the album: its release's, then other
+/// editions', four at a time. Each list goes to the window as it comes, then
+/// its thumbnails one by one. Ends when the window has gone.
+fn archive(ask: Ask, out: Sender<Mail>, waker: Waker) {
+    let send = |m: Mail| {
+        let ok = out.send(m).is_ok();
+        waker.wake();
+        ok
+    };
+    // The display suite's offline scenarios: no request leaves the machine.
+    if std::env::var_os("VERGENCE_MARGINAL_NO_NETWORK").is_some() {
+        send(Mail::Status("Not asking the Cover Art Archive (VERGENCE_MARGINAL_NO_NETWORK is set).".into()));
+        return;
+    }
+    let Some(web) = Web::new() else {
+        send(Mail::Status("The archive cannot be asked: Vergence's TLS helper is not installed.".into()));
+        return;
+    };
+    let mut place = "this pressing";
+    let mut release = ask.release.clone().filter(|r| online::is_mbid(r));
+    let mut group = ask.group.clone().filter(|g| online::is_mbid(g));
+    let mut edition = "your release".to_string();
+    if release.is_none() {
+        if !send(Mail::Status(format!(
+            "No MusicBrainz release in the tags: searching for {} — {}…",
+            ask.artist, ask.title
+        ))) {
+            return;
+        }
+        match web.search_release(&ask.artist, &ask.title, ask.tracks) {
+            Ok(Some(r)) => {
+                place = "best match";
+                edition = r.edition.clone();
+                group = group.or(r.group.clone());
+                release = Some(r.id);
+            }
+            Ok(None) => {
+                send(Mail::Status(
+                    "These files carry no MusicBrainz release, and MusicBrainz has none that clearly fits (title, artist and track count).".into(),
+                ));
+                return;
+            }
+            Err(e) => {
+                send(Mail::Status(format!("MusicBrainz could not be asked: {e}")));
+                return;
+            }
+        }
+    }
+    let Some(release) = release else { return };
+    if !send(Mail::Status("Asking the Cover Art Archive…".into())) {
+        return;
+    }
+    let mut problem: Option<String> = None;
+    let mut found = 0usize;
+    // One release's pictures: listed, then their thumbnails.
+    let one = |id: &str, edition: &str, place: &'static str| -> Result<usize, String> {
+        let images = web.index(id)?.unwrap_or_default();
+        let list: Vec<Found> = images
+            .iter()
+            .map(|i| Found {
+                slot: if i.slot == online::Slot::Front { Slot::Front } else { Slot::Back },
+                edition: edition.to_string(),
+                place,
+                thumbnail: i.thumbnail.clone(),
+                image: i.image.clone(),
+            })
+            .collect();
+        let n = list.len();
+        if n == 0 {
+            return Ok(0);
+        }
+        let thumbs: Vec<(String, String)> = list.iter().map(|f| (f.image.clone(), f.thumbnail.clone())).collect();
+        if !send(Mail::Found(list)) {
+            return Err("closed".into());
+        }
+        for (image, thumbnail) in thumbs {
+            let shown = web.image(&thumbnail).ok().flatten().and_then(|b| {
+                let p = vergence_decode::decode_data(&b, Some((2 * THUMB as u32, 2 * THUMB as u32))).ok()?;
+                let f = p.frames.into_iter().next()?;
+                Some(Arc::new(Image { width: p.width, height: p.height, rgba: f.rgba }))
+            });
+            if !send(Mail::Thumb(image, shown)) {
+                return Err("closed".into());
+            }
+        }
+        Ok(n)
+    };
+    match one(&release, &edition, place) {
+        Ok(n) => found += n,
+        Err(e) if e == "closed" => return,
+        Err(e) => problem = Some(format!("the Cover Art Archive: {e}")),
+    }
+    // Other editions: the release group, from the tags, the search, or MusicBrainz.
+    let group = match group {
+        Some(g) => Some(g),
+        None => web.release_group(&release).unwrap_or_else(|e| {
+            problem.get_or_insert(format!("MusicBrainz: {e}"));
+            None
+        }),
+    };
+    if let Some(g) = group {
+        if !send(Mail::Status(format!("{found} from {edition}; asking about other editions…"))) {
+            return;
+        }
+        match web.editions(&g, Some(&release)) {
+            Ok(editions) => {
+                let failures = std::sync::atomic::AtomicUsize::new(0);
+                let total = std::sync::atomic::AtomicUsize::new(found);
+                for four in editions.chunks(4) {
+                    std::thread::scope(|scope| {
+                        for (id, label) in four {
+                            let (failures, total, one) = (&failures, &total, &one);
+                            scope.spawn(move || {
+                                // The archive not answering: stop asking.
+                                if failures.load(std::sync::atomic::Ordering::Relaxed) >= 3 {
+                                    return;
+                                }
+                                match one(id, label, "other edition") {
+                                    Ok(n) => {
+                                        total.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                    Err(_) => {
+                                        failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+                found = total.into_inner();
+                if failures.into_inner() > 0 {
+                    problem.get_or_insert("the Cover Art Archive did not answer for every edition".into());
+                }
+            }
+            Err(e) => {
+                problem.get_or_insert(format!("MusicBrainz: {e}"));
+            }
+        }
+    }
+    let words = match (found, problem) {
+        (0, None) => format!("The Cover Art Archive has no art for {edition} or its other editions."),
+        (n, None) => {
+            format!("{n} picture{} from the Cover Art Archive ({edition} first).", if n == 1 { "" } else { "s" })
+        }
+        (n, Some(p)) => format!("{n} from the Cover Art Archive; {p}."),
+    };
+    send(Mail::Status(words));
+}
+
 impl Program for ArtPicker {
     type Message = Msg;
 
@@ -544,15 +812,23 @@ impl Program for ArtPicker {
     fn waker(&mut self, waker: Waker) {
         let (tasks, tasks_in) = channel();
         let (out, mail) = channel();
+        self.mail_sender = Some(out.clone());
         let w = waker.clone();
         std::thread::spawn(move || worker(tasks_in, out, w));
         self.tasks = Some(tasks);
         self.mail = Some(mail);
-        self.waker = Some(waker);
+        self.waker = Some(waker.clone());
         for i in 0..self.candidates.len() {
             self.load(i);
         }
         self.remake();
+        if let Some(ask) = self.ask.take() {
+            let (out, w) = (self.mail_sender.clone(), waker.clone());
+            if let Some(out) = out {
+                self.status = "Asking MusicBrainz and the Cover Art Archive…".into();
+                std::thread::spawn(move || archive(ask, out, w));
+            }
+        }
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {
@@ -564,6 +840,8 @@ impl Program for ArtPicker {
                 place: "chosen",
                 name,
                 from: From::Chosen(p),
+                slot: None,
+                asked: false,
                 bytes: None,
                 thumb: None,
                 problem: None,
@@ -602,6 +880,37 @@ impl Program for ArtPicker {
                     }
                 }
                 Mail::Made { .. } => {}
+                Mail::Status(words) => self.status = words,
+                Mail::Found(list) => {
+                    for f in list {
+                        self.candidates.push(Candidate {
+                            place: f.place,
+                            slot: Some(f.slot),
+                            asked: false,
+                            name: f.edition,
+                            from: From::Archive(f.image),
+                            bytes: None,
+                            thumb: None,
+                            problem: None,
+                        });
+                    }
+                    // Nothing of the album's own for this slot: the archive's first is chosen.
+                    if self.selected.is_none_or(|i| !self.visible().contains(&i))
+                        && let Some(&i) = self.visible().iter().find(|&&i| self.candidates[i].slot.is_some())
+                    {
+                        self.selected = Some(i);
+                        self.fetch(i);
+                        self.remake();
+                    }
+                }
+                Mail::Thumb(url, image) => {
+                    if let Some(c) = self.candidates.iter_mut().find(|c| c.from == From::Archive(url.clone()))
+                        && c.thumb.is_none()
+                    {
+                        c.problem = image.is_none().then(|| "no thumbnail".to_string());
+                        c.thumb = image;
+                    }
+                }
             }
         }
         changed
@@ -669,8 +978,10 @@ impl Program for ArtPicker {
             Msg::Slot(s) => {
                 if self.slot != s {
                     self.slot = s;
-                    if let Some(i) = self.default_pick() {
-                        self.selected = Some(i);
+                    let archive = || self.visible().into_iter().find(|&i| self.candidates[i].slot.is_some());
+                    self.selected = self.default_pick().or_else(archive);
+                    if let Some(i) = self.selected {
+                        self.fetch(i);
                     }
                     self.remake();
                 }
@@ -678,6 +989,7 @@ impl Program for ArtPicker {
             Msg::Pick(i) => {
                 if self.selected != Some(i) {
                     self.selected = Some(i);
+                    self.fetch(i);
                     self.remake();
                 }
             }
@@ -700,6 +1012,7 @@ impl Program for ArtPicker {
             }
             Msg::Save(on) => self.save = on,
             Msg::Embed(on) => self.embed = on,
+            Msg::OtherEditions(on) => self.other_editions = on,
             Msg::Add => {
                 let changes = self.changes();
                 if !changes.is_empty() {

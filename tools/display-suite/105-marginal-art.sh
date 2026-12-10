@@ -3,8 +3,9 @@
 # Find art shows it; cropped to a square and embedded in each file, it goes to
 # Pending as one cover.jpg and three embeds, nothing written; Write saves a
 # square JPEG cover.jpg and puts the same bytes in each file; Undo gives back
-# every byte. The picture is made in the confined decode helper. Only the
-# scenario's own copies are written.
+# every byte. The picture is made in the confined decode helper. Offline:
+# the archive is not asked (106 asks it). Only the scenario's own copies are
+# written.
 scenario() {
     music=$OUT/music
     rm -rf "$music"
@@ -50,7 +51,7 @@ PY
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     home=$HOME/.cache/vergence-headless/home
     rm -rf "$home/.local/state/vergence/marginal"
-    vctl spawn "$TARGET/vergence-marginal $music" >/dev/null
+    vctl spawn "env VERGENCE_MARGINAL_NO_NETWORK=1 $TARGET/vergence-marginal $music" >/dev/null
     i=0; while ! vctl windows | grep -q '"vergence-marginal"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
     pid=$(vctl windows | grep '"vergence-marginal"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')
     # Window indices change with focus: each found by its title when used.
@@ -69,6 +70,7 @@ PY
     vctl tree "$(picker)" > "$OUT/tree-picker.txt"
     check "$(yes_if "grep -q 'cover.jpg, in the folder' '$OUT/tree-picker.txt'")" "it offers the album's cover.jpg"
     check "$(yes_if "grep -q '800×500' '$OUT/tree-picker.txt'")" "made as it is: 800×500"
+    check "$(yes_if "grep -q 'Not asking the Cover Art Archive' '$OUT/tree-picker.txt'")" "offline: the archive not asked"
     picture "Find art — Wide Cover — Aqua Group" picker-printed >/dev/null
 
     press picker 'Crop to square' 1.5
