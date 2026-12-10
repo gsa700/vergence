@@ -112,6 +112,12 @@ enum Mail {
     /// What the network is doing, or what came of it.
     Status(String),
     Found(Vec<Found>),
+    /// The release a search found (the tags named none): its ids and words.
+    Searched {
+        release: String,
+        group: Option<String>,
+        words: String,
+    },
     /// A thumbnail, by its picture's address.
     Thumb(String, Option<Arc<Image>>),
     Loaded {
@@ -138,6 +144,7 @@ pub enum Msg {
     Save(bool),
     Embed(bool),
     OtherEditions(bool),
+    TakeIds(bool),
     Add,
     Cancel,
 }
@@ -177,6 +184,13 @@ pub struct ArtPicker {
     status: String,
     other_editions: bool,
     mail_sender: Option<Sender<Mail>>,
+    /// The writable files' MusicBrainz release and group ids now, for the
+    /// ids a search found to be taken with the art.
+    ids_now: Vec<(PathBuf, Option<String>, Option<String>)>,
+    /// The release a search found: taken with the art while `take_ids` is on
+    /// (the Avalonia Marginal's "Also take its MusicBrainz IDs").
+    searched: Option<(String, Option<String>, String)>,
+    take_ids: bool,
 }
 
 impl ArtPicker {
@@ -213,11 +227,16 @@ impl ArtPicker {
                 problem: None,
             });
         }
-        let tracks = album
-            .tracks
+        use vergence_marginal::fields::{MUSICBRAINZ_RELEASE, MUSICBRAINZ_RELEASE_GROUP};
+        let writable: Vec<_> =
+            album.tracks.iter().filter(|t| t.read.as_ref().is_ok_and(|g| g.read_only.is_none())).collect();
+        let tracks = writable.iter().map(|t| t.path.clone()).collect();
+        let ids_now = writable
             .iter()
-            .filter(|t| t.read.as_ref().is_ok_and(|g| g.read_only.is_none()))
-            .map(|t| t.path.clone())
+            .map(|t| {
+                let id = |f| t.get(f).map(str::to_string);
+                (t.path.clone(), id(MUSICBRAINZ_RELEASE), id(MUSICBRAINZ_RELEASE_GROUP))
+            })
             .collect();
         let now = [library::picture_file(&folder.join("cover.jpg")), library::picture_file(&folder.join("back.jpg"))];
         let mut p = ArtPicker {
@@ -255,6 +274,9 @@ impl ArtPicker {
             status: String::new(),
             other_editions: true,
             mail_sender: None,
+            ids_now,
+            searched: None,
+            take_ids: true,
         };
         p.selected = p.default_pick();
         p
@@ -339,6 +361,24 @@ impl ArtPicker {
                 let mut c = Change::embed_front(t, made.jpeg.clone());
                 c.to = Some(words.clone());
                 out.push(c);
+            }
+        }
+        // The ids of the release a search found, with the art (never alone).
+        if !out.is_empty()
+            && self.take_ids
+            && let Some((release, group, _)) = &self.searched
+        {
+            use vergence_marginal::fields::{MUSICBRAINZ_RELEASE, MUSICBRAINZ_RELEASE_GROUP};
+            for (path, r, g) in &self.ids_now {
+                for (field, now, to) in
+                    [(MUSICBRAINZ_RELEASE, r, Some(release)), (MUSICBRAINZ_RELEASE_GROUP, g, group.as_ref())]
+                {
+                    if let Some(to) = to
+                        && now.as_ref() != Some(to)
+                    {
+                        out.push(Change::set_field(path, field, now.clone(), Some(to.clone())));
+                    }
+                }
             }
         }
         out
@@ -441,6 +481,15 @@ impl ArtPicker {
             .spacing(8.0)
             .align(Align::Center)
             .width(Length::FILL),
+            match &self.searched {
+                Some((_, _, words)) => row(vec![
+                    checkbox(self.take_ids, format!("Also take its MusicBrainz IDs ({words})"))
+                        .on_press(Msg::TakeIds(!self.take_ids))
+                        .name(format!("Also take its MusicBrainz IDs ({words})")),
+                ])
+                .width(Length::FILL),
+                None => row(Vec::new()),
+            },
             scroll(column(rows).spacing(6.0).width(Length::FILL)).height(Length::FILL).name("Pictures to choose from"),
         ])
         .spacing(8.0)
@@ -578,6 +627,10 @@ fn summary(changes: &[Change]) -> String {
     if embeds > 0 {
         lines.push(format!("~ embed in {embeds} file{}", if embeds == 1 { "" } else { "s" }));
     }
+    let ids = changes.iter().filter(|c| c.field == Some(vergence_marginal::fields::MUSICBRAINZ_RELEASE)).count();
+    if ids > 0 {
+        lines.push(format!("~ MusicBrainz IDs in {ids} file{}", if ids == 1 { "" } else { "s" }));
+    }
     lines.join("\n")
 }
 
@@ -678,7 +731,13 @@ fn archive(ask: Ask, out: Sender<Mail>, waker: Waker) {
             Ok(Some(r)) => {
                 place = "best match";
                 edition = r.edition.clone();
-                group = group.or(r.group.clone());
+                // Its group too, for the ids taken with the art (asked when the answer lacked it).
+                let found = r.group.clone().or_else(|| web.release_group(&r.id).ok().flatten());
+                group = group.or(found.clone());
+                let words = format!("{}, {}", ask.title, r.edition);
+                if !send(Mail::Searched { release: r.id.clone(), group: found, words }) {
+                    return;
+                }
                 release = Some(r.id);
             }
             Ok(None) => {
@@ -881,6 +940,7 @@ impl Program for ArtPicker {
                 }
                 Mail::Made { .. } => {}
                 Mail::Status(words) => self.status = words,
+                Mail::Searched { release, group, words } => self.searched = Some((release, group, words)),
                 Mail::Found(list) => {
                     for f in list {
                         self.candidates.push(Candidate {
@@ -1013,6 +1073,7 @@ impl Program for ArtPicker {
             Msg::Save(on) => self.save = on,
             Msg::Embed(on) => self.embed = on,
             Msg::OtherEditions(on) => self.other_editions = on,
+            Msg::TakeIds(on) => self.take_ids = on,
             Msg::Add => {
                 let changes = self.changes();
                 if !changes.is_empty() {
