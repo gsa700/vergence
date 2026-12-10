@@ -559,17 +559,23 @@ impl Marginal {
                     Tone::Fixable => mark.color(accent),
                     _ => mark.dim(),
                 };
+                // Two lines, each with its words and its mark: a long check
+                // ("embedded art differs from cover.jpg") is cut, never the title.
                 button(
-                    row(vec![
-                        column(vec![label(title.clone()).elide(), soft(label(sub).size(11.0).elide())])
-                            .spacing(1.0)
+                    column(vec![
+                        row(vec![label(title.clone()).elide().width(Length::FILL), soft(label(formats).size(10.0))])
+                            .spacing(8.0)
+                            .align(Align::Center)
                             .width(Length::FILL),
-                        column(vec![soft(label(formats).size(10.0).align(Align::End)), mark])
-                            .spacing(2.0)
-                            .align(Align::End),
+                        row(vec![
+                            soft(label(sub).size(11.0).elide().width(Length::FILL)),
+                            mark.elide().max_width(130.0),
+                        ])
+                        .spacing(8.0)
+                        .align(Align::Center)
+                        .width(Length::FILL),
                     ])
-                    .spacing(8.0)
-                    .align(Align::Center)
+                    .spacing(1.0)
                     .width(Length::FILL),
                 )
                 .look(if here { ButtonLook::Chosen } else { ButtonLook::Plain })
@@ -608,12 +614,18 @@ impl Marginal {
         } else {
             scroll(list).name("Library")
         };
-        panel(column(vec![column(top).spacing(8.0).width(Length::FILL), body]).spacing(10.0).width(Length::FILL))
-            .color(t.sidebar)
-            .padding(Padding { top: 8.0 + t.top, bottom: 10.0, left: 10.0, right: 10.0 })
-            .radius(0.0)
-            .width(Length::Fixed(SIDEBAR))
-            .height(Length::FILL)
+        // As tall as the sidebar, so the list scrolls within it (not past the window).
+        panel(
+            column(vec![column(top).spacing(8.0).width(Length::FILL), body])
+                .spacing(10.0)
+                .width(Length::FILL)
+                .height(Length::FILL),
+        )
+        .color(t.sidebar)
+        .padding(Padding { top: 8.0 + t.top, bottom: 10.0, left: 10.0, right: 10.0 })
+        .radius(0.0)
+        .width(Length::Fixed(SIDEBAR))
+        .height(Length::FILL)
     }
 
     fn card(t: &Theme, heading: Vec<Element<Msg>>, rows: Vec<Element<Msg>>) -> Element<Msg> {
@@ -693,6 +705,7 @@ impl Marginal {
     }
 
     fn tracks_card(&self, t: &Theme, a: &Album) -> Element<Msg> {
+        let many_discs = a.summary_of(fields::DISC).is_some_and(|s| s.values.len() > 1);
         let heading = vec![
             Self::head("#", Length::Fixed(28.0)),
             Self::head("Title", Length::FILL),
@@ -724,8 +737,12 @@ impl Marginal {
                     checks.join(", ")
                 };
                 let title = tr.get(fields::TITLE).map_or_else(|| name.clone(), str::to_string);
-                let number =
-                    tr.get(fields::TRACK).map(|n| n.split('/').next().unwrap_or(n).to_string()).unwrap_or_default();
+                let n = tr.get(fields::TRACK).map(|n| n.split('/').next().unwrap_or(n).to_string()).unwrap_or_default();
+                // On an album of more than one disc, the disc before the number.
+                let number = match tr.get(fields::DISC).map(|d| d.split('/').next().unwrap_or(d)) {
+                    Some(d) if many_discs && !n.is_empty() => format!("{d}·{n}"),
+                    _ => n,
+                };
                 let art = tr
                     .tags()
                     .and_then(|g| g.cover())
@@ -874,12 +891,10 @@ impl Marginal {
         let writable = self.read_only.is_none() && !self.writing;
         // The Avalonia Marginal's two tabs; Lyrics comes with step 5 and is
         // shown, not offered, until then.
+        // Shown as labels, not buttons, until Lyrics can be opened.
         let tab = |on: bool, words: &str| {
             let l = label(words).size(13.0).weight(if on { 700 } else { 400 });
-            button(if on { l } else { l.dim() })
-                .look(ButtonLook::Plain)
-                .padding(Padding::hv(3.0, 8.0))
-                .name(words.to_string())
+            panel(if on { l } else { l.dim() }).padding(Padding::hv(3.0, 8.0))
         };
         row(vec![
             tab(true, "Tags & art"),
@@ -1003,28 +1018,45 @@ impl Marginal {
             col.push(row(caption).spacing(8.0).width(Length::FILL));
         };
         if let Some(a) = self.current() {
-            let mut any = false;
-            for img in [&a.cover, &a.back].into_iter().flatten() {
-                any = true;
-                let size = img.size.map_or("unknown size".to_string(), |(w, h)| format!("{w}×{h}"));
-                let ok = img.size.map(|(w, _)| w >= vergence_marginal::album::SMALL_ART && img.square());
-                shown(
-                    &Art::File(a.folder.join(&img.name)),
-                    format!("{} · {size} · {}", img.name, bytes(img.bytes)),
-                    ok,
-                    &mut col,
-                );
-            }
-            if !any {
-                match a.tracks.iter().find(|t| t.tags().and_then(|g| g.cover()).is_some()) {
+            // The front: cover.jpg (or folder.jpg), else the cover inside the
+            // files; then back.jpg.
+            match &a.cover {
+                Some(img) => {
+                    let size = img.size.map_or("unknown size".to_string(), |(w, h)| format!("{w}×{h}"));
+                    let ok = img.size.map(|(w, _)| w >= vergence_marginal::album::SMALL_ART && img.square());
+                    shown(
+                        &Art::File(a.folder.join(&img.name)),
+                        format!("{} · {size} · {}", img.name, bytes(img.bytes)),
+                        ok,
+                        &mut col,
+                    );
+                }
+                None => match a.tracks.iter().find(|t| t.tags().and_then(|g| g.cover()).is_some()) {
                     Some(tr) => {
                         let c = tr.tags().and_then(|g| g.cover()).cloned();
                         let size =
                             c.as_ref().and_then(|c| c.size).map_or("unknown size".into(), |(w, h)| format!("{w}×{h}"));
-                        shown(&Art::Embedded(tr.path.clone()), format!("In the files · {size}"), None, &mut col);
+                        let ok = c.and_then(|c| c.size).map(|(w, h)| {
+                            w >= vergence_marginal::album::SMALL_ART && vergence_marginal::album::nearly_square(w, h)
+                        });
+                        shown(
+                            &Art::Embedded(tr.path.clone()),
+                            format!("In the files · {size} · no cover.jpg"),
+                            ok,
+                            &mut col,
+                        );
                     }
-                    None => col.push(label("No art beside the tracks or in them.").dim().wrap().width(Length::FILL)),
-                }
+                    None => col.push(label("No cover beside the tracks or in them.").dim().wrap().width(Length::FILL)),
+                },
+            }
+            if let Some(img) = &a.back {
+                let size = img.size.map_or("unknown size".to_string(), |(w, h)| format!("{w}×{h}"));
+                shown(
+                    &Art::File(a.folder.join(&img.name)),
+                    format!("{} · {size} · {}", img.name, bytes(img.bytes)),
+                    None,
+                    &mut col,
+                );
             }
             if let Some(tr) = a.tracks.get(self.track) {
                 col.push(rule());
