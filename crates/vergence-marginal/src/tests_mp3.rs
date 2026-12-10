@@ -289,3 +289,47 @@ fn a_cover_whose_front_a_tagger_ate_is_found_and_replaced() {
     assert_eq!(pics.len(), 1, "replaced, not added beside it");
     assert_eq!(pics[0].data, jpeg(9, 4000));
 }
+
+/// An MP3 with an APE tag (footer only, 10 bytes of items) and ID3v1 at the end.
+fn with_leftovers(mut b: Vec<u8>) -> Vec<u8> {
+    let mut ape = b"APETAGEX".to_vec();
+    ape.extend_from_slice(&2000u32.to_le_bytes());
+    ape.extend_from_slice(&(32u32 + 10).to_le_bytes());
+    ape.extend_from_slice(&0u32.to_le_bytes());
+    ape.extend_from_slice(&0u32.to_le_bytes());
+    ape.extend_from_slice(&[0; 8]);
+    b.extend_from_slice(&[7; 10]);
+    b.extend_from_slice(&ape);
+    b.extend_from_slice(b"TAG");
+    b.extend_from_slice(&[0; 125]);
+    b
+}
+
+#[test]
+fn leftover_tags_are_removed_whole_and_checked() {
+    let path = "/m/a/01.mp3";
+    let b = with_leftovers(sample(4));
+    let v1 = [Change::remove_tag(path, "ID3v1")];
+    let out = crate::id3::apply(&b, &v1).unwrap();
+    verify(&b, &out, &v1).unwrap();
+    assert_eq!(out.len(), b.len() - 128);
+    assert!(!Mp3::parse(&out).unwrap().has_id3v1());
+    let both = [Change::remove_tag(path, "ID3v1"), Change::remove_tag(path, "APE")];
+    let out = crate::id3::apply(&b, &both).unwrap();
+    verify(&b, &out, &both).unwrap();
+    let m = Mp3::parse(&out).unwrap();
+    assert_eq!(m.rest, audio(), "only the audio is left after the tag");
+    // Anything else changed after the tag fails the check.
+    let mut bad = out.clone();
+    bad.extend_from_slice(b"junk");
+    assert!(verify(&b, &bad, &both).is_err());
+    // Asked of a file with none: nothing changes.
+    let plain = sample(3);
+    let out = crate::id3::apply(&plain, &v1).unwrap();
+    assert_eq!(out, plain);
+    // A file with no ID3v2 tag gets none.
+    let bare = with_leftovers(audio());
+    let out = crate::id3::apply(&bare, &v1).unwrap();
+    assert_eq!(out, bare[..bare.len() - 128]);
+    verify(&bare, &out, &v1).unwrap();
+}

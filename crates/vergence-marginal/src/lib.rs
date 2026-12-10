@@ -35,6 +35,7 @@
 pub mod album;
 pub mod backup;
 pub mod change;
+pub mod cleanup;
 pub mod fields;
 pub mod flac;
 pub mod format;

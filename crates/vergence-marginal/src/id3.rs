@@ -219,6 +219,30 @@ fn frames(body: &[u8], version: u8) -> Result<(Vec<Frame>, Vec<u8>), Error> {
     Ok((out, body[at.min(body.len())..].to_vec()))
 }
 
+/// Where the leftover tags are in what follows the tag: an APE tag between
+/// the audio's end and an ID3v1 tag, and the ID3v1 tag (the last 128 bytes).
+pub fn leftovers(rest: &[u8], audio_end: usize) -> (Option<Range<usize>>, Option<Range<usize>>) {
+    let v1 = (rest.len() >= 128 && &rest[rest.len() - 128..rest.len() - 125] == b"TAG")
+        .then(|| rest.len() - 128..rest.len());
+    let ape_end = v1.as_ref().map_or(rest.len(), |r| r.start);
+    let ape = (audio_end < ape_end).then_some(audio_end..ape_end);
+    (ape, v1)
+}
+
+/// What follows the tag with the leftover tags named in `which` ("ID3v1",
+/// "APE") taken out.
+pub fn without_tags(rest: &[u8], audio_end: usize, which: &[&str]) -> Vec<u8> {
+    let (ape, v1) = leftovers(rest, audio_end);
+    let mut cut: Vec<Range<usize>> = Vec::new();
+    if which.contains(&"APE") {
+        cut.extend(ape);
+    }
+    if which.contains(&"ID3v1") {
+        cut.extend(v1);
+    }
+    rest.iter().enumerate().filter(|(i, _)| !cut.iter().any(|r| r.contains(i))).map(|(_, b)| *b).collect()
+}
+
 /// The audio's place in what follows the tag: all of it but an ID3v1 tag
 /// and an APE tag at the end.
 fn audio_in(rest: &[u8]) -> Range<usize> {
@@ -526,7 +550,14 @@ pub fn apply(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, Error> {
             }
             Op::EmbedFront => embed_front(&mut tag.frames, c.data.as_deref().unwrap_or_default(), v)?,
             Op::WriteFile => return Err("a file beside the tracks is not a change to a music file".into()),
+            Op::RemoveTag => {}
         }
+    }
+    // Leftover tags at the end, taken out whole; the audio before them stays.
+    let gone: Vec<&str> = changes.iter().filter(|c| c.op == Op::RemoveTag).map(|c| c.key.as_str()).collect();
+    if !gone.is_empty() {
+        m.rest = without_tags(&before.rest, before.audio.end, &gone);
+        m.audio = audio_in(&m.rest);
     }
     // The padding takes the difference where it can; else the tag grows,
     // with room for the next edits.
@@ -534,6 +565,10 @@ pub fn apply(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, Error> {
     let frames_len: usize = 10 + tag.frames.iter().map(|f| 10 + f.data.len()).sum::<usize>();
     tag.padding =
         if before.tag.is_some() && frames_len <= was { vec![0; was - frames_len] } else { vec![0; NEW_PADDING] };
+    // Only leftovers taken away from a file with no ID3v2 tag: none is added.
+    if before.tag.is_none() && changes.iter().all(|c| c.op == Op::RemoveTag) {
+        m.tag = None;
+    }
     m.to_bytes()
 }
 

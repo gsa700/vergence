@@ -78,6 +78,7 @@ pub fn groups(pending: &[Change]) -> Vec<Group> {
     for (i, c) in pending.iter().enumerate() {
         let what = match c.op {
             Op::EmbedFront => "Front cover in the files".to_string(),
+            Op::RemoveTag => format!("{} tag", c.key),
             Op::WriteFile if c.key.to_ascii_lowercase().ends_with(".lrc") => "Synced lyrics (.lrc)".to_string(),
             _ => c.field.map_or_else(|| c.key.clone(), |f| f.name.to_string()),
         };

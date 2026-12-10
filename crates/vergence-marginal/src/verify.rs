@@ -170,7 +170,9 @@ fn verify_mp3(before: &[u8], after: &[u8], changes: &[Change]) -> Result<(), Str
     if before[was.audio_range()] != after[now.audio_range()] {
         return Err("the audio changed".into());
     }
-    if was.rest != now.rest {
+    // The bytes after the audio: as they were, but for leftover tags asked away.
+    let gone: Vec<&str> = changes.iter().filter(|c| c.op == Op::RemoveTag).map(|c| c.key.as_str()).collect();
+    if id3::without_tags(&was.rest, was.audio.end, &gone) != now.rest {
         return Err("the bytes after the tag changed (an ID3v1 or APE tag)".into());
     }
     if let (Some(a), Some(b)) = (&was.tag, &now.tag)

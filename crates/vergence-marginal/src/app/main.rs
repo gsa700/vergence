@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use vergence_marginal::album::{Album, Tone};
 use vergence_marginal::change::Change;
+use vergence_marginal::cleanup::Cleanup;
 use vergence_marginal::fields::{self, Field};
 use vergence_marginal::read::Lyrics;
 use vergence_marginal::{pending, write};
@@ -57,6 +58,8 @@ mod cmd {
     pub const CLOSE: u32 = 11;
     pub const FIND_ART: u32 = 12;
     pub const LOOKUP: u32 = 13;
+    /// The whole library's clean-ups: CLEAN + their place in Cleanup::LIBRARY.
+    pub const CLEAN: u32 = 20;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +69,8 @@ enum Show {
     Mp3,
     M4a,
     NeedsWork,
+    /// Albums with changes in Pending (after a clean-up of the whole library).
+    Pending,
 }
 
 impl Show {
@@ -77,6 +82,7 @@ impl Show {
             Show::Mp3 => "MP3",
             Show::M4a => "M4A",
             Show::NeedsWork => "Needs work",
+            Show::Pending => "Pending",
         }
     }
     fn takes(self, a: &Album) -> bool {
@@ -84,6 +90,8 @@ impl Show {
             Show::All => true,
             Show::Flac | Show::Mp3 | Show::M4a => a.formats().contains(self.words()),
             Show::NeedsWork => matches!(a.status(), Tone::Fixable | Tone::Missing),
+            // Decided with Pending, in shown_albums.
+            Show::Pending => true,
         }
     }
 }
@@ -118,6 +126,8 @@ enum Msg {
     Undo,
     FindArt(art::Slot),
     Lookup,
+    /// A clean-up: for the whole library (true) or this album.
+    Clean(Cleanup, bool),
     /// The Lyrics tab (true) or Tags & art.
     Tab(bool),
     Lyr(lyrics::L),
@@ -364,6 +374,7 @@ impl Marginal {
             .filter(|&i| {
                 let a = &self.albums[i];
                 self.show.takes(a)
+                    && (self.show != Show::Pending || self.pending.iter().any(|c| c.path.starts_with(&a.folder)))
                     && (words.is_empty()
                         || a.title().to_lowercase().contains(&words)
                         || a.artist().to_lowercase().contains(&words))
@@ -642,6 +653,19 @@ impl Marginal {
                 .width(Length::FILL),
             row(chips).spacing(4.0),
         ];
+        // Pending's own chip, while anything is pending.
+        if !self.pending.is_empty() || self.show == Show::Pending {
+            let albums =
+                self.albums.iter().filter(|a| self.pending.iter().any(|c| c.path.starts_with(&a.folder))).count();
+            let on = self.show == Show::Pending;
+            top.push(row(vec![
+                button(label(format!("Pending · {albums} album{}", if albums == 1 { "" } else { "s" })).size(11.0))
+                    .look(if on { ButtonLook::Chosen } else { ButtonLook::Normal })
+                    .padding(Padding::hv(2.0, 8.0))
+                    .on_press(Msg::Show(if on { Show::All } else { Show::Pending }))
+                    .name(format!("Show the {albums} albums with pending changes")),
+            ]));
+        }
         if !self.albums.is_empty() {
             top.push(label(format!("{clean} clean · {fixable} fixable · {missing} missing")).size(11.0).dim());
         }
@@ -873,6 +897,77 @@ impl Marginal {
         Self::card(t, heading, rows)
     }
 
+    /// The clean-ups this album would take, each with what it changes, not
+    /// counting what is already pending.
+    fn cleanup_card(&self, t: &Theme, a: &Album) -> Option<Element<Msg>> {
+        let writable = self.read_only.is_none() && !self.writing;
+        let rows: Vec<Element<Msg>> = Cleanup::ALL
+            .iter()
+            .filter(|&&k| k != Cleanup::Compilation || a.looks_like_compilation)
+            .filter_map(|&k| {
+                let n = k.changes(a).iter().filter(|c| !self.pending.contains(c)).count();
+                (n > 0).then(|| {
+                    panel(
+                        row(vec![
+                            label(k.words()).elide().width(Length::FILL),
+                            label(format!("{n} change{}", if n == 1 { "" } else { "s" })).size(11.0).dim(),
+                            button(label("This album").size(12.0))
+                                .on_press_if(writable, Msg::Clean(k, false))
+                                .name(format!("Clean up this album: {}, {n} changes", k.words())),
+                            button(label("Every album").size(12.0))
+                                .on_press_if(writable && k != Cleanup::Compilation, Msg::Clean(k, true))
+                                .name(format!("Clean up every album: {}", k.words())),
+                        ])
+                        .spacing(12.0)
+                        .align(Align::Center)
+                        .width(Length::FILL),
+                    )
+                    .padding(Padding::hv(4.0, 12.0))
+                    .width(Length::FILL)
+                })
+            })
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let heading = vec![label("Clean up").weight(600).width(Length::FILL)];
+        Some(Self::card(t, heading, rows))
+    }
+
+    /// A clean-up into Pending, for this album or every album; the same
+    /// changes already pending are not added twice.
+    fn clean(&mut self, k: Cleanup, library: bool) {
+        let albums: Vec<&Album> =
+            if library { self.albums.iter().collect() } else { self.current().into_iter().collect() };
+        let mut changes: Vec<Change> = Vec::new();
+        let mut touched = 0;
+        for a in albums {
+            let new: Vec<Change> = k.changes(a).into_iter().filter(|c| !self.pending.contains(c)).collect();
+            if !new.is_empty() {
+                touched += 1;
+                changes.extend(new);
+            }
+        }
+        let n = changes.len();
+        if n == 0 {
+            self.note =
+                Some(format!("No {} {}.", k.plural(), if library { "in this library" } else { "on this album" }));
+            return;
+        }
+        self.pending.retain(|p| !changes.iter().any(|c| c.path == p.path && c.op == p.op && c.key == p.key));
+        self.pending.extend(changes);
+        self.note = Some(if library {
+            self.show = Show::Pending;
+            format!(
+                "{n} change{} in {touched} album{} added to Pending: the list shows those albums; look at each before Write.",
+                if n == 1 { "" } else { "s" },
+                if touched == 1 { "" } else { "s" }
+            )
+        } else {
+            format!("Added {n} change{} to Pending", if n == 1 { "" } else { "s" })
+        });
+    }
+
     fn pending_card(&self, t: &Theme) -> Option<Element<Msg>> {
         if self.pending.is_empty() {
             return None;
@@ -1026,6 +1121,9 @@ impl Marginal {
         }
         if let Some(p) = self.pending_card(t) {
             all.push(p);
+        }
+        if let Some(c) = self.cleanup_card(t, a) {
+            all.push(c);
         }
         if self.raw {
             all.push(self.raw_card(t, a));
@@ -1347,6 +1445,7 @@ impl Program for Marginal {
             Msg::Undo => self.undo(),
             Msg::FindArt(slot) => self.open_art(slot, window),
             Msg::Lookup => self.open_lookup(window),
+            Msg::Clean(k, library) => self.clean(k, library),
             Msg::Tab(on) => {
                 self.commit();
                 self.lyrics.on = on;
@@ -1469,6 +1568,12 @@ impl Program for Marginal {
                     .enabled(writable && self.current().is_some()),
                 C::own(cmd::LOOKUP, "Edit", "Look up on MusicBrainz…", "Ctrl+L")
                     .enabled(writable && self.current().is_some()),
+                C::own(cmd::CLEAN, "Clean up", "Junk tags in every album", "").enabled(writable && open),
+                C::own(cmd::CLEAN + 1, "Clean up", "Dates in different forms in every album", "")
+                    .enabled(writable && open),
+                C::own(cmd::CLEAN + 2, "Clean up", "Genres that are numbers in every album", "")
+                    .enabled(writable && open),
+                C::own(cmd::CLEAN + 3, "Clean up", "Purchase info in every album", "").enabled(writable && open),
                 C::own(cmd::FIELDS, "View", "Fields", "").checked(!self.raw),
                 C::own(cmd::RAW, "View", "Raw frames", "").checked(self.raw),
                 C::role(cmd::SETTINGS, Role::Settings),
@@ -1499,6 +1604,9 @@ impl Program for Marginal {
             cmd::SETTINGS => self.open_settings(window),
             cmd::FIND_ART => self.open_art(art::Slot::Front, window),
             cmd::LOOKUP => self.open_lookup(window),
+            id if (cmd::CLEAN..cmd::CLEAN + Cleanup::LIBRARY.len() as u32).contains(&id) => {
+                self.clean(Cleanup::LIBRARY[(id - cmd::CLEAN) as usize], true);
+            }
             cmd::ABOUT => self.open_about(window),
             cmd::CLOSE => window.close(),
             _ => {}
