@@ -325,14 +325,15 @@ impl Lookup {
             let mark = label(it.mark()).size(11.0).width(Length::Fixed(64.0));
             take_rows.push(
                 row(vec![
+                    // Kept to the left, the label beside its box (the space takes the rest).
                     row(vec![
                         checkbox(on, it.label.clone())
                             .on_press_if(has, Msg::Tick(i))
                             .name(format!("Take {}: {} → {}", it.label, it.now, it.theirs)),
+                        space().width(Length::FILL),
                     ])
                     .width(Length::Fixed(220.0)),
                     label(it.now.clone()).size(12.0).dim().elide().width(Length::FILL),
-                    label("→").size(12.0).dim(),
                     label(it.theirs.clone()).size(12.0).elide().width(Length::FILL),
                     if has { mark.color(t.accent) } else { mark.dim() },
                 ])

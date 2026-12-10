@@ -109,10 +109,10 @@ PY
     check "$(yes_if "[ \"$(echo $times | tr ' ' '\n' | sort -c 2>&1)\" = '' ] && [ \"$(echo $times | tr ' ' '\n' | sort -u | wc -l)\" = 3 ]")" "the times rise line by line"
     picture "Sung Lines — Marginal" tapped >/dev/null
 
-    press 'radio "Plain"' 0.5
+    press 'button "Plain"' 0.5
     tree > "$OUT/tree-plain.txt"
     check "$(yes_if "grep -q 'The words alone' '$OUT/tree-plain.txt' && ! grep -q '\[00:' '$OUT/tree-plain.txt'")" "Plain: the words alone, read-only"
-    press 'radio "Synced"' 0.5
+    press 'button "Synced"' 0.5
 
     press 'button "Use for this track"' 0.8
     tree > "$OUT/tree-used.txt"

@@ -61,6 +61,8 @@ mod cmd {
     pub const LOOKUP: u32 = 13;
     /// The whole library's clean-ups: CLEAN + their place in Cleanup::LIBRARY.
     pub const CLEAN: u32 = 20;
+    /// This album's: CLEAN_ALBUM + their place in Cleanup::LIBRARY, then Mark as compilation.
+    pub const CLEAN_ALBUM: u32 = 30;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +131,8 @@ enum Msg {
     Lookup,
     /// A clean-up: for the whole library (true) or this album.
     Clean(Cleanup, bool),
+    /// The toolbar's Clean up ▾: its menu, where it was pressed.
+    CleanMenu,
     /// The Lyrics tab (true) or Tags & art.
     Tab(bool),
     Lyr(lyrics::L),
@@ -258,6 +262,8 @@ struct Marginal {
     focus_wanted: Option<Option<String>>,
     focus: Option<String>,
     lyrics: lyrics::LyricsTab,
+    /// Where the last press was (window points), for a menu opened by a button.
+    press_at: (f32, f32),
 }
 
 fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
@@ -310,6 +316,7 @@ impl Marginal {
             focus_wanted: None,
             focus: None,
             lyrics: lyrics::LyricsTab::kept(lyrics_to, volume),
+            press_at: (0.0, 0.0),
         }
     }
 
@@ -617,7 +624,7 @@ impl Marginal {
             Some(_) => "reading…".into(),
             None => format!("{} album{}", self.albums.len(), if self.albums.len() == 1 { "" } else { "s" }),
         };
-        let chips: Vec<Element<Msg>> = Show::ALL
+        let mut chips: Vec<Element<Msg>> = Show::ALL
             .iter()
             .map(|&s| {
                 button(label(s.words()).size(11.0))
@@ -627,6 +634,7 @@ impl Marginal {
                     .name(format!("Show {}", s.words()))
             })
             .collect();
+        let mut more_chips = chips.split_off(chips.len().min(4));
         let rows: Rc<Vec<LibraryRow>> = Rc::new(
             shown
                 .iter()
@@ -693,6 +701,19 @@ impl Marginal {
                 .name(format!("{title}, {summary}"))
             },
         );
+        // Pending's own chip, while anything is pending.
+        if !self.pending.is_empty() || self.show == Show::Pending {
+            let albums =
+                self.albums.iter().filter(|a| self.pending.iter().any(|c| c.path.starts_with(&a.folder))).count();
+            let on = self.show == Show::Pending;
+            more_chips.push(
+                button(label(format!("Pending · {albums} album{}", if albums == 1 { "" } else { "s" })).size(11.0))
+                    .look(if on { ButtonLook::Chosen } else { ButtonLook::Normal })
+                    .padding(Padding::hv(2.0, 8.0))
+                    .on_press(Msg::Show(if on { Show::All } else { Show::Pending }))
+                    .name(format!("Show the {albums} albums with pending changes")),
+            );
+        }
         let mut top = vec![
             row(vec![label("Library").size(11.0).dim().weight(600).width(Length::FILL), label(count).size(11.0).dim()])
                 .width(Length::FILL),
@@ -701,21 +722,9 @@ impl Marginal {
                 .search()
                 .name("Filter albums")
                 .width(Length::FILL),
-            row(chips).spacing(4.0),
+            // The formats on one line, the rest under them (as the Avalonia Marginal's).
+            column(vec![row(chips).spacing(4.0), row(more_chips).spacing(4.0)]).spacing(4.0),
         ];
-        // Pending's own chip, while anything is pending.
-        if !self.pending.is_empty() || self.show == Show::Pending {
-            let albums =
-                self.albums.iter().filter(|a| self.pending.iter().any(|c| c.path.starts_with(&a.folder))).count();
-            let on = self.show == Show::Pending;
-            top.push(row(vec![
-                button(label(format!("Pending · {albums} album{}", if albums == 1 { "" } else { "s" })).size(11.0))
-                    .look(if on { ButtonLook::Chosen } else { ButtonLook::Normal })
-                    .padding(Padding::hv(2.0, 8.0))
-                    .on_press(Msg::Show(if on { Show::All } else { Show::Pending }))
-                    .name(format!("Show the {albums} albums with pending changes")),
-            ]));
-        }
         if !self.albums.is_empty() {
             top.push(label(format!("{clean} clean · {fixable} fixable · {missing} missing")).size(11.0).dim());
         }
@@ -742,7 +751,7 @@ impl Marginal {
                 .height(Length::FILL),
         )
         .color(t.sidebar)
-        .padding(Padding { top: 8.0 + t.top, bottom: 10.0, left: 10.0, right: 10.0 })
+        .padding(Padding { top: 16.0, bottom: 10.0, left: 14.0, right: 14.0 })
         .radius(0.0)
         .width(Length::Fixed(SIDEBAR))
         .height(Length::FILL)
@@ -1070,50 +1079,69 @@ impl Marginal {
     }
 
     /// Open folder, the library's path, Fields or Raw frames, and Undo.
-    fn toolbar(&self) -> Element<Msg> {
-        let seg = |on: bool, words: &str, m: Msg| {
-            button(label(words).size(12.0))
-                .look(if on { ButtonLook::Chosen } else { ButtonLook::Normal })
-                .padding(Padding::hv(3.0, 10.0))
-                .on_press(m)
-                .name(words.to_string())
-        };
-        let path = self.kept.root.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    /// The toolkit's strip across the window, as the Avalonia Marginal's
+    /// toolbar: the two tabs, the library, what reaches the network, Clean up;
+    /// at the end the album page's view and Undo.
+    fn toolbar(&self, t: &Theme) -> Element<Msg> {
+        use vergence_widgets::toolbar::{flexible, tabs, toolbar};
+        let path = self.kept.root.as_ref().map(|p| vergence_widgets::files::tilde(p)).unwrap_or_default();
         let writable = self.read_only.is_none() && !self.writing;
-        // The Avalonia Marginal's two tabs.
+        let open = self.current().is_some();
         let lyrics = self.lyrics.on;
-        let tab = |on: bool, words: &str, m: Msg| {
-            button(label(words).size(13.0).weight(if on { 700 } else { 400 }))
-                .look(if on { ButtonLook::Chosen } else { ButtonLook::Plain })
-                .padding(Padding::hv(3.0, 10.0))
-                .on_press(m)
-                .name(words.to_string())
+        let plain = |words: &str, name: &str, on: Option<Msg>| {
+            let b = button(label(words).size(12.0)).padding(Padding::hv(3.0, 10.0)).name(name.to_string());
+            match on {
+                Some(m) => b.on_press(m),
+                None => b.on_press_if(false, Msg::Open),
+            }
         };
         let mut items = vec![
-            tab(!lyrics, "Tags & art", Msg::Tab(false)),
-            tab(lyrics, "Lyrics", Msg::Tab(true)),
-            vrule(),
-            button(label("Open folder…").size(12.0))
-                .padding(Padding::hv(3.0, 10.0))
-                .on_press(Msg::Open)
-                .name("Open folder"),
-            button(label("Look up…").size(12.0))
-                .padding(Padding::hv(3.0, 10.0))
-                .on_press_if(writable && self.current().is_some(), Msg::Lookup)
-                .name("Look up on MusicBrainz"),
-            label(path).size(11.0).dim().elide().width(Length::FILL),
+            tabs(vec![("Tags & art", Msg::Tab(false)), ("Lyrics", Msg::Tab(true))], usize::from(lyrics), t),
+            plain("Open folder…", "Open folder", Some(Msg::Open)),
+            label(path).size(11.0).dim().elide().max_width(240.0),
+            plain("Look up on MusicBrainz", "Look up on MusicBrainz", (writable && open).then_some(Msg::Lookup)),
+            plain("Find art…", "Find art", (writable && open).then_some(Msg::FindArt(art::Slot::Front))),
+            plain("Clean up ▾", "Clean up", (writable && !self.albums.is_empty()).then_some(Msg::CleanMenu)),
+            flexible(),
         ];
         if !lyrics {
-            items.push(seg(!self.raw, "Fields", Msg::Raw(false)));
-            items.push(seg(self.raw, "Raw frames", Msg::Raw(true)));
+            items.push(tabs(
+                vec![("Fields", Msg::Raw(false)), ("Raw frames", Msg::Raw(true))],
+                usize::from(self.raw),
+                t,
+            ));
         }
-        items.push(
-            button(label("Undo").size(12.0))
-                .padding(Padding::hv(3.0, 10.0))
-                .on_press_if(writable && self.undoable && self.pending.is_empty(), Msg::Undo)
-                .name("Undo the last write"),
+        items.push(plain(
+            "Undo",
+            "Undo the last write",
+            (writable && self.undoable && self.pending.is_empty()).then_some(Msg::Undo),
+        ));
+        toolbar(items, t)
+    }
+
+    /// The Clean up menu (the Avalonia Marginal's): each clean-up for this
+    /// album or for every album, then Mark as a compilation.
+    fn clean_menu(&self) -> Vec<vergence_ui::MenuLine> {
+        use vergence_ui::MenuLine;
+        let open = self.current().is_some();
+        let mut lines: Vec<MenuLine> = Cleanup::LIBRARY
+            .iter()
+            .enumerate()
+            .map(|(i, k)| MenuLine::Sub {
+                label: k.words().into(),
+                lines: vec![
+                    MenuLine::item(cmd::CLEAN_ALBUM + i as u32, "This album", "").enabled(open),
+                    MenuLine::item(cmd::CLEAN + i as u32, "Whole library (every change shown first)", ""),
+                ],
+            })
+            .collect();
+        lines.push(MenuLine::Separator);
+        let marked = self.current().is_some_and(|a| a.compilation);
+        lines.push(
+            MenuLine::item(cmd::CLEAN_ALBUM + Cleanup::LIBRARY.len() as u32, "Mark as compilation", "")
+                .enabled(open && !marked),
         );
-        row(items).spacing(8.0).align(Align::Center).width(Length::FILL)
+        lines
     }
 
     fn album_page(&self, t: &Theme) -> Element<Msg> {
@@ -1124,7 +1152,7 @@ impl Marginal {
                 _ => "Choose an album.",
             };
             return panel(label(words).dim())
-                .padding(Padding { top: 18.0 + t.top, bottom: 0.0, left: 22.0, right: 22.0 })
+                .padding(Padding { top: 18.0, bottom: 0.0, left: 22.0, right: 22.0 })
                 .width(Length::FILL);
         };
         let mut chips: Vec<Element<Msg>> = Vec::new();
@@ -1158,7 +1186,6 @@ impl Marginal {
                 .collect::<Vec<_>>()
                 .join(" · ");
         let mut all = vec![
-            self.toolbar(),
             label(a.title()).size(20.0).weight(700),
             label(sub).dim(),
             label(a.folder.to_string_lossy().into_owned()).size(11.0).dim().elide(),
@@ -1189,7 +1216,7 @@ impl Marginal {
         all.push(self.tracks_card(t, a));
         scroll(
             panel(column(all).spacing(12.0).width(Length::FILL))
-                .padding(Padding { top: 14.0 + t.top, bottom: 22.0, left: 22.0, right: 22.0 })
+                .padding(Padding { top: 18.0, bottom: 22.0, left: 22.0, right: 22.0 })
                 .width(Length::FILL),
         )
         .name("Album")
@@ -1198,19 +1225,8 @@ impl Marginal {
     /// The pictures beside the tracks (or inside them, when none are), and
     /// the chosen file: what it is, and its own fields to edit.
     fn art_column(&self, t: &Theme) -> Element<Msg> {
-        let writable = self.read_only.is_none() && !self.writing;
-        let mut col: Vec<Element<Msg>> = vec![
-            row(vec![
-                Self::head("Art", Length::FILL),
-                button(label("Find art…").size(11.0))
-                    .padding(Padding::hv(2.0, 8.0))
-                    .on_press_if(writable && self.current().is_some(), Msg::FindArt(art::Slot::Front))
-                    .name("Find art"),
-            ])
-            .align(Align::Center)
-            .width(Length::FILL),
-        ];
-        let width = ART_COLUMN - 28.0;
+        let mut col: Vec<Element<Msg>> = vec![Self::head("Art", Length::FILL)];
+        let width = ART_COLUMN - 36.0;
         let shown = |art: &Art, words: String, ok: Option<bool>, col: &mut Vec<Element<Msg>>| {
             match self.art.get(art).cloned().flatten() {
                 Some(img) => {
@@ -1311,7 +1327,7 @@ impl Marginal {
             }
         }
         panel(scroll(column(col).spacing(8.0).width(Length::FILL)).name("Art"))
-            .padding(Padding { top: 14.0 + t.top, bottom: 14.0, left: 14.0, right: 14.0 })
+            .padding(Padding::all(18.0))
             .width(Length::Fixed(ART_COLUMN))
             .height(Length::FILL)
     }
@@ -1411,6 +1427,7 @@ impl Program for Marginal {
 
     fn view(&self, t: &Theme) -> Element<Msg> {
         column(vec![
+            self.toolbar(t),
             row(if self.lyrics.on {
                 vec![self.library_list(t), vrule().color(t.line), self.lyrics_page(t)]
             } else {
@@ -1496,6 +1513,10 @@ impl Program for Marginal {
             Msg::FindArt(slot) => self.open_art(slot, window),
             Msg::Lookup => self.open_lookup(window),
             Msg::Clean(k, library) => self.clean(k, library),
+            Msg::CleanMenu => {
+                let lines = self.clean_menu();
+                window.menu(self.press_at.0, self.press_at.1, lines);
+            }
             Msg::Tab(on) => {
                 self.commit();
                 self.lyrics.on = on;
@@ -1674,6 +1695,10 @@ impl Program for Marginal {
             id if (cmd::CLEAN..cmd::CLEAN + Cleanup::LIBRARY.len() as u32).contains(&id) => {
                 self.clean(Cleanup::LIBRARY[(id - cmd::CLEAN) as usize], true);
             }
+            id if (cmd::CLEAN_ALBUM..=cmd::CLEAN_ALBUM + Cleanup::LIBRARY.len() as u32).contains(&id) => {
+                let k = Cleanup::LIBRARY.get((id - cmd::CLEAN_ALBUM) as usize).copied().unwrap_or(Cleanup::Compilation);
+                self.clean(k, false);
+            }
             cmd::ABOUT => self.open_about(window),
             cmd::CLOSE => window.close(),
             _ => {}
@@ -1738,11 +1763,19 @@ impl Program for Marginal {
     }
 
     fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style { kind: vergence_ui::WinKind::Sidebar, min: (900.0, 520.0), ..Default::default() }
+        vergence_ui::Style { min: (1000.0, 560.0), ..Default::default() }
     }
 
+    /// The title in the bar; the toolbar under it (toolbar.rs).
     fn bar(&self) -> Option<vergence_ui::Bar> {
-        Some(vergence_ui::Bar::Tools { buttons: Vec::new(), from: SIDEBAR as f64 })
+        Some(vergence_ui::Bar::Plain)
+    }
+
+    /// Where the last press was: the Clean up menu opens there.
+    fn saw(&mut self, input: &Input) {
+        if let Input::Button { pressed: true, x, y, .. } = input {
+            self.press_at = (*x, *y);
+        }
     }
 }
 
