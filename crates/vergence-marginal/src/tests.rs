@@ -71,6 +71,22 @@ const TAGS: &[(&str, &str)] = &[
 const P: &str = "/music/a/03.flac";
 
 #[test]
+fn the_tag_area_alone_reads_as_the_whole_file() {
+    let t = crate::read::agrees_with_whole(crate::format::Format::Flac, &sample(TAGS));
+    assert_eq!(t.get(TRACK), Some("3/9"));
+    assert_eq!(t.tags, "Vorbis");
+    assert_eq!(t.cover().map(|p| p.kind), Some("front"));
+    assert!(!t.has_id3v1);
+    // With an ID3v1 tag after the audio, as old rippers left.
+    let mut d = sample(TAGS);
+    d.extend(b"TAG");
+    d.extend([0u8; 125]);
+    let t = crate::read::agrees_with_whole(crate::format::Format::Flac, &d);
+    assert!(t.has_id3v1);
+    assert_eq!(t.tags, "Vorbis + v1");
+}
+
+#[test]
 fn a_file_is_put_back_exactly_as_it_was_parsed() {
     let b = sample(TAGS);
     assert_eq!(Flac::parse(&b).unwrap().to_bytes().unwrap(), b);
@@ -461,4 +477,60 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         if p.is_dir() { out.extend(walk(&p)) } else { out.push(p) }
     }
     out
+}
+
+/// A real library read and judged, READ ONLY (nothing is opened for
+/// writing): `MARGINAL_LIBRARY=<folder> cargo test -p vergence-marginal
+/// real_library_reads -- --ignored --nocapture`. Prints each album's line,
+/// the checks found, and the time taken; every file must read but those the
+/// writer cannot change, which are listed.
+#[test]
+#[ignore]
+fn real_library_reads() {
+    use crate::library;
+    let Some(root) = std::env::var_os("MARGINAL_LIBRARY") else { return };
+    let started = std::time::Instant::now();
+    let folders = library::album_folders(Path::new(&root), &|| false);
+    let listed = started.elapsed();
+    // A test binary sits in deps/, where the helper is not looked for.
+    let installed = Path::new("/usr/libexec/vergence/vergence-hymie");
+    let mut scanner = vergence_hymie::helper::Scanner::new()
+        .ok()
+        .or_else(|| installed.is_file().then(|| vergence_hymie::helper::Scanner::with_program(installed)));
+    let mut none = library::NoLengths;
+    let (mut files, mut unreadable, mut tally) = (0, Vec::new(), std::collections::BTreeMap::new());
+    for f in &folders {
+        let lengths: &mut dyn library::Lengths = match scanner.as_mut() {
+            Some(s) => s,
+            None => &mut none,
+        };
+        let a = library::read_album(f, lengths);
+        files += a.tracks.len();
+        for t in &a.tracks {
+            if let Err(e) = &t.read {
+                unreadable.push(format!("{}: {e}", t.path.display()));
+            }
+            if let Some(why) = t.tags().and_then(|g| g.read_only.clone()) {
+                unreadable.push(format!("{} (read only): {why}", t.path.display()));
+            }
+        }
+        for c in &a.checks {
+            *tally.entry(c.text.clone()).or_insert(0) += 1;
+        }
+        println!(
+            "{:?} {} - {} ({}) {} {:.0} s: {}",
+            a.status(),
+            a.artist(),
+            a.title(),
+            a.year(),
+            a.formats(),
+            a.seconds(),
+            a.summary()
+        );
+    }
+    println!("{} albums, {files} files; listed in {listed:?}, read in {:?}", folders.len(), started.elapsed());
+    println!("checks: {tally:?}");
+    for u in &unreadable {
+        println!("NOT READ: {u}");
+    }
 }

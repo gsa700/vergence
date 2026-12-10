@@ -458,6 +458,12 @@ fn in_batch(dir: &Path, name: &str) -> bool {
         && fs::symlink_metadata(dir.join(name)).is_ok_and(|m| m.is_file())
 }
 
+/// Whether `dir` is on a network share (SMB, NFS, SSHFS and the like): such
+/// a library opens read only, since a rename there is not always atomic.
+pub fn on_network_share(dir: &Path) -> bool {
+    NetworkShares::read().holds(dir)
+}
+
 /// The mounts of network file systems, to keep writes off them.
 struct NetworkShares(Vec<PathBuf>);
 

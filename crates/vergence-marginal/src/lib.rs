@@ -1,6 +1,6 @@
 //! Marginal for Vergence: an editor for the tags, cover art and lyrics of a
-//! music library a person owns. This crate is its engine (marginal milestone
-//! 1, step 1): no window yet.
+//! music library a person owns. This crate is its engine: reading and
+//! judging a library, and writing its tags safely.
 //!
 //! Ported from the Avalonia Marginal (github.com/gsa700/marginal,
 //! Marginal.Core at 6af740e), whose spec (docs/spec.md) still holds. Its
@@ -14,7 +14,9 @@
 //!   in place by one rename. A power cut leaves the old file or the new one.
 //! - Undo, from the backup, byte for byte.
 //!
-//! The parts, in the order to read them: [`fields`] (what a person edits and
+//! The parts, in the order to read them: [`read`] (a file's tags, from its
+//! tag area alone), [`album`] (a folder's files together, and the checks),
+//! [`library`] (the folders on disk), [`fields`] (what a person edits and
 //! each format's key for it), [`flac`] (a FLAC file's metadata, parsed and put
 //! back together exactly), [`id3`] and [`mp4`] (the same for MP3 and M4A),
 //! [`format`] (which a file is), [`change`] (what an edit is, and making it),
@@ -25,18 +27,21 @@
 //! the Avalonia Marginal writes, through the same [`change`], [`verify`] and
 //! [`write`]. Every check is made twice where Hymie reads the field too.
 //!
-//! Rules for this crate: every module but [`write`] works on bytes in memory
-//! and touches no file, so it can run in a confined helper (whitepaper
-//! §6.10) when the window comes; only [`write`] opens files. A
+//! Rules for this crate: every module but [`write`] and [`library`] works on
+//! bytes in memory and touches no file, so it can run in a confined helper
+//! (whitepaper §6.10); only those two open files. A
 //! file that does not parse exactly is refused, never written "as best we can".
 
+pub mod album;
 pub mod backup;
 pub mod change;
 pub mod fields;
 pub mod flac;
 pub mod format;
 pub mod id3;
+pub mod library;
 pub mod mp4;
+pub mod read;
 pub mod verify;
 pub mod write;
 

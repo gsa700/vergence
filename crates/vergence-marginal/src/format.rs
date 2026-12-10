@@ -32,6 +32,15 @@ impl Format {
         }
     }
 
+    /// "FLAC", "MP3", "M4A": what the window calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Flac => "FLAC",
+            Format::Mp3 => "MP3",
+            Format::M4a => "M4A",
+        }
+    }
+
     /// A field's key in this format.
     pub fn key(self, field: crate::Field) -> &'static str {
         match self {

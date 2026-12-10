@@ -113,6 +113,16 @@ fn every_kind(path: &str) -> Vec<Change> {
 }
 
 #[test]
+fn the_tag_area_alone_reads_as_the_whole_file() {
+    for (first, free) in [(true, 4096), (true, 0), (false, 0)] {
+        let t = crate::read::agrees_with_whole(crate::format::Format::M4a, &sample(first, free));
+        assert_eq!(t.tags, "MP4");
+        // MP4 has no picture types: its first picture is the front.
+        assert_eq!(t.pictures.first().map(|p| p.kind), Some("front"));
+    }
+}
+
+#[test]
 fn fields_read_as_the_avalonia_marginal_reads_them() {
     let m = M4a::parse(&sample(true, 4096)).unwrap();
     assert_eq!(m.get(TITLE).as_deref(), Some("Eye of the Tiger"));

@@ -130,6 +130,15 @@ fn what_cannot_be_written_safely_is_refused() {
 }
 
 #[test]
+fn the_tag_area_alone_reads_as_the_whole_file() {
+    for v in [3, 4] {
+        let t = crate::read::agrees_with_whole(crate::format::Format::Mp3, &sample(v));
+        assert_eq!(t.tags, format!("v2.{v}"));
+        assert!(t.raw.iter().any(|r| r.key == "PRIV" && r.junk), "PRIV is junk");
+    }
+}
+
+#[test]
 fn fields_read_as_the_avalonia_marginal_reads_them() {
     for v in [3, 4] {
         let m = Mp3::parse(&sample(v)).unwrap();
