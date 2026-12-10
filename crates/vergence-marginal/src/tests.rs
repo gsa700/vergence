@@ -629,3 +629,32 @@ fn real_library_reads() {
         println!("NOT READ: {u}");
     }
 }
+
+#[test]
+fn a_flacs_leftover_tags_are_removed_whole() {
+    let mut b = sample(&[("TITLE", "Old")]);
+    let audio_end = b.len();
+    let mut ape = b"APETAGEX".to_vec();
+    ape.extend_from_slice(&2000u32.to_le_bytes());
+    ape.extend_from_slice(&(32u32 + 10).to_le_bytes());
+    ape.extend_from_slice(&[0; 4]);
+    ape.extend_from_slice(&[0; 4]);
+    ape.extend_from_slice(&[0; 8]);
+    b.extend_from_slice(&[7; 10]);
+    b.extend_from_slice(&ape);
+    b.extend_from_slice(b"TAG");
+    b.extend_from_slice(&[0; 125]);
+    let f = Flac::parse(&b).unwrap();
+    assert!(f.has_id3v1());
+    let path = "/m/a/01.flac";
+    let both = [Change::remove_tag(path, "ID3v1"), Change::remove_tag(path, "APE")];
+    let out = apply(&b, &both).unwrap();
+    verify(&b, &out, &both).unwrap();
+    assert_eq!(out, b[..audio_end], "only the leftovers cut");
+    // With a field change too.
+    let mut with = both.to_vec();
+    with.push(Change::set_field(path, TITLE, None, Some("New".into())));
+    let out = apply(&b, &with).unwrap();
+    verify(&b, &out, &with).unwrap();
+    assert!(!Flac::parse(&out).unwrap().has_id3v1());
+}

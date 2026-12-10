@@ -97,8 +97,8 @@ impl Flac {
             }
         }
         let rest = data[at..].to_vec();
-        let id3v1 = rest.len() >= 128 && &rest[rest.len() - 128..rest.len() - 125] == b"TAG";
-        let audio_len = rest.len() - if id3v1 { 128 } else { 0 };
+        // Leftover ID3v1 and APE tags at the end are not audio (as in an MP3).
+        let audio_len = crate::id3::audio_end(&rest);
         if audio_len == 0 {
             return Err("it has no audio".into());
         }
@@ -149,7 +149,7 @@ impl Flac {
     }
 
     pub fn has_id3v1(&self) -> bool {
-        self.audio_len < self.rest.len()
+        crate::id3::leftovers(&self.rest, self.audio_len).1.is_some()
     }
 
     /// Every comment as the Raw view shows it: its key upper case, its value.

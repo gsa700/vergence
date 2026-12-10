@@ -37,7 +37,8 @@ fn verify_flac(before: &[u8], after: &[u8], changes: &[Change]) -> Result<(), St
     if was.streaminfo() != now.streaminfo() {
         return Err("STREAMINFO changed (the audio's MD5 is in it)".into());
     }
-    if was.prefix != now.prefix || was.rest != now.rest {
+    let gone: Vec<&str> = changes.iter().filter(|c| c.op == Op::RemoveTag).map(|c| c.key.as_str()).collect();
+    if was.prefix != now.prefix || id3::without_tags(&was.rest, was.audio_len, &gone) != now.rest {
         return Err("the bytes around the metadata changed".into());
     }
     let others = |f: &Flac| -> Vec<flac::Block> {

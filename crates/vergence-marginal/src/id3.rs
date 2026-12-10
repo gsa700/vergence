@@ -243,6 +243,11 @@ pub fn without_tags(rest: &[u8], audio_end: usize, which: &[&str]) -> Vec<u8> {
     rest.iter().enumerate().filter(|(i, _)| !cut.iter().any(|r| r.contains(i))).map(|(_, b)| *b).collect()
 }
 
+/// Where the audio ends in `rest` (all of it but leftover tags at the end).
+pub fn audio_end(rest: &[u8]) -> usize {
+    audio_in(rest).end
+}
+
 /// The audio's place in what follows the tag: all of it but an ID3v1 tag
 /// and an APE tag at the end.
 fn audio_in(rest: &[u8]) -> Range<usize> {

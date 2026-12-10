@@ -157,6 +157,20 @@ PY
     i=0; while ! tree | grep -q 'Outcome: Undone'; do sleep 0.3; i=$((i + 1)); [ $i -gt 40 ] && break; done
     check "$(yes_if "tree | grep -q 'Outcome: Undone'")" "Undo: done"
     check "$(yes_if "diff -r '$OUT/music-before' '$music' >/dev/null")" "Undo: every byte back, the .lrc removed"
+
+    # Where lyrics are written is kept between runs (as the Avalonia Marginal kept it).
+    press 'checkbox "Times in the tag"' 0.6
+    kept="$home/.local/state/vergence/marginal/session"
+    check "$(yes_if "grep -q 'lyrics_times_in_tag=true' '$kept'")" "the choice kept as it changes"
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    i=0; while vctl windows | grep -q '"vergence-marginal"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
+    vctl spawn "env VERGENCE_MARGINAL_NO_NETWORK=1 VERGENCE_SOUND_OFF=pace $TARGET/vergence-marginal $music" >/dev/null
+    i=0; while ! vctl windows | grep -q '"vergence-marginal"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
+    pid=$(vctl windows | grep '"vergence-marginal"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')
+    i=0; while ! tree | grep -q 'Lyrics'; do sleep 0.3; i=$((i + 1)); [ $i -gt 30 ] && break; done
+    press 'button "Lyrics"' 0.8
+    tree | grep -F "Times in the tag" | head -1 | sed 's/^/  .. /'
+    check "$(yes_if "tree | grep -F 'checkbox \"Times in the tag\"' | grep -q '\"on\"'")" "and still ticked after a restart"
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
     sleep 0.5
 }

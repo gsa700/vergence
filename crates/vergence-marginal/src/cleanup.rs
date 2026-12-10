@@ -85,7 +85,8 @@ fn junk(album: &Album) -> Vec<Change> {
     let mut out = Vec::new();
     for t in writable(album) {
         let g = t.tags().expect("writable tracks are read");
-        if Format::of(&t.path) == Some(Format::Mp3) {
+        // An M4A with a tail after its boxes does not read for writing at all.
+        if Format::of(&t.path) != Some(Format::M4a) {
             if g.has_id3v1 {
                 out.push(Change::remove_tag(&t.path, "ID3v1"));
             }

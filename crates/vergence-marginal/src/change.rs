@@ -26,7 +26,7 @@ pub enum Op {
     /// place of the one there. Not a change to a music file: Write saves it
     /// apart, with its old copy in the backup.
     WriteFile,
-    /// An MP3's leftover tag at the end removed whole: `key` "ID3v1" or "APE".
+    /// A leftover tag at an MP3's or FLAC's end removed whole: `key` "ID3v1" or "APE".
     RemoveTag,
 }
 
@@ -100,7 +100,7 @@ impl Change {
         Change { path, op: Op::WriteFile, key, from, to: Some(to), field: None, data: Some(data) }
     }
 
-    /// An MP3's ID3v1 or APE tag removed ("ID3v1", "APE").
+    /// An MP3's or FLAC's ID3v1 or APE tag removed ("ID3v1", "APE").
     pub fn remove_tag(path: impl Into<PathBuf>, which: &str) -> Change {
         Change {
             path: path.into(),
@@ -155,8 +155,17 @@ fn apply_flac(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, String> {
                 embed_front(&mut f, c.data.as_deref().unwrap_or_default())?;
             }
             Op::WriteFile => return Err("a file beside the tracks is not a change to a music file".into()),
-            Op::RemoveTag => return Err("an ID3v1 or APE tag is removed from MP3s only".into()),
+            Op::RemoveTag => {}
         }
+    }
+    let gone: Vec<&str> = changes.iter().filter(|c| c.op == Op::RemoveTag).map(|c| c.key.as_str()).collect();
+    if !gone.is_empty() {
+        f.rest = crate::id3::without_tags(&before.rest, before.audio_len, &gone);
+        f.audio_len = crate::id3::audio_end(&f.rest);
+    }
+    // Leftovers alone change nothing in the metadata.
+    if changes.iter().all(|c| c.op == Op::RemoveTag) {
+        return f.to_bytes();
     }
     put_comments(&mut f, comments);
     fit_padding(&before, &mut f);

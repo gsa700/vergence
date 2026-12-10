@@ -27,6 +27,7 @@ use vergence_marginal::album::{Album, Tone};
 use vergence_marginal::change::Change;
 use vergence_marginal::cleanup::Cleanup;
 use vergence_marginal::fields::{self, Field};
+use vergence_marginal::lyrics::Where;
 use vergence_marginal::read::Lyrics;
 use vergence_marginal::{pending, write};
 use vergence_scene::Image;
@@ -135,8 +136,9 @@ enum Msg {
 
 /// What the app keeps between runs (APP-1 to 3), owner-only in the state
 /// folder: its window token, the library, and, only while a session ends or
-/// after a crash, the album that was open.
-#[derive(Debug, Default, Clone, PartialEq)]
+/// after a crash, the album that was open; and the Lyrics tab's choices
+/// (where lyrics are written, the volume), as the Avalonia Marginal kept them.
+#[derive(Debug, Clone, PartialEq)]
 struct Kept {
     token: String,
     root: Option<PathBuf>,
@@ -144,6 +146,22 @@ struct Kept {
     raw: bool,
     /// Still open when last written: a crash or a logout, so the album comes back.
     open: bool,
+    lyrics_to: Where,
+    volume: f32,
+}
+
+impl Default for Kept {
+    fn default() -> Kept {
+        Kept {
+            token: String::new(),
+            root: None,
+            album: None,
+            raw: false,
+            open: false,
+            lyrics_to: Where::default(),
+            volume: 0.8,
+        }
+    }
 }
 
 fn kept_path() -> Option<PathBuf> {
@@ -162,6 +180,16 @@ impl Kept {
                 "album" if !value.is_empty() => k.album = Some(value.into()),
                 "raw" => k.raw = value == "true",
                 "open" => k.open = value == "true",
+                "lyrics_to_tag" => k.lyrics_to.tag = value == "true",
+                "lyrics_to_lrc" => k.lyrics_to.lrc = value == "true",
+                "lyrics_times_in_tag" => k.lyrics_to.times_in_tag = value == "true",
+                "volume" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && (0.0..=1.0).contains(&v)
+                    {
+                        k.volume = v;
+                    }
+                }
                 _ => {}
             }
         }
@@ -175,12 +203,17 @@ impl Kept {
             p.as_ref().map(|p| p.to_string_lossy().into_owned()).filter(|s| !s.contains('\n')).unwrap_or_default()
         };
         let text = format!(
-            "token={}\nroot={}\nalbum={}\nraw={}\nopen={}\n",
+            "token={}\nroot={}\nalbum={}\nraw={}\nopen={}\nlyrics_to_tag={}\nlyrics_to_lrc={}\n\
+             lyrics_times_in_tag={}\nvolume={:.2}\n",
             self.token,
             line(&self.root),
             line(&self.album),
             self.raw,
-            self.open
+            self.open,
+            self.lyrics_to.tag,
+            self.lyrics_to.lrc,
+            self.lyrics_to.times_in_tag,
+            self.volume
         );
         if let Err(e) = vergence_widgets::session::write_private(&path, &text) {
             eprintln!("{APP_ID}: the session could not be kept: {e}");
@@ -241,6 +274,7 @@ impl Marginal {
             kept.album = None;
             kept.raw = false;
         }
+        let (lyrics_to, volume) = (kept.lyrics_to, kept.volume);
         let asked = root.is_some();
         if asked {
             kept.root = root;
@@ -275,7 +309,7 @@ impl Marginal {
             picked: Default::default(),
             focus_wanted: None,
             focus: None,
-            lyrics: lyrics::LyricsTab::default(),
+            lyrics: lyrics::LyricsTab::kept(lyrics_to, volume),
         }
     }
 
@@ -1469,7 +1503,15 @@ impl Program for Marginal {
                     self.lyrics_follow();
                 }
             }
-            Msg::Lyr(l) => self.lyrics_update(l, window),
+            Msg::Lyr(l) => {
+                self.lyrics_update(l, window);
+                // The Lyrics tab's choices kept as they change.
+                if (self.lyrics.to, self.lyrics.volume) != (self.kept.lyrics_to, self.kept.volume) {
+                    self.kept.lyrics_to = self.lyrics.to;
+                    self.kept.volume = self.lyrics.volume;
+                    self.kept.save();
+                }
+            }
         }
         self.tidy_pending();
         window.redraw();

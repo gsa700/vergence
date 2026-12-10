@@ -117,7 +117,7 @@ pub struct LyricsTab {
     lrc_now: Option<String>,
     synced: bool,
     note: String,
-    to: Where,
+    pub(super) to: Where,
     results: HashMap<PathBuf, Vec<LyricsFit>>,
     found: HashMap<PathBuf, (String, Tone)>,
     found_note: String,
@@ -127,7 +127,7 @@ pub struct LyricsTab {
     mail: Option<(Sender<Mail>, Receiver<Mail>)>,
     player: Option<Player>,
     playing: Option<PathBuf>,
-    volume: f32,
+    pub(super) volume: f32,
     /// Tap to time: the line Space stamps next.
     tap: Option<usize>,
     tapping: bool,
@@ -135,6 +135,13 @@ pub struct LyricsTab {
     /// had before, so Back a line undoes them in turn.
     tapped: Vec<(usize, Option<u64>)>,
     shift_by: String,
+}
+
+impl LyricsTab {
+    /// The tab with the choices kept from the last run.
+    pub(super) fn kept(to: Where, volume: f32) -> LyricsTab {
+        LyricsTab { to, volume, ..LyricsTab::default() }
+    }
 }
 
 impl Default for LyricsTab {
