@@ -13,6 +13,7 @@
 //! Start reading: `Marginal::view`, then `album_page` and `art_column`.
 
 mod art;
+mod lookup;
 mod lyrics;
 mod work;
 
@@ -55,6 +56,7 @@ mod cmd {
     pub const ABOUT: u32 = 10;
     pub const CLOSE: u32 = 11;
     pub const FIND_ART: u32 = 12;
+    pub const LOOKUP: u32 = 13;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +117,7 @@ enum Msg {
     Write,
     Undo,
     FindArt(art::Slot),
+    Lookup,
     /// The Lyrics tab (true) or Tags & art.
     Tab(bool),
     Lyr(lyrics::L),
@@ -463,12 +466,12 @@ impl Marginal {
         true
     }
 
-    /// The art picker's changes, into Pending: a picture saved or embedded
-    /// again replaces the one pending for the same file.
+    /// The art picker's and the lookup's changes, into Pending: the same
+    /// field, picture or file again replaces the one pending for it.
     fn take_picked(&mut self) -> bool {
         let Some(changes) = self.picked.borrow_mut().take() else { return false };
         let n = changes.len();
-        self.pending.retain(|p| !changes.iter().any(|c| c.path == p.path && c.op == p.op));
+        self.pending.retain(|p| !changes.iter().any(|c| c.path == p.path && c.op == p.op && c.key == p.key));
         self.pending.extend(changes);
         self.note = Some(format!("Added {n} change{} to Pending", if n == 1 { "" } else { "s" }));
         true
@@ -478,6 +481,12 @@ impl Marginal {
         let Some(a) = self.current() else { return };
         let picker = art::ArtPicker::new(a, slot, self.theme(), APP_ID, self.picked.clone());
         window.open_window(vergence_widgets::window(picker));
+    }
+
+    fn open_lookup(&mut self, window: &mut Window) {
+        let Some(a) = self.current() else { return };
+        let l = lookup::Lookup::new(a, self.theme(), APP_ID, self.picked.clone());
+        window.open_window(vergence_widgets::window(l));
     }
 
     fn take_chosen(&mut self) -> bool {
@@ -943,6 +952,10 @@ impl Marginal {
                 .padding(Padding::hv(3.0, 10.0))
                 .on_press(Msg::Open)
                 .name("Open folder"),
+            button(label("Look up…").size(12.0))
+                .padding(Padding::hv(3.0, 10.0))
+                .on_press_if(writable && self.current().is_some(), Msg::Lookup)
+                .name("Look up on MusicBrainz"),
             label(path).size(11.0).dim().elide().width(Length::FILL),
         ];
         if !lyrics {
@@ -1333,6 +1346,7 @@ impl Program for Marginal {
             }
             Msg::Undo => self.undo(),
             Msg::FindArt(slot) => self.open_art(slot, window),
+            Msg::Lookup => self.open_lookup(window),
             Msg::Tab(on) => {
                 self.commit();
                 self.lyrics.on = on;
@@ -1363,6 +1377,12 @@ impl Program for Marginal {
             _ if m.ctrl && m.shift && !m.alt && !m.logo && letter('a') => {
                 if self.read_only.is_none() && !self.writing {
                     self.open_art(art::Slot::Front, window);
+                }
+                Some(true)
+            }
+            _ if ctrl && !m.shift && letter('l') => {
+                if self.read_only.is_none() && !self.writing {
+                    self.open_lookup(window);
                 }
                 Some(true)
             }
@@ -1447,6 +1467,8 @@ impl Program for Marginal {
                 C::role(cmd::FIND, Role::Find).labeled("Filter albums").enabled(open),
                 C::own(cmd::FIND_ART, "Edit", "Find art…", "Ctrl+Shift+A")
                     .enabled(writable && self.current().is_some()),
+                C::own(cmd::LOOKUP, "Edit", "Look up on MusicBrainz…", "Ctrl+L")
+                    .enabled(writable && self.current().is_some()),
                 C::own(cmd::FIELDS, "View", "Fields", "").checked(!self.raw),
                 C::own(cmd::RAW, "View", "Raw frames", "").checked(self.raw),
                 C::role(cmd::SETTINGS, Role::Settings),
@@ -1476,6 +1498,7 @@ impl Program for Marginal {
             }
             cmd::SETTINGS => self.open_settings(window),
             cmd::FIND_ART => self.open_art(art::Slot::Front, window),
+            cmd::LOOKUP => self.open_lookup(window),
             cmd::ABOUT => self.open_about(window),
             cmd::CLOSE => window.close(),
             _ => {}

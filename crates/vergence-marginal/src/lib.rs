@@ -40,6 +40,7 @@ pub mod flac;
 pub mod format;
 pub mod id3;
 pub mod library;
+pub mod lookup;
 pub mod lrc;
 pub mod lyrics;
 pub mod mp4;

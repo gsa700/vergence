@@ -242,6 +242,19 @@ impl Web {
         Ok(answer.map(|a| editions(&a, ours)).unwrap_or_default())
     }
 
+    /// MusicBrainz's releases for a search (Lucene syntax), 25 at most.
+    pub fn search_releases(&self, query: &str) -> Result<Option<Value>, String> {
+        self.musicbrainz(&format!("release/?query={}&fmt=json&limit=25", vergence_http::encode(query)))
+    }
+
+    /// One release whole: its tracks, credits, labels and group.
+    pub fn release(&self, id: &str) -> Result<Option<Value>, String> {
+        if !is_mbid(id) {
+            return Ok(None);
+        }
+        self.musicbrainz(&format!("release/{id}?inc=recordings+artist-credits+labels+release-groups+media&fmt=json"))
+    }
+
     /// A release's images, as the archive's index lists them; None when the
     /// archive has none for it.
     pub fn index(&self, release: &str) -> Result<Option<Vec<ArchiveImage>>, String> {

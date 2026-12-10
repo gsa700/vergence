@@ -6,8 +6,8 @@
 # the track, in Pending (the tag already holds the words, so it is not
 # changed); Write saves both with
 # the audio untouched; Undo gives back every byte and removes the .lrc.
-# Offline: Find lyrics for the album says LRCLIB could not be asked, and
-# nothing goes to Pending. Only the scenario's own copies are written.
+# Offline: Look up says MusicBrainz was not asked; Find lyrics for the album
+# says LRCLIB could not be asked, and nothing goes to Pending. Only the scenario's own copies are written.
 scenario() {
     music=$OUT/music
     rm -rf "$music"
@@ -83,6 +83,12 @@ PY
     tree() { vctl tree "$(main)"; }
     i=0; while [ -z "$(main)" ] || ! tree | grep -q '1 album'; do sleep 0.3; i=$((i + 1)); [ $i -gt 40 ] && break; done
 
+    # Offline, Look up says MusicBrainz was not asked; Cancel closes it.
+    press 'button "Look up on MusicBrainz"' 1.5
+    look=$(vctl windows | grep '"Look up — ' | head -1 | cut -d' ' -f1)
+    check "$(yes_if "[ -n '$look' ] && vctl tree '$look' | grep -q 'Status: MusicBrainz: not asked'")" "Look up offline: says MusicBrainz was not asked"
+    [ -n "$look" ] && vctl act "$look" "$(node_in "$look" 'button "Cancel"')" press >/dev/null; sleep 0.6
+    check "$(yes_if "! vctl windows | grep -q '\"Look up — '")" "Cancel closes it"
     press 'button "Lyrics"' 1
     tree > "$OUT/tree-lyrics.txt"
     check "$(yes_if "grep -q 'Lyrics editor' '$OUT/tree-lyrics.txt'")" "the Lyrics tab opens with its editor"
