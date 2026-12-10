@@ -222,6 +222,23 @@ fn redirects_within_the_server_only() {
 }
 
 #[test]
+fn redirects_to_another_server_only_when_allowed() {
+    // The store: answers on 127.0.0.1, reached by the name "localhost".
+    let store = serve(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nimage".to_vec());
+    let to = format!("http://localhost:{}/img", store.port);
+    let index = serve(move |_| {
+        format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n").into_bytes()
+    });
+    assert!(matches!(get(&index, &Options::default()), Err(Error::Redirect(_))), "not allowed by default");
+    let opts = Options { redirect_hosts: vec!["localhost".into()], ..Options::default() };
+    let r = get(&index, &opts).unwrap();
+    assert_eq!(r.url.host, "localhost");
+    assert_eq!(r.bytes().unwrap(), b"image");
+    let other = Options { redirect_hosts: vec!["*.example.org".into()], ..Options::default() };
+    assert!(matches!(get(&index, &other), Err(Error::Redirect(_))), "a host not on the list");
+}
+
+#[test]
 fn too_large_and_too_slow_are_refused() {
     let u = serve(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n".to_vec());
     let small = Options { max_body: 1000, ..Options::default() };
@@ -247,4 +264,16 @@ fn too_large_and_too_slow_are_refused() {
 #[test]
 fn https_without_tls_says_so() {
     assert!(matches!(get(&Url::parse("https://127.0.0.1:1/").unwrap(), &Options::default()), Err(Error::NoTls)));
+}
+
+#[test]
+fn redirect_hosts_match_a_name_or_a_domain() {
+    let allowed = vec!["coverartarchive.org".to_string(), "*.archive.org".to_string()];
+    assert!(host_allowed("coverartarchive.org", &allowed));
+    assert!(host_allowed("ia800504.us.archive.org", &allowed));
+    assert!(host_allowed("IA800504.US.ARCHIVE.ORG.", &allowed));
+    assert!(!host_allowed("archive.org.evil.example", &allowed));
+    assert!(!host_allowed("notarchive.org", &allowed));
+    assert!(!host_allowed("archive.org", &allowed), "*. means a name under it");
+    assert!(!host_allowed("anything.example", &[]));
 }
