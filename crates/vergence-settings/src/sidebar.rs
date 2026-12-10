@@ -71,6 +71,8 @@ impl App {
                 .then(|| ("Wi-Fi".into(), Page::WiFi, Icon::WiFi, "wifi wi-fi wireless network wlan password join hotspot internet"))
                 .into_iter()
                 .chain([("Network".into(), Page::Network, Icon::Network, "network ethernet cable wired iphone phone usb tethering hotspot address ip")])
+                .chain(self.bluetooth.is_some().then(|| ("Bluetooth".into(), Page::Bluetooth, Icon::Bluetooth, "bluetooth radio wireless mouse keyboard headphones pair")))
+                .chain(cfg!(target_os = "linux").then(|| ("VPN".into(), Page::Vpn, Icon::Vpn, "vpn wireguard tunnel private network remote home office away conf")))
                 .collect()),
             ("Look", vec![
                 ("Appearance".into(), Page::Appearance, Icon::Appearance, "style light dark accent color frost tab tint controls size title bar shade darker lighter"),

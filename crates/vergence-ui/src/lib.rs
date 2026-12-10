@@ -47,6 +47,8 @@
 pub use vergence_bar as bar;
 pub mod keyboard;
 mod native;
+mod seen;
+pub use seen::Seen;
 pub mod touch;
 
 use std::{
@@ -296,21 +298,21 @@ pub enum Pick {
 /// A value of desktop.toml's text: `key` in table `section` (as
 /// "`[terminal]`"), quotes and a trailing comment taken off.
 pub fn table_value(text: &str, section: &str, key: &str) -> Option<String> {
-    let mut within = "";
+    // A table's line and a value are read as vergence-config reads them: the line may be
+    // spaced or carry a comment, a string may hold a quote.
+    let mut within = false;
     let mut found = None;
     for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            within = line;
+        if vergence_config::header(line).is_some() {
+            within = vergence_config::header_is(line, section);
+            continue;
+        }
+        if !within || line.starts_with('#') {
             continue;
         }
         let Some((k, v)) = line.split_once('=') else { continue };
-        if within == section && k.trim() == key {
-            let v = v.trim();
-            let v = match v.strip_prefix('"') {
-                Some(rest) => rest.split('"').next().unwrap_or(""),
-                None => v.split('#').next().unwrap_or("").trim(),
-            };
-            found = Some(v.to_string());
+        if k.trim() == key {
+            found = Some(vergence_config::value(v));
         }
     }
     found
@@ -557,6 +559,15 @@ enum Command {
     CaptureKeys(bool),
     Fullscreen(bool),
 }
+/// Whether the server tells this program when the settings files are written
+/// ([`App::desktop_changed`], bus v64): true once the native road is taken
+/// with a server that does. False on the Wayland road and with an older
+/// server, where a program that follows the settings looks at them itself.
+pub fn desktop_told() -> bool {
+    DESKTOP_TOLD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) static DESKTOP_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What a program may ask of its window while it handles input.
 #[derive(Default)]
@@ -1036,6 +1047,12 @@ pub trait App {
     /// while it is minimized or the session is locked, `true` again after.
     /// A window starts seen. On the native road only.
     fn seen(&mut self, _seen: bool, _window: &mut Window) {}
+
+    /// The settings files (desktop.toml, settings.toml) were written (bus
+    /// v64): what the program takes from them is read again. Told to each
+    /// of its windows; where [`desktop_told`] is false nothing tells, and a
+    /// program looks for itself as before.
+    fn desktop_changed(&mut self, _window: &mut Window) {}
 
     /// A drag is over the window at (x, y) with these kinds: what a drop
     /// would do ([`DROP_NONE`], [`DROP_COPY`], [`DROP_MOVE`]).
@@ -2482,6 +2499,19 @@ impl<'a> Runner<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_setting_is_found_however_its_table_and_value_are_written() {
+        use super::table_value;
+        // As a person writes the file: a comment on the table's line, spaces, a quote in a string.
+        let text = "[ terminal ]  # the one I live in\nfont = \"JetBrains \\\"Mono\\\"\" # mine\nsize = 12 # big\n# bell = true\n\n[terminal.keys]\nsize = 99\n[files] # too\nhidden = 'yes # really'\n";
+        assert_eq!(table_value(text, "[terminal]", "font").as_deref(), Some("JetBrains \"Mono\""));
+        assert_eq!(table_value(text, "[terminal]", "size").as_deref(), Some("12"));
+        assert_eq!(table_value(text, "[terminal]", "bell"), None, "a line commented out is not a setting");
+        assert_eq!(table_value(text, "[terminal.keys]", "size").as_deref(), Some("99"));
+        assert_eq!(table_value(text, "[files]", "hidden").as_deref(), Some("yes # really"));
+        assert_eq!(table_value(text, "[reader]", "size"), None);
+    }
+
     #[test]
     fn the_desktops_dark_or_light_forces_every_app_and_app_default_lets_each_choose() {
         use super::{BarStyle, Pick, app_pick, bar_style_setting, content_light, table_value};

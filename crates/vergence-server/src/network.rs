@@ -14,6 +14,16 @@
 // so nothing is fought over between changes. All of it on the thread:
 // wpa_supplicant's socket can be slow, and the server never waits on it.
 //
+// Bluetooth (vergence-dm's bluetooth.rs) is only on or off:
+//
+//     [network]
+//     bluetooth = "off"   # or "on"; left out: the radio is left as the system has it
+//
+// The same thread compares the radio with the setting and asks vdm (root) to
+// turn it when they differ: at once when the setting changes, and otherwise
+// no more often than BLUETOOTH_AGAIN, so a vdm that refuses or a radio held
+// off by the machine's own switch is not asked every two seconds.
+//
 // The first time Wi-Fi comes on for want of a cable while wpa_supplicant
 // knows no network, a notification says so and opens the settings app's
 // Wi-Fi page; never again (~/.local/state/vergence/network.toml, 0600).
@@ -96,6 +106,50 @@ fn setting() -> WifiSetting {
         .and_then(|n| n.get("wifi"))
         .and_then(|v| v.as_str())
         .map_or(WifiSetting::Auto, WifiSetting::from_word)
+}
+
+/// How long before vdm is asked again for a radio that did not follow the setting.
+const BLUETOOTH_AGAIN: Duration = Duration::from_secs(60);
+
+/// `[network] bluetooth` in desktop.toml's text: Some(on) only for "on" and "off".
+pub fn bluetooth_setting(text: &str) -> Option<bool> {
+    let table = text.parse::<toml::Table>().ok()?;
+    match table.get("network")?.get("bluetooth")?.as_str()?.trim().to_ascii_lowercase().as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether vdm is asked now: the radio is not as the setting wants, it is not
+/// held off by the machine's own switch, and this want was not asked for
+/// within BLUETOOTH_AGAIN.
+pub fn bluetooth_due(
+    want: Option<bool>,
+    radio: Option<vergence_dm::bluetooth::Radio>,
+    asked: Option<(bool, Duration)>,
+) -> bool {
+    let (Some(want), Some(radio)) = (want, radio) else { return false };
+    if radio.on() == want || (want && radio.held_off) {
+        return false;
+    }
+    !asked.is_some_and(|(w, ago)| w == want && ago < BLUETOOTH_AGAIN)
+}
+
+/// One look at Bluetooth, from the watch's loop.
+fn follow_bluetooth(asked: &mut Option<(bool, Instant)>) {
+    let text = vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref());
+    let want = bluetooth_setting(&text);
+    let radio = vergence_dm::bluetooth::state();
+    if !bluetooth_due(want, radio, asked.map(|(w, at)| (w, at.elapsed()))) {
+        return;
+    }
+    let Some(on) = want else { return };
+    *asked = Some((on, Instant::now()));
+    match vergence_dm::bluetooth::ask(on) {
+        Ok(()) => tracing::info!("network: Bluetooth turned {}", if on { "on" } else { "off" }),
+        Err(e) => tracing::warn!("network: Bluetooth not turned {}: {e}", if on { "on" } else { "off" }),
+    }
 }
 
 fn state_path() -> Option<PathBuf> {
@@ -182,7 +236,12 @@ fn watch(tx: Sender<Said>) {
     // known networks were last looked at for WPA3.
     let mut tuned: Vec<(String, Option<String>, bool)> = Vec::new();
     let mut upgraded_at: Option<Instant> = None;
+    // What is remembered between looks of the networks joined only when
+    // chosen, per interface (vergence-net's Manual).
+    let mut manual: std::collections::HashMap<String, wpa::Manual> = std::collections::HashMap::new();
+    let mut bluetooth_asked: Option<(bool, Instant)> = None;
     loop {
+        follow_bluetooth(&mut bluetooth_asked);
         let all = ifaces::list().unwrap_or_default();
         let cable = all.iter().any(ifaces::is_cable);
         let now = Instant::now();
@@ -244,10 +303,12 @@ fn watch(tx: Sender<Said>) {
             }
         }
         // Networks joined only when chosen (a phone's hotspot) are kept from
-        // being joined by themselves once left (vergence-net's keep_manual).
+        // being joined by themselves once left (vergence-net's keep_manual),
+        // whether or not another network is in range to settle on.
         if applied.as_ref().is_some_and(|(w, _)| *w) {
-            for (_, path) in &socks {
-                if let Ok(true) = wpa::Client::open(path).and_then(|c| c.keep_manual()) {
+            for (name, path) in &socks {
+                let watch = manual.entry(name.clone()).or_default();
+                if let Ok(true) = wpa::Client::open(path).and_then(|c| c.keep_manual(watch)) {
                     tracing::info!("network: a network joined only when chosen was left; kept from joining by itself");
                 }
             }
@@ -388,7 +449,10 @@ impl Server {
     }
 
     /// A notification of the server's own was clicked (notify.rs).
-    pub fn server_note_action(&mut self, id: u32, _key: &str) {
+    pub fn server_note_action(&mut self, id: u32, key: &str) {
+        if self.low_battery_note_action(id, key) {
+            return;
+        }
         if self.network_note == Some(id) {
             self.network_note = None;
             if let Err(e) = crate::spawn(std::process::Command::new("vergence-settings").args(["--page", "wifi"])) {
@@ -410,6 +474,31 @@ mod tests {
         assert_eq!(available_words(&["A".into(), "B".into()], 0), "A and B are in range.");
         assert_eq!(available_words(&[], 1), "One network is in range.");
         assert_eq!(available_words(&[], 4), "4 networks are in range.");
+    }
+
+    #[test]
+    fn bluetooth_follows_the_setting() {
+        use vergence_dm::bluetooth::Radio;
+        assert_eq!(bluetooth_setting("[network]\nbluetooth = \"off\"\n"), Some(false));
+        assert_eq!(bluetooth_setting("[network]\nbluetooth = \" On \"\n"), Some(true));
+        assert_eq!(bluetooth_setting("[network]\nwifi = \"auto\"\n"), None, "left out: left alone");
+        assert_eq!(bluetooth_setting("[network]\nbluetooth = \"auto\"\n"), None);
+        let on = Some(Radio { off: false, held_off: false });
+        let off = Some(Radio { off: true, held_off: false });
+        let held = Some(Radio { off: false, held_off: true });
+        let s = Duration::from_secs;
+        assert!(bluetooth_due(Some(false), on, None));
+        assert!(bluetooth_due(Some(true), off, None));
+        // As wanted already; nothing wanted; no radio.
+        assert!(!bluetooth_due(Some(true), on, None));
+        assert!(!bluetooth_due(None, on, None));
+        assert!(!bluetooth_due(Some(false), None, None));
+        // The machine's own switch holds it off: asking for on would do nothing.
+        assert!(!bluetooth_due(Some(true), held, None));
+        // Asked a moment ago and it did not follow: not again yet; a new want is asked at once.
+        assert!(!bluetooth_due(Some(false), on, Some((false, s(5)))));
+        assert!(bluetooth_due(Some(false), on, Some((false, s(61)))));
+        assert!(bluetooth_due(Some(false), on, Some((true, s(5)))));
     }
 
     #[test]

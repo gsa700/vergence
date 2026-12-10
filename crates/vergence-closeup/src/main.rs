@@ -33,7 +33,6 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 
 use vergence_scene::{Color, Image, Rect};
 use vergence_ui::{AppCommand as C, Bar, BarStyle, Role};
@@ -216,11 +215,11 @@ fn load(path: PathBuf, id: u32, shared: &Shared, waker: Option<Waker>) {
 }
 
 /// ~/.config/vergence/desktop.toml.
-fn desktop_text() -> (String, Option<SystemTime>) {
+fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
     // As in effect (the shipped defaults and the machine's under the
     // person's own); the writers here read the person's file alone.
     let p = vergence_widgets::prefs::desktop_path();
-    (vergence_config::effective_text_with(p.as_deref()), vergence_config::modified_with(p.as_deref()))
+    (vergence_config::effective_text_with(p.as_deref()), Some(vergence_config::stamp_with(p.as_deref())))
 }
 
 /// The picture's place and the zoom it is drawn at: (zoom, x, y, w, h) in
@@ -257,7 +256,7 @@ struct Viewer {
     front: u32,
     preview: bool,
     desktop: String,
-    stamp: Option<SystemTime>,
+    stamp: Option<vergence_config::Stamp>,
     waker: Option<Waker>,
     scale: f32,
     /// The picture's place as last drawn, and the pointer in it.

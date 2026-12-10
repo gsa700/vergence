@@ -50,6 +50,10 @@ pub(crate) fn config(name: &str) -> String {
 /// is written (looked at once a second, by their modification times, as
 /// the first terminal did; the session bus will tell us instead when the
 /// toolkit speaks it).
+/// How long between looks at the settings files where the server tells of
+/// their writing: a net under the telling, not the way a change is heard.
+const TOLD_REST: Duration = Duration::from_secs(60);
+
 pub(crate) fn watch_settings(changed: Arc<AtomicBool>, waker: Waker) {
     let stamp = |name: &str| config_path(name).and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
     // The files' times, and GNOME's button layout and light or dark when running there.
@@ -57,7 +61,10 @@ pub(crate) fn watch_settings(changed: Arc<AtomicBool>, waker: Waker) {
     std::thread::spawn(move || {
         let mut seen = stamps();
         loop {
-            std::thread::sleep(Duration::from_secs(1));
+            // Told by the server where it does (bus v64; `desktop_changed`
+            // in main.rs): this look is then only a net under it.
+            let rest = if vergence_ui::desktop_told() { TOLD_REST } else { Duration::from_secs(1) };
+            std::thread::sleep(rest);
             let now = stamps();
             if now != seen {
                 seen = now;

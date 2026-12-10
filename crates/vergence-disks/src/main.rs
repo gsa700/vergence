@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use vergence_disks::{Disk, Kind, Part, Pool, Segment, disk_use, size_text};
 use vergence_scene::Color;
-use vergence_ui::{AppCommand as C, BarStyle, Role};
+use vergence_ui::{AppCommand as C, BarStyle, Role, Seen};
 use vergence_widgets::chart::meter;
 use vergence_widgets::{
     Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, column, label, panel, row,
@@ -49,12 +49,22 @@ struct Disks {
     /// the server; this is for a refusal).
     note: String,
     desktop: String,
+    /// Whether the window is seen: the thread that asks for a reading waits on it.
+    seen: std::sync::Arc<Seen>,
 }
 
 impl Disks {
     fn new() -> Disks {
         let desktop = vergence_config::effective_text_with(vergence_widgets::prefs::desktop_path().as_deref());
-        let mut d = Disks { disks: Vec::new(), pools: Vec::new(), sel: None, part: None, note: String::new(), desktop };
+        let mut d = Disks {
+            disks: Vec::new(),
+            pools: Vec::new(),
+            sel: None,
+            part: None,
+            note: String::new(),
+            desktop,
+            seen: Default::default(),
+        };
         d.read();
         d
     }
@@ -530,14 +540,25 @@ impl Program for Disks {
         window.redraw();
     }
 
-    /// A reading every five seconds, from a thread that only wakes the window.
+    /// A reading every five seconds, from a thread that only wakes the window, and only
+    /// while the window is seen: minimized, or with the session locked, the thread sleeps
+    /// and the disks and pools are not asked (the toolkit's [`Seen`]; `zpool` is a program
+    /// run each time). Seen again, it reads at once, so a drive plugged in meanwhile is there.
     fn waker(&mut self, waker: Waker) {
+        let seen = self.seen.clone();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
+                if !seen.is_seen() {
+                    seen.wait();
+                }
                 waker.wake();
             }
         });
+    }
+
+    fn seen(&mut self, seen: bool, _window: &mut Window) {
+        self.seen.set(seen);
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {

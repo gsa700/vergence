@@ -1,0 +1,21 @@
+[package]
+name = "vergence-bluetooth"
+description = "Vergence's Bluetooth devices: a client of BlueZ's bluetoothd over the system D-Bus, and the agent that answers its pairing questions (Linux)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Our own code only (whitepaper §8): BlueZ's documented D-Bus interfaces,
+# spoken with our own D-Bus (vergence-dbus), no library between. bluetoothd
+# itself is a system daemon we do not link (docs/borrowed-review.md).
+[dependencies]
+vergence-dbus.workspace = true
+# The helper's socket, who connected to it, and vdm's word on who is at the
+# machine (helper.rs).
+vergence-dm.workspace = true
+
+# Root's, started and kept by vdm (helper.rs).
+[[bin]]
+name = "vdm-bluetooth"
+path = "src/bin/vdm-bluetooth.rs"

@@ -31,6 +31,7 @@
 //! moves); there is no Apply button.
 
 mod battery;
+mod bluetooth;
 mod datetime;
 mod disp;
 mod lockscreen;
@@ -75,6 +76,7 @@ mod screens;
 mod session;
 mod sidebar;
 mod sound;
+mod vpn;
 mod wallpaper;
 mod windows;
 use dock::read_applets;
@@ -114,6 +116,10 @@ enum Page {
     WiFi,
     /// Cables and a phone by USB (step 5; wifi.rs).
     Network,
+    /// The Bluetooth radio on or off (bluetooth.rs); only where there is one.
+    Bluetooth,
+    /// The WireGuard tunnels vdm keeps (vpn.rs).
+    Vpn,
     Appearance,
     Theme,
     Windows,
@@ -192,6 +198,10 @@ enum Message {
     OpenHardware,
     /// The Wi-Fi page (wifi.rs).
     Wifi(wifi::WifiMsg),
+    /// The Bluetooth page (bluetooth.rs).
+    Bluetooth(bluetooth::BluetoothMsg),
+    /// The VPN page (vpn.rs).
+    Vpn(vpn::VpnMsg),
     /// Time to read the battery again (battery.rs).
     BatterySample,
     /// A screen's resolution or refresh rate picked (modes.rs), and the
@@ -369,6 +379,12 @@ struct App {
     advanced: HashSet<&'static str>,
     /// The Wi-Fi page's state (wifi.rs).
     wifi: wifi::Wifi,
+    /// The Bluetooth radio as last read; None where there is none (bluetooth.rs).
+    bluetooth: Option<vergence_dm::bluetooth::Radio>,
+    /// The Bluetooth page's devices, while it is open (bluetooth.rs).
+    bt: bluetooth::Devices,
+    /// The VPN page's tunnels (vpn.rs).
+    vpn: vpn::Vpns,
     /// The Battery page's state (battery.rs).
     battery: battery::BatteryPage,
     /// Apps that have sent cards, newest first (notify.rs, read when the page opens).
@@ -493,7 +509,8 @@ fn home() -> PathBuf {
 }
 
 fn desktop_path() -> PathBuf {
-    home().join(".config/vergence/desktop.toml")
+    // Where every program finds it (vergence-config), `$XDG_CONFIG_HOME` honored.
+    vergence_config::user_path().unwrap_or_else(|| home().join(".config/vergence/desktop.toml"))
 }
 
 /// desktop.toml as in effect, for showing: Vergence's shipped defaults and
@@ -503,24 +520,12 @@ fn read_desktop() -> toml::Table {
     vergence_config::effective_with(Some(&desktop_path()))
 }
 
-/// Change desktop.toml in place: read it fresh, let `f` edit it, write it back
-/// (beside it, then renamed, so the server never reads half a file).
+/// Change desktop.toml in place: read it fresh, let `f` edit it, write it back,
+/// as every writer of it does (vergence-config's edit.rs: one at a time, a file
+/// that cannot be read or is not valid TOML never replaced, the server never
+/// reading half a file).
 fn update_desktop(f: impl FnOnce(&mut toml::Table)) -> Result<toml::Table, String> {
-    let path = desktop_path();
-    let mut table = match std::fs::read_to_string(&path) {
-        Ok(text) => text
-            .parse::<toml::Table>()
-            .map_err(|e| format!("{} is not valid TOML ({e}); not overwriting it", path.display()))?,
-        Err(_) => toml::Table::new(),
-    };
-    f(&mut table);
-    let text = toml::to_string(&table).map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("toml.new");
-    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string())?;
-    Ok(table)
+    vergence_config::change_table(&desktop_path(), f)
 }
 
 /// A screen's name: the EDID's, or the connector when the EDID only names the port type.
@@ -548,6 +553,9 @@ impl App {
             search: String::new(),
             advanced: HashSet::new(),
             wifi: Default::default(),
+            bluetooth: vergence_dm::bluetooth::state(),
+            bt: Default::default(),
+            vpn: Default::default(),
             battery: Default::default(),
             notify_apps: Vec::new(),
             shell: shell::ShellState::default(),
@@ -840,11 +848,26 @@ impl App {
     fn open(&mut self, p: Page) {
         self.page = p;
         self.reread();
+        // Whether there is a Bluetooth radio, looked at again at each change of
+        // page (a file or two in /sys): an adapter plugged in or pulled out
+        // while the window is open gains or loses its page in the sidebar.
+        self.bluetooth_read();
         if p == Page::Sound {
             self.sound_read();
         }
         if matches!(p, Page::WiFi | Page::Network) {
             self.wifi_read();
+        }
+        if p == Page::Bluetooth {
+            self.bluetooth_read();
+            self.bluetooth_open();
+        } else {
+            self.bluetooth_close();
+        }
+        if p == Page::Vpn {
+            self.vpn_open();
+        } else {
+            self.vpn_close();
         }
         if matches!(p, Page::Windows | Page::Apps | Page::AppPage) {
             places::fetch(self.mail.clone());
@@ -896,6 +919,8 @@ impl App {
                 }
             }
             Message::Wifi(m) => self.wifi_handle(m),
+            Message::Bluetooth(m) => self.bluetooth_handle(m),
+            Message::Vpn(m) => self.vpn_handle(m),
             Message::BatterySample => self.battery_sample(),
             Message::Notify(m) => self.notify_message(m),
             Message::Shell(m) => self.shell_message(m),
@@ -1092,6 +1117,8 @@ impl Program for App {
             Page::Keyboard => "Keyboard".into(),
             Page::WiFi => "Wi-Fi".into(),
             Page::Network => "Network".into(),
+            Page::Bluetooth => "Bluetooth".into(),
+            Page::Vpn => "VPN".into(),
             Page::Battery => "Battery".into(),
             Page::Mouse => "Mouse".into(),
             Page::Touchpad => "Touchpad".into(),
@@ -1176,6 +1203,8 @@ impl Program for App {
             Page::Keyboard => self.keyboard(),
             Page::WiFi => self.wifi_page(),
             Page::Network => self.network_page(),
+            Page::Bluetooth => self.bluetooth_page(),
+            Page::Vpn => self.vpn_page(),
             Page::Battery => self.battery_page(),
             Page::Mouse => self.mouse_page(),
             Page::Touchpad => self.touchpad_page(),
@@ -1267,6 +1296,10 @@ impl Program for App {
         if let Message::Shell(ShellMsg::Copy(line)) = &m {
             window.copy(line);
         }
+        // The file dialog for a VPN's settings file is a window of this one's.
+        if matches!(m, Message::Vpn(vpn::VpnMsg::Import)) {
+            self.vpn_choose(window);
+        }
         if matches!(m, Message::CopySummary) {
             window.copy(&self.summary_text());
             self.about_copied = true;
@@ -1324,6 +1357,26 @@ impl Program for App {
     fn command(&mut self, id: u32, window: &mut Window) {
         if id == 1 {
             self.open_own_settings(window);
+        }
+    }
+
+    /// Not seen (minimized, or the session locked): the pages that read
+    /// again every few seconds, or hold a conversation open, stop until the
+    /// window is seen again (Mind the battery; a pairing under way goes on).
+    fn seen(&mut self, seen: bool, _window: &mut Window) {
+        if !seen {
+            self.vpn_pause();
+            if self.bluetooth_idle() {
+                self.bluetooth_close();
+            }
+            return;
+        }
+        // An adapter may have come or gone while the window was away.
+        self.bluetooth_read();
+        match self.page {
+            Page::Vpn => self.vpn_open(),
+            Page::Bluetooth => self.bluetooth_open(),
+            _ => {}
         }
     }
 

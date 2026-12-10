@@ -41,7 +41,6 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 
 use vergence_scene::Rect;
 use vergence_ui::{AppCommand as C, Bar, BarStyle, BarTab, TabEvent};
@@ -85,11 +84,11 @@ struct Shared {
 type SharedRef = Rc<RefCell<Shared>>;
 
 /// ~/.config/vergence/desktop.toml.
-fn desktop_text() -> (String, Option<SystemTime>) {
+fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
     // As in effect (the shipped defaults and the machine's under the
     // person's own); the writers here read the person's file alone.
     let p = vergence_widgets::prefs::desktop_path();
-    (vergence_config::effective_text_with(p.as_deref()), vergence_config::modified_with(p.as_deref()))
+    (vergence_config::effective_text_with(p.as_deref()), Some(vergence_config::stamp_with(p.as_deref())))
 }
 
 struct Viewer {
@@ -104,7 +103,7 @@ struct Viewer {
     tabs: Vec<Tab>,
     front: u32,
     desktop: String,
-    stamp: Option<SystemTime>,
+    stamp: Option<vergence_config::Stamp>,
     waker: Option<Waker>,
     scale: f32,
     /// The pages' place as last drawn.

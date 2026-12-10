@@ -99,6 +99,9 @@ const WNOHANG: c_int = 1;
 /// monitor over DDC/CI is slow), and how many may be at once.
 static BRIGHTNESS_BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const BRIGHTNESS_AT_ONCE: usize = 4;
+/// The same for the VPNs' list and switches (vpn.rs).
+static VPN_BUSY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const VPN_AT_ONCE: usize = 4;
 
 fn log(msg: &str) {
     #[cfg(target_os = "freebsd")]
@@ -1328,6 +1331,13 @@ fn carry_out(action: &vergence_dm::elevate::Action, asker: Option<&Account>) -> 
             }
         }
         Action::WallpapersRemove(n) => wallpapers_job(*n, false),
+        // What was read and checked before the prompt is what is kept (vpn.rs).
+        Action::VpnAdd { read: Some(r), .. } => match action.refused_now() {
+            Some(why) => Err(why),
+            None => vergence_dm::vpn::save(r).map(|()| format!("the VPN {} is kept; turn it on in Settings", r.name)),
+        },
+        Action::VpnAdd { read: None, .. } => Err("the settings file was not read".into()),
+        Action::VpnRemove(n) => vergence_dm::vpn::remove(n).map(|()| format!("the VPN {n} is removed")),
         Action::ProcessNice { pid, started, nice } => {
             if let Some(why) = vergence_dm::elevate::process_refused(*pid, *started) {
                 return Err(why);
@@ -1666,8 +1676,10 @@ fn lock_all(sessions: &mut Vec<(u32, UnixStream)>) -> String {
 /// log out failed to start.
 static SERVER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
-/// A helper vdm keeps running: vdm-wifi.
+/// A helper vdm keeps running: vdm-wifi, vdm-bluetooth.
 struct KeptChild {
+    /// Its file's name in libexec/vergence.
+    name: &'static str,
     pid: c_int,
     next: std::time::Instant,
     quick: u32,
@@ -1675,15 +1687,19 @@ struct KeptChild {
 }
 
 impl KeptChild {
-    /// libexec/vergence/vdm-wifi beside vdm's prefix (sbin or bin).
-    fn program() -> Option<std::path::PathBuf> {
+    fn new(name: &'static str) -> KeptChild {
+        KeptChild { name, pid: 0, next: std::time::Instant::now(), quick: 0, started: std::time::Instant::now() }
+    }
+
+    /// libexec/vergence/<name> beside vdm's prefix (sbin or bin).
+    fn program(&self) -> Option<std::path::PathBuf> {
         let exe = std::env::current_exe().ok()?;
-        let p = exe.parent()?.parent()?.join("libexec/vergence/vdm-wifi");
+        let p = exe.parent()?.parent()?.join("libexec/vergence").join(self.name);
         p.is_file().then_some(p)
     }
 
     fn start(&mut self) {
-        let Some(program) = Self::program() else {
+        let Some(program) = self.program() else {
             // Not installed: looked for again in a minute.
             self.next = std::time::Instant::now() + Duration::from_secs(60);
             return;
@@ -1696,7 +1712,7 @@ impl KeptChild {
                 std::mem::forget(child);
             }
             Err(e) => {
-                log(&format!("vdm-wifi: could not start: {e}"));
+                log(&format!("{}: could not start: {e}", self.name));
                 self.next = std::time::Instant::now() + Duration::from_secs(60);
             }
         }
@@ -1706,7 +1722,7 @@ impl KeptChild {
         self.pid = 0;
         self.quick = if self.started.elapsed() < Duration::from_secs(30) { self.quick + 1 } else { 0 };
         let pause = 1u64 << self.quick.min(8);
-        log(&format!("vdm-wifi ended (status {status:#x}); started again in {pause} s"));
+        log(&format!("{} ended (status {status:#x}); started again in {pause} s", self.name));
         self.next = std::time::Instant::now() + Duration::from_secs(pause);
     }
 }
@@ -1827,6 +1843,11 @@ fn main() {
     let control = bind(paths::CONTROL_SOCKET, 0o600);
     // Sleep, Restart, Shut Down (step 6): anyone may ask; vdm decides by who.
     let power = bind(paths::POWER_SOCKET, 0o666);
+    // What may wake the machine, counted before each sleep, and what had its
+    // waking taken for waking a laptop with its lid shut (wakers.rs).
+    let usb = std::path::Path::new(vergence_dm::wakers::USB);
+    let mut wake_counts = vergence_dm::wakers::Counts::new();
+    let mut wake_muted: Vec<vergence_dm::wakers::Muted> = Vec::new();
     // Elevation (elevation milestone 1): anyone may ask; vdm decides.
     let elevate = bind(paths::ELEVATE_SOCKET, 0o666);
     // The login screen's socket: its account's only (threat model T9).
@@ -1933,8 +1954,18 @@ fn main() {
     // vdm-wifi (vergence_dm::wifi): wpa_supplicant's sockets with only
     // Vergence's commands passed on; started now, again if it ends (after
     // a pause that grows while it keeps ending).
-    let mut wifi_run =
-        KeptChild { pid: 0, next: std::time::Instant::now(), quick: 0, started: std::time::Instant::now() };
+    let mut wifi_run = KeptChild::new("vdm-wifi");
+    // A VPN's name servers are asked first only while its tunnel is up, and
+    // they are kept where a restart does not clear them (resolv.rs): those of
+    // tunnels that are not up are taken out now.
+    for name in vergence_dm::vpn::sweep_names() {
+        log(&format!("vpn {name}: not up; its name servers taken out"));
+    }
+    // vdm-bluetooth (vergence-bluetooth's helper.rs): BlueZ asked for the
+    // people at the machine, who it learns of here (`at-machine`). Kept the
+    // same way; it waits on its socket and does nothing until someone opens
+    // the settings app's Bluetooth page.
+    let mut bluetooth_run = KeptChild::new("vdm-bluetooth");
     let mut greeter_run = Greeter {
         on: at_boot,
         pid: 0,
@@ -2069,6 +2100,10 @@ fn main() {
             let pid = unsafe { waitpid(-1, &mut status, WNOHANG) };
             if pid <= 0 {
                 break;
+            }
+            if pid == bluetooth_run.pid {
+                bluetooth_run.ended(status);
+                continue;
             }
             if pid == wifi_run.pid {
                 wifi_run.ended(status);
@@ -2218,6 +2253,9 @@ fn main() {
                 devd = Some((s, Vec::new()));
             }
         }
+        if bluetooth_run.pid == 0 && std::time::Instant::now() >= bluetooth_run.next {
+            bluetooth_run.start();
+        }
         if wifi_run.pid == 0 && std::time::Instant::now() >= wifi_run.next {
             wifi_run.start();
         }
@@ -2342,7 +2380,10 @@ fn main() {
                 let mut line = String::new();
                 let _ = BufReader::new(&s).read_line(&mut line);
                 let answer = match line.trim() {
-                    "before-sleep" => lock_all(&mut sessions),
+                    "before-sleep" => {
+                        wake_counts = vergence_dm::wakers::counts(usb);
+                        lock_all(&mut sessions)
+                    }
                     "greeter" if greeter_account.is_none() => format!("no {} account (tools/install.sh makes it)", paths::GREETER_USER),
                     // Not over someone's session: the login screen would take the screen
                     // from it (it once started over a running session by mistake).
@@ -2414,12 +2455,40 @@ fn main() {
             let has_session =
                 |u: u32| sessions.iter().any(|(x, _)| *x == u) || logins.values().any(|l| l.yes && l.uid == u);
             let others = |u: u32| sessions.iter().any(|(x, _)| *x != u) || logins.values().any(|l| l.yes && l.uid != u);
+            // Who may ask for sleep: root, the login screen with nobody logged in,
+            // and anyone with a session at the machine.
+            let at_machine = |u: u32| {
+                u == 0
+                    || (Some(u) == greeter_uid && !logins.values().any(|l| l.yes))
+                    || (u >= paths::MIN_UID && has_session(u))
+            };
             let who = uid.map(|u| user_name(u).unwrap_or_else(|| u.to_string())).unwrap_or_else(|| "?".into());
             // A screen's brightness (brightness milestone 1): for root and
             // anyone with a session here, as Sleep; the screen named by its
             // connector, its control found again in vergence_dm. On a thread:
             // a monitor over DDC/CI takes its time, and vdm's loop must not wait.
-            if line.trim().starts_with("brightness") {
+            // The VPNs the machine keeps (vpn.rs): the list, and one up or down,
+            // for root and anyone with a session here. On a thread too: a
+            // tunnel's server is found by name, which can take seconds.
+            if let Some(wanted) = vergence_dm::vpn::Wanted::from_line(&line) {
+                let allowed = uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u)));
+                if !allowed {
+                    log(&format!("{} for {who}: refused (no session here)", wanted.words()));
+                    let _ = s.write_all(b"no: only someone logged in at this machine can do that\n");
+                } else if VPN_BUSY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= VPN_AT_ONCE {
+                    VPN_BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = s.write_all(b"no: busy\n");
+                } else {
+                    std::thread::spawn(move || {
+                        let answer = vergence_dm::vpn::answer(&wanted);
+                        if wanted != vergence_dm::vpn::Wanted::List {
+                            log(&format!("{} for {who}: {}", wanted.words(), answer.split(' ').next().unwrap_or("?")));
+                        }
+                        let _ = s.write_all(format!("{answer}\n").as_bytes());
+                        VPN_BUSY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    });
+                }
+            } else if line.trim().starts_with("brightness") {
                 let parts: Vec<String> = line.split_whitespace().map(str::to_string).collect();
                 let allowed = uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u)));
                 let known = (parts.len() == 1 && parts[0] == "brightness-list")
@@ -2452,6 +2521,39 @@ fn main() {
                 }
             } else {
                 let answer = match line.trim() {
+                    // Whether an account has a session here (bluetooth.rs): asked by
+                    // root's vdm-bluetooth before it asks BlueZ for that account.
+                    // Told to root alone: who is logged in is nobody else's to ask.
+                    l if vergence_dm::bluetooth::at_machine_wanted(l).is_some() => {
+                        match (uid, vergence_dm::bluetooth::at_machine_wanted(l)) {
+                            (Some(0), Some(u)) if u == 0 || (u >= paths::MIN_UID && has_session(u)) => {
+                                "yes".to_string()
+                            }
+                            (Some(0), Some(_)) => "no".to_string(),
+                            _ => "no: not understood".to_string(),
+                        }
+                    }
+                    // Bluetooth on or off (bluetooth.rs): for root and anyone with a
+                    // session here, as a screen's brightness.
+                    l if vergence_dm::bluetooth::wanted(l).is_some() => {
+                        let on = vergence_dm::bluetooth::wanted(l) == Some(true);
+                        let word = if on { "on" } else { "off" };
+                        if !uid.is_some_and(|u| u == 0 || (u >= paths::MIN_UID && has_session(u))) {
+                            log(&format!("bluetooth {word} for {who}: refused (no session here)"));
+                            "no: only someone logged in at this machine can do that".to_string()
+                        } else {
+                            match vergence_dm::bluetooth::set(on) {
+                                Ok(()) => {
+                                    log(&format!("bluetooth {word} for {who}"));
+                                    "ok".to_string()
+                                }
+                                Err(e) => {
+                                    log(&format!("bluetooth {word} for {who}: {e}"));
+                                    format!("no: {e}")
+                                }
+                            }
+                        }
+                    }
                     // What the settings app's Login page shows (anyone may ask).
                     "login-state" => {
                         let auto = std::fs::read_to_string(paths::autologin_file())
@@ -2468,16 +2570,66 @@ fn main() {
                             }
                         )
                     }
-                    word => match (vergence_dm::power::Power::from_word(word), uid) {
+                    // The lid opened (the server at the machine says): what was kept
+                    // from waking the machine may wake it again (wakers.rs).
+                    vergence_dm::power::LID_OPEN => {
+                        if !uid.is_some_and(at_machine) {
+                            "no: only someone logged in at this machine can do that".to_string()
+                        } else {
+                            for m in wake_muted.drain(..) {
+                                match vergence_dm::wakers::restore(usb, &m) {
+                                    Ok(true) => log(&format!("wake: {} ({}) may wake the machine again", m.id, m.name)),
+                                    Ok(false) => {}
+                                    Err(e) => log(&format!("wake: {} ({}): not given back: {e}", m.id, m.name)),
+                                }
+                            }
+                            "ok".to_string()
+                        }
+                    }
+                    // The battery is almost empty, the server says: vdm reads it too,
+                    // and only then shuts down whoever else is logged in (power.rs).
+                    vergence_dm::power::BATTERY_SHUT_DOWN
+                        if !vergence_dm::power::battery_almost_empty(&vergence_power::power()) =>
+                    {
+                        log(&format!("power: shut-down for the battery, for {who}: refused (it is not that low)"));
+                        "no: the battery is not that low".to_string()
+                    }
+                    word => match (
+                        vergence_dm::power::Power::from_word(match word {
+                            vergence_dm::power::LID_SLEEP => vergence_dm::power::Power::Sleep.word(),
+                            vergence_dm::power::BATTERY_SHUT_DOWN => vergence_dm::power::Power::ShutDown.word(),
+                            w => w,
+                        }),
+                        uid,
+                    ) {
                         (None, _) | (_, None) => "no: not understood".to_string(),
                         (Some(p), Some(u)) => {
-                            let allowed = u == 0
-                                || (Some(u) == greeter_uid && !logins.values().any(|l| l.yes))
-                                || (u >= paths::MIN_UID && has_session(u));
+                            let allowed = at_machine(u);
+                            // Awake with the lid shut: whatever has signaled a waking since
+                            // the last sleep began woke it, and would again.
+                            if allowed && word == vergence_dm::power::LID_SLEEP {
+                                let now = vergence_dm::wakers::counts(usb);
+                                for m in vergence_dm::wakers::risen(&wake_counts, &now) {
+                                    match vergence_dm::wakers::mute(usb, &m) {
+                                        Ok(()) => {
+                                            log(&format!(
+                                                "wake: {} ({}) woke the machine with its lid shut; it cannot until the lid opens",
+                                                m.id, m.name
+                                            ));
+                                            wake_muted.push(m);
+                                        }
+                                        Err(e) => log(&format!("wake: {} ({}): still may wake it: {e}", m.id, m.name)),
+                                    }
+                                }
+                            }
                             if !allowed {
                                 log(&format!("power: {} for {who}: refused (no session here)", p.word()));
                                 "no: only someone logged in at this machine can do that".to_string()
-                            } else if p != vergence_dm::power::Power::Sleep && u != 0 && others(u) {
+                            } else if p != vergence_dm::power::Power::Sleep
+                                && word != vergence_dm::power::BATTERY_SHUT_DOWN
+                                && u != 0
+                                && others(u)
+                            {
                                 log(&format!("power: {} for {who}: refused (someone else is logged in)", p.word()));
                                 "no: someone else is logged in".to_string()
                             } else {
@@ -2616,35 +2768,44 @@ fn main() {
                         (Some(_), Ok(action)) if action.refused_now().is_some() => {
                             refuse_with(c, &action.refused_now().unwrap_or_default())
                         }
-                        (Some(a), Ok(action)) => {
-                            let id = vergence_dm::elevate::random_id();
-                            let what = action.describe();
-                            // Every server of the person's (finding 5: not only the last to register).
-                            let mut sent = false;
-                            for (_, st) in sessions.iter_mut().filter(|(u, _)| *u == uid) {
-                                let _ = st.set_write_timeout(Some(Duration::from_secs(1)));
-                                sent |= proto::send_from_vdm(
-                                    st,
-                                    &FromVdm::Ask { id, what: what.clone(), who: who.clone() },
-                                )
-                                .is_ok();
+                        // A VPN's settings file is read now, as the person who asks, and
+                        // checked whole: the prompt says what the tunnel is, and a file
+                        // that is not one never reaches a prompt.
+                        (Some(a), Ok(action)) => match action
+                            .with_file(|path| read_as(a.uid, a.gid, &sys::groups_of(&a.name, a.gid), path))
+                            .and_then(|action| action.refused_now().map_or(Ok(action), Err))
+                        {
+                            Err(why) => refuse_with(c, &why),
+                            Ok(action) => {
+                                let id = vergence_dm::elevate::random_id();
+                                let what = action.describe();
+                                // Every server of the person's (finding 5: not only the last to register).
+                                let mut sent = false;
+                                for (_, st) in sessions.iter_mut().filter(|(u, _)| *u == uid) {
+                                    let _ = st.set_write_timeout(Some(Duration::from_secs(1)));
+                                    sent |= proto::send_from_vdm(
+                                        st,
+                                        &FromVdm::Ask { id, what: what.clone(), who: who.clone() },
+                                    )
+                                    .is_ok();
+                                }
+                                if sent {
+                                    log(&format!("elevation: {} asks for {} ({})", who, action.name(), a.name));
+                                    elevations.push(Elevation {
+                                        id,
+                                        uid,
+                                        name: a.name,
+                                        action,
+                                        who,
+                                        program: c,
+                                        checking: None,
+                                        since: std::time::Instant::now(),
+                                    });
+                                } else {
+                                    refuse_with(c, "the prompt could not be shown");
+                                }
                             }
-                            if sent {
-                                log(&format!("elevation: {} asks for {} ({})", who, action.name(), a.name));
-                                elevations.push(Elevation {
-                                    id,
-                                    uid,
-                                    name: a.name,
-                                    action,
-                                    who,
-                                    program: c,
-                                    checking: None,
-                                    since: std::time::Instant::now(),
-                                });
-                            } else {
-                                refuse_with(c, "the prompt could not be shown");
-                            }
-                        }
+                        },
                     }
                 }
                 // The person's server answers prompt `id`: its PAM check, in a worker.

@@ -14,6 +14,9 @@
 //   screens-off = 5           (settings milestone 2); a key left out, or the
 //   sleep = 20                whole table, means the same as on power
 //
+//   lid = "sleep"             a laptop awake with its lid shut and no other screen is put
+//                             (back) to sleep; "nothing": left to the system (see below)
+//
 // On battery or on power comes from vergence-power, read on a thread every 30 s
 // (/sys or sysctls, never on the server's frame); the matching pair applies
 // from the current idle clock, so pulling the plug can turn the screens off at
@@ -32,15 +35,36 @@
 // left there, they go dark again soon, as macOS's do, rather than after the
 // whole idle time. Typing at the lock is input, so trying to log in keeps them on.
 //
+// The lid. Closing it is the system's to act on (acpid's handler on Void,
+// logind where systemd runs the machine): it sleeps on the close itself, and
+// only then. A machine that wakes afterwards with the lid still shut (the
+// charger pulled out, a USB device, the firmware) is told of no second close,
+// and stayed awake in its bag until the battery was empty. So the server
+// keeps the lid's state (libinput's switch, input.rs) and, while the lid is
+// shut with no screen but the laptop's own lit and nobody viewing remotely,
+// asks for sleep after LID_GRACE awake: at the first close that is long after
+// the system's own sleep began (the clock here does not run while asleep),
+// and after a wake it is 20 s in which opening the lid still finds the
+// machine up. With another screen lit the lid may be shut for as long as the
+// person likes. Each asking in a row that left the machine awake waits twice
+// as long (to LID_WAIT_MOST), so a machine that cannot sleep is not asked
+// every 20 s all night; one that did sleep and was woken again (the wall
+// clock went on while the clock here stood still) is given LID_GRACE afresh.
+// This one applies at the login screen too (vdm lets its server ask for sleep).
+// Asked this way, vdm first takes the waking from whichever USB device woke
+// the machine, until the lid opens (vergence-dm's wakers.rs): without that a
+// device that wakes it every few seconds has it asleep for seconds and awake
+// for twenty, all night.
+//
 // Both files are re-read within a second of a change (settings.rs), so the
 // settings app's choices apply live. Nothing here runs in a nested session.
 
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use smithay::{
@@ -52,6 +76,10 @@ use crate::state::Server;
 
 /// The screens' idle time while the lock screen shows.
 const LOCKED_SCREENS_OFF: Duration = Duration::from_secs(30);
+/// How long a machine may be awake with its lid shut and no other screen
+/// before it is put to sleep, and the most that grows to between askings.
+const LID_GRACE: Duration = Duration::from_secs(20);
+const LID_WAIT_MOST: Duration = Duration::from_secs(5 * 60);
 use crate::wake::InsertMarked;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +102,9 @@ pub struct Config {
     pub lock_grace: Duration,
     pub lock_after: Duration,
     pub lock_before_sleep: bool,
+    /// `lid`: awake with the lid shut and no other screen, the machine is put
+    /// to sleep (default on; "nothing" turns it off).
+    pub lid_sleep: bool,
 }
 
 impl Default for Config {
@@ -88,6 +119,7 @@ impl Default for Config {
             lock_grace: Duration::ZERO,
             lock_after: Duration::ZERO,
             lock_before_sleep: true,
+            lid_sleep: true,
         }
     }
 }
@@ -110,10 +142,22 @@ pub struct Energy {
     pub screens_off: bool,
     /// Sleep was requested in this idle stretch (once per stretch).
     pub slept: bool,
-    /// On battery, as the power thread last read it.
+    /// On battery, as the power thread last read it, and the battery's
+    /// charge then (low_battery.rs; NO_BATTERY where there is none).
     pub on_battery: Arc<AtomicBool>,
+    pub percent: Arc<AtomicU8>,
     /// What energy_tick last used (to log a change once).
     pub was_on_battery: bool,
+    /// The lid is shut: libinput's switch (input.rs), what the system said at
+    /// the start, and the sleep thread's last look (open after all).
+    pub lid_closed: Arc<AtomicBool>,
+    /// Since when the lid has been shut with no other screen (or since sleep
+    /// was last asked for it), and how many askings in a row.
+    pub lid_since: Option<Instant>,
+    pub lid_asked: u32,
+    /// When sleep was last asked for the lid, on both clocks: the machine
+    /// slept if the wall clock has since gone further than the other.
+    pub lid_asked_at: Option<(Instant, SystemTime)>,
 }
 
 impl Energy {
@@ -124,7 +168,12 @@ impl Energy {
             screens_off: false,
             slept: false,
             on_battery: Arc::new(AtomicBool::new(false)),
+            percent: Arc::new(AtomicU8::new(crate::low_battery::NO_BATTERY)),
             was_on_battery: false,
+            lid_closed: Arc::new(AtomicBool::new(false)),
+            lid_since: None,
+            lid_asked: 0,
+            lid_asked_at: None,
         }
     }
 }
@@ -168,14 +217,41 @@ pub fn parse(text: &str) -> Config {
             .unwrap_or_default(),
         battery_screens_off: read(&battery, "screens-off"),
         battery_sleep: read(&battery, "sleep"),
+        lid_sleep: table.get("lid").and_then(|v| v.as_str()).map(str::trim) != Some("nothing"),
     }
 }
 
+/// Whether a machine in this state should not be awake: its lid shut, no
+/// screen lit but its own, nobody viewing it remotely, and the rule on.
+pub fn lid_wants_sleep(on: bool, lid_closed: bool, other_screens: usize, remote_views: usize) -> bool {
+    on && lid_closed && other_screens == 0 && remote_views == 0
+}
+
+/// How long to be awake with the lid shut before the next asking: LID_GRACE,
+/// doubled for each asking in a row that left the machine awake, to LID_WAIT_MOST.
+/// Whether the machine slept between an asking and now: `awake` on the clock
+/// that stands still in sleep, `wall` on the one that does not. A second's
+/// slack for the two being read apart; a sleep is never that short.
+pub fn slept_between(awake: Duration, wall: Duration) -> bool {
+    wall > awake + Duration::from_secs(1)
+}
+
+pub fn lid_wait(asked: u32) -> Duration {
+    LID_GRACE.saturating_mul(1 << asked.min(8)).min(LID_WAIT_MOST)
+}
+
 /// Read battery or mains every 30 s; a machine with no battery is read once.
-fn follow_power(flag: Arc<AtomicBool>) {
+/// The lid is read once, before the first of its events: a server started
+/// with it shut (a session begun over the network, a restart) knows.
+fn follow_power(flag: Arc<AtomicBool>, percent: Arc<AtomicU8>, lid: Arc<AtomicBool>) {
+    if vergence_power::lid_closed() == Some(true) {
+        lid.store(true, Ordering::Relaxed);
+    }
     loop {
         let p = vergence_power::power();
         flag.store(p.on_battery(), Ordering::Relaxed);
+        let charge = p.batteries.first().and_then(|b| b.percent);
+        percent.store(charge.unwrap_or(crate::low_battery::NO_BATTERY), Ordering::Relaxed);
         if p.batteries.is_empty() && p.on_mains.is_none_or(|m| m) {
             return;
         }
@@ -199,7 +275,11 @@ impl Server {
             tracing::warn!("energy: {e}");
         }
         let flag = self.energy.on_battery.clone();
-        if let Err(e) = std::thread::Builder::new().name("energy-power".into()).spawn(move || follow_power(flag)) {
+        let lid = self.energy.lid_closed.clone();
+        let percent = self.energy.percent.clone();
+        if let Err(e) =
+            std::thread::Builder::new().name("energy-power".into()).spawn(move || follow_power(flag, percent, lid))
+        {
             tracing::warn!("energy: can't follow the power: {e}");
         }
         log_config(&self.energy.config);
@@ -226,6 +306,118 @@ impl Server {
         tracing::info!("energy: input; screens on");
         crate::drm::screens_on(self);
         true
+    }
+
+    /// The lid moved (input.rs). Opening it is a person at the machine: the
+    /// caller counts it as input, which brings the screens back.
+    pub fn energy_lid(&mut self, closed: bool) {
+        tracing::info!("energy: the lid is {}", if closed { "shut" } else { "open" });
+        self.energy.lid_closed.store(closed, Ordering::Relaxed);
+        if !closed {
+            self.energy.lid_since = None;
+            self.energy.lid_asked = 0;
+            self.energy.lid_asked_at = None;
+            // vdm gives back the waking it took from what woke the machine
+            // with the lid shut (wakers.rs). Told at every opening: it is the
+            // one that knows whether anything was taken. Not on the frame.
+            if std::env::args().any(|a| a == "--drm") {
+                std::thread::spawn(|| {
+                    if let Err(e) = vergence_dm::power::tell_lid_open()
+                        && e != "not understood"
+                    {
+                        tracing::debug!("energy: vdm was not told the lid opened: {e}");
+                    }
+                });
+            }
+        }
+    }
+
+    /// Awake with the lid shut and no other screen: asked to sleep once
+    /// lid_wait has passed awake (see the top of this file).
+    fn energy_lid_tick(&mut self, c: &Config) {
+        let closed = self.energy.lid_closed.load(Ordering::Relaxed);
+        let others = crate::drm::other_screens(self);
+        if !lid_wants_sleep(c.lid_sleep, closed, others, crate::drm::remote_count(self)) {
+            self.energy.lid_since = None;
+            self.energy.lid_asked = 0;
+            self.energy.lid_asked_at = None;
+            return;
+        }
+        // The last asking put it to sleep, and something has woken it again:
+        // not a machine that cannot sleep, so no longer wait than the first.
+        if let Some((awake, wall)) = self.energy.lid_asked_at
+            && slept_between(awake.elapsed(), wall.elapsed().unwrap_or_default())
+        {
+            self.energy.lid_asked = 0;
+            self.energy.lid_asked_at = None;
+        }
+        let since = *self.energy.lid_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < lid_wait(self.energy.lid_asked) {
+            return;
+        }
+        self.energy.lid_since = Some(Instant::now());
+        self.energy.lid_asked = self.energy.lid_asked.saturating_add(1);
+        self.energy.lid_asked_at = Some((Instant::now(), SystemTime::now()));
+        tracing::info!("energy: awake with the lid shut and no other screen; sleep");
+        self.energy_sleep(c, true);
+    }
+
+    /// Put the machine to sleep: locked first if the settings say so, the
+    /// screens off, then vdm (or the settings' own command). `for_lid`: the
+    /// thread looks at the lid once more before asking, and if the system
+    /// says it is open (an opening that reached nobody as an event) only
+    /// notes that, so a machine someone is at is never put to sleep under them.
+    pub fn energy_sleep(&mut self, c: &Config, for_lid: bool) {
+        if c.lock_before_sleep {
+            self.lock_for_idle("sleep");
+        }
+        // No command of the user's: vdm (root, already locking every session
+        // before sleep), so a new account's machine sleeps with no sudoers line.
+        let through_vdm = c.sleep_command.is_empty();
+        let cmd = sleep_command(c).to_string();
+        tracing::info!("energy: sleep: {}", if through_vdm { "through vdm" } else { cmd.as_str() });
+        if !self.energy.screens_off {
+            self.energy.screens_off = true;
+            crate::drm::screens_off(self);
+            self.input_screens_off();
+        }
+        let lid = self.energy.lid_closed.clone();
+        // The command may block until the machine wakes (zzz does); its
+        // result is only logged, the wake comes through input like any other.
+        // In a session of its own, with no terminal (review C6; elevation
+        // review, finding 5: started from the console's session, it could
+        // register with vdm as if it were the server).
+        std::thread::spawn(move || {
+            if for_lid && vergence_power::lid_closed() == Some(false) {
+                lid.store(false, Ordering::Relaxed);
+                return tracing::info!("energy: the lid is open after all; not put to sleep");
+            }
+            if through_vdm {
+                // vdm starts the system's command and answers at once. For the
+                // lid it first takes the waking from whatever woke the machine
+                // (vergence-dm's wakers.rs).
+                let asked = if for_lid {
+                    vergence_dm::power::ask_lid_sleep()
+                } else {
+                    vergence_dm::power::ask(vergence_dm::power::Power::Sleep)
+                };
+                match asked {
+                    Ok(()) => return tracing::info!("energy: vdm puts the machine to sleep"),
+                    Err(e) => tracing::warn!("energy: vdm could not ({e}); trying {cmd}"),
+                }
+            }
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", &cmd]).stdin(std::process::Stdio::null());
+            crate::no_terminal(&mut c);
+            let res = c.output();
+            match res {
+                Ok(o) if o.status.success() => tracing::info!("energy: back from sleep ({cmd})"),
+                Ok(o) => {
+                    tracing::warn!("energy: {cmd}: {} {}", o.status, String::from_utf8_lossy(&o.stderr).trim())
+                }
+                Err(e) => tracing::warn!("energy: {cmd}: {e}"),
+            }
+        });
     }
 
     fn energy_tick(&mut self) {
@@ -296,50 +488,12 @@ impl Server {
             && !crate::greeter()
             && crate::drm::remote_count(self) == 0
         {
-            if c.lock_before_sleep {
-                self.lock_for_idle("sleep");
-            }
             self.energy.slept = true;
-            // No command of the user's: vdm (root, already locking every session
-            // before sleep), so a new account's machine sleeps with no sudoers line.
-            let through_vdm = c.sleep_command.is_empty();
-            let cmd = sleep_command(&c).to_string();
-            tracing::info!(
-                "energy: no input for {}; sleep: {}",
-                minutes(idle),
-                if through_vdm { "through vdm" } else { cmd.as_str() }
-            );
-            if !self.energy.screens_off {
-                self.energy.screens_off = true;
-                crate::drm::screens_off(self);
-                self.input_screens_off();
-            }
-            // The command may block until the machine wakes (zzz does); its
-            // result is only logged, the wake comes through input like any other.
-            // In a session of its own, with no terminal (review C6; elevation
-            // review, finding 5: started from the console's session, it could
-            // register with vdm as if it were the server).
-            std::thread::spawn(move || {
-                if through_vdm {
-                    // vdm starts the system's command and answers at once.
-                    match vergence_dm::power::ask(vergence_dm::power::Power::Sleep) {
-                        Ok(()) => return tracing::info!("energy: vdm puts the machine to sleep"),
-                        Err(e) => tracing::warn!("energy: vdm could not ({e}); trying {cmd}"),
-                    }
-                }
-                let mut c = std::process::Command::new("sh");
-                c.args(["-c", &cmd]).stdin(std::process::Stdio::null());
-                crate::no_terminal(&mut c);
-                let res = c.output();
-                match res {
-                    Ok(o) if o.status.success() => tracing::info!("energy: back from sleep ({cmd})"),
-                    Ok(o) => {
-                        tracing::warn!("energy: {cmd}: {} {}", o.status, String::from_utf8_lossy(&o.stderr).trim())
-                    }
-                    Err(e) => tracing::warn!("energy: {cmd}: {e}"),
-                }
-            });
+            tracing::info!("energy: no input for {}", minutes(idle));
+            self.energy_sleep(&c, false);
         }
+        self.energy_lid_tick(&c);
+        self.low_battery_tick(battery, self.energy.percent.load(Ordering::Relaxed));
     }
 }
 
@@ -390,6 +544,46 @@ mod tests {
         assert_eq!(c.sleep, Duration::from_secs(24 * 3600));
         assert_eq!(minutes(Duration::ZERO), "never");
         assert!(!default_sleep_command().is_empty());
+    }
+
+    #[test]
+    fn the_lid_rule_is_on_unless_turned_off() {
+        assert!(parse("").lid_sleep);
+        assert!(parse("[energy]\nlid = \"sleep\"\n").lid_sleep);
+        assert!(!parse("[energy]\nlid = \"nothing\"\n").lid_sleep);
+        // Anything else is not a way to turn it off.
+        assert!(parse("[energy]\nlid = \"off\"\n").lid_sleep);
+    }
+
+    #[test]
+    fn a_shut_lid_with_no_other_screen_wants_sleep() {
+        assert!(lid_wants_sleep(true, true, 0, 0));
+        // Open; another screen lit (the lid shut at a desk); viewed remotely; turned off.
+        assert!(!lid_wants_sleep(true, false, 0, 0));
+        assert!(!lid_wants_sleep(true, true, 1, 0));
+        assert!(!lid_wants_sleep(true, true, 0, 1));
+        assert!(!lid_wants_sleep(false, true, 0, 0));
+    }
+
+    #[test]
+    fn each_asking_in_a_row_waits_longer() {
+        assert_eq!(lid_wait(0), LID_GRACE);
+        assert_eq!(lid_wait(1), LID_GRACE * 2);
+        assert_eq!(lid_wait(2), LID_GRACE * 4);
+        assert_eq!(lid_wait(4), LID_WAIT_MOST);
+        assert_eq!(lid_wait(u32::MAX), LID_WAIT_MOST);
+    }
+
+    #[test]
+    fn a_sleep_shows_as_the_wall_clock_running_ahead() {
+        let s = Duration::from_secs;
+        // Asked, asleep within a second, woken 8 s later and looked at 2 s after that.
+        assert!(slept_between(s(2), s(10)));
+        // Asked and still awake 20 s later: both clocks agree.
+        assert!(!slept_between(s(20), s(20)));
+        assert!(!slept_between(s(20), Duration::from_millis(20_400)));
+        // The wall clock set back meanwhile is not a sleep.
+        assert!(!slept_between(s(20), s(0)));
     }
 
     #[test]

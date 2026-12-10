@@ -8,3 +8,7 @@ description = "VDM: the Vergence display manager's root daemon (vdm), its unlock
 
 [dependencies]
 vergence-sysinfo.workspace = true
+# The battery's charge, read by vdm itself before a shut down asked for it (power.rs).
+vergence-power.workspace = true
+# A VPN's settings file checked, and its tunnel brought up and down (vpn.rs).
+vergence-wireguard.workspace = true

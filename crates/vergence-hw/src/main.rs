@@ -25,7 +25,7 @@ use vergence_scene::{Color, Point, Rect};
 use vergence_sysinfo::{
     CoreKind, CpuDetails, DiskIo, FileSystem, GpuDetails, Memory, Temp, Ticks, Topology, bytes_text,
 };
-use vergence_ui::{AppCommand as C, BarStyle, Role};
+use vergence_ui::{AppCommand as C, BarStyle, Role, Seen};
 use vergence_widgets::chart::{chart, meter};
 use vergence_widgets::{
     Align, Element, Length, Padding, Program, Theme, Waker, Window, column, drawing, label, panel, row, rule, scroll,
@@ -162,14 +162,15 @@ struct BusNews {
 }
 
 /// The server's GPU statistics once a second and the apps every five, while
-/// the window lives; nothing outside a Vergence session.
-fn bus_thread(news: Arc<Mutex<BusNews>>, waker: Waker) {
+/// the window lives and is seen; nothing outside a Vergence session.
+fn bus_thread(news: Arc<Mutex<BusNews>>, waker: Waker, seen: Arc<Seen>) {
     use vergence_protocol::bus::{ClientMsg, ServerMsg};
     use vergence_sysinfo::drm::{Client, Counter};
     std::thread::spawn(move || {
         let Ok(mut bus) = vergence_protocol::Client::connect(APP_ID) else { return };
         let mut n = 0u64;
         loop {
+            seen.wait();
             match bus.request(|serial| ClientMsg::ServerGpu { serial }) {
                 Ok(ServerMsg::ServerGpu { pid, clients, .. }) => {
                     let clients = clients
@@ -253,6 +254,8 @@ struct Hardware {
     /// From the display server over the bus: its own GPU statistics (its
     /// /proc entries are closed to others) and the apps with their icons.
     bus_in: Arc<Mutex<BusNews>>,
+    /// Whether the window is seen: the reading threads wait on it.
+    seen: Arc<Seen>,
     server_gpu: Option<(u32, vergence_sysinfo::drm::Meter, Option<vergence_sysinfo::drm::GpuUse>)>,
     icons: Rc<HashMap<u32, Arc<vergence_scene::Image>>>,
     sorts: HashMap<procview::List, (procview::Col, bool)>,
@@ -330,6 +333,7 @@ impl Hardware {
             procs_in: Arc::new(Mutex::new(None)),
             procs: Vec::new(),
             bus_in: Arc::new(Mutex::new(BusNews::default())),
+            seen: Arc::new(Seen::default()),
             server_gpu: None,
             icons: Rc::new(HashMap::new()),
             sorts: HashMap::new(),
@@ -1487,12 +1491,14 @@ impl Program for Hardware {
     /// milliseconds), handed over, and the window woken.
     fn waker(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
-        bus_thread(self.bus_in.clone(), waker.clone());
+        bus_thread(self.bus_in.clone(), waker.clone(), self.seen.clone());
         let topo = self.topo.clone();
         let out = self.procs_in.clone();
+        let seen = self.seen.clone();
         std::thread::spawn(move || {
             let mut reader = vergence_sysinfo::procs::Processes::new(&topo);
             loop {
+                seen.wait();
                 let list = reader.sample();
                 if let Ok(mut o) = out.lock() {
                     *o = Some(list);
@@ -1501,6 +1507,15 @@ impl Program for Hardware {
                 std::thread::sleep(Duration::from_secs(1));
             }
         });
+    }
+
+    /// Not seen (minimized, or the session locked): the reading stops until it is seen
+    /// again (the toolkit's [`Seen`]); then it begins at once. Nobody is looking at the
+    /// graphs meanwhile, and a monitor that keeps the machine awake to draw what nobody sees
+    /// is the thing it is there to find. The graphs show the time away as one step: the
+    /// first reading back covers all of it.
+    fn seen(&mut self, seen: bool, _window: &mut Window) {
+        self.seen.set(seen);
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {

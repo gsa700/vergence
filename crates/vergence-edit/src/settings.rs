@@ -5,7 +5,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::{AreaOptions, Program, Window};
@@ -13,11 +12,11 @@ use vergence_widgets::{AreaOptions, Program, Window};
 use crate::{APP_ID, DocTab, EditWindow, SECTION, ZOOM_MAX, ZOOM_MIN, cmd, is_prose};
 
 /// ~/.config/vergence/desktop.toml and when it last changed.
-pub(crate) fn desktop_text() -> (String, Option<SystemTime>) {
+pub(crate) fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
     // As in effect (the shipped defaults and the machine's under the
     // person's own); the writers here read the person's file alone.
     let p = vergence_widgets::prefs::desktop_path();
-    (vergence_config::effective_text_with(p.as_deref()), vergence_config::modified_with(p.as_deref()))
+    (vergence_config::effective_text_with(p.as_deref()), Some(vergence_config::stamp_with(p.as_deref())))
 }
 
 impl EditWindow {
@@ -117,13 +116,12 @@ impl EditWindow {
 
     fn write_key(&mut self, key: &str, value: Option<&str>) {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return };
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let new = vergence_widgets::prefs::set_key(&text, SECTION, key, value);
-        if new != text {
-            let beside = path.with_extension("toml.new");
-            if std::fs::write(&beside, &new).and_then(|_| std::fs::rename(&beside, &path)).is_ok() {
+        match vergence_config::change_text(&path, |text| Some(vergence_config::set_key(text, SECTION, key, value))) {
+            Ok(Some(_)) => {
                 self.reread();
             }
+            Ok(None) => {}
+            Err(e) => eprintln!("edit: {e}"),
         }
     }
 

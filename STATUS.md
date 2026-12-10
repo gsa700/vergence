@@ -15,11 +15,11 @@ is not tested now (its code paths remain; a port is welcome).
 ## In progress
 
 - **Vergence Remote** (remote milestone 1, for a later release): steps 1
-  to 5 and the first part of step 6 built; paused for AlbumWall and the web.
-  Left: the desk login taking the monitorless session onto the monitors,
-  and full screen for every app (proposed).
+  to 4 and the first part of step 6 built; paused for AlbumWall and the web.
+  Left: clipboard and files (step 5), the desk login taking the monitorless
+  session onto the monitors, and full screen for every app (proposed).
 
-**Since v0.5.0** (lab builds 0.5.1pre1 to pre25, toward the next release):
+**Since v0.5.0** (lab builds 0.5.1pre1 to pre43, toward 0.6.0):
 
 - **Performance** (performance milestone 1, steps 1-3, measured on a
   Raspberry Pi 5 at 4K): the pointer on the display's cursor plane (moving
@@ -84,7 +84,8 @@ is not tested now (its code paths remain; a port is welcome).
 - Fixes: AlbumWall picks up where it was after any session end; a file
   opened from elsewhere goes to the running Navigate as a tab; the lock
   screen goes dark again 30 seconds after waking there; white under a web
-  page while it first draws.
+  page while it first draws; AlbumWalls session file is its owners only,
+  as its list of libraries is.
 
 **v0.5.0 released 2026-12-02**, after a day's soak as the lab build
 0.4.2pre72. Closed since v0.4.1, all in 0.5.0:
@@ -107,6 +108,42 @@ is not tested now (its code paths remain; a port is welcome).
   with ZFS pools.
 - **Brightness** (brightness milestone 1): panels through vdm, external
   screens over DDC/CI, the brightness keys and a Display tile.
+- **A laptop's lid and battery:** a laptop awake with its lid shut and no
+  other screen is put back to sleep, and what woke it (a USB device) cannot
+  again until the lid opens; on the battery, a card at 10 %, one that stays
+  at 7 %, and at 5 % a count of a minute, then a shut down (or sleep, or
+  nothing: `[energy.battery] critical`).
+- **Bluetooth** (steps 1 and 2): Settings > Bluetooth turns the radio on or
+  off, and pairs, connects and forgets devices through BlueZ, a pairing's
+  question asked in the page. Pairing is root's on the system bus (BlueZ's
+  own policy lets any local account pair a keyboard): vdm's helper does it
+  for the people at the machine. Sound to a paired speaker is PipeWire's.
+  Devices that say what they are are listed first, the rest in range kept
+  out of the way. By hand: a speaker, a mouse and a phone (its six digits
+  asked in the page), sound to the speaker with the session locked, and an
+  adapter on USB pulled and put back with the page open.
+- **One way to read and change desktop.toml:** every program finds the
+  person's file in the same place and reads what is in effect (Navigate
+  missed the machine's settings); every change to it, from Settings, an
+  app's settings window or the dock, is made the same way: one at a time,
+  never over a file that could not be read, owner-only. A table's line may
+  carry a comment; a layer that is not used is said so.
+- **At rest while nobody looks:** System Monitor and Disks read nothing
+  while their windows are minimized or the session is locked (the toolkit's
+  `Seen`, for any app that reads on a timer); Settings' VPN page reads again
+  only while a tunnel is up.
+- **VPN** (VPN milestone 1): Settings > VPN keeps WireGuard tunnels, each
+  added from the settings file its server or provider hands out and turned
+  on with a switch. Our own code asks the kernel directly (no wg-quick, so
+  nothing a settings file says is ever run: one that asks for a command is
+  refused). vdm keeps the keys, root's alone; anyone at the machine may turn
+  a tunnel on, an administrator adds or removes one at the prompt. A tunnel
+  for some networks or for everything; the far network's name servers asked
+  first while it is up (where /etc/resolv.conf is a plain file, as with
+  dhcpcd). Not yet: systemd-resolved, a tunnel on by itself away from home,
+  a sign on the dock. By hand: a laptop to a home network's server, from
+  inside that network and from a phone's hotspot outside it, names found
+  through the tunnel.
 - **Security passes** on the web service and on the rest of Vergence:
   Wi-Fi through vdm-wifi, Remote connections asked about at the desk,
   agent grants tied to a key, downloads marked with where they came from.

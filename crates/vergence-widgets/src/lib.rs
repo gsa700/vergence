@@ -170,6 +170,13 @@ pub trait Program {
     /// toolkit already draws no motion then. Native road only.
     fn seen(&mut self, _seen: bool, _window: &mut Window) {}
 
+    /// The settings files (desktop.toml, settings.toml) were written (bus
+    /// v64). The toolkit reads the theme again and builds the view; this is
+    /// for what else the program takes from them. Where
+    /// `vergence_ui::desktop_told()` is false nothing tells, and a program
+    /// that follows the settings looks at them itself.
+    fn desktop_changed(&mut self, _window: &mut Window) {}
+
     /// The toolkit's number for this window, as tab events name another
     /// window of the program (`TabEvent::Join`'s `into`).
     fn opened(&mut self, _id: u32) {}
@@ -613,6 +620,13 @@ impl<P: Program> vergence_ui::App for Host<P> {
     /// Nothing moves in a window that cannot be seen (Mind the battery).
     fn animating(&self) -> bool {
         self.seen && (self.ui.animating() || self.program.animating())
+    }
+
+    fn desktop_changed(&mut self, window: &mut Window) {
+        self.program.desktop_changed(window);
+        // The theme read again and the view built with it.
+        self.stale = true;
+        window.redraw();
     }
 
     fn seen(&mut self, seen: bool, window: &mut Window) {

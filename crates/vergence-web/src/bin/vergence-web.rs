@@ -47,7 +47,7 @@ use vergence_web::{
     bookmarks::Bookmarks,
     certs::{self, Accepteds},
     filters::{Filter, Manager, Store},
-    host::{KeepHost, NoHost, ServerHost, Shown, handle_event},
+    host::{KeepHost, ServerHost, Shown, handle_event},
     page::{Dialog, Download, OptionMenu, Permission},
     protection::{self, Paths, Settings},
     repeat::KeyRepeat,

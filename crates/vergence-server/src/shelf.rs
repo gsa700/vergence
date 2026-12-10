@@ -324,24 +324,16 @@ fn set_place(shelf: &mut toml::Table, screen: Option<&str>, place: Place) {
 }
 
 fn save(change: impl FnOnce(&mut toml::Table)) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let Some(path) = crate::wallpaper::desktop_path() else { return Ok(()) };
-    let mut table: toml::Table = std::fs::read_to_string(&path).ok().and_then(|t| t.parse().ok()).unwrap_or_default();
-    let shelf = table.entry("shelf").or_insert_with(|| toml::Value::Table(Default::default()));
-    let Some(shelf) = shelf.as_table_mut() else { return Ok(()) };
-    change(shelf);
-    let text = toml::to_string(&table).map_err(std::io::Error::other)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let beside = path.with_extension("toml.new");
-    {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&beside)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&beside, &path)
+    // One change, as every writer of desktop.toml makes it (vergence-config).
+    vergence_config::change_table(&path, |table| {
+        let shelf = table.entry("shelf").or_insert_with(|| toml::Value::Table(Default::default()));
+        if let Some(shelf) = shelf.as_table_mut() {
+            change(shelf);
+        }
+    })
+    .map(|_| ())
+    .map_err(std::io::Error::other)
 }
 
 /// A press on the dock that has not been let go: where it began, where the

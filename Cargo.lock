@@ -2200,10 +2200,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-bluetooth"
+version = "0.5.0"
+dependencies = [
+ "vergence-dbus",
+ "vergence-dm",
+]
+
+[[package]]
 name = "vergence-browser"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "png 0.18.1",
+ "vergence-config",
  "vergence-look",
  "vergence-protocol",
  "vergence-scene",
@@ -2273,7 +2282,9 @@ dependencies = [
 name = "vergence-dm"
 version = "0.5.0"
 dependencies = [
+ "vergence-power",
  "vergence-sysinfo",
+ "vergence-wireguard",
 ]
 
 [[package]]
@@ -2520,6 +2531,7 @@ version = "0.5.0"
 dependencies = [
  "image",
  "toml",
+ "vergence-bluetooth",
  "vergence-config",
  "vergence-decode",
  "vergence-dm",
@@ -2572,7 +2584,7 @@ version = "0.5.0"
 
 [[package]]
 name = "vergence-term"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "base64",
  "vergence-actions",
@@ -2632,6 +2644,7 @@ name = "vergence-ui"
 version = "0.5.0"
 dependencies = [
  "vergence-bar",
+ "vergence-config",
  "vergence-look",
  "vergence-protocol",
  "vergence-render",
@@ -2674,6 +2687,10 @@ dependencies = [
  "vergence-types",
  "vergence-ui",
 ]
+
+[[package]]
+name = "vergence-wireguard"
+version = "0.5.0"
 
 [[package]]
 name = "vergence-wl"

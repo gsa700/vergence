@@ -12,6 +12,8 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::message::{self, Message};
@@ -23,7 +25,12 @@ unsafe extern "C" {
 
 pub struct Client {
     sock: UnixStream,
-    serial: u32,
+    /// The last serial given to a message of ours; shared with an
+    /// [`Emitter`], whose signals are numbered in the same line.
+    serial: Arc<AtomicU32>,
+    /// Held while a message is written: one at a time, whole, whether the
+    /// client or its emitter writes.
+    writing: Arc<Mutex<()>>,
     buf: Vec<u8>,
     /// Signals and method calls that came while a reply was awaited.
     queued: VecDeque<Message>,
@@ -93,7 +100,14 @@ impl Client {
             return Err(other(format!("the bus refused: {}", String::from_utf8_lossy(&line).trim())));
         }
         sock.write_all(b"BEGIN\r\n")?;
-        let mut c = Client { sock, serial: 0, buf: Vec::new(), queued: VecDeque::new(), name: String::new() };
+        let mut c = Client {
+            sock,
+            serial: Arc::new(AtomicU32::new(0)),
+            writing: Arc::new(Mutex::new(())),
+            buf: Vec::new(),
+            queued: VecDeque::new(),
+            name: String::new(),
+        };
         let hello = c.call(
             Message::method_call(crate::BUS_NAME, crate::BUS_PATH, crate::BUS_NAME, "Hello", &[]),
             Duration::from_secs(5),
@@ -105,10 +119,19 @@ impl Client {
 
     /// Sends a message (a reply, a signal), numbering it.
     pub fn send(&mut self, mut m: Message) -> io::Result<u32> {
-        self.serial = self.serial.wrapping_add(1).max(1);
-        m.serial = self.serial;
-        self.sock.write_all(&m.serialize())?;
-        Ok(self.serial)
+        write(&self.sock, &self.serial, &self.writing, &mut m)
+    }
+
+    /// A second hand on the connection, for a thread of its own that only
+    /// sends signals: a service then waits on the bus for calls and on its
+    /// program for news without asking either on a timer.
+    pub fn emitter(&self) -> io::Result<Emitter> {
+        Ok(Emitter {
+            sock: self.sock.try_clone()?,
+            serial: self.serial.clone(),
+            writing: self.writing.clone(),
+            name: self.name.clone(),
+        })
     }
 
     /// The next message from the bus, waiting at most `timeout`.
@@ -212,6 +235,19 @@ impl Client {
         }
     }
 
+    /// The next message of any kind, replies and errors among them, waiting at
+    /// most `timeout`: for a client that sends its calls with [`Client::send`]
+    /// and goes on answering calls made to it while their replies are awaited
+    /// (BlueZ asks its caller's agent in the middle of the caller's Pair).
+    /// Such a client does not use [`Client::call`] meanwhile, which would take
+    /// its own reply and let the others go.
+    pub fn next_incoming(&mut self, timeout: Duration) -> io::Result<Option<Message>> {
+        if let Some(m) = self.queued.pop_front() {
+            return Ok(Some(m));
+        }
+        self.read(timeout)
+    }
+
     /// Asks the bus for a well-known name: 1 we own it now, 2 queued, 3 another
     /// owns it (with DO_NOT_QUEUE), 4 we owned it already.
     pub fn request_name(&mut self, name: &str, flags: u32) -> io::Result<u32> {
@@ -250,6 +286,42 @@ impl Client {
     pub fn emit(&mut self, path: &str, interface: &str, member: &str, args: &[Value]) -> io::Result<()> {
         let name = self.name.clone();
         self.send(Message::signal(&name, path, interface, member, args)).map(|_| ())
+    }
+}
+
+/// Numbers a message and writes it whole (nothing of another between).
+fn write(mut sock: &UnixStream, serial: &AtomicU32, writing: &Mutex<()>, m: &mut Message) -> io::Result<u32> {
+    let _one = writing.lock().unwrap_or_else(|e| e.into_inner());
+    // Never 0: taken again if the count comes round to it.
+    let mut n = serial.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    if n == 0 {
+        n = serial.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    }
+    m.serial = n;
+    sock.write_all(&m.serialize())?;
+    Ok(n)
+}
+
+/// A client's connection as a thread that only sends signals holds it
+/// ([`Client::emitter`]).
+pub struct Emitter {
+    sock: UnixStream,
+    serial: Arc<AtomicU32>,
+    writing: Arc<Mutex<()>>,
+    name: String,
+}
+
+impl Emitter {
+    /// Emits a signal, as [`Client::emit`].
+    pub fn emit(&self, path: &str, interface: &str, member: &str, args: &[Value]) -> io::Result<()> {
+        let mut m = Message::signal(&self.name, path, interface, member, args);
+        write(&self.sock, &self.serial, &self.writing, &mut m).map(|_| ())
+    }
+
+    /// Ends the connection: the client waiting on it for a message is told
+    /// it closed.
+    pub fn close(&self) {
+        let _ = self.sock.shutdown(std::net::Shutdown::Both);
     }
 }
 

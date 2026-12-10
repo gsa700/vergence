@@ -40,6 +40,17 @@ pub enum Action {
     /// The asker's own login shell, by its name (LOGIN_SHELLS): the path
     /// is the one /etc/shells lists, never one the program sends.
     LoginShell(String),
+    /// A VPN added from a WireGuard settings file (vpn.rs). The file is read
+    /// as the person who asks and checked whole before the prompt
+    /// ([`Action::with_file`] fills `read`), so the prompt says where the
+    /// tunnel goes and what it carries, and what is kept is what was read
+    /// then, whatever the file holds later.
+    VpnAdd {
+        path: String,
+        read: Option<crate::vpn::Read>,
+    },
+    /// A kept VPN taken down and forgotten, by its name.
+    VpnRemove(String),
 }
 
 /// The login shells Settings > Shell offers: the ones Vergence sets up.
@@ -187,8 +198,25 @@ impl Action {
             }
             ["wallpapers.remove", n] => Ok(Action::WallpapersRemove(collection_arg(n)?)),
             ["login-shell.set", sh] if LOGIN_SHELLS.contains(sh) => Ok(Action::LoginShell(sh.to_string())),
+            ["vpn.add", path] if valid_path(path) => Ok(Action::VpnAdd { path: path.to_string(), read: None }),
+            ["vpn.remove", name] if crate::vpn::name_ok(name) => Ok(Action::VpnRemove(name.to_string())),
             [name, ..] => Err(format!("no such action: {name}")),
             [] => Err("no action".into()),
+        }
+    }
+
+    /// The action with the file it names read and checked, for the one that
+    /// names one to be read before the prompt (a VPN's settings): `read`
+    /// reads a path as the person who asks. Every other action comes back as
+    /// it was. Err: the file could not be read, or is not what it should be.
+    pub fn with_file(self, read: impl FnOnce(&str) -> Result<Vec<u8>, String>) -> Result<Action, String> {
+        match self {
+            Action::VpnAdd { path, read: None } => {
+                let bytes = read(&path).map_err(|_| "the settings file could not be read".to_string())?;
+                let checked = crate::vpn::read(&path, &bytes)?;
+                Ok(Action::VpnAdd { path, read: Some(checked) })
+            }
+            other => Ok(other),
         }
     }
 
@@ -207,6 +235,12 @@ impl Action {
                 crate::collections::installed(*n).is_none().then(|| "that collection is not installed".to_string())
             }
             Action::LoginShell(sh) => login_shell_path(sh).is_none().then(|| format!("{sh} is not installed")),
+            Action::VpnAdd { read: Some(r), .. } => crate::vpn::saved()
+                .contains(&r.name)
+                .then(|| format!("a VPN named {} is kept here already; remove it first", r.name)),
+            Action::VpnRemove(n) => {
+                (!crate::vpn::saved().contains(n)).then(|| format!("no VPN named {n} is kept here"))
+            }
             _ => None,
         }
     }
@@ -259,6 +293,21 @@ impl Action {
             Action::LoginShell(sh) => {
                 format!("Make {sh} your login shell, from your next login")
             }
+            // What the tunnel is comes from the file as vdm read it, never
+            // from the asking program; the path as the login picture's.
+            Action::VpnAdd { path, read } => {
+                let file = shortened(&crate::proto::clean(path), 80);
+                match read {
+                    Some(r) => format!(
+                        "Add the VPN \u{201c}{}\u{201d} {}, from the file \u{201c}{file}\u{201d}. Anyone using this computer can then turn it on",
+                        r.name, r.summary
+                    ),
+                    None => format!("Add a VPN from the file \u{201c}{file}\u{201d}"),
+                }
+            }
+            Action::VpnRemove(n) => {
+                format!("Remove the VPN \u{201c}{n}\u{201d} from this computer, turning it off first")
+            }
         }
     }
 
@@ -272,6 +321,8 @@ impl Action {
             Action::ProcessNice { pid, started, nice } => format!("{} {pid} {started} {nice}", self.name()),
             Action::WallpapersInstall(n) | Action::WallpapersRemove(n) => format!("{} {n}", self.name()),
             Action::LoginShell(sh) => format!("{} {sh}", self.name()),
+            Action::VpnAdd { read: Some(r), .. } => format!("{} {}", self.name(), r.name),
+            Action::VpnRemove(n) => format!("{} {n}", self.name()),
             _ => self.name().to_string(),
         }
     }
@@ -290,6 +341,8 @@ impl Action {
             Action::WallpapersInstall(_) => "wallpapers.install",
             Action::WallpapersRemove(_) => "wallpapers.remove",
             Action::LoginShell(_) => "login-shell.set",
+            Action::VpnAdd { .. } => "vpn.add",
+            Action::VpnRemove(_) => "vpn.remove",
         }
     }
 
@@ -619,6 +672,37 @@ mod tests {
         assert!(process_refused(child.id(), c.started).is_some_and(|w| w.contains("login manager")));
         let _ = child.kill();
         let _ = child.wait();
+        // A VPN: the file is read and checked before anything is asked.
+        let add = Action::parse(&w(&["vpn.add", "/home/a/Lab WG.conf"])).unwrap();
+        assert_eq!(add, Action::VpnAdd { path: "/home/a/Lab WG.conf".into(), read: None });
+        assert!(Action::parse(&w(&["vpn.add", "Lab.conf"])).is_err(), "not a whole path");
+        assert!(Action::parse(&w(&["vpn.add"])).is_err());
+        assert_eq!(Action::parse(&w(&["vpn.remove", "Lab-WG"])), Ok(Action::VpnRemove("Lab-WG".into())));
+        for bad in ["", "../x", "a b", "-x", "a/b"] {
+            assert!(Action::parse(&w(&["vpn.remove", bad])).is_err(), "{bad:?}");
+        }
+        let key = "YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
+        let good = format!(
+            "[Interface]\nPrivateKey = {key}\nAddress = 10.6.210.2/24\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.net:51820\n"
+        );
+        let read = add.clone().with_file(|p| {
+            assert_eq!(p, "/home/a/Lab WG.conf");
+            Ok(good.clone().into_bytes())
+        });
+        let read = read.unwrap();
+        let said = read.describe();
+        assert!(said.contains("\u{201c}Lab-WG\u{201d}") && said.contains("to vpn.example.net:51820"), "{said}");
+        assert!(said.contains("all of this computer's network traffic"), "{said}");
+        assert!(!said.contains(key) && !read.logged().contains(key) && !format!("{read:?}").contains(key));
+        assert_eq!(read.logged(), "vpn.add Lab-WG");
+        // Not readable; not a tunnel's settings; a command inside: refused before any prompt.
+        assert!(add.clone().with_file(|_| Err("no".into())).unwrap_err().contains("could not be read"));
+        assert!(add.clone().with_file(|_| Ok(b"hello".to_vec())).is_err());
+        let hooked = format!("{good}PostUp = sh -c reboot\n").into_bytes();
+        assert!(add.clone().with_file(|_| Ok(hooked)).unwrap_err().contains("command"));
+        // Any other action is as it was, and no file is read for it.
+        assert_eq!(Action::AutologinOff.with_file(|_| panic!("read")), Ok(Action::AutologinOff));
+        assert!(Action::VpnRemove("No-Such-VPN-Here".into()).refused_now().is_some());
         // A name cannot reorder the prompt or close its quotes.
         assert_eq!(shown_name("a\u{202e}b\u{201d} (process 1"), "a\u{FFFD}b\u{FFFD} (process 1");
         assert!(Action::parse(&[]).is_err());

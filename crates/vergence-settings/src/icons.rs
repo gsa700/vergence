@@ -10,6 +10,8 @@ use super::*;
 pub(crate) enum Icon {
     WiFi,
     Network,
+    Bluetooth,
+    Vpn,
     Appearance,
     Fonts,
     Wallpaper,
@@ -37,7 +39,7 @@ impl Icon {
     /// Its square's color (one per kind of page, readable under a white mark).
     fn color(self) -> Color {
         match self {
-            Icon::WiFi | Icon::Network => Color::rgb(0x1e, 0x88, 0xe5),
+            Icon::WiFi | Icon::Network | Icon::Bluetooth | Icon::Vpn => Color::rgb(0x1e, 0x88, 0xe5),
             Icon::Appearance | Icon::Fonts | Icon::Wallpaper => Color::rgb(0x2f, 0x6f, 0xd6),
             Icon::Windows | Icon::Dock | Icon::Apps => Color::rgb(0x5b, 0x5f, 0x6b),
             Icon::Screen => Color::rgb(0x1f, 0x8a, 0x8a),
@@ -75,6 +77,25 @@ pub(crate) fn icon_mark<M: 'static>(icon: Icon) -> Element<M> {
                 line(scene, (10.0, 9.6), (12.6, 11.4));
                 line(scene, (5.0, 9.0), (10.0, 5.8));
                 line(scene, (10.0, 5.8), (15.0, 9.0));
+            }
+            // The rune: a spine, and two points to its right crossing back over it.
+            Icon::Bluetooth => {
+                line(scene, (10.0, 3.6), (10.0, 16.4));
+                line(scene, (10.0, 3.6), (13.4, 7.0));
+                line(scene, (13.4, 7.0), (6.6, 13.0));
+                line(scene, (6.6, 7.0), (13.4, 13.0));
+                line(scene, (13.4, 13.0), (10.0, 16.4));
+            }
+            // A shield: a tunnel that keeps what goes through it private.
+            Icon::Vpn => {
+                line(scene, (5.4, 5.4), (10.0, 3.8));
+                line(scene, (10.0, 3.8), (14.6, 5.4));
+                line(scene, (5.4, 5.4), (5.4, 10.2));
+                line(scene, (14.6, 5.4), (14.6, 10.2));
+                line(scene, (5.4, 10.2), (10.0, 16.2));
+                line(scene, (14.6, 10.2), (10.0, 16.2));
+                line(scene, (7.8, 9.8), (9.4, 11.6));
+                line(scene, (9.4, 11.6), (12.4, 7.8));
             }
             // Three linked boxes.
             Icon::Network => {

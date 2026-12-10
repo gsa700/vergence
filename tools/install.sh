@@ -43,6 +43,9 @@
 #   libexec/vergence/vergence-tls            HTTPS through the system's OpenSSL, confined the same way
 #   libexec/vergence/vdm-wifi                run as root by vdm: wpa_supplicant's control socket with only
 #                                            Vergence's commands passed on, for the wheel group
+#   libexec/vergence/vdm-bluetooth           run as root by vdm: BlueZ asked to pair, connect and forget
+#                                            devices for the people with a session at the machine
+#   /etc/dbus-1/system.d/vergence-bluetooth.conf  Linux only: pairing and the like are root's on the system bus
 #   libexec/vergence/vergence-web            the web service: web views in programs' windows (WebKit, the wpewebkit package, loaded when a page is shown)
 #   libexec/vergence/media-eject             FreeBSD only: the root helper that unmounts a drive
 #                                            under /media (setuid root, group vergence, mode 4750)
@@ -135,12 +138,12 @@ if [ -n "$uninstall" ]; then
     # acpid's handler as it was (the power key's guard taken out).
     [ -z "$destdir" ] && [ -f /etc/acpi/handler.sh.vergence-orig ] && mv -f /etc/acpi/handler.sh.vergence-orig /etc/acpi/handler.sh
     rm -f "$libexec/ups-tile" "$libexec/vtile-demo"
-    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vergence-web" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
+    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vdm-bluetooth" "$libexec/vergence-web" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
     # The service files and hooks it wrote, never a package's (the service's
     # link in /var/service, the person's choice, is left).
     if [ -z "$destdir" ]; then
         for f in /etc/fonts/conf.d/90-vergence-fonts.conf /usr/local/etc/fonts/conf.d/90-vergence-fonts.conf \
-            /etc/zzz.d/suspend/50-vdm /etc/polkit-1/rules.d/50-vergence-drives.rules /etc/polkit-1/rules.d/50-vergence-realtime.rules /etc/modules-load.d/vergence-i2c.conf; do
+            /etc/zzz.d/suspend/50-vdm /etc/polkit-1/rules.d/50-vergence-drives.rules /etc/polkit-1/rules.d/50-vergence-realtime.rules /etc/modules-load.d/vergence-i2c.conf /etc/dbus-1/system.d/vergence-bluetooth.conf; do
             ours "$f" && rm -f "$f"
         done
         [ -f /etc/sv/vdm/run ] && grep -q "$prefix/sbin/vdm" /etc/sv/vdm/run && rm -rf /etc/sv/vdm/run /etc/sv/vdm/log
@@ -348,6 +351,12 @@ install -m 755 "$release/vergence-tls" "$libexec/vergence-tls"
 # only Vergence's commands passed on; vdm runs it as root.
 [ -x "$release/vdm-wifi" ] || { echo "install.sh: $release/vdm-wifi is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vdm-wifi" "$libexec/vdm-wifi"
+# vdm-bluetooth (Bluetooth, step 2): BlueZ asked for the people at the
+# machine; vdm runs it as root. Linux only (BlueZ is Linux's).
+if [ "$(uname -s)" = Linux ]; then
+    [ -x "$release/vdm-bluetooth" ] || { echo "install.sh: $release/vdm-bluetooth is missing; run cargo build --release first" >&2; exit 1; }
+    install -m 755 "$release/vdm-bluetooth" "$libexec/vdm-bluetooth"
+fi
 # The web service (web milestone 2): started by the first program that shows a page.
 [ -x "$release/vergence-web" ] || { echo "install.sh: $release/vergence-web is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-web" "$libexec/vergence-web"
@@ -611,6 +620,22 @@ if [ "$(uname -s)" = Linux ] && [ -z "$destdir" ]; then
     chmod 644 /etc/modules-load.d/vergence-i2c.conf
     modprobe i2c-dev 2>/dev/null || true
     echo "brightness: i2c-dev loads at boot (/etc/modules-load.d/vergence-i2c.conf), for external screens over DDC/CI"
+fi
+# ---- system setup: Bluetooth devices (Bluetooth, step 2) ----
+# BlueZ's own D-Bus policy lets every local account pair devices, one logged
+# in over the network too; ours leaves pairing and the like to root, and
+# vdm-bluetooth does them for the people at the machine. In /etc so that it
+# is read after BlueZ's; the system bus sees the new file by itself, and is
+# told as well.
+if [ "$(uname -s)" = Linux ] && [ -z "$destdir" ] && [ -d /etc/dbus-1/system.d ]; then
+    # The mark that says the file is ours to remove is a comment in the file's
+    # own language, and an XML comment may not hold two dashes together: with
+    # "--uninstall" in it the system bus took the whole file for broken and
+    # used none of it.
+    { echo "<!-- Written by Vergence's tools/install.sh, which removes it again when asked to uninstall. -->"; cat "$here/linux/vergence-bluetooth.conf"; } > /etc/dbus-1/system.d/vergence-bluetooth.conf
+    chmod 644 /etc/dbus-1/system.d/vergence-bluetooth.conf
+    dbus-send --system --type=method_call --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig 2>/dev/null || true
+    echo "bluetooth: pairing and looking for devices are root's on the system bus (/etc/dbus-1/system.d/vergence-bluetooth.conf); Settings goes through vdm"
 fi
 # ---- system setup: Wi-Fi (settings milestone 1, step 4) ----
 # wpa_supplicant is enabled where there is a Wi-Fi card and nothing else
