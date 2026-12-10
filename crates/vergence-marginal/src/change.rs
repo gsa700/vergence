@@ -22,6 +22,10 @@ pub enum Op {
     RemoveFrame,
     /// `data` made the file's front cover, in place of the cover it had.
     EmbedFront,
+    /// `data` saved as a file beside the tracks (cover.jpg, back.jpg), in
+    /// place of the one there. Not a change to a music file: Write saves it
+    /// apart, with its old copy in the backup.
+    WriteFile,
 }
 
 /// How Pending shows a change: `+ add`, `~ change`, `− remove`, always in
@@ -85,6 +89,15 @@ impl Change {
         }
     }
 
+    /// A picture saved beside an album's tracks as `name` (cover.jpg,
+    /// back.jpg): `from` says what is there now (None when nothing is), `to`
+    /// what the new one is, both in words ("1200×1200 · 312 KB").
+    pub fn write_file(path: impl Into<PathBuf>, data: Vec<u8>, from: Option<String>, to: String) -> Change {
+        let path: PathBuf = path.into();
+        let key = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Change { path, op: Op::WriteFile, key, from, to: Some(to), field: None, data: Some(data) }
+    }
+
     pub fn kind(&self) -> Kind {
         match (self.op, &self.from, &self.to) {
             (Op::RemoveFrame, _, _) => Kind::Remove,
@@ -126,6 +139,7 @@ fn apply_flac(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, String> {
             Op::EmbedFront => {
                 embed_front(&mut f, c.data.as_deref().unwrap_or_default())?;
             }
+            Op::WriteFile => return Err("a file beside the tracks is not a change to a music file".into()),
         }
     }
     put_comments(&mut f, comments);

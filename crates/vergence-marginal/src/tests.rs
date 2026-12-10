@@ -311,6 +311,73 @@ fn write_then_undo_gives_back_every_byte() {
 }
 
 #[test]
+fn a_cover_saved_beside_the_tracks_and_undone() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("side");
+    let dir = s.0.join("album");
+    let (track, cover, back) = (dir.join("01.flac"), dir.join("cover.jpg"), dir.join("back.jpg"));
+    fs::write(&track, sample(TAGS)).unwrap();
+    let old_cover = jpeg(3, 900);
+    fs::write(&cover, &old_cover).unwrap();
+    fs::set_permissions(&cover, fs::Permissions::from_mode(0o640)).unwrap();
+    let (new_cover, new_back) = (jpeg(5, 1200), jpeg(6, 800));
+    let changes = vec![
+        Change::write_file(&cover, new_cover.clone(), Some("old".into()), "new".into()),
+        Change::write_file(&back, new_back.clone(), None, "new".into()),
+        Change::embed_front(&track, new_cover.clone()),
+    ];
+    assert_eq!(changes[0].kind(), crate::change::Kind::Change);
+    assert_eq!(changes[1].kind(), crate::change::Kind::Add);
+    let w = write::write(&changes, &s.root());
+    assert!(w.problems.is_empty(), "{:?}", w.problems);
+    let batch = w.batch.unwrap();
+    assert_eq!((batch.files.len(), batch.sides.len()), (1, 2));
+    assert_eq!(fs::read(&cover).unwrap(), new_cover);
+    assert_eq!(fs::read(&back).unwrap(), new_back);
+    assert_eq!(fs::metadata(&cover).unwrap().permissions().mode() & 0o777, 0o640, "keeps its mode");
+    assert!(leftovers(&dir).is_empty());
+
+    let found = latest(&s.root()).unwrap();
+    assert_eq!(found, batch, "the manifest reads back, sides and all");
+    assert!(undo(&found).is_empty());
+    assert_eq!(fs::read(&cover).unwrap(), old_cover, "the old cover is back");
+    assert!(!back.exists(), "a new back.jpg is removed");
+    assert_eq!(latest(&s.root()), None);
+}
+
+#[test]
+fn a_new_side_file_changed_since_is_left_on_undo() {
+    let s = Scratch::new("side-changed");
+    let back = s.0.join("album/back.jpg");
+    let w = write::write(&[Change::write_file(&back, jpeg(2, 500), None, "new".into())], &s.root());
+    let batch = w.batch.unwrap();
+    fs::write(&back, jpeg(4, 600)).unwrap();
+    let problems = undo(&batch);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].1.contains("changed since"));
+    assert!(back.exists(), "someone else's picture is not removed");
+    assert!(latest(&s.root()).is_some(), "kept for a later Undo");
+}
+
+#[test]
+fn only_pictures_by_their_names_are_saved_beside_the_tracks() {
+    let s = Scratch::new("side-refused");
+    let dir = s.0.join("album");
+    let w = write::write(
+        &[
+            Change::write_file(dir.join("notes.txt"), jpeg(1, 100), None, "x".into()),
+            Change::write_file(dir.join("cover.jpg"), b"not a picture".to_vec(), None, "x".into()),
+        ],
+        &s.root(),
+    );
+    assert!(w.batch.is_none());
+    assert_eq!(w.problems.len(), 2, "{:?}", w.problems);
+    std::os::unix::fs::symlink("/etc/hostname", dir.join("back.jpg")).unwrap();
+    let w = write::write(&[Change::write_file(dir.join("back.jpg"), jpeg(1, 100), None, "x".into())], &s.root());
+    assert!(w.problems[0].1.contains("link"), "{:?}", w.problems);
+}
+
+#[test]
 fn undo_refuses_a_file_whose_audio_changed_and_keeps_it_for_later() {
     let s = Scratch::new("reripped");
     let a = s.0.join("album/01.flac");

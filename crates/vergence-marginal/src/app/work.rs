@@ -191,7 +191,7 @@ fn worker(jobs: Receiver<Job>, out: Sender<Event>, waker: Waker) {
                     Some(b) => {
                         let problems = write::undo(&b);
                         let mut folders: Vec<PathBuf> =
-                            b.files.iter().filter_map(|e| e.original.parent().map(Path::to_path_buf)).collect();
+                            b.paths().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
                         folders.sort();
                         folders.dedup();
                         let albums = folders.iter().map(|f| read_album(f, &mut lengths)).collect();

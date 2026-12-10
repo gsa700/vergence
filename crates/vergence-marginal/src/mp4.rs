@@ -401,6 +401,7 @@ pub fn apply(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, Error> {
             // An item is removed whole, as the Avalonia Marginal does.
             Op::RemoveFrame => items.retain(|i| !key_of(i).eq_ignore_ascii_case(&c.key)),
             Op::EmbedFront => embed_front(&mut items, c.data.as_deref().unwrap_or_default())?,
+            Op::WriteFile => return Err("a file beside the tracks is not a change to a music file".into()),
         }
     }
     let d = &m.data;
@@ -604,6 +605,7 @@ pub fn touched(c: &Change) -> Vec<String> {
         Op::SetField => c.field.map(|f| vec![f.mp4.to_string()]).unwrap_or_default(),
         Op::RemoveFrame => vec![c.key.clone()],
         Op::EmbedFront => vec!["covr".into()],
+        Op::WriteFile => Vec::new(),
     }
 }
 

@@ -19,6 +19,12 @@
 //! file on a network share (a rename there is not always atomic, spec §9.6);
 //! a file changed by something else while it was being written.
 //!
+//! A picture beside the tracks (cover.jpg, back.jpg: a [`Change`] with
+//! [`change::Op::WriteFile`]) is saved first: the old one copied into the
+//! backup (a picture is small), the new one written beside it, synced, and
+//! swapped in. Undo puts the old one back, or removes a new one only while it
+//! is still exactly what Marginal wrote.
+//!
 //! The manifest is data from disk: [`latest`] reads it line by line, and one
 //! naming anything a Write could not have produced is not used at all.
 
@@ -51,11 +57,29 @@ pub struct Entry {
     pub pictures: Option<PathBuf>,
 }
 
-/// A write: its backup folder and each file's backup. One Undo takes it all back.
+/// A file a write saved beside the tracks: where the old one is kept (None
+/// when there was none) and the hash of what was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Side {
+    pub path: PathBuf,
+    pub old: Option<PathBuf>,
+    pub sha256: String,
+}
+
+/// A write: its backup folder, each music file's backup and each file saved
+/// beside the tracks. One Undo takes it all back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Batch {
     pub folder: PathBuf,
     pub files: Vec<Entry>,
+    pub sides: Vec<Side>,
+}
+
+impl Batch {
+    /// Every file the write touched, music and beside it.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().map(|e| e.original.as_path()).chain(self.sides.iter().map(|s| s.path.as_path()))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -91,8 +115,11 @@ pub fn write(changes: &[Change], root: &Path) -> Written {
     if changes.is_empty() {
         return out;
     }
+    let (side_changes, music): (Vec<&Change>, Vec<&Change>) =
+        changes.iter().partition(|c| c.op == change::Op::WriteFile);
+    let mut sides_asked: Vec<&Change> = side_changes;
     let mut files: Vec<(&Path, Vec<Change>)> = Vec::new();
-    for c in changes {
+    for c in music {
         match files.iter_mut().find(|(p, _)| *p == c.path.as_path()) {
             Some((_, group)) => group.push(c.clone()),
             None => files.push((&c.path, vec![c.clone()])),
@@ -106,7 +133,15 @@ pub fn write(changes: &[Change], root: &Path) -> Written {
         }
         !on_share
     });
-    if files.is_empty() {
+    sides_asked.retain(|c| {
+        let on_share = c.path.parent().is_some_and(|d| shares.holds(d));
+        if on_share {
+            out.problems
+                .push((name_of(&c.path), "is on a network share: Marginal writes only to local libraries".into()));
+        }
+        !on_share
+    });
+    if files.is_empty() && sides_asked.is_empty() {
         return out;
     }
     let folder = match make_batch_folder(root) {
@@ -116,9 +151,21 @@ pub fn write(changes: &[Change], root: &Path) -> Written {
             return out;
         }
     };
+    let mut sides = Vec::new();
+    for (n, c) in sides_asked.iter().enumerate() {
+        match write_side(c, &folder, &backup_name(n + 1, &c.path)) {
+            Ok(side) => {
+                if let Err(e) = append_manifest(&folder, &side_line(&side)) {
+                    out.problems.push((name_of(&c.path), format!("written, but its Undo could not be saved: {e}")));
+                }
+                sides.push(side);
+            }
+            Err(e) => out.problems.push((name_of(&c.path), e)),
+        }
+    }
     let mut done = Vec::new();
     for (n, (path, group)) in files.iter().enumerate() {
-        match write_one(path, group, &folder, &backup_name(n + 1, path)) {
+        match write_one(path, group, &folder, &backup_name(sides_asked.len() + n + 1, path)) {
             Ok(entry) => {
                 // The manifest is read by Undo: its line is on disk before the next file.
                 if let Err(e) = append_manifest(&folder, &entry_line(&entry)) {
@@ -129,12 +176,108 @@ pub fn write(changes: &[Change], root: &Path) -> Written {
             Err(e) => out.problems.push((name_of(path), e)),
         }
     }
-    if done.is_empty() {
+    if done.is_empty() && sides.is_empty() {
         let _ = fs::remove_dir_all(&folder);
     } else {
-        out.batch = Some(Batch { folder, files: done });
+        out.batch = Some(Batch { folder, files: done, sides });
     }
     out
+}
+
+/// What may be saved beside the tracks: a picture by its name, never a
+/// music file, never a working copy.
+pub fn is_side_file(p: &Path) -> bool {
+    let name = name_of(p).to_ascii_lowercase();
+    p.is_absolute()
+        && p.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+        && matches!(name.as_str(), "cover.jpg" | "back.jpg" | "folder.jpg")
+        && !name.starts_with(TEMP_PREFIX)
+}
+
+fn is_picture(b: &[u8]) -> bool {
+    b.starts_with(&[0xFF, 0xD8, 0xFF]) || b.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// Saves a file beside the tracks: the old one copied into the backup first,
+/// the new one written beside it, read back, and swapped in.
+fn write_side(c: &Change, folder: &Path, name: &str) -> Result<Side, String> {
+    let data = c.data.as_deref().filter(|d| !d.is_empty()).ok_or("nothing to write")?;
+    if !is_side_file(&c.path) {
+        return Err("is not a name Marginal saves beside the tracks".into());
+    }
+    if !is_picture(data) {
+        return Err("the new picture is not a JPEG or a PNG".into());
+    }
+    let old = match fs::symlink_metadata(&c.path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot be read: {e}")),
+        // A link is refused: its target would be copied into the backup and
+        // come back as a plain file on Undo.
+        Ok(_) => {
+            if let Some(p) = write_problem(&c.path) {
+                return Err(p);
+            }
+            let kept = folder.join(format!("{name}.old"));
+            let bytes = fs::read(&c.path).map_err(|e| format!("cannot be read: {e}"))?;
+            put(&kept, &bytes, 0o600).map_err(|e| format!("its backup could not be written: {e}"))?;
+            Some(kept)
+        }
+    };
+    let mode = fs::metadata(&c.path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644);
+    let temp = temp_beside(&c.path);
+    let result = (|| {
+        put(&temp, data, mode).map_err(|e| format!("could not be written: {e}"))?;
+        if fs::read(&temp).map(|b| b == data).ok() != Some(true) {
+            return Err("the written copy did not read back".to_string());
+        }
+        fs::rename(&temp, &c.path).map_err(|e| format!("could not be put in place: {e}"))?;
+        sync_dir(&c.path);
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(e);
+    }
+    Ok(Side { path: c.path.clone(), old, sha256: hex_sha256(data) })
+}
+
+/// Puts back what was beside the tracks: the old file, or no file where
+/// there was none (only while the new one is still what was written).
+fn undo_side(side: &Side) -> Result<(), String> {
+    if let Ok(m) = fs::symlink_metadata(&side.path)
+        && (m.file_type().is_symlink() || !m.is_file())
+    {
+        return Err("is no longer a plain file, so it is left as it is".into());
+    }
+    match &side.old {
+        Some(old) => {
+            let bytes = fs::read(old).map_err(|_| "the backup is gone".to_string())?;
+            let mode = fs::metadata(&side.path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644);
+            let temp = temp_beside(&side.path);
+            let result = (|| {
+                put(&temp, &bytes, mode).map_err(|e| e.to_string())?;
+                fs::rename(&temp, &side.path).map_err(|e| format!("could not be put back: {e}"))?;
+                sync_dir(&side.path);
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&temp);
+            }
+            result
+        }
+        None => match fs::read(&side.path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+            Ok(now) if hex_sha256(&now) != side.sha256 => {
+                Err("it has changed since the write, so it is left as it is".into())
+            }
+            Ok(_) => {
+                fs::remove_file(&side.path).map_err(|e| format!("could not be removed: {e}"))?;
+                sync_dir(&side.path);
+                Ok(())
+            }
+        },
+    }
 }
 
 fn write_one(path: &Path, changes: &[Change], folder: &Path, name: &str) -> Result<Entry, String> {
@@ -228,12 +371,28 @@ pub fn read_batch(dir: &Path) -> Option<Batch> {
     // swapped yet), so it is left out either way.
     lines.pop();
     let mut files = Vec::new();
+    let mut sides = Vec::new();
     for line in lines {
         let line = line.trim_end_matches('\r');
         if line.is_empty() {
             continue;
         }
         let p: Vec<&str> = line.split('\t').collect();
+        if p[0] == SIDE {
+            let ok = p.len() == 4
+                && is_side_file(Path::new(p[1]))
+                && (p[2].is_empty() || in_batch(dir, p[2]))
+                && backup::is_hash(p[3]);
+            if !ok {
+                return None;
+            }
+            sides.push(Side {
+                path: PathBuf::from(p[1]),
+                old: (!p[2].is_empty()).then(|| dir.join(p[2])),
+                sha256: p[3].into(),
+            });
+            continue;
+        }
         let ok = matches!(p.len(), 5 | 6)
             && is_target(Path::new(p[0]))
             && in_batch(dir, p[1])
@@ -253,7 +412,7 @@ pub fn read_batch(dir: &Path) -> Option<Batch> {
             pictures: p.get(5).map(|n| dir.join(n)),
         });
     }
-    (!files.is_empty()).then(|| Batch { folder: dir.to_path_buf(), files })
+    (!files.is_empty() || !sides.is_empty()).then(|| Batch { folder: dir.to_path_buf(), files, sides })
 }
 
 /// Rebuilds every original of `batch` in place: its old head and tail around
@@ -269,10 +428,21 @@ pub fn undo(batch: &Batch) -> Vec<(String, String)> {
             failed.push(entry.clone());
         }
     }
-    let marked = if failed.is_empty() {
+    let mut failed_sides = Vec::new();
+    for side in &batch.sides {
+        if let Err(e) = undo_side(side) {
+            problems.push((name_of(&side.path), e));
+            failed_sides.push(side.clone());
+        }
+    }
+    let marked = if failed.is_empty() && failed_sides.is_empty() {
         fs::rename(batch.folder.join(MANIFEST), batch.folder.join(MANIFEST_UNDONE))
-    } else if failed.len() < batch.files.len() {
-        let text: String = failed.iter().map(|e| entry_line(e) + "\n").collect();
+    } else if failed.len() + failed_sides.len() < batch.files.len() + batch.sides.len() {
+        let text: String = failed_sides
+            .iter()
+            .map(|s| side_line(s) + "\n")
+            .chain(failed.iter().map(|e| entry_line(e) + "\n"))
+            .collect();
         let temp = batch.folder.join(format!("{MANIFEST}.new"));
         put(&temp, text.as_bytes(), 0o600).and_then(|_| fs::rename(&temp, batch.folder.join(MANIFEST)))
     } else {
@@ -344,6 +514,15 @@ fn entry_line(e: &Entry) -> String {
         parts.push(name(p));
     }
     parts.join("\t")
+}
+
+/// A side file's manifest line: `SIDE`, its path, the old copy's name in
+/// the batch (empty when there was none), the hash of what was written.
+const SIDE: &str = "SIDE";
+
+fn side_line(s: &Side) -> String {
+    let old = s.old.as_deref().map(name_of).unwrap_or_default();
+    format!("{SIDE}\t{}\t{old}\t{}", s.path.to_string_lossy(), s.sha256)
 }
 
 fn append_manifest(folder: &Path, line: &str) -> io::Result<()> {

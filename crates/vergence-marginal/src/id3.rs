@@ -525,6 +525,7 @@ pub fn apply(data: &[u8], changes: &[Change]) -> Result<Vec<u8>, Error> {
                 }
             }
             Op::EmbedFront => embed_front(&mut tag.frames, c.data.as_deref().unwrap_or_default(), v)?,
+            Op::WriteFile => return Err("a file beside the tracks is not a change to a music file".into()),
         }
     }
     // The padding takes the difference where it can; else the tag grows,
