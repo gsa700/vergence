@@ -159,6 +159,17 @@ fn decode_file_sized(path: &Path, size: Size) -> Result<Picture, Error> {
     parse(&out).ok_or_else(|| Error::Crashed("a garbled answer".into()))
 }
 
+/// Decodes a picture already read (a cover inside a music file, one just
+/// made) in the helper, shrunk as [`decode_file`] does.
+pub fn decode_data(data: &[u8], at_least: Option<(u32, u32)>) -> Result<Picture, Error> {
+    if data.len() > MAX_FILE {
+        return Err(Error::Refused(format!("the picture is larger than {} MB", MAX_FILE >> 20)));
+    }
+    let args = at_least.map(|(w, h)| vec![format!("--at-least={w}x{h}")]).unwrap_or_default();
+    let out = run(&args, Input::Bytes(data.to_vec()), MAX_PIXEL_BYTES + 64)?;
+    parse(&out).ok_or_else(|| Error::Crashed("a garbled answer".into()))
+}
+
 /// Where the picture for [`make_art`] comes from.
 pub enum ArtFrom<'a> {
     /// A file (cover.jpg, or one chosen).

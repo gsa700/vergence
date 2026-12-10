@@ -121,6 +121,22 @@ pub fn read_track(path: &Path, lengths: &mut dyn Lengths) -> TrackFile {
     TrackFile { path: path.to_path_buf(), seconds, kbps, read, lrc }
 }
 
+/// The front cover's bytes inside a music file, if it has one.
+pub fn front_cover(path: &Path) -> Option<Vec<u8>> {
+    let format = Format::of(path)?;
+    let mut src = FileSource::new(plain_file(path)?);
+    read::front_cover(format, &mut src).ok().flatten()
+}
+
+/// A picture file beside the tracks, read whole if it is a plain file of a
+/// sensible size (64 MB at most).
+pub fn picture_file(path: &Path) -> Option<Vec<u8>> {
+    let mut f = plain_file(path)?;
+    let mut b = Vec::new();
+    (&mut f).take((64 << 20) + 1).read_to_end(&mut b).ok()?;
+    (b.len() <= 64 << 20).then_some(b)
+}
+
 /// The file opened for reading if it is a plain file (never a link, a pipe
 /// or a device: a FIFO named cover.jpg would hang the read).
 fn plain_file(path: &Path) -> Option<File> {

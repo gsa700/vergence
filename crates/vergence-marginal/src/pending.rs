@@ -33,6 +33,22 @@ pub fn pending_value<'a>(pending: &'a [Change], path: &std::path::Path, field: F
     pending.iter().find(|c| c.path == path && c.op == Op::SetField && c.field == Some(field)).map(|c| c.to.as_deref())
 }
 
+/// A picture in words for Pending and the art picker: "1200×1200 JPEG ·
+/// 312 KB".
+pub fn describe_picture(b: &[u8]) -> String {
+    let kind = if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "JPEG"
+    } else if b.starts_with(b"\x89PNG") {
+        "PNG"
+    } else {
+        "picture"
+    };
+    let size = crate::change::image_size(b).map(|(w, h, _)| format!("{w}×{h} ")).unwrap_or_default();
+    let kb = b.len().div_ceil(1024);
+    let amount = if kb >= 1024 { format!("{:.1} MB", kb as f64 / 1024.0) } else { format!("{kb} KB") };
+    format!("{size}{kind} · {amount}")
+}
+
 /// Changes shown together: one field set to one value across files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
@@ -60,7 +76,10 @@ impl Group {
 pub fn groups(pending: &[Change]) -> Vec<Group> {
     let mut out: Vec<Group> = Vec::new();
     for (i, c) in pending.iter().enumerate() {
-        let what = c.field.map_or_else(|| c.key.clone(), |f| f.name.to_string());
+        let what = match c.op {
+            Op::EmbedFront => "Front cover in the files".to_string(),
+            _ => c.field.map_or_else(|| c.key.clone(), |f| f.name.to_string()),
+        };
         let kind = c.kind();
         match out.iter_mut().find(|g| g.what == what && g.to == c.to && g.kind == kind) {
             Some(g) => {

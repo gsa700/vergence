@@ -185,6 +185,20 @@ pub fn read(format: Format, src: &mut dyn Source) -> Result<Track, String> {
     Ok(t)
 }
 
+/// The front cover's bytes inside a file (its first picture when none is
+/// marked front), from the tag area alone: for the art picker to offer what
+/// the files already hold. Not decoded here.
+pub fn front_cover(format: Format, src: &mut dyn Source) -> Result<Option<Vec<u8>>, String> {
+    let size = src.size();
+    let pictures = match format {
+        Format::Flac => flac::Flac::parse(&flac_head(src, size)?)?.pictures(),
+        Format::Mp3 => id3::Mp3::parse(&mp3_head(src, size)?)?.pictures(),
+        Format::M4a => mp4::M4a::parse(&m4a_head(src, size)?)?.pictures(),
+    };
+    let front = |p: &&flac::Picture| p.kind == flac::FRONT || (format == Format::M4a && p.kind == 0);
+    Ok(pictures.iter().find(front).or(pictures.first()).map(|p| flac::repair(&p.data).into_owned()))
+}
+
 fn fill(t: &mut Track, get: impl Fn(Field) -> Option<String>) {
     for f in fields::ALL {
         if let Some(v) = get(f).filter(|v| !v.trim().is_empty()) {

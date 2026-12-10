@@ -12,8 +12,10 @@
 //!
 //! Start reading: `Marginal::view`, then `album_page` and `art_column`.
 
+mod art;
 mod work;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -51,6 +53,7 @@ mod cmd {
     pub const SETTINGS: u32 = 9;
     pub const ABOUT: u32 = 10;
     pub const CLOSE: u32 = 11;
+    pub const FIND_ART: u32 = 12;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +113,7 @@ enum Msg {
     DiscardAll,
     Write,
     Undo,
+    FindArt(art::Slot),
 }
 
 /// What the app keeps between runs (APP-1 to 3), owner-only in the state
@@ -199,6 +203,8 @@ struct Marginal {
     undoable: bool,
     chosen: Arc<std::sync::Mutex<Option<PathBuf>>>,
     prefs_open: Rc<std::cell::Cell<bool>>,
+    /// What the art picker hands back for Pending.
+    picked: Rc<RefCell<Option<Vec<Change>>>>,
     focus_wanted: Option<Option<String>>,
     focus: Option<String>,
 }
@@ -248,6 +254,7 @@ impl Marginal {
             undoable: false,
             chosen: Default::default(),
             prefs_open: Default::default(),
+            picked: Default::default(),
             focus_wanted: None,
             focus: None,
         }
@@ -444,6 +451,23 @@ impl Marginal {
         }
         self.want_art();
         true
+    }
+
+    /// The art picker's changes, into Pending: a picture saved or embedded
+    /// again replaces the one pending for the same file.
+    fn take_picked(&mut self) -> bool {
+        let Some(changes) = self.picked.borrow_mut().take() else { return false };
+        let n = changes.len();
+        self.pending.retain(|p| !changes.iter().any(|c| c.path == p.path && c.op == p.op));
+        self.pending.extend(changes);
+        self.note = Some(format!("Added {n} change{} to Pending", if n == 1 { "" } else { "s" }));
+        true
+    }
+
+    fn open_art(&mut self, slot: art::Slot, window: &mut Window) {
+        let Some(a) = self.current() else { return };
+        let picker = art::ArtPicker::new(a, slot, self.theme(), APP_ID, self.picked.clone());
+        window.open_window(vergence_widgets::window(picker));
     }
 
     fn take_chosen(&mut self) -> bool {
@@ -996,7 +1020,18 @@ impl Marginal {
     /// The pictures beside the tracks (or inside them, when none are), and
     /// the chosen file: what it is, and its own fields to edit.
     fn art_column(&self, t: &Theme) -> Element<Msg> {
-        let mut col: Vec<Element<Msg>> = vec![Self::head("Art", Length::Shrink)];
+        let writable = self.read_only.is_none() && !self.writing;
+        let mut col: Vec<Element<Msg>> = vec![
+            row(vec![
+                Self::head("Art", Length::FILL),
+                button(label("Find art…").size(11.0))
+                    .padding(Padding::hv(2.0, 8.0))
+                    .on_press_if(writable && self.current().is_some(), Msg::FindArt(art::Slot::Front))
+                    .name("Find art"),
+            ])
+            .align(Align::Center)
+            .width(Length::FILL),
+        ];
         let width = ART_COLUMN - 28.0;
         let shown = |art: &Art, words: String, ok: Option<bool>, col: &mut Vec<Element<Msg>>| {
             match self.art.get(art).cloned().flatten() {
@@ -1273,6 +1308,7 @@ impl Program for Marginal {
                 self.write();
             }
             Msg::Undo => self.undo(),
+            Msg::FindArt(slot) => self.open_art(slot, window),
         }
         window.redraw();
     }
@@ -1286,6 +1322,12 @@ impl Program for Marginal {
             sym::ESCAPE if !m.ctrl && !m.alt => self.escape().then_some(true),
             0x2c if ctrl => {
                 self.open_settings(window);
+                Some(true)
+            }
+            _ if m.ctrl && m.shift && !m.alt && !m.logo && letter('a') => {
+                if self.read_only.is_none() && !self.writing {
+                    self.open_art(art::Slot::Front, window);
+                }
                 Some(true)
             }
             _ if ctrl && !m.shift && letter('o') => {
@@ -1341,7 +1383,8 @@ impl Program for Marginal {
     fn woken(&mut self, _window: &mut Window) -> bool {
         let desktop = self.reread_desktop();
         let chosen = self.take_chosen();
-        self.take_mail() || chosen || desktop
+        let picked = self.take_picked();
+        self.take_mail() || chosen || desktop || picked
     }
 
     fn desktop_changed(&mut self, window: &mut Window) {
@@ -1365,6 +1408,8 @@ impl Program for Marginal {
                     .enabled(writable && self.undoable && self.pending.is_empty()),
                 C::own(cmd::DISCARD, "Edit", "Discard pending changes", "").enabled(!self.pending.is_empty()),
                 C::role(cmd::FIND, Role::Find).labeled("Filter albums").enabled(open),
+                C::own(cmd::FIND_ART, "Edit", "Find art…", "Ctrl+Shift+A")
+                    .enabled(writable && self.current().is_some()),
                 C::own(cmd::FIELDS, "View", "Fields", "").checked(!self.raw),
                 C::own(cmd::RAW, "View", "Raw frames", "").checked(self.raw),
                 C::role(cmd::SETTINGS, Role::Settings),
@@ -1393,6 +1438,7 @@ impl Program for Marginal {
                 self.keep();
             }
             cmd::SETTINGS => self.open_settings(window),
+            cmd::FIND_ART => self.open_art(art::Slot::Front, window),
             cmd::ABOUT => self.open_about(window),
             cmd::CLOSE => window.close(),
             _ => {}
