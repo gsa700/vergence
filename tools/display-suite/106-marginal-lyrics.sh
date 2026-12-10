@@ -125,6 +125,11 @@ PY
     check "$(yes_if "grep -q \"couldn't be asked\" '$OUT/tree-find.txt'")" "offline: LRCLIB could not be asked, said so"
     check "$(yes_if "grep -q 'Pending: 1 change in 1 file' '$OUT/tree-find.txt'")" "and nothing else pending"
 
+    # Nothing is written from the Lyrics tab: it sends you to Tags & art to look first.
+    check "$(yes_if "! grep -q 'Write the pending changes' '$OUT/tree-find.txt'")" "no Write on the Lyrics tab"
+    picture "Sung Lines — Marginal" pending >/dev/null
+    press 'button "Review the pending changes on Tags & art"' 0.8
+    check "$(yes_if "tree | grep -q 'button \"Tags & art\" \[selected\]\|Write the pending changes'")" "Review: Tags & art, its Pending and Write"
     press 'button "Write the pending changes"' 0.3
     i=0; while ! tree | grep -q 'Outcome: Written.'; do sleep 0.3; i=$((i + 1)); [ $i -gt 40 ] && break; done
     check "$(yes_if "tree | grep -q 'Outcome: Written.'")" "Write: done"
@@ -159,6 +164,7 @@ PY
     check "$(yes_if "diff -r '$OUT/music-before' '$music' >/dev/null")" "Undo: every byte back, the .lrc removed"
 
     # Where lyrics are written is kept between runs (as the Avalonia Marginal kept it).
+    press 'button "Lyrics"' 0.8
     press 'checkbox "Times in the tag"' 0.6
     kept="$home/.local/state/vergence/marginal/session"
     check "$(yes_if "grep -q 'lyrics_times_in_tag=true' '$kept'")" "the choice kept as it changes"

@@ -943,31 +943,44 @@ impl Marginal {
             radio(l.synced, "Synced").on_press(Msg::Lyr(L::Synced(true))).name("Synced"),
         ])
         .spacing(12.0);
+        // Nothing is written from this tab: what is used waits in Pending, to
+        // be looked at with the album on Tags & art and written there (or not).
         let counted = pending_counts(&self.pending);
-        let write_row = row(vec![
-            label(if counted.0 == 0 {
-                "Nothing pending.".to_string()
-            } else {
-                format!(
-                    "Pending: {} change{} in {} file{}.",
+        let write_row = row(if counted.0 == 0 {
+            vec![label("Nothing pending: Use puts lyrics in Pending; nothing is written until Write on Tags & art.")
+                .size(11.0)
+                .dim()
+                .wrap()
+                .width(Length::FILL)]
+        } else {
+            vec![
+                label(format!(
+                    "Pending: {} change{} in {} file{}, not written yet. Look at them on Tags & art, then Write, or don't.",
                     counted.0,
                     if counted.0 == 1 { "" } else { "s" },
                     counted.1,
                     if counted.1 == 1 { "" } else { "s" }
-                )
-            })
-            .size(11.0)
-            .dim()
-            .elide()
-            .width(Length::FILL),
-            button(label("Write").size(12.0))
-                .padding(Padding::hv(3.0, 12.0))
-                .on_press_if(counted.0 > 0 && self.read_only.is_none() && !self.writing, Msg::Write)
-                .name("Write the pending changes"),
-        ])
+                ))
+                .size(12.0)
+                .weight(600)
+                .wrap()
+                .width(Length::FILL),
+                button(label("Review on Tags & art").size(12.0))
+                    .look(ButtonLook::Accent)
+                    .padding(Padding::hv(3.0, 12.0))
+                    .on_press(Msg::Tab(false))
+                    .name("Review the pending changes on Tags & art"),
+            ]
+        })
         .spacing(8.0)
         .align(Align::Center)
         .width(Length::FILL);
+        // Pending shows as a bar in the accent, so it is not taken for written.
+        let write_row: Element<Msg> = if counted.0 > 0 {
+            panel(write_row).edge(t.accent, 1.0).padding(Padding::hv(6.0, 10.0)).width(Length::FILL)
+        } else {
+            write_row
+        };
         panel(
             column(vec![
                 row(vec![
