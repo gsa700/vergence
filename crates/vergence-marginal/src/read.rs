@@ -92,6 +92,12 @@ impl Track {
         self.values.get(field.name).map(String::as_str)
     }
 
+    /// A field set by hand, for tests elsewhere in the crate.
+    #[cfg(test)]
+    pub(crate) fn set_for_test(&mut self, field: Field, value: &str) {
+        self.values.insert(field.name, value.into());
+    }
+
     /// The file's cover: the picture typed front if it reads as an image,
     /// else the first that does (AlbumWall's rule: many files type their
     /// only cover "other").

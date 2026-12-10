@@ -1,0 +1,1516 @@
+//! Marginal for Vergence: the window (marginal milestone 1, step 4). A
+//! music library's tags, art and lyrics: every album marked clean, fixable
+//! or missing something; each album's fields across its files with the key
+//! each is stored under; the tracks with their checks; the raw frames of any
+//! file; the art beside the tracks and inside them. Edits go to Pending and
+//! nothing is written until Write; Undo takes back a whole write.
+//!
+//! The Avalonia Marginal is the reference for what it shows and how it is
+//! laid out (library | album | art); docs/app-spec.md is what it keeps to.
+//! The engine (reading, the checks, Write and Undo) is this crate's library;
+//! the window's long work runs in work.rs.
+//!
+//! Start reading: `Marginal::view`, then `album_page` and `art_column`.
+
+mod work;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use vergence_marginal::album::{Album, Tone};
+use vergence_marginal::change::Change;
+use vergence_marginal::fields::{self, Field};
+use vergence_marginal::read::Lyrics;
+use vergence_marginal::{pending, write};
+use vergence_scene::Image;
+use vergence_ui::{AppCommand as C, BarStyle, Role};
+use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
+use vergence_widgets::{
+    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, column, field, grid,
+    label, panel, picture, row, rule, scroll, space, vrule,
+};
+use work::{Art, Event, Work};
+
+const APP_ID: &str = "vergence-marginal";
+const SECTION: &str = "[marginal]";
+const SIDEBAR: f32 = 260.0;
+const ART_COLUMN: f32 = 300.0;
+const ROW_H: f32 = 46.0;
+
+mod cmd {
+    pub const OPEN: u32 = 1;
+    pub const REREAD: u32 = 2;
+    pub const WRITE: u32 = 3;
+    pub const UNDO: u32 = 4;
+    pub const DISCARD: u32 = 5;
+    pub const FIELDS: u32 = 6;
+    pub const RAW: u32 = 7;
+    pub const FIND: u32 = 8;
+    pub const SETTINGS: u32 = 9;
+    pub const ABOUT: u32 = 10;
+    pub const CLOSE: u32 = 11;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Show {
+    All,
+    Flac,
+    Mp3,
+    M4a,
+    NeedsWork,
+}
+
+impl Show {
+    const ALL: [Show; 5] = [Show::All, Show::Flac, Show::Mp3, Show::M4a, Show::NeedsWork];
+    fn words(self) -> &'static str {
+        match self {
+            Show::All => "All",
+            Show::Flac => "FLAC",
+            Show::Mp3 => "MP3",
+            Show::M4a => "M4A",
+            Show::NeedsWork => "Needs work",
+        }
+    }
+    fn takes(self, a: &Album) -> bool {
+        match self {
+            Show::All => true,
+            Show::Flac | Show::Mp3 | Show::M4a => a.formats().contains(self.words()),
+            Show::NeedsWork => matches!(a.status(), Tone::Fixable | Tone::Missing),
+        }
+    }
+}
+
+/// One line of the library list: title, artist and year, formats, the
+/// summary, its tone, whether it is the open album, and its folder.
+type LibraryRow = (String, String, String, String, Tone, bool, PathBuf);
+
+/// What is being typed into: an album-wide field, or one of the chosen file's.
+#[derive(Debug, Clone, PartialEq)]
+struct Editing {
+    field: Field,
+    /// None: every file of the album.
+    track: Option<PathBuf>,
+    text: String,
+}
+
+#[derive(Debug, Clone)]
+enum Msg {
+    Open,
+    Filter(String),
+    Show(Show),
+    Pick(PathBuf),
+    Track(usize),
+    Raw(bool),
+    Edit(Field, Option<PathBuf>),
+    Typed(String),
+    Commit,
+    Discard(usize),
+    DiscardAll,
+    Write,
+    Undo,
+}
+
+/// What the app keeps between runs (APP-1 to 3), owner-only in the state
+/// folder: its window token, the library, and, only while a session ends or
+/// after a crash, the album that was open.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Kept {
+    token: String,
+    root: Option<PathBuf>,
+    album: Option<PathBuf>,
+    raw: bool,
+    /// Still open when last written: a crash or a logout, so the album comes back.
+    open: bool,
+}
+
+fn kept_path() -> Option<PathBuf> {
+    vergence_widgets::session::state_dir().map(|d| d.join("marginal/session"))
+}
+
+impl Kept {
+    fn load() -> Kept {
+        let Some(text) = kept_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return Kept::default() };
+        let mut k = Kept::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            match key {
+                "token" => k.token = value.into(),
+                "root" if !value.is_empty() => k.root = Some(value.into()),
+                "album" if !value.is_empty() => k.album = Some(value.into()),
+                "raw" => k.raw = value == "true",
+                "open" => k.open = value == "true",
+                _ => {}
+            }
+        }
+        k
+    }
+
+    fn save(&self) {
+        let Some(path) = kept_path() else { return };
+        let line = |p: &Option<PathBuf>| {
+            // A path with a line break in it is not kept (it would split the file).
+            p.as_ref().map(|p| p.to_string_lossy().into_owned()).filter(|s| !s.contains('\n')).unwrap_or_default()
+        };
+        let text = format!(
+            "token={}\nroot={}\nalbum={}\nraw={}\nopen={}\n",
+            self.token,
+            line(&self.root),
+            line(&self.album),
+            self.raw,
+            self.open
+        );
+        if let Err(e) = vergence_widgets::session::write_private(&path, &text) {
+            eprintln!("{APP_ID}: the session could not be kept: {e}");
+        }
+    }
+}
+
+struct Marginal {
+    desktop: String,
+    stamp: Option<vergence_config::Stamp>,
+    waker: Option<Waker>,
+    work: Option<Work>,
+    kept: Kept,
+    /// A folder named on the command line: opened whatever the setting says.
+    asked: bool,
+    ending: Option<std::time::Instant>,
+    /// The library being shown, its albums in library order.
+    albums: Vec<Album>,
+    generation: u64,
+    /// Albums listed and read so far; None once read whole.
+    reading: Option<(usize, usize)>,
+    /// Why Write is off for this library (a network share).
+    read_only: Option<String>,
+    filter: String,
+    show: Show,
+    album: Option<PathBuf>,
+    track: usize,
+    raw: bool,
+    editing: Option<Editing>,
+    pending: Vec<Change>,
+    /// A write or undo is under way.
+    writing: bool,
+    /// The last outcome to say: a write's problems, an undo done.
+    note: Option<String>,
+    art: HashMap<Art, Option<Arc<Image>>>,
+    backups: (u64, usize),
+    undoable: bool,
+    chosen: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    prefs_open: Rc<std::cell::Cell<bool>>,
+    focus_wanted: Option<Option<String>>,
+    focus: Option<String>,
+}
+
+fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
+    let path = vergence_widgets::prefs::desktop_path();
+    (vergence_config::effective_text_with(path.as_deref()), path.map(|p| vergence_config::stamp_with(Some(&p))))
+}
+
+impl Marginal {
+    fn new(root: Option<PathBuf>) -> Marginal {
+        let (desktop, stamp) = desktop_text();
+        let mut kept = Kept::load();
+        let restoring = kept.open && vergence_widgets::session::restore();
+        if !restoring {
+            kept.album = None;
+            kept.raw = false;
+        }
+        let asked = root.is_some();
+        if asked {
+            kept.root = root;
+            kept.album = None;
+        }
+        Marginal {
+            desktop,
+            stamp,
+            waker: None,
+            work: None,
+            raw: kept.raw,
+            album: kept.album.clone(),
+            kept,
+            asked,
+            ending: None,
+            albums: Vec::new(),
+            generation: 0,
+            reading: None,
+            read_only: None,
+            filter: String::new(),
+            show: Show::All,
+            track: 0,
+            editing: None,
+            pending: Vec::new(),
+            writing: false,
+            note: None,
+            art: HashMap::new(),
+            backups: (0, 0),
+            undoable: false,
+            chosen: Default::default(),
+            prefs_open: Default::default(),
+            focus_wanted: None,
+            focus: None,
+        }
+    }
+
+    fn reopen_last(&self) -> bool {
+        vergence_ui::table_value(&self.desktop, SECTION, "reopen").as_deref() != Some("false")
+    }
+
+    /// Reads the library at `root`, the one shown until now put away.
+    fn open_library(&mut self, root: PathBuf) {
+        self.read_only = write::on_network_share(&root)
+            .then(|| "This library is on a network share, so it opens read only: a rename there is not always safe. Copy the edits from a local library.".to_string());
+        self.albums.clear();
+        self.pending.clear();
+        self.editing = None;
+        self.note = None;
+        self.art.clear();
+        if self.kept.root.as_ref() != Some(&root) {
+            self.album = None;
+        }
+        self.kept.root = Some(root.clone());
+        self.keep();
+        if let Some(w) = &self.work {
+            self.generation = w.read(&root);
+            self.reading = Some((0, 0));
+        }
+    }
+
+    fn keep(&mut self) {
+        self.kept.album = self.album.clone();
+        self.kept.raw = self.raw;
+        self.kept.open = true;
+        self.kept.save();
+    }
+
+    fn choose_folder(&mut self, window: &mut Window) {
+        let chosen = self.chosen.clone();
+        let waker = self.waker.clone();
+        let d = vergence_widgets::filedialog::FileDialog::choose_folder(
+            APP_ID,
+            "Open a music folder",
+            self.theme(),
+            move |paths| {
+                if let Some(p) = paths.into_iter().next() {
+                    *chosen.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+                    if let Some(w) = &waker {
+                        w.wake();
+                    }
+                }
+            },
+        );
+        window.open_window(vergence_widgets::window(d));
+    }
+
+    fn open_settings(&mut self, window: &mut Window) {
+        if self.prefs_open.get() {
+            return;
+        }
+        let waker = self.waker.clone();
+        let prefs = Prefs::new("Marginal", APP_ID, SECTION, false, Box::new(MarginalRows), self.prefs_open.clone())
+            .on_write(move || {
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            });
+        window.open_window(vergence_widgets::window(prefs));
+    }
+
+    fn open_about(&self, window: &mut Window) {
+        let about = vergence_widgets::about::About::new(
+            APP_ID,
+            "Marginal for Vergence",
+            env!("CARGO_PKG_VERSION"),
+            "Notes in the margins of your music library: the tags, cover art and lyrics of FLAC, MP3 and M4A files, written safely.",
+            self.theme(),
+        );
+        window.open_window(vergence_widgets::window(about));
+    }
+
+    fn reread_desktop(&mut self) -> bool {
+        let (text, stamp) = desktop_text();
+        if stamp == self.stamp {
+            return false;
+        }
+        (self.desktop, self.stamp) = (text, stamp);
+        true
+    }
+
+    fn current(&self) -> Option<&Album> {
+        let a = self.album.as_ref()?;
+        self.albums.iter().find(|x| &x.folder == a)
+    }
+
+    fn shown_albums(&self) -> Vec<usize> {
+        let words = self.filter.trim().to_lowercase();
+        (0..self.albums.len())
+            .filter(|&i| {
+                let a = &self.albums[i];
+                self.show.takes(a)
+                    && (words.is_empty()
+                        || a.title().to_lowercase().contains(&words)
+                        || a.artist().to_lowercase().contains(&words))
+            })
+            .collect()
+    }
+
+    /// The pictures this album shows, asked of the worker once each.
+    fn want_art(&mut self) {
+        let Some(a) = self.current() else { return };
+        let mut wanted = Vec::new();
+        for img in [&a.cover, &a.back].into_iter().flatten() {
+            wanted.push(Art::File(a.folder.join(&img.name)));
+        }
+        if a.cover.is_none()
+            && let Some(t) = a.tracks.iter().find(|t| t.tags().and_then(|g| g.cover()).is_some())
+        {
+            wanted.push(Art::Embedded(t.path.clone()));
+        }
+        for w in wanted {
+            if !self.art.contains_key(&w) {
+                self.art.insert(w.clone(), None);
+                if let Some(work) = &self.work {
+                    work.art(w);
+                }
+            }
+        }
+    }
+
+    fn take_mail(&mut self) -> bool {
+        let Some(work) = &self.work else { return false };
+        let mail: Vec<Event> = work.mail().collect();
+        if mail.is_empty() {
+            return false;
+        }
+        for e in mail {
+            match e {
+                Event::Listed { generation, total } if generation == self.generation => {
+                    self.reading = Some((0, total));
+                }
+                Event::Album { generation, album } if generation == self.generation => {
+                    let at = self.albums.partition_point(|x| x.sort_key() <= album.sort_key());
+                    self.albums.insert(at, *album);
+                    if let Some((done, total)) = &mut self.reading {
+                        *done += 1;
+                        *total = (*total).max(*done);
+                    }
+                }
+                Event::Read { generation } if generation == self.generation => {
+                    self.reading = None;
+                    if self.album.is_none() {
+                        self.album = self.shown_albums().first().map(|&i| self.albums[i].folder.clone());
+                    }
+                }
+                Event::Art { art, image } => {
+                    self.art.insert(art, image);
+                }
+                Event::Written { undo, problems, albums } => {
+                    self.writing = false;
+                    for a in albums {
+                        if let Some(slot) = self.albums.iter_mut().find(|x| x.folder == a.folder) {
+                            *slot = a;
+                        }
+                    }
+                    self.art.clear();
+                    self.note = Some(if problems.is_empty() {
+                        if undo {
+                            "Undone: every file is as it was before that write.".into()
+                        } else {
+                            "Written.".into()
+                        }
+                    } else {
+                        let list: Vec<String> = problems.iter().map(|(f, why)| format!("{f}: {why}")).collect();
+                        format!(
+                            "{} for {} file{}, which {} as {} was: {}",
+                            if undo { "Undo did not finish" } else { "Not written" },
+                            problems.len(),
+                            if problems.len() == 1 { "" } else { "s" },
+                            if problems.len() == 1 { "is left" } else { "are left" },
+                            if problems.len() == 1 { "it" } else { "they" },
+                            list.join("; ")
+                        )
+                    });
+                    if let Some(w) = &self.work {
+                        w.backups();
+                    }
+                }
+                Event::Backups { bytes, writes, undoable } => {
+                    self.backups = (bytes, writes);
+                    self.undoable = undoable;
+                }
+                _ => {}
+            }
+        }
+        self.want_art();
+        true
+    }
+
+    fn take_chosen(&mut self) -> bool {
+        let Some(folder) = self.chosen.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
+        self.open_library(folder);
+        true
+    }
+
+    fn commit(&mut self) {
+        let Some(e) = self.editing.take() else { return };
+        let Some(a) = self.albums.iter().find(|x| Some(&x.folder) == self.album.as_ref()) else { return };
+        let tracks: Vec<&vergence_marginal::album::TrackFile> = match &e.track {
+            Some(p) => a.tracks.iter().filter(|t| &t.path == p).collect(),
+            None => a.tracks.iter().collect(),
+        };
+        pending::edit_field(&mut self.pending, &tracks, e.field, Some(e.text));
+        self.note = None;
+    }
+
+    fn write(&mut self) {
+        if self.pending.is_empty() || self.writing || self.read_only.is_some() {
+            return;
+        }
+        if let Some(w) = &self.work {
+            self.writing = true;
+            self.note = Some("Writing…".into());
+            w.write(std::mem::take(&mut self.pending));
+        }
+    }
+
+    fn undo(&mut self) {
+        if !self.undoable || self.writing || self.read_only.is_some() {
+            return;
+        }
+        if let Some(w) = &self.work {
+            self.writing = true;
+            self.note = Some("Undoing the last write…".into());
+            w.undo();
+        }
+    }
+
+    fn escape(&mut self) -> bool {
+        if self.editing.take().is_some() {
+            return true;
+        }
+        if !self.filter.is_empty() && self.focus.as_deref() == Some("Filter albums") {
+            self.filter.clear();
+            return true;
+        }
+        false
+    }
+
+    // ---- the view ---------------------------------------------------------------
+
+    fn library_list(&self, t: &Theme) -> Element<Msg> {
+        let shown = self.shown_albums();
+        let (clean, fixable, missing) = self.albums.iter().fold((0, 0, 0), |n, a| match a.status() {
+            Tone::Clean | Tone::Note => (n.0 + 1, n.1, n.2),
+            Tone::Fixable => (n.0, n.1 + 1, n.2),
+            Tone::Missing => (n.0, n.1, n.2 + 1),
+        });
+        let count = match self.reading {
+            Some((done, total)) if total > 0 => format!("reading {done} of {total}"),
+            Some(_) => "reading…".into(),
+            None => format!("{} album{}", self.albums.len(), if self.albums.len() == 1 { "" } else { "s" }),
+        };
+        let chips: Vec<Element<Msg>> = Show::ALL
+            .iter()
+            .map(|&s| {
+                button(label(s.words()).size(11.0))
+                    .look(if self.show == s { ButtonLook::Chosen } else { ButtonLook::Normal })
+                    .padding(Padding::hv(2.0, 8.0))
+                    .on_press(Msg::Show(s))
+                    .name(format!("Show {}", s.words()))
+            })
+            .collect();
+        let rows: Rc<Vec<LibraryRow>> = Rc::new(
+            shown
+                .iter()
+                .map(|&i| {
+                    let a = &self.albums[i];
+                    let sub = if a.year().is_empty() {
+                        a.artist().to_string()
+                    } else {
+                        format!("{} · {}", a.artist(), a.year())
+                    };
+                    (
+                        a.title(),
+                        sub,
+                        a.formats(),
+                        a.summary(),
+                        a.status(),
+                        Some(&a.folder) == self.album.as_ref(),
+                        a.folder.clone(),
+                    )
+                })
+                .collect(),
+        );
+        let accent = t.accent;
+        let list_rows = rows.clone();
+        let list = grid(
+            rows.len(),
+            |w| (1, w, ROW_H),
+            0.0,
+            2.0,
+            move |i, _| {
+                let (title, sub, formats, summary, tone, here, folder) = list_rows[i].clone();
+                let soft = |l: Element<Msg>| if here { l } else { l.dim() };
+                let mark = label(summary.clone()).size(11.0).align(Align::End);
+                let mark = match tone {
+                    _ if here => mark,
+                    Tone::Missing => mark.color(accent).weight(700),
+                    Tone::Fixable => mark.color(accent),
+                    _ => mark.dim(),
+                };
+                button(
+                    row(vec![
+                        column(vec![label(title.clone()).elide(), soft(label(sub).size(11.0).elide())])
+                            .spacing(1.0)
+                            .width(Length::FILL),
+                        column(vec![soft(label(formats).size(10.0).align(Align::End)), mark])
+                            .spacing(2.0)
+                            .align(Align::End),
+                    ])
+                    .spacing(8.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                )
+                .look(if here { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .padding(Padding::hv(5.0, 10.0))
+                .width(Length::FILL)
+                .height(Length::Fixed(ROW_H))
+                .on_press(Msg::Pick(folder))
+                .name(format!("{title}, {summary}"))
+            },
+        );
+        let mut top = vec![
+            row(vec![label("Library").size(11.0).dim().weight(600).width(Length::FILL), label(count).size(11.0).dim()])
+                .width(Length::FILL),
+            field(self.filter.clone(), Msg::Filter)
+                .placeholder("Filter by artist or album")
+                .search()
+                .name("Filter albums")
+                .width(Length::FILL),
+            row(chips).spacing(4.0),
+        ];
+        if !self.albums.is_empty() {
+            top.push(label(format!("{clean} clean · {fixable} fixable · {missing} missing")).size(11.0).dim());
+        }
+        let body: Element<Msg> = if self.kept.root.is_none() {
+            column(vec![
+                label("Open a folder of music to see what its files hold.").dim().wrap().width(Length::FILL),
+                button(label("Open folder…")).look(ButtonLook::Accent).on_press(Msg::Open).name("Open folder"),
+            ])
+            .spacing(10.0)
+            .width(Length::FILL)
+        } else if rows.is_empty() && self.reading.is_none() {
+            label(if self.albums.is_empty() { "No music files in this folder." } else { "No album matches." })
+                .dim()
+                .wrap()
+                .width(Length::FILL)
+        } else {
+            scroll(list).name("Library")
+        };
+        panel(column(vec![column(top).spacing(8.0).width(Length::FILL), body]).spacing(10.0).width(Length::FILL))
+            .color(t.sidebar)
+            .padding(Padding { top: 8.0 + t.top, bottom: 10.0, left: 10.0, right: 10.0 })
+            .radius(0.0)
+            .width(Length::Fixed(SIDEBAR))
+            .height(Length::FILL)
+    }
+
+    fn card(t: &Theme, heading: Vec<Element<Msg>>, rows: Vec<Element<Msg>>) -> Element<Msg> {
+        let mut inner = vec![
+            panel(row(heading).spacing(12.0).width(Length::FILL)).padding(Padding::hv(7.0, 12.0)).width(Length::FILL),
+        ];
+        for r in rows {
+            inner.push(rule());
+            inner.push(r);
+        }
+        panel(column(inner).width(Length::FILL)).color(t.card).radius(8.0).padding(1.0).width(Length::FILL)
+    }
+
+    fn head(words: &str, width: Length) -> Element<Msg> {
+        label(words).size(11.0).dim().weight(600).width(width)
+    }
+
+    /// An album-wide field: its value across the files (or how many values
+    /// it has), the pending value if any, and the key it is stored under.
+    fn field_row(&self, a: &Album, f: Field) -> Element<Msg> {
+        let s = a.summary_of(f);
+        let n = a.tracks.len();
+        let pending_to: Vec<Option<&str>> =
+            a.tracks.iter().filter_map(|tr| pending::pending_value(&self.pending, &tr.path, f)).collect();
+        let editing = self.editing.as_ref().filter(|e| e.field == f && e.track.is_none());
+        let value: Element<Msg> = if let Some(e) = editing {
+            field(e.text.clone(), Msg::Typed).name(format!("New {}", f.name)).on_submit(Msg::Commit).width(Length::FILL)
+        } else {
+            let (words, dim) = match (pending_to.first(), s) {
+                (Some(to), _) => (format!("{} (pending)", to.unwrap_or("removed")), false),
+                (None, Some(s)) if s.values.len() > 1 => (
+                    format!(
+                        "{} values: {}",
+                        s.values.len(),
+                        s.values.iter().map(|v| v.0.as_str()).collect::<Vec<_>>().join(" / ")
+                    ),
+                    false,
+                ),
+                (None, Some(s)) if s.values.len() == 1 && s.missing > 0 => {
+                    (format!("{} (on {} of {n} files)", s.values[0].0, s.values[0].1), false)
+                }
+                (None, Some(s)) => match s.common() {
+                    Some(v) => (v.to_string(), false),
+                    None => ("—".into(), true),
+                },
+                (None, None) => ("—".into(), true),
+            };
+            let l = label(words.clone()).elide().width(Length::FILL);
+            let l = if dim { l.dim() } else { l };
+            let editable = self.read_only.is_none() && !self.writing;
+            button(l)
+                .look(ButtonLook::Plain)
+                .padding(Padding::hv(2.0, 4.0))
+                .width(Length::FILL)
+                .on_press_if(editable, Msg::Edit(f, None))
+                .name(format!("{}: {words}", f.name))
+        };
+        let stored =
+            a.tracks.iter().filter_map(|t| t.tags()?.format).map(|fm| fm.key(f)).fold(Vec::new(), |mut v, k| {
+                if !v.contains(&k) {
+                    v.push(k);
+                }
+                v
+            });
+        panel(
+            row(vec![
+                label(f.name).width(Length::Fixed(170.0)),
+                value,
+                label(stored.join(" · ")).size(11.0).dim().elide().width(Length::Fixed(190.0)),
+            ])
+            .spacing(12.0)
+            .align(Align::Center)
+            .width(Length::FILL),
+        )
+        .padding(Padding::hv(3.0, 8.0))
+        .width(Length::FILL)
+    }
+
+    fn tracks_card(&self, t: &Theme, a: &Album) -> Element<Msg> {
+        let heading = vec![
+            Self::head("#", Length::Fixed(28.0)),
+            Self::head("Title", Length::FILL),
+            Self::head("Time", Length::Fixed(44.0)),
+            Self::head("Tags", Length::Fixed(90.0)),
+            Self::head("Art", Length::Fixed(70.0)),
+            Self::head("Lyrics", Length::Fixed(52.0)),
+            Self::head("Check", Length::Fixed(130.0)),
+        ];
+        let rows = a
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, tr)| {
+                let here = i == self.track;
+                let soft = |l: Element<Msg>| if here { l } else { l.dim() };
+                let name = tr.name();
+                let checks: Vec<&str> = a
+                    .checks
+                    .iter()
+                    .filter(|c| c.track.as_deref() == Some(name.as_str()))
+                    .map(|c| c.text.as_str())
+                    .collect();
+                let check = if tr.read.is_err() {
+                    "unreadable".to_string()
+                } else if checks.is_empty() {
+                    "clean".into()
+                } else {
+                    checks.join(", ")
+                };
+                let title = tr.get(fields::TITLE).map_or_else(|| name.clone(), str::to_string);
+                let number =
+                    tr.get(fields::TRACK).map(|n| n.split('/').next().unwrap_or(n).to_string()).unwrap_or_default();
+                let art = tr
+                    .tags()
+                    .and_then(|g| g.cover())
+                    .and_then(|c| c.size)
+                    .map_or("none".into(), |(w, h)| format!("{w}×{h}"));
+                let lyrics = match tr.lyrics() {
+                    Lyrics::None => "none",
+                    Lyrics::Plain => "plain",
+                    Lyrics::Synced => "synced",
+                };
+                let mark = label(check.clone()).size(11.0).elide().width(Length::Fixed(130.0));
+                let mark = if check == "clean" || here { soft(mark) } else { mark.color(t.accent) };
+                button(
+                    row(vec![
+                        soft(label(number).width(Length::Fixed(28.0))),
+                        label(title.clone()).elide().width(Length::FILL),
+                        soft(label(clock(tr.seconds)).size(12.0).width(Length::Fixed(44.0))),
+                        soft(
+                            label(tr.tags().map(|g| g.tags.clone()).unwrap_or_default())
+                                .size(11.0)
+                                .elide()
+                                .width(Length::Fixed(90.0)),
+                        ),
+                        soft(label(art).size(11.0).width(Length::Fixed(70.0))),
+                        soft(label(lyrics).size(11.0).width(Length::Fixed(52.0))),
+                        mark,
+                    ])
+                    .spacing(12.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                )
+                .look(if here { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .padding(Padding::hv(4.0, 8.0))
+                .width(Length::FILL)
+                .on_press(Msg::Track(i))
+                .name(format!("Track {}: {title}, {check}", i + 1))
+            })
+            .collect();
+        Self::card(t, heading, rows)
+    }
+
+    fn raw_card(&self, t: &Theme, a: &Album) -> Element<Msg> {
+        let Some(tr) = a.tracks.get(self.track) else { return space() };
+        let heading =
+            vec![Self::head("Key", Length::Fixed(220.0)), Self::head(&format!("Value in {}", tr.name()), Length::FILL)];
+        let rows: Vec<Element<Msg>> = match &tr.read {
+            Err(why) => vec![
+                panel(label(format!("Not read: {why}")).wrap().width(Length::FILL)).padding(8.0).width(Length::FILL),
+            ],
+            Ok(g) => g
+                .raw
+                .iter()
+                .map(|r| {
+                    let value = r.value.lines().next().unwrap_or("").to_string();
+                    let more = if r.value.lines().count() > 1 { " …" } else { "" };
+                    let key = label(r.key.clone()).size(12.0).elide().width(Length::Fixed(220.0));
+                    let mut cells = vec![
+                        if r.junk { key.dim() } else { key },
+                        label(format!("{value}{more}")).elide().width(Length::FILL),
+                    ];
+                    if r.junk {
+                        cells.push(label("junk").size(11.0).dim());
+                    }
+                    panel(row(cells).spacing(12.0).align(Align::Center).width(Length::FILL))
+                        .padding(Padding::hv(4.0, 12.0))
+                        .width(Length::FILL)
+                        .name(format!("{} = {value}", r.key))
+                })
+                .collect(),
+        };
+        let mut rows = rows;
+        if let Ok(g) = &tr.read
+            && let Some(why) = &g.read_only
+        {
+            rows.insert(
+                0,
+                panel(label(format!("Read only: {why}.")).wrap().dim().width(Length::FILL))
+                    .padding(8.0)
+                    .width(Length::FILL),
+            );
+        }
+        Self::card(t, heading, rows)
+    }
+
+    fn pending_card(&self, t: &Theme) -> Option<Element<Msg>> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let groups = pending::groups(&self.pending);
+        let files: std::collections::BTreeSet<&Path> = self.pending.iter().map(|c| c.path.as_path()).collect();
+        let heading = vec![
+            label(format!(
+                "Pending: {} change{} to {} file{}",
+                self.pending.len(),
+                if self.pending.len() == 1 { "" } else { "s" },
+                files.len(),
+                if files.len() == 1 { "" } else { "s" }
+            ))
+            .weight(600)
+            .width(Length::FILL),
+            button(label("Discard all")).on_press(Msg::DiscardAll).name("Discard all pending changes"),
+            button(label("Write"))
+                .look(ButtonLook::Accent)
+                .on_press_if(self.read_only.is_none() && !self.writing, Msg::Write)
+                .name("Write the pending changes"),
+        ];
+        let rows = groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let from = if g.from.is_empty() { String::new() } else { format!("{} → ", g.from.join(" / ")) };
+                let to = g.to.clone().unwrap_or_else(|| "(removed)".into());
+                let n = g.changes.len();
+                panel(
+                    row(vec![
+                        label(g.mark()).size(12.0).weight(600).color(t.accent).width(Length::Fixed(80.0)),
+                        label(g.what.clone()).width(Length::Fixed(150.0)),
+                        label(format!("{from}{to}")).elide().width(Length::FILL),
+                        label(format!("{n} file{}", if n == 1 { "" } else { "s" })).size(11.0).dim(),
+                        button(label("Discard").size(12.0))
+                            .look(ButtonLook::Plain)
+                            .on_press(Msg::Discard(i))
+                            .name(format!("Discard {} {}", g.mark(), g.what)),
+                    ])
+                    .spacing(12.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                )
+                .padding(Padding::hv(4.0, 12.0))
+                .width(Length::FILL)
+            })
+            .collect();
+        Some(Self::card(t, heading, rows))
+    }
+
+    /// Open folder, the library's path, Fields or Raw frames, and Undo.
+    fn toolbar(&self) -> Element<Msg> {
+        let seg = |on: bool, words: &str, m: Msg| {
+            button(label(words).size(12.0))
+                .look(if on { ButtonLook::Chosen } else { ButtonLook::Normal })
+                .padding(Padding::hv(3.0, 10.0))
+                .on_press(m)
+                .name(words.to_string())
+        };
+        let path = self.kept.root.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let writable = self.read_only.is_none() && !self.writing;
+        // The Avalonia Marginal's two tabs; Lyrics comes with step 5 and is
+        // shown, not offered, until then.
+        let tab = |on: bool, words: &str| {
+            let l = label(words).size(13.0).weight(if on { 700 } else { 400 });
+            button(if on { l } else { l.dim() })
+                .look(ButtonLook::Plain)
+                .padding(Padding::hv(3.0, 8.0))
+                .name(words.to_string())
+        };
+        row(vec![
+            tab(true, "Tags & art"),
+            tab(false, "Lyrics"),
+            vrule(),
+            button(label("Open folder…").size(12.0))
+                .padding(Padding::hv(3.0, 10.0))
+                .on_press(Msg::Open)
+                .name("Open folder"),
+            label(path).size(11.0).dim().elide().width(Length::FILL),
+            seg(!self.raw, "Fields", Msg::Raw(false)),
+            seg(self.raw, "Raw frames", Msg::Raw(true)),
+            button(label("Undo").size(12.0))
+                .padding(Padding::hv(3.0, 10.0))
+                .on_press_if(writable && self.undoable && self.pending.is_empty(), Msg::Undo)
+                .name("Undo the last write"),
+        ])
+        .spacing(8.0)
+        .align(Align::Center)
+        .width(Length::FILL)
+    }
+
+    fn album_page(&self, t: &Theme) -> Element<Msg> {
+        let Some(a) = self.current() else {
+            let words = match (&self.kept.root, self.reading) {
+                (None, _) => "No library open.",
+                (_, Some(_)) => "Reading the library…",
+                _ => "Choose an album.",
+            };
+            return panel(label(words).dim())
+                .padding(Padding { top: 18.0 + t.top, bottom: 0.0, left: 22.0, right: 22.0 })
+                .width(Length::FILL);
+        };
+        let mut chips: Vec<Element<Msg>> = Vec::new();
+        let mut kinds: Vec<(String, usize)> = Vec::new();
+        for tr in &a.tracks {
+            let k = tr
+                .tags()
+                .map(|g| format!("{} {}", tr.tags().and_then(|g| g.format).map_or("", |f| f.name()), g.tags))
+                .unwrap_or_else(|| "unreadable".into());
+            match kinds.iter_mut().find(|x| x.0 == k) {
+                Some(x) => x.1 += 1,
+                None => kinds.push((k, 1)),
+            }
+        }
+        for (k, n) in kinds {
+            chips.push(
+                panel(label(format!("{k} ×{n}")).size(11.0)).color(t.card).radius(4.0).padding(Padding::hv(2.0, 6.0)),
+            );
+        }
+        let status = match a.status() {
+            Tone::Clean => "clean".to_string(),
+            _ => a.summary(),
+        };
+        chips.push(
+            panel(label(status).size(11.0).color(t.accent)).color(t.card).radius(4.0).padding(Padding::hv(2.0, 6.0)),
+        );
+        let sub =
+            [a.artist().to_string(), a.year().to_string(), format!("{} tracks", a.tracks.len()), clock(a.seconds())]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+        let mut all = vec![
+            self.toolbar(),
+            label(a.title()).size(20.0).weight(700),
+            label(sub).dim(),
+            label(a.folder.to_string_lossy().into_owned()).size(11.0).dim().elide(),
+            row(chips).spacing(6.0),
+        ];
+        let album_notes: Vec<String> =
+            a.checks.iter().filter(|c| c.track.is_none() && c.tone != Tone::Clean).map(|c| c.text.clone()).collect();
+        if !album_notes.is_empty() {
+            all.push(label(format!("Album: {}", album_notes.join(", "))).size(12.0).wrap());
+        }
+        if let Some(p) = self.pending_card(t) {
+            all.push(p);
+        }
+        if self.raw {
+            all.push(self.raw_card(t, a));
+        } else {
+            let heading = vec![
+                Self::head("Album field", Length::Fixed(170.0)),
+                Self::head(&format!("Value across {} files", a.tracks.len()), Length::FILL),
+                Self::head("Stored as", Length::Fixed(190.0)),
+            ];
+            let rows = fields::ALBUM_TABLE.iter().map(|&f| self.field_row(a, f)).collect();
+            all.push(Self::card(t, heading, rows));
+        }
+        all.push(self.tracks_card(t, a));
+        scroll(
+            panel(column(all).spacing(12.0).width(Length::FILL))
+                .padding(Padding { top: 14.0 + t.top, bottom: 22.0, left: 22.0, right: 22.0 })
+                .width(Length::FILL),
+        )
+        .name("Album")
+    }
+
+    /// The pictures beside the tracks (or inside them, when none are), and
+    /// the chosen file: what it is, and its own fields to edit.
+    fn art_column(&self, t: &Theme) -> Element<Msg> {
+        let mut col: Vec<Element<Msg>> = vec![Self::head("Art", Length::Shrink)];
+        let width = ART_COLUMN - 28.0;
+        let shown = |art: &Art, words: String, ok: Option<bool>, col: &mut Vec<Element<Msg>>| {
+            match self.art.get(art).cloned().flatten() {
+                Some(img) => {
+                    let h = width * img.height as f32 / img.width.max(1) as f32;
+                    col.push(picture(img).width(Length::Fixed(width)).height(Length::Fixed(h)).name(words.clone()));
+                }
+                None => col.push(
+                    panel(label(if self.art.contains_key(art) { "…" } else { "" }).dim())
+                        .color(t.card)
+                        .width(Length::Fixed(width))
+                        .height(Length::Fixed(width * 0.6)),
+                ),
+            }
+            let mut caption = vec![label(words).size(11.0).wrap().width(Length::FILL)];
+            if let Some(ok) = ok {
+                caption.push(label(if ok { "good" } else { "fixable" }).size(11.0).color(t.accent));
+            }
+            col.push(row(caption).spacing(8.0).width(Length::FILL));
+        };
+        if let Some(a) = self.current() {
+            let mut any = false;
+            for img in [&a.cover, &a.back].into_iter().flatten() {
+                any = true;
+                let size = img.size.map_or("unknown size".to_string(), |(w, h)| format!("{w}×{h}"));
+                let ok = img.size.map(|(w, _)| w >= vergence_marginal::album::SMALL_ART && img.square());
+                shown(
+                    &Art::File(a.folder.join(&img.name)),
+                    format!("{} · {size} · {}", img.name, bytes(img.bytes)),
+                    ok,
+                    &mut col,
+                );
+            }
+            if !any {
+                match a.tracks.iter().find(|t| t.tags().and_then(|g| g.cover()).is_some()) {
+                    Some(tr) => {
+                        let c = tr.tags().and_then(|g| g.cover()).cloned();
+                        let size =
+                            c.as_ref().and_then(|c| c.size).map_or("unknown size".into(), |(w, h)| format!("{w}×{h}"));
+                        shown(&Art::Embedded(tr.path.clone()), format!("In the files · {size}"), None, &mut col);
+                    }
+                    None => col.push(label("No art beside the tracks or in them.").dim().wrap().width(Length::FILL)),
+                }
+            }
+            if let Some(tr) = a.tracks.get(self.track) {
+                col.push(rule());
+                col.push(Self::head("Selected file", Length::Shrink));
+                col.push(label(tr.name()).size(12.0).wrap().width(Length::FILL));
+                let mut facts = Vec::new();
+                if let Some(g) = tr.tags() {
+                    let f = g.format.map_or("", |f| f.name());
+                    facts.push(("format", if tr.kbps > 0 { format!("{f} · {} kbps", tr.kbps) } else { f.to_string() }));
+                    facts.push(("length", clock(tr.seconds)));
+                    facts.push(("tags", g.tags.clone()));
+                    facts.push(("frames", g.raw.len().to_string()));
+                    facts.push(("pictures", g.pictures.len().to_string()));
+                }
+                facts.push((
+                    "lyrics",
+                    match tr.lyrics() {
+                        Lyrics::None => "none",
+                        Lyrics::Plain => "plain",
+                        Lyrics::Synced => "synced",
+                    }
+                    .into(),
+                ));
+                for (k, v) in facts {
+                    col.push(
+                        row(vec![
+                            label(k).size(11.0).dim().width(Length::Fixed(64.0)),
+                            label(v).size(11.0).elide().width(Length::FILL),
+                        ])
+                        .spacing(8.0)
+                        .width(Length::FILL),
+                    );
+                }
+                if tr.read.is_ok() {
+                    for f in [fields::TITLE, fields::ARTIST, fields::TRACK] {
+                        col.push(self.track_field(tr, f));
+                    }
+                }
+            }
+        }
+        panel(scroll(column(col).spacing(8.0).width(Length::FILL)).name("Art"))
+            .padding(Padding { top: 14.0 + t.top, bottom: 14.0, left: 14.0, right: 14.0 })
+            .width(Length::Fixed(ART_COLUMN))
+            .height(Length::FILL)
+    }
+
+    fn track_field(&self, tr: &vergence_marginal::album::TrackFile, f: Field) -> Element<Msg> {
+        let editing = self.editing.as_ref().filter(|e| e.field == f && e.track.as_ref() == Some(&tr.path));
+        let value: Element<Msg> = match editing {
+            Some(e) => field(e.text.clone(), Msg::Typed)
+                .name(format!("New {}", f.name))
+                .on_submit(Msg::Commit)
+                .width(Length::FILL),
+            None => {
+                let (words, pending) = match pending::pending_value(&self.pending, &tr.path, f) {
+                    Some(to) => (to.unwrap_or("removed").to_string(), true),
+                    None => (tr.get(f).unwrap_or("—").to_string(), false),
+                };
+                let editable =
+                    self.read_only.is_none() && !self.writing && tr.tags().is_some_and(|g| g.read_only.is_none());
+                button(
+                    label(if pending { format!("{words} (pending)") } else { words.clone() })
+                        .size(12.0)
+                        .elide()
+                        .width(Length::FILL),
+                )
+                .look(ButtonLook::Plain)
+                .padding(Padding::hv(2.0, 4.0))
+                .width(Length::FILL)
+                .on_press_if(editable, Msg::Edit(f, Some(tr.path.clone())))
+                .name(format!("File's {}: {words}", f.name))
+            }
+        };
+        row(vec![label(f.name).size(11.0).dim().width(Length::Fixed(64.0)), value])
+            .spacing(8.0)
+            .align(Align::Center)
+            .width(Length::FILL)
+    }
+
+    fn status_bar(&self, t: &Theme) -> Element<Msg> {
+        let (b, n) = self.backups;
+        let mut items = vec![
+            label(format!("backups: {} from {n} write{}", bytes(b), if n == 1 { "" } else { "s" })).size(11.0).dim(),
+            label("audio data: never touched").size(11.0).dim(),
+        ];
+        if let Some(why) = &self.read_only {
+            items.push(label(why.clone()).size(11.0).color(t.accent).elide().width(Length::FILL));
+        } else if let Some(note) = &self.note {
+            items.push(label(note.clone()).size(11.0).elide().width(Length::FILL).name(format!("Outcome: {note}")));
+        } else {
+            items.push(space());
+        }
+        items.push(label("FLAC · ID3v2 · MP4").size(11.0).dim());
+        panel(row(items).spacing(18.0).align(Align::Center).width(Length::FILL))
+            .padding(Padding::hv(5.0, 12.0))
+            .width(Length::FILL)
+    }
+}
+
+/// "3:07", "54:08", "1:02:03".
+fn clock(seconds: f64) -> String {
+    let s = seconds.round() as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+fn bytes(n: u64) -> String {
+    match n {
+        n if n < 1024 => format!("{n} B"),
+        n if n < 1 << 20 => format!("{:.1} KB", n as f64 / 1024.0),
+        n => format!("{:.1} MB", n as f64 / 1048576.0),
+    }
+}
+
+impl Program for Marginal {
+    type Message = Msg;
+
+    fn title(&self) -> String {
+        match self.current() {
+            Some(a) => format!("{} — Marginal", a.title()),
+            None => "Marginal".into(),
+        }
+    }
+
+    fn app_id(&self) -> String {
+        APP_ID.into()
+    }
+
+    fn theme(&self) -> Theme {
+        Theme::from_desktop(&self.desktop, false, SECTION)
+    }
+
+    fn bar_style(&self) -> Option<BarStyle> {
+        Some(vergence_ui::bar_style_setting(&self.desktop, SECTION, BarStyle::Light))
+    }
+
+    fn view(&self, t: &Theme) -> Element<Msg> {
+        column(vec![
+            row(vec![
+                self.library_list(t),
+                vrule().color(t.line),
+                self.album_page(t),
+                vrule().color(t.line),
+                self.art_column(t),
+            ])
+            .width(Length::FILL)
+            .height(Length::FILL),
+            rule().color(t.line),
+            self.status_bar(t),
+        ])
+        .width(Length::FILL)
+        .height(Length::FILL)
+    }
+
+    fn update(&mut self, m: Msg, window: &mut Window) {
+        match m {
+            Msg::Open => self.choose_folder(window),
+            Msg::Filter(s) => self.filter = s,
+            Msg::Show(s) => self.show = s,
+            Msg::Pick(folder) => {
+                if self.album.as_ref() != Some(&folder) {
+                    self.album = Some(folder);
+                    self.track = 0;
+                    self.editing = None;
+                    self.keep();
+                    self.want_art();
+                }
+            }
+            Msg::Track(i) => {
+                self.track = i;
+                self.editing = None;
+            }
+            Msg::Raw(on) => {
+                self.raw = on;
+                self.keep();
+            }
+            Msg::Edit(f, track) => {
+                self.commit();
+                let text = match (&track, self.current()) {
+                    (Some(p), Some(a)) => a.tracks.iter().find(|t| &t.path == p).and_then(|t| {
+                        pending::pending_value(&self.pending, p, f)
+                            .map(|v| v.map(str::to_string))
+                            .unwrap_or_else(|| t.get(f).map(str::to_string))
+                    }),
+                    (None, Some(a)) => a
+                        .tracks
+                        .iter()
+                        .find_map(|t| pending::pending_value(&self.pending, &t.path, f))
+                        .map(|v| v.map(str::to_string))
+                        .unwrap_or_else(|| a.field(f).map(str::to_string)),
+                    _ => None,
+                }
+                .unwrap_or_default();
+                self.focus_wanted = Some(Some(format!("New {}", f.name)));
+                self.editing = Some(Editing { field: f, track, text });
+            }
+            Msg::Typed(s) => {
+                if let Some(e) = &mut self.editing {
+                    e.text = s;
+                }
+            }
+            Msg::Commit => self.commit(),
+            Msg::Discard(i) => {
+                if let Some(g) = pending::groups(&self.pending).get(i) {
+                    pending::discard(&mut self.pending, g);
+                }
+            }
+            Msg::DiscardAll => self.pending.clear(),
+            Msg::Write => {
+                self.commit();
+                self.write();
+            }
+            Msg::Undo => self.undo(),
+        }
+        window.redraw();
+    }
+
+    fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
+        use vergence_ui::sym;
+        let Input::Key { sym: key, pressed: true, composing: false, modifiers: m, .. } = *input else { return None };
+        let letter = |c: char| key == c as u32 || key == c.to_ascii_uppercase() as u32;
+        let ctrl = m.ctrl && !m.alt && !m.logo;
+        match key {
+            sym::ESCAPE if !m.ctrl && !m.alt => self.escape().then_some(true),
+            0x2c if ctrl => {
+                self.open_settings(window);
+                Some(true)
+            }
+            _ if ctrl && !m.shift && letter('o') => {
+                self.choose_folder(window);
+                Some(true)
+            }
+            _ if ctrl && !m.shift && letter('f') => {
+                self.focus_wanted = Some(Some("Filter albums".into()));
+                Some(true)
+            }
+            _ if ctrl && !m.shift && letter('s') => {
+                self.commit();
+                self.write();
+                Some(true)
+            }
+            _ if ctrl && !m.shift && letter('r') => {
+                if let Some(r) = self.kept.root.clone() {
+                    self.open_library(r);
+                }
+                Some(true)
+            }
+            _ if ctrl && !m.shift && letter('w') => {
+                window.close();
+                Some(true)
+            }
+            // Undo in the window; in a field being typed in, the field's own.
+            _ if ctrl && !m.shift && letter('z') && self.editing.is_none() => {
+                if !self.pending.is_empty() {
+                    self.pending.pop();
+                } else {
+                    self.undo();
+                }
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    fn waker(&mut self, waker: Waker) {
+        let work = Work::start(waker.clone());
+        work.backups();
+        self.work = Some(work);
+        self.waker = Some(waker);
+        if (self.asked || self.reopen_last())
+            && let Some(root) = self.kept.root.clone()
+        {
+            let album = self.album.clone();
+            self.open_library(root);
+            self.album = album;
+        }
+    }
+
+    fn woken(&mut self, _window: &mut Window) -> bool {
+        let desktop = self.reread_desktop();
+        let chosen = self.take_chosen();
+        self.take_mail() || chosen || desktop
+    }
+
+    fn desktop_changed(&mut self, window: &mut Window) {
+        if self.reread_desktop() {
+            window.redraw();
+        }
+    }
+
+    fn commands(&self) -> Option<(bool, Vec<C>)> {
+        let open = self.kept.root.is_some();
+        let writable = self.read_only.is_none() && !self.writing;
+        Some((
+            false,
+            vec![
+                C::own(cmd::OPEN, "File", "Open folder…", "Ctrl+O").featured(),
+                C::own(cmd::REREAD, "File", "Read the library again", "Ctrl+R").enabled(open),
+                C::own(cmd::WRITE, "File", "Write", "Ctrl+S").enabled(writable && !self.pending.is_empty()).featured(),
+                C::role(cmd::CLOSE, Role::CloseWindow),
+                C::role(cmd::UNDO, Role::Undo)
+                    .labeled("Undo the last write")
+                    .enabled(writable && self.undoable && self.pending.is_empty()),
+                C::own(cmd::DISCARD, "Edit", "Discard pending changes", "").enabled(!self.pending.is_empty()),
+                C::role(cmd::FIND, Role::Find).labeled("Filter albums").enabled(open),
+                C::own(cmd::FIELDS, "View", "Fields", "").checked(!self.raw),
+                C::own(cmd::RAW, "View", "Raw frames", "").checked(self.raw),
+                C::role(cmd::SETTINGS, Role::Settings),
+                C::role(cmd::ABOUT, Role::About),
+            ],
+        ))
+    }
+
+    fn command(&mut self, id: u32, window: &mut Window) {
+        match id {
+            cmd::OPEN => self.choose_folder(window),
+            cmd::REREAD => {
+                if let Some(r) = self.kept.root.clone() {
+                    self.open_library(r);
+                }
+            }
+            cmd::WRITE => {
+                self.commit();
+                self.write();
+            }
+            cmd::UNDO => self.undo(),
+            cmd::DISCARD => self.pending.clear(),
+            cmd::FIND => self.focus_wanted = Some(Some("Filter albums".into())),
+            cmd::FIELDS | cmd::RAW => {
+                self.raw = id == cmd::RAW;
+                self.keep();
+            }
+            cmd::SETTINGS => self.open_settings(window),
+            cmd::ABOUT => self.open_about(window),
+            cmd::CLOSE => window.close(),
+            _ => {}
+        }
+        window.redraw();
+    }
+
+    fn token(&self) -> String {
+        if self.kept.token.is_empty() { "new".into() } else { self.kept.token.clone() }
+    }
+
+    fn token_given(&mut self, token: &str) {
+        self.kept.token = token.to_string();
+        self.keep();
+    }
+
+    fn session_ending(&mut self) {
+        self.ending = Some(std::time::Instant::now());
+        self.keep();
+    }
+
+    /// Pending edits are not written by a close: nothing is written until
+    /// Write. A close with some pending says so first.
+    fn close_asked(&mut self, _window: &mut Window) -> bool {
+        if !self.pending.is_empty() && !vergence_widgets::session::ending(self.ending) {
+            self.note = Some(format!(
+                "{} pending change{} not written: Write them, or Discard pending changes, then close.",
+                self.pending.len(),
+                if self.pending.len() == 1 { " is" } else { "s are" }
+            ));
+            return false;
+        }
+        true
+    }
+
+    fn closed(&mut self) {
+        // Closed for the session's end: kept, the album comes back.
+        if vergence_widgets::session::ending(self.ending) {
+            return;
+        }
+        // Closed by the person: the library is kept, the album is not.
+        self.kept.album = None;
+        self.kept.open = false;
+        self.kept.save();
+    }
+
+    fn focus_to(&mut self) -> Option<Option<String>> {
+        self.focus_wanted.take()
+    }
+
+    fn focus_moved(&mut self, name: Option<String>) {
+        // Typing ends when the field is left: what was typed goes to Pending.
+        if self.editing.is_some() && !name.as_deref().is_some_and(|n| n.starts_with("New ")) {
+            self.commit();
+        }
+        self.focus = name;
+    }
+
+    fn under_bar(&self) -> bool {
+        true
+    }
+
+    fn style(&self) -> vergence_ui::Style {
+        vergence_ui::Style { kind: vergence_ui::WinKind::Sidebar, min: (900.0, 520.0), ..Default::default() }
+    }
+
+    fn bar(&self) -> Option<vergence_ui::Bar> {
+        Some(vergence_ui::Bar::Tools { buttons: Vec::new(), from: SIDEBAR as f64 })
+    }
+}
+
+struct MarginalRows;
+
+impl Rows for MarginalRows {
+    fn parts(&self, text: &str) -> Vec<Part> {
+        let opacity = vergence_ui::opacity_setting(text, "[appearance]");
+        let locked = vergence_ui::desktop_pick(text).map(|light| {
+            format!("{} for every app: Settings > Appearance > Style", if light { "Light" } else { "Dark" })
+        });
+        let styles = vec![Choice::text("Dark", "dark"), Choice::text("Light", "light")];
+        vec![
+            Part {
+                title: "Marginal".into(),
+                rows: vec![Row::new(
+                    "reopen",
+                    "Open the last library",
+                    "When Marginal starts, read the folder it had open last time.",
+                    Control::Switch { default: true },
+                )],
+            },
+            Part {
+                title: "On this desktop".into(),
+                rows: vec![
+                    Row::new(
+                        "style",
+                        "Style",
+                        "While the desktop's Style is App default.",
+                        Control::Choose {
+                            choices: styles.clone(),
+                            desktop: Some("Built-in (Light)".into()),
+                            app_default: 0,
+                        },
+                    )
+                    .locked(locked.clone()),
+                    Row::new(
+                        "bar-style",
+                        "Title bar",
+                        "",
+                        Control::Choose { choices: styles, desktop: Some("Built-in (Light)".into()), app_default: 0 },
+                    )
+                    .locked(locked),
+                    Row::new(
+                        "opacity",
+                        "Opacity",
+                        "30 to 100: how much of the window's ground shows; the text stays as it is.",
+                        Control::Percent {
+                            min: 30,
+                            desktop: format!("Desktop default ({:.0})", opacity * 100.0),
+                            now: (opacity * 100.0).round() as u32,
+                        },
+                    ),
+                    Row::new(
+                        "",
+                        "Window places",
+                        "Where the desktop puts Marginal's window, for each set of screens.",
+                        Control::Button { label: "Forget…".into(), id: 1 },
+                    ),
+                ],
+            },
+        ]
+    }
+
+    fn button(&self, id: u32) {
+        if id == 1 {
+            let _ =
+                std::process::Command::new("vergence-settings").args(["--page", "windows", "--forget", APP_ID]).spawn();
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("vergence-marginal {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    // `vergence-marginal FOLDER`: that library, read as the window opens.
+    let root = args.iter().find(|a| !a.starts_with('-')).map(PathBuf::from).filter(|p| p.is_dir());
+    if let Err(e) = vergence_widgets::run(Marginal::new(root), (1280, 820)) {
+        eprintln!("vergence-marginal: {e}");
+        std::process::exit(1);
+    }
+}

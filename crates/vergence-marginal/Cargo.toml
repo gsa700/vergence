@@ -14,3 +14,16 @@ description = "Marginal for Vergence: the tags, cover art and lyrics of a music 
 [dependencies]
 vergence-hymie.workspace = true
 vergence-types.workspace = true
+# The window (marginal milestone 1, step 4), on the toolkit.
+vergence-config.workspace = true
+vergence-decode.workspace = true
+vergence-scene.workspace = true
+vergence-ui.workspace = true
+vergence-widgets.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vergence-marginal"
+path = "src/app/main.rs"

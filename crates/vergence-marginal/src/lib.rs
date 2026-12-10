@@ -41,6 +41,7 @@ pub mod format;
 pub mod id3;
 pub mod library;
 pub mod mp4;
+pub mod pending;
 pub mod read;
 pub mod verify;
 pub mod write;
