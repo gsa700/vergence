@@ -293,6 +293,11 @@ decoders read untrusted files, so they belong to the isolation work in
 whitepaper §6.10 whichever way this goes; png and xcursor are small enough
 to replace. vergence-text uses png too, for emoji fonts' pictures (a font
 file is untrusted: the decode is bounded in size and memory there).
+Since Marginal's art picker, the decode helper also uses `image`'s JPEG
+encoder (in the crate all along, behind the same `jpeg` feature) to make a
+cover.jpg or back.jpg: cropped or padded to a square, shrunk, encoded again
+(vergence-decode's art module). No new code came in, only the use, and it
+runs in the confined helper with the decoding.
 
 ### toml, serde, bitflags, tracing, tracing-subscriber
 

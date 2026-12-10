@@ -34,6 +34,7 @@
 //! Rule: a new format is decoded only inside the helper, after [`confine`]; never add a decoder
 //! that runs in the caller.
 
+pub mod art;
 pub mod bmp;
 
 use std::io::{Read, Write};
@@ -149,24 +150,68 @@ impl Size {
 
 fn decode_file_sized(path: &Path, size: Size) -> Result<Picture, Error> {
     let file = vergence_types::open_regular(path).map_err(Error::Io)?;
+    let args = match size {
+        Size::All => vec![],
+        Size::AtLeast(w, h) => vec![format!("--at-least={w}x{h}")],
+        Size::Within(w, h) => vec![format!("--within={w}x{h}")],
+    };
+    let out = run(&args, Input::File(file), MAX_PIXEL_BYTES + 64)?;
+    parse(&out).ok_or_else(|| Error::Crashed("a garbled answer".into()))
+}
+
+/// Where the picture for [`make_art`] comes from.
+pub enum ArtFrom<'a> {
+    /// A file (cover.jpg, or one chosen).
+    File(&'a Path),
+    /// Bytes already read: a picture inside a music file, or downloaded.
+    Bytes(&'a [u8]),
+}
+
+/// Makes a picture into a cover.jpg or back.jpg in the helper (see the art
+/// module): cropped or padded to a square, shrunk, encoded as JPEG, or its
+/// bytes kept less their metadata.
+pub fn make_art(from: ArtFrom, job: &art::Job) -> Result<art::Made, Error> {
+    let input = match from {
+        ArtFrom::File(path) => Input::File(vergence_types::open_regular(path).map_err(Error::Io)?),
+        ArtFrom::Bytes(b) if b.len() > MAX_FILE => {
+            return Err(Error::Refused(format!("the picture is larger than {} MB", MAX_FILE >> 20)));
+        }
+        ArtFrom::Bytes(b) => Input::Bytes(b.to_vec()),
+    };
+    let out = run(&[job.arg()], input, art::MAX_JPEG + 64)?;
+    art::parse(&out).ok_or_else(|| Error::Crashed("a garbled answer".into()))
+}
+
+/// What the helper reads on its standard input.
+enum Input {
+    File(std::fs::File),
+    Bytes(Vec<u8>),
+}
+
+/// Runs the helper with `args` on `input`; its answer, at most `most` bytes.
+fn run(args: &[String], input: Input, most: usize) -> Result<Vec<u8>, Error> {
     let helper = helper().ok_or(Error::NoHelper)?;
     let mut cmd = std::process::Command::new(helper);
-    match size {
-        Size::All => {}
-        Size::AtLeast(w, h) => {
-            cmd.arg(format!("--at-least={w}x{h}"));
-        }
-        Size::Within(w, h) => {
-            cmd.arg(format!("--within={w}x{h}"));
-        }
-    }
+    cmd.args(args);
+    let (stdin, bytes) = match input {
+        Input::File(f) => (std::process::Stdio::from(f), None),
+        Input::Bytes(b) => (std::process::Stdio::piped(), Some(b)),
+    };
     let mut child = cmd
-        .stdin(file)
+        .stdin(stdin)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(Error::Io)?;
     let pid = child.id();
+    // Bytes are written on a thread of their own: the helper reads them all
+    // before it answers, and a full pipe both ways would hold both.
+    let feeder = match (bytes, child.stdin.take()) {
+        (Some(b), Some(mut si)) => Some(std::thread::spawn(move || {
+            let _ = si.write_all(&b);
+        })),
+        _ => None,
+    };
     // A watchman: kills the helper if it runs past the time.
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let watchman = std::thread::spawn(move || {
@@ -181,7 +226,7 @@ fn decode_file_sized(path: &Path, size: Size) -> Result<Picture, Error> {
         false
     });
     let mut out = Vec::new();
-    let read = child.stdout.take().map(|so| so.take(MAX_PIXEL_BYTES as u64 + 64).read_to_end(&mut out));
+    let read = child.stdout.take().map(|so| so.take(most as u64).read_to_end(&mut out));
     let mut why = String::new();
     if let Some(mut se) = child.stderr.take() {
         let _ = se.by_ref().take(4096).read_to_string(&mut why);
@@ -189,6 +234,9 @@ fn decode_file_sized(path: &Path, size: Size) -> Result<Picture, Error> {
     let status = child.wait().map_err(Error::Io)?;
     let _ = done_tx.send(());
     let timed_out = watchman.join().unwrap_or(false);
+    if let Some(f) = feeder {
+        let _ = f.join();
+    }
     if timed_out {
         return Err(Error::TimedOut);
     }
@@ -196,7 +244,7 @@ fn decode_file_sized(path: &Path, size: Size) -> Result<Picture, Error> {
         return Err(Error::Io(e));
     }
     match status.code() {
-        Some(0) => parse(&out).ok_or_else(|| Error::Crashed("a garbled answer".into())),
+        Some(0) => Ok(out),
         Some(1) => Err(Error::Refused(why.trim().to_string())),
         Some(c) => Err(Error::Crashed(format!("exit {c}: {}", why.trim()))),
         None => Err(Error::Crashed("killed (a limit, or a fault in the file)".into())),
@@ -744,15 +792,27 @@ fn check_confined() -> std::process::ExitCode {
 /// standard error; 2 for bad arguments.
 pub fn helper_main() -> std::process::ExitCode {
     let mut size = Size::All;
+    let mut art_job = None;
     for a in std::env::args().skip(1) {
         if a == "--check-confined" {
             return check_confined();
+        }
+        if let Some(j) = a.strip_prefix("--art=") {
+            match art::Job::parse(j) {
+                Some(j) => {
+                    art_job = Some(j);
+                    continue;
+                }
+                None => return std::process::ExitCode::from(2),
+            }
         }
         let (within, box_) = match (a.strip_prefix("--at-least="), a.strip_prefix("--within=")) {
             (Some(b), _) => (false, b),
             (_, Some(b)) => (true, b),
             _ => {
-                eprintln!("usage: vergence-decode [--at-least=WxH | --within=WxH] < picture | --check-confined");
+                eprintln!(
+                    "usage: vergence-decode [--at-least=WxH | --within=WxH | --art=SHAPE,SIDE,QUALITY,STRIP] < picture | --check-confined"
+                );
                 return std::process::ExitCode::from(2);
             }
         };
@@ -782,6 +842,21 @@ pub fn helper_main() -> std::process::ExitCode {
         Vec::new()
     };
     limit_self();
+    if let Some(job) = art_job {
+        return match art::make(&data, &job) {
+            Ok(m) => {
+                let mut out = std::io::stdout().lock();
+                if out.write_all(&art::answer(&m)).and_then(|_| out.flush()).is_err() {
+                    return std::process::ExitCode::from(1);
+                }
+                std::process::ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("{why}");
+                std::process::ExitCode::from(1)
+            }
+        };
+    }
     match decode_bytes_sized(&data, size, &fonts) {
         Ok(p) => {
             let mut out = std::io::stdout().lock();
