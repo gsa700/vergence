@@ -20,6 +20,9 @@ vergence-decode.workspace = true
 vergence-scene.workspace = true
 vergence-ui.workspace = true
 vergence-widgets.workspace = true
+# MusicBrainz and the Cover Art Archive (step 5), over Vergence's own HTTP and TLS.
+vergence-http.workspace = true
+vergence-tls.workspace = true
 
 [lib]
 path = "src/lib.rs"

@@ -2382,8 +2382,10 @@ version = "0.1.0"
 dependencies = [
  "vergence-config",
  "vergence-decode",
+ "vergence-http",
  "vergence-hymie",
  "vergence-scene",
+ "vergence-tls",
  "vergence-types",
  "vergence-ui",
  "vergence-widgets",
