@@ -35,6 +35,7 @@ if [ -z "${TARGET:-}" ]; then
 fi
 RUN=$HOME/.cache/vergence-lab/app-check/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$RUN"
+: > "$RUN/started"
 . "$ROOT/tools/display-suite/lib.sh"
 home=$HOME/.cache/vergence-headless/home
 
@@ -61,9 +62,21 @@ gone_pid() { # the process ended (within five seconds)
     while kill -0 "$1" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     ! kill -0 "$1" 2>/dev/null
 }
-# The times the app's threads woke of themselves so far.
+# The times each of the app's threads woke of themselves so far, a line a
+# thread ("tid count"). Kept per thread: a thread that ends takes its count
+# with it, so a sum over the threads can go down (Settings' page threads
+# end, and a sum gave "woke -1 times", counted as idle).
 wakeups() {
-    cat /proc/"$1"/task/*/status 2>/dev/null | awk '/^voluntary_ctxt_switches/ { n += $2 } END { print n + 0 }'
+    for t in /proc/"$1"/task/*; do
+        [ -r "$t/status" ] || continue
+        echo "${t##*/} $(awk '/^voluntary_ctxt_switches/ { print $2 }' "$t/status" 2>/dev/null)"
+    done
+}
+# woke_between <before> <after>: how many times the threads woke between
+# the two (a thread in both: its difference; one that started: all of it;
+# one that ended: what it did before ending is not seen, at most a little).
+woke_between() {
+    awk 'NR == FNR { was[$1] = $2; next } { n += $2 - ($1 in was ? was[$1] : 0) } END { print n + 0 }' "$1" "$2"
 }
 
 check_static() {
@@ -140,13 +153,17 @@ check_running() {
     vctl focus "$(echo "$by_line" | cut -d' ' -f1)" >/dev/null
     vctl pointer 5 5 >/dev/null
     sleep 2
-    before=$(wakeups "$pid")
+    wakeups "$pid" > "$RUN/$app.woke-before"
     sleep 10
-    after=$(wakeups "$pid")
-    woke=$((after - before))
+    wakeups "$pid" > "$RUN/$app.woke-after"
+    woke=$(woke_between "$RUN/$app.woke-before" "$RUN/$app.woke-after")
     by_pid=$(echo "$by_line" | sed -n -E 's/.* pid ([0-9]+).*/\1/p')
     [ -n "$by_pid" ] && kill "$by_pid" 2>/dev/null && gone_pid "$by_pid"
-    if [ "$woke" -le "$IDLE_MOST" ]; then
+    # Measured only if the app was there throughout: no pid, or a process
+    # gone by the end, is a failure to measure, never a pass.
+    if [ -z "$pid" ] || [ ! -s "$RUN/$app.woke-before" ] || ! kill -0 "$pid" 2>/dev/null; then
+        said APP-5 FAIL "not measured: the app's process was not there throughout the ten seconds"
+    elif [ "$woke" -le "$IDLE_MOST" ]; then
         said APP-5 PASS "woke $woke times in ten seconds left alone"
     else
         said APP-5 FAIL "woke $woke times in ten seconds left alone (at most $IDLE_MOST)"
@@ -227,16 +244,27 @@ for app in $APPS; do
 done 2>&1 | tee "$RUN/log.txt"
 "$ROOT/tools/vergence-headless" stop >/dev/null 2>&1
 
-# APP-20 again, over everything Vergence keeps in the test home, whenever it
-# was written (an app checked above is only seen writing what it wrote in
-# this run): what others can read, to be traced to its app by its path.
-find "$home/.config/vergence" "$home/.local/state/vergence" "$home/.local/share/vergence" -type f -perm /077 \
-    2>/dev/null | sed "s|^$home/||" > "$RUN/open-files"
-if [ -s "$RUN/open-files" ]; then
-    echo
-    echo "APP-20, kept in the test home from this run or an earlier one, readable by others:"
-    sed 's/^/  /' "$RUN/open-files"
-fi | tee -a "$RUN/log.txt"
+# APP-20 again, over everything Vergence keeps in the test home (an app
+# checked above is only seen writing what it wrote while it was checked):
+# what others can read, to be traced to its app by its path. Files written
+# during this run are to be traced and fixed; older ones were left by an
+# earlier run or an older build and are listed apart (a fixed app rewrites
+# its file owner-only the next time it saves it).
+kept="$home/.config/vergence $home/.local/state/vergence $home/.local/share/vergence"
+find $kept -type f -perm /077 -newer "$RUN/started" 2>/dev/null | sed "s|^$home/||" > "$RUN/open-files"
+find $kept -type f -perm /077 ! -newer "$RUN/started" 2>/dev/null | sed "s|^$home/||" > "$RUN/open-files-older"
+{
+    if [ -s "$RUN/open-files" ]; then
+        echo
+        echo "APP-20, written in the test home during this run, readable by others (trace each to its app):"
+        sed 's/^/  /' "$RUN/open-files"
+    fi
+    if [ -s "$RUN/open-files-older" ]; then
+        echo
+        echo "APP-20, older files in the test home readable by others (an earlier run or build):"
+        sed 's/^/  /' "$RUN/open-files-older"
+    fi
+} | tee -a "$RUN/log.txt"
 
 # The table: an app a row, a rule a column; the worst a rule got (a NOTE
 # beside a PASS shows as "pass*").

@@ -17,8 +17,9 @@ A rule is here because an app once left it out, or would have. A new rule
 needs the same: what was missed, and how it will be checked. What cannot be
 checked or looked at in a minute belongs in the whitepaper, not here.
 
-Draft: the rules marked **check** are checked once `tools/app-check.sh`
-exists; until then they are **review**.
+Second draft. `tools/app-check.sh` checks APP-1, 5, 8, 10, 20, 22 and 23
+today; the other rules marked **check** are a person's to look at until the
+checker learns them, and those that wait on a part not built yet say so.
 
 ## The window and the session
 
@@ -53,7 +54,9 @@ maximize (`style()`).
 **APP-5. Idle is idle.** A window that is not seen (`seen(false)`), or in
 which nothing changes, draws nothing and holds no timer; `animating()` is
 true only while something moves. A caret blinks only in the window with the
-keyboard (the toolkit's fields do this).
+keyboard (the toolkit's fields do this). A thread that reads on a timer (a
+sensor, a folder, a machine's reachable mark over the network) waits while
+the window is not seen: the toolkit's `Seen` is the gate.
 *Why:* CONTRIBUTING.md, "Mind the battery".
 *How:* check (the app left alone for ten seconds: no frames, no wakeups).
 
@@ -163,6 +166,38 @@ state and config folders, never in the home folder's top level.
 what the person asked for: opening the app fetches nothing.
 *How:* check (the app opened and left alone: no connection made).
 
+## Other machines and secrets
+
+**APP-24. The app keeps no secret of its own.** A password, key or token
+the person saves goes to the password store; the app is given the one entry
+it needs, never the store, and writes no secret into its own files.
+*Why:* a secret in an app's file is read by whatever reads the file, copied
+with every backup and left behind when the app goes; one store is one place
+to lock, look through and empty. Remote and File Viewer both sign in to
+other machines, and each would have kept its own.
+*How:* review until the password store exists; then check (a test entry's
+secret looked for in every file the app kept: not found).
+
+**APP-25. Another machine is reached through Connect.** An app that
+connects to another machine uses the shared Connect piece: its list of
+saved machines, its sign-in card in the connection's own window, its words
+for each failure.
+*Why:* two apps that sign in each their own way ask twice, fail in
+different words and keep two lists.
+*How:* review (no SSH or sign-in code of the app's own); check once Connect
+exists (a refused sign-in shows Connect's words).
+
+**APP-26. A connection leaves nothing behind unless it is saved.** A
+connection the person did not save leaves no entry in the list, keeps the
+other machine's host key only while it lasts, leaves no socket once its
+window closes and nothing of the other machine on the clipboard; setting up
+a key is offered, never done unasked.
+*Why:* the machine a person connects from may not be their own. This is
+Connect's rule, not every app's: history and recent files are kept as
+before.
+*How:* check once Connect exists (an unsaved connection to a test machine,
+closed: no new file in the home, no socket left).
+
 ## Packaging and tests
 
 **APP-22. A package of its own, a version that says how done it is.** A
@@ -180,6 +215,14 @@ it.
 ## Not rules yet
 
 Things seen once and not yet written as rules, until it is clear what the
-rule is and how to check it: padding and sizes between apps (the layout
-system still to be written), the pointer's shape over each kind of control,
-drag and drop between apps, printing.
+rule is and how to check it, each with what it waits for:
+
+- **Padding and sizes between apps**: the layout system (a unit, a scale of
+  sizes and the relations between them) and a check over `vctl tree` that
+  measures them. The next of these to be written.
+- **The pointer's shape over each kind of control**: the server giving a
+  shape by the kind of element under the pointer; then a check over the
+  tree.
+- **Drag and drop between apps**: the toolkit's drag and drop between
+  windows (Remote's files step needs the same).
+- **Printing**: a way to print at all.
