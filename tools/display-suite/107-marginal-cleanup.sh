@@ -57,7 +57,7 @@ PY
     picture "Old Rips — Marginal" card >/dev/null
 
     press 'Clean up this album: Dates' 0.6
-    check "$(yes_if "tree | grep -q 'Pending: 1 change to 1 file'")" "This album: the date in Pending"
+    check "$(yes_if "tree | grep -q 'Pending: 2 changes to 1 file'")" "This album: the date in Pending, and that MP3's ID3v1 going with it"
     press 'Clean up every album: Genres' 0.6
     press 'Clean up every album: Junk' 0.6
     tree > "$OUT/tree-pending.txt"

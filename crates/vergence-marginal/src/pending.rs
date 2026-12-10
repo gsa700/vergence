@@ -49,6 +49,37 @@ pub fn describe_picture(b: &[u8]) -> String {
     format!("{size}{kind} · {amount}")
 }
 
+/// What an ID3v1 removal says when it only goes along with a file's other
+/// changes: told apart from one asked for (Clean up), which stays.
+pub const ID3V1_ALONG: &str = "present · goes with this file's other changes";
+
+/// Marginal writes no ID3v1 (nothing has read it since ID3v2 came out in
+/// 1998): an MP3 with one that is changed loses it, said in Pending as its
+/// own line. Run over Pending after every change to it, so the line comes
+/// and goes with the file's other changes. `has_v1` says which files are
+/// MP3s with an ID3v1 tag.
+pub fn drop_id3v1(list: &mut Vec<Change>, has_v1: impl Fn(&std::path::Path) -> bool) {
+    let is_v1 = |c: &Change| c.op == Op::RemoveTag && c.key == "ID3v1";
+    let touched: Vec<std::path::PathBuf> = {
+        let mut t: Vec<_> = list
+            .iter()
+            .filter(|c| !is_v1(c) && c.op != Op::WriteFile && has_v1(&c.path))
+            .map(|c| c.path.clone())
+            .collect();
+        t.sort();
+        t.dedup();
+        t
+    };
+    list.retain(|c| !(is_v1(c) && c.from.as_deref() == Some(ID3V1_ALONG) && touched.binary_search(&c.path).is_err()));
+    for path in touched {
+        if !list.iter().any(|c| is_v1(c) && c.path == path) {
+            let mut c = Change::remove_tag(&path, "ID3v1");
+            c.from = Some(ID3V1_ALONG.into());
+            list.push(c);
+        }
+    }
+}
+
 /// Changes shown together: one field set to one value across files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
@@ -163,6 +194,29 @@ mod tests {
         discard(&mut p, &g[0]);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].field, Some(GENRE));
+    }
+
+    #[test]
+    fn an_id3v1_tag_goes_with_a_changed_mp3() {
+        let has = |p: &std::path::Path| p.extension().is_some_and(|e| e == "mp3");
+        let a = track("/m/a/01.mp3", Some("X"));
+        let b = track("/m/a/02.flac", Some("X"));
+        let mut p = Vec::new();
+        edit_field(&mut p, &[&a, &b], ALBUM_ARTIST, Some("Y".into()));
+        drop_id3v1(&mut p, has);
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert_eq!(p[2].key, "ID3v1");
+        assert_eq!(groups(&p)[1].from, vec![ID3V1_ALONG.to_string()]);
+        drop_id3v1(&mut p, has);
+        assert_eq!(p.len(), 3, "added once");
+        // The file's change taken back: its ID3v1 line goes too.
+        edit_field(&mut p, &[&a], ALBUM_ARTIST, Some("X".into()));
+        drop_id3v1(&mut p, has);
+        assert_eq!(p.len(), 1);
+        // One asked for (Clean up) stays on its own.
+        p.push(Change::remove_tag("/m/a/01.mp3", "ID3v1"));
+        drop_id3v1(&mut p, has);
+        assert_eq!(p.len(), 2);
     }
 
     #[test]

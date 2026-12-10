@@ -517,7 +517,23 @@ impl Marginal {
         self.note = None;
     }
 
+    /// Pending after any change to it: an MP3 changed loses its ID3v1 tag,
+    /// said as its own line (pending::drop_id3v1).
+    fn tidy_pending(&mut self) {
+        let albums = &self.albums;
+        let has_v1 = |p: &Path| {
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+                && p.parent().and_then(|f| albums.iter().find(|a| a.folder == f)).is_some_and(|a| {
+                    a.tracks
+                        .iter()
+                        .any(|t| t.path == p && t.tags().is_some_and(|g| g.has_id3v1 && g.read_only.is_none()))
+                })
+        };
+        pending::drop_id3v1(&mut self.pending, has_v1);
+    }
+
     fn write(&mut self) {
+        self.tidy_pending();
         if self.pending.is_empty() || self.writing || self.read_only.is_some() {
             return;
         }
@@ -1455,6 +1471,7 @@ impl Program for Marginal {
             }
             Msg::Lyr(l) => self.lyrics_update(l, window),
         }
+        self.tidy_pending();
         window.redraw();
     }
 
@@ -1510,8 +1527,12 @@ impl Program for Marginal {
             }
             // Undo in the window; in a field being typed in, the field's own.
             _ if ctrl && !m.shift && letter('z') && self.editing.is_none() => {
-                if !self.pending.is_empty() {
-                    self.pending.pop();
+                // The last change made, not a line that only goes along with others.
+                if let Some(i) = self.pending.iter().rposition(|c| c.from.as_deref() != Some(pending::ID3V1_ALONG)) {
+                    self.pending.remove(i);
+                    self.tidy_pending();
+                } else if !self.pending.is_empty() {
+                    self.pending.clear();
                 } else {
                     self.undo();
                 }
@@ -1540,7 +1561,11 @@ impl Program for Marginal {
         let chosen = self.take_chosen();
         let picked = self.take_picked();
         let lyrics = self.lyrics_mail();
-        self.take_mail() || chosen || desktop || picked || lyrics
+        let changed = self.take_mail() || chosen || desktop || picked || lyrics;
+        if changed {
+            self.tidy_pending();
+        }
+        changed
     }
 
     fn desktop_changed(&mut self, window: &mut Window) {
@@ -1611,6 +1636,7 @@ impl Program for Marginal {
             cmd::CLOSE => window.close(),
             _ => {}
         }
+        self.tidy_pending();
         window.redraw();
     }
 
