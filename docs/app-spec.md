@@ -226,3 +226,14 @@ rule is and how to check it, each with what it waits for:
 - **Drag and drop between apps**: the toolkit's drag and drop between
   windows (Remote's files step needs the same).
 - **Printing**: a way to print at all.
+- **Long work off the window's thread**: every app already does it the
+  same way (a thread of its own, its answer sent back as mail with a
+  waker), so the window never stops answering. Waits for a check that can
+  tell a window that stopped answering (the server's ping unanswered while
+  the app works). Marginal's window, saving a whole album, is the next to
+  show it.
+- **Where an app says that something failed**: in the window, in words
+  that say what failed and what is left as it was, or in a dialog when the
+  person must choose. Waits for two or three apps to have done it, so the
+  rule is written from them; Marginal's window (a save that did not
+  verify) and the Deadwax port are the next.
