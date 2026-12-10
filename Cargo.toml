@@ -19,6 +19,7 @@ vergence-archive = { path = "crates/vergence-archive" }
 vergence-remote = { path = "crates/vergence-remote" }
 vergence-syntax = { path = "crates/vergence-syntax" }
 vergence-hymie = { path = "crates/vergence-hymie" }
+vergence-albumwall = { path = "crates/vergence-albumwall" }
 vergence-marginal = { path = "crates/vergence-marginal" }
 vergence-raster = { path = "crates/vergence-raster" }
 vergence-profile = { path = "crates/vergence-profile" }

@@ -137,6 +137,15 @@ pub fn picture_file(path: &Path) -> Option<Vec<u8>> {
     (b.len() <= 64 << 20).then_some(b)
 }
 
+/// The .lrc beside a track, if it is a plain file of at most 1 MB (a link to
+/// /dev/zero or a pipe in its place froze the Avalonia Marginal).
+pub fn lrc_text(track: &Path) -> Option<String> {
+    let mut f = plain_file(&crate::lyrics::lrc_path(track))?;
+    let mut b = Vec::new();
+    (&mut f).take((1 << 20) + 1).read_to_end(&mut b).ok()?;
+    (b.len() <= 1 << 20).then(|| String::from_utf8_lossy(&b).into_owned())
+}
+
 /// The file opened for reading if it is a plain file (never a link, a pipe
 /// or a device: a FIFO named cover.jpg would hang the read).
 fn plain_file(path: &Path) -> Option<File> {

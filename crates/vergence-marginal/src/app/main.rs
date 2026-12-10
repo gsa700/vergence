@@ -13,6 +13,7 @@
 //! Start reading: `Marginal::view`, then `album_page` and `art_column`.
 
 mod art;
+mod lyrics;
 mod work;
 
 use std::cell::RefCell;
@@ -114,6 +115,9 @@ enum Msg {
     Write,
     Undo,
     FindArt(art::Slot),
+    /// The Lyrics tab (true) or Tags & art.
+    Tab(bool),
+    Lyr(lyrics::L),
 }
 
 /// What the app keeps between runs (APP-1 to 3), owner-only in the state
@@ -207,6 +211,7 @@ struct Marginal {
     picked: Rc<RefCell<Option<Vec<Change>>>>,
     focus_wanted: Option<Option<String>>,
     focus: Option<String>,
+    lyrics: lyrics::LyricsTab,
 }
 
 fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
@@ -257,6 +262,7 @@ impl Marginal {
             picked: Default::default(),
             focus_wanted: None,
             focus: None,
+            lyrics: lyrics::LyricsTab::default(),
         }
     }
 
@@ -420,6 +426,10 @@ impl Marginal {
                         }
                     }
                     self.art.clear();
+                    if self.lyrics.on {
+                        let track = self.lyrics.track.clone();
+                        self.lyrics_show(track);
+                    }
                     self.note = Some(if problems.is_empty() {
                         if undo {
                             "Undone: every file is as it was before that write.".into()
@@ -510,6 +520,9 @@ impl Marginal {
     }
 
     fn escape(&mut self) -> bool {
+        if self.lyrics_tapping_stop() {
+            return true;
+        }
         if self.editing.take().is_some() {
             return true;
         }
@@ -913,32 +926,36 @@ impl Marginal {
         };
         let path = self.kept.root.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let writable = self.read_only.is_none() && !self.writing;
-        // The Avalonia Marginal's two tabs; Lyrics comes with step 5 and is
-        // shown, not offered, until then.
-        // Shown as labels, not buttons, until Lyrics can be opened.
-        let tab = |on: bool, words: &str| {
-            let l = label(words).size(13.0).weight(if on { 700 } else { 400 });
-            panel(if on { l } else { l.dim() }).padding(Padding::hv(3.0, 8.0))
+        // The Avalonia Marginal's two tabs.
+        let lyrics = self.lyrics.on;
+        let tab = |on: bool, words: &str, m: Msg| {
+            button(label(words).size(13.0).weight(if on { 700 } else { 400 }))
+                .look(if on { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .padding(Padding::hv(3.0, 10.0))
+                .on_press(m)
+                .name(words.to_string())
         };
-        row(vec![
-            tab(true, "Tags & art"),
-            tab(false, "Lyrics"),
+        let mut items = vec![
+            tab(!lyrics, "Tags & art", Msg::Tab(false)),
+            tab(lyrics, "Lyrics", Msg::Tab(true)),
             vrule(),
             button(label("Open folder…").size(12.0))
                 .padding(Padding::hv(3.0, 10.0))
                 .on_press(Msg::Open)
                 .name("Open folder"),
             label(path).size(11.0).dim().elide().width(Length::FILL),
-            seg(!self.raw, "Fields", Msg::Raw(false)),
-            seg(self.raw, "Raw frames", Msg::Raw(true)),
+        ];
+        if !lyrics {
+            items.push(seg(!self.raw, "Fields", Msg::Raw(false)));
+            items.push(seg(self.raw, "Raw frames", Msg::Raw(true)));
+        }
+        items.push(
             button(label("Undo").size(12.0))
                 .padding(Padding::hv(3.0, 10.0))
                 .on_press_if(writable && self.undoable && self.pending.is_empty(), Msg::Undo)
                 .name("Undo the last write"),
-        ])
-        .spacing(8.0)
-        .align(Align::Center)
-        .width(Length::FILL)
+        );
+        row(items).spacing(8.0).align(Align::Center).width(Length::FILL)
     }
 
     fn album_page(&self, t: &Theme) -> Element<Msg> {
@@ -1233,13 +1250,17 @@ impl Program for Marginal {
 
     fn view(&self, t: &Theme) -> Element<Msg> {
         column(vec![
-            row(vec![
-                self.library_list(t),
-                vrule().color(t.line),
-                self.album_page(t),
-                vrule().color(t.line),
-                self.art_column(t),
-            ])
+            row(if self.lyrics.on {
+                vec![self.library_list(t), vrule().color(t.line), self.lyrics_page(t)]
+            } else {
+                vec![
+                    self.library_list(t),
+                    vrule().color(t.line),
+                    self.album_page(t),
+                    vrule().color(t.line),
+                    self.art_column(t),
+                ]
+            })
             .width(Length::FILL)
             .height(Length::FILL),
             rule().color(t.line),
@@ -1261,6 +1282,9 @@ impl Program for Marginal {
                     self.editing = None;
                     self.keep();
                     self.want_art();
+                    if self.lyrics.on {
+                        self.lyrics_follow();
+                    }
                 }
             }
             Msg::Track(i) => {
@@ -1309,6 +1333,14 @@ impl Program for Marginal {
             }
             Msg::Undo => self.undo(),
             Msg::FindArt(slot) => self.open_art(slot, window),
+            Msg::Tab(on) => {
+                self.commit();
+                self.lyrics.on = on;
+                if on {
+                    self.lyrics_follow();
+                }
+            }
+            Msg::Lyr(l) => self.lyrics_update(l, window),
         }
         window.redraw();
     }
@@ -1318,7 +1350,11 @@ impl Program for Marginal {
         let Input::Key { sym: key, pressed: true, composing: false, modifiers: m, .. } = *input else { return None };
         let letter = |c: char| key == c as u32 || key == c.to_ascii_uppercase() as u32;
         let ctrl = m.ctrl && !m.alt && !m.logo;
+        let plain = !m.ctrl && !m.alt && !m.logo && !m.shift;
         match key {
+            // Tap to time takes Space and Backspace before the editor does.
+            0x20 if plain && self.lyrics.on => self.lyrics_stamp().then_some(true),
+            sym::BACKSPACE if plain && self.lyrics.on => self.lyrics_back_line().then_some(true),
             sym::ESCAPE if !m.ctrl && !m.alt => self.escape().then_some(true),
             0x2c if ctrl => {
                 self.open_settings(window);
@@ -1384,7 +1420,8 @@ impl Program for Marginal {
         let desktop = self.reread_desktop();
         let chosen = self.take_chosen();
         let picked = self.take_picked();
-        self.take_mail() || chosen || desktop || picked
+        let lyrics = self.lyrics_mail();
+        self.take_mail() || chosen || desktop || picked || lyrics
     }
 
     fn desktop_changed(&mut self, window: &mut Window) {

@@ -2380,11 +2380,13 @@ version = "0.5.0"
 name = "vergence-marginal"
 version = "0.1.0"
 dependencies = [
+ "vergence-albumwall",
  "vergence-config",
  "vergence-decode",
  "vergence-http",
  "vergence-hymie",
  "vergence-scene",
+ "vergence-sound",
  "vergence-tls",
  "vergence-types",
  "vergence-ui",

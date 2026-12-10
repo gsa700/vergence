@@ -184,14 +184,24 @@ pub fn write(changes: &[Change], root: &Path) -> Written {
     out
 }
 
-/// What may be saved beside the tracks: a picture by its name, never a
-/// music file, never a working copy.
+/// What may be saved beside the tracks: a picture by its name, or a
+/// track's .lrc; never a music file, never a working copy.
 pub fn is_side_file(p: &Path) -> bool {
     let name = name_of(p).to_ascii_lowercase();
     p.is_absolute()
         && p.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-        && matches!(name.as_str(), "cover.jpg" | "back.jpg" | "folder.jpg")
+        && (matches!(name.as_str(), "cover.jpg" | "back.jpg" | "folder.jpg") || is_lrc(p))
         && !name.starts_with(TEMP_PREFIX)
+}
+
+/// A synced-lyrics file: "<name>.lrc", with a name before the dot.
+fn is_lrc(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lrc")) && p.file_stem().is_some_and(|s| !s.is_empty())
+}
+
+/// Lyrics as a .lrc holds them: UTF-8 text, no NUL, at most 1 MB.
+fn is_lyrics_text(b: &[u8]) -> bool {
+    b.len() <= 1 << 20 && !b.contains(&0) && std::str::from_utf8(b).is_ok()
 }
 
 fn is_picture(b: &[u8]) -> bool {
@@ -205,7 +215,11 @@ fn write_side(c: &Change, folder: &Path, name: &str) -> Result<Side, String> {
     if !is_side_file(&c.path) {
         return Err("is not a name Marginal saves beside the tracks".into());
     }
-    if !is_picture(data) {
+    if is_lrc(&c.path) {
+        if !is_lyrics_text(data) {
+            return Err("the new lyrics are not text of at most 1 MB".into());
+        }
+    } else if !is_picture(data) {
         return Err("the new picture is not a JPEG or a PNG".into());
     }
     let old = match fs::symlink_metadata(&c.path) {

@@ -346,6 +346,33 @@ fn a_cover_saved_beside_the_tracks_and_undone() {
 }
 
 #[test]
+fn lyrics_written_to_the_tag_and_a_lrc_and_undone() {
+    let s = Scratch::new("lyrics");
+    let dir = s.0.join("album");
+    let track = dir.join("01 Song.flac");
+    let before = sample(TAGS);
+    fs::write(&track, &before).unwrap();
+    let t = crate::library::read_track(&track, &mut crate::library::NoLengths);
+    let synced = "[00:01.00] one\n[00:02.50] two";
+    let changes = crate::lyrics::set(&t, None, synced, crate::lyrics::Where::default());
+    assert_eq!(changes.len(), 2);
+    let w = write::write(&changes, &s.root());
+    assert!(w.problems.is_empty(), "{:?}", w.problems);
+    let lrc = dir.join("01 Song.lrc");
+    assert_eq!(fs::read_to_string(&lrc).unwrap(), format!("{synced}\n"));
+    assert_eq!(crate::library::lrc_text(&track).as_deref(), Some(&*format!("{synced}\n")));
+    let after = crate::library::read_track(&track, &mut crate::library::NoLengths);
+    assert_eq!(after.get(LYRICS), Some("one\ntwo"), "the tag has the words alone");
+    assert!(after.lrc);
+    assert!(undo(&latest(&s.root()).unwrap()).is_empty());
+    assert_eq!(fs::read(&track).unwrap(), before);
+    assert!(!lrc.exists());
+    // Not text: refused.
+    let w = write::write(&[Change::write_file(&lrc, vec![0, 1, 2], None, "x".into())], &s.root());
+    assert_eq!(w.problems.len(), 1, "{:?}", w.problems);
+}
+
+#[test]
 fn a_new_side_file_changed_since_is_left_on_undo() {
     let s = Scratch::new("side-changed");
     let back = s.0.join("album/back.jpg");

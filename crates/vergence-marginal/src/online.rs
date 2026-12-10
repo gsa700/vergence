@@ -1,5 +1,5 @@
 //! Marginal on the network: MusicBrainz and the Cover Art Archive, for the
-//! art picker (and the lookup after it). The Avalonia Marginal's
+//! art picker (and the lookup after it), and LRCLIB for lyrics. The Avalonia Marginal's
 //! MusicBrainzClient and CoverArtArchive, which carry what Deadwax learned:
 //!
 //!   * Asked only when the person asks (opening the art picker), never in
@@ -18,6 +18,14 @@
 //!     storage hosts); a
 //!     download is limited in size and time; what comes back that is not a
 //!     JPEG or a PNG (an error page) is not a picture.
+//!
+//!   * LRCLIB (lrclib.net, free, community-run) is asked only for what the
+//!     lookup needs: artist, title, album, length. "Not found" (404) is not
+//!     "not answering": a 5xx or a dropped connection is LRCLIB failing,
+//!     tried three times (2 s, then 6 s apart: two 503s 2 s apart once ended
+//!     a whole album's search), never said as "no lyrics". A match is used
+//!     without asking only when length agrees within 2 s and artist and
+//!     title agree ([`fit`]); a live version is the usual misfit.
 //!
 //! HTTPS through Vergence's own client (vergence-http) and its confined TLS
 //! helper (vergence-tls). Every answer is untrusted: the JSON reader is
@@ -46,6 +54,60 @@ pub const MAX_EDITIONS: usize = 8;
 const PACE: Duration = Duration::from_millis(1100);
 const MUSICBRAINZ: &str = "https://musicbrainz.org/ws/2/";
 const ARCHIVE: &str = "https://coverartarchive.org/";
+const LRCLIB: &str = "https://lrclib.net/api/";
+/// The most seconds a lyric's length may differ and still be used unasked.
+pub const AUTO_SECONDS: i64 = 2;
+/// The longest a track may be and still be believed: a day.
+const MAX_DURATION: f64 = 86_400.0;
+
+/// One answer of LRCLIB's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LrcResult {
+    pub id: i64,
+    pub track: String,
+    pub artist: String,
+    pub album: String,
+    /// Seconds; 0 when not given or not believable.
+    pub duration: f64,
+    pub instrumental: bool,
+    pub plain: Option<String>,
+    pub synced: Option<String>,
+}
+
+impl LrcResult {
+    /// The lyrics to use: the synced ones when there are.
+    pub fn text(&self) -> &str {
+        self.synced.as_deref().or(self.plain.as_deref()).unwrap_or("")
+    }
+}
+
+/// How a result fits a track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LyricsFit {
+    pub result: LrcResult,
+    /// Its length less the track's, in whole seconds.
+    pub seconds: i64,
+    /// Artist and title agree (letters and digits, any case).
+    pub names: bool,
+    /// May be used without asking.
+    pub automatic: bool,
+}
+
+impl LyricsFit {
+    /// "length +3 s · other title or artist".
+    pub fn words(&self) -> String {
+        let length = if self.result.duration <= 0.0 {
+            "length unknown".to_string()
+        } else if self.seconds == 0 {
+            "length ±0 s".to_string()
+        } else if self.seconds > 0 {
+            format!("length +{} s", self.seconds)
+        } else {
+            format!("length −{} s", -self.seconds)
+        };
+        if self.names { length } else { format!("{length} · other title or artist") }
+    }
+}
 
 /// Which picture of a release an image is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,6 +257,84 @@ impl Web {
         }
     }
 
+    /// LRCLIB: Some(body), None for a 404, or why it did not answer.
+    fn lrclib(&self, path: &str) -> Result<Option<Value>, String> {
+        let url = Url::parse(&format!("{LRCLIB}{path}")).map_err(|e| e.to_string())?;
+        let opts = Options { max_body: MAX_JSON, redirect_hosts: Vec::new(), ..self.opts.clone() };
+        let mut why = String::new();
+        for wait in [Some(2), Some(6), None] {
+            match vergence_http::get(&url, &opts) {
+                Ok(r) => match r.status() {
+                    200..=299 => {
+                        let body = r.bytes().map_err(|e| format!("LRCLIB: {e}"))?;
+                        return json::parse(&body)
+                            .map(Some)
+                            .map_err(|_| "LRCLIB sent something that is not an answer".to_string());
+                    }
+                    404 => return Ok(None),
+                    s if s < 500 => return Err(format!("LRCLIB answered {s}")),
+                    s => why = format!("LRCLIB answered {s}"),
+                },
+                Err(e @ (Error::Redirect(_) | Error::TooLarge | Error::Url(_) | Error::NoTls)) => {
+                    return Err(format!("LRCLIB: {e}"));
+                }
+                Err(e) => why = format!("LRCLIB is not answering ({e})"),
+            }
+            if let Some(w) = wait {
+                std::thread::sleep(Duration::from_secs(w));
+            }
+        }
+        Err(why)
+    }
+
+    /// LRCLIB's own best match for exactly this track, or None.
+    pub fn lyrics_get(
+        &self,
+        artist: &str,
+        title: &str,
+        album: &str,
+        seconds: f64,
+    ) -> Result<Option<LrcResult>, String> {
+        let e = vergence_http::encode;
+        let path = format!(
+            "get?artist_name={}&track_name={}&album_name={}&duration={}",
+            e(artist),
+            e(title),
+            e(album),
+            seconds.round().max(0.0) as u64
+        );
+        Ok(self.lrclib(&path)?.filter(|v| matches!(v, Value::Object(_))).map(|v| lrc_result(&v)))
+    }
+
+    /// Every result for an artist and title, any album and length.
+    pub fn lyrics_search(&self, artist: &str, title: &str) -> Result<Vec<LrcResult>, String> {
+        let e = vergence_http::encode;
+        let path = format!("search?artist_name={}&track_name={}", e(artist), e(title));
+        let answer = self.lrclib(&path)?;
+        Ok(answer
+            .map(|v| v.items().into_iter().filter(|i| matches!(i, Value::Object(_))).map(lrc_result).collect())
+            .unwrap_or_default())
+    }
+
+    /// A track asked about: the exact match first, then a search when that
+    /// is not one to use unasked. Best first, at most six.
+    pub fn lyrics_for(&self, artist: &str, title: &str, album: &str, seconds: f64) -> Result<Vec<LyricsFit>, String> {
+        let mut results = Vec::new();
+        if let Some(r) = self.lyrics_get(artist, title, album, seconds)? {
+            results.push(r);
+        }
+        if !results.iter().any(|r| fit(r, artist, title, seconds).automatic) {
+            for r in self.lyrics_search(artist, title)? {
+                if results.iter().all(|x| x.id != r.id) {
+                    results.push(r);
+                }
+            }
+        }
+        let mut ranked = rank(results, artist, title, seconds);
+        ranked.truncate(6);
+        Ok(ranked)
+    }
+
     /// A picture from the archive; None when it is gone or is not a JPEG or PNG.
     pub fn image(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
         if !is_archive_url(url) {
@@ -206,6 +346,51 @@ impl Web {
 
 fn is_picture(b: &[u8]) -> bool {
     b.starts_with(&[0xFF, 0xD8, 0xFF]) || b.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// One of LRCLIB's answers. A duration that is not a believable track
+/// length counts as none, so a fit is never taken on it.
+pub fn lrc_result(v: &Value) -> LrcResult {
+    let text = |k: &str| v.get(k).and_then(Value::text).unwrap_or_default();
+    let lyric = |k: &str| Some(text(k)).filter(|t| !t.trim().is_empty());
+    let duration =
+        v.get("duration").and_then(Value::number).filter(|d| d.is_finite() && *d > 0.0 && *d <= MAX_DURATION);
+    LrcResult {
+        id: v.get("id").and_then(Value::number).filter(|n| n.is_finite()).map_or(0, |n| n as i64),
+        track: text("trackName"),
+        artist: text("artistName"),
+        album: text("albumName"),
+        duration: duration.unwrap_or(0.0),
+        instrumental: v.get("instrumental").and_then(Value::bool).unwrap_or(false),
+        plain: lyric("plainLyrics"),
+        synced: lyric("syncedLyrics"),
+    }
+}
+
+fn letters(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// How `r` fits a track of `seconds` called `title` by `artist`.
+pub fn fit(r: &LrcResult, artist: &str, title: &str, seconds: f64) -> LyricsFit {
+    let known = r.duration > 0.0;
+    let diff = if known { (r.duration - seconds).round().clamp(-MAX_DURATION, MAX_DURATION) as i64 } else { 0 };
+    let names = letters(&r.artist) == letters(artist) && letters(&r.track) == letters(title);
+    let has = r.synced.is_some() || r.plain.is_some() || r.instrumental;
+    LyricsFit {
+        result: r.clone(),
+        seconds: diff,
+        names,
+        automatic: known && diff.abs() <= AUTO_SECONDS && names && has,
+    }
+}
+
+/// Results for a track, best first: fits to use unasked, then synced, then
+/// the nearest length.
+pub fn rank(results: Vec<LrcResult>, artist: &str, title: &str, seconds: f64) -> Vec<LyricsFit> {
+    let mut fits: Vec<LyricsFit> = results.iter().map(|r| fit(r, artist, title, seconds)).collect();
+    fits.sort_by_key(|f| (!f.automatic, f.result.synced.is_none(), f.seconds.abs()));
+    fits
 }
 
 /// A MusicBrainz ID: 8-4-4-4-12 hexadecimal digits.
@@ -501,5 +686,44 @@ mod tests {
         let thumb = web.image(&first.thumbnail).unwrap().expect("a thumbnail");
         eprintln!("thumbnail {} bytes from {}", thumb.len(), first.thumbnail);
         assert!(is_picture(&thumb));
+    }
+
+    #[test]
+    fn lrclib_answers_fit_by_length_and_names() {
+        let v = json::parse(
+            br#"[
+            {"id":1,"trackName":"Fade to Black","artistName":"Metallica","albumName":"Ride the Lightning",
+             "duration":417,"instrumental":false,"plainLyrics":"Life it seems","syncedLyrics":"[00:01.00] Life"},
+            {"id":2,"trackName":"Fade To Black (Live)","artistName":"Metallica","duration":430,
+             "plainLyrics":"x","syncedLyrics":null},
+            {"id":3,"trackName":"fade to black","artistName":"METALLICA","duration":1e300,"plainLyrics":"y"},
+            "not an object"
+        ]"#,
+        )
+        .unwrap();
+        let results: Vec<LrcResult> =
+            v.items().into_iter().filter(|i| matches!(i, Value::Object(_))).map(lrc_result).collect();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[2].duration, 0.0, "an unbelievable length is none");
+        assert_eq!(results[0].text(), "[00:01.00] Life");
+        let ranked = rank(results, "Metallica", "Fade to Black", 416.3);
+        assert_eq!(ranked[0].result.id, 1);
+        assert!(ranked[0].automatic);
+        assert_eq!(ranked[0].words(), "length +1 s");
+        let live = ranked.iter().find(|f| f.result.id == 2).unwrap();
+        assert!(!live.automatic && !live.names);
+        assert_eq!(live.words(), "length +14 s · other title or artist");
+        let unknown = ranked.iter().find(|f| f.result.id == 3).unwrap();
+        assert!(!unknown.automatic, "never taken on an unknown length");
+        assert!(unknown.names, "names agree in any case");
+    }
+
+    /// Asks the real LRCLIB: `cargo test -p vergence-marginal live_lrclib -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_lrclib() {
+        let web = Web::new().expect("the TLS helper");
+        let fits = web.lyrics_for("Metallica", "Fade to Black", "Ride the Lightning", 417.0).unwrap();
+        assert!(fits.first().is_some_and(|f| f.automatic && f.result.synced.is_some()), "{fits:?}");
     }
 }

@@ -78,25 +78,26 @@ pub fn groups(pending: &[Change]) -> Vec<Group> {
     for (i, c) in pending.iter().enumerate() {
         let what = match c.op {
             Op::EmbedFront => "Front cover in the files".to_string(),
+            Op::WriteFile if c.key.to_ascii_lowercase().ends_with(".lrc") => "Synced lyrics (.lrc)".to_string(),
             _ => c.field.map_or_else(|| c.key.clone(), |f| f.name.to_string()),
         };
         let kind = c.kind();
-        match out.iter_mut().find(|g| g.what == what && g.to == c.to && g.kind == kind) {
+        // Lyrics are shown by their kind and length, not their words.
+        let (to, from) = if c.field == Some(crate::fields::LYRICS) {
+            (crate::lrc::summary(c.to.as_deref()), crate::lrc::summary(c.from.as_deref()))
+        } else {
+            (c.to.clone(), c.from.clone())
+        };
+        match out.iter_mut().find(|g| g.what == what && g.to == to && g.kind == kind) {
             Some(g) => {
                 g.changes.push(i);
-                if let Some(f) = &c.from
+                if let Some(f) = &from
                     && !g.from.contains(f)
                 {
                     g.from.push(f.clone());
                 }
             }
-            None => out.push(Group {
-                kind,
-                what,
-                to: c.to.clone(),
-                from: c.from.iter().cloned().collect(),
-                changes: vec![i],
-            }),
+            None => out.push(Group { kind, what, to, from: from.into_iter().collect(), changes: vec![i] }),
         }
     }
     out

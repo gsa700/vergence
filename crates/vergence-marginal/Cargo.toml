@@ -23,6 +23,10 @@ vergence-widgets.workspace = true
 # MusicBrainz and the Cover Art Archive (step 5), over Vergence's own HTTP and TLS.
 vergence-http.workspace = true
 vergence-tls.workspace = true
+# Playing a track to time its lyrics: AlbumWall's player (Hymie's decoders in
+# their confined helper) and the sound output.
+vergence-albumwall.workspace = true
+vergence-sound.workspace = true
 
 [lib]
 path = "src/lib.rs"
