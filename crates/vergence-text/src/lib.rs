@@ -163,6 +163,8 @@ struct GlyphKey {
     glyph: u32,
     /// The em in 1/64 pixel.
     size: u32,
+    /// The screen's scale in 1/64 (the darkening follows it, hint.rs).
+    scale: u16,
     sub_x: u8,
 }
 
@@ -469,13 +471,27 @@ impl Fonts {
     /// Rasterized once and kept; the bitmap is shared, not copied, so a
     /// renderer can hold on to it across threads.
     pub fn raster(&mut self, face: FaceId, glyph: u32, em_px: f32, sub_x: u8) -> Option<Arc<Bitmap>> {
+        self.raster_at(face, glyph, em_px, 1.0, sub_x)
+    }
+
+    /// As [`Fonts::raster`], on a screen at `scale`: the strokes widened for
+    /// the size in points, so text has the same weight at every scale.
+    pub fn raster_at(&mut self, face: FaceId, glyph: u32, em_px: f32, scale: f32, sub_x: u8) -> Option<Arc<Bitmap>> {
         if !(em_px.is_finite() && em_px > 0.0 && em_px <= MAX_EM_PX) {
             return None;
         }
-        let key = GlyphKey { face, glyph, size: (em_px * 64.0).round() as u32, sub_x: sub_x & 3 };
+        let scale = if scale.is_finite() && scale > 0.0 { scale.min(16.0) } else { 1.0 };
+        let key = GlyphKey {
+            face,
+            glyph,
+            size: (em_px * 64.0).round() as u32,
+            scale: (scale * 64.0).round() as u16,
+            sub_x: sub_x & 3,
+        };
         let slot = (glyph.wrapping_mul(0x9e37_79b1)
             ^ key.size.wrapping_mul(0x85eb_ca6b)
             ^ ((face.0 as u32) << 7)
+            ^ ((key.scale as u32) << 17)
             ^ key.sub_x as u32) as usize
             >> 3
             & (FRONT - 1);
@@ -487,7 +503,9 @@ impl Fonts {
         let bitmap = match self.cache.get(&key) {
             Some(known) => known.clone(),
             None => {
-                let bitmap = self.rasterize(face, glyph, key.size as f32 / 64.0, key.sub_x).map(Arc::new);
+                let bitmap = self
+                    .rasterize(face, glyph, key.size as f32 / 64.0, key.scale as f32 / 64.0, key.sub_x)
+                    .map(Arc::new);
                 if self.cache_bytes > MAX_CACHE_BYTES {
                     self.cache.clear();
                     self.front.fill(None);
@@ -503,7 +521,7 @@ impl Fonts {
         bitmap
     }
 
-    fn rasterize(&self, face: FaceId, glyph: u32, em_px: f32, sub_x: u8) -> Option<Bitmap> {
+    fn rasterize(&self, face: FaceId, glyph: u32, em_px: f32, screen: f32, sub_x: u8) -> Option<Bitmap> {
         let l = self.loaded.get(face.0 as usize)?;
         if l.color {
             return color_glyph(l, glyph, em_px);
@@ -526,7 +544,7 @@ impl Fonts {
                 *p = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
             }
         });
-        let (alpha, w) = hint::dilate(&alpha, w, hint::darkening(em_px));
+        let (alpha, w) = hint::dilate(&alpha, w, hint::darkening_at(em_px, screen));
         Some(Bitmap {
             width: w as u32,
             height: h as u32,
@@ -800,6 +818,34 @@ mod tests {
         let (mut fonts, face) = mono();
         // A private-use character no installed font should claim.
         assert_eq!(fonts.glyph(face, '\u{10fffd}'), (face, 0));
+    }
+
+    /// The share of the em square a line of letters inks, at 13 points on a
+    /// screen at `scale`: the weight text has there.
+    fn ink_share(fonts: &mut Fonts, face: FaceId, scale: f32) -> f64 {
+        let em = 13.0 * scale;
+        let mut ink = 0u64;
+        for c in "the quick brown fox jumps over a lazy dog".chars().filter(|c| *c != ' ') {
+            let (f, g) = fonts.glyph(face, c);
+            if let Some(b) = fonts.raster_at(f, g, em, scale, 0) {
+                ink += b.alpha.iter().map(|v| *v as u64).sum::<u64>();
+            }
+        }
+        ink as f64 / (255.0 * (em * em) as f64)
+    }
+
+    #[test]
+    fn text_has_the_same_weight_at_every_scale() {
+        let (mut fonts, face) = mono();
+        let one = ink_share(&mut fonts, face, 1.0);
+        // By pixels alone the higher scales inked less: 8% less at 1.5, 18%
+        // less at 2 and up. Following points, every scale is within 8% of
+        // scale 1 (a little heavier between whole scales, where the edges'
+        // shares differ).
+        for scale in [1.25, 1.5, 1.75, 2.0, 3.0] {
+            let at = ink_share(&mut fonts, face, scale);
+            assert!((at / one - 1.0).abs() < 0.08, "scale {scale}: {at:.4} of the em against {one:.4} at 1");
+        }
     }
 
     #[test]
