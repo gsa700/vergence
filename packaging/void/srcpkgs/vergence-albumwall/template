@@ -4,7 +4,7 @@ pkgname=vergence-albumwall
 version=0.7.0
 revision=8
 # Built from the same commit as vergence-core, alone.
-_commit=da8d882d81b2afb6012ecc5fa9848e08d79a0f46
+_commit=b70d7ab7311f9dc3cdf7787389ea5d6c9cfba55d
 build_style=cargo
 make_build_args="-p vergence-albumwall"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=f450cb2bcabeace03eab2af694ace727cbd6e272468997c3c63a406d19212a05
+checksum=312379582ea2cacc89c6b722ec532503298497c1d5cff9b71b1b0ab3ae435f76
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-albumwall
