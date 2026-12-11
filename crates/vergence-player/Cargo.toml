@@ -14,6 +14,7 @@ vergence-config.workspace = true
 vergence-ui.workspace = true
 vergence-widgets.workspace = true
 vergence-play.workspace = true
+vergence-dbus.workspace = true
 vergence-types.workspace = true
 
 [[bin]]

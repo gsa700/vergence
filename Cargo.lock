@@ -2415,6 +2415,7 @@ name = "vergence-player"
 version = "0.1.0"
 dependencies = [
  "vergence-config",
+ "vergence-dbus",
  "vergence-play",
  "vergence-types",
  "vergence-ui",

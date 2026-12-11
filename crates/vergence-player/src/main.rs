@@ -9,6 +9,10 @@
 //!   screen. Space plays and pauses; Left and Right step five seconds; Up
 //!   and Down the volume; M mutes; F the whole screen.
 //! - **A decoder missing**: said in the window, naming what is missing.
+//! - **One player** (hand.rs): started again with a file, the running one
+//!   plays it in place of what played.
+//! - **Now Playing**: it is on the session bus as a media player (MPRIS,
+//!   vergence-dbus), so the dock's card and the media keys work.
 //! - **What it keeps** (keep.rs): its window's place; the file open when a
 //!   session ends, which comes back paused where it was; and where a long
 //!   file was left, picked up when it is opened again.
@@ -18,12 +22,16 @@
 //! Start reading: `Player` (the state), its `view`, then `woken` (what the
 //! helper told since the last look).
 
+mod hand;
 mod keep;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+
+use vergence_dbus::mpris;
 
 use vergence_play::{Ask, State, Video};
 use vergence_ui::{AppCommand as C, BarStyle, Role};
@@ -38,6 +46,8 @@ const APP_ID: &str = "vergence-player";
 const SECTION: &str = "[player]";
 /// A step by the arrow keys, in nanoseconds.
 const STEP: u64 = 5_000_000_000;
+/// The player on the session bus.
+const WHO: mpris::Who = mpris::Who { name: "vergenceplayer", identity: "Media Player", desktop_entry: APP_ID };
 
 mod cmd {
     pub const OPEN: u32 = 1;
@@ -78,8 +88,15 @@ struct Player {
     /// came back with the session).
     resume: Option<(u64, bool)>,
     waker: Option<Waker>,
-    /// Files chosen in Open, for the window's thread to take.
-    inbox: Arc<Mutex<Vec<PathBuf>>>,
+    /// Files chosen in Open or handed over by another start (an empty list:
+    /// only come forward), for the window's thread to take.
+    inbox: Arc<Mutex<Vec<Vec<PathBuf>>>>,
+    /// The session bus, if this start won the player's name there; then
+    /// the service on it, what it asks, and what it was last told.
+    bus: Option<vergence_dbus::client::Client>,
+    mpris: Option<mpris::Service>,
+    mpris_cmds: Option<Receiver<mpris::Cmd>>,
+    mpris_said: Option<mpris::State>,
     /// A file to open once the window can be woken.
     pending: Option<PathBuf>,
     path: Option<PathBuf>,
@@ -121,6 +138,10 @@ impl Player {
             resume: back.as_ref().map(|(_, at)| (*at, false)),
             waker: None,
             inbox: Arc::default(),
+            bus: None,
+            mpris: None,
+            mpris_cmds: None,
+            mpris_said: None,
             pending: file.or(back.map(|(p, _)| p)),
             path: None,
             video: None,
@@ -221,6 +242,10 @@ impl Player {
         let ns = self.state.duration.map_or(ns, |d| ns.min(d));
         if let Some(v) = self.video.as_mut().filter(|_| self.state.seekable) {
             v.ask(Ask::Seek { ns, exact });
+            // A jump is told to the bus: clients run the time on by themselves.
+            if let Some(m) = self.mpris.as_ref().filter(|_| exact) {
+                m.send(mpris::Out::Seeked((ns / 1000) as i64));
+            }
         }
     }
 
@@ -247,8 +272,8 @@ impl Player {
     fn open_dialog(&mut self, window: &mut Window) {
         let (inbox, waker) = (self.inbox.clone(), self.waker.clone());
         let mut d = vergence_widgets::filedialog::FileDialog::open(APP_ID, "Open", self.theme(), move |paths| {
-            if let Some(p) = paths.into_iter().next() {
-                inbox.lock().unwrap_or_else(|e| e.into_inner()).push(p);
+            if !paths.is_empty() {
+                inbox.lock().unwrap_or_else(|e| e.into_inner()).push(paths);
                 if let Some(w) = &waker {
                     w.wake();
                 }
@@ -262,6 +287,52 @@ impl Player {
             d = d.folder(dir);
         }
         window.open_window(vergence_widgets::window(d));
+    }
+
+    /// What the bus asked since the last look.
+    fn bus_asked(&mut self, window: &mut Window) {
+        let asked: Vec<mpris::Cmd> = self.mpris_cmds.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for c in asked {
+            match c {
+                mpris::Cmd::Raise => window.activate(),
+                mpris::Cmd::Quit => window.close(),
+                mpris::Cmd::PlayPause => self.toggle(),
+                mpris::Cmd::Play if !self.state.playing => self.toggle(),
+                mpris::Cmd::Pause if self.state.playing => self.toggle(),
+                mpris::Cmd::Stop => {
+                    if self.state.playing {
+                        self.toggle();
+                    }
+                    self.seek(0, true);
+                }
+                mpris::Cmd::SeekTo(s) => self.seek((s.max(0.0) * 1e9) as u64, true),
+                // One file at a time until there is a queue.
+                mpris::Cmd::Play | mpris::Cmd::Pause | mpris::Cmd::Next | mpris::Cmd::Previous => {}
+            }
+        }
+    }
+
+    /// What the bus is told: the file open, announced when it changes (the
+    /// time never: clients run it on, and a jump is told as it is made).
+    fn tell_bus(&mut self) {
+        let Some(service) = &self.mpris else { return };
+        let mut s = mpris::State { volume: self.volume as f64, ..Default::default() };
+        if let (Some(path), true) = (&self.path, self.video.is_some() && self.state.ready) {
+            s.has_track = true;
+            s.playing = self.state.playing;
+            s.title = self.name().unwrap_or_default();
+            s.artist = self.state.artist.clone();
+            s.album = self.state.album.clone();
+            s.length_us = (self.state.duration.unwrap_or(0) / 1000) as i64;
+            s.position_us = (self.state.at / 1000) as i64;
+            s.track_key = path.to_string_lossy().into_owned();
+        }
+        let said = mpris::State { position_us: 0, ..s.clone() };
+        service.set(s);
+        if self.mpris_said.as_ref() != Some(&said) {
+            self.mpris_said = Some(said);
+            service.send(mpris::Out::Changed);
+        }
     }
 
     fn open_settings(&mut self, window: &mut Window) {
@@ -466,17 +537,32 @@ impl Program for Player {
     }
 
     fn waker(&mut self, waker: Waker) {
+        // Other starts hand their files here; the bus asks here.
+        let w = waker.clone();
+        let _ = hand::listen(self.inbox.clone(), move || w.wake());
+        if let Some(client) = self.bus.take() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let w = waker.clone();
+            self.mpris = Some(mpris::Service::start(WHO, client, tx, move || w.wake()));
+            self.mpris_cmds = Some(rx);
+        }
         self.waker = Some(waker);
         if let Some(p) = self.pending.take() {
             self.open(&p);
         }
     }
 
-    fn woken(&mut self, _window: &mut Window) -> bool {
-        let chosen = self.inbox.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        if let Some(p) = chosen {
-            self.open(&p);
+    fn woken(&mut self, window: &mut Window) -> bool {
+        // Chosen in Open, or handed over by another start: the first file
+        // plays in place of what played, and the window comes forward.
+        let taken: Vec<Vec<PathBuf>> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        for files in taken {
+            if let Some(p) = files.first() {
+                self.open(p);
+            }
+            window.activate();
         }
+        self.bus_asked(window);
         // The region's token to the helper, which fills it from then on.
         if let (Some(v), Some(token)) = (self.video.as_mut(), self.region.take_token()) {
             v.ask(Ask::Join(token));
@@ -500,6 +586,7 @@ impl Program for Player {
         if self.state.ended {
             self.keep_place();
         }
+        self.tell_bus();
         self.reread() | changed
     }
 
@@ -632,7 +719,15 @@ fn main() {
         .find(|a| !a.starts_with("--"))
         .map(|a| vergence_types::path_of_link(a).unwrap_or_else(|| PathBuf::from(a)))
         .map(|p| std::path::absolute(&p).unwrap_or(p));
-    if let Err(e) = vergence_widgets::run(Player::new(file), (960, 620)) {
+    // One player: a running one takes the file (or comes forward).
+    if hand::hand_over(file.as_slice()) {
+        return;
+    }
+    let mut player = Player::new(file);
+    if let mpris::Start::First(client) = mpris::claim(&WHO) {
+        player.bus = Some(client);
+    }
+    if let Err(e) = vergence_widgets::run(player, (960, 620)) {
         eprintln!("vergence-player: {e}");
         std::process::exit(1);
     }

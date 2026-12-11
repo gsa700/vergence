@@ -3,7 +3,9 @@
 # picture's region, and the picture changes. The picture pressed pauses it
 # and it rests; Right steps on through it; Space plays it to its end, where
 # it stops, and plays it again from the start. A file that is no video says
-# it cannot be played. In File Viewer, Space on the clip opens Preview with
+# it cannot be played, in the same window: started again, the running player
+# takes the file. On the session bus it is a media player (Now Playing).
+# In File Viewer, Space on the clip opens Preview with
 # the video playing in it, and Escape closes it, its helper gone. Sound goes
 # nowhere, at the real rate. Skipped where GStreamer cannot make the clip.
 scenario() {
@@ -39,6 +41,17 @@ scenario() {
     i=0; while ! tree ball.webm | grep -q 'region "Video" \[filled\]' && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "tree ball.webm | grep -q 'region \"Video\" \\[filled\\]'")" "the clip opens in the player, its picture filled by the helper"
     check "$(yes_if "tree ball.webm | grep -q 'button \"Pause\"'")" "it plays at once"
+    # On the session bus as a media player, for Now Playing and the media keys.
+    status() {
+        dbus-send --session --print-reply --dest=org.mpris.MediaPlayer2.vergenceplayer /org/mpris/MediaPlayer2 \
+            org.freedesktop.DBus.Properties.Get string:org.mpris.MediaPlayer2.Player string:"$1" 2>&1
+    }
+    if command -v dbus-send >/dev/null; then
+        check "$(yes_if "status PlaybackStatus | grep -q '\"Playing\"'")" "on the session bus: a media player, Playing"
+        check "$(yes_if "status Metadata | grep -A1 'xesam:title' | grep -q 'ball.webm'")" "its title there is the file's name"
+    else
+        echo "  ok   skipped: no dbus-send on this machine"
+    fi
     set -- $(win_geo ball.webm)
     one=$(shot MEM-1 playing-1); sleep 0.5; two=$(shot MEM-1 playing-2)
     moved=$(region "$one" "$two" $(($1 + 40)) $(($2 + 60)) $(($3 - 80)) $(($4 - 160)))
@@ -49,6 +62,9 @@ scenario() {
     until_shown Play
     a=$(at); sleep 1; b=$(at)
     check "$(yes_if "tree ball.webm | grep -q 'button \"Play\"' && [ '$a' = '$b' ]")" "the picture pressed: paused, resting ($a)"
+    if command -v dbus-send >/dev/null; then
+        check "$(yes_if "status PlaybackStatus | grep -q '\"Paused\"'")" "the bus is told: Paused"
+    fi
     vctl focus "$w" >/dev/null; vctl key Right >/dev/null
     i=0; while [ "$(at)" = "$a" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     c=$(at)
@@ -63,14 +79,13 @@ scenario() {
     sleep 0.5
     f=$(at)
     check "$(yes_if "tree ball.webm | grep -q 'button \"Pause\"' && awk -v f=$f 'BEGIN { exit !(f < 6.0) }'")" "Space at the end plays it again from the start ($f)"
-    kill "$(win_line ball.webm | sed -n -E 's/.* pid ([0-9]+).*/\1/p')" 2>/dev/null; sleep 1
-    check "$(yes_if "[ \$(helpers) = 0 ]")" "the player gone, its helper gone with it"
-
     vctl spawn "$run $TARGET/vergence-player $d/broken.mkv" >/dev/null
     i=0; while ! tree broken.mkv | grep -q 'cannot be played' && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "tree broken.mkv | grep -q 'broken.mkv cannot be played'")" "a file that is no video: said in the window"
+    check "$(yes_if "[ \$(vctl windows | grep -c '\"vergence-player\"') = 1 ] && [ -z \"\$(win_line ball.webm)\" ]")" "started again with another file: the one player takes it, in its window"
     shot MEM-1 broken >/dev/null
-    kill "$(win_line broken.mkv | sed -n -E 's/.* pid ([0-9]+).*/\1/p')" 2>/dev/null; sleep 0.5
+    kill "$(win_line broken.mkv | sed -n -E 's/.* pid ([0-9]+).*/\1/p')" 2>/dev/null; sleep 1
+    check "$(yes_if "[ \$(helpers) = 0 ]")" "the player gone, its helpers gone with it"
 
     # Preview: Space on the clip in File Viewer.
     vctl spawn "$run $TARGET/vergence-files $d" >/dev/null
