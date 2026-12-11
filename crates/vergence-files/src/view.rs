@@ -313,10 +313,10 @@ impl Viewer {
         }
         items.push(
             field(self.narrow.clone(), Msg::Narrow)
-                .placeholder(if trash { "Narrow the Trash" } else { "Narrow this folder" })
+                .placeholder(if trash { "Search the Trash" } else { "Search this folder" })
                 .search()
                 .width(Length::Fixed(200.0))
-                .name("Narrow"),
+                .name("Search"),
         );
         toolbar(items, t)
     }
