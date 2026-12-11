@@ -150,7 +150,7 @@ impl Terminal {
         }
     }
 
-    fn layout(&self) -> Layout {
+    pub(crate) fn layout(&self) -> Layout {
         Layout::new(self.width, self.tabs.len(), self.shown, &self.settings.left, &self.settings.right)
     }
 
