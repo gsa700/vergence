@@ -22,9 +22,10 @@ impl Viewer {
         let Some(d) = self.pdf_mut() else { return false };
         let (ax, ay) = (r.x + x, r.y + y);
         let Some(which) = d.bar_at(r, ax, ay) else { return false };
-        let Some(t) = d.bar(r, which) else { return false };
-        let (at, start, len) = if which == pdf::Bar::Down { (ay, t.y, t.h) } else { (ax, t.x, t.w) };
-        let grab = if at >= start && at <= start + len { at - start } else { len / 2.0 };
+        let Some(bar) = d.scroll_bar(r, which) else { return false };
+        // Near the bar but not on it: the page's press.
+        let Some(grab) = bar.press(ax, ay, vergence_widgets::scrollbar::State::Near) else { return false };
+        let at = if which == pdf::Bar::Down { ay } else { ax };
         d.bar_to(r, which, at - grab);
         self.bar_drag = Some((which, grab));
         self.follow_thumb();
@@ -194,23 +195,24 @@ impl Viewer {
             }
             Msg::Unlock => self.unlock(),
             Msg::ThumbTouch(Touch::Press { x, y })
-                if x >= self.thumb_area.get().w - pdf::BAR_HIT
-                    && self.front_tab().is_some_and(
-                        |t| matches!(&t.content, Content::Pdf(d) if d.thumbs_bar(self.thumb_area.get()).is_some()),
-                    ) =>
+                if self.front_tab().is_some_and(|t| {
+                    let tr = self.thumb_area.get();
+                    matches!(&t.content, Content::Pdf(d)
+                        if d.thumbs_scroll_bar(tr).is_some_and(|b| b.press(tr.x + x, tr.y + y, Default::default()).is_some()))
+                }) =>
             {
                 let tr = self.thumb_area.get();
-                let thumb = match &self.front_tab().map(|t| &t.content) {
-                    Some(Content::Pdf(d)) => d.thumbs_bar(tr),
+                let grab = match &self.front_tab().map(|t| &t.content) {
+                    // On the thumb: held where taken; on the track: the thumb's middle there.
+                    Some(Content::Pdf(d)) => {
+                        d.thumbs_scroll_bar(tr).and_then(|b| b.press(tr.x + x, tr.y + y, Default::default()))
+                    }
                     _ => None,
                 };
-                if let Some(t) = thumb {
-                    let at = tr.y + y;
-                    // On the thumb: held where taken; on the track: the thumb's middle there.
-                    let grab = if at >= t.y && at <= t.y + t.h { at - t.y } else { t.h / 2.0 };
+                if let Some(grab) = grab {
                     self.thumb_bar_drag = Some(grab);
                     if let Some(d) = self.pdf_mut() {
-                        d.thumbs_bar_to(tr, at - grab);
+                        d.thumbs_bar_to(tr, tr.y + y - grab);
                     }
                 }
             }

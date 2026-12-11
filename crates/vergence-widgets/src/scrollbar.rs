@@ -150,6 +150,19 @@ impl Bar {
         };
         scene.fill_rounded(th, th.w.min(th.h) / 2.0, Color { a, ..ink });
     }
+
+    /// [`Bar::draw`] over content of its own colors (a page, a picture)
+    /// rather than the window's ground: stronger shades of a mid `ink`, so
+    /// the thumb shows on white paper and on a dark ground alike.
+    pub fn draw_over(&self, scene: &mut Scene, ink: Color, state: State) {
+        let th = self.thumb(state);
+        let a: u8 = match state {
+            State::Rest => 170,
+            State::Near => 205,
+            State::Held => 240,
+        };
+        scene.fill_rounded(th, th.w.min(th.h) / 2.0, Color { a, ..ink });
+    }
 }
 
 /// For a view that keeps its own time (an app drawing its own bars): whether

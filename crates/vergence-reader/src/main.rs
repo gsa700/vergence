@@ -61,7 +61,7 @@ const WATCH_TIMER: u64 = 3;
 pub(crate) const BAR_TIMER: u64 = 4;
 /// How long the pointer rests on a scroll bar before it widens: one passing
 /// over it leaves it as it was.
-pub(crate) const BAR_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+pub(crate) const BAR_SETTLE: std::time::Duration = vergence_widgets::scrollbar::SETTLE;
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What all windows share (one thread).
