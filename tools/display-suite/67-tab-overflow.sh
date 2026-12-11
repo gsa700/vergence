@@ -32,10 +32,13 @@ scenario() {
     # its right end, in the bar above its content; the list's rows below.
     set -- $(nav_line | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/')
     gx=$1 gy=$2
-    click $((gx + 985)) $((gy - 17))
+    # One window button of bare bar after the row (vergence-bar's grab
+    # space, 32 points at Standard) moves the list button that much in.
+    grab=32
+    click $((gx + 985 - grab)) $((gy - 17))
     sleep 0.8
     shot MEM-1 list >/dev/null; sleep 2
     # Its second row: Page 2.
-    click $((gx + 1040)) $((gy + 26 + 28))
+    click $((gx + 1040 - grab)) $((gy + 26 + 28))
     check "$(yes_if 'titled "Page 2 — Navigate"')" "a tab chosen from the list comes to the front ($(nav_title))"
 }
