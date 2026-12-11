@@ -13,18 +13,19 @@ use std::time::{Duration, Instant};
 use vergence_scene::{Color, Rect, Scene};
 
 /// Its width at rest, and when the pointer has come for it or holds it:
-/// wider, easier to catch (as macOS and GNOME widen theirs).
-pub const WIDTH: f32 = 6.0;
-pub const WIDE: f32 = 11.0;
+/// wider, easier to catch (as macOS and GNOME widen theirs). The numbers are
+/// vergence-look's, which the server's own bars (the app menu) read too.
+pub const WIDTH: f32 = vergence_look::SCROLL_BAR_W;
+pub const WIDE: f32 = vergence_look::SCROLL_BAR_WIDE;
 /// How far in from the view's edge the pointer has come for the bar.
-pub const NEAR: f32 = 18.0;
+pub const NEAR: f32 = vergence_look::SCROLL_BAR_NEAR;
 /// How long the pointer stays near before the bar widens: one passing over
 /// it on the way somewhere leaves it as it was.
-pub const SETTLE: Duration = Duration::from_millis(120);
+pub const SETTLE: Duration = Duration::from_millis(vergence_look::SCROLL_BAR_SETTLE_MS);
 /// The least length of the thumb, to take hold of.
-pub const MIN_THUMB: f32 = 24.0;
+pub const MIN_THUMB: f32 = vergence_look::SCROLL_BAR_MIN_THUMB;
 /// The gap between the thumb and the view's edge.
-pub const INSET: f32 = 2.0;
+pub const INSET: f32 = vergence_look::SCROLL_BAR_INSET;
 /// How far before the thumb's inner side a press still counts as on the bar.
 const SLACK: f32 = 3.0;
 
@@ -130,6 +131,17 @@ impl Bar {
         };
         let f = ((at - grab - start) / (self.room() - len).max(1.0)).clamp(0.0, 1.0);
         f * (self.content - self.view)
+    }
+
+    /// How far in the view is, in whole percent of the way (for a screen
+    /// reader: the meaning tree's "scroll:N%" state).
+    pub fn percent(&self) -> u8 {
+        (self.offset / (self.content - self.view) * 100.0).round().clamp(0.0, 100.0) as u8
+    }
+
+    /// The meaning tree's word for it: "scroll:N%".
+    pub fn state_word(&self) -> String {
+        format!("scroll:{}%", self.percent())
     }
 
     /// The thumb drawn in `ink`, a shade darker for each state.
@@ -261,6 +273,14 @@ mod tests {
         let o = b.offset_at(180.0, grab);
         let moved = Bar { offset: o, ..b }.thumb(State::Rest);
         assert!((moved.y + moved.h / 2.0 - 180.0).abs() < 0.01 || moved.y + moved.h == 200.0);
+    }
+
+    #[test]
+    fn a_screen_reader_hears_how_far_in() {
+        let b = down();
+        assert_eq!(b.state_word(), "scroll:50%");
+        assert_eq!(Bar { offset: 0.0, ..b }.percent(), 0);
+        assert_eq!(Bar { offset: 900.0, ..b }.percent(), 100, "never past the end");
     }
 
     #[test]

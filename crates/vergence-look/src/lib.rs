@@ -84,6 +84,19 @@ pub const BAR_ITEM_H: f32 = 30.0;
 pub const EDGE: f32 = 1.0;
 pub const RESIZE_BAND: f32 = 6.0;
 
+/// The scroll bar's numbers, shared by the toolkit's part
+/// (vergence_widgets::scrollbar) and what the server draws itself (the app
+/// menu's panels), so the two can't drift apart: its width at rest and once
+/// the pointer has come for it, how near its edge the pointer has come for
+/// it, the shortest thumb, the gap to the edge, and how long the pointer
+/// stays before it widens, in milliseconds.
+pub const SCROLL_BAR_W: f32 = 6.0;
+pub const SCROLL_BAR_WIDE: f32 = 11.0;
+pub const SCROLL_BAR_NEAR: f32 = 18.0;
+pub const SCROLL_BAR_MIN_THUMB: f32 = 24.0;
+pub const SCROLL_BAR_INSET: f32 = 2.0;
+pub const SCROLL_BAR_SETTLE_MS: u64 = 120;
+
 /// Everything a window's bar and border are drawn with, in one style: its
 /// ground, what is written and drawn on it, the tab in front when the
 /// program gives no page color of its own, the border line, and the shapes

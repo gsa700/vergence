@@ -83,6 +83,9 @@ pub struct Meaning {
     pub depth: usize,
     /// What it offers to choose from (a choice's items), by name.
     pub items: Vec<String>,
+    /// How far in a view that scrolls is, in percent: sent as the state
+    /// "scroll:N%" (None: it has nothing to scroll).
+    pub scroll: Option<u8>,
 }
 
 /// A field's own copy of its text while it is being typed in.
@@ -3355,7 +3358,18 @@ impl<M: Clone> Ui<M> {
                 _ => Vec::new(),
             };
             let mk = |role, name, value: Option<String>, states| {
-                Some(Meaning { id, parent, role, name, value, states, bounds, depth, items: items.clone() })
+                Some(Meaning {
+                    id,
+                    parent,
+                    role,
+                    name,
+                    value,
+                    states,
+                    bounds,
+                    depth,
+                    items: items.clone(),
+                    scroll: None,
+                })
             };
             let off = |usable: bool, states: &mut Vec<&'static str>| {
                 if !usable {
@@ -3411,7 +3425,8 @@ impl<M: Clone> Ui<M> {
                     }
                     mk("choice", named(String::new()), selected.map(|k| options[k].clone()), states)
                 }
-                What::Scroll { .. } => mk("scroll area", named(String::new()), None, states),
+                What::Scroll { .. } => mk("scroll area", named(String::new()), None, states)
+                    .map(|m| Meaning { scroll: self.bar(i).map(|(b, _)| b.percent()), ..m }),
                 What::Picture { .. } => mk("picture", named(String::new()), None, states),
                 // An icon in a button is the button's (its name says it).
                 What::Drawing { .. } if parent_in_button && n.name.is_none() => None,
@@ -3429,6 +3444,7 @@ impl<M: Clone> Ui<M> {
                         states.insert(0, "read-only");
                     }
                     mk("text area", named(String::new()), Some(d.meaning_value()), states)
+                        .map(|m| Meaning { scroll: d.scroll_bar().map(|b| b.percent()), ..m })
                 }
                 _ => None,
             };

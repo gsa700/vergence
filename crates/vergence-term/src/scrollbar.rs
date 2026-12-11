@@ -56,6 +56,11 @@ impl Scrollbar {
         self.back - from_top.min(self.back)
     }
 
+    /// The meaning tree's word for how far in the view is ("scroll:N%").
+    pub fn state_word(&self) -> String {
+        self.bar.state_word()
+    }
+
     /// The bar in the terminal's ink, a shade darker while the view is
     /// `back` from the live screen.
     pub fn draw(&self, scene: &mut Scene, ink: Color, state: State, back: bool) {

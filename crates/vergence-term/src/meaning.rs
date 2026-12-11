@@ -230,6 +230,11 @@ impl Terminal {
                     (g.text(), (g.pushed, g.scrollback.len(), g.cols), (g.cx, g.cy, g.cursor_visible))
                 };
                 let area = areas.get(pane).copied().unwrap_or(vergence_scene::Rect::new(0.0, 0.0, 0.0, 0.0));
+                // Where the view is in the scrollback, for a screen reader (the
+                // toolkit's views say it the same way).
+                if let Some(bar) = lock(&session.screen).scrollbar(area) {
+                    states.push(bar.state_word());
+                }
                 let id = pane_node(tab.id, *pane);
                 nodes.push(MeaningNode {
                     x: area.x,

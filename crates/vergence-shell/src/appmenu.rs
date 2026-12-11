@@ -829,12 +829,15 @@ impl State {
 // right edge, the toolkit's scroll bar's look (vergence-widgets ui.rs).
 
 /// The scroll bar's width, and its width once the pointer has come for it
-/// (within BAR_NEAR points of the panel's right edge), as the toolkit's.
-pub const BAR_W: i32 = 6;
-pub const BAR_W_WIDE: i32 = 11;
-pub const BAR_NEAR: i32 = 18;
+/// (within BAR_NEAR points of the panel's right edge): the toolkit's
+/// numbers, from vergence-look.
+pub const BAR_W: i32 = vergence_look::SCROLL_BAR_W as i32;
+pub const BAR_W_WIDE: i32 = vergence_look::SCROLL_BAR_WIDE as i32;
+pub const BAR_NEAR: i32 = vergence_look::SCROLL_BAR_NEAR as i32;
 /// The shortest thumb, so it can be caught.
-const MIN_THUMB: i32 = 24;
+const MIN_THUMB: i32 = vergence_look::SCROLL_BAR_MIN_THUMB as i32;
+/// How long the pointer stays near the bar before it widens.
+pub const BAR_SETTLE: std::time::Duration = std::time::Duration::from_millis(vergence_look::SCROLL_BAR_SETTLE_MS);
 /// Points scrolled for each point of the wheel's value (as the toolkit's).
 pub const WHEEL: f64 = 2.0;
 
@@ -878,7 +881,7 @@ pub fn thumb(lines: &[Line], view: i32, scroll: i32, wide: bool) -> Option<Rect>
     let h = h.max(MIN_THUMB).min(track);
     let y = PAD + ((track - h) as i64 * scroll as i64 / max_scroll(lines, view) as i64) as i32;
     let w = if wide { BAR_W_WIDE } else { BAR_W };
-    Some(Rect::new(WIDTH - w - 2, y, w, h))
+    Some(Rect::new(WIDTH - w - vergence_look::SCROLL_BAR_INSET as i32, y, w, h))
 }
 
 /// The scroll for a thumb dragged so its top is at `top` (panel points).

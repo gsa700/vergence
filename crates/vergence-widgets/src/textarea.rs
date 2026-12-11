@@ -1981,7 +1981,7 @@ impl Doc {
 
     /// Its scroll bar ([`crate::scrollbar`]), when there is more than fits:
     /// along the view, which starts below the window's bar.
-    fn scroll_bar(&self) -> Option<crate::scrollbar::Bar> {
+    pub(crate) fn scroll_bar(&self) -> Option<crate::scrollbar::Bar> {
         let (above, total, view) = self.extent();
         crate::scrollbar::Bar::new(self.geom.rect, crate::scrollbar::Axis::Down, total, view, above)
     }

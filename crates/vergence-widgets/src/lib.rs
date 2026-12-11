@@ -676,7 +676,12 @@ impl<P: Program> vergence_ui::App for Host<P> {
                 role: m.role.to_string(),
                 name: m.name,
                 value: m.value,
-                states: m.states.iter().map(|s| s.to_string()).collect(),
+                states: m
+                    .states
+                    .iter()
+                    .map(|s| s.to_string())
+                    .chain(m.scroll.map(|p| format!("scroll:{p}%")))
+                    .collect(),
                 x: m.bounds.x,
                 y: m.bounds.y,
                 w: m.bounds.w,
