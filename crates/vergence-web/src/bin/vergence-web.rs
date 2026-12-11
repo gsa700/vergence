@@ -60,6 +60,8 @@ use vergence_web::{
 /// How long after a site's last page goes before its data is forgotten, when
 /// it is forgotten on close (a reload or a quick return keeps it).
 const FORGET_GRACE: Duration = Duration::from_secs(15);
+/// How many of the toolbar's sites are looked up when the service starts.
+const MAX_PREFETCH: usize = 20;
 
 /// A program connected to the service.
 struct Program {
@@ -2479,6 +2481,15 @@ impl Service {
                     }
                 }
                 Change::Hover(_, uri) => {
+                    // Where Protection is off, a hovered link's site is looked
+                    // up ahead of the click (where it is on, nothing a page
+                    // shows reaches the resolver unasked).
+                    if uri != v.told.hover && !uri.is_empty() && (!self.guard.settings.on || v.manager.is_none()) {
+                        let host = vergence_web::protection::host_of(&uri);
+                        if !host.is_empty() {
+                            vergence_web::prefetch_dns(&host);
+                        }
+                    }
                     if uri != v.told.hover {
                         out.push((program, WebEvent::HoveredLink { view, uri: uri.clone() }));
                         v.told.hover = uri;
@@ -3075,6 +3086,11 @@ fn main() {
             sitedata::keep_cookies(&p.cookies);
         }
         sitedata::set_tracking_prevention(s.guard.settings.on);
+        // The toolbar's sites looked up now: the first visit of the day
+        // starts with their addresses known.
+        for host in s.bookmarks.toolbar_hosts(MAX_PREFETCH) {
+            vergence_web::prefetch_dns(&host);
+        }
         let fresh = s.guard.paths.as_ref().is_some_and(new_session);
         let me = Rc::downgrade(&service);
         sitedata::fetch(move |records| {
