@@ -1428,7 +1428,7 @@ impl Gpu {
                             let known = match memo[slot] {
                                 Some((k, known)) if k == key => known,
                                 _ => {
-                                    let known = match fonts.raster(face, cell.glyph, size * scale, sub) {
+                                    let known = match fonts.raster_at(face, cell.glyph, size * scale, scale, sub) {
                                         Some(bitmap) => {
                                             let color = bitmap.color.is_some();
                                             let atlas = if color { &mut self.color_atlas } else { &mut self.atlas };
