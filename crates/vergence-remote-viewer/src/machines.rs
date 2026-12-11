@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use vergence_widgets::{
     Align, ButtonLook, Element, Length, Padding, Program, Theme, Window, button, column, field, label, panel, row,
-    scroll, space,
+    rule, scroll, space,
 };
 
 const APP_ID: &str = "vergence-remote-viewer";
@@ -122,31 +122,44 @@ impl Program for Machines {
         ];
         if self.list.is_empty() {
             items.push(label("No computers yet: add one below.").size(13.0).width(Length::FILL));
-        }
-        for h in &self.list {
+        } else {
+            // The computers in one card, as the other tools' lists are.
+            let mut rows: Vec<Element<Msg>> = Vec::new();
+            for (i, h) in self.list.iter().enumerate() {
+                if i > 0 {
+                    rows.push(rule());
+                }
+                rows.push(
+                    row(vec![
+                        button(label(h.clone()).mono().width(Length::FILL))
+                            .look(ButtonLook::Plain)
+                            .padding(Padding::hv(8.0, 10.0))
+                            .on_press(Msg::Open(h.clone()))
+                            .width(Length::FILL)
+                            .name(format!("Open {h}")),
+                        button(label("Remove").size(12.0))
+                            .padding(Padding::hv(3.0, 10.0))
+                            .on_press(Msg::Remove(h.clone()))
+                            .name(format!("Remove {h}")),
+                    ])
+                    .spacing(6.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                );
+            }
             items.push(
-                row(vec![
-                    button(label(h.clone()).weight(600).width(Length::FILL))
-                        .look(ButtonLook::Plain)
-                        .padding(Padding::hv(8.0, 10.0))
-                        .on_press(Msg::Open(h.clone()))
-                        .width(Length::FILL)
-                        .name(format!("Open {h}")),
-                    button(label("Remove").size(11.0))
-                        .look(ButtonLook::Plain)
-                        .padding(Padding::hv(4.0, 8.0))
-                        .on_press(Msg::Remove(h.clone()))
-                        .name(format!("Remove {h}")),
-                ])
-                .spacing(6.0)
-                .align(Align::Center)
-                .width(Length::FILL),
+                panel(column(rows).width(Length::FILL)).color(t.card).radius(8.0).padding(4.0).width(Length::FILL),
             );
         }
         items.push(space().height(Length::Fixed(6.0)));
+        items.push(label("Add a computer").size(12.0).weight(600).dim());
         items.push(
             row(vec![
-                field(self.typed.clone(), Msg::Typed).on_submit(Msg::Add).width(Length::FILL).name("Computer"),
+                field(self.typed.clone(), Msg::Typed)
+                    .placeholder("A name, user@name or an address")
+                    .on_submit(Msg::Add)
+                    .width(Length::FILL)
+                    .name("Computer"),
                 button(label("Add")).look(ButtonLook::Accent).padding(Padding::hv(4.0, 12.0)).on_press(Msg::Add),
             ])
             .spacing(6.0)

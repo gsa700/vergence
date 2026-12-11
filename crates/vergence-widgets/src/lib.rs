@@ -51,6 +51,7 @@ mod theme;
 pub mod toolbar;
 mod ui;
 pub mod web;
+pub mod words;
 
 use std::io;
 use std::time::Instant;
