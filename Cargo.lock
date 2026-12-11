@@ -2410,6 +2410,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-player"
+version = "0.1.0"
+dependencies = [
+ "vergence-config",
+ "vergence-play",
+ "vergence-types",
+ "vergence-ui",
+ "vergence-widgets",
+]
+
+[[package]]
 name = "vergence-power"
 version = "0.6.0"
 

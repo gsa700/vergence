@@ -320,6 +320,8 @@ pub struct Ui<M> {
     /// The web views' regions as last told the server (by region), and
     /// what starts their connections (set by the host).
     webs: Vec<(crate::web::WebView, Rect)>,
+    /// The program's own regions (region.rs) as last told the server.
+    regions: Vec<(crate::region::Region, Rect)>,
     /// The parts over the web views last told the server (`over_pages`).
     covers: Vec<Rect>,
     web_waker: Option<(vergence_ui::Waker, String)>,
@@ -380,6 +382,7 @@ impl<M> Default for Ui<M> {
             webs: Vec::new(),
             covers: Vec::new(),
             web_waker: None,
+            regions: Vec::new(),
             switches: HashMap::new(),
             drag: None,
             open: None,
@@ -637,6 +640,25 @@ impl<M: Clone> Ui<M> {
                 out.push(Embed::Remove(view.region()));
             }
         }
+        // The program's own regions, the same way.
+        let mut regions: Vec<(crate::region::Region, Rect)> = Vec::new();
+        for i in 0..self.nodes.len() {
+            if let What::Region { region } = &self.nodes[i].what {
+                regions.push((region.clone(), meet(self.shown(i), self.clip_of(i))));
+            }
+        }
+        for (region, r) in &regions {
+            if self.regions.iter().find(|(g, _)| g.same(region)).map(|(_, r)| *r) != Some(*r) {
+                out.push(Embed::Set { region: region.id(), x: r.x, y: r.y, width: r.w, height: r.h });
+            }
+        }
+        for (region, _) in &self.regions {
+            if !regions.iter().any(|(g, _)| g.same(region)) {
+                region.set_filled(false);
+                out.push(Embed::Remove(region.id()));
+            }
+        }
+        self.regions = regions;
         // The keyboard to a page, or back to the window, as a view asked.
         for (view, _) in &now {
             match view.keys_wanted() {
@@ -649,17 +671,33 @@ impl<M: Clone> Ui<M> {
         out
     }
 
-    /// The server's token for a web view's region.
-    pub fn embed_token(&mut self, region: u32, token: &str) {
+    /// The server's token for a region: a web view's, or one of the
+    /// program's own (true: the program has a token to take).
+    pub fn embed_token(&mut self, region: u32, token: &str) -> bool {
         if let Some((v, _)) = self.webs.iter().find(|(v, _)| v.region() == region) {
             v.token(token);
         }
+        match self.regions.iter().find(|(g, _)| g.id() == region) {
+            Some((g, _)) => {
+                g.set_token(token);
+                true
+            }
+            None => false,
+        }
     }
 
-    /// Whether vergence-web fills a web view's region now.
-    pub fn embed_state(&mut self, region: u32, joined: bool) {
+    /// Whether a program fills a region now (vergence-web a web view's);
+    /// true: one of the program's own changed.
+    pub fn embed_state(&mut self, region: u32, joined: bool) -> bool {
         if let Some((v, _)) = self.webs.iter().find(|(v, _)| v.region() == region) {
             v.joined(joined);
+        }
+        match self.regions.iter().find(|(g, _)| g.id() == region) {
+            Some((g, _)) => {
+                g.set_filled(joined);
+                true
+            }
+            None => false,
         }
     }
 
@@ -3202,6 +3240,19 @@ impl<M: Clone> Ui<M> {
                         scene.pop_clip();
                     }
                 }
+                What::Region { .. } => {
+                    // Its pictures are another program's, in front of the
+                    // window's; on another road there is nobody to show them.
+                    if !self.server_menus
+                        && let Some(f) = face(fonts, 400)
+                    {
+                        scene.push_clip(r, 0.0);
+                        let size = theme.text_size;
+                        let why = "This shows in a Vergence session.";
+                        text(scene, fonts, f, size, theme.dim, Point::new(r.x + 16.0, r.y + 16.0 + size), why);
+                        scene.pop_clip();
+                    }
+                }
                 What::Area { doc, .. } => {
                     let focused = self.focus == Some(n.id);
                     // The part of it under the window's bar (look milestone 1).
@@ -3442,6 +3493,12 @@ impl<M: Clone> Ui<M> {
                         states.push("busy");
                     }
                     mk("web view", named(f.title), Some(f.uri), states)
+                }
+                What::Region { region } => {
+                    if region.filled() {
+                        states.push("filled");
+                    }
+                    mk("region", named(String::new()), n.value.clone(), states)
                 }
                 What::Area { doc, .. } => {
                     let d = doc.borrow();

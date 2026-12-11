@@ -431,7 +431,13 @@ impl Player {
     fn tagged(&mut self, list: P, out: &mut Vec<Told>) {
         let core = &self.gst.core;
         let mut changed = false;
+        // A stream's own title ("Audio", "Track 1") is not the file's.
+        // SAFETY: a live tag list.
+        let whole = unsafe { (core.gst_tag_list_get_scope)(list) } == gst::TAG_SCOPE_GLOBAL;
         for (i, name) in ["title", "artist", "album"].into_iter().enumerate() {
+            if i == 0 && !whole {
+                continue;
+            }
             let mut s = std::ptr::null_mut();
             // SAFETY: a live tag list; the string, if any, is ours to free.
             if unsafe { (core.gst_tag_list_get_string)(list, c(name).as_ptr(), &mut s) } != 0

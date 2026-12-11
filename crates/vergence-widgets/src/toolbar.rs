@@ -74,6 +74,16 @@ pub enum Icon {
     /// A tree: a line with two lines hanging under it (a list shown as
     /// parents and children).
     Tree,
+    /// Play: a triangle pointing right.
+    Play,
+    /// Pause: two upright bars.
+    Pause,
+    /// Sound: a speaker and a wave from it.
+    Sound,
+    /// Sound off: a speaker and a cross.
+    Muted,
+    /// The whole screen: four corners pointing out.
+    Fullscreen,
 }
 
 /// An icon at `size` points, in the theme's text color (dim when `dim`).
@@ -115,6 +125,38 @@ pub fn icon<M: 'static>(which: Icon, size: f32, dim: bool) -> Element<M> {
                 line!((4.5, 3.5), (4.5, 12.5));
                 line!((4.5, 8.0), (13.5, 8.0));
                 line!((4.5, 12.5), (13.5, 12.5));
+            }
+            Icon::Play => {
+                line!((5.0, 3.0), (13.0, 8.0));
+                line!((13.0, 8.0), (5.0, 13.0));
+                line!((5.0, 13.0), (5.0, 3.0));
+            }
+            Icon::Pause => {
+                scene.stroke(rect(4.0, 3.5, 2.5, 9.0), 0.5 * k, w, ink);
+                scene.stroke(rect(9.5, 3.5, 2.5, 9.0), 0.5 * k, w, ink);
+            }
+            Icon::Sound | Icon::Muted => {
+                line!((2.5, 6.0), (5.0, 6.0));
+                line!((5.0, 6.0), (8.5, 3.0));
+                line!((8.5, 3.0), (8.5, 13.0));
+                line!((8.5, 13.0), (5.0, 10.0));
+                line!((5.0, 10.0), (2.5, 10.0));
+                line!((2.5, 10.0), (2.5, 6.0));
+                if which == Icon::Muted {
+                    line!((10.5, 6.0), (14.0, 10.0));
+                    line!((14.0, 6.0), (10.5, 10.0));
+                } else {
+                    line!((11.0, 5.5), (12.5, 8.0));
+                    line!((12.5, 8.0), (11.0, 10.5));
+                }
+            }
+            Icon::Fullscreen => {
+                for (x, y, dx, dy) in
+                    [(2.5, 2.5, 1.0, 1.0), (13.5, 2.5, -1.0, 1.0), (13.5, 13.5, -1.0, -1.0), (2.5, 13.5, 1.0, -1.0)]
+                {
+                    line!((x, y), (x + 3.5 * dx, y));
+                    line!((x, y), (x, y + 3.5 * dy));
+                }
             }
             Icon::Grid => {
                 for (x, y) in [(2.5, 2.5), (9.0, 2.5), (2.5, 9.0), (9.0, 9.0)] {

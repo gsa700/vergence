@@ -10,3 +10,7 @@
 //! never holds a picture, and nothing of GStreamer is loaded into it.
 
 pub mod proto;
+mod video;
+
+pub use proto::Ask;
+pub use video::{State, Video};

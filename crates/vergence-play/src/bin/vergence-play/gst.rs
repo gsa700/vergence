@@ -89,6 +89,8 @@ pub const FORMAT_TIME: c_int = 3;
 pub const SEEK_FLUSH: c_uint = 1;
 pub const SEEK_ACCURATE: c_uint = 2;
 pub const SEEK_KEY_UNIT: c_uint = 4;
+/// GstTagScope's global: tags of the whole file, not of one stream in it.
+pub const TAG_SCOPE_GLOBAL: c_int = 1;
 /// GstMapFlags' read.
 pub const MAP_READ: c_int = 1;
 /// GstFlowReturn's OK.
@@ -173,6 +175,7 @@ calls! { Core from "GStreamer" {
     gst_sample_get_caps: unsafe extern "C" fn(P) -> P;
     gst_buffer_map: unsafe extern "C" fn(P, *mut MapInfo, c_int) -> Gboolean;
     gst_buffer_unmap: unsafe extern "C" fn(P, *mut MapInfo);
+    gst_tag_list_get_scope: unsafe extern "C" fn(P) -> c_int;
     gst_tag_list_get_string: unsafe extern "C" fn(P, *const c_char, *mut *mut c_char) -> Gboolean;
     gst_tag_list_get_sample_index: unsafe extern "C" fn(P, *const c_char, c_uint, *mut P) -> Gboolean;
     g_object_set: unsafe extern "C" fn(P, *const c_char, ...);
