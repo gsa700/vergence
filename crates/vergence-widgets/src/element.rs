@@ -77,6 +77,10 @@ pub enum ButtonLook {
     /// Chosen among others (a selected page, a selected side): the accent's
     /// ground and white text, as [`ButtonLook::Accent`], without its edge.
     Chosen,
+    /// The selected row of a list (a library's album, a sidebar's place):
+    /// a bar of the accent at its leading edge over a faint tint of it, the
+    /// words in their own color, so a list of many reads quietly.
+    Selected,
     /// The program's own: a ground, an edge (color, width), a radius.
     Custom { fill: Option<Color>, edge: Option<(Color, f32)>, radius: f32 },
     /// A check box, ticked or not, its words beside it ([`checkbox`]).
@@ -97,6 +101,11 @@ pub struct SliderColors {
 
 /// A text's weight: 400 regular, 600 semibold, 700 bold.
 pub type Weight = u16;
+
+/// Set in a label's weight: its text is in the theme's monospace family
+/// ([`Element::mono`]). Carried with the weight so measuring and drawing
+/// pick the face from the one value they already pass.
+pub(crate) const MONO: Weight = 0x8000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Label {
@@ -405,7 +414,8 @@ impl<M> Element<M> {
 
     pub fn weight(mut self, weight: Weight) -> Self {
         if let Some(l) = self.label_mut() {
-            l.weight = weight;
+            // Monospace stays monospace whatever its weight.
+            l.weight = (l.weight & MONO) | (weight & !MONO);
         }
         self
     }
@@ -442,6 +452,15 @@ impl<M> Element<M> {
     }
 
     /// A label in the theme's color for text that explains.
+    /// A label in the theme's monospace family, for data read as data: a
+    /// path, a time code, a count, a tag's stored name.
+    pub fn mono(mut self) -> Self {
+        if let Some(l) = self.label_mut() {
+            l.weight |= MONO;
+        }
+        self
+    }
+
     pub fn dim(mut self) -> Self {
         if let Some(l) = self.label_mut() {
             l.dim = true;

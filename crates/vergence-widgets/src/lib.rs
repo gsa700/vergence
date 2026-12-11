@@ -34,6 +34,7 @@
 //! those above for its widgets.
 
 pub mod about;
+pub mod ask;
 pub mod chart;
 pub mod divider;
 pub mod edit;
@@ -41,6 +42,7 @@ mod element;
 pub mod filedialog;
 pub mod files;
 mod layout;
+pub mod marks;
 pub mod motion;
 pub mod prefs;
 pub mod session;
@@ -60,6 +62,7 @@ pub use element::{
     web_view,
 };
 pub use layout::{Id, Line, Measure};
+pub use marks::{Chip, chip, key_cap};
 pub use textarea::{AreaOptions, CODE_SPACING, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
 pub use ui::{Meaning, Response, Ui};
@@ -319,12 +322,24 @@ pub trait Program {
 pub struct FontsMeasure<'a> {
     pub fonts: &'a mut Fonts,
     pub family: &'a str,
+    /// For labels marked monospace ([`Element::mono`]).
+    pub mono: &'a str,
 }
 
 impl FontsMeasure<'_> {
     fn face(&mut self, weight: Weight) -> Option<FaceId> {
-        self.fonts.face(self.family, weight, false).or_else(|| self.fonts.face("sans-serif", weight, false))
+        face_for(self.fonts, self.family, self.mono, weight)
     }
+}
+
+/// The face for a label's weight, in the theme's family or, with the
+/// monospace mark in the weight, its monospace family.
+pub(crate) fn face_for(fonts: &mut Fonts, family: &str, mono: &str, weight: Weight) -> Option<FaceId> {
+    if weight & element::MONO != 0 {
+        let w = weight & !element::MONO;
+        return fonts.face(mono, w, false).or_else(|| fonts.face("monospace", w, false));
+    }
+    fonts.face(family, weight, false).or_else(|| fonts.face("sans-serif", weight, false))
 }
 
 impl Measure for FontsMeasure<'_> {
@@ -898,7 +913,7 @@ impl<P: Program> Host<P> {
             }
             let root = self.program.view(&self.theme);
             {
-                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font };
+                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font, mono: &self.theme.mono };
                 self.ui.layout(root, frame.width, frame.height, &mut measure, self.theme.text_size);
             }
             // Focus moved in that layout (a field that asked for it): the
@@ -906,7 +921,7 @@ impl<P: Program> Host<P> {
             // for it is in this frame, not the next.
             if self.tell_focus() {
                 let root = self.program.view(&self.theme);
-                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font };
+                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font, mono: &self.theme.mono };
                 self.ui.layout(root, frame.width, frame.height, &mut measure, self.theme.text_size);
             }
             self.ui.set_under_bar(self.theme.top);
