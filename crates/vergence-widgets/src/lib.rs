@@ -85,9 +85,12 @@ pub trait Program {
         vergence_protocol::bus::OLDEST_SERVER
     }
 
-    /// The look to draw with. Asked each time the tree is built.
+    /// The look to draw with. Asked each time the tree is built. By default
+    /// the desktop's (light or dark, accent, contrast), with the app's own
+    /// choices in its section `[<app_id>]`: an app overrides it only to add
+    /// to that, never to start from a look of its own.
     fn theme(&self) -> Theme {
-        Theme::default()
+        Theme::from_desktop(&desktop_text(), false, &format!("[{}]", self.app_id()))
     }
 
     /// What the window holds, from the program's state.
@@ -623,6 +626,7 @@ impl<P: Program> vergence_ui::App for Host<P> {
     }
 
     fn desktop_changed(&mut self, window: &mut Window) {
+        reread_desktop();
         self.program.desktop_changed(window);
         // The theme read again and the view built with it.
         self.stale = true;
@@ -1013,3 +1017,18 @@ pub fn run<P: Program>(program: P, size: (u32, u32)) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// desktop.toml as in effect (the shipped defaults under the person's own),
+/// read once and again when the desktop says the settings changed: the
+/// default `Program::theme` is asked at every build of the tree.
+static DESKTOP: std::sync::Mutex<Option<std::sync::Arc<str>>> = std::sync::Mutex::new(None);
+
+/// The desktop's settings text, as the toolkit last read it.
+pub fn desktop_text() -> std::sync::Arc<str> {
+    let mut held = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    held.get_or_insert_with(|| vergence_config::effective_text_with(prefs::desktop_path().as_deref()).into()).clone()
+}
+
+fn reread_desktop() {
+    *DESKTOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}

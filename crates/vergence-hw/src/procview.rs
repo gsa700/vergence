@@ -21,16 +21,13 @@ use vergence_widgets::{
 };
 
 /// The kinds of core in color, the same in the core grid, the list and the
-/// details: green for Performance, orange for Efficiency (a little lighter
-/// on a dark ground, so both read).
+/// details: the theme's green for Performance, its orange for Efficiency.
 pub fn kind_color(k: vergence_sysinfo::CoreKind, t: &Theme) -> Option<Color> {
     use vergence_sysinfo::CoreKind;
-    match (k, t.dark) {
-        (CoreKind::Performance, false) => Some(Color { r: 30, g: 150, b: 70, a: 255 }),
-        (CoreKind::Performance, true) => Some(Color { r: 90, g: 200, b: 120, a: 255 }),
-        (CoreKind::Efficiency, false) => Some(Color { r: 214, g: 120, b: 20, a: 255 }),
-        (CoreKind::Efficiency, true) => Some(Color { r: 250, g: 165, b: 70, a: 255 }),
-        (CoreKind::Plain, _) => None,
+    match k {
+        CoreKind::Performance => Some(t.green),
+        CoreKind::Efficiency => Some(t.orange),
+        CoreKind::Plain => None,
     }
 }
 
