@@ -253,6 +253,29 @@ impl Host for ServerHost {
         }));
     }
 
+    fn blank(&mut self, width: u32, height: u32) {
+        // White, WebKit's own page color; shared memory of its own, so the
+        // last page's picture (color.rs reads it) is left as it was.
+        let Ok(mut shm) = ShmFile::new(width as usize * height as usize * 4) else { return };
+        shm.bytes().fill(0xff);
+        let fd = {
+            use std::os::fd::BorrowedFd;
+            // SAFETY: the ShmFile's descriptor, open while it lives; the
+            // server copies the memory when it reads the message.
+            match unsafe { BorrowedFd::borrow_raw(shm.fd()) }.try_clone_to_owned() {
+                Ok(fd) => Fd(std::sync::Arc::new(fd)),
+                Err(_) => return,
+            }
+        };
+        let buffer = Buffer::Shm { fd, width, height, stride: width * 4, format: SHM_ARGB8888 };
+        let damage = vec![Damage { x: 0, y: 0, w: width as i32, h: height as i32 }];
+        let _ = self.client.borrow_mut().send(&ClientMsg::Window(WinRequest::Attach {
+            window: self.window,
+            buffer,
+            damage,
+        }));
+    }
+
     fn cursor(&mut self, name: &str) {
         let shape = cursor_shape(name);
         if shape != self.cursor {

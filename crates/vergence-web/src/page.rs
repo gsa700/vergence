@@ -438,8 +438,28 @@ unsafe extern "C" fn on_tls_errors(
 }
 
 unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) {
-    // Redirected (WEBKIT_LOAD_REDIRECTED): the new site's scriptlets added at
-    // once; loaded (WEBKIT_LOAD_FINISHED): trimmed to the page's own site.
+    // VERGENCE_WEB_DEBUG=1: each load step, and the page's own timing
+    // (Navigation and Paint Timing, epoch ms), for tools/lab/navi-timing.py.
+    if crate::platform::debugging() {
+        // SAFETY: the view WebKit passes; its address read at once.
+        let uri = unsafe { c_string((lib().webkit_web_view_get_uri)(web)) };
+        let step = ["started", "redirected", "committed", "finished"].get(event as usize).copied().unwrap_or("?");
+        crate::platform::debug(&format!("load {step} view {:x} {uri}", web as usize));
+        // 8 s after committing (some pages' loads never end: slashdot's, in
+        // Firefox too), the page's own timing read back and traced.
+        if event == 2 {
+            unsafe extern "C" fn unref(web: GPointer) {
+                // SAFETY: the reference taken below.
+                unsafe { (lib().g_object_unref)(web) };
+            }
+            // SAFETY: a timer on the main loop, holding a reference to the
+            // view until it is done (a tab closed meanwhile is still safe).
+            unsafe {
+                (lib().g_object_ref)(web);
+                (lib().g_timeout_add_full)(0, 8000, navt_timer, web, unref);
+            }
+        }
+    }
     if event == 1 || event == 3 {
         // SAFETY: the view WebKit passes; its address read at once.
         let uri = unsafe { c_string((lib().webkit_web_view_get_uri)(web)) };
@@ -453,9 +473,50 @@ unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) 
         push_change(Change::LoadStarted(web as usize));
     }
     if event == 2 {
+        // SAFETY: the view WebKit passes; its WPE view, owned by it.
+        crate::platform::committed(unsafe { (lib().webkit_web_view_get_wpe_view)(web) });
         push_change(Change::Committed(web as usize));
     }
     push_change(Change::State(web as usize));
+}
+
+/// VERGENCE_WEB_DEBUG=1: asks view `web` for its Navigation and Paint Timing
+/// (epoch ms); the answer is traced by `navt_done`.
+unsafe extern "C" fn navt_timer(web: GPointer) -> Gboolean {
+    let js = c"(function(){var n=performance.getEntriesByType('navigation')[0]||{};var p={};performance.getEntriesByType('paint').forEach(function(e){p[e.name]=e.startTime;});return JSON.stringify({url:location.href,origin:performance.timeOrigin,dns:[n.domainLookupStart,n.domainLookupEnd],connect:[n.connectStart,n.secureConnectionStart,n.connectEnd],request:n.requestStart,response:[n.responseStart,n.responseEnd],dom:[n.domInteractive,n.domContentLoadedEventEnd],load:n.loadEventEnd,paint:p,protocol:n.nextHopProtocol,size:n.transferSize,resources:performance.getEntriesByType('resource').length});})()";
+    // SAFETY: the view the timer was given; a constant script; the answer read in navt_done.
+    unsafe {
+        (lib().webkit_web_view_evaluate_javascript)(
+            web,
+            js.as_ptr(),
+            -1,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            Some(navt_done),
+            std::ptr::null_mut(),
+        );
+    }
+    0
+}
+
+unsafe extern "C" fn navt_done(web: GPointer, result: GPointer, _: GPointer) {
+    let lib = lib();
+    let mut error: *mut GError = std::ptr::null_mut();
+    // SAFETY: the view and result WebKit passes; the string is ours to free.
+    unsafe {
+        let value = (lib.webkit_web_view_evaluate_javascript_finish)(web, result, &mut error);
+        if value.is_null() {
+            crate::platform::debug("NAVTIMING error");
+            return;
+        }
+        let p = (lib.jsc_value_to_string)(value);
+        if !p.is_null() {
+            crate::platform::debug(&format!("NAVTIMING {}", c_string(p)));
+            (lib.g_free)(p as GPointer);
+        }
+        (lib.g_object_unref)(value);
+    }
 }
 
 unsafe extern "C" fn on_insecure_content(web: GPointer, _event: c_uint, _: GPointer) {
