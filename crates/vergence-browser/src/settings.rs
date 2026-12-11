@@ -860,7 +860,7 @@ impl Settings {
             label(format!(
                 "Version {}, for Vergence {}",
                 env!("CARGO_PKG_VERSION"),
-                vergence_widgets::about::VERGENCE_VERSION
+                vergence_widgets::about::vergence_version()
             ))
             .dim(),
             label(
