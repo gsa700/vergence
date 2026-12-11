@@ -438,19 +438,7 @@ impl Viewer {
         } else {
             // The sidebar and the folder on one page, a line between them that
             // is pulled to change the sidebar's width (files milestone 3).
-            let rect = self.divider_rect.clone();
-            let divider = drawing(move |scene, _, r: Rect, t: &Theme| {
-                rect.set(r);
-                scene.fill(Rect::new(r.x + r.w / 2.0 - 0.5, r.y, 1.0, r.h), t.line);
-            })
-            // Only a pull moves the line: a pointer passing over it sends nothing.
-            .on_touch(|touch| {
-                (!matches!(touch, vergence_widgets::Touch::Move { pressed: false, .. })).then_some(Msg::SideGrip(touch))
-            })
-            .cursor(vergence_ui::Cursor::ColResize)
-            .width(Length::Fixed(7.0))
-            .height(Length::FILL)
-            .name("Sidebar width");
+            let divider = vergence_widgets::divider(vergence_widgets::Axis::Side, "Sidebar width", Msg::SideDivide);
             let edge = if t.high_contrast { t.text } else { t.line };
             vec![
                 panel(

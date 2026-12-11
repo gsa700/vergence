@@ -35,6 +35,7 @@
 
 pub mod about;
 pub mod chart;
+pub mod divider;
 pub mod edit;
 mod element;
 pub mod filedialog;
@@ -52,6 +53,7 @@ pub mod web;
 use std::io;
 use std::time::Instant;
 
+pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
     Align, ButtonLook, Element, Fit, Length, Padding, SliderColors, Touch, Weight, button, checkbox, choice, column,
     drawing, field, grid, label, panel, picture, radio, row, rule, scroll, slider, space, stack, switch, vrule,

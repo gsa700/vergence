@@ -486,25 +486,6 @@ pub fn body<M: Clone + 'static>(
     scroll(grid(n, |w| (1, w, ROW_H), 0.0, 0.0, build)).name("Processes")
 }
 
-/// The line between the graphs and the list, pulled up or down.
-pub fn divider<M: 'static>(
-    at: Rc<std::cell::Cell<Rect>>,
-    touch: impl Fn(vergence_widgets::Touch) -> Option<M> + 'static,
-) -> Element<M> {
-    drawing(move |scene, _, r: Rect, t: &Theme| {
-        at.set(r);
-        scene.fill(Rect::new(r.x, r.y + r.h / 2.0 - 0.5, r.w, 1.0), t.line);
-        // A grip in the middle, so the line reads as something to pull.
-        let gx = r.x + r.w / 2.0 - 12.0;
-        scene.fill(Rect::new(gx, r.y + r.h / 2.0 - 1.5, 24.0, 3.0), Color { a: 70, ..t.text });
-    })
-    .on_touch(touch)
-    .cursor(vergence_ui::Cursor::Resize(vergence_ui::Edges { top: true, bottom: true, ..Default::default() }))
-    .width(Length::FILL)
-    .height(Length::Fixed(9.0))
-    .name("Height of the graphs")
-}
-
 /// Under the list: how many there are, and what is left out.
 pub fn status<M: 'static>(list: &[Process], shown: usize, kernel_shown: bool, searching: bool) -> Element<M> {
     let threads: u32 = list.iter().map(|p| p.threads).sum();
