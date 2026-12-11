@@ -95,11 +95,11 @@ pub struct Search {
     pub done: bool,
 }
 
-/// The scroll bars, as the toolkit draws its own (vergence-widgets ui.rs):
-/// a thumb this wide, this far from the edge, at least this long.
-pub const BAR_W: f32 = 6.0;
-/// The thumb's width while the pointer rests on its bar or holds it.
-const BAR_W_WIDE: f32 = 10.0;
+/// The scroll bars, as the toolkit draws its own: its widths, narrow and
+/// while the pointer rests on the bar or holds it; this far from the edge,
+/// at least this long.
+pub const BAR_W: f32 = vergence_widgets::BAR_W;
+const BAR_W_WIDE: f32 = vergence_widgets::BAR_W_WIDE;
 const BAR_INSET: f32 = 2.0;
 const BAR_MIN: f32 = 24.0;
 /// How near the edge a press counts as on the bar.

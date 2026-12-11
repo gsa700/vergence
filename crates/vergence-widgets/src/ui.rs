@@ -256,11 +256,11 @@ const SLIDE: Duration = Duration::from_millis(120);
 const SLOP: f32 = 8.0;
 /// Points scrolled for each unit of the wheel's value (15 a notch).
 const WHEEL: f32 = 2.0;
-const BAR_W: f32 = 6.0;
+pub const BAR_W: f32 = 6.0;
 /// A scroll bar the pointer has come for: wider and darker, easier to catch
 /// (as macOS and GNOME widen theirs), within
 /// BAR_NEAR points of the place's right edge.
-const BAR_W_WIDE: f32 = 11.0;
+pub const BAR_W_WIDE: f32 = 11.0;
 const BAR_NEAR: f32 = 18.0;
 /// How long the pointer stays near a scroll bar before it widens: one passing
 /// over it on the way somewhere leaves it as it was.
