@@ -383,7 +383,11 @@ impl Layout {
         // Room to take hold of the window at each end of the row, one window
         // button wide, that tabs never take: with many tabs open, the bar
         // between them was all that was left to move the window by.
-        let grab = Layout::grab_width(&z);
+        // In a window too narrow for it, less: the least row (one tab at
+        // its least width, the arrows and list past one tab, and the +) comes
+        // first, or the + runs under the buttons at the far end.
+        let least = z.plus_w + z.gap + TAB_MIN + z.gap + if count > 1 { 3.0 * (z.plus_w + z.gap) } else { 0.0 };
+        let grab = Layout::grab_width(&z).min(((end - start - least) / 2.0).max(0.0));
         let (start, end) = (start + grab, end - grab);
         // The tabs share what is left after +, down to a least width.
         let room = (end - start - z.plus_w - z.gap).max(0.0);
@@ -1437,6 +1441,30 @@ mod tests {
         assert!(l.tabs[0].w > 150.0 && l.plus.x + l.plus.w < 1264.0, "tab width {}", l.tabs[0].w);
         // One tab is no wider than a tab should be.
         assert_eq!(Layout::new(1264.0, 1, 0, &LEFT, &[]).tabs[0].w, TAB_W);
+    }
+
+    #[test]
+    fn in_a_narrow_window_the_grab_space_gives_way_before_the_row_runs_under_the_buttons() {
+        for z in [COMPACT, STANDARD, LARGE] {
+            for layout in ["close,minimize,maximize:", ":minimize,maximize,close"] {
+                let (left, right) = with_app_menu(decoration_layout(layout));
+                // Narrower (about 340 at Standard, 400 at Large) the least row itself
+                // is wider than the room, as it was before the grab space: not this
+                // test's.
+                let widths = if z.button_w > STANDARD.button_w { [420.0, 460.0, 500.0] } else { [360.0, 400.0, 440.0] };
+                for width in widths {
+                    for count in [1, 2, 5] {
+                        let l = Layout::sized(width, count, 0, &left, &right, z);
+                        let row_end = l.plus.x + l.plus.w;
+                        let row_start = l.scroll_back.unwrap_or(l.tabs[l.first]).x;
+                        for (_, b) in &l.buttons {
+                            let apart = b.x >= row_end || b.x + b.w <= row_start;
+                            assert!(apart, "{layout} {width} {count}: button {b:?}, row {row_start}..{row_end}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

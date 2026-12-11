@@ -95,10 +95,11 @@ print(1 if light_top < 100 and lit > 2000 else 0, light_top, lit)")
     # The tab plays sound: a speaker before its title (the server's), muted
     # with a click. Its place: the tab's close button sits 4 points in from
     # the tab's start (after the window's buttons), the speaker right after
-    # it, in the bar above the window's top.
+    # it, in the bar above the window's top; the row starts one window
+    # button (32 points at Standard) after those buttons, the grab space.
     sleep 0.5
     a=$(shot MEM-1 tab-sound)
-    sx=$((x + 147)) sy=$((y - 17))
+    sx=$((x + 147 + 32)) sy=$((y - 17))
     vctl pointer "$sx" "$sy" >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
     sleep 0.5
