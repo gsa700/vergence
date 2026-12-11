@@ -6,10 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, column, label, panel, row,
-    space,
-};
+use vergence_widgets::{Program, Window};
+use vergence_widgets::ask::Said;
 
 use crate::{APP_ID, DocTab, EditWindow, files, stamp};
 
@@ -174,12 +172,17 @@ impl EditWindow {
                 Some(t) if t.modified() => {
                     self.front = id;
                     let answer = Rc::new(Cell::new(None));
-                    let q = SaveQuestion {
-                        name: t.name(),
-                        answer: answer.clone(),
-                        waker: self.waker.clone(),
-                        theme: self.theme(),
-                    };
+                    let (said, waker) = (answer.clone(), self.waker.clone());
+                    let q = vergence_widgets::ask::save_changes(APP_ID, &t.name()).answer(move |a| {
+                        said.set(Some(match a {
+                            Said::Save => Answer::Save,
+                            Said::Go => Answer::Discard,
+                            Said::Stay => Answer::Cancel,
+                        }));
+                        if let Some(w) = &waker {
+                            w.wake();
+                        }
+                    });
                     self.asking = Some(Asking { tab: id, answer });
                     window.open_window(vergence_widgets::window(q));
                     return;
@@ -247,80 +250,4 @@ pub(crate) fn suggested_name(t: &DocTab) -> String {
     }
     let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
     if name.is_empty() { format!("{}.txt", t.name()) } else { format!("{name}.txt") }
-}
-
-/// "Save changes?", a modal dialog over the window. The answer goes back
-/// through `answer` and a wake of the window.
-struct SaveQuestion {
-    name: String,
-    answer: Rc<Cell<Option<Answer>>>,
-    waker: Option<Waker>,
-    theme: Theme,
-}
-
-impl Program for SaveQuestion {
-    type Message = Answer;
-    fn title(&self) -> String {
-        "Save changes?".into()
-    }
-    fn app_id(&self) -> String {
-        APP_ID.into()
-    }
-    fn theme(&self) -> Theme {
-        self.theme.clone()
-    }
-    fn view(&self, _: &Theme) -> Element<Answer> {
-        let b = |text: &str, a: Answer, look: ButtonLook| -> Element<Answer> {
-            button(label(text).size(12.0)).look(look).padding(Padding::hv(4.0, 12.0)).on_press(a).name(text)
-        };
-        panel(
-            column(vec![
-                label(format!("Save the changes to “{}”?", self.name))
-                    .size(15.0)
-                    .weight(600)
-                    .wrap()
-                    .width(Length::FILL),
-                label("If you don't save them, they are lost.").dim().wrap().width(Length::FILL),
-                row(vec![
-                    b("Don't save", Answer::Discard, ButtonLook::Normal),
-                    space().width(Length::FILL),
-                    b("Cancel", Answer::Cancel, ButtonLook::Normal),
-                    b("Save", Answer::Save, ButtonLook::Accent),
-                ])
-                .spacing(8.0)
-                .align(Align::Center)
-                .width(Length::FILL),
-            ])
-            .spacing(10.0)
-            .width(Length::FILL),
-        )
-        .padding(20.0)
-        .radius(0.0)
-        .width(Length::FILL)
-        .height(Length::FILL)
-    }
-    fn update(&mut self, a: Answer, window: &mut Window) {
-        self.answer.set(Some(a));
-        window.close();
-    }
-    fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style {
-            kind: vergence_ui::WinKind::Dialog,
-            modal: true,
-            min: (420.0, 150.0),
-            max: (0.0, 0.0),
-            alone: false,
-            frosted: false,
-            glass: 0.0,
-        }
-    }
-}
-
-impl Drop for SaveQuestion {
-    /// Answered or closed, the window hears of it.
-    fn drop(&mut self) {
-        if let Some(w) = &self.waker {
-            w.wake();
-        }
-    }
 }
