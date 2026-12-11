@@ -142,6 +142,8 @@ PY
     p=$(win_index "AlbumWall Settings")
     check "$(yes_if "[ -n '$p' ]")" "Ctrl+, opens AlbumWall Settings"
     [ -n "$p" ] || { printf '%s\n' "$kept" > "$cfg"; return; }
+    # It opens on the page it was last left on (an earlier run's): Library, by name.
+    vctl act "$p" "$(node "$p" 'button "page: Library"')" press >/dev/null; sleep 0.8
     check "$(yes_if "vctl tree $p | grep -q 'Suite Music, as it is now'")" "Settings › Library: the library's numbers, as it is now"
     shot MEM-1 settings >/dev/null
     vctl act "$p" "$(node "$p" 'button "page: Appearance"')" press >/dev/null; sleep 0.8
