@@ -188,7 +188,7 @@ fn lone_shared() -> SharedRef {
 }
 
 /// The sidebar's width unless pulled, and how narrow and wide it may be.
-const SIDE_W: f32 = 338.0;
+const SIDE_W: f32 = 250.0;
 const SIDE_MIN: f32 = 140.0;
 const SIDE_MAX: f32 = 400.0;
 
