@@ -413,6 +413,25 @@ impl Client {
         self.ok("DISCONNECT")
     }
 
+    /// Leave the network in use and join none (Settings' Disconnect): Wi-Fi
+    /// stays on, joined to nothing, until a network is chosen, Wi-Fi comes
+    /// on again, or wpa_supplicant starts afresh. Networks joined only when
+    /// chosen are disabled at once, as when Wi-Fi goes off, so a hotspot left
+    /// this way is not joined by itself later; the others keep what they had.
+    /// Read before leaving: the one in use is still marked current a moment
+    /// after DISCONNECT. True if any was disabled (saved).
+    pub fn leave(&self) -> Result<bool> {
+        let manual: Vec<u32> = self.networks()?.iter().filter(|k| k.manual && !k.disabled).map(|k| k.id).collect();
+        self.disconnect()?;
+        for id in &manual {
+            self.ok(&format!("DISABLE_NETWORK {id}"))?;
+        }
+        if !manual.is_empty() {
+            self.save()?;
+        }
+        Ok(!manual.is_empty())
+    }
+
     pub fn reconnect(&self) -> Result<()> {
         self.ok("RECONNECT")
     }
@@ -1224,6 +1243,37 @@ mod tests {
         let sent = f.sent.lock().unwrap().clone();
         assert_eq!(sent[0], "SET_NETWORK 1 id_str \"vergence-auto\"");
         assert_eq!(sent[1], "ENABLE_NETWORK 1");
+    }
+
+    #[test]
+    fn leaving_disconnects_and_a_hotspot_in_use_is_disabled_with_it() {
+        let answers = |list: &'static str| {
+            vec![
+                ("LIST_NETWORKS", list),
+                ("GET_NETWORK 1 id_str", "\"vergence-manual\"\n"),
+                ("GET_NETWORK", "FAIL\n"),
+                ("DISCONNECT", "OK\n"),
+                ("DISABLE_NETWORK", "OK\n"),
+                ("SAVE_CONFIG", "OK\n"),
+            ]
+        };
+        // The phone's hotspot in use (still marked current): disabled after the
+        // DISCONNECT, and kept so; Home, joined by itself, untouched.
+        let f = fake(answers("network id / ssid / bssid / flags\n0\tHome\tany\t\n1\tPhone\tany\t[CURRENT]\n"), vec![]);
+        let c = Client::open(&f.path).unwrap();
+        assert!(c.leave().unwrap());
+        let sent = f.sent.lock().unwrap().clone();
+        let at = |cmd: &str| sent.iter().position(|s| s == cmd);
+        assert!(at("DISCONNECT").unwrap() < at("DISABLE_NETWORK 1").unwrap());
+        assert!(at("DISABLE_NETWORK 1").unwrap() < at("SAVE_CONFIG").unwrap());
+        assert!(at("DISABLE_NETWORK 0").is_none(), "a network joined by itself keeps joining by itself");
+        // Home in use: only the DISCONNECT, nothing saved.
+        let f = fake(answers("network id / ssid / bssid / flags\n0\tHome\tany\t[CURRENT]\n"), vec![]);
+        let c = Client::open(&f.path).unwrap();
+        assert!(!c.leave().unwrap());
+        let sent = f.sent.lock().unwrap().clone();
+        assert!(sent.contains(&"DISCONNECT".to_string()));
+        assert!(!sent.iter().any(|s| s.starts_with("DISABLE_NETWORK") || s == "SAVE_CONFIG"));
     }
 
     #[test]
