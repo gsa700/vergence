@@ -62,7 +62,7 @@ nocross="vergence-harness draws the icon themes during do_install"
 # DESTDIR), then the files a Void system needs. Nothing is enabled:
 # vergence-setup does that, run once by the administrator (INSTALL says so).
 do_install() {
-	VERGENCE_RELEASE_DIR="target/${RUST_TARGET}/release" \
+	VERGENCE_RELEASE_DIR="target/${RUST_TARGET}/release" VERGENCE_VERSION="${version}" \
 		./tools/install.sh --prefix /usr --destdir "${DESTDIR}" --no-lab
 	# Void has no /usr/sbin of its own (a link to bin): vdm and
 	# vergence-setup go in /usr/bin (vdm finds the server beside it).

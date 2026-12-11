@@ -139,7 +139,7 @@ enum Msg {
     Select(u32),
     /// A row right-clicked (or held): its process chosen, its menu opened.
     Menu(u32),
-    Grip(vergence_widgets::Touch),
+    Divide(vergence_widgets::Divide),
     Tree,
     Details,
     Act(procview::Act),
@@ -285,8 +285,7 @@ struct Hardware {
     splits: HashMap<Page, f32>,
     win_h: f32,
     win_w: f32,
-    pull: Option<(f32, f32)>,
-    divider_at: Rc<Cell<Rect>>,
+    pull: vergence_widgets::Pull,
     /// Where, in the window, what the graphs must show ends (Processors:
     /// the core grid; other pages: all of it), measured as it is drawn,
     /// and how far the graphs are scrolled: the line between graphs and
@@ -356,8 +355,7 @@ impl Hardware {
                 .map_or_else(HashMap::new, |t| parse_splits(&t)),
             win_h: 720.0,
             win_w: 980.0,
-            pull: None,
-            divider_at: Rc::new(Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0))),
+            pull: vergence_widgets::Pull::default(),
             fit_at: Rc::new(Cell::new(None)),
             graphs_scrolled: 0.0,
             fitted: Cell::new(None),
@@ -470,8 +468,7 @@ impl Hardware {
 
     fn save_splits(&self) {
         if let Some(p) = splits_path() {
-            let _ = p.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(p, splits_text(&self.splits));
+            let _ = vergence_config::write_private(&p, splits_text(&self.splits).as_bytes());
         }
     }
 
@@ -1387,7 +1384,7 @@ impl Program for Hardware {
                     self.graphs_h.set(h);
                     column(vec![
                         graphs().width(Length::FILL).height(Length::Fixed(h)),
-                        procview::divider(self.divider_at.clone(), |touch| Some(Msg::Grip(touch))),
+                        vergence_widgets::divider(vergence_widgets::Axis::Stack, "Height of the graphs", Msg::Divide),
                         panel(list_el).padding(Padding::hv(0.0, 8.0)).height(Length::FILL),
                     ])
                     .width(Length::FILL)
@@ -1465,20 +1462,22 @@ impl Program for Hardware {
                     window.menu(self.menu_at.0, self.menu_at.1, lines);
                 }
             }
-            Msg::Grip(touch) => {
-                use vergence_widgets::Touch;
-                let at = self.divider_at.get().y;
+            Msg::Divide(e) => {
+                use vergence_widgets::Pulled;
+                // The graphs' share of the room, from the height they have
+                // now, fitted or pulled.
                 let room = self.room.get();
-                match touch {
-                    // From the height the graphs have now, fitted or pulled.
-                    Touch::Press { y, .. } => self.pull = Some((at + y, self.graphs_h.get() / room)),
-                    Touch::Move { y, pressed: true, .. } => {
-                        if let Some((y0, s0)) = self.pull {
-                            self.splits.insert(self.page, (s0 + (at + y - y0) / room).clamp(0.0, 0.85));
-                        }
+                match self.pull.apply(e, self.graphs_h.get(), 0.0, room * 0.85) {
+                    Pulled::To(h) => {
+                        self.splits.insert(self.page, h / room);
                     }
-                    Touch::Release { .. } | Touch::Leave if self.pull.take().is_some() => self.save_splits(),
-                    _ => {}
+                    Pulled::Done(_) => self.save_splits(),
+                    // Back to fitting what they must show.
+                    Pulled::Reset => {
+                        self.splits.remove(&self.page);
+                        self.save_splits();
+                    }
+                    Pulled::Nothing => {}
                 }
             }
             Msg::Tree => self.tree = !self.tree,

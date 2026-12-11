@@ -3598,8 +3598,7 @@ impl Program for Navigate {
             }
             cmd::SETTINGS => {
                 if !self.link.borrow().open {
-                    let s = settings::Settings::new(self.link.clone(), self.theme());
-                    window.open_window(vergence_widgets::window(s));
+                    window.open_window(vergence_widgets::window(settings::window(self.link.clone())));
                 }
             }
             cmd::ABOUT => {

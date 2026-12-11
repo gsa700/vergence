@@ -1,6 +1,8 @@
 //! Navigate's settings window, opened from the app menu (never a page in a
-//! tab): pages in a sidebar at the left, the page at the right, laid out as
-//! AlbumWall's. Protection's page: the switch, its lists with their counts
+//! tab): the toolkit's settings window (`prefs`), its pages Navigate's
+//! own, each in parts under their headings, every part drawn by Navigate
+//! (its lists and switches talk to the browser window, not desktop.toml).
+//! Protection's page: the switch, its lists with their counts
 //! and when each was fetched, Update Now, and the sites it is turned off for.
 //! Sites: what is kept of a new site's cookies and data, the sites with a
 //! setting of their own, the permissions remembered for sites, and the sites
@@ -14,9 +16,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use vergence_protocol::web::{Keep, ProtectionState};
+use vergence_widgets::prefs::{Drawn, DrawnRows, Prefs, Sections};
 use vergence_widgets::{
-    Align, AreaOptions, ButtonLook, Element, Length, Padding, Program, Protection, SiteData, TextDoc, Theme, Waker,
-    Window, button, choice, column, field, label, panel, row, scroll, space, text_area,
+    Align, AreaOptions, ButtonLook, Length, Padding, Protection, SiteData, TextDoc, Theme, Waker, button, choice,
+    column, field, label, panel, row, space, text_area,
 };
 
 use vergence_browser::thousands;
@@ -72,7 +75,6 @@ pub enum Page {
     Pages,
     /// Bookmarks and history.
     Bookmarks,
-    About,
 }
 
 /// The choices for what is kept of a site's cookies and data, in order.
@@ -101,7 +103,7 @@ pub fn permission_name(kind: &str) -> &'static str {
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::Protection, Page::Sites, Page::Pages, Page::Bookmarks, Page::About];
+    const ALL: [Page; 4] = [Page::Protection, Page::Sites, Page::Pages, Page::Bookmarks];
 
     fn name(self) -> &'static str {
         match self {
@@ -109,7 +111,6 @@ impl Page {
             Page::Sites => "Sites",
             Page::Pages => "Pages",
             Page::Bookmarks => "Bookmarks & History",
-            Page::About => "About",
         }
     }
 }
@@ -137,9 +138,9 @@ pub struct Link {
     pub trails_shown: u32,
     /// How many days history is kept, as last told (0: all of it).
     pub history_days: Option<u32>,
-    /// The settings window is open (one at a time), on this page.
+    /// The settings window is open (one at a time; the page it is on is the
+    /// toolkit's to keep).
     pub open: bool,
-    pub page: Page,
     /// Wakes the browser window (to send what was asked) and the settings
     /// window (to show what was told).
     pub browser: Option<Waker>,
@@ -165,7 +166,6 @@ impl Link {
             trails_shown: vergence_browser::Prefs::default().trails_shown,
             history_days: None,
             open: false,
-            page: Page::Protection,
             browser: None,
             settings: None,
         }))
@@ -221,7 +221,6 @@ pub(crate) fn when_words(secs: u64) -> String {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Page(Page),
     Protect(bool),
     UpdateLists,
     SiteOn(String),
@@ -257,7 +256,6 @@ pub enum Msg {
 
 pub struct Settings {
     link: Shared,
-    theme: Theme,
     /// The address being typed for a list of one's own.
     new_list: String,
     /// The person's own filters being edited, and the text last saved (or
@@ -293,7 +291,7 @@ fn clear_since(i: usize, now: u64) -> u64 {
 }
 
 impl Settings {
-    pub fn new(link: Shared, theme: Theme) -> Settings {
+    pub fn new(link: Shared) -> Settings {
         {
             let mut l = link.borrow_mut();
             l.open = true;
@@ -312,7 +310,6 @@ impl Settings {
         Link::ask(&link, Ask::HistoryStatus);
         Settings {
             link,
-            theme,
             new_list: String::new(),
             mine: TextDoc::with_options("", options),
             mine_saved: None,
@@ -321,35 +318,12 @@ impl Settings {
         }
     }
 
-    fn sidebar(&self, page: Page) -> Element<Msg> {
-        let items = Page::ALL
-            .iter()
-            .map(|&p| {
-                let picked = p == page;
-                let words = label(p.name()).weight(if picked { 600 } else { 400 });
-                let item = button(row(vec![words, space().width(Length::FILL)]).width(Length::FILL))
-                    .look(if picked { ButtonLook::Chosen } else { ButtonLook::Plain })
-                    .padding(Padding::hv(7.0, 12.0))
-                    .width(Length::FILL)
-                    .on_press(Msg::Page(p))
-                    .name(format!("page: {}", p.name()));
-                // About is set apart at the foot: a page about the app, not a setting.
-                let gap = if p == Page::About { 18.0 } else { 0.0 };
-                panel(item).padding(Padding { top: gap, bottom: 2.0, ..Padding::all(0.0) }).width(Length::FILL)
-            })
-            .collect();
-        column(items).width(Length::Fixed(168.0)).name("Settings pages")
-    }
-
-    fn protection_page(&self, t: &Theme) -> Element<Msg> {
+    fn protection_page(&self, t: &Theme) -> Sections<Msg> {
         let l = self.link.borrow();
         let p = l.protection.as_ref();
         let on = p.is_some_and(|p| p.on);
         let note = |s: String| label(s).dim().wrap().width(Length::FILL);
-        let heading =
-            |s: &str| panel(label(s.to_string()).weight(600)).padding(Padding { top: 10.0, ..Padding::all(0.0) });
-        let mut lines = vec![
-            label("Protection").size(t.text_size + 5.0).weight(600),
+        let mut lines = Sections::from(vec![
             row(vec![
                 label("Block ads and trackers").width(Length::FILL),
                 vergence_widgets::switch(on, Msg::Protect).name("Protection for every site"),
@@ -357,7 +331,7 @@ impl Settings {
             .align(Align::Center)
             .width(Length::FILL),
             note(protection_words(p)),
-        ];
+        ]);
         if let Some(p) = p.filter(|p| !p.error.is_empty()) {
             lines.push(note(format!("The last update failed: {}", p.error)));
         }
@@ -376,7 +350,7 @@ impl Settings {
                  waits for an answer may not work until Protection is off for it."
                     .into(),
             ));
-            lines.push(heading("Filter lists"));
+            lines.heading("Filter lists");
             for list in &p.lists {
                 let counts = if list.filters == 0 {
                     String::new()
@@ -464,7 +438,7 @@ impl Settings {
                 .width(Length::FILL),
             );
 
-            lines.push(heading("My Filters"));
+            lines.heading("My Filters");
             lines.push(note(
                 "Filters of your own, one a line, in the lists' language: ||ads.example^ blocks a site, \
                  example.org##.banner hides a part of a page, @@||example.org^ lets a site through."
@@ -492,7 +466,7 @@ impl Settings {
                     .width(Length::FILL),
             );
         }
-        lines.push(heading("Sites where Protection is off"));
+        lines.heading("Sites where Protection is off");
         match p {
             Some(p) if !p.sites_off.is_empty() => {
                 for site in &p.sites_off {
@@ -513,15 +487,13 @@ impl Settings {
                 "None. Turn Protection off for one site from the shield in the toolbar, while on it.".into(),
             )),
         }
-        column(lines).spacing(10.0).width(Length::FILL)
+        lines
     }
 
-    fn sites_page(&self, t: &Theme) -> Element<Msg> {
+    fn sites_page(&self, _t: &Theme) -> Sections<Msg> {
         let l = self.link.borrow();
         let d = l.site_data.clone().unwrap_or_default();
         let note = |s: String| label(s).dim().wrap().width(Length::FILL);
-        let heading =
-            |s: &str| panel(label(s.to_string()).weight(600)).padding(Padding { top: 10.0, ..Padding::all(0.0) });
         let line = |words: String, value: String, button_words: &str, name: String, m: Msg| {
             row(vec![
                 label(words).elide().width(Length::FILL),
@@ -532,29 +504,30 @@ impl Settings {
             .align(Align::Center)
             .width(Length::FILL)
         };
-        let mut lines = vec![
-            label("Sites").size(t.text_size + 5.0).weight(600),
-            heading("Cookies and site data"),
-            row(vec![
-                label("For a new site").width(Length::FILL),
-                choice(
-                    KEEPS.iter().map(|k| keep_words(*k).to_string()).collect(),
-                    KEEPS.iter().position(|k| *k == d.default),
-                    Msg::DataDefault,
-                )
-                .width(Length::Fixed(240.0))
-                .name("Cookies and site data for a new site"),
-            ])
-            .align(Align::Center)
-            .width(Length::FILL),
-            note(
-                "A site's cookies keep you signed in to it. Forgotten when its tabs close, they go a few \
+        let mut lines = Sections::headed(
+            "Cookies and site data",
+            vec![
+                row(vec![
+                    label("For a new site").width(Length::FILL),
+                    choice(
+                        KEEPS.iter().map(|k| keep_words(*k).to_string()).collect(),
+                        KEEPS.iter().position(|k| *k == d.default),
+                        Msg::DataDefault,
+                    )
+                    .width(Length::Fixed(240.0))
+                    .name("Cookies and site data for a new site"),
+                ])
+                .align(Align::Center)
+                .width(Length::FILL),
+                note(
+                    "A site's cookies keep you signed in to it. Forgotten when its tabs close, they go a few \
                  seconds after its last tab closes; kept until the session ends, when you next log in. \
                  Cookies from other sites than the one shown are always refused."
-                    .into(),
-            ),
-            heading("Sites with their own setting"),
-        ];
+                        .into(),
+                ),
+            ],
+        );
+        lines.heading("Sites with their own setting");
         if d.sites.is_empty() {
             lines.push(note("None. Choose one for a site from the shield in the toolbar, while on it.".into()));
         }
@@ -567,7 +540,7 @@ impl Settings {
                 Msg::SiteDefault(site.clone()),
             ));
         }
-        lines.push(heading("Permissions"));
+        lines.heading("Permissions");
         if d.permissions.is_empty() {
             lines.push(note(
                 "None remembered. When a site asks for your location, notifications, camera or the like, \
@@ -585,7 +558,7 @@ impl Settings {
                 Msg::ForgetPermission(p.site.clone(), p.kind.clone()),
             ));
         }
-        lines.push(heading("Play sound by itself"));
+        lines.heading("Play sound by itself");
         if d.autoplay.is_empty() {
             lines.push(note(
                 "None. Video and sound with it wait for a click; muted video may start by itself. Allow a \
@@ -602,7 +575,7 @@ impl Settings {
                 Msg::AutoplayOff(site.clone()),
             ));
         }
-        lines.push(heading("Certificates you accepted"));
+        lines.heading("Certificates you accepted");
         if d.certificates.is_empty() {
             lines.push(note(
                 "None. When a site's certificate isn't trusted (a router's or a server's own, for one), \
@@ -626,33 +599,35 @@ impl Settings {
                 Msg::ForgetCertificate(c.host.clone()),
             ));
         }
-        column(lines).spacing(10.0).width(Length::FILL)
+        lines
     }
 
     /// How pages are shown: zoom.
-    fn pages_page(&self, t: &Theme) -> Element<Msg> {
+    fn pages_page(&self, t: &Theme) -> Sections<Msg> {
         let (text_only, zoomed) = {
             let l = self.link.borrow();
             (l.zoom_text_only, l.zoomed_sites)
         };
-        let mut lines = vec![
-            label("Zoom").weight(600),
-            row(vec![
-                label("Zoom text only").width(Length::FILL),
-                vergence_widgets::switch(text_only, Msg::ZoomTextOnly).name("Zoom text only"),
-            ])
-            .spacing(10.0)
-            .align(vergence_widgets::Align::Center)
-            .width(Length::FILL),
-            label(
-                "Ctrl+plus and Ctrl+minus zoom a page, Ctrl+0 brings it back to its own size; each site keeps \
+        let mut lines = Sections::headed(
+            "Zoom",
+            vec![
+                row(vec![
+                    label("Zoom text only").width(Length::FILL),
+                    vergence_widgets::switch(text_only, Msg::ZoomTextOnly).name("Zoom text only"),
+                ])
+                .spacing(10.0)
+                .align(vergence_widgets::Align::Center)
+                .width(Length::FILL),
+                label(
+                    "Ctrl+plus and Ctrl+minus zoom a page, Ctrl+0 brings it back to its own size; each site keeps \
                  its zoom. With Zoom text only, the text grows and the pictures and layout stay as they are.",
-            )
-            .size(t.text_size - 1.0)
-            .color(t.dim)
-            .wrap()
-            .width(Length::FILL),
-        ];
+                )
+                .size(t.text_size - 1.0)
+                .color(t.dim)
+                .wrap()
+                .width(Length::FILL),
+            ],
+        );
         if zoomed > 0 {
             let sites = if zoomed == 1 { "1 site has".to_string() } else { format!("{zoomed} sites have") };
             lines.push(
@@ -671,8 +646,7 @@ impl Settings {
             let l = self.link.borrow();
             (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site)
         };
-        lines.push(space().height(Length::Fixed(8.0)));
-        lines.push(label("Mood Lighting").weight(600));
+        lines.heading("Mood Lighting");
         lines.push(
             row(vec![
                 label("Shade the toolbar with the page's colors").width(Length::FILL),
@@ -731,8 +705,7 @@ impl Settings {
         let shown = self.link.borrow().trails_shown;
         let counts = vergence_browser::TRAILS_SHOWN;
         let names: Vec<String> = counts.iter().map(|n| n.to_string()).collect();
-        lines.push(space().height(Length::Fixed(8.0)));
-        lines.push(label("Start page").weight(600));
+        lines.heading("Start page");
         lines.push(
             row(vec![
                 label("Trails shown at most").width(Length::FILL),
@@ -755,39 +728,40 @@ impl Settings {
             .wrap()
             .width(Length::FILL),
         );
-        column(lines).spacing(10.0).width(Length::FILL)
+        lines
     }
 
-    fn bookmarks_page(&self, t: &Theme) -> Element<Msg> {
+    fn bookmarks_page(&self, t: &Theme) -> Sections<Msg> {
         let bar = self.link.borrow().bookmarks_bar;
-        let lines = vec![
-            label("Bookmarks").weight(600),
-            row(vec![
-                label("Show the bookmarks toolbar").width(Length::FILL),
-                choice(
-                    vergence_browser::MARKS_BARS.iter().map(|(_, n, _)| n.to_string()).collect(),
-                    Some(bar.index()),
-                    Msg::BookmarksBar,
-                )
-                .name("Show the bookmarks toolbar"),
-            ])
-            .spacing(10.0)
-            .align(vergence_widgets::Align::Center)
-            .width(Length::FILL),
-            label(
-                "A row under the address field with the bookmarks in the Toolbar folder: a folder opens as a \
+        let lines = Sections::headed(
+            "Bookmarks",
+            vec![
+                row(vec![
+                    label("Show the bookmarks toolbar").width(Length::FILL),
+                    choice(
+                        vergence_browser::MARKS_BARS.iter().map(|(_, n, _)| n.to_string()).collect(),
+                        Some(bar.index()),
+                        Msg::BookmarksBar,
+                    )
+                    .name("Show the bookmarks toolbar"),
+                ])
+                .spacing(10.0)
+                .align(vergence_widgets::Align::Center)
+                .width(Length::FILL),
+                label(
+                    "A row under the address field with the bookmarks in the Toolbar folder: a folder opens as a \
                  menu, and a right click opens one in a new tab, edits it or removes it. On new tabs, it is \
                  there when a new tab opens and out of the way once you go to a page.",
-            )
-            .size(t.text_size - 1.0)
-            .color(t.dim)
-            .wrap()
-            .width(Length::FILL),
-        ];
+                )
+                .size(t.text_size - 1.0)
+                .color(t.dim)
+                .wrap()
+                .width(Length::FILL),
+            ],
+        );
         let mut lines = lines;
         let note = |s: &str| label(s.to_string()).size(t.text_size - 1.0).color(t.dim).wrap().width(Length::FILL);
-        lines.push(space().height(Length::Fixed(8.0)));
-        lines.push(label("History").weight(600));
+        lines.heading("History");
         let days = self.link.borrow().history_days;
         let at = days.and_then(|d| KEEP_DAYS.iter().position(|(_, k)| *k == d));
         let names: Vec<String> = KEEP_DAYS.iter().map(|(n, _)| n.to_string()).collect();
@@ -851,91 +825,32 @@ impl Settings {
                 );
             }
         }
-        column(lines).spacing(10.0).width(Length::FILL)
+        lines
     }
 
-    fn about_page(&self, t: &Theme) -> Element<Msg> {
-        column(vec![
-            label("Navigate").size(t.text_size + 5.0).weight(600),
-            label(format!(
-                "Version {}, for Vergence {}",
-                env!("CARGO_PKG_VERSION"),
-                vergence_widgets::about::VERGENCE_VERSION
-            ))
-            .dim(),
-            label(
-                "Vergence's web browser. Pages are shown by vergence-web, the session's web service, \
-                 with WPE WebKit kept out of the browser itself.",
-            )
-            .wrap()
-            .width(Length::FILL),
-        ])
-        .spacing(10.0)
-        .width(Length::FILL)
-    }
-}
-
-impl Program for Settings {
-    type Message = Msg;
-
-    fn title(&self) -> String {
-        "Navigate Settings".into()
-    }
-
-    fn app_id(&self) -> String {
-        crate::APP_ID.into()
-    }
-
-    fn role(&self) -> String {
-        "settings".into()
-    }
-
-    fn theme(&self) -> Theme {
-        self.theme.clone()
-    }
-
-    fn view(&self, t: &Theme) -> Element<Msg> {
-        let page = self.link.borrow().page;
-        let body = match page {
+    /// A page's parts, by the page.
+    fn sections(&self, page: Page, t: &Theme) -> Sections<Msg> {
+        match page {
             Page::Protection => self.protection_page(t),
             Page::Sites => self.sites_page(t),
             Page::Pages => self.pages_page(t),
             Page::Bookmarks => self.bookmarks_page(t),
-            Page::About => self.about_page(t),
-        };
-        panel(
-            row(vec![
-                self.sidebar(page),
-                panel(
-                    scroll(panel(body).padding(Padding { right: 14.0, ..Padding::all(0.0) }).width(Length::FILL))
-                        .name(format!("page {}", page.name()))
-                        .width(Length::FILL)
-                        .height(Length::FILL),
-                )
-                .color(t.card)
-                .edge(t.line, 1.0)
-                .radius(6.0)
-                .padding(Padding { top: 20.0, right: 8.0, bottom: 20.0, left: 22.0 })
-                .width(Length::FILL)
-                .height(Length::FILL),
-            ])
-            .spacing(12.0)
-            .width(Length::FILL)
-            .height(Length::FILL),
-        )
-        .color(t.page)
-        .radius(0.0)
-        .padding(12.0)
-        .width(Length::FILL)
-        .height(Length::FILL)
+        }
     }
 
-    fn update(&mut self, m: Msg, window: &mut Window) {
+    /// Their own filters, the first time the browser window tells them, go
+    /// into the box.
+    fn take_filters(&mut self) {
+        if self.mine_saved.is_none()
+            && let Some(text) = self.link.borrow().my_filters.clone()
+        {
+            self.mine.borrow_mut().set_text(&text);
+            self.mine_saved = Some(text);
+        }
+    }
+
+    fn update(&mut self, m: Msg) {
         match m {
-            Msg::Page(p) => {
-                self.link.borrow_mut().page = p;
-                self.cleared = false;
-            }
             Msg::Protect(on) => Link::ask(&self.link, Ask::Protect(on)),
             Msg::UpdateLists => Link::ask(&self.link, Ask::UpdateLists),
             Msg::ZoomTextOnly(on) => Link::ask(&self.link, Ask::ZoomTextOnly(on)),
@@ -1013,36 +928,60 @@ impl Program for Settings {
                 Link::ask(&self.link, Ask::SetMyFilters(text));
             }
         }
-        window.redraw();
+    }
+}
+
+/// The settings window: the toolkit's, opened at the page last left on.
+pub fn window(link: Shared) -> Prefs {
+    let drawn = NavPages { link: link.clone(), settings: RefCell::new(Settings::new(link)) };
+    Prefs::new(
+        "Navigate",
+        crate::APP_ID,
+        "[navigate]",
+        false,
+        Box::new(DrawnRows(drawn)),
+        Rc::new(std::cell::Cell::new(false)),
+    )
+}
+
+/// Navigate's pages, drawn by Navigate, for the toolkit's settings window.
+struct NavPages {
+    link: Shared,
+    settings: RefCell<Settings>,
+}
+
+impl Drawn for NavPages {
+    type Msg = Msg;
+
+    fn page_names(&self) -> Vec<String> {
+        Page::ALL.iter().map(|p| p.name().to_string()).collect()
     }
 
-    fn waker(&mut self, waker: Waker) {
+    fn page(&self, page: usize, t: &Theme) -> Sections<Msg> {
+        match Page::ALL.get(page) {
+            Some(&p) => self.settings.borrow().sections(p, t),
+            None => Sections(Vec::new()),
+        }
+    }
+
+    fn update(&self, m: Msg, _window: &mut vergence_widgets::Window) {
+        self.settings.borrow_mut().update(m);
+    }
+
+    fn refresh(&self, _desktop: &str) {
+        self.settings.borrow_mut().take_filters();
+    }
+
+    /// The browser window wakes this one when it is told something new.
+    fn waker(&self, waker: Waker) {
         self.link.borrow_mut().settings = Some(waker);
     }
+}
 
-    /// The browser window was told something new: their own filters, the
-    /// first time, go into the box.
-    fn woken(&mut self, _window: &mut Window) -> bool {
-        if self.mine_saved.is_none()
-            && let Some(text) = self.link.borrow().my_filters.clone()
-        {
-            self.mine.borrow_mut().set_text(&text);
-            self.mine_saved = Some(text);
-        }
-        true
-    }
-
-    fn closed(&mut self) {
+impl Drop for NavPages {
+    fn drop(&mut self) {
         let mut l = self.link.borrow_mut();
         l.open = false;
         l.settings = None;
-    }
-
-    fn opening_size(&self) -> Option<(u32, u32)> {
-        Some((780, 600))
-    }
-
-    fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style { kind: vergence_ui::WinKind::Dialog, min: (640.0, 440.0), ..Default::default() }
     }
 }

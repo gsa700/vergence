@@ -20,6 +20,8 @@ echo "building into target-check"
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-ui --example testpattern || exit 2
 # The toolkit's web view beside widgets (web milestone 2, step 4).
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-widgets --example vwebview || exit 2
+# The toolkit's shared parts in one window (uniformity milestone 1).
+CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-widgets --example vparts || exit 2
 # Every program of the workspace, not a list: a headless session runs
 # programs from here first on its PATH, and one left out stays as old as its
 # last build (the terminal, two days and five bus versions behind, opened over

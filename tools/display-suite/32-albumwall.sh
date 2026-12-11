@@ -142,7 +142,7 @@ PY
     p=$(win_index "AlbumWall Settings")
     check "$(yes_if "[ -n '$p' ]")" "Ctrl+, opens AlbumWall Settings"
     [ -n "$p" ] || { printf '%s\n' "$kept" > "$cfg"; return; }
-    check "$(yes_if "vctl tree $p | grep -q 'Suite Music  —  as it is now'")" "Settings › Library: the library's numbers, as it is now"
+    check "$(yes_if "vctl tree $p | grep -q 'Suite Music, as it is now'")" "Settings › Library: the library's numbers, as it is now"
     shot MEM-1 settings >/dev/null
     vctl act "$p" "$(node "$p" 'button "page: Appearance"')" press >/dev/null; sleep 0.8
     vctl act "$p" "$(node "$p" 'checkbox "Show meters in the play controls"')" press >/dev/null; sleep 1

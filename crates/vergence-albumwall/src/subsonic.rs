@@ -338,10 +338,7 @@ impl Server {
                         let Some(id) = missing.get(i) else { return };
                         if let Ok(Some((bytes, ext))) = self.cover(id) {
                             let file = dir.join(format!("{}.{ext}", safe(id)));
-                            let tmp = file.with_extension("part");
-                            if std::fs::write(&tmp, &bytes).is_ok() {
-                                let _ = std::fs::rename(&tmp, &file);
-                            }
+                            let _ = vergence_config::write_private(&file, &bytes);
                         }
                         progress(done.fetch_add(1, Ordering::Relaxed) + 1, missing.len());
                     }
@@ -647,12 +644,7 @@ impl Listing {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        let tmp = path.with_extension("server-new");
-        std::fs::write(&tmp, self.to_text())?;
-        std::fs::rename(&tmp, path)
+        vergence_config::write_private(path, self.to_text().as_bytes())
     }
 }
 

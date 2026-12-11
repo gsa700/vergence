@@ -170,7 +170,7 @@ impl Viewer {
                     let line = row(cells).spacing(8.0).align(Align::Center).width(Length::FILL);
                     let mut b = button(line)
                         .look(if chosen || self.side_drop_on == Some(i) {
-                            ButtonLook::Chosen
+                            ButtonLook::Selected
                         } else {
                             ButtonLook::Plain
                         })

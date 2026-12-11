@@ -464,7 +464,7 @@ pub fn sidebar<M: Clone + 'static>(
             .width(Length::FILL);
         items.push(
             button(line)
-                .look(if chosen { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .look(if chosen { ButtonLook::Selected } else { ButtonLook::Plain })
                 .padding(Padding::hv(5.0, 8.0))
                 .on_press(go(p))
                 .width(Length::FILL)
@@ -667,7 +667,7 @@ pub fn list<M: Clone + 'static>(
         }
         let chosen = (v.chosen)(k, e) || v.drop_on == Some(k);
         let ground = if chosen {
-            ButtonLook::Chosen
+            ButtonLook::Selected
         } else if look.stripes && odd {
             ButtonLook::Custom { fill: Some(STRIPE), edge: None, radius: 6.0 }
         } else {

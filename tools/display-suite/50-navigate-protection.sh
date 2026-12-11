@@ -103,6 +103,9 @@ print(84)")
     vctl key ctrl+, >/dev/null
     i=0; while ! vctl windows | grep -q '"Navigate Settings"' && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if 'vctl windows | grep -q "\"Navigate Settings\""')" "Ctrl+, opens Navigate's settings window"
+    # It opens on the page last left on: Protection, by its name.
+    vctl act "$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)" "$(node 'button "page: Protection"')" press >/dev/null
+    sleep 0.5
     check "$(yes_if 'has "label \"Suite list\""')" "its Protection page names the list"
     check "$(yes_if 'has "2 of 2 filters in use"')" "with its filters counted"
     check "$(yes_if 'has "Updated [A-Z][a-z][a-z] [0-9]*, [0-9]*:[0-9][0-9] [AP]M"')" "and when it was fetched"

@@ -163,9 +163,9 @@ impl App {
             _ => "an X11 desktop".to_string(),
         };
         let mut v = vec![
-            // Vergence's version: the core's, which Settings is part of (the
-            // core apps' "About Vergence" opens this page).
-            ("Vergence", format!("version {}", env!("CARGO_PKG_VERSION"))),
+            // Vergence's version: the installed core's (the core apps'
+            // "About Vergence" opens this page).
+            ("Vergence", format!("version {}", vergence_widgets::about::vergence_version())),
             ("Session", session),
         ];
         v.push(("System", f.system.clone()));

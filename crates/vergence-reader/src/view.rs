@@ -210,7 +210,7 @@ impl Viewer {
                 panel(label("Opening…").size(13.0).dim()).padding(24.0).width(Length::FILL).height(Length::FILL)
             }
             Content::Pdf(d) if self.sidebar => {
-                row(vec![self.sidebar_view(d), vrule(), self.pdf_view(d)]).width(Length::FILL).height(Length::FILL)
+                row(vec![self.sidebar_view(d, t), vrule(), self.pdf_view(d)]).width(Length::FILL).height(Length::FILL)
             }
             Content::Pdf(d) => self.pdf_view(d),
             Content::Locked { password, wrong, .. } => {

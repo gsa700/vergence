@@ -23,7 +23,7 @@ scenario() {
     vctl tree "$w" > "$OUT/tree.txt"
     t=$OUT/tree.txt
     check "$(yes_if "[ \$(vctl windows | grep -c '\"vergence-files\"') = 1 ] && vctl windows | grep '\"vergence-files\"' | grep -q '\"one\"'")" "two folders open as two tabs of one window, the last in front"
-    check "$(yes_if "grep -q 'button \"Back\"' '$t' && grep -q 'button \"Up\"' '$t' && grep -q 'button \"Path\"' '$t' && grep -q 'As a list' '$t' && grep -q 'New folder' '$t' && grep -q 'field \"Narrow\"' '$t'")" "one toolbar row: Back, Up, the path, the views, New Folder, the filter"
+    check "$(yes_if "grep -q 'button \"Back\"' '$t' && grep -q 'button \"Up\"' '$t' && grep -q 'button \"Path\"' '$t' && grep -q 'As a list' '$t' && grep -q 'New folder' '$t' && grep -q 'field \"Search\"' '$t'")" "one toolbar row: Back, Up, the path, the views, New Folder, the filter"
     check "$(yes_if "grep -q 'Favorites (open)' '$t' && grep -q 'Locations (open)' '$t' && grep -q 'Recent (open)' '$t'")" "the sidebar's sections: Favorites, Locations, Recent"
     check "$(yes_if "grep -q 'label \"Folders\"' '$t' && grep -q 'label \"Text\"' '$t' && grep -q 'label \"Pictures\"' '$t'")" "the list grouped by kind: Folders, Text, Pictures"
     check "$(yes_if "grep -qE 'label \"[0-9.]+ [KMGT]?B free\"' '$t'")" "the disk's free space in the status line"

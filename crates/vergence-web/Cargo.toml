@@ -19,5 +19,6 @@ vergence-http.workspace = true
 vergence-dbus.workspace = true
 vergence-tls.workspace = true
 vergence-types.workspace = true
+vergence-config.workspace = true
 vergence-sysinfo.workspace = true
 png = "0.18"

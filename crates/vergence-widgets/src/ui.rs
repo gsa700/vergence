@@ -256,11 +256,11 @@ const SLIDE: Duration = Duration::from_millis(120);
 const SLOP: f32 = 8.0;
 /// Points scrolled for each unit of the wheel's value (15 a notch).
 const WHEEL: f32 = 2.0;
-const BAR_W: f32 = 6.0;
+pub const BAR_W: f32 = 6.0;
 /// A scroll bar the pointer has come for: wider and darker, easier to catch
 /// (as macOS and GNOME widen theirs), within
 /// BAR_NEAR points of the place's right edge.
-const BAR_W_WIDE: f32 = 11.0;
+pub const BAR_W_WIDE: f32 = 11.0;
 const BAR_NEAR: f32 = 18.0;
 /// How long the pointer stays near a scroll bar before it widens: one passing
 /// over it on the way somewhere leaves it as it was.
@@ -2787,9 +2787,7 @@ impl<M: Clone> Ui<M> {
         let now = Instant::now();
         self.caret_at.set(None);
         self.spell = theme.spell;
-        let face = |fonts: &mut Fonts, weight: u16| {
-            fonts.face(&theme.font, weight, false).or_else(|| fonts.face("sans-serif", weight, false))
-        };
+        let face = |fonts: &mut Fonts, weight: u16| crate::face_for(fonts, &theme.font, &theme.mono, weight);
         let mut ink: Vec<Color> = Vec::with_capacity(self.nodes.len());
         let hidden = self.hidden();
         // The scrolling places being drawn into, the innermost last.
@@ -2913,6 +2911,7 @@ impl<M: Clone> Ui<M> {
                         ButtonLook::Plain => (tint(None), None, radius, inherited),
                         ButtonLook::Accent => (tint(Some(theme.accent)), Some((theme.accent, 1.0)), radius, white),
                         ButtonLook::Chosen => (Some(theme.accent), None, radius, white),
+                        ButtonLook::Selected => (tint(Some(alpha(theme.accent, 34))), None, 0.0, inherited),
                         ButtonLook::Custom { fill, edge, radius } => (tint(fill), edge, radius, inherited),
                         // The box is the control; the words beside it take no ground.
                         ButtonLook::Check(_) | ButtonLook::Radio(_) => (None, None, radius, inherited),
@@ -2927,6 +2926,9 @@ impl<M: Clone> Ui<M> {
                     }
                     if let ButtonLook::Check(ticked) | ButtonLook::Radio(ticked) = *look {
                         check_box(scene, &r, *look, ticked, on, hot || down, theme);
+                    }
+                    if *look == ButtonLook::Selected {
+                        scene.fill(Rect::new(r.x, r.y, 3.0, r.h), fade(theme.accent));
                     }
                     let strong = matches!(look, ButtonLook::Accent | ButtonLook::Chosen);
                     mine = if on {
@@ -3388,7 +3390,7 @@ impl<M: Clone> Ui<M> {
                 What::Button { on_press, look, .. } => {
                     off(on_press.is_some(), &mut states);
                     // The chosen one of several (a page, a side).
-                    if *look == ButtonLook::Chosen {
+                    if matches!(*look, ButtonLook::Chosen | ButtonLook::Selected) {
                         states.push("selected");
                     }
                     match *look {

@@ -157,12 +157,7 @@ impl Index {
 
     /// Written whole: a new file beside it renamed over it.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("new");
-        std::fs::write(&tmp, self.encode())?;
-        std::fs::rename(&tmp, path)
+        vergence_config::write_private(path, &self.encode())
     }
 }
 

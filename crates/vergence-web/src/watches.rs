@@ -302,16 +302,7 @@ impl Watches {
 
     /// Written to `path`, owner-only (what the person watches is theirs).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("new");
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        f.write_all(self.text().as_bytes())?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        vergence_config::write_private(path, self.text().as_bytes())
     }
 }
 
@@ -517,15 +508,7 @@ pub fn picture_path(watches: &Path, id: u64) -> std::path::PathBuf {
 
 /// A watch's picture kept (PNG bytes), the person's alone.
 pub fn save_picture(path: &Path, png: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    if let Some(dir) = path.parent() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    }
-    let tmp = path.with_extension("new");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(png)?;
-    std::fs::rename(&tmp, path)
+    vergence_config::write_private(path, png)
 }
 
 #[cfg(test)]

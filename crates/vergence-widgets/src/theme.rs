@@ -47,6 +47,13 @@ pub struct Theme {
     /// for a program that colors something of its own with it; None: not
     /// told. The theme's own colors do not take it (`tinted` is for that).
     pub wallpaper: Option<Color>,
+    /// Named colors for status and for kinds of data, tuned for light and
+    /// dark so an app writes none of its own: green for fine or done,
+    /// orange for a warning, red for an error or a failure. A status is
+    /// never told by color alone: words go with it.
+    pub green: Color,
+    pub orange: Color,
+    pub red: Color,
 }
 
 fn c(rgb: Rgb) -> Color {
@@ -79,6 +86,9 @@ impl Theme {
             spell: true,
             tint_mix: TINT_MIX,
             wallpaper: None,
+            green: if dark { Color::rgb(90, 200, 120) } else { Color::rgb(30, 150, 70) },
+            orange: if dark { Color::rgb(250, 165, 70) } else { Color::rgb(214, 120, 20) },
+            red: if dark { Color::rgb(255, 110, 100) } else { Color::rgb(200, 40, 40) },
         };
         if high_contrast {
             // Text on pure black or white, edges as strong as the text.
