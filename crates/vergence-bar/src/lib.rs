@@ -387,6 +387,7 @@ impl Layout {
         // its least width, the arrows and list past one tab, and the +) comes
         // first, or the + runs under the buttons at the far end.
         let least = z.plus_w + z.gap + TAB_MIN + z.gap + if count > 1 { 3.0 * (z.plus_w + z.gap) } else { 0.0 };
+        // (Measured with the arrows: the grab space gives way before they do.)
         let grab = Layout::grab_width(&z).min(((end - start - least) / 2.0).max(0.0));
         let (start, end) = (start + grab, end - grab);
         // The tabs share what is left after +, down to a least width.
@@ -396,16 +397,22 @@ impl Layout {
         // Too many to read at TAB_FLOOR: as many as fit at it, between the
         // arrows, with the list button after; the rest scrolled out of the row.
         let overflow = count > 1 && natural < TAB_FLOOR;
+        // Narrower still (the window at its least width): the arrows go
+        // first, the list still reaching every tab; then the one tab narrows
+        // below its least width rather than the row run under the buttons.
+        let arrows = overflow && room - 3.0 * (z.plus_w + z.gap) >= TAB_MIN + z.gap;
         let (tab_w, visible, first) = if overflow {
-            let strip = 3.0 * (z.plus_w + z.gap);
+            let strip = if arrows { 3.0 } else { 1.0 } * (z.plus_w + z.gap);
             let room = (room - strip).max(0.0);
             let visible = (((room + z.gap) / (TAB_FLOOR + z.gap)).floor() as usize).clamp(1, count);
-            let tab_w = ((room - z.gap * visible as f32) / visible as f32).clamp(TAB_MIN, TAB_W);
+            let share = ((room - z.gap * visible as f32) / visible as f32).max(0.0);
+            let tab_w = share.clamp(TAB_MIN.min(share), TAB_W);
             let most = count - visible;
             let first = first.unwrap_or_else(|| shown.saturating_sub(visible - 1)).min(most);
             (tab_w, visible, first)
         } else {
-            (natural.clamp(TAB_MIN, TAB_W), count, 0)
+            let share = (room - z.gap).max(0.0);
+            (natural.clamp(TAB_MIN.min(share), TAB_W), count, 0)
         };
         let controls_left = controls_on_left(left, right);
         // The tabs a touch taller than the buttons, reaching up from the
@@ -415,7 +422,7 @@ impl Layout {
         let top = z.bar_h - tab_h;
         let (mut tabs, mut closes) = (Vec::new(), Vec::new());
         let mut x = start;
-        let scroll_back = overflow.then(|| {
+        let scroll_back = arrows.then(|| {
             let r = Rect::new(x, top, z.plus_w, tab_h);
             x += z.plus_w + z.gap;
             r
@@ -437,11 +444,15 @@ impl Layout {
             closes.push(close);
             x += tab_w + z.gap;
         }
-        let (scroll_on, list) = if overflow {
+        let (scroll_on, list) = if arrows {
             let on = Rect::new(x, top, z.plus_w, tab_h);
             let list = Rect::new(x + z.plus_w + z.gap, top, z.plus_w, tab_h);
             x += 2.0 * (z.plus_w + z.gap);
             (Some(on), Some(list))
+        } else if overflow {
+            let list = Rect::new(x, top, z.plus_w, tab_h);
+            x += z.plus_w + z.gap;
+            (None, Some(list))
         } else {
             (None, None)
         };
@@ -462,6 +473,20 @@ impl Layout {
             controls_left,
             sizes: z,
         }
+    }
+
+    /// The tabs drawn in the row, by place: all of them, or while it
+    /// scrolls those from `first` (the rest have no width, at its start).
+    pub fn in_row(&self) -> std::ops::Range<usize> {
+        let end = (self.first + self.visible).min(self.tabs.len());
+        self.first.min(end)..end
+    }
+
+    /// Where a tab dropped at `x` in this bar joins its row: after the tabs
+    /// scrolled out before it, and the ones in it whose middle is before `x`.
+    pub fn joins_at(&self, x: f32) -> usize {
+        let row = self.in_row();
+        row.start + self.tabs[row.clone()].iter().filter(|r| r.x + r.w / 2.0 < x).count()
     }
 
     /// The width kept free at each end of a row of tabs ([`Layout::scrolled`]):
@@ -1218,8 +1243,13 @@ impl TabDrag {
     }
 
     pub fn drawn_x(&self, layout: &Layout, x: f32) -> f32 {
-        let (Some(first), Some(last)) = (layout.tabs.first(), layout.tabs.last()) else { return x - self.grab };
-        (x - self.grab).clamp(first.x, last.x)
+        // The tabs in the row: those scrolled out of it have no width, at its
+        // start, and would hold a dragged tab there.
+        let row = layout.in_row();
+        let (Some(first), Some(last)) = (layout.tabs.get(row.start), layout.tabs.get(row.end.wrapping_sub(1))) else {
+            return x - self.grab;
+        };
+        (x - self.grab).clamp(first.x, last.x.max(first.x))
     }
 
     /// Where it would land if let go at (`x`, `y`) of a window `width` wide.
@@ -1232,13 +1262,18 @@ impl TabDrag {
         // A tab that was before the dragged one stays before it until the
         // dragged one's middle is past its middle; one that was after comes
         // before it as soon as the middles meet (at the ends of the row they do).
+        // Those scrolled out of the row are where they are in the order:
+        // before it all before, after it none.
+        let row = layout.in_row();
         let before = layout
             .tabs
             .iter()
             .enumerate()
             .filter(|(i, r)| {
                 let mid = r.x + r.w / 2.0;
-                (*i < self.tab && mid < center) || (*i > self.tab && mid <= center)
+                *i != self.tab
+                    && (*i < row.start
+                        || (row.contains(i) && ((*i < self.tab && mid < center) || (*i > self.tab && mid <= center))))
             })
             .count();
         Landing::At(before)
@@ -1444,15 +1479,38 @@ mod tests {
     }
 
     #[test]
+    fn tabs_scrolled_out_of_the_row_count_where_they_are_in_a_drag_and_a_drop() {
+        let (l, r) = (vec![WinButton::Close], vec![WinButton::AppMenu]);
+        // Ten tabs in a row that holds a few, scrolled to start at the third.
+        let row = Layout::scrolled(700.0, 10, 2, Some(2), &l, &r, STANDARD);
+        let held = row.in_row();
+        assert_eq!(held.start, 2);
+        assert!(held.len() < 10 && held.len() > 1, "{held:?}");
+        // A tab dropped at the row's start joins after the two before it.
+        let first = row.tabs[2];
+        assert_eq!(row.joins_at(first.x + 1.0), 2);
+        assert_eq!(row.joins_at(first.x + first.w * 0.75), 3);
+        // The first in the row, pulled a little right: its own place, not the end.
+        let drag = TabDrag::new(&row, 2, first.x + 10.0);
+        assert_eq!(drag.landing(&row, 700.0, first.x + 20.0, 10.0), Landing::At(2));
+        // Pulled left of the row's start it stays within the row.
+        assert!(drag.drawn_x(&row, first.x - 200.0) >= first.x);
+        // The last in the row, pulled past the next: one on.
+        let last = held.end - 1;
+        let t = row.tabs[last];
+        let drag = TabDrag::new(&row, last, t.x + 10.0);
+        let next_mid = row.tabs[last - 1].x + row.tabs[last - 1].w / 2.0;
+        assert_eq!(drag.landing(&row, 700.0, next_mid - t.w / 2.0 + 10.0 - 1.0, 10.0), Landing::At(last - 1));
+    }
+
+    #[test]
     fn in_a_narrow_window_the_grab_space_gives_way_before_the_row_runs_under_the_buttons() {
         for z in [COMPACT, STANDARD, LARGE] {
             for layout in ["close,minimize,maximize:", ":minimize,maximize,close"] {
                 let (left, right) = with_app_menu(decoration_layout(layout));
-                // Narrower (about 340 at Standard, 400 at Large) the least row itself
-                // is wider than the room, as it was before the grab space: not this
-                // test's.
-                let widths = if z.button_w > STANDARD.button_w { [420.0, 460.0, 500.0] } else { [360.0, 400.0, 440.0] };
-                for width in widths {
+                // Down to Terminal's least width (320): the arrows go, then the tab
+                // narrows. Narrower, at Large, the buttons and the + alone fill the bar.
+                for width in [320.0, 340.0, 360.0, 400.0, 440.0, 500.0] {
                     for count in [1, 2, 5] {
                         let l = Layout::sized(width, count, 0, &left, &right, z);
                         let row_end = l.plus.x + l.plus.w;

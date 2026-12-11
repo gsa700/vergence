@@ -1007,7 +1007,7 @@ impl Server {
                 && let Some((bar, layout)) = on_bar.as_ref()
             {
                 let x = (pos.x - bar.loc.x as f64) as f32;
-                return Ok((w.clone(), m.id, layout.tabs.iter().filter(|r| r.x + r.w / 2.0 < x).count() as u32));
+                return Ok((w.clone(), m.id, layout.joins_at(x) as u32));
             }
             // Any other window over the spot (its bar or its content) hides what is below.
             if on_bar.is_some() || self.space.element_geometry(w).is_some_and(|g| g.contains(at)) {
