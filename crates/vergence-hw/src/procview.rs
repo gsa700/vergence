@@ -465,8 +465,8 @@ pub fn body<M: Clone + 'static>(
                 _ => label(words).size(12.0).elide().width(w),
             });
         }
-        // Plain rows, as every list's: the row picked in the Selected look.
-        let look = if selected == Some(r.pid) { ButtonLook::Selected } else { ButtonLook::Plain };
+        // The toolkit's list rows, striped as the file lists' are.
+        let look = vergence_widgets::files::row_look(selected == Some(r.pid), i % 2 == 1);
         button(row(cells).align(Align::Center).width(Length::FILL))
             .look(look)
             .padding(Padding::hv(0.0, PAD))
