@@ -10,7 +10,9 @@
 //! scaled by GStreamer to the region's pixels and set in black where the
 //! shapes differ. Sound goes to the system's output, as GStreamer finds it;
 //! with `VERGENCE_SOUND_OFF` set it goes nowhere, at the real rate (test
-//! sessions make no sound).
+//! sessions make no sound). Subtitles are drawn into the pictures by
+//! GStreamer: the file's own, or a subtitle file the program found beside
+//! it and handed over as descriptor 4 (`--subtitles`).
 //!
 //! The helper is confined before it reads a byte of the file (confine.rs):
 //! it cannot open the person's files, reach the network or start a program.
@@ -155,7 +157,7 @@ fn set_in(dst: &mut [u8], (rw, rh): (u32, u32), src: &[u8], (w, h): (u32, u32), 
 }
 
 impl Player {
-    fn new(gst: &'static Gst, shared: &'static Shared) -> Result<Player, String> {
+    fn new(gst: &'static Gst, shared: &'static Shared, subtitles: bool) -> Result<Player, String> {
         let core = &gst.core;
         // SAFETY: GStreamer's calls with C strings that live through each
         // call; every result is checked before use.
@@ -192,6 +194,11 @@ impl Player {
             (core.gst_object_unref)(sink);
             let end = std::ptr::null::<c_char>();
             (core.g_object_set)(playbin, c("uri").as_ptr(), c("fd://3").as_ptr(), c("video-sink").as_ptr(), bin, end);
+            // Subtitles in the system's plain sans, as the desktop's words are.
+            (core.g_object_set)(playbin, c("subtitle-font-desc").as_ptr(), c("Sans").as_ptr(), end);
+            if subtitles {
+                (core.g_object_set)(playbin, c("suburi").as_ptr(), c("fd://4").as_ptr(), end);
+            }
             if std::env::var_os("VERGENCE_SOUND_OFF").is_some() {
                 let quiet = (core.gst_element_factory_make)(c("fakesink").as_ptr(), c("quiet").as_ptr());
                 if !quiet.is_null() {
@@ -279,6 +286,16 @@ impl Player {
             },
             // SAFETY: a property of playbin's, a gboolean.
             Ask::Mute(on) => unsafe { (core.g_object_set)(self.playbin, c("mute").as_ptr(), on as c_int, end) },
+            // SAFETY: playbin's flags read into a place of their size, and
+            // set back with the one for text changed.
+            Ask::Subtitles(on) => unsafe {
+                let mut flags: std::ffi::c_uint = 0;
+                (core.g_object_get)(self.playbin, c("flags").as_ptr(), &mut flags as *mut std::ffi::c_uint, end);
+                let flags = if on { flags | gst::PLAY_FLAG_TEXT } else { flags & !gst::PLAY_FLAG_TEXT };
+                (core.g_object_set)(self.playbin, c("flags").as_ptr(), flags, end);
+                // A paused picture is decoded again, with or without them.
+                self.resized = Some(Instant::now());
+            },
             Ask::Join(token) => {
                 let joined = Client::connect("vergence-play").and_then(|mut client| {
                     client
@@ -424,7 +441,17 @@ impl Player {
         }
         if self.prerolled && !self.failed {
             let duration = self.duration();
-            let info = Told::Info { duration, video: self.native, seekable: duration.is_some() };
+            let mut texts: c_int = 0;
+            // SAFETY: playbin's count of text streams, into a place of its size.
+            unsafe {
+                (core.g_object_get)(
+                    self.playbin,
+                    c("n-text").as_ptr(),
+                    &mut texts as *mut c_int,
+                    std::ptr::null::<c_char>(),
+                )
+            };
+            let info = Told::Info { duration, video: self.native, seekable: duration.is_some(), subtitles: texts > 0 };
             if self.info.as_ref() != Some(&info) {
                 self.info = Some(info.clone());
                 out.push(info);
@@ -717,7 +744,7 @@ fn main() -> std::process::ExitCode {
     let _ = woken.set_nonblocking(true);
     let _ = WAKE_READ.set(woken);
     let shared = &*Box::leak(Box::new(Shared { gst, latest: Mutex::new(None), wake }));
-    let mut player = match Player::new(gst, shared) {
+    let mut player = match Player::new(gst, shared, args.iter().any(|a| a == "--subtitles")) {
         Ok(p) => p,
         Err(why) => {
             tell(Told::Failed(why));

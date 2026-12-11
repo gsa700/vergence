@@ -430,6 +430,17 @@ impl Viewer {
         window.redraw();
     }
 
+    /// Whether what is chosen is sound and video files and nothing else:
+    /// what the media player's queue takes.
+    pub(crate) fn chosen_media(&self) -> bool {
+        let chosen = self.chosen_paths();
+        !chosen.is_empty()
+            && chosen.iter().all(|p| {
+                let t = vergence_types::of_file(p);
+                !p.is_dir() && (t.starts_with("audio/") || t.starts_with("video/"))
+            })
+    }
+
     /// A chosen item's menu, a blend of macOS's and Windows' with a Linux flavor
     /// (the apps roadmap): every line always there, faint when it cannot be done.
     pub(crate) fn item_menu(&mut self) -> Vec<MenuLine> {
@@ -446,14 +457,8 @@ impl Viewer {
             lines.push(MenuLine::item(cmd::MOUNT_IMAGE, "Mount Disk Image", ""));
         }
         // Sound and video: after what the media player plays, not in its place.
-        let media = any
-            && !trash
-            && chosen.iter().all(|p| {
-                let t = vergence_types::of_file(p);
-                !p.is_dir() && (t.starts_with("audio/") || t.starts_with("video/"))
-            });
-        if media {
-            lines.push(MenuLine::item(cmd::ADD_TO_QUEUE, "Add to Queue", ""));
+        if !trash && self.chosen_media() {
+            lines.push(MenuLine::item(cmd::ADD_TO_QUEUE, "Add to Queue", "Shift+Enter"));
         }
         // Open With: the applications for the files' type, when they share one.
         self.open_with.clear();

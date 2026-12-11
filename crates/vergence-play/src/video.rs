@@ -21,6 +21,8 @@ pub struct State {
     /// Its pictures' size as shown; none: sound alone.
     pub video: Option<(u32, u32)>,
     pub seekable: bool,
+    /// It has subtitles: its own, or a file's beside it.
+    pub subtitles: bool,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -45,9 +47,9 @@ pub struct State {
 impl State {
     fn told(&mut self, t: Told) {
         match t {
-            Told::Info { duration, video, seekable } => {
+            Told::Info { duration, video, seekable, subtitles } => {
                 self.ready = true;
-                (self.duration, self.video, self.seekable) = (duration, video, seekable);
+                (self.duration, self.video, self.seekable, self.subtitles) = (duration, video, seekable, subtitles);
             }
             Told::Tags { title, artist, album } => (self.title, self.artist, self.album) = (title, artist, album),
             Told::Cover(bytes) => self.cover = Some(bytes),
@@ -118,8 +120,17 @@ impl Drop for Video {
 unsafe extern "C" {
     fn dup2(from: i32, to: i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    fn close(fd: i32) -> i32;
 }
-const F_SETFD: i32 = 2;
+const F_DUPFD: i32 = 0;
+
+/// A subtitle file beside `path`, under its name: film.mkv's film.srt.
+fn subtitles_beside(path: &Path) -> Option<std::fs::File> {
+    ["srt", "vtt", "ass", "ssa"].iter().find_map(|ext| {
+        let beside = path.with_extension(ext);
+        (beside != path && beside.is_file()).then(|| std::fs::File::open(beside).ok()).flatten()
+    })
+}
 
 impl Video {
     /// Opens `path` and starts a helper playing it, paused at its start;
@@ -133,20 +144,39 @@ impl Video {
     /// As [`Video::open`], with the helper at `program`.
     pub fn open_with(program: &Path, path: &Path, wake: impl Fn() + Send + 'static) -> Result<Video, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let fd = file.as_raw_fd();
+        let subtitles = subtitles_beside(path);
+        let (fd, sub) = (file.as_raw_fd(), subtitles.as_ref().map(|f| f.as_raw_fd()));
         let mut command = Command::new(program);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        // SAFETY: between fork and exec only dup2 and fcntl are called, both
-        // async-signal-safe: the file becomes the helper's descriptor 3,
-        // kept across the exec.
+        if sub.is_some() {
+            command.arg("--subtitles");
+        }
+        // SAFETY: between fork and exec only fcntl, dup2 and close are
+        // called, all async-signal-safe: the file becomes the helper's
+        // descriptor 3 and the subtitles its 4, kept across the exec. Each
+        // is first copied out of the way (10 or above), so neither lands on
+        // the other.
         unsafe {
             command.pre_exec(move || {
-                let ok = if fd == 3 { fcntl(3, F_SETFD, 0) } else { dup2(fd, 3) };
-                if ok < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+                let high = |fd: i32| {
+                    let h = fcntl(fd, F_DUPFD, 10);
+                    if h < 0 { Err(std::io::Error::last_os_error()) } else { Ok(h) }
+                };
+                let (a, b) = (high(fd)?, sub.map(high).transpose()?);
+                for (from, to) in [(Some(a), 3), (b, 4)] {
+                    if let Some(from) = from {
+                        if dup2(from, to) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        close(from);
+                    }
+                }
+                Ok(())
             });
         }
         let mut child = command.spawn().map_err(|e| format!("the playing helper could not start: {e}"))?;
         drop(file);
+        drop(subtitles);
         let (Some(to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else {
             return Err("the playing helper could not start".into());
         };

@@ -55,6 +55,7 @@ fn a_clip_is_opened_played_to_its_end_and_sought_in() {
     let mut video = Video::open_with(helper, &path, || {}).expect("the helper starts");
     let s = until(&video, "ready", 20, |s| s.ready || s.failed.is_some());
     assert_eq!(s.failed, None);
+    assert!(!s.subtitles, "no subtitles of its own, none beside it");
     assert_eq!(s.video, Some((160, 120)));
     assert!(s.seekable);
     let length = s.duration.expect("a length");
@@ -72,6 +73,14 @@ fn a_clip_is_opened_played_to_its_end_and_sought_in() {
     video.ask(Ask::Seek { ns: length / 2, exact: true });
     let s = until(&video, "at its middle", 20, |n| n.pictures > s.pictures && n.at.abs_diff(length / 2) < 100_000_000);
     assert!(!s.playing && !s.ended);
+
+    // With a subtitle file beside it under its name: found, handed over, told.
+    std::fs::write(dir.join("clip.srt"), "1\n00:00:00,000 --> 00:00:01,000\nWords under the picture\n").unwrap();
+    let with = Video::open_with(helper, &path, || {}).expect("the helper starts");
+    let s = until(&with, "ready", 20, |s| s.ready || s.failed.is_some());
+    assert_eq!(s.failed, None);
+    assert!(s.subtitles, "the subtitles beside it");
+    drop(with);
 
     // A file that is no video: said, not played.
     let not = dir.join("not-a-video.webm");

@@ -13,6 +13,8 @@
 //!   pause, the time and a slider through the file, the volume, the whole
 //!   screen. Space plays and pauses; Left and Right step five seconds; Up
 //!   and Down the volume; M mutes; F the whole screen.
+//! - **Subtitles**: a file's own, or a subtitle file beside it under its
+//!   name (film.srt), shown by the helper in the picture; S turns them off.
 //! - **A decoder missing**: said in the window, naming what is missing.
 //! - **One player** (hand.rs): started again with a file, the running one
 //!   plays it in place of what played.
@@ -67,6 +69,7 @@ mod cmd {
     pub const NEXT: u32 = 15;
     pub const PREVIOUS: u32 = 16;
     pub const QUEUE: u32 = 17;
+    pub const SUBTITLES: u32 = 18;
     pub const SETTINGS: u32 = 40;
     pub const ABOUT: u32 = 41;
 }
@@ -133,6 +136,8 @@ struct Player {
     volume: f32,
     muted: bool,
     fullscreen: bool,
+    /// Subtitles are shown where a file has them (`[player] subtitles`).
+    subtitles: bool,
 }
 
 /// A time as a clock shows it: 1:05, 1:02:05.
@@ -177,6 +182,7 @@ impl Player {
             volume: 1.0,
             muted: false,
             fullscreen: false,
+            subtitles: vergence_ui::table_value(&desktop_text().0, SECTION, "subtitles").as_deref() != Some("false"),
         }
     }
 
@@ -241,6 +247,9 @@ impl Player {
             Ok(mut v) => {
                 v.ask(Ask::Volume(self.volume.powi(3)));
                 v.ask(Ask::Mute(self.muted));
+                if !self.subtitles {
+                    v.ask(Ask::Subtitles(false));
+                }
                 // With a place to go to first, it plays once it is there (`woken`).
                 if self.resume.is_none() {
                     v.ask(Ask::Play);
@@ -455,6 +464,12 @@ impl Player {
             cmd::NEXT => self.step(1),
             cmd::PREVIOUS => self.step(-1),
             cmd::QUEUE => self.queue_hidden = !self.queue_hidden,
+            cmd::SUBTITLES => {
+                self.subtitles = !self.subtitles;
+                if let Some(v) = self.video.as_mut() {
+                    v.ask(Ask::Subtitles(self.subtitles));
+                }
+            }
             cmd::FULLSCREEN => self.set_fullscreen(!self.fullscreen, window),
             cmd::ABOUT => {
                 let about = vergence_widgets::about::About::new(
@@ -536,11 +551,11 @@ impl Player {
         let mut items: Vec<Element<Msg>> = Vec::new();
         let several = self.queue.len() > 1;
         if several {
-            items.push(tool(Icon::Previous, "Previous", Some(Msg::Previous)));
+            items.push(tool(Icon::SkipBack, "Previous", Some(Msg::Previous)));
         }
         items.push(tool(play_icon, play_name, open.then_some(Msg::Toggle)));
         if several {
-            items.push(tool(Icon::Next, "Next", (self.index + 1 < self.queue.len()).then_some(Msg::Next)));
+            items.push(tool(Icon::SkipForward, "Next", (self.index + 1 < self.queue.len()).then_some(Msg::Next)));
         }
         items.push(label(at_words.clone()).size(12.0).mono().dim());
         if open && self.state.seekable && length > 0.0 {
@@ -673,6 +688,7 @@ impl Program for Player {
             UP => self.set_volume(self.volume + 0.05),
             DOWN => self.set_volume(self.volume - 0.05),
             0x6d | 0x4d => self.run(cmd::MUTE, window),
+            0x73 | 0x53 if self.state.subtitles => self.run(cmd::SUBTITLES, window),
             0x66 | 0x46 | F11 => self.run(cmd::FULLSCREEN, window),
             ESCAPE if self.fullscreen => self.set_fullscreen(false, window),
             _ => return false,
@@ -760,6 +776,7 @@ impl Program for Player {
                 C::own(cmd::NEXT, "Playing", "Next in the queue", "Ctrl+Right"),
                 C::own(cmd::PREVIOUS, "Playing", "Previous in the queue", "Ctrl+Left"),
                 C::own(cmd::MUTE, "Playing", "Mute", "M").checked(self.muted),
+                C::own(cmd::SUBTITLES, "View", "Subtitles", "S").checked(self.subtitles && self.state.subtitles),
                 C::own(cmd::QUEUE, "View", "Queue", "Ctrl+L").checked(self.queue.len() > 1 && !self.queue_hidden),
                 C::own(cmd::FULLSCREEN, "View", "Whole screen", "F").checked(self.fullscreen),
                 C::role(cmd::SETTINGS, Role::Settings),
@@ -822,12 +839,20 @@ impl Rows for PlayerRows {
         vec![
             Part {
                 title: "Playing".into(),
-                rows: vec![Row::new(
-                    "resume",
-                    "Pick up long files where they were left",
-                    "A file of twenty minutes or more opens where it was stopped.",
-                    Control::Switch { default: true },
-                )],
+                rows: vec![
+                    Row::new(
+                        "resume",
+                        "Pick up long files where they were left",
+                        "A file of twenty minutes or more opens where it was stopped.",
+                        Control::Switch { default: true },
+                    ),
+                    Row::new(
+                        "subtitles",
+                        "Show subtitles",
+                        "A file's own, or a subtitle file beside it under its name. S turns them on and off while playing.",
+                        Control::Switch { default: true },
+                    ),
+                ],
             },
             Part {
                 title: "On this desktop".into(),

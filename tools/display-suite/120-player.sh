@@ -1,7 +1,8 @@
 # Media player milestone 1: a clip made by the suite (GStreamer's own tools)
 # opened in the player plays at once in the window: the helper fills the
 # picture's region, and the picture changes. The picture pressed pauses it
-# and it rests; Right steps on through it; Space plays it to its end, where
+# and it rests; the subtitles of a file beside it show in the picture, and S
+# takes them away; Right steps on through it; Space plays it to its end, where
 # it stops, and plays it again from the start. A file that is no video says
 # it cannot be played, in the same window: started again, the running player
 # takes the file. On the session bus it is a media player (Now Playing).
@@ -25,6 +26,8 @@ scenario() {
         videotestsrc num-buffers=600 pattern=ball ! video/x-raw,width=320,height=180,framerate=30/1 ! vp8enc deadline=1 ! m. \
         audiotestsrc num-buffers=870 ! audio/x-raw,rate=44100 ! vorbisenc ! m. >/dev/null 2>&1
     [ -s "$d/ball.webm" ] || { check 0 "the clip made"; return; }
+    # Words under the picture for the whole of it, in a file beside it.
+    printf '1\n00:00:00,000 --> 00:00:20,000\nWORDS UNDER THE PICTURE\n' > "$d/ball.srt"
     printf "this is not a video\n" > "$d/broken.mkv"
     region() { python3 "$ROOT/tools/display-suite/region.py" "$@"; }
     run="env VERGENCE_SOUND_OFF=pace PATH=$TARGET:/usr/local/bin:/usr/bin:/bin"
@@ -65,7 +68,16 @@ scenario() {
     if command -v dbus-send >/dev/null; then
         check "$(yes_if "status PlaybackStatus | grep -q '\"Paused\"'")" "the bus is told: Paused"
     fi
-    vctl focus "$w" >/dev/null; vctl key Right >/dev/null
+    # Subtitles: there in the paused picture's lower part, gone after S.
+    vctl focus "$w" >/dev/null
+    set -- $(win_geo ball.webm)
+    with=$(shot MEM-1 subtitles-on)
+    vctl key s >/dev/null; sleep 1.5
+    without=$(shot MEM-1 subtitles-off)
+    words=$(region "$with" "$without" $(($1 + 200)) $(($2 + 420)) 560 170)
+    check "$(yes_if "awk -v m=$words 'BEGIN { exit !(m > 0.3) }'")" "the subtitles beside the file show in the picture; S takes them away (differs by $words)"
+    vctl key s >/dev/null; sleep 0.5
+    vctl key Right >/dev/null
     i=0; while [ "$(at)" = "$a" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     c=$(at)
     check "$(yes_if "awk -v a=$a -v c=$c 'BEGIN { exit !(c - a > 4.5 && c - a < 5.5) }'")" "Right steps five seconds on through it ($a to $c)"

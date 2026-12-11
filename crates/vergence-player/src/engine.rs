@@ -40,7 +40,7 @@ impl Engine {
                     Ask::Volume(v) => l.ask(listen::Ask::Volume(v)),
                     Ask::Mute(on) => l.ask(listen::Ask::Mute(on)),
                     // No pictures to join; the worker goes when it is dropped.
-                    Ask::Seek { .. } | Ask::Join(_) | Ask::Quit => {}
+                    Ask::Seek { .. } | Ask::Join(_) | Ask::Subtitles(_) | Ask::Quit => {}
                 }
             }
         }

@@ -84,6 +84,10 @@ pub enum Icon {
     Muted,
     /// The whole screen: four corners pointing out.
     Fullscreen,
+    /// To the one before (a queue's): a bar and a triangle pointing left.
+    SkipBack,
+    /// To the next (a queue's): a triangle pointing right and a bar.
+    SkipForward,
 }
 
 /// An icon at `size` points, in the theme's text color (dim when `dim`).
@@ -130,6 +134,18 @@ pub fn icon<M: 'static>(which: Icon, size: f32, dim: bool) -> Element<M> {
                 line!((5.0, 3.0), (13.0, 8.0));
                 line!((13.0, 8.0), (5.0, 13.0));
                 line!((5.0, 13.0), (5.0, 3.0));
+            }
+            Icon::SkipBack => {
+                line!((4.0, 3.5), (4.0, 12.5));
+                line!((12.5, 3.5), (6.0, 8.0));
+                line!((6.0, 8.0), (12.5, 12.5));
+                line!((12.5, 12.5), (12.5, 3.5));
+            }
+            Icon::SkipForward => {
+                line!((12.0, 3.5), (12.0, 12.5));
+                line!((3.5, 3.5), (10.0, 8.0));
+                line!((10.0, 8.0), (3.5, 12.5));
+                line!((3.5, 12.5), (3.5, 3.5));
             }
             Icon::Pause => {
                 scene.stroke(rect(4.0, 3.5, 2.5, 9.0), 0.5 * k, w, ink);

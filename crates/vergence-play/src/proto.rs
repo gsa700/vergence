@@ -27,6 +27,8 @@ pub enum Ask {
     /// 0 to 1.
     Volume(f32),
     Mute(bool),
+    /// Show the subtitles, or not.
+    Subtitles(bool),
     Quit,
 }
 
@@ -34,9 +36,10 @@ pub enum Ask {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Told {
     /// The file is open and its first picture decoded: how long it is (when
-    /// that is known), its pictures' size as shown (none: sound alone), and
-    /// whether it can be gone through.
-    Info { duration: Option<u64>, video: Option<(u32, u32)>, seekable: bool },
+    /// that is known), its pictures' size as shown (none: sound alone),
+    /// whether it can be gone through, and whether it has subtitles (its
+    /// own, or a file's beside it).
+    Info { duration: Option<u64>, video: Option<(u32, u32)>, seekable: bool, subtitles: bool },
     /// The file's own words; empty where it has none.
     Tags { title: String, artist: String, album: String },
     /// A cover picture's bytes as the file keeps them (JPEG, PNG): for the
@@ -110,6 +113,7 @@ impl Ask {
             }
             Ask::Volume(v) => put(&mut out, b'V', &v.to_le_bytes()),
             Ask::Mute(on) => put(&mut out, b'M', &[*on as u8]),
+            Ask::Subtitles(on) => put(&mut out, b'T', &[*on as u8]),
             Ask::Quit => put(&mut out, b'Q', &[]),
         }
         out
@@ -124,6 +128,7 @@ impl Ask {
             b'S' => Ask::Seek { ns: b.u64()?, exact: b.u8()? != 0 },
             b'V' => Ask::Volume(f32::from_le_bytes(b.take(4)?.try_into().ok()?)),
             b'M' => Ask::Mute(b.u8()? != 0),
+            b'T' => Ask::Subtitles(b.u8()? != 0),
             b'Q' => Ask::Quit,
             _ => return None,
         })
@@ -134,12 +139,13 @@ impl Told {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
-            Told::Info { duration, video, seekable } => {
+            Told::Info { duration, video, seekable, subtitles } => {
                 let mut b = duration.unwrap_or(UNKNOWN).to_le_bytes().to_vec();
                 let (w, h) = video.unwrap_or((0, 0));
                 b.extend_from_slice(&w.to_le_bytes());
                 b.extend_from_slice(&h.to_le_bytes());
                 b.push(*seekable as u8);
+                b.push(*subtitles as u8);
                 put(&mut out, b'I', &b);
             }
             Told::Tags { title, artist, album } => {
@@ -170,7 +176,8 @@ impl Told {
             b'I' => {
                 let duration = Some(b.u64()?).filter(|d| *d != UNKNOWN);
                 let (w, h) = (b.u32()?, b.u32()?);
-                Told::Info { duration, video: (w > 0 && h > 0).then_some((w, h)), seekable: b.u8()? != 0 }
+                let (seekable, subtitles) = (b.u8()? != 0, b.u8()? != 0);
+                Told::Info { duration, video: (w > 0 && h > 0).then_some((w, h)), seekable, subtitles }
             }
             b'G' => Told::Tags { title: b.text()?, artist: b.text()?, album: b.text()? },
             b'C' => Told::Cover(body.to_vec()),
@@ -254,6 +261,7 @@ mod tests {
             Ask::Seek { ns: 90_000_000_000, exact: true },
             Ask::Volume(0.5),
             Ask::Mute(true),
+            Ask::Subtitles(false),
             Ask::Quit,
         ];
         let mut frames = Frames::default();
@@ -270,8 +278,8 @@ mod tests {
         assert_eq!(frames.take(), Ok(None));
 
         let told = [
-            Told::Info { duration: Some(5_000_000_000), video: Some((1920, 1080)), seekable: true },
-            Told::Info { duration: None, video: None, seekable: false },
+            Told::Info { duration: Some(5_000_000_000), video: Some((1920, 1080)), seekable: true, subtitles: true },
+            Told::Info { duration: None, video: None, seekable: false, subtitles: false },
             Told::Tags { title: "Río".into(), artist: String::new(), album: "B".into() },
             Told::Cover(vec![1, 2, 3]),
             Told::At { ns: 7, playing: true, pictures: 12 },
