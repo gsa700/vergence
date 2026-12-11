@@ -14,6 +14,9 @@
 #           and, at the end, everything kept in the test home)
 #   APP-22  a desktop entry and an icon that name each other
 #   APP-23  a scenario in the display suite
+# and, read from the code (tools/app-check-source.py, run first): APP-13,
+# 15, 17, 20, 27 and 28; its exceptions, each with its reason, are in
+# tools/app-check-allow.txt.
 #
 # A line is PASS, FAIL or NOTE (something to look at that is not a failure by
 # itself: a name used twice may be two buttons that do the same thing). Ends
@@ -233,6 +236,10 @@ check_running() {
 }
 
 : > "$RUN/cells"
+# The rules read from the code first: no session, seconds.
+echo "the apps' code (tools/app-check-source.py):"
+python3 "$ROOT/tools/app-check-source.py" --cells "$RUN/cells" $APPS 2>&1 | tee "$RUN/source.txt" | grep -E ' (FAIL|NOTE) |^==|failed$|matching nothing|^  line'
+echo
 for app in $APPS; do
     echo "$app"
     check_static
@@ -278,7 +285,7 @@ awk '
       else if ($3 == "PASS" && got[cell] == "note") got[cell] = "pass*"
       if ($3 == "FAIL") fails++ }
     END {
-        n = split("APP-1 APP-5 APP-8 APP-10 APP-20 APP-22 APP-23 run", order, " ")
+        n = split("APP-1 APP-5 APP-8 APP-10 APP-13 APP-15 APP-17 APP-20 APP-22 APP-23 APP-27 APP-28 run", order, " ")
         printf "%-24s", "app"
         for (i = 1; i <= n; i++) if (order[i] in rules) printf "%-8s", order[i]
         printf "\n"

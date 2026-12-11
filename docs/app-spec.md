@@ -17,9 +17,13 @@ A rule is here because an app once left it out, or would have. A new rule
 needs the same: what was missed, and how it will be checked. What cannot be
 checked or looked at in a minute belongs in the whitepaper, not here.
 
-Second draft. `tools/app-check.sh` checks APP-1, 5, 8, 10, 20, 22 and 23
-today; the other rules marked **check** are a person's to look at until the
-checker learns them, and those that wait on a part not built yet say so.
+Third draft. `tools/app-check.sh` checks APP-1, 5, 8, 10, 20, 22 and 23 by
+running each app, and APP-13, 15, 27 and 28 by reading its code
+(`tools/app-check-source.py`, run first; APP-17's colors and APP-20's file
+writes it counts, to be looked at); an exception it allows is in
+`tools/app-check-allow.txt` with its reason. The other rules marked
+**check** are a person's to look at until the checker learns them, and
+those that wait on a part not built yet say so.
 
 ## The window and the session
 
@@ -116,7 +120,7 @@ is drawn into a picture.
 app's own; content keeps clear of the bar.
 *Why:* thin bars, the wheel's speed, smooth scrolling and touch are set in
 one place.
-*How:* review (no drawing or dragging code for a scroll bar in the app).
+*How:* check (the source scan: no scroll bar code in the app); review.
 
 **APP-14. Open and Save are the toolkit's file dialog; choices are its
 dialogs.** Likewise the color picker and the About window.
@@ -125,7 +129,8 @@ dialogs.** Likewise the color picker and the About window.
 **APP-15. Settings are a window of the toolkit's settings kind,** with
 pages down its side where there is more than one, opened by Ctrl+, and from
 the app menu; a setting takes effect at once, with no OK or Apply.
-*How:* check (APP-8), review.
+*How:* check (APP-8; the source scan: no window of the app's own titled
+"... Settings"), review.
 
 **APP-16. Untrusted files are read in a confined helper.** Pictures,
 archives, documents and media from outside are decoded by vergence-decode
@@ -150,8 +155,9 @@ shown before and after first.
 *Why:* parts each app styled for itself drifted apart and took a day of
 uniformity work to bring back together (Marginal, Disks, AlbumWall,
 Navigate's settings).
-*How:* review; the source check flags style set on a shared part inside an
-app.
+*How:* check (the source scan: a button look of the app's own, pointer
+handling or a cursor outside the toolkit, a search field without the
+search style); review.
 
 **APP-18. The icon holds on a dark dock and a light one.** A tile with an
 edge of its own, drawn on the 64 grid, readable at 16 pixels; a dark tile
@@ -234,7 +240,7 @@ string, and never Vergence's as it was when the app was built.
 packages built at 0.5.0 said 0.5.0 on a 0.6 core (Navigate 0.6.4 among
 them).
 *How:* check (the source scan: a version in a string in an app's code, or
-`CARGO_PKG_VERSION` in a core app outside `--version`).
+`CARGO_PKG_VERSION` outside its About and `--version`).
 
 ## Not rules yet
 
