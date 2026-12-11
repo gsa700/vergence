@@ -236,6 +236,8 @@ struct State {
     /// fit: the first tab in it, and the front tab it was last brought into
     /// view for (the server's own: the program knows nothing of it).
     tab_first: Option<usize>,
+    /// How many tabs the row held when it was scrolled there.
+    tab_fit: usize,
     tab_front: u32,
     /// It draws under its bar (look milestone 1): its pictures are the bar's
     /// height taller, the strip at their top under the bar; the inset last
@@ -304,6 +306,7 @@ impl State {
             menu: None,
             bar: None,
             tab_first: None,
+            tab_fit: 0,
             tab_front: 0,
             under_bar: false,
             inset: 0,
@@ -715,16 +718,18 @@ impl NativeWindow {
         self.state.lock().unwrap().bar.clone()
     }
 
-    /// Where its row of tabs is scrolled to, and for which front tab.
-    pub fn tab_scroll(&self) -> (Option<usize>, u32) {
+    /// Where its row of tabs is scrolled to, for which front tab, and how
+    /// many tabs the row held then.
+    pub fn tab_scroll(&self) -> (Option<usize>, u32, usize) {
         let s = self.state.lock().unwrap();
-        (s.tab_first, s.tab_front)
+        (s.tab_first, s.tab_front, s.tab_fit)
     }
 
-    pub fn set_tab_scroll(&self, first: usize, front: u32) {
+    pub fn set_tab_scroll(&self, first: usize, front: u32, fit: usize) {
         let mut s = self.state.lock().unwrap();
         s.tab_first = Some(first);
         s.tab_front = front;
+        s.tab_fit = fit;
     }
 
     /// Its app menu's commands, and whether it is a terminal.

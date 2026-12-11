@@ -441,6 +441,19 @@ impl Terminal {
                     self.close_tab(i, window)
                 }
                 (Button::Left, Some(Part::Plus)) => self.new_tab(window),
+                // Its own bar (off a Vergence session) while more tabs are open
+                // than fit: the row follows the front tab, so the arrows step
+                // to the one before or after, and the list button, which has no
+                // menu to open here, turns the row a page on (round to the start).
+                (Button::Left, Some(Part::ScrollBack)) if self.shown > 0 => self.show_tab(self.shown - 1, window),
+                (Button::Left, Some(Part::ScrollOn)) if self.shown + 1 < self.tabs.len() => {
+                    self.show_tab(self.shown + 1, window)
+                }
+                (Button::Left, Some(Part::TabList)) => {
+                    let row = self.layout().in_row();
+                    let next = if row.end < self.tabs.len() { row.end } else { 0 };
+                    self.show_tab(next, window)
+                }
                 (Button::Left, Some(Part::Bar)) => {
                     // Twice on the bare bar: larger or back. Once: the user moves the window.
                     if self.bar_press.take().is_some_and(|t| t.elapsed() < DOUBLE_CLICK) {

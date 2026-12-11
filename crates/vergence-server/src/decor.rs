@@ -614,9 +614,12 @@ impl Server {
             let count = t.titles.len();
             let fit = vergence_bar::Layout::tabs_fit(g.size.w as f32, count, &buttons.0, &buttons.1, z).max(1);
             let front = t.ids.get(t.shown).copied().unwrap_or(0);
-            let (stored, seen) = n.tab_scroll();
+            let (stored, seen, held) = n.tab_scroll();
             let mut first = stored.unwrap_or_else(|| t.shown.saturating_sub(fit - 1));
-            if seen != front {
+            // A new front tab, or a row that holds a different number (the
+            // window resized): the front tab into it. Scrolled by hand
+            // otherwise, the row stays where it was put.
+            if seen != front || held != fit {
                 if t.shown < first {
                     first = t.shown;
                 } else if t.shown >= first + fit {
@@ -624,8 +627,8 @@ impl Server {
                 }
             }
             first = first.min(count.saturating_sub(fit));
-            if (Some(first), front) != (stored, seen) {
-                n.set_tab_scroll(first, front);
+            if (Some(first), front, fit) != (stored, seen, held) {
+                n.set_tab_scroll(first, front, fit);
             }
             t.first = Some(first);
         }
@@ -643,7 +646,7 @@ impl Server {
         let most = t.titles.len().saturating_sub(layout.visible);
         let first = (layout.first as i64 + step as i64).clamp(0, most as i64) as usize;
         let front = t.ids.get(t.shown).copied().unwrap_or(0);
-        n.set_tab_scroll(first, front);
+        n.set_tab_scroll(first, front, layout.visible);
         self.redraw_all();
     }
 
