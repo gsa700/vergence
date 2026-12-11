@@ -206,6 +206,12 @@ the scale in docs/packaging.md; `bus_needs()` the oldest bus it works with.
 *How:* check (the entry and icon exist and name each other; the package
 template is the generated one).
 
+**APP-23. At least one scenario in the display suite.** It opens the app,
+does the main thing the app is for, and checks the result by the tree and
+by pixels. A fix for something missed adds the check that would have found
+it.
+*How:* check (a scenario names the app).
+
 **APP-27. No version written into the code.** Vergence's version is the
 installed core's, read when it is shown (`about::vergence_version()`, from
 the core's `share/vergence/version`); a core app shows no other ("About
@@ -218,12 +224,6 @@ packages built at 0.5.0 said 0.5.0 on a 0.6 core (Navigate 0.6.4 among
 them).
 *How:* check (the source scan: a version in a string in an app's code, or
 `CARGO_PKG_VERSION` in a core app outside `--version`).
-
-**APP-23. At least one scenario in the display suite.** It opens the app,
-does the main thing the app is for, and checks the result by the tree and
-by pixels. A fix for something missed adds the check that would have found
-it.
-*How:* check (a scenario names the app).
 
 ## Not rules yet
 
