@@ -134,8 +134,16 @@ impl Bar {
 
     /// The thumb drawn in `ink`, a shade darker for each state.
     pub fn draw(&self, scene: &mut Scene, ink: Color, state: State) {
+        self.draw_away(scene, ink, state, false);
+    }
+
+    /// [`Bar::draw`] for a view that has a live end it can be away from (a
+    /// terminal's screen, a log's last line): while `away`, the thumb at rest
+    /// is a shade darker, so a glance says the view is not at the end.
+    pub fn draw_away(&self, scene: &mut Scene, ink: Color, state: State, away: bool) {
         let th = self.thumb(state);
         let a: u8 = match state {
+            State::Rest if away => 115,
             State::Rest => 80,
             State::Near => 115,
             State::Held => 150,

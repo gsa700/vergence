@@ -95,9 +95,10 @@ use vergence_ui::{App, Button, Frame, Input, Waker, Window};
 
 /// Space around the cells, in reference units.
 const PAD: f32 = 4.0;
-/// The room at the right edge kept for the scrollbar (its width, its margin
-/// from the edge, and a little air before the text).
-const RIGHT_GUTTER: f32 = scrollbar::WIDTH + 2.0 + 4.0;
+/// The room at the right edge kept for the scrollbar: its width and its
+/// margin from the edge, and a little air before the text (kept at what it
+/// was, so the columns that fit a window stay as they were).
+const RIGHT_GUTTER: f32 = 11.0;
 /// Two presses on the bar within this are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -498,7 +499,7 @@ const TIMER_TEXT_BLINK: u64 = 6;
 /// A scrollbar the pointer stayed on widens (pointer.rs `hover`).
 const TIMER_BAR: u64 = 7;
 /// How long the pointer stays on a scrollbar before it widens.
-const BAR_SETTLE: Duration = Duration::from_millis(120);
+const BAR_SETTLE: Duration = vergence_widgets::scrollbar::SETTLE;
 
 /// Text size for a while: steps of a tenth, from half to three times.
 const ZOOM_STEP: f32 = 0.1;
