@@ -3,7 +3,7 @@
 //! itself is in main.rs.
 
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, button, column, drawing, field, label, panel, row, rule, scroll,
+    Align, ButtonLook, Element, Length, Padding, Theme, button, column, drawing, field, label, panel, row, rule, scroll,
 };
 
 use crate::{Msg, Viewer, cmd, pdf};
@@ -27,7 +27,7 @@ impl Viewer {
     }
 
     /// The sidebar: the pages' thumbnails, the outline, or find's results.
-    pub(crate) fn sidebar_view(&self, d: &pdf::Pdf) -> Element<Msg> {
+    pub(crate) fn sidebar_view(&self, d: &pdf::Pdf, t: &Theme) -> Element<Msg> {
         let outline = d.shared.outline.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let has_outline = outline.as_ref().is_some_and(|o| !o.is_empty());
         let searching = self.finding.as_ref().is_some_and(|q| !q.trim().is_empty());
@@ -37,21 +37,19 @@ impl Viewer {
             s => s,
         };
         let contents = side == Side::Contents;
-        let tab = |text: &str, on: bool, m: Msg| {
-            button(label(text).size(12.0))
-                .look(if on { ButtonLook::Chosen } else { ButtonLook::Plain })
-                .padding(Padding::hv(3.0, 10.0))
-                .on_press(m)
-                .name(text)
-        };
-        let mut tabs = vec![tab("Pages", side == Side::Pages, Msg::SideTab(Side::Pages))];
+        let mut tabs = vec![("Pages", Side::Pages)];
         if has_outline {
-            tabs.push(tab("Contents", contents, Msg::SideTab(Side::Contents)));
+            tabs.push(("Contents", Side::Contents));
         }
         if searching {
-            tabs.push(tab("Results", side == Side::Results, Msg::SideTab(Side::Results)));
+            tabs.push(("Results", Side::Results));
         }
-        let head = panel(row(tabs).spacing(6.0)).radius(0.0).padding(Padding::hv(6.0, 8.0)).width(Length::FILL);
+        let chosen = tabs.iter().position(|(_, s)| *s == side).unwrap_or(0);
+        let tabs = tabs.into_iter().map(|(w, s)| (w, Msg::SideTab(s))).collect();
+        let head = panel(vergence_widgets::toolbar::tabs(tabs, chosen, t))
+            .radius(0.0)
+            .padding(Padding::hv(6.0, 8.0))
+            .width(Length::FILL);
         let body: Element<Msg> = if side == Side::Results {
             let se = d.shared.search.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let items: Vec<Element<Msg>> = se
@@ -61,7 +59,7 @@ impl Viewer {
                 .enumerate()
                 .take(2000)
                 .map(|(i, ((page, _), text))| {
-                    let look = if d.found == Some(i) { ButtonLook::Chosen } else { ButtonLook::Plain };
+                    let look = if d.found == Some(i) { ButtonLook::Selected } else { ButtonLook::Plain };
                     let head = label(format!("Page {}", page + 1)).size(11.0);
                     let head = if d.found == Some(i) { head } else { head.dim() };
                     let lines = column(vec![head, label(text.clone()).size(12.0).wrap().width(Length::FILL)])
@@ -103,7 +101,7 @@ impl Viewer {
                 .flat_map(|o| o.iter().enumerate().take(4000))
                 .map(|(i, e)| {
                     let indent = 8.0 + 12.0 * e.level.min(6) as f32;
-                    let look = if Some(i) == here { ButtonLook::Chosen } else { ButtonLook::Plain };
+                    let look = if Some(i) == here { ButtonLook::Selected } else { ButtonLook::Plain };
                     let title = if e.title.is_empty() { "(untitled)".to_string() } else { e.title.clone() };
                     let mut b = button(label(title.clone()).size(12.0).elide().align(Align::Start).width(Length::FILL))
                         .look(look)

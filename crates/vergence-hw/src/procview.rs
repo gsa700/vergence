@@ -468,7 +468,7 @@ pub fn body<M: Clone + 'static>(
             });
         }
         let look = if selected == Some(r.pid) {
-            ButtonLook::Chosen
+            ButtonLook::Selected
         } else if i % 2 == 1 {
             ButtonLook::Custom { fill: Some(STRIPE), edge: None, radius: 4.0 }
         } else {

@@ -215,7 +215,7 @@ impl Library {
                 row(vec![space().width(Length::Fixed(14.0 * level as f32)), words, space().width(Length::FILL)])
                     .width(Length::FILL),
             )
-            .look(if picked { ButtonLook::Chosen } else { ButtonLook::Plain })
+            .look(if picked { ButtonLook::Selected } else { ButtonLook::Plain })
             .padding(Padding::hv(5.0, 10.0))
             .width(Length::FILL)
             .on_press(Msg::Place(place))
@@ -252,7 +252,7 @@ impl Library {
             .spacing(12.0)
         };
         button(words.width(Length::FILL))
-            .look(if picked { ButtonLook::Chosen } else { ButtonLook::Plain })
+            .look(if picked { ButtonLook::Selected } else { ButtonLook::Plain })
             .padding(Padding::hv(5.0, 10.0))
             .width(Length::FILL)
             .on_press(Msg::Choose(b.id))
@@ -275,7 +275,7 @@ impl Library {
             .spacing(12.0)
             .width(Length::FILL),
         )
-        .look(if picked { ButtonLook::Chosen } else { ButtonLook::Plain })
+        .look(if picked { ButtonLook::Selected } else { ButtonLook::Plain })
         .padding(Padding::hv(5.0, 10.0))
         .width(Length::FILL)
         .on_press(Msg::ChooseVisit(v.uri.clone()))

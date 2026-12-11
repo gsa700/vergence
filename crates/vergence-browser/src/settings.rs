@@ -328,7 +328,7 @@ impl Settings {
                 let picked = p == page;
                 let words = label(p.name()).weight(if picked { 600 } else { 400 });
                 let item = button(row(vec![words, space().width(Length::FILL)]).width(Length::FILL))
-                    .look(if picked { ButtonLook::Chosen } else { ButtonLook::Plain })
+                    .look(if picked { ButtonLook::Selected } else { ButtonLook::Plain })
                     .padding(Padding::hv(7.0, 12.0))
                     .width(Length::FILL)
                     .on_press(Msg::Page(p))

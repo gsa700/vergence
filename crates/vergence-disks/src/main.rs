@@ -208,7 +208,7 @@ impl Disks {
                     .align(Align::Center)
                     .width(Length::FILL),
                 )
-                .look(if chosen { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .look(if chosen { ButtonLook::Selected } else { ButtonLook::Plain })
                 .padding(Padding::hv(7.0, 12.0))
                 .on_press(Msg::Part(i))
                 .width(Length::FILL)

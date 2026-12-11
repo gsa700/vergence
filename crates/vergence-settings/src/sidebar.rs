@@ -160,7 +160,7 @@ impl App {
                     .align(Align::Center)
                     .width(Length::FILL),
             )
-            .look(if selected { ButtonLook::Chosen } else { ButtonLook::Plain })
+            .look(if selected { ButtonLook::Selected } else { ButtonLook::Plain })
             .padding(Padding { top: 4.0, bottom: 4.0, left: if child { 22.0 } else { 8.0 }, right: 10.0 })
             .on_press(Message::Go(page))
             .width(Length::FILL)
