@@ -288,7 +288,7 @@ pub(crate) fn prepare<'a>(
                     }
                     // Baselines sit on whole pixels, so text is as sharp as it can be.
                     let baseline = ((origin.y + g.y) * scale).round();
-                    let Some(bitmap) = fonts.raster(face, g.id, size * scale, sub) else { continue };
+                    let Some(bitmap) = fonts.raster_at(face, g.id, size * scale, scale, sub) else { continue };
                     let (px, py) = (whole_x as i32 + bitmap.left, baseline as i32 + bitmap.top);
                     let bounds = [px, py, px + bitmap.width as i32, py + bitmap.height as i32];
                     add(Shape::Glyph { x: px, y: py, bitmap, curve: curve(color) }, straight(color, order), bounds);
@@ -394,7 +394,9 @@ pub(crate) fn prepare<'a>(
                             whole_x += 1.0;
                             sub = 0;
                         }
-                        let Some(bitmap) = fonts.raster(face, cell.glyph, size * scale, sub) else { continue };
+                        let Some(bitmap) = fonts.raster_at(face, cell.glyph, size * scale, scale, sub) else {
+                            continue;
+                        };
                         let (px, py) = (whole_x as i32 + bitmap.left, line + bitmap.top);
                         let bounds = [px, py, px + bitmap.width as i32, py + bitmap.height as i32];
                         add(
