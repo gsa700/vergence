@@ -94,6 +94,8 @@ enum Msg {
     Go,
     /// The shield: Protection's panel opened or closed.
     Shield,
+    /// Settings, at Protection, from the shield's panel.
+    ProtectionSettings,
     /// The site icon (the address field's left end): its panel opened or
     /// closed; pulled away: the page's address dragged out (a shortcut on
     /// the desktop, the address in a field).
@@ -1124,14 +1126,19 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
             }
         }
     }
+    // The lists, My Filters and the sites it is off for are in Settings.
+    let mut foot = vec![
+        vergence_widgets::button(label("Protection Settings…"))
+            .name("Protection Settings")
+            .on_press(Msg::ProtectionSettings),
+        space().width(Length::FILL),
+    ];
     if on {
         let busy = p.is_some_and(|p| p.state != ProtectionState::Ready);
         let b = vergence_widgets::button(label("Update Lists")).name("Update Lists");
-        lines.push(
-            row(vec![space().width(Length::FILL), if busy { b } else { b.on_press(Msg::UpdateLists) }])
-                .width(Length::FILL),
-        );
+        foot.push(if busy { b } else { b.on_press(Msg::UpdateLists) });
     }
+    lines.push(row(foot).spacing(10.0).width(Length::FILL));
     panel(column(lines).spacing(10.0).width(Length::FILL))
         .color(t.card)
         .edge(t.line, 1.0)
@@ -2354,6 +2361,29 @@ impl Navigate {
     }
 
     /// The star's editor closed: its name and folder kept if `save`.
+    /// The settings window, at `page` if named: opened, or turned there if
+    /// it is open already.
+    fn open_settings(&mut self, page: Option<&str>, window: &mut Window) {
+        let open = self.link.borrow().open;
+        if open {
+            let waker = {
+                let mut l = self.link.borrow_mut();
+                l.asked = page.map(str::to_string);
+                l.settings.clone()
+            };
+            if let Some(w) = waker {
+                w.wake();
+            }
+        } else {
+            let w = settings::window(self.link.clone());
+            let w = match page {
+                Some(p) => w.at(p),
+                None => w,
+            };
+            window.open_window(vergence_widgets::window(w));
+        }
+    }
+
     fn close_editor(&mut self, save: bool) {
         let Some(e) = self.editing.take() else { return };
         let Some(t) = self.front_tab() else { return };
@@ -2666,6 +2696,10 @@ impl Navigate {
                         ],
                     );
                 }
+            }
+            Msg::ProtectionSettings => {
+                self.panel = false;
+                self.open_settings(Some("Protection"), window);
             }
             Msg::Shield => {
                 self.close_editor(true);
@@ -3597,9 +3631,7 @@ impl Program for Navigate {
                 }
             }
             cmd::SETTINGS => {
-                if !self.link.borrow().open {
-                    window.open_window(vergence_widgets::window(settings::window(self.link.clone())));
-                }
+                self.open_settings(None, window);
             }
             cmd::ABOUT => {
                 let about = vergence_widgets::about::About::new(

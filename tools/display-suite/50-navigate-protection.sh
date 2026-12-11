@@ -155,6 +155,21 @@ print(84)")
     vctl key Escape >/dev/null
     check "$(yes_if 'gone "switch \"Protection on this site\""')" "Escape closes it too"
 
+    # Protection Settings… in the panel: the settings window, open on
+    # another page, turns to Protection.
+    sw=$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)
+    vctl act "$sw" "$(node 'button "page: Sites"')" press >/dev/null
+    check "$(yes_if 'has "button \"page: Sites\".*selected"')" "the settings window on Sites"
+    w=$(nav_line | cut -d' ' -f1)
+    vctl focus "$w" >/dev/null; sleep 0.2
+    vctl act "$w" "$(node 'button "Protection"')" press >/dev/null
+    check "$(yes_if 'has "button \"Protection Settings\""')" "the shield's panel has Protection Settings"
+    sleep 0.4
+    shot MEM-1 panel-settings >/dev/null
+    vctl act "$w" "$(node 'button "Protection Settings"')" press >/dev/null
+    check "$(yes_if 'has "button \"page: Protection\".*selected"')" "which turns the settings window to Protection"
+    check "$(yes_if 'gone "button \"Protection Settings\""')" "and closes the panel"
+
     vctl key ctrl+w >/dev/null
     kill $srv 2>/dev/null; wait $srv 2>/dev/null
 }

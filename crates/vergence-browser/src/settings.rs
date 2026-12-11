@@ -141,6 +141,8 @@ pub struct Link {
     /// The settings window is open (one at a time; the page it is on is the
     /// toolkit's to keep).
     pub open: bool,
+    /// A page for the open window to turn to (Protection, from the shield).
+    pub asked: Option<String>,
     /// Wakes the browser window (to send what was asked) and the settings
     /// window (to show what was told).
     pub browser: Option<Waker>,
@@ -166,6 +168,7 @@ impl Link {
             trails_shown: vergence_browser::Prefs::default().trails_shown,
             history_days: None,
             open: false,
+            asked: None,
             browser: None,
             settings: None,
         }))
@@ -966,6 +969,10 @@ impl Drawn for NavPages {
 
     fn update(&self, m: Msg, _window: &mut vergence_widgets::Window) {
         self.settings.borrow_mut().update(m);
+    }
+
+    fn page_asked(&self) -> Option<String> {
+        self.link.borrow_mut().asked.take()
     }
 
     fn refresh(&self, _desktop: &str) {
