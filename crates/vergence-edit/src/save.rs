@@ -6,8 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use vergence_widgets::{Program, Window};
 use vergence_widgets::ask::Said;
+use vergence_widgets::{Program, Window};
 
 use crate::{APP_ID, DocTab, EditWindow, files, stamp};
 

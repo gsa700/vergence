@@ -21,8 +21,8 @@ use vergence_protocol::bus::{AppInfo, ClientMsg, ServerMsg};
 use vergence_scene::Image;
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, column, label, panel,
-    picture, row, scroll, space,
+    Align, ButtonLook, Chip, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, chip, column,
+    label, panel, picture, row, scroll, space,
 };
 
 const APP_ID: &str = "vergence-quit";
@@ -185,9 +185,9 @@ impl Program for ForceQuit {
             };
             let mut words = vec![label(a.name.clone())];
             if a.quitting {
-                words.push(label("Quitting…").size(11.0).dim());
+                words.push(row(vec![chip(t, "Quitting…", Chip::Note)]));
             } else if !a.responding {
-                words.push(label("Not responding").size(11.0).color(vergence_scene::Color::rgb(0xc7, 0x4d, 0x47)));
+                words.push(row(vec![chip(t, "Not responding", Chip::Bad)]));
             }
             let picked = self.picked.as_deref() == Some(a.key.as_str());
             rows.push(
@@ -197,7 +197,7 @@ impl Program for ForceQuit {
                         .align(Align::Center)
                         .width(Length::FILL),
                 )
-                .look(if picked { ButtonLook::Accent } else { ButtonLook::Plain })
+                .look(if picked { ButtonLook::Selected } else { ButtonLook::Plain })
                 .padding(Padding::hv(6.0, 8.0))
                 .on_press(Msg::Pick(a.key.clone()))
                 .width(Length::FILL)
