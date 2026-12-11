@@ -1,6 +1,14 @@
 //! An app's settings window (app settings milestone 1; whitepaper §6.10):
 //! one per app, every app's alike. Its rows are the app's, in parts (the
-//! app's own, then "On this desktop"); a row that has a desktop default is
+//! app's own, then "On this desktop"), the parts in pages: an app with one
+//! page has no sidebar; with two or more, a sidebar of pages as Settings'
+//! (the Selected look); with more than [`SEARCH_FROM`] pages, or when the
+//! app asks, a search field at the sidebar's top that keeps the pages whose
+//! rows match. A row is described (a choice, a switch, a button, a
+//! percentage) or drawn by the app ([`Control::App`], [`Control::Wide`]:
+//! AlbumWall's libraries, Navigate's lists), in the same card under the
+//! same heading. About is not a page: the app menu's About is the one
+//! place. A row that has a desktop default is
 //! an **inherit-or-override row**: its first choice says "Desktop default
 //! (Dark)", naming what the desktop's setting is now and following it live,
 //! and choosing it takes the app's own value away; a row with a value of
@@ -13,6 +21,7 @@
 //! once, and the window re-reads it too, so a default it names follows the
 //! settings app.
 
+use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,9 +29,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, choice, column, label, panel,
-    row, rule, scroll, space, switch,
+    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, choice, column, field, label,
+    panel, row, rule, scroll, space, switch,
 };
+
+/// More pages than this, and the sidebar has a search field.
+pub const SEARCH_FROM: usize = 8;
+/// The sidebar's width, as Settings'.
+const SIDEBAR_W: f32 = 200.0;
 
 /// A value as written in desktop.toml.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,6 +109,11 @@ pub enum Control {
     /// is the default, which `desktop` names ("Desktop default (100)") and
     /// `now` is (where the slider beside it rests while the field is empty).
     Percent { min: u32, desktop: String, now: u32 },
+    /// The app's own control at the row's right ([`Rows::view`] with this id).
+    App { id: u32 },
+    /// The app's own element across the row's whole width, under its name
+    /// and help if it has them: a list, a table of numbers.
+    Wide { id: u32 },
 }
 
 /// One row: the key it writes, its name, a line saying what it does.
@@ -119,6 +138,17 @@ impl Row {
         self.locked = why;
         self
     }
+
+    /// A row the app draws across its width, with no name of its own (its
+    /// part's heading names it).
+    pub fn wide(id: u32) -> Row {
+        Row::new("", "", "", Control::Wide { id })
+    }
+
+    /// Whether `query` (small letters) is in its name or help.
+    fn matches(&self, query: &str) -> bool {
+        self.name.to_lowercase().contains(query) || self.help.to_lowercase().contains(query)
+    }
 }
 
 /// A part of the window, under its heading.
@@ -128,14 +158,77 @@ pub struct Part {
     pub rows: Vec<Row>,
 }
 
+/// A page: its name in the sidebar, its parts. An app with one page gives
+/// it no name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    pub title: String,
+    pub parts: Vec<Part>,
+}
+
+impl Page {
+    pub fn new(title: &str, parts: Vec<Part>) -> Page {
+        Page { title: title.into(), parts }
+    }
+
+    /// Whether any of its rows, or its name or a heading, has `query`.
+    fn matches(&self, query: &str) -> bool {
+        self.title.to_lowercase().contains(query)
+            || self
+                .parts
+                .iter()
+                .any(|p| p.title.to_lowercase().contains(query) || p.rows.iter().any(|r| r.matches(query)))
+    }
+}
+
 /// What the app gives its settings window.
 pub trait Rows: 'static {
-    /// The parts and rows, from desktop.toml's text as it is now (a
-    /// default a row names is read from it).
-    fn parts(&self, desktop: &str) -> Vec<Part>;
+    /// The parts and rows of an app with one page, from desktop.toml's text
+    /// as it is now (a default a row names is read from it).
+    fn parts(&self, _desktop: &str) -> Vec<Part> {
+        Vec::new()
+    }
+
+    /// The pages: by default one, of `parts`.
+    fn pages(&self, desktop: &str) -> Vec<Page> {
+        vec![Page::new("", self.parts(desktop))]
+    }
 
     /// A row's button was pressed.
     fn button(&self, _id: u32) {}
+
+    /// The element of an app-drawn row ([`Control::App`], [`Control::Wide`]).
+    /// Its messages are made with [`app_msg`].
+    fn view(&self, _id: u32, _theme: &Theme) -> Element<PrefsMsg> {
+        space().into()
+    }
+
+    /// An app-drawn row's message ([`app_msg`]).
+    fn message(&self, _id: u32, _message: &dyn Any) {}
+
+    /// The window's waker, for an app whose rows show what changes
+    /// elsewhere (a library read again): it wakes the window to redraw.
+    fn waker(&self, _waker: Waker) {}
+
+    /// A search field even with few pages.
+    fn searchable(&self) -> bool {
+        false
+    }
+}
+
+/// A message of an app-drawn row: `id` is the row's, `message` the app's own.
+pub fn app_msg<T: Any>(id: u32, message: T) -> PrefsMsg {
+    PrefsMsg::App(id, AppMsg(Rc::new(message)))
+}
+
+/// An app's own message, carried for it.
+#[derive(Clone)]
+pub struct AppMsg(Rc<dyn Any>);
+
+impl std::fmt::Debug for AppMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppMsg")
+    }
 }
 
 /// The window.
@@ -159,6 +252,12 @@ pub struct Prefs {
     /// Its size now, kept when it closes so it reopens as the user left it,
     /// per app, in ~/.local/state/vergence/settings-windows.toml.
     size: Option<(f32, f32)>,
+    /// The page shown, by its name (the pages are the app's, made again
+    /// from desktop.toml each time), and what is typed in the search field.
+    page: String,
+    query: String,
+    /// A page chosen in the sidebar: kept when the window closes.
+    chosen: bool,
 }
 
 impl Prefs {
@@ -184,9 +283,31 @@ impl Prefs {
             alive: Arc::new(AtomicBool::new(true)),
             drafts: Default::default(),
             size: None,
+            page: String::new(),
+            query: String::new(),
+            chosen: false,
         };
         p.reread();
+        p.page = kept_page(&p.app_id).unwrap_or_default();
         p
+    }
+
+    /// Opened at page `title` (Navigate's shield: Protection).
+    pub fn at(mut self, title: &str) -> Prefs {
+        self.page = title.into();
+        self
+    }
+
+    /// The pages the sidebar shows: those matching the search, if any.
+    fn shown_pages(&self, pages: &[Page]) -> Vec<usize> {
+        let q = self.query.trim().to_lowercase();
+        (0..pages.len()).filter(|&i| q.is_empty() || pages[i].matches(&q)).collect()
+    }
+
+    /// The page to show: the one chosen if the sidebar shows it, else its first.
+    fn current(&self, pages: &[Page]) -> Option<usize> {
+        let shown = self.shown_pages(pages);
+        shown.iter().copied().find(|&i| pages[i].title == self.page).or(shown.first().copied())
     }
 
     /// desktop.toml again, if it changed. True if it did.
@@ -318,6 +439,17 @@ impl Prefs {
                 .padding(Padding::hv(4.0, 12.0))
                 .on_press(PrefsMsg::Button(*id))
                 .name(words.clone()),
+            Control::App { id } => self.rows.view(*id, theme),
+            Control::Wide { id } => {
+                let mut col = Vec::new();
+                if !r.name.is_empty() {
+                    col.push(column(left).spacing(2.0).width(Length::FILL));
+                }
+                col.push(self.rows.view(*id, theme));
+                return panel(column(col).spacing(8.0).width(Length::FILL))
+                    .padding(Padding::hv(10.0, 12.0))
+                    .width(Length::FILL);
+            }
             Control::Percent { min, desktop, now } => {
                 let shown = self.drafts.get(&r.key).cloned().unwrap_or_else(|| {
                     own.as_deref()
@@ -386,6 +518,12 @@ pub enum PrefsMsg {
     /// Its slider moved, and was let go.
     Slid(String, u32),
     Let(String, u32),
+    /// A page chosen in the sidebar, by its name.
+    Page(String),
+    /// The sidebar's search field.
+    Search(String),
+    /// An app-drawn row's message.
+    App(u32, AppMsg),
 }
 
 impl Program for Prefs {
@@ -413,8 +551,16 @@ impl Program for Prefs {
     }
 
     fn view(&self, theme: &Theme) -> Element<PrefsMsg> {
+        let pages = self.rows.pages(&self.text);
+        let current = self.current(&pages);
+        let parts = current.map(|i| pages[i].parts.clone()).unwrap_or_default();
         let mut all: Vec<Element<PrefsMsg>> = Vec::new();
-        for part in self.rows.parts(&self.text) {
+        if pages.len() > 1
+            && let Some(i) = current
+        {
+            all.push(label(pages[i].title.clone()).size(20.0).weight(600));
+        }
+        for part in parts {
             let mut inner = Vec::new();
             for (i, r) in part.rows.iter().enumerate() {
                 if i > 0 {
@@ -427,20 +573,33 @@ impl Program for Prefs {
                 .radius(10.0)
                 .padding(2.0)
                 .width(Length::FILL);
-            all.push(
-                column(vec![label(part.title).size(12.0).dim().weight(600), card]).spacing(6.0).width(Length::FILL),
-            );
+            let mut part_col = Vec::new();
+            if !part.title.is_empty() {
+                part_col.push(label(part.title).size(12.0).dim().weight(600));
+            }
+            part_col.push(card);
+            all.push(column(part_col).spacing(6.0).width(Length::FILL));
         }
-        scroll(
+        let page = scroll(
             panel(column(all).spacing(18.0).width(Length::FILL))
                 .padding(Padding { top: 18.0, bottom: 22.0, left: 20.0, right: 20.0 })
                 .width(Length::FILL),
         )
-        .name(format!("{} Settings", self.app))
+        .name(format!("{} Settings", self.app));
+        if pages.len() < 2 {
+            return page;
+        }
+        row(vec![self.sidebar(&pages, current, theme), crate::vrule(), page]).width(Length::FILL).height(Length::FILL)
     }
 
     fn update(&mut self, m: PrefsMsg, window: &mut Window) {
         match m {
+            PrefsMsg::Page(title) => {
+                self.page = title;
+                self.chosen = true;
+            }
+            PrefsMsg::Search(q) => self.query = q,
+            PrefsMsg::App(id, AppMsg(m)) => self.rows.message(id, &*m),
             PrefsMsg::Set(key, value) => {
                 self.drafts.remove(&key);
                 self.write(&key, value.as_ref());
@@ -471,6 +630,7 @@ impl Program for Prefs {
     /// desktop.toml is looked at once a second while the window is open, so
     /// the defaults it names follow the settings app.
     fn waker(&mut self, waker: Waker) {
+        self.rows.waker(waker.clone());
         let alive = self.alive.clone();
         let _ = std::thread::Builder::new().name("prefs-watch".into()).spawn(move || {
             let mut last = vergence_config::stamp_with(desktop_path().as_deref());
@@ -485,8 +645,11 @@ impl Program for Prefs {
         });
     }
 
+    /// Woken by desktop.toml's change, or by the app (its rows changed):
+    /// drawn again either way.
     fn woken(&mut self, _window: &mut Window) -> bool {
-        self.reread()
+        self.reread();
+        true
     }
 
     fn style(&self) -> vergence_ui::Style {
@@ -508,10 +671,19 @@ impl Program for Prefs {
     /// the room on the screen (a guess alone comes out too tall once the font
     /// changes). The server keeps it on the screen, where a long one scrolls.
     fn opening_size(&self) -> Option<(u32, u32)> {
-        let parts = self.rows.parts(&self.text);
-        let rows: usize = parts.iter().map(|p| p.rows.len()).sum();
-        let tall = (60.0 + parts.len() as f64 * 44.0 + rows as f64 * 56.0).clamp(300.0, 900.0).round() as u32;
-        Some((kept_size(&self.app_id).map_or(580, |(w, _)| w), tall))
+        let pages = self.rows.pages(&self.text);
+        // Paged: the tallest page's guess, and room for the sidebar.
+        let tall = pages
+            .iter()
+            .map(|p| {
+                let rows: usize = p.parts.iter().map(|p| p.rows.len()).sum();
+                60.0 + p.parts.len() as f64 * 44.0 + rows as f64 * 56.0 + if pages.len() > 1 { 40.0 } else { 0.0 }
+            })
+            .fold(0.0, f64::max)
+            .clamp(300.0, 900.0)
+            .round() as u32;
+        let wide = if pages.len() > 1 { 800 } else { 580 };
+        Some((kept_size(&self.app_id).map_or(wide, |(w, _)| w), tall))
     }
 
     fn fit_content(&self) -> bool {
@@ -532,6 +704,52 @@ impl Drop for Prefs {
         if let Some((w, h)) = self.size {
             keep_size(&self.app_id, w.round() as u32, h.round() as u32);
         }
+        if self.chosen {
+            keep_line(&format!("{}/page", self.app_id), &self.page);
+        }
+    }
+}
+
+impl Prefs {
+    /// The sidebar: a search field when there are many pages, the pages.
+    fn sidebar(&self, pages: &[Page], current: Option<usize>, theme: &Theme) -> Element<PrefsMsg> {
+        let mut items: Vec<Element<PrefsMsg>> = Vec::new();
+        if pages.len() > SEARCH_FROM || self.rows.searchable() {
+            items.push(
+                field(self.query.clone(), PrefsMsg::Search)
+                    .placeholder("Search")
+                    .search()
+                    .width(Length::FILL)
+                    .name("Search settings"),
+            );
+            items.push(space().height(Length::Fixed(8.0)).into());
+        }
+        let shown = self.shown_pages(pages);
+        for &i in &shown {
+            let on = Some(i) == current;
+            items.push(
+                button(
+                    row(vec![
+                        label(pages[i].title.clone()).weight(if on { 600 } else { 400 }),
+                        space().width(Length::FILL),
+                    ])
+                    .width(Length::FILL),
+                )
+                .look(if on { ButtonLook::Selected } else { ButtonLook::Plain })
+                .padding(Padding::hv(5.0, 10.0))
+                .on_press(PrefsMsg::Page(pages[i].title.clone()))
+                .width(Length::FILL)
+                .name(format!("page: {}", pages[i].title)),
+            );
+        }
+        if shown.is_empty() {
+            items.push(label("Nothing by that name.").size(12.0).dim());
+        }
+        let list = panel(column(items).spacing(2.0).width(Length::FILL))
+            .padding(Padding { top: 14.0 + theme.top, bottom: 12.0, left: 10.0, right: 10.0 })
+            .radius(0.0)
+            .width(Length::FILL);
+        panel(scroll(list)).radius(0.0).width(Length::Fixed(SIDEBAR_W)).height(Length::FILL).name("Pages")
     }
 }
 
@@ -563,32 +781,37 @@ fn sizes_from(text: &str, app: &str) -> Option<(u32, u32)> {
 }
 
 fn keep_size(app: &str, w: u32, h: u32) {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    keep_line(app, &format!("{w}x{h}"));
+}
+
+/// The page an app's settings window was last left on: `"app-id/page" = "Sites"`.
+fn kept_page(app: &str) -> Option<String> {
+    let text = std::fs::read_to_string(sizes_path()?).ok()?;
+    line_value(&text, &format!("{app}/page"))
+}
+
+fn line_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        (k.trim().trim_matches('"') == key).then(|| v.trim().trim_matches('"').to_string())
+    })
+}
+
+/// Sets `"key" = "value"` in the sizes file, the other lines as they were.
+fn keep_line(key: &str, value: &str) {
     let Some(path) = sizes_path() else { return };
-    if app.is_empty() || app.contains(['"', '\n', '=']) {
+    let bad = |s: &str| s.is_empty() || s.contains(['"', '\n', '=', '\\']);
+    if bad(key) || bad(value) || value.len() > 80 {
         return;
     }
     let old = std::fs::read_to_string(&path).unwrap_or_default();
     let mut lines: Vec<String> = old
         .lines()
-        .filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim().trim_matches('"') != app))
+        .filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim().trim_matches('"') != key))
         .map(String::from)
         .collect();
-    lines.push(format!("\"{app}\" = \"{w}x{h}\""));
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let beside = path.with_extension("toml.new");
-    let text = lines.join("\n") + "\n";
-    let _ = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&beside)
-        .and_then(|mut f| f.write_all(text.as_bytes()))
-        .and_then(|_| std::fs::rename(&beside, &path));
+    lines.push(format!("\"{key}\" = \"{value}\""));
+    let _ = vergence_config::write_private(&path, (lines.join("\n") + "\n").as_bytes());
 }
 
 /// What a percentage's field holds, as a fraction, if it is `min` to 100.
@@ -657,5 +880,87 @@ mod tests {
         assert_eq!(Value::Text("a \"b\"".into()).written(), "\"a \\\"b\\\"\"");
         assert_eq!(Value::Number(10000).written(), "10000");
         assert_eq!(Value::Flag(false).written(), "false");
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    fn row(name: &str) -> Row {
+        Row::new(name, name, "", Control::Switch { default: false })
+    }
+
+    struct Two;
+    impl Rows for Two {
+        fn pages(&self, _: &str) -> Vec<Page> {
+            vec![
+                Page::new(
+                    "Playback",
+                    vec![Part { title: "When it opens".into(), rows: vec![row("Pick up where I left off")] }],
+                ),
+                Page::new("Appearance", vec![Part { title: "The wall".into(), rows: vec![row("Show meters")] }]),
+            ]
+        }
+    }
+
+    struct One;
+    impl Rows for One {
+        fn parts(&self, _: &str) -> Vec<Part> {
+            vec![Part { title: "Terminal".into(), rows: vec![row("Cursor blinks")] }]
+        }
+    }
+
+    fn window(rows: Box<dyn Rows>) -> Prefs {
+        let mut p = Prefs::new("Test", "vergence-test-prefs", "[test]", false, rows, Rc::new(Cell::new(false)));
+        p.page.clear();
+        p
+    }
+
+    #[test]
+    fn one_page_by_parts_as_before() {
+        let p = window(Box::new(One));
+        let pages = p.rows.pages("");
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].title, "");
+        assert_eq!(p.current(&pages), Some(0));
+    }
+
+    #[test]
+    fn the_page_chosen_or_the_first() {
+        let p = window(Box::new(Two)).at("Appearance");
+        let pages = p.rows.pages("");
+        assert_eq!(p.current(&pages), Some(1));
+        let p = window(Box::new(Two)).at("Nowhere");
+        assert_eq!(p.current(&pages), Some(0));
+    }
+
+    #[test]
+    fn search_keeps_the_pages_whose_rows_match() {
+        let mut p = window(Box::new(Two));
+        let pages = p.rows.pages("");
+        p.query = "METERS".into();
+        assert_eq!(p.shown_pages(&pages), vec![1]);
+        assert_eq!(p.current(&pages), Some(1), "the page chosen is not shown: the first found");
+        p.query = "the wall".into();
+        assert_eq!(p.shown_pages(&pages), vec![1], "a heading matches");
+        p.query = "nothing like it".into();
+        assert!(p.shown_pages(&pages).is_empty());
+        assert_eq!(p.current(&pages), None);
+    }
+
+    #[test]
+    fn a_kept_line_is_read_back_by_its_key() {
+        let t = "\"vergence-albumwall\" = \"800x600\"\n\"vergence-albumwall/page\" = \"Playback\"\n";
+        assert_eq!(line_value(t, "vergence-albumwall/page").as_deref(), Some("Playback"));
+        assert_eq!(sizes_from(t, "vergence-albumwall"), Some((800, 600)));
+        assert_eq!(line_value(t, "vergence-term/page"), None);
+    }
+
+    #[test]
+    fn an_app_message_comes_back_as_itself() {
+        let PrefsMsg::App(id, AppMsg(m)) = app_msg(7, String::from("add a folder")) else { panic!() };
+        assert_eq!(id, 7);
+        assert_eq!(m.downcast_ref::<String>().map(String::as_str), Some("add a folder"));
     }
 }
