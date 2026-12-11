@@ -80,7 +80,6 @@ impl Parts {
             .spacing(8.0),
         ])
         .spacing(12.0)
-        .padding(16.0)
         .width(Length::FILL)
     }
 }
@@ -100,7 +99,7 @@ impl Program for Parts {
         let left =
             panel(self.list(t)).color(t.sidebar).padding(6.0).width(Length::Fixed(self.side)).height(Length::FILL);
         let right = column(vec![
-            panel(self.details(t)).width(Length::FILL).height(Length::Fixed(self.top)),
+            panel(self.details(t)).padding(16.0).width(Length::FILL).height(Length::Fixed(self.top)),
             divider(Axis::Stack, "Height of the details", Msg::Stack),
             panel(label("Below the line").dim()).padding(16.0).width(Length::FILL).height(Length::FILL),
         ])

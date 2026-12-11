@@ -11,7 +11,7 @@
 //! ));
 //! ```
 
-use crate::element::{Align, ButtonLook, Element, Length, button, column, label, row, space};
+use crate::element::{Align, ButtonLook, Element, Length, button, column, label, panel, row, space};
 use crate::{Program, Theme, Window};
 
 /// A question with two answers. The person's choice is told to `answer`
@@ -96,7 +96,7 @@ impl Program for Ask {
     }
 
     fn view(&self, _: &Theme) -> Element<AskMsg> {
-        column(vec![
+        let words = column(vec![
             label(self.words.clone()).size(15.0).weight(600).wrap().width(Length::FILL),
             label(self.detail.clone()).dim().wrap().width(Length::FILL),
             space().height(Length::Fixed(6.0)),
@@ -113,8 +113,8 @@ impl Program for Ask {
             .width(Length::FILL),
         ])
         .spacing(8.0)
-        .padding(20.0)
-        .width(Length::FILL)
+        .width(Length::FILL);
+        panel(words).padding(20.0).width(Length::FILL)
     }
 
     fn update(&mut self, m: AskMsg, window: &mut Window) {
@@ -139,7 +139,7 @@ impl Program for Ask {
             kind: vergence_ui::WinKind::Dialog,
             modal: true,
             min: (360.0, 150.0),
-            max: (480.0, 0.0),
+            max: (0.0, 0.0),
             alone: false,
             frosted: false,
             glass: 0.0,
