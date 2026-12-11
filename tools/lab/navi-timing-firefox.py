@@ -15,7 +15,7 @@ performance.getEntriesByType('paint').forEach(function(e){p[e.name]=e.startTime;
 return JSON.stringify({url:location.href,origin:performance.timeOrigin,dns:[n.domainLookupStart,n.domainLookupEnd],
 connect:[n.connectStart,n.secureConnectionStart,n.connectEnd],request:n.requestStart,response:[n.responseStart,n.responseEnd],
 dom:[n.domInteractive,n.domContentLoadedEventEnd],load:n.loadEventEnd,paint:p,protocol:n.nextHopProtocol,size:n.transferSize,
-resources:performance.getEntriesByType('resource').length});"""
+early:(function(){var f=0;performance.getEntriesByType('paint').forEach(function(e){if(e.name=='first-contentful-paint')f=e.startTime;});return performance.getEntriesByType('resource').filter(function(r){return f&&r.responseEnd<=f+20;}).map(function(r){return [r.initiatorType,Math.round(r.startTime),Math.round(r.responseEnd),r.transferSize||0,r.nextHopProtocol||'',r.name.slice(0,90)];});})(),resources:performance.getEntriesByType('resource').length});"""
 
 
 class Marionette:
@@ -87,7 +87,8 @@ def main():
                         # as the Navigate run waits for WebKit's load finished.
                         m.ask("WebDriver:Navigate", {"url": "https://" + site})
                         state = ""
-                        while time.time() - asked < 30:
+                        # As the Navigate run: its timing is read 8 s after committing.
+                        while time.time() - asked < 9:
                             got = m.ask("WebDriver:ExecuteScript",
                                         {"script": "return location.host + ' ' + document.readyState", "args": []})["value"]
                             host, _, state = got.partition(" ")
@@ -97,7 +98,7 @@ def main():
                             state = ""
                             time.sleep(0.05)
                         if state != "complete":
-                            error = "not complete in 30 s"
+                            time.sleep(max(0.0, 9 - (time.time() - asked)))
                     except RuntimeError as e:
                         error = str(e)
                     done = time.time()
