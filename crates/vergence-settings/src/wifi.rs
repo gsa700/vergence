@@ -96,6 +96,8 @@ pub enum WifiMsg {
     Join,
     Cancel,
     Forget(u32),
+    /// Leave the network in use and join none, Wi-Fi left on.
+    Disconnect,
     /// Join a known network by itself, or only when chosen.
     Auto(u32, bool),
     /// The card's power saving (desktop.toml `[network] wifi-power-save`; the server applies it).
@@ -568,6 +570,17 @@ impl App {
                 }
                 self.wifi_read();
             }
+            WifiMsg::Disconnect => {
+                if let Some(c) = self.wifi_client() {
+                    let name = self.wifi.status.ssid.clone().unwrap_or_default();
+                    self.wifi.joining = None;
+                    self.wifi.said = match c.leave() {
+                        Ok(_) => format!("Left {name}."),
+                        Err(e) => format!("Can't leave {name}: {e}"),
+                    };
+                }
+                self.wifi_read();
+            }
             WifiMsg::Forget(id) => {
                 if let Some(c) = self.wifi_client() {
                     let name = self.wifi.known.iter().find(|k| k.id == id).map(|k| k.ssid.clone()).unwrap_or_default();
@@ -618,6 +631,10 @@ impl App {
             if self.wifi_setting() == 2 { "Off: a network cable is connected.".to_string() } else { "Off.".to_string() }
         } else if w.status.connected() {
             format!("Connected to {}.", w.status.ssid.clone().unwrap_or_default())
+        } else if w.status.state == "DISCONNECTED" || w.status.state == "INACTIVE" {
+            // Left (Disconnect), or nothing known in range: either way the
+            // list below is where to go next.
+            "Not connected. Choose a network below to join one.".to_string()
         } else {
             format!("{}.", state_words(&w.status.state))
         };
@@ -632,7 +649,13 @@ impl App {
                 .and_then(wpa::band_channel)
                 .map(|(b, ch)| format!("In use. {b}, channel {ch}."))
                 .unwrap_or_else(|| "In use.".into());
-            top.push(setting(&w.status.ssid.clone().unwrap_or_default(), &band, bars_colored(n)));
+            let ssid = w.status.ssid.clone().unwrap_or_default();
+            // Leaves it for now (Wi-Fi stays on, joined to nothing); Forget and
+            // "Join automatically" below are the lasting choices.
+            let leave = button(label("Disconnect").size(12.0))
+                .on_press(Message::Wifi(WifiMsg::Disconnect))
+                .name(&format!("Disconnect from {ssid}"));
+            top.push(setting(&ssid, &band, row(vec![bars_colored(n), leave]).spacing(12.0).align(Align::Center)));
             let value = |t: String| label(t).dim();
             // Signal and Speed always there while connected (a dash until read),
             // so the rows never move under the pointer.
