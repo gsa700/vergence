@@ -2310,14 +2310,12 @@ dependencies = [
  "vergence-archive",
  "vergence-config",
  "vergence-decode",
- "vergence-hymie",
  "vergence-pdf",
  "vergence-play",
  "vergence-protocol",
  "vergence-render",
  "vergence-scene",
  "vergence-shell",
- "vergence-sound",
  "vergence-thumbs",
  "vergence-types",
  "vergence-ui",
@@ -2407,7 +2405,11 @@ dependencies = [
 name = "vergence-play"
 version = "0.6.0"
 dependencies = [
+ "vergence-decode",
+ "vergence-hymie",
  "vergence-protocol",
+ "vergence-scene",
+ "vergence-sound",
 ]
 
 [[package]]
@@ -2417,6 +2419,7 @@ dependencies = [
  "vergence-config",
  "vergence-dbus",
  "vergence-play",
+ "vergence-scene",
  "vergence-types",
  "vergence-ui",
  "vergence-widgets",

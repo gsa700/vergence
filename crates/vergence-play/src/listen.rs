@@ -1,9 +1,14 @@
-//! A sound file in the preview (preview milestone 1, step 6): Hymie's helper
-//! (vergence-hymie, confined) parses and decodes it; this worker asks it for
-//! the file's facts, tags and cover, then the waveform a piece at a time, and
+//! A sound file played through Hymie (first written for the preview,
+//! preview milestone 1, step 6): Hymie's helper (vergence-hymie, confined)
+//! parses and decodes it; this worker asks it for the file's facts, tags and
+//! cover, then the waveform a piece at a time (when one is wanted), and
 //! plays it to the default output through vergence-sound when asked, the
 //! samples converted to the output's rate and channels. The window reads the
 //! shared [`State`] and adds [`Ask`]s; the worker wakes it as things come.
+//!
+//! A file to follow ([`Ask::Next`]) is opened while this one plays and
+//! begins on the very sample after its last, into the same output: albums
+//! cut into tracks play through without a gap.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -12,15 +17,22 @@ use std::time::Duration;
 use vergence_hymie::Peak;
 use vergence_hymie::helper::{Info, Sound};
 use vergence_scene::Image;
-use vergence_widgets::Waker;
+
+/// How the worker gets the window's attention.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// What the window asks of the worker.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     Play,
     Pause,
     /// Play from this frame (the waveform clicked).
     Seek(u64),
+    /// How loud, 0 to 1 (the samples scaled), and silent or not.
+    Volume(f32),
+    Mute(bool),
+    /// The file to play when this one ends, without a gap; None: stop at the end.
+    Next(Option<PathBuf>),
     Stop,
 }
 
@@ -34,6 +46,12 @@ pub struct State {
     /// The frame playing (the cursor), and whether it plays.
     pub at: u64,
     pub playing: bool,
+    /// The end was reached (until it is played or sought again).
+    pub ended: bool,
+    /// The file playing: the one started with, or one that followed it; and
+    /// how many have followed.
+    pub path: PathBuf,
+    pub followed: u64,
     asks: Vec<Ask>,
 }
 
@@ -50,8 +68,11 @@ impl Drop for Listen {
 }
 
 impl Listen {
-    pub fn start(path: PathBuf, slices: u32, waker: Option<Waker>) -> Listen {
+    /// Starts the worker for `path`, paused at its start. `slices`: how
+    /// many slices of waveform to draw (0: none).
+    pub fn start(path: PathBuf, slices: u32, waker: Option<Wake>) -> Listen {
         let state: Arc<Mutex<State>> = Arc::default();
+        state.lock().unwrap_or_else(|e| e.into_inner()).path = path.clone();
         let nudge = Arc::new(Condvar::new());
         let (s, n) = (state.clone(), nudge.clone());
         std::thread::spawn(move || work(path, slices, s, n, waker));
@@ -64,19 +85,9 @@ impl Listen {
     }
 }
 
-fn work(path: PathBuf, slices: u32, state: Arc<Mutex<State>>, nudge: Arc<Condvar>, waker: Option<Waker>) {
-    let wake = || {
-        if let Some(w) = &waker {
-            w.wake();
-        }
-    };
-    let mut sound = match Sound::open(&path) {
-        Ok(s) => s,
-        Err(e) => {
-            state.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e.to_string());
-            return wake();
-        }
-    };
+/// The file's facts, tags and cover into the state (the cover its own, or
+/// the album's beside it), the window woken as each comes.
+fn announce(sound: &mut Sound, path: &std::path::Path, state: &Mutex<State>, wake: &dyn Fn()) {
     {
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
         s.cover = sound.info.cover.take().map(|(w, h, rgba)| Arc::new(Image { width: w, height: h, rgba }));
@@ -97,10 +108,31 @@ fn work(path: PathBuf, slices: u32, state: Arc<Mutex<State>>, nudge: Arc<Condvar
             Some(Arc::new(Image { width: p.width, height: p.height, rgba: f.rgba }));
         wake();
     }
-    let info = sound.info.clone();
+}
+
+fn work(path: PathBuf, slices: u32, state: Arc<Mutex<State>>, nudge: Arc<Condvar>, waker: Option<Wake>) {
+    let wake = || {
+        if let Some(w) = &waker {
+            w();
+        }
+    };
+    let mut sound = match Sound::open(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            state.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e.to_string());
+            return wake();
+        }
+    };
+    announce(&mut sound, &path, &state, &wake);
+    let mut info = sound.info.clone();
     let mut out: Option<(Box<dyn vergence_sound::Stream>, Resample)> = None;
-    let mut whole = false;
+    // No waveform wanted: as if it were whole.
+    let mut whole = slices == 0;
     let mut since_wake = 0u64;
+    let (mut volume, mut muted) = (1.0f32, false);
+    // The file to follow: asked for, and opened ahead once this one plays.
+    let mut next_path: Option<PathBuf> = None;
+    let mut next: Option<(PathBuf, Sound)> = None;
     loop {
         let (asks, playing) = {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -121,13 +153,24 @@ fn work(path: PathBuf, slices: u32, state: Arc<Mutex<State>>, nudge: Arc<Condvar
                         let _ = sound.seek(0);
                         state.lock().unwrap_or_else(|e| e.into_inner()).at = 0;
                     }
+                    state.lock().unwrap_or_else(|e| e.into_inner()).ended = false;
                     playing = true;
                 }
                 Ask::Seek(f) => {
                     let f = f.min(info.frames);
                     if sound.seek(f).is_ok() {
-                        state.lock().unwrap_or_else(|e| e.into_inner()).at = f;
+                        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                        s.at = f;
+                        s.ended = false;
                     }
+                }
+                Ask::Volume(v) => volume = v.clamp(0.0, 1.0),
+                Ask::Mute(on) => muted = on,
+                Ask::Next(p) => {
+                    if next.as_ref().map(|(q, _)| q) != p.as_ref() {
+                        next = None;
+                    }
+                    next_path = p;
                 }
             }
         }
@@ -158,19 +201,60 @@ fn work(path: PathBuf, slices: u32, state: Arc<Mutex<State>>, nudge: Arc<Condvar
             };
             let frames = (samples.len() / info.channels.max(1) as usize) as u64;
             if frames == 0 {
-                // The end: stopped there, Play starts again.
+                // The end. The file to follow begins here, into the same
+                // output (opened now if there was no time to before).
+                let following = next.take().or_else(|| {
+                    let p = next_path.clone()?;
+                    Sound::open(&p).ok().map(|s| (p, s))
+                });
+                next_path = None;
+                if let Some((p, s)) = following {
+                    sound = s;
+                    info = sound.info.clone();
+                    *r = Resample::new(info.rate, info.channels as usize, st.rate(), st.channels() as usize);
+                    {
+                        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                        (s.at, s.peaks, s.cover, s.info) = (0, Vec::new(), None, None);
+                        s.path = p.clone();
+                        s.followed += 1;
+                    }
+                    whole = slices == 0;
+                    announce(&mut sound, &p, &state, &wake);
+                    continue;
+                }
+                // Nothing follows: stopped there, Play starts again.
                 out = None;
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                 s.playing = false;
+                s.ended = true;
                 s.at = info.frames;
                 drop(s);
                 wake();
                 continue;
             }
-            if st.write(&r.convert(&samples)).is_err() {
+            let mut pcm = r.convert(&samples);
+            if muted {
+                pcm.fill(0);
+            } else if volume < 1.0 {
+                for v in &mut pcm {
+                    *v = (*v as f32 * volume) as i16;
+                }
+            }
+            if st.write(&pcm).is_err() {
                 out = None;
             }
             state.lock().unwrap_or_else(|e| e.into_inner()).at += frames;
+            // The file to follow is opened while this one plays, so it can
+            // begin on the sample after the last (a file that will not open
+            // is passed over: the playing stops at this one's end).
+            if next.is_none()
+                && let Some(p) = next_path.clone()
+            {
+                match Sound::open(&p) {
+                    Ok(s) => next = Some((p, s)),
+                    Err(_) => next_path = None,
+                }
+            }
             // The waveform goes on filling in while it plays, a small piece
             // between pieces of sound (otherwise it stays invisible until
             // Pause): about three seconds' worth, decoded well inside
@@ -286,6 +370,17 @@ impl Resample {
     }
 }
 
+/// An album's cover beside its files, as AlbumWall finds it (LibraryScanner's
+/// ArtNames): the first of these names present, whatever its case.
+fn sidecar(dir: &std::path::Path) -> Option<PathBuf> {
+    const NAMES: [&str; 6] = ["cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "front.jpg"];
+    let present: Vec<PathBuf> =
+        std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    NAMES.iter().find_map(|n| {
+        present.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(n))).cloned()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::Resample;
@@ -304,15 +399,4 @@ mod tests {
         let mut down = Resample::new(8000, 2, 8000, 1);
         assert_eq!(down.convert(&[1.0, 0.0]), vec![16384]);
     }
-}
-
-/// An album's cover beside its files, as AlbumWall finds it (LibraryScanner's
-/// ArtNames): the first of these names present, whatever its case.
-fn sidecar(dir: &std::path::Path) -> Option<PathBuf> {
-    const NAMES: [&str; 6] = ["cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "front.jpg"];
-    let present: Vec<PathBuf> =
-        std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
-    NAMES.iter().find_map(|n| {
-        present.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(n))).cloned()
-    })
 }

@@ -77,7 +77,7 @@ enum Shows {
     Pages,
     Text(TextDoc),
     /// A sound file, through Hymie's helper (listen.rs).
-    Sound(crate::listen::Listen),
+    Sound(vergence_play::listen::Listen),
     /// A video, or a sound in a format Hymie lacks, through vergence-play's helper.
     Video(Box<Watch>),
 }
@@ -93,11 +93,6 @@ struct Watch {
     state: vergence_play::State,
     /// The slider while it is dragged, in seconds.
     dragging: Option<f32>,
-}
-
-/// The formats Hymie plays; other sound goes to the system's GStreamer.
-fn hymie_plays(mime: Option<&str>) -> bool {
-    matches!(mime, Some("audio/mpeg" | "audio/flac" | "audio/x-wav" | "audio/mp4"))
 }
 
 /// The room under a video for its controls.
@@ -211,7 +206,7 @@ impl Peek {
                 self.decode(e.path.clone());
                 Shows::Picture
             }
-            Some(e) if e.kind() == Kind::Sound && hymie_plays(e.mime) => self.listen(e.path.clone()),
+            Some(e) if e.kind() == Kind::Sound && vergence_play::hymie_plays(e.mime) => self.listen(e.path.clone()),
             Some(e) if matches!(e.kind(), Kind::Sound | Kind::Video) => self.watch(&e.path),
             Some(e) if e.kind() == Kind::Text => match read_text(&e.path) {
                 Some(text) => {
@@ -238,11 +233,12 @@ impl Peek {
     /// `[files] preview-autoplay = false`. Not before the waker has come:
     /// the worker started without it is replaced at once, and would click.
     fn listen(&self, path: PathBuf) -> Shows {
-        let l = crate::listen::Listen::start(path, SLICES, self.waker.clone());
+        let wake = self.waker.clone().map(|w| std::sync::Arc::new(move || w.wake()) as vergence_play::listen::Wake);
+        let l = vergence_play::listen::Listen::start(path, SLICES, wake);
         let off = vergence_ui::table_value(&crate::desktop_text().0, crate::SECTION, "preview-autoplay").as_deref()
             == Some("false");
         if self.waker.is_some() && !off {
-            l.ask(crate::listen::Ask::Play);
+            l.ask(vergence_play::listen::Ask::Play);
         }
         Shows::Sound(l)
     }
@@ -447,7 +443,7 @@ impl Peek {
 
     /// A sound: its cover and words, the waveform (played in the accent
     /// color, a click plays from there), Play or Pause and the time.
-    fn sound_view(&self, l: &crate::listen::Listen, theme: &Theme) -> Element<Msg> {
+    fn sound_view(&self, l: &vergence_play::listen::Listen, theme: &Theme) -> Element<Msg> {
         let s = l.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(e) = &self.entry else { return space() };
         let cover: Element<Msg> = match &s.cover {
@@ -896,7 +892,7 @@ impl Program for Peek {
                 }
                 if let Shows::Sound(l) = &self.shows {
                     let playing = l.state.lock().unwrap_or_else(|e| e.into_inner()).playing;
-                    l.ask(if playing { crate::listen::Ask::Pause } else { crate::listen::Ask::Play });
+                    l.ask(if playing { vergence_play::listen::Ask::Pause } else { vergence_play::listen::Ask::Play });
                 }
                 return;
             }
@@ -922,8 +918,8 @@ impl Program for Peek {
                     let frames =
                         l.state.lock().unwrap_or_else(|e| e.into_inner()).info.as_ref().map_or(0, |i| i.frames);
                     let w = (self.card_w() - 2.0 * PAD).max(1.0);
-                    l.ask(crate::listen::Ask::Seek(((x / w).clamp(0.0, 1.0) as f64 * frames as f64) as u64));
-                    l.ask(crate::listen::Ask::Play);
+                    l.ask(vergence_play::listen::Ask::Seek(((x / w).clamp(0.0, 1.0) as f64 * frames as f64) as u64));
+                    l.ask(vergence_play::listen::Ask::Play);
                 }
                 return;
             }

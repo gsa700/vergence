@@ -1,9 +1,14 @@
 //! The media player: a video or sound file opened and played in full.
 //!
-//! - **Playing**: the file is decoded apart (vergence-play's helper, by the
-//!   system's GStreamer: Vergence ships no codecs), never in this process.
-//!   A video's pictures go from the helper straight into a region of the
-//!   window; the window holds the controls.
+//! - **Playing** (engine.rs): no file is decoded in this process. Sound in
+//!   the formats Hymie decodes goes through Hymie's confined helper; video,
+//!   and every other sound, through vergence-play's helper (the system's
+//!   GStreamer: Vergence ships no codecs). A video's pictures go from the
+//!   helper straight into a region of the window; the window holds the
+//!   controls.
+//! - **The queue**: several files, or a folder's, play one after another
+//!   (Hymie's without a gap), listed at the window's side; `--queue FILES`
+//!   adds to what plays instead of taking its place.
 //! - **The window**: the picture on a dark ground, and under it play and
 //!   pause, the time and a slider through the file, the volume, the whole
 //!   screen. Space plays and pauses; Left and Right step five seconds; Up
@@ -22,6 +27,7 @@
 //! Start reading: `Player` (the state), its `view`, then `woken` (what the
 //! helper told since the last look).
 
+mod engine;
 mod hand;
 mod keep;
 
@@ -33,13 +39,14 @@ use std::sync::{Arc, Mutex};
 
 use vergence_dbus::mpris;
 
-use vergence_play::{Ask, State, Video};
+use engine::Engine;
+use vergence_play::{Ask, State};
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::toolbar::{Icon, tool};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Region, Theme, Waker, Window, button, column, label,
-    panel, region_view, row, slider, space, stack,
+    panel, picture, region_view, row, scroll, slider, space, stack, vrule,
 };
 
 const APP_ID: &str = "vergence-player";
@@ -57,6 +64,9 @@ mod cmd {
     pub const FORWARD: u32 = 12;
     pub const MUTE: u32 = 13;
     pub const FULLSCREEN: u32 = 14;
+    pub const NEXT: u32 = 15;
+    pub const PREVIOUS: u32 = 16;
+    pub const QUEUE: u32 = 17;
     pub const SETTINGS: u32 = 40;
     pub const ABOUT: u32 = 41;
 }
@@ -71,6 +81,10 @@ enum Msg {
     Volume(f32),
     Mute,
     Fullscreen,
+    Next,
+    Previous,
+    /// A file of the queue chosen.
+    Jump(usize),
 }
 
 struct Player {
@@ -90,17 +104,24 @@ struct Player {
     waker: Option<Waker>,
     /// Files chosen in Open or handed over by another start (an empty list:
     /// only come forward), for the window's thread to take.
-    inbox: Arc<Mutex<Vec<Vec<PathBuf>>>>,
+    inbox: Arc<Mutex<Vec<hand::Handed>>>,
     /// The session bus, if this start won the player's name there; then
     /// the service on it, what it asks, and what it was last told.
     bus: Option<vergence_dbus::client::Client>,
     mpris: Option<mpris::Service>,
     mpris_cmds: Option<Receiver<mpris::Cmd>>,
     mpris_said: Option<mpris::State>,
-    /// A file to open once the window can be woken.
-    pending: Option<PathBuf>,
+    /// Files to open once the window can be woken.
+    pending: Vec<PathBuf>,
+    /// The files to play, in order, and which of them plays.
+    queue: Vec<PathBuf>,
+    index: usize,
+    /// The queue's list is hidden (it shows by itself with more than one file).
+    queue_hidden: bool,
+    /// How many files the engine has gone on to by itself (Hymie, without a gap).
+    followed: u64,
     path: Option<PathBuf>,
-    video: Option<Video>,
+    video: Option<Engine>,
     /// What the helper last told, as the view shows it.
     state: State,
     /// Why the file could not be opened at all.
@@ -124,10 +145,10 @@ fn clock(ns: u64) -> String {
 impl Player {
     /// With `file` to open; with none, the file the last session ended on
     /// comes back, paused where it was.
-    fn new(file: Option<PathBuf>) -> Player {
+    fn new(files: Vec<PathBuf>) -> Player {
         let (desktop, stamp) = desktop_text();
         let session = keep::Session::load();
-        let back = if file.is_none() { session.file.clone() } else { None };
+        let back = if files.is_empty() { session.file.clone() } else { None };
         Player {
             desktop,
             stamp,
@@ -142,7 +163,11 @@ impl Player {
             mpris: None,
             mpris_cmds: None,
             mpris_said: None,
-            pending: file.or(back.map(|(p, _)| p)),
+            pending: if files.is_empty() { back.map(|(p, _)| p).into_iter().collect() } else { files },
+            queue: Vec::new(),
+            index: 0,
+            queue_hidden: false,
+            followed: 0,
             path: None,
             video: None,
             state: State::default(),
@@ -211,7 +236,8 @@ impl Player {
                 w.wake();
             }
         };
-        match Video::open(path, wake) {
+        self.followed = 0;
+        match Engine::open(path, wake) {
             Ok(mut v) => {
                 v.ask(Ask::Volume(self.volume.powi(3)));
                 v.ask(Ask::Mute(self.muted));
@@ -221,12 +247,78 @@ impl Player {
                 }
                 self.video = Some(v);
                 self.problem = None;
+                self.follow();
             }
             Err(why) => {
                 self.video = None;
                 self.resume = None;
                 self.problem = Some(why);
             }
+        }
+    }
+
+    /// The files to play: each folder among them is its sound and video
+    /// files, by name.
+    fn spread(files: &[PathBuf]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for f in files {
+            if !f.is_dir() {
+                out.push(f.clone());
+                continue;
+            }
+            let mut inside: Vec<PathBuf> =
+                std::fs::read_dir(f).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+            inside.retain(|p| {
+                let t = vergence_types::of_file(p);
+                p.is_file() && (t.starts_with("audio/") || t.starts_with("video/"))
+            });
+            inside.sort_by(|a, b| vergence_widgets::files::natural(&a.to_string_lossy(), &b.to_string_lossy()));
+            out.extend(inside);
+        }
+        out
+    }
+
+    /// Files to play: in place of the queue, the first at once; or (`add`)
+    /// after it, playing the first of them if nothing was open.
+    fn take(&mut self, files: &[PathBuf], add: bool) {
+        let files = Player::spread(files);
+        if files.is_empty() {
+            return;
+        }
+        if add && self.video.is_some() && !self.queue.is_empty() {
+            self.queue.extend(files);
+            self.follow();
+        } else {
+            self.queue = files;
+            self.go(0);
+        }
+    }
+
+    /// Plays the queue's file `i`.
+    fn go(&mut self, i: usize) {
+        let Some(path) = self.queue.get(i).cloned() else { return };
+        self.index = i;
+        self.open(&path);
+    }
+
+    /// The engine told what follows the file playing, so it can go on
+    /// without a gap where it is able to.
+    fn follow(&mut self) {
+        let next = self.queue.get(self.index + 1).cloned();
+        if let Some(v) = self.video.as_mut() {
+            v.follow(next.as_deref());
+        }
+    }
+
+    /// The next file of the queue, or the one before: before, a file more
+    /// than three seconds in starts again instead, as players do.
+    fn step(&mut self, by: isize) {
+        if by < 0 && (self.state.at > 3_000_000_000 || self.index == 0) {
+            return self.seek(0, true);
+        }
+        let to = self.index as isize + by;
+        if to >= 0 && (to as usize) < self.queue.len() {
+            self.go(to as usize);
         }
     }
 
@@ -273,12 +365,13 @@ impl Player {
         let (inbox, waker) = (self.inbox.clone(), self.waker.clone());
         let mut d = vergence_widgets::filedialog::FileDialog::open(APP_ID, "Open", self.theme(), move |paths| {
             if !paths.is_empty() {
-                inbox.lock().unwrap_or_else(|e| e.into_inner()).push(paths);
+                inbox.lock().unwrap_or_else(|e| e.into_inner()).push((false, paths));
                 if let Some(w) = &waker {
                     w.wake();
                 }
             }
         })
+        .multiple(true)
         .filters(vec![
             vergence_widgets::filedialog::Filter::of_types("Video and sound", &["video/*", "audio/*"]),
             vergence_widgets::filedialog::Filter::new("All files", &[]),
@@ -306,8 +399,9 @@ impl Player {
                     self.seek(0, true);
                 }
                 mpris::Cmd::SeekTo(s) => self.seek((s.max(0.0) * 1e9) as u64, true),
-                // One file at a time until there is a queue.
-                mpris::Cmd::Play | mpris::Cmd::Pause | mpris::Cmd::Next | mpris::Cmd::Previous => {}
+                mpris::Cmd::Next => self.step(1),
+                mpris::Cmd::Previous => self.step(-1),
+                mpris::Cmd::Play | mpris::Cmd::Pause => {}
             }
         }
     }
@@ -358,13 +452,16 @@ impl Player {
             cmd::BACK => self.seek(self.state.at.saturating_sub(STEP), true),
             cmd::FORWARD => self.seek(self.state.at.saturating_add(STEP), true),
             cmd::MUTE => self.mute(),
+            cmd::NEXT => self.step(1),
+            cmd::PREVIOUS => self.step(-1),
+            cmd::QUEUE => self.queue_hidden = !self.queue_hidden,
             cmd::FULLSCREEN => self.set_fullscreen(!self.fullscreen, window),
             cmd::ABOUT => {
                 let about = vergence_widgets::about::About::new(
                     APP_ID,
                     "Media Player",
                     env!("CARGO_PKG_VERSION"),
-                    "Opens and plays video and sound files. Files are decoded apart from the app by the system's GStreamer: what its plugins play, this plays.",
+                    "Opens and plays video and sound files, one after another. Files are decoded apart from the app: sound by Hymie where it can, video and the rest by the system's GStreamer (what its plugins play, this plays).",
                     self.theme(),
                 );
                 window.open_window(vergence_widgets::window(about));
@@ -393,13 +490,24 @@ impl Player {
             return words("Opening…".into());
         }
         if self.state.video.is_none() {
-            let mut lines = vec![label(self.name().unwrap_or_default()).size(18.0)];
+            // Sound: its cover, where there is one, over its words.
+            let mut lines: Vec<Element<Msg>> = Vec::new();
+            if let Some(cover) = self.video.as_ref().and_then(|v| v.cover()) {
+                lines.push(
+                    picture(cover)
+                        .width(Length::Fixed(240.0))
+                        .height(Length::Fixed(240.0))
+                        .radius(6.0)
+                        .name("Cover art"),
+                );
+            }
+            lines.push(label(self.name().unwrap_or_default()).size(18.0));
             let by = [self.state.artist.as_str(), self.state.album.as_str()];
             let by: Vec<&str> = by.into_iter().filter(|s| !s.is_empty()).collect();
             if !by.is_empty() {
                 lines.push(label(by.join(" · ")).size(13.0).dim());
             }
-            return panel(column(lines).spacing(6.0).align(Align::Center))
+            return panel(column(lines).spacing(8.0).align(Align::Center))
                 .align(Align::Center)
                 .width(Length::FILL)
                 .height(Length::FILL);
@@ -425,10 +533,16 @@ impl Player {
         let at = self.dragging.unwrap_or(self.state.at as f32 / 1e9).min(length.max(0.0));
         let at_words = clock((at as f64 * 1e9) as u64);
         let (play_icon, play_name) = if self.state.playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
-        let mut items: Vec<Element<Msg>> = vec![
-            tool(play_icon, play_name, open.then_some(Msg::Toggle)),
-            label(at_words.clone()).size(12.0).mono().dim(),
-        ];
+        let mut items: Vec<Element<Msg>> = Vec::new();
+        let several = self.queue.len() > 1;
+        if several {
+            items.push(tool(Icon::Previous, "Previous", Some(Msg::Previous)));
+        }
+        items.push(tool(play_icon, play_name, open.then_some(Msg::Toggle)));
+        if several {
+            items.push(tool(Icon::Next, "Next", (self.index + 1 < self.queue.len()).then_some(Msg::Next)));
+        }
+        items.push(label(at_words.clone()).size(12.0).mono().dim());
         if open && self.state.seekable && length > 0.0 {
             items.push(
                 slider(0.0, length, at, Msg::Drag)
@@ -459,6 +573,26 @@ impl Player {
         ));
         row(items).spacing(10.0).align(Align::Center).padding(Padding::hv(8.0, 12.0)).width(Length::FILL)
     }
+
+    /// The queue down the window's side: each file by name, the one
+    /// playing marked; one pressed plays.
+    fn queue_list(&self) -> Element<Msg> {
+        let rows: Vec<Element<Msg>> = self
+            .queue
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                button(label(name.clone()).size(12.0).elide().width(Length::FILL))
+                    .look(if i == self.index { ButtonLook::Selected } else { ButtonLook::Plain })
+                    .padding(Padding::hv(5.0, 10.0))
+                    .width(Length::FILL)
+                    .on_press(Msg::Jump(i))
+                    .name(format!("Play {name}"))
+            })
+            .collect();
+        scroll(column(rows).width(Length::FILL)).width(Length::Fixed(240.0)).height(Length::FILL).name("Queue")
+    }
 }
 
 impl Program for Player {
@@ -482,9 +616,13 @@ impl Program for Player {
     }
 
     fn view(&self, _: &Theme) -> Element<Msg> {
-        column(vec![panel(self.stage()).radius(0.0).width(Length::FILL).height(Length::FILL), self.controls()])
-            .width(Length::FILL)
-            .height(Length::FILL)
+        let stage = panel(self.stage()).radius(0.0).width(Length::FILL).height(Length::FILL);
+        let top = if self.queue.len() > 1 && !self.queue_hidden && !self.fullscreen {
+            row(vec![stage, vrule(), self.queue_list()]).width(Length::FILL).height(Length::FILL)
+        } else {
+            stage
+        };
+        column(vec![top, self.controls()]).width(Length::FILL).height(Length::FILL)
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
@@ -502,6 +640,9 @@ impl Program for Player {
             Msg::Volume(v) => self.set_volume(v),
             Msg::Mute => self.mute(),
             Msg::Fullscreen => self.set_fullscreen(!self.fullscreen, window),
+            Msg::Next => self.step(1),
+            Msg::Previous => self.step(-1),
+            Msg::Jump(i) => self.go(i),
         }
     }
 
@@ -518,6 +659,9 @@ impl Program for Player {
                 0x6f | 0x4f => self.run(cmd::OPEN, window),
                 0x77 | 0x57 => self.run(cmd::CLOSE, window),
                 0x2c => self.run(cmd::SETTINGS, window),
+                0x6c | 0x4c => self.run(cmd::QUEUE, window),
+                RIGHT => self.run(cmd::NEXT, window),
+                LEFT => self.run(cmd::PREVIOUS, window),
                 _ => return false,
             }
             return true;
@@ -547,27 +691,37 @@ impl Program for Player {
             self.mpris_cmds = Some(rx);
         }
         self.waker = Some(waker);
-        if let Some(p) = self.pending.take() {
-            self.open(&p);
-        }
+        let pending = std::mem::take(&mut self.pending);
+        self.take(&pending, false);
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
         // Chosen in Open, or handed over by another start: the first file
         // plays in place of what played, and the window comes forward.
-        let taken: Vec<Vec<PathBuf>> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
-        for files in taken {
-            if let Some(p) = files.first() {
-                self.open(p);
+        let taken: Vec<hand::Handed> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        for (add, files) in taken {
+            self.take(&files, add);
+            // Added to the queue: what plays goes on, where it is.
+            if !add {
+                window.activate();
             }
-            window.activate();
         }
         self.bus_asked(window);
         // The region's token to the helper, which fills it from then on.
         if let (Some(v), Some(token)) = (self.video.as_mut(), self.region.take_token()) {
             v.ask(Ask::Join(token));
         }
-        let now = self.video.as_ref().map(|v| v.state().clone()).unwrap_or_default();
+        // Gone on to the next file by itself (Hymie, without a gap): the
+        // queue follows, and the file after is told in its turn.
+        if let Some((followed, Some(path))) = self.video.as_ref().map(|v| v.followed())
+            && followed > self.followed
+        {
+            self.index = (self.index + (followed - self.followed) as usize).min(self.queue.len().saturating_sub(1));
+            self.followed = followed;
+            self.path = Some(path);
+            self.follow();
+        }
+        let now = self.video.as_ref().map(|v| v.now()).unwrap_or_default();
         let changed = now != self.state;
         self.state = now;
         // Open now: to the place kept for it, if there is one.
@@ -582,9 +736,13 @@ impl Program for Player {
                 v.ask(Ask::Play);
             }
         }
-        // Played to its end: it has no place any more.
+        // Played to its end: it has no place any more, and the next of the
+        // queue plays.
         if self.state.ended {
             self.keep_place();
+            if self.index + 1 < self.queue.len() {
+                self.go(self.index + 1);
+            }
         }
         self.tell_bus();
         self.reread() | changed
@@ -599,7 +757,10 @@ impl Program for Player {
                 C::own(cmd::PLAY, "Playing", if self.state.playing { "Pause" } else { "Play" }, "Space").featured(),
                 C::own(cmd::BACK, "Playing", "Back five seconds", "Left"),
                 C::own(cmd::FORWARD, "Playing", "Forward five seconds", "Right"),
+                C::own(cmd::NEXT, "Playing", "Next in the queue", "Ctrl+Right"),
+                C::own(cmd::PREVIOUS, "Playing", "Previous in the queue", "Ctrl+Left"),
                 C::own(cmd::MUTE, "Playing", "Mute", "M").checked(self.muted),
+                C::own(cmd::QUEUE, "View", "Queue", "Ctrl+L").checked(self.queue.len() > 1 && !self.queue_hidden),
                 C::own(cmd::FULLSCREEN, "View", "Whole screen", "F").checked(self.fullscreen),
                 C::role(cmd::SETTINGS, Role::Settings),
                 C::role(cmd::ABOUT, Role::About),
@@ -714,16 +875,19 @@ fn main() {
         println!("vergence-player {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let file = args
+    // `--queue`: the files go after what plays, not in its place.
+    let queue = args.iter().any(|a| a == "--queue");
+    let files: Vec<PathBuf> = args
         .iter()
-        .find(|a| !a.starts_with("--"))
+        .filter(|a| !a.starts_with("--"))
         .map(|a| vergence_types::path_of_link(a).unwrap_or_else(|| PathBuf::from(a)))
-        .map(|p| std::path::absolute(&p).unwrap_or(p));
-    // One player: a running one takes the file (or comes forward).
-    if hand::hand_over(file.as_slice()) {
+        .map(|p| std::path::absolute(&p).unwrap_or(p))
+        .collect();
+    // One player: a running one takes the files (or comes forward).
+    if hand::hand_over(queue, &files) {
         return;
     }
-    let mut player = Player::new(file);
+    let mut player = Player::new(files);
     if let mpris::Start::First(client) = mpris::claim(&WHO) {
         player.bus = Some(client);
     }
