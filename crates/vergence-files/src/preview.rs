@@ -559,7 +559,7 @@ impl Peek {
                 region_view(&w.region).name("Video"),
                 // Nothing to see: the picture itself is what is pressed.
                 button(space())
-                    .look(ButtonLook::Custom { fill: None, edge: None, radius: 0.0 })
+                    .look(ButtonLook::Clear)
                     .width(Length::FILL)
                     .height(Length::FILL)
                     .over_pages()

@@ -53,6 +53,8 @@ APPS = [
     ("vergence-hw", "System Monitor for Vergence", "htop"),
     ("vergence-albumwall", "AlbumWall for Vergence, a wall of every album you own", ""),
     ("vergence-remote-viewer", "Vergence Remote Viewer", ""),
+    # GStreamer: files are decoded with it by the core's playing helper; no codecs of ours.
+    ("vergence-player", "Media Player for Vergence, for video and sound files", "gst-plugins-base1 gst-plugins-good1"),
 ]
 
 # Programs a package installs beside its own (built from their own crates).

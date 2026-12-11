@@ -2947,6 +2947,7 @@ impl<M: Clone> Ui<M> {
                     let (fill, edge, rad, i_c) = match *look {
                         ButtonLook::Normal => (tint(Some(theme.page)), Some((edge_c, 1.0)), radius, theme.text),
                         ButtonLook::Plain => (tint(None), None, radius, inherited),
+                        ButtonLook::Clear => (None, None, 0.0, inherited),
                         ButtonLook::Accent => (tint(Some(theme.accent)), Some((theme.accent, 1.0)), radius, white),
                         ButtonLook::Chosen => (Some(theme.accent), None, radius, white),
                         ButtonLook::Selected => (tint(Some(alpha(theme.accent, 34))), None, 0.0, inherited),

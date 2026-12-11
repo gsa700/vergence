@@ -9,15 +9,25 @@
 //!   screen. Space plays and pauses; Left and Right step five seconds; Up
 //!   and Down the volume; M mutes; F the whole screen.
 //! - **A decoder missing**: said in the window, naming what is missing.
+//! - **What it keeps** (keep.rs): its window's place; the file open when a
+//!   session ends, which comes back paused where it was; and where a long
+//!   file was left, picked up when it is opened again.
+//! - **Its settings** (Ctrl+,): whether long files are picked up where they
+//!   were left, and its look; desktop.toml `[player]`.
 //!
 //! Start reading: `Player` (the state), its `view`, then `woken` (what the
 //! helper told since the last look).
 
+mod keep;
+
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use vergence_play::{Ask, State, Video};
 use vergence_ui::{AppCommand as C, BarStyle, Role};
+use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::toolbar::{Icon, tool};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Region, Theme, Waker, Window, button, column, label,
@@ -37,6 +47,7 @@ mod cmd {
     pub const FORWARD: u32 = 12;
     pub const MUTE: u32 = 13;
     pub const FULLSCREEN: u32 = 14;
+    pub const SETTINGS: u32 = 40;
     pub const ABOUT: u32 = 41;
 }
 
@@ -54,6 +65,18 @@ enum Msg {
 
 struct Player {
     desktop: String,
+    stamp: Option<vergence_config::Stamp>,
+    prefs_open: Rc<Cell<bool>>,
+    /// The window's token, for window memory.
+    token: String,
+    /// The session is ending: the close that follows is not the person's.
+    ending: bool,
+    /// Where long files were left.
+    places: keep::Places,
+    /// Where to go once the file is open (a place kept), and whether to
+    /// play from there (a file the person opened) or rest there (one that
+    /// came back with the session).
+    resume: Option<(u64, bool)>,
     waker: Option<Waker>,
     /// Files chosen in Open, for the window's thread to take.
     inbox: Arc<Mutex<Vec<PathBuf>>>,
@@ -82,13 +105,23 @@ fn clock(ns: u64) -> String {
 }
 
 impl Player {
+    /// With `file` to open; with none, the file the last session ended on
+    /// comes back, paused where it was.
     fn new(file: Option<PathBuf>) -> Player {
-        let p = vergence_widgets::prefs::desktop_path();
+        let (desktop, stamp) = desktop_text();
+        let session = keep::Session::load();
+        let back = if file.is_none() { session.file.clone() } else { None };
         Player {
-            desktop: vergence_config::effective_text_with(p.as_deref()),
+            desktop,
+            stamp,
+            prefs_open: Rc::new(Cell::new(false)),
+            token: session.token,
+            ending: false,
+            places: keep::Places::load(),
+            resume: back.as_ref().map(|(_, at)| (*at, false)),
             waker: None,
             inbox: Arc::default(),
-            pending: file,
+            pending: file.or(back.map(|(p, _)| p)),
             path: None,
             video: None,
             state: State::default(),
@@ -108,9 +141,44 @@ impl Player {
         self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
     }
 
+    fn setting(&self, key: &str) -> Option<String> {
+        vergence_ui::table_value(&self.desktop, SECTION, key)
+    }
+
+    fn reread(&mut self) -> bool {
+        let (text, stamp) = desktop_text();
+        if stamp == self.stamp {
+            return false;
+        }
+        (self.desktop, self.stamp) = (text, stamp);
+        true
+    }
+
+    /// The window's token kept, and with it the file open and its place
+    /// when the session is ending.
+    fn keep_session(&self) {
+        let file = self.path.clone().filter(|_| self.ending && self.video.is_some()).map(|p| (p, self.state.at));
+        keep::Session { token: self.token.clone(), file }.save();
+    }
+
+    /// The place of the file open kept if it is a long one left in its
+    /// middle, forgotten otherwise (played to its end, or begun again).
+    fn keep_place(&mut self) {
+        let Some(path) = self.path.clone().filter(|_| self.state.ready) else { return };
+        let at = keep::worth_keeping(self.state.duration, self.state.at).filter(|_| !self.state.ended);
+        if self.places.set(&path, at) {
+            self.places.save();
+        }
+    }
+
     /// Opens `path` in a helper of its own, in place of what played, and
-    /// plays it.
+    /// plays it: from where it was left, if it is a long file with a place
+    /// kept (unless `[player] resume = false`).
     fn open(&mut self, path: &Path) {
+        self.keep_place();
+        if self.resume.is_none() && self.setting("resume").as_deref() != Some("false") {
+            self.resume = self.places.get(path).map(|at| (at, true));
+        }
         // A region of its own: the last file's helper filled the old one.
         self.region = Region::new();
         self.state = State::default();
@@ -124,14 +192,18 @@ impl Player {
         };
         match Video::open(path, wake) {
             Ok(mut v) => {
-                v.ask(Ask::Volume(self.volume));
+                v.ask(Ask::Volume(self.volume.powi(3)));
                 v.ask(Ask::Mute(self.muted));
-                v.ask(Ask::Play);
+                // With a place to go to first, it plays once it is there (`woken`).
+                if self.resume.is_none() {
+                    v.ask(Ask::Play);
+                }
                 self.video = Some(v);
                 self.problem = None;
             }
             Err(why) => {
                 self.video = None;
+                self.resume = None;
                 self.problem = Some(why);
             }
         }
@@ -192,8 +264,23 @@ impl Player {
         window.open_window(vergence_widgets::window(d));
     }
 
+    fn open_settings(&mut self, window: &mut Window) {
+        if self.prefs_open.get() {
+            return;
+        }
+        let waker = self.waker.clone();
+        let prefs = Prefs::new("Media Player", APP_ID, SECTION, true, Box::new(PlayerRows), self.prefs_open.clone())
+            .on_write(move || {
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            });
+        window.open_window(vergence_widgets::window(prefs));
+    }
+
     fn run(&mut self, id: u32, window: &mut Window) {
         match id {
+            cmd::SETTINGS => self.open_settings(window),
             cmd::OPEN => self.open_dialog(window),
             cmd::CLOSE => window.close(),
             cmd::PLAY => self.toggle(),
@@ -250,7 +337,7 @@ impl Player {
             region_view(&self.region).name("Video"),
             // Nothing to see: the picture itself is what is pressed.
             button(space())
-                .look(ButtonLook::Custom { fill: None, edge: None, radius: 0.0 })
+                .look(ButtonLook::Clear)
                 .width(Length::FILL)
                 .height(Length::FILL)
                 .over_pages()
@@ -359,6 +446,7 @@ impl Program for Player {
             match *sym {
                 0x6f | 0x4f => self.run(cmd::OPEN, window),
                 0x77 | 0x57 => self.run(cmd::CLOSE, window),
+                0x2c => self.run(cmd::SETTINGS, window),
                 _ => return false,
             }
             return true;
@@ -396,7 +484,23 @@ impl Program for Player {
         let now = self.video.as_ref().map(|v| v.state().clone()).unwrap_or_default();
         let changed = now != self.state;
         self.state = now;
-        changed
+        // Open now: to the place kept for it, if there is one.
+        if self.state.ready
+            && let Some((at, play)) = self.resume.take()
+            && let Some(v) = self.video.as_mut()
+        {
+            if self.state.seekable && self.state.duration.is_some_and(|d| at < d) {
+                v.ask(Ask::Seek { ns: at, exact: true });
+            }
+            if play {
+                v.ask(Ask::Play);
+            }
+        }
+        // Played to its end: it has no place any more.
+        if self.state.ended {
+            self.keep_place();
+        }
+        self.reread() | changed
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
@@ -410,6 +514,7 @@ impl Program for Player {
                 C::own(cmd::FORWARD, "Playing", "Forward five seconds", "Right"),
                 C::own(cmd::MUTE, "Playing", "Mute", "M").checked(self.muted),
                 C::own(cmd::FULLSCREEN, "View", "Whole screen", "F").checked(self.fullscreen),
+                C::role(cmd::SETTINGS, Role::Settings),
                 C::role(cmd::ABOUT, Role::About),
             ],
         ))
@@ -419,8 +524,100 @@ impl Program for Player {
         self.run(id, window);
     }
 
+    fn token(&self) -> String {
+        if self.token.is_empty() { "new".into() } else { self.token.clone() }
+    }
+
+    fn token_given(&mut self, token: &str) {
+        self.token = token.to_string();
+        self.keep_session();
+    }
+
+    fn session_ending(&mut self) {
+        self.ending = true;
+        self.keep_session();
+        self.keep_place();
+    }
+
+    /// Closed: by the person (the file is not kept for the next start, its
+    /// place is, if it is a long one), or by the session's end (both kept
+    /// already). The helper goes with the file.
+    fn closed(&mut self) {
+        if !self.ending {
+            self.keep_place();
+            self.keep_session();
+        }
+        self.video = None;
+    }
+
     fn style(&self) -> vergence_ui::Style {
         vergence_ui::Style { min: (360.0, 240.0), ..Default::default() }
+    }
+}
+
+/// desktop.toml as in effect (the shipped defaults and the machine's under
+/// the person's own), and its stamp, to see when it changes.
+fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
+    let p = vergence_widgets::prefs::desktop_path();
+    (vergence_config::effective_text_with(p.as_deref()), Some(vergence_config::stamp_with(p.as_deref())))
+}
+
+/// Its settings window's rows.
+struct PlayerRows;
+
+impl Rows for PlayerRows {
+    fn parts(&self, text: &str) -> Vec<Part> {
+        let locked = vergence_ui::desktop_pick(text).map(|light| {
+            format!("{} for every app: Settings > Appearance > Style", if light { "Light" } else { "Dark" })
+        });
+        let styles = vec![Choice::text("Dark", "dark"), Choice::text("Light", "light")];
+        vec![
+            Part {
+                title: "Playing".into(),
+                rows: vec![Row::new(
+                    "resume",
+                    "Pick up long files where they were left",
+                    "A file of twenty minutes or more opens where it was stopped.",
+                    Control::Switch { default: true },
+                )],
+            },
+            Part {
+                title: "On this desktop".into(),
+                rows: vec![
+                    Row::new(
+                        "style",
+                        "Style",
+                        "While the desktop's Style is App default.",
+                        Control::Choose {
+                            choices: styles.clone(),
+                            desktop: Some("Built-in (Dark)".into()),
+                            app_default: 0,
+                        },
+                    )
+                    .locked(locked.clone()),
+                    Row::new(
+                        "bar-style",
+                        "Title bar",
+                        "",
+                        Control::Choose { choices: styles, desktop: Some("Built-in (Dark)".into()), app_default: 0 },
+                    )
+                    .locked(locked),
+                    Row::new(
+                        "",
+                        "Window places",
+                        "Where the desktop puts the player's window, for each set of screens.",
+                        Control::Button { label: "Forget…".into(), id: 1 },
+                    ),
+                ],
+            },
+        ]
+    }
+
+    fn button(&self, id: u32) {
+        if id == 1 {
+            let _ =
+                std::process::Command::new("vergence-settings").args(["--page", "windows", "--forget", APP_ID]).spawn();
+        }
     }
 }
 

@@ -81,6 +81,9 @@ pub enum ButtonLook {
     /// a bar of the accent at its leading edge over a faint tint of it, the
     /// words in their own color, so a list of many reads quietly.
     Selected,
+    /// Nothing drawn, under the pointer or pressed: what is pressed is what
+    /// shows there already (a video's picture, pressed to play or pause).
+    Clear,
     /// The program's own: a ground, an edge (color, width), a radius.
     Custom { fill: Option<Color>, edge: Option<(Color, f32)>, radius: f32 },
     /// A check box, ticked or not, its words beside it ([`checkbox`]).

@@ -29,7 +29,7 @@
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APPS="vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks
-vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer"
+vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-player"
 [ $# -gt 0 ] && APPS="$*"
 
 if [ -z "${TARGET:-}" ]; then
