@@ -45,6 +45,7 @@ mod layout;
 pub mod marks;
 pub mod motion;
 pub mod prefs;
+pub mod scrollbar;
 pub mod session;
 pub mod textarea;
 mod theme;
