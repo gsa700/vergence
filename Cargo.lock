@@ -2403,6 +2403,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-play"
+version = "0.6.0"
+dependencies = [
+ "vergence-protocol",
+]
+
+[[package]]
 name = "vergence-power"
 version = "0.6.0"
 
