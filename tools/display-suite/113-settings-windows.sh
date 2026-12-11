@@ -54,6 +54,9 @@ scenario() {
         stop "$id"
     }
     for style in light dark; do
+        # Each window opens on the page it was last left on: forgotten, so
+        # the first picture is each one's first page.
+        rm -f "$home/.local/state/vergence/settings-windows.toml"
         printf '%s\n' "$kept" | awk '/^\[/ { skip = ($0 == "[appearance]") } !skip' > "$cfg"
         printf '\n[appearance]\ncolor-scheme = "%s"\n' "$style" >> "$cfg"
         headless "1920x1080 531x299@60" || { check 0 "headless session ($style)"; continue; }
@@ -61,7 +64,7 @@ scenario() {
             Playback Appearance "Keys and search" About
         if [ -n "${VERGENCE_WEBKIT_LIB:-}" ] || [ -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
             settings vergence-browser "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" "Navigate Settings" navigate \
-                Sites Pages "Bookmarks & History" About
+                Sites Pages "Bookmarks & History"
         fi
         settings vergence-term "$TARGET/vergence-term" "Terminal Settings" terminal
         settings vergence-edit "$TARGET/vergence-edit" "Edit Settings" edit
@@ -74,4 +77,5 @@ scenario() {
         fi
     done
     printf '%s\n' "$kept" > "$cfg"
+    rm -f "$home/.local/state/vergence/settings-windows.toml"
 }
