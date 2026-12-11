@@ -32,6 +32,8 @@ pub struct Theme {
     pub opacity: f32,
     /// The longest time between two clicks of a double-click, in ms.
     pub double_click: u32,
+    /// What a press on a scroll bar's track does (Settings › Mouse).
+    pub bar_click: crate::scrollbar::Click,
     /// The strip at the window's top under the server's frosted bar, in
     /// points, for a program that draws under it (`Program::under_bar`; 0
     /// otherwise): what is laid out there shows through the frost and takes
@@ -82,6 +84,7 @@ impl Theme {
             text_factor: 1.0,
             opacity: 1.0,
             double_click: 400,
+            bar_click: crate::scrollbar::Click::Jump,
             top: 0.0,
             spell: true,
             tint_mix: TINT_MIX,
@@ -140,6 +143,7 @@ impl Theme {
         let mut t = Theme::new(dark, accent.unwrap_or(c(vergence_look::ACCENT)), high);
         t.reduced_motion = motion;
         t.double_click = double_click;
+        t.bar_click = crate::scrollbar::Click::of(text);
         t.set_fonts(&vergence_ui::DesktopFonts::current());
         t.opacity = vergence_ui::opacity_setting(text, section);
         let on = |v: Option<String>| v.map(|v| v != "false");

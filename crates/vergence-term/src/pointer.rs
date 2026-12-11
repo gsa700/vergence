@@ -15,6 +15,7 @@ use crate::scrollbar::Scrollbar;
 use crate::select::{Selection, Unit};
 use crate::session::lock;
 use crate::{DOUBLE_CLICK, Held, PAD, Terminal, mouse};
+use vergence_widgets::scrollbar::Press;
 
 impl Terminal {
     /// The left button went down on the active pane's text: a selection
@@ -313,12 +314,27 @@ impl Terminal {
             self.retitle(window);
             window.redraw();
         }
-        // The scrollbar: a press takes hold of the thumb, which comes to the pointer if it was not under it.
+        // The scrollbar: a press takes hold of the thumb (which comes to the
+        // pointer if it was not under it), or moves a page toward it, as the
+        // desktop chose (Settings › Mouse).
         if button == Button::Left
-            && let Some(grab) = self.scrollbar(id, area).and_then(|bar| bar.press(x, y, self.bar_state(id)))
+            && let Some(bar) = self.scrollbar(id, area)
+            && let Some(press) = bar.press_as(x, y, self.bar_state(id), self.bar_click)
         {
-            self.held = Some(Held::Thumb(grab));
-            return self.drag_thumb(y, grab, window);
+            match press {
+                Press::Grab(grab) => {
+                    self.held = Some(Held::Thumb(grab));
+                    return self.drag_thumb(y, grab, window);
+                }
+                Press::Page(to) => {
+                    if let Some(session) = self.front() {
+                        let mut s = lock(&session.screen);
+                        s.scroll = bar.scroll_for(to);
+                        s.clamp_scroll();
+                    }
+                    return window.redraw();
+                }
+            }
         }
         if !m.shift && self.report(id, area, mouse::Action::Press(button), x, y, m) {
             self.held = Some(Held::Reported(button));

@@ -3,6 +3,7 @@
 //! and the page field; links followed or asked about. The window itself
 //! is in main.rs.
 
+use vergence_widgets::scrollbar::{Click, Press, State};
 use vergence_widgets::{Touch, Window};
 
 use crate::{Content, Msg, Side, Viewer, pdf};
@@ -16,18 +17,25 @@ pub(crate) fn openable(uri: &str) -> bool {
 impl Viewer {
     /// A press on the page view's scroll bars (window-relative `x`, `y`):
     /// on a thumb it is held where taken; on a track the thumb's middle
-    /// goes there. True if it was on a bar.
+    /// goes there, or the view moves a page toward it (the desktop's
+    /// choice, Settings › Mouse). True if it was on a bar.
     fn bar_press(&mut self, x: f32, y: f32) -> bool {
         let r = self.area.get();
+        let click = Click::of(&self.desktop);
         let Some(d) = self.pdf_mut() else { return false };
         let (ax, ay) = (r.x + x, r.y + y);
         let Some(which) = d.bar_at(r, ax, ay) else { return false };
         let Some(bar) = d.scroll_bar(r, which) else { return false };
         // Near the bar but not on it: the page's press.
-        let Some(grab) = bar.press(ax, ay, vergence_widgets::scrollbar::State::Near) else { return false };
-        let at = if which == pdf::Bar::Down { ay } else { ax };
-        d.bar_to(r, which, at - grab);
-        self.bar_drag = Some((which, grab));
+        let Some(press) = bar.press_as(ax, ay, State::Near, click) else { return false };
+        match press {
+            Press::Grab(grab) => {
+                let at = if which == pdf::Bar::Down { ay } else { ax };
+                d.bar_to(r, which, at - grab);
+                self.bar_drag = Some((which, grab));
+            }
+            Press::Page(to) => d.bar_offset(r, which, to),
+        }
         self.follow_thumb();
         true
     }
@@ -198,22 +206,32 @@ impl Viewer {
                 if self.front_tab().is_some_and(|t| {
                     let tr = self.thumb_area.get();
                     matches!(&t.content, Content::Pdf(d)
-                        if d.thumbs_scroll_bar(tr).is_some_and(|b| b.press(tr.x + x, tr.y + y, Default::default()).is_some()))
+                        if d.thumbs_scroll_bar(tr).is_some_and(|b| b.press(tr.x + x, tr.y + y, State::Rest).is_some()))
                 }) =>
             {
                 let tr = self.thumb_area.get();
-                let grab = match &self.front_tab().map(|t| &t.content) {
-                    // On the thumb: held where taken; on the track: the thumb's middle there.
+                let click = Click::of(&self.desktop);
+                let press = match &self.front_tab().map(|t| &t.content) {
+                    // On the thumb: held where taken; on the track: the
+                    // thumb's middle there, or a page toward it.
                     Some(Content::Pdf(d)) => {
-                        d.thumbs_scroll_bar(tr).and_then(|b| b.press(tr.x + x, tr.y + y, Default::default()))
+                        d.thumbs_scroll_bar(tr).and_then(|b| b.press_as(tr.x + x, tr.y + y, State::Rest, click))
                     }
                     _ => None,
                 };
-                if let Some(grab) = grab {
-                    self.thumb_bar_drag = Some(grab);
-                    if let Some(d) = self.pdf_mut() {
-                        d.thumbs_bar_to(tr, tr.y + y - grab);
+                match press {
+                    Some(Press::Grab(grab)) => {
+                        self.thumb_bar_drag = Some(grab);
+                        if let Some(d) = self.pdf_mut() {
+                            d.thumbs_bar_to(tr, tr.y + y - grab);
+                        }
                     }
+                    Some(Press::Page(to)) => {
+                        if let Some(d) = self.pdf_mut() {
+                            d.thumbs_offset(tr, to);
+                        }
+                    }
+                    None => {}
                 }
             }
             Msg::ThumbTouch(Touch::Move { y, pressed: true, .. }) if self.thumb_bar_drag.is_some() => {

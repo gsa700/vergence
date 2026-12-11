@@ -845,8 +845,13 @@ impl Layout {
     /// x across): a drag of the thumb, or a press on its track.
     pub fn bar_to(&mut self, r: Rect, which: Bar, at: f32) {
         let Some(bar) = self.scroll_bar(r, which) else { return };
+        self.bar_offset(r, which, bar.offset_at(at, 0.0));
+    }
+
+    /// Scrolled to `offset` along the bar (from the content's start): a
+    /// thumb's drag, or a page's move toward a press on the track.
+    pub fn bar_offset(&mut self, r: Rect, which: Bar, offset: f32) {
         let z = self.zoom(r);
-        let offset = bar.offset_at(at, 0.0);
         match which {
             Bar::Down => self.top = offset / z,
             Bar::Across => {
@@ -883,7 +888,12 @@ impl Layout {
     /// The thumbnail strip scrolled so its thumb starts at window y `at`.
     pub fn thumbs_bar_to(&mut self, r: Rect, at: f32) {
         let Some(bar) = self.thumbs_scroll_bar(r) else { return };
-        self.thumb_top = bar.offset_at(at, 0.0);
+        self.thumbs_offset(r, bar.offset_at(at, 0.0));
+    }
+
+    /// The thumbnail strip scrolled to `offset`.
+    pub fn thumbs_offset(&mut self, r: Rect, offset: f32) {
+        self.thumb_top = offset;
         self.clamp_thumbs(r);
     }
 

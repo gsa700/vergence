@@ -279,6 +279,8 @@ struct Terminal {
     over: Option<u64>,
     maximized: bool,
     bar_press: Option<Instant>,
+    /// What a press on the scroll bar's track does (desktop.toml [mouse]).
+    bar_click: vergence_widgets::scrollbar::Click,
     held: Option<Held>,
     /// Taps and drags, read from the fingers on the window.
     fingers: vergence_ui::touch::Reader,
@@ -451,6 +453,7 @@ impl Terminal {
             over: None,
             maximized: false,
             bar_press: None,
+            bar_click: vergence_widgets::scrollbar::Click::of(&config("desktop.toml")),
             held: None,
             fingers: Default::default(),
             dragged: 0.0,
@@ -853,6 +856,7 @@ impl App for Terminal {
             (self.blink, self.ask_close) = (term_flag(&desktop, "blink", true), term_flag(&desktop, "ask-close", true));
             grid::set_scrollback(scrollback_of(&desktop));
             self.reduced_motion = reduced_motion(&desktop);
+            self.bar_click = vergence_widgets::scrollbar::Click::of(&desktop);
             self.bell_sound = term_flag(&desktop, "bell-sound", false);
             self.notify_finished = term_flag(&desktop, "notify-finished", false);
             vergence_term_keeper::set_outlive(term_flag(&desktop, "keep-after-logout", false));

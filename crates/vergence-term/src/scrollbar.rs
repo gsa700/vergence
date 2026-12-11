@@ -4,7 +4,7 @@
 //! lines, the screen's, and how far down from the oldest the view's top is.
 
 use vergence_scene::{Color, Rect, Scene};
-use vergence_widgets::scrollbar::{Axis, Bar, State};
+use vergence_widgets::scrollbar::{Axis, Bar, Click, Press, State};
 
 /// The room between the label of lines back and the window's edge, left of
 /// the bar.
@@ -45,15 +45,27 @@ impl Scrollbar {
 
     /// A press at (x, y): on the bar, where along the thumb it took hold (the
     /// thumb's middle on the track: it jumps there); None off the bar.
+    #[cfg(test)]
     pub fn press(&self, x: f32, y: f32, state: State) -> Option<f32> {
         self.bar.press(x, y, state)
+    }
+
+    /// A press at (x, y), as the desktop's choice has it: a hold of the
+    /// thumb, or (Page) how many lines back the view goes, a page toward it.
+    pub fn press_as(&self, x: f32, y: f32, state: State, click: Click) -> Option<Press> {
+        self.bar.press_as(x, y, state, click)
+    }
+
+    /// How many lines back the view is at `offset` down the bar (lines from
+    /// the scrollback's top).
+    pub fn scroll_for(&self, offset: f32) -> usize {
+        self.back - (offset.round() as usize).min(self.back)
     }
 
     /// How many lines back the view is with the thumb held at `grab` and the
     /// pointer at `y`.
     pub fn scroll_at(&self, y: f32, grab: f32) -> usize {
-        let from_top = self.bar.offset_at(y, grab).round() as usize;
-        self.back - from_top.min(self.back)
+        self.scroll_for(self.bar.offset_at(y, grab))
     }
 
     /// The meaning tree's word for how far in the view is ("scroll:N%").

@@ -259,6 +259,8 @@ const SLIDE: Duration = Duration::from_millis(120);
 const SLOP: f32 = 8.0;
 /// Points scrolled for each unit of the wheel's value (15 a notch).
 const WHEEL: f32 = 2.0;
+use crate::scrollbar::Press;
+
 /// The scroll bar's widths and timing are the part's ([`crate::scrollbar`]).
 pub const BAR_W: f32 = crate::scrollbar::WIDTH;
 pub const BAR_W_WIDE: f32 = crate::scrollbar::WIDE;
@@ -337,6 +339,8 @@ pub struct Ui<M> {
     steady: bool,
     /// The longest time between the clicks of a double-click.
     double: Duration,
+    /// What a press on a scroll bar's track does.
+    bar_click: crate::scrollbar::Click,
     /// The last click on a field, for double and triple clicks.
     click: Option<(Instant, Id, u8)>,
     /// The drawing the pointer is over.
@@ -387,6 +391,7 @@ impl<M> Default for Ui<M> {
             caret_at: std::cell::Cell::new(None),
             steady: false,
             double: Duration::from_millis(400),
+            bar_click: crate::scrollbar::Click::Jump,
             click: None,
             over_drawing: None,
             last_tick: None,
@@ -903,6 +908,11 @@ impl<M: Clone> Ui<M> {
     /// The longest time between two clicks of a double-click (the desktop's).
     pub fn set_double_click(&mut self, ms: u32) {
         self.double = Duration::from_millis(ms.clamp(100, 2000) as u64);
+    }
+
+    /// What a press on a scroll bar's track does (the desktop's choice).
+    pub fn set_bar_click(&mut self, click: crate::scrollbar::Click) {
+        self.bar_click = click;
     }
 
     fn index(&self, id: Id) -> Option<usize> {
@@ -1973,11 +1983,19 @@ impl<M: Clone> Ui<M> {
             What::Area { doc, .. } => {
                 let doc = doc.clone();
                 self.focus = Some(id);
-                let grab = doc.borrow().bar_hit(x, y);
-                if let Some(grab) = grab {
-                    doc.borrow_mut().bar_to(y, grab);
-                    self.drag = Some(Drag::AreaBar { id, grab });
-                    return;
+                let press = doc.borrow().bar_press(x, y, self.bar_click);
+                match press {
+                    Some(Press::Grab(grab)) => {
+                        doc.borrow_mut().bar_to(y, grab);
+                        self.drag = Some(Drag::AreaBar { id, grab });
+                        return;
+                    }
+                    Some(Press::Page(to)) => {
+                        doc.borrow_mut().bar_offset(to);
+                        r.redraw = true;
+                        return;
+                    }
+                    None => {}
                 }
                 let now = Instant::now();
                 let count = match self.click {
@@ -2095,10 +2113,17 @@ impl<M: Clone> Ui<M> {
                     self.press_with_list_open(x, y, &mut r);
                 } else if let Some(s) = self.scroller_at(x, y)
                     && let Some((bar, state)) = self.bar(s)
-                    && let Some(grab) = bar.press(x, y, state)
+                    && let Some(press) = bar.press_as(x, y, state, self.bar_click)
                 {
-                    self.drag = Some(Drag::Bar { id: self.nodes[s].id, grab });
-                    self.bar_to(s, y, grab);
+                    match press {
+                        Press::Grab(grab) => {
+                            self.drag = Some(Drag::Bar { id: self.nodes[s].id, grab });
+                            self.bar_to(s, y, grab);
+                        }
+                        Press::Page(to) => {
+                            self.scroll_by(s, to - bar.offset);
+                        }
+                    }
                     r.redraw = true;
                     r.used = true;
                 } else {

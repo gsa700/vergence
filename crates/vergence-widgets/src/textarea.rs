@@ -1970,6 +1970,18 @@ impl Doc {
         self.scroll_bar()?.press(x, y, self.bar_state())
     }
 
+    /// A press on the scroll bar, as the desktop's choice has it (a grab
+    /// of the thumb, or a page's move toward the press).
+    pub(crate) fn bar_press(&self, x: f32, y: f32, click: crate::scrollbar::Click) -> Option<crate::scrollbar::Press> {
+        self.scroll_bar()?.press_as(x, y, self.bar_state(), click)
+    }
+
+    /// Scrolled to `offset` down the bar (a page's move from it).
+    pub(crate) fn bar_offset(&mut self, offset: f32) {
+        let Some(bar) = self.scroll_bar() else { return };
+        self.scroll_by(offset - bar.offset);
+    }
+
     /// The scroll bar dragged: the thumb's top to `y - grab`.
     pub(crate) fn bar_to(&mut self, y: f32, grab: f32) {
         let Some(bar) = self.scroll_bar() else { return };

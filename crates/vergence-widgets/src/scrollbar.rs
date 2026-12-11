@@ -38,6 +38,34 @@ pub enum Axis {
     Across,
 }
 
+/// What a press on the track does (desktop.toml `[mouse]
+/// scroll-bar-click`, Settings › Mouse): the thumb jumps to the spot
+/// (the default), or the view moves one page toward it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Click {
+    #[default]
+    Jump,
+    Page,
+}
+
+impl Click {
+    /// The choice in desktop.toml's text.
+    pub fn of(desktop: &str) -> Click {
+        match vergence_ui::table_value(desktop, "[mouse]", "scroll-bar-click").as_deref() {
+            Some("page") => Click::Page,
+            _ => Click::Jump,
+        }
+    }
+}
+
+/// What a press on the bar does: hold the thumb this far along it, or move
+/// the view to this offset (a page toward the press).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Press {
+    Grab(f32),
+    Page(f32),
+}
+
 /// How the bar is drawn: at rest, come for (wide), or held (wide, darker).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum State {
@@ -119,6 +147,26 @@ impl Bar {
             Axis::Across => (y >= th.y - SLACK && y <= t.y + t.h && x >= t.x && x <= t.x + t.w, x, th.x, th.w),
         };
         across.then(|| if along >= from && along < from + len { along - from } else { len / 2.0 })
+    }
+
+    /// What a press at `x`, `y` does with `click` the desktop's choice: on
+    /// the thumb, takes hold of it there; on the track, takes hold of its
+    /// middle there (Jump) or moves the view a page toward it (Page). None:
+    /// not on the bar.
+    pub fn press_as(&self, x: f32, y: f32, state: State, click: Click) -> Option<Press> {
+        let grab = self.press(x, y, state)?;
+        let th = self.thumb(state);
+        let (along, from, len) = match self.axis {
+            Axis::Down => (y, th.y, th.h),
+            Axis::Across => (x, th.x, th.w),
+        };
+        if click == Click::Jump || (along >= from && along < from + len) {
+            return Some(Press::Grab(grab));
+        }
+        // A page, less a little kept in sight to read on from.
+        let page = (self.view * 0.9).max(1.0);
+        let to = if along < from { self.offset - page } else { self.offset + page };
+        Some(Press::Page(to.clamp(0.0, self.content - self.view)))
     }
 
     /// Where the view goes with the thumb held at `grab` along it and the
@@ -273,6 +321,23 @@ mod tests {
         let o = b.offset_at(180.0, grab);
         let moved = Bar { offset: o, ..b }.thumb(State::Rest);
         assert!((moved.y + moved.h / 2.0 - 180.0).abs() < 0.01 || moved.y + moved.h == 200.0);
+    }
+
+    #[test]
+    fn a_press_on_the_track_jumps_or_moves_a_page_as_chosen() {
+        let b = down();
+        let th = b.thumb(State::Rest);
+        let below = th.y + th.h + 20.0;
+        assert!(matches!(b.press_as(th.x + 1.0, below, State::Rest, Click::Jump), Some(Press::Grab(_))));
+        assert_eq!(b.press_as(th.x + 1.0, below, State::Rest, Click::Page), Some(Press::Page(b.offset + b.view * 0.9)));
+        assert_eq!(
+            b.press_as(th.x + 1.0, th.y - 20.0, State::Rest, Click::Page),
+            Some(Press::Page(b.offset - b.view * 0.9))
+        );
+        // On the thumb: held, whichever the choice.
+        assert!(matches!(b.press_as(th.x + 1.0, th.y + 2.0, State::Rest, Click::Page), Some(Press::Grab(_))));
+        assert_eq!(Click::of("[mouse]\nscroll-bar-click = \"page\"\n"), Click::Page);
+        assert_eq!(Click::of(""), Click::Jump);
     }
 
     #[test]

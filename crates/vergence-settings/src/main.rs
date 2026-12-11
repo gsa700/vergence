@@ -297,6 +297,8 @@ enum Message {
     PointerSave(&'static str, &'static str),
     PointerFlag(&'static str, &'static str, bool),
     PrimaryButton(usize),
+    /// What a press on a scroll bar's track does: 0 jump, 1 a page.
+    BarClick(usize),
     PadScroll(usize),
     PadClick(usize),
     /// A press on the double-click test.
@@ -1046,6 +1048,7 @@ impl App {
             | Message::PointerSave(..)
             | Message::PointerFlag(..)
             | Message::PrimaryButton(..)
+            | Message::BarClick(..)
             | Message::PadScroll(..)
             | Message::PadClick(..)
             | Message::ClickTest) => self.mouse_message(m),

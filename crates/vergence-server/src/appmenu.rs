@@ -849,13 +849,29 @@ impl Server {
             return;
         }
         // A scroll bar: its thumb caught, or a press on its track brings the
-        // thumb there (caught at its middle).
+        // thumb there (caught at its middle), or moves a page toward it, as
+        // the desktop chose (Settings › Mouse), as every scroll bar does.
+        let page = matches!(
+            self.settings.current.get(&(crate::settings::LOOK.to_string(), "scroll-bar-click".to_string())),
+            Some(vergence_protocol::bus::SettingValue::U32(1))
+        );
         if button == vergence_seat::BTN_LEFT
             && let Some(o) = self.app_menu.open.as_mut()
             && let Some((k, t)) = o.bar_at(pos)
         {
             let y = pos.y as i32;
-            let grab = if (t.loc.y..t.loc.y + t.size.h).contains(&y) { y - t.loc.y } else { t.size.h / 2 };
+            let on_thumb = (t.loc.y..t.loc.y + t.size.h).contains(&y);
+            if page && !on_thumb {
+                if let Some((r, lines)) = o.panel(k) {
+                    // A page, less a little kept in sight (as the toolkit's).
+                    let step = (r.size.h * 9 / 10).max(1);
+                    let to = if y < t.loc.y { o.state.scroll[k] - step } else { o.state.scroll[k] + step };
+                    o.state.scroll[k] = to.clamp(0, appmenu::max_scroll(&lines, r.size.h));
+                }
+                self.redraw_all();
+                return;
+            }
+            let grab = if on_thumb { y - t.loc.y } else { t.size.h / 2 };
             if let Some((r, lines)) = o.panel(k) {
                 o.state.scroll[k] = appmenu::scroll_for_thumb(&lines, r.size.h, y - r.loc.y - grab);
             }
