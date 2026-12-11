@@ -450,10 +450,11 @@ impl Pages {
             if shown && l.reading {
                 parts.push(label("reading…").dim());
             }
-            // A press anywhere on the line that is not a button selects it.
+            // A list row as every list's: a press selects it, the one picked
+            // in the Selected look; its buttons beside it.
             let line = button(row(parts).spacing(10.0).align(Align::Center).width(Length::FILL))
-                .look(ButtonLook::Custom { fill: None, edge: None, radius: 4.0 })
-                .padding(Padding::all(0.0))
+                .look(if picked { ButtonLook::Selected } else { ButtonLook::Plain })
+                .padding(Padding::hv(7.0, 12.0))
                 .width(Length::FILL)
                 .on_press(Msg::Select(lib.folder.clone()))
                 .name(lib.name.clone());
@@ -465,13 +466,7 @@ impl Pages {
             buttons.push(
                 panel_button("Settings…").on_press(Msg::LibrarySettings(i)).name(format!("Settings for {}", lib.name)),
             );
-            lines.push(
-                panel(row(buttons).spacing(10.0).align(Align::Center).width(Length::FILL))
-                    .color(if picked { Color { a: 34, ..t.accent } } else { Color { a: 0, ..t.card } })
-                    .radius(6.0)
-                    .padding(Padding::hv(7.0, 12.0))
-                    .width(Length::FILL),
-            );
+            lines.push(row(buttons).spacing(10.0).align(Align::Center).width(Length::FILL));
         }
         let mut page = Sections::headed(
             "Libraries",
