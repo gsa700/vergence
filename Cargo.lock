@@ -2312,6 +2312,7 @@ dependencies = [
  "vergence-decode",
  "vergence-hymie",
  "vergence-pdf",
+ "vergence-play",
  "vergence-protocol",
  "vergence-render",
  "vergence-scene",

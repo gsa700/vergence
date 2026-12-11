@@ -80,7 +80,14 @@ fn a_clip_is_opened_played_to_its_end_and_sought_in() {
     let s = until(&broken, "refused", 20, |s| s.failed.is_some());
     assert!(!s.ready && s.trouble().is_some());
 
+    // Let go of, a helper goes, and is not left behind as a dead process.
+    let pids = [video.pid(), broken.pid()];
     drop(video);
     drop(broken);
+    let start = Instant::now();
+    while pids.iter().any(|p| Path::new(&format!("/proc/{p}")).exists()) {
+        assert!(start.elapsed() < Duration::from_secs(10), "a helper stayed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

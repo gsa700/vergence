@@ -6,7 +6,7 @@
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::proto::{self, Ask, Told};
@@ -101,7 +101,7 @@ fn helper_path() -> Option<PathBuf> {
 
 /// A file playing in a helper of its own.
 pub struct Video {
-    child: Child,
+    pid: u32,
     to: ChildStdin,
     state: Arc<Mutex<State>>,
 }
@@ -109,8 +109,8 @@ pub struct Video {
 impl Drop for Video {
     fn drop(&mut self) {
         // Asked to go, so the sound output is closed properly; the helper
-        // also goes when its input closes, and is not waited for here (the
-        // window's thread never waits on it): the reader thread reaps it.
+        // also goes when its input closes. It is not waited for here (the
+        // window's thread never waits on it): the reading thread does.
         let _ = proto::write(&mut self.to, &Ask::Quit.encode());
     }
 }
@@ -150,6 +150,7 @@ impl Video {
         let (Some(to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else {
             return Err("the playing helper could not start".into());
         };
+        let pid = child.id();
         let state: Arc<Mutex<State>> = Arc::default();
         let shared = state.clone();
         std::thread::spawn(move || {
@@ -159,13 +160,12 @@ impl Video {
                     wake();
                 }
             }
-            // The helper is gone: if it never said why, say so.
-            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-            s.playing = false;
-            drop(s);
+            // The helper is gone (asked to, or by itself): nothing plays.
+            let _ = child.wait();
+            shared.lock().unwrap_or_else(|e| e.into_inner()).playing = false;
             wake();
         });
-        Ok(Video { child, to, state })
+        Ok(Video { pid, to, state })
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {
@@ -181,6 +181,6 @@ impl Video {
 
     /// The helper's process id (tests stop only what they started).
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        self.pid
     }
 }
