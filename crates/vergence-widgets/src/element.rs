@@ -77,6 +77,10 @@ pub enum ButtonLook {
     /// Chosen among others (a selected page, a selected side): the accent's
     /// ground and white text, as [`ButtonLook::Accent`], without its edge.
     Chosen,
+    /// The selected row of a list (a library's album, a sidebar's place):
+    /// a bar of the accent at its leading edge over a faint tint of it, the
+    /// words in their own color, so a list of many reads quietly.
+    Selected,
     /// The program's own: a ground, an edge (color, width), a radius.
     Custom { fill: Option<Color>, edge: Option<(Color, f32)>, radius: f32 },
     /// A check box, ticked or not, its words beside it ([`checkbox`]).
@@ -97,6 +101,11 @@ pub struct SliderColors {
 
 /// A text's weight: 400 regular, 600 semibold, 700 bold.
 pub type Weight = u16;
+
+/// Set in a label's weight: its text is in the theme's monospace family
+/// ([`Element::mono`]). Carried with the weight so measuring and drawing
+/// pick the face from the one value they already pass.
+pub(crate) const MONO: Weight = 0x8000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Label {
@@ -287,6 +296,117 @@ pub struct Element<M> {
     pub(crate) over: bool,
 }
 
+impl<M: 'static> Element<M> {
+    /// The same element, its messages turned into another window's by `f`:
+    /// parts built for one program shown in another's (an app's own rows in
+    /// its settings window, `prefs`).
+    pub fn map<N: 'static>(self, f: impl Fn(M) -> N + 'static) -> Element<N> {
+        let f: std::rc::Rc<dyn Fn(M) -> N> = std::rc::Rc::new(f);
+        self.map_rc(&f)
+    }
+
+    fn map_rc<N: 'static>(self, f: &std::rc::Rc<dyn Fn(M) -> N>) -> Element<N> {
+        let one = |m: Option<M>| m.map(|m| f(m));
+        let boxed = |e: Box<Element<M>>| Box::new(e.map_rc(f));
+        let all = |v: Vec<Element<M>>| v.into_iter().map(|e| e.map_rc(f)).collect::<Vec<_>>();
+        let kind = match self.kind {
+            Kind::Space => Kind::Space,
+            Kind::Rule { color, thickness } => Kind::Rule { color, thickness },
+            Kind::Label(l) => Kind::Label(l),
+            Kind::Panel { child, padding, fill, edge, radius, align_x, align_y, clip } => {
+                Kind::Panel { child: boxed(child), padding, fill, edge, radius, align_x, align_y, clip }
+            }
+            Kind::Button { child, padding, on_press, look, on_drag } => {
+                Kind::Button { child: boxed(child), padding, on_press: one(on_press), look, on_drag: one(on_drag) }
+            }
+            Kind::Row { children, spacing, align, wrap } => Kind::Row { children: all(children), spacing, align, wrap },
+            Kind::Column { children, spacing, align } => Kind::Column { children: all(children), spacing, align },
+            Kind::Stack { children } => Kind::Stack { children: all(children) },
+            Kind::Switch { on, on_toggle } => Kind::Switch {
+                on,
+                on_toggle: on_toggle.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |b| f(g(b))) as Box<dyn Fn(bool) -> N>
+                }),
+            },
+            Kind::Slider { min, max, step, value, marks, stops, colors, on_change, on_release } => Kind::Slider {
+                min,
+                max,
+                step,
+                value,
+                marks,
+                stops,
+                colors,
+                on_change: on_change.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |v| f(g(v))) as Box<dyn Fn(f32) -> N>
+                }),
+                on_release: one(on_release),
+            },
+            Kind::Field { value, placeholder, secret, autofocus, on_input, on_submit, bare, search } => Kind::Field {
+                value,
+                placeholder,
+                secret,
+                autofocus,
+                on_input: on_input.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |t| f(g(t))) as Box<dyn Fn(String) -> N>
+                }),
+                on_submit: one(on_submit),
+                bare,
+                search,
+            },
+            Kind::Choice { options, selected, placeholder, on_select } => Kind::Choice {
+                options,
+                selected,
+                placeholder,
+                on_select: on_select.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |i| f(g(i))) as Box<dyn Fn(usize) -> N>
+                }),
+            },
+            Kind::Scroll { child } => Kind::Scroll { child: boxed(child) },
+            Kind::Grid { count, fit, gap, build, after } => {
+                let f2 = f.clone();
+                Kind::Grid {
+                    count,
+                    fit,
+                    gap,
+                    build: std::rc::Rc::new(move |i, w| build(i, w).map_rc(&f2)),
+                    after: after.map(|(i, h, e)| (i, h, boxed(e))),
+                }
+            }
+            Kind::Picture { image, fit, radius, opacity } => Kind::Picture { image, fit, radius, opacity },
+            Kind::Drawing { draw, on_touch, cursor } => Kind::Drawing {
+                draw,
+                on_touch: on_touch.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |t| g(t).map(|m| f(m))) as OnTouch<N>
+                }),
+                cursor,
+            },
+            Kind::Web { view } => Kind::Web { view },
+            Kind::Area { doc, on_change, autofocus } => Kind::Area { doc, on_change: one(on_change), autofocus },
+        };
+        Element {
+            kind,
+            width: self.width,
+            height: self.height,
+            max_width: self.max_width,
+            key: self.key,
+            name: self.name,
+            value: self.value,
+            reveal: self.reveal,
+            hover_only: self.hover_only,
+            pointer: self.pointer,
+            on_menu: one(self.on_menu),
+            fade: self.fade,
+            blur: self.blur,
+            over: self.over,
+        }
+    }
+}
+
 impl<M> Element<M> {
     pub(crate) fn new(kind: Kind<M>, width: Length, height: Length) -> Element<M> {
         Element {
@@ -405,7 +525,8 @@ impl<M> Element<M> {
 
     pub fn weight(mut self, weight: Weight) -> Self {
         if let Some(l) = self.label_mut() {
-            l.weight = weight;
+            // Monospace stays monospace whatever its weight.
+            l.weight = (l.weight & MONO) | (weight & !MONO);
         }
         self
     }
@@ -421,9 +542,6 @@ impl<M> Element<M> {
         self
     }
 
-    /// A field with no ground, shade or border of its own: the program frames
-    /// it, with what belongs inside (Navigate's address field, the zoom and
-    /// the star in the same frame). Its text, caret and selection as any.
     /// A field to search with: a magnifying glass at its start, so it reads
     /// as a place to type what to look for before it has the keyboard (a
     /// plain field with gray words in it read as a label).
@@ -434,6 +552,9 @@ impl<M> Element<M> {
         self
     }
 
+    /// A field with no ground, shade or border of its own: the program frames
+    /// it, with what belongs inside (Navigate's address field, the zoom and
+    /// the star in the same frame). Its text, caret and selection as any.
     pub fn bare(mut self) -> Self {
         if let Kind::Field { bare, .. } = &mut self.kind {
             *bare = true;
@@ -442,6 +563,15 @@ impl<M> Element<M> {
     }
 
     /// A label in the theme's color for text that explains.
+    /// A label in the theme's monospace family, for data read as data: a
+    /// path, a time code, a count, a tag's stored name.
+    pub fn mono(mut self) -> Self {
+        if let Some(l) = self.label_mut() {
+            l.weight |= MONO;
+        }
+        self
+    }
+
     pub fn dim(mut self) -> Self {
         if let Some(l) = self.label_mut() {
             l.dim = true;
@@ -967,5 +1097,35 @@ impl<M> Element<M> {
             _ => {}
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Inner {
+        Go,
+        Typed(String),
+        On(bool),
+    }
+
+    #[test]
+    fn messages_inside_come_out_as_the_other_windows() {
+        let e: Element<Inner> = column(vec![
+            button(label("Go")).on_press(Inner::Go),
+            panel(row(vec![field("", Inner::Typed), switch(false, Inner::On)])).into(),
+        ]);
+        let mapped: Element<String> = e.map(|m| format!("{m:?}"));
+        let Kind::Column { children, .. } = mapped.kind else { panic!("a column still") };
+        let Kind::Button { on_press, .. } = &children[0].kind else { panic!() };
+        assert_eq!(on_press.as_deref(), Some("Go"));
+        let Kind::Panel { child, .. } = &children[1].kind else { panic!() };
+        let Kind::Row { children: inner, .. } = &child.kind else { panic!() };
+        let Kind::Field { on_input: Some(f), .. } = &inner[0].kind else { panic!() };
+        assert_eq!(f("abc".into()), "Typed(\"abc\")");
+        let Kind::Switch { on_toggle: Some(t), .. } = &inner[1].kind else { panic!() };
+        assert_eq!(t(true), "On(true)");
     }
 }

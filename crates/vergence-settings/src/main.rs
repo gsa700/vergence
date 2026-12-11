@@ -104,8 +104,8 @@ use vergence_widgets::{
     field, label, panel, parse_hex, picture, row, rule, scroll, slider, space, switch, vrule,
 };
 
-/// The accent where the user names none: the settings app's own blue.
-const DEFAULT_ACCENT: Color = Color::rgb(0x3b, 0x82, 0xf6);
+/// The accent where the user names none: the desktop's, as every app has it.
+const DEFAULT_ACCENT: Color = Color::rgb(vergence_look::ACCENT.0, vergence_look::ACCENT.1, vergence_look::ACCENT.2);
 const WHITE: Color = Color::rgb(255, 255, 255);
 /// The sidebar's width, in points.
 const SIDEBAR_W: f32 = 210.0;

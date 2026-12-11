@@ -93,6 +93,10 @@ pub trait Host {
     fn gpu_frame(&mut self, frame: GpuFrame);
     /// The pointer's shape, by its CSS name ("pointer", "text", ...).
     fn cursor(&mut self, name: &str);
+    /// A plain page in place of the last one's picture, `width` by `height`
+    /// pixels: a new page has committed but not drawn (blank_late). Not the
+    /// new page's first frame: whoever waits for that waits on.
+    fn blank(&mut self, _width: u32, _height: u32) {}
 }
 
 struct Types {
@@ -111,7 +115,18 @@ pub(crate) struct Slot {
     host: Box<dyn Host>,
     pending: GPointer,
     shown: GPointer,
+    /// The size of WebKit's last frame (the view's, in pixels).
+    size: (u32, u32),
+    /// Counts the commits; blank_late's timer knows its own by it.
+    commits: u32,
+    /// WebKit has drawn since the last commit.
+    drawn: bool,
 }
+
+/// How long the last page's picture may stand once a new page has committed
+/// without drawing (the "previous website"): long enough that a quick page
+/// replaces it with no flash between, as other browsers hold it.
+pub const BLANK_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
 
 thread_local! {
     /// The views, by their WPE view's address.
@@ -492,6 +507,8 @@ unsafe extern "C" fn view_render_buffer(
                 damage,
             };
             return with_slot(view, |slot| {
+                slot.drawn = true;
+                slot.size = (frame.width, frame.height);
                 slot.host.gpu_frame(frame);
                 hold(slot, buffer);
             })
@@ -511,6 +528,8 @@ unsafe extern "C" fn view_render_buffer(
         let frame =
             Frame { pixels: std::slice::from_raw_parts(data, len), width: w as u32, height: h as u32, stride, damage };
         with_slot(view, |slot| {
+            slot.drawn = true;
+            slot.size = (frame.width, frame.height);
             slot.host.frame(frame);
             hold(slot, buffer);
         })
@@ -609,6 +628,42 @@ fn memory_context() -> GPointer {
     }
 }
 
+/// WebKit's caches sized for a web browser (WEBKIT_CACHE_MODEL_WEB_BROWSER):
+/// pages kept for Back and resources in memory and on disk, as a browser
+/// wants. WebKit's default for a new context already, set so it is not left
+/// to a default.
+fn browser_cache(context: GPointer) {
+    const WEB_BROWSER: c_uint = 1;
+    let o = &lib().optional;
+    let (Some(default), Some(get), Some(set)) =
+        (o.webkit_web_context_get_default, o.webkit_web_context_get_cache_model, o.webkit_web_context_set_cache_model)
+    else {
+        return;
+    };
+    // SAFETY: our context, or WebKit's default one, alive for the process.
+    unsafe {
+        let context = if context.is_null() { default() } else { context };
+        if context.is_null() {
+            return;
+        }
+        debug(&format!("cache model was {}, now {WEB_BROWSER} (web browser)", get(context)));
+        set(context, WEB_BROWSER);
+    }
+}
+
+/// Looks up `host`'s address ahead of a visit, into WebKit's own cache.
+pub fn prefetch_dns(host: &str) {
+    let Some(prefetch) = lib().optional.webkit_network_session_prefetch_dns else { return };
+    let Ok(h) = CString::new(host) else { return };
+    // SAFETY: WebKit's default session, alive for the process; a C string.
+    unsafe {
+        let session = (lib().webkit_network_session_get_default)();
+        if !session.is_null() {
+            prefetch(session, h.as_ptr());
+        }
+    }
+}
+
 impl Platform {
     pub fn new() -> Result<Platform, String> {
         if LIB.get().is_none() {
@@ -635,7 +690,9 @@ impl Platform {
             unsafe { set(display, wpe_enum::AVAILABLE_INPUT_DEVICE_MOUSE | wpe_enum::AVAILABLE_INPUT_DEVICE_KEYBOARD) };
         }
         crate::page::watch_downloads();
-        Ok(Platform { display, context: memory_context() })
+        let context = memory_context();
+        browser_cache(context);
+        Ok(Platform { display, context })
     }
 
     /// A web view on our display, smooth scrolling off,
@@ -718,7 +775,14 @@ impl Platform {
         VIEWS.with(|v| {
             v.borrow_mut().insert(
                 view.wpe_view() as usize,
-                Slot { host, pending: std::ptr::null_mut(), shown: std::ptr::null_mut() },
+                Slot {
+                    host,
+                    pending: std::ptr::null_mut(),
+                    shown: std::ptr::null_mut(),
+                    size: (0, 0),
+                    commits: 0,
+                    drawn: true,
+                },
             )
         });
         view
@@ -755,6 +819,42 @@ fn set_feature(web: GPointer, identifier: &str, on: bool) {
         }
         unref(list);
     }
+}
+
+/// A new page committed in WPE view `view`: unless it draws within
+/// BLANK_AFTER, the last page's picture gives way to a plain page.
+pub(crate) fn committed(view: GPointer) {
+    let Some(commits) = with_slot(view, |slot| {
+        slot.commits = slot.commits.wrapping_add(1);
+        slot.drawn = false;
+        slot.commits
+    }) else {
+        return;
+    };
+    unsafe extern "C" fn due(data: GPointer) -> Gboolean {
+        // SAFETY: the pair boxed below, alive until `free`.
+        let &(view, commits) = unsafe { &*(data as *const (usize, u32)) };
+        // The view by its address, never dereferenced: gone (or another in
+        // its place, whose count differs), nothing is done.
+        let size = with_slot(view as GPointer, |slot| {
+            (slot.commits == commits && !slot.drawn && slot.size.0 > 0).then(|| {
+                slot.drawn = true;
+                slot.size
+            })
+        });
+        if let Some(Some((w, h))) = size {
+            debug(&format!("blank view {view:#x}: no frame {} ms after commit", BLANK_AFTER.as_millis()));
+            with_slot(view as GPointer, |slot| slot.host.blank(w, h));
+        }
+        0
+    }
+    unsafe extern "C" fn free(data: GPointer) {
+        // SAFETY: the box made below, freed once.
+        drop(unsafe { Box::from_raw(data as *mut (usize, u32)) });
+    }
+    let data = Box::into_raw(Box::new((view as usize, commits))) as GPointer;
+    // SAFETY: a timer on this thread's main loop; `free` lets the pair go.
+    unsafe { (lib().g_timeout_add_full)(0, BLANK_AFTER.as_millis() as c_uint, due, data, free) };
 }
 
 /// The view is going: its host and the frames held for it are let go.

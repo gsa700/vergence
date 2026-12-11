@@ -274,3 +274,57 @@ sleep = 10
         assert_eq!(base["a"]["d"].as_integer(), Some(4));
     }
 }
+
+/// Writes `bytes` to `path`, readable by its owner only, the way every
+/// program keeps what is the person's (state, settings, lists, caches): the
+/// folders it makes are 0700, the file 0600, written beside and moved into
+/// place, so a power cut leaves the old or the new and nobody else can read
+/// it whichever program made the folder first. One way for all, so no
+/// program hand-rolls its own and forgets the modes.
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    // Beside it under a name of its own per write (two threads may write the
+    // same file at once), made new: never an existing file or a link someone
+    // left there.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.{n}.part", std::process::id()));
+    let beside = path.with_file_name(name);
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&beside)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&beside, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written
+}
+
+#[cfg(test)]
+mod write_private_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn owner_only_folders_and_file_replaced_whole() {
+        let dir = std::env::temp_dir().join(format!("vergence-config-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("state/vergence/list");
+        super::write_private(&file, b"one\n").unwrap();
+        super::write_private(&file, b"two\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"two\n");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(&dir.join("state/vergence")), 0o700);
+        assert_eq!(mode(&dir.join("state")), 0o700);
+        let left = std::fs::read_dir(dir.join("state/vergence")).unwrap().count();
+        assert_eq!(left, 1, "only the file itself, nothing written beside it left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

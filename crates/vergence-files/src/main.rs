@@ -188,7 +188,7 @@ fn lone_shared() -> SharedRef {
 }
 
 /// The sidebar's width unless pulled, and how narrow and wide it may be.
-const SIDE_W: f32 = 184.0;
+const SIDE_W: f32 = 250.0;
 const SIDE_MIN: f32 = 140.0;
 const SIDE_MAX: f32 = 400.0;
 
@@ -226,15 +226,14 @@ struct Viewer {
     drop_on: Option<usize>,
     side_drop_on: Option<usize>,
     side_scroll: f32,
-    /// The sidebar's width (`[files] sidebar-width`), the divider's place as
-    /// drawn, and a pull on it: where it began (window points) and the width then.
+    /// The sidebar's width (`[files] sidebar-width`), and a pull on the
+    /// divider beside it (the toolkit's).
     side_w: f32,
     /// The server's drive lists seen (files::drives_seen): a new one redraws the sidebar.
     drives_seen: u64,
     /// The drives as last seen, to know which went away.
     drives_last: Vec<PathBuf>,
-    divider_rect: Rc<Cell<Rect>>,
-    side_pull: Option<(f32, f32)>,
+    side_pull: vergence_widgets::Pull,
     side_target: Option<sidebar::Line>,
     /// Each folder's disk's free space (`df -kP`, read apart), and what was asked.
     free: Arc<Mutex<std::collections::HashMap<PathBuf, Option<u64>>>>,
@@ -327,7 +326,7 @@ enum Msg {
     SideEject(usize),
     SideFold(sidebar::Section),
     /// The line between the sidebar and the folder pulled (its touch).
-    SideGrip(vergence_widgets::Touch),
+    SideDivide(vergence_widgets::Divide),
     Click(usize),
     Sort(SortBy),
     Narrow(String),
@@ -464,8 +463,7 @@ impl Viewer {
                 .map_or(SIDE_W, |w| w.clamp(SIDE_MIN, SIDE_MAX)),
             drives_seen: 0,
             drives_last: Vec::new(),
-            divider_rect: Rc::new(Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0))),
-            side_pull: None,
+            side_pull: vergence_widgets::Pull::default(),
             side_target: None,
             free: Arc::default(),
             free_asked: RefCell::new(std::collections::HashSet::new()),
@@ -766,22 +764,17 @@ impl Program for Viewer {
                 self.side_target = self.side_lines().get(i).cloned();
                 return self.run(cmd::SIDE_EJECT, window);
             }
-            Msg::SideGrip(touch) => {
-                use vergence_widgets::Touch;
-                // In window points (the line moves as it is pulled).
-                let at = self.divider_rect.get().x;
-                match touch {
-                    Touch::Press { x, .. } => self.side_pull = Some((at + x, self.side_w)),
-                    Touch::Move { x, pressed: true, .. } => {
-                        if let Some((x0, w0)) = self.side_pull {
-                            self.side_w = (w0 + (at + x - x0)).clamp(SIDE_MIN, SIDE_MAX).round();
-                        }
+            Msg::SideDivide(e) => {
+                use vergence_widgets::Pulled;
+                let save = |w: f32| (w != SIDE_W).then(|| format!("{w:.0}"));
+                match self.side_pull.apply(e, self.side_w, SIDE_MIN, SIDE_MAX) {
+                    Pulled::To(w) => self.side_w = w,
+                    Pulled::Done(w) => self.write_key("sidebar-width", save(w).as_deref()),
+                    Pulled::Reset => {
+                        self.side_w = SIDE_W;
+                        self.write_key("sidebar-width", None);
                     }
-                    Touch::Release { .. } | Touch::Leave if self.side_pull.take().is_some() => {
-                        let w = format!("{:.0}", self.side_w);
-                        self.write_key("sidebar-width", (self.side_w != SIDE_W).then_some(w.as_str()));
-                    }
-                    _ => {}
+                    Pulled::Nothing => {}
                 }
             }
             Msg::SideFold(sec) => {

@@ -110,20 +110,8 @@ pub fn parse(text: &str) -> Vec<Snap> {
 
 /// Writes what is kept, replacing what was (beside it, then moved).
 pub fn save(windows: &[Snap]) {
-    use std::os::unix::fs::OpenOptionsExt;
     let Some(p) = path() else { return };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = p.with_extension("part");
-    let ok =
-        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(text(windows).as_bytes())
-        });
-    if ok.is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
-    }
+    let _ = vergence_config::write_private(&p, text(windows).as_bytes());
 }
 
 /// What was kept, read back; documents no longer there left out.

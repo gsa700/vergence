@@ -34,12 +34,15 @@
 //! those above for its widgets.
 
 pub mod about;
+pub mod ask;
 pub mod chart;
+pub mod divider;
 pub mod edit;
 mod element;
 pub mod filedialog;
 pub mod files;
 mod layout;
+pub mod marks;
 pub mod motion;
 pub mod prefs;
 pub mod session;
@@ -48,19 +51,22 @@ mod theme;
 pub mod toolbar;
 mod ui;
 pub mod web;
+pub mod words;
 
 use std::io;
 use std::time::Instant;
 
+pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
     Align, ButtonLook, Element, Fit, Length, Padding, SliderColors, Touch, Weight, button, checkbox, choice, column,
     drawing, field, grid, label, panel, picture, radio, row, rule, scroll, slider, space, stack, switch, vrule,
     web_view,
 };
 pub use layout::{Id, Line, Measure};
+pub use marks::{Chip, chip, key_cap};
 pub use textarea::{AreaOptions, CODE_SPACING, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
-pub use ui::{Meaning, Response, Ui};
+pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui};
 pub use vergence_ui::{Frame, Input, Waker, Window};
 pub use web::{
     BlockedReport, Bookmarks, Facts, FrameChoice, History, Imported, PageCert, PageChoice, PageColor, Protection,
@@ -85,9 +91,12 @@ pub trait Program {
         vergence_protocol::bus::OLDEST_SERVER
     }
 
-    /// The look to draw with. Asked each time the tree is built.
+    /// The look to draw with. Asked each time the tree is built. By default
+    /// the desktop's (light or dark, accent, contrast), with the app's own
+    /// choices in its section `[<app_id>]`: an app overrides it only to add
+    /// to that, never to start from a look of its own.
     fn theme(&self) -> Theme {
-        Theme::default()
+        Theme::from_desktop(&desktop_text(), false, &format!("[{}]", self.app_id()))
     }
 
     /// What the window holds, from the program's state.
@@ -314,12 +323,24 @@ pub trait Program {
 pub struct FontsMeasure<'a> {
     pub fonts: &'a mut Fonts,
     pub family: &'a str,
+    /// For labels marked monospace ([`Element::mono`]).
+    pub mono: &'a str,
 }
 
 impl FontsMeasure<'_> {
     fn face(&mut self, weight: Weight) -> Option<FaceId> {
-        self.fonts.face(self.family, weight, false).or_else(|| self.fonts.face("sans-serif", weight, false))
+        face_for(self.fonts, self.family, self.mono, weight)
     }
+}
+
+/// The face for a label's weight, in the theme's family or, with the
+/// monospace mark in the weight, its monospace family.
+pub(crate) fn face_for(fonts: &mut Fonts, family: &str, mono: &str, weight: Weight) -> Option<FaceId> {
+    if weight & element::MONO != 0 {
+        let w = weight & !element::MONO;
+        return fonts.face(mono, w, false).or_else(|| fonts.face("monospace", w, false));
+    }
+    fonts.face(family, weight, false).or_else(|| fonts.face("sans-serif", weight, false))
 }
 
 impl Measure for FontsMeasure<'_> {
@@ -623,6 +644,7 @@ impl<P: Program> vergence_ui::App for Host<P> {
     }
 
     fn desktop_changed(&mut self, window: &mut Window) {
+        reread_desktop();
         self.program.desktop_changed(window);
         // The theme read again and the view built with it.
         self.stale = true;
@@ -892,7 +914,7 @@ impl<P: Program> Host<P> {
             }
             let root = self.program.view(&self.theme);
             {
-                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font };
+                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font, mono: &self.theme.mono };
                 self.ui.layout(root, frame.width, frame.height, &mut measure, self.theme.text_size);
             }
             // Focus moved in that layout (a field that asked for it): the
@@ -900,7 +922,7 @@ impl<P: Program> Host<P> {
             // for it is in this frame, not the next.
             if self.tell_focus() {
                 let root = self.program.view(&self.theme);
-                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font };
+                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font, mono: &self.theme.mono };
                 self.ui.layout(root, frame.width, frame.height, &mut measure, self.theme.text_size);
             }
             self.ui.set_under_bar(self.theme.top);
@@ -1013,3 +1035,18 @@ pub fn run<P: Program>(program: P, size: (u32, u32)) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// desktop.toml as in effect (the shipped defaults under the person's own),
+/// read once and again when the desktop says the settings changed: the
+/// default `Program::theme` is asked at every build of the tree.
+static DESKTOP: std::sync::Mutex<Option<std::sync::Arc<str>>> = std::sync::Mutex::new(None);
+
+/// The desktop's settings text, as the toolkit last read it.
+pub fn desktop_text() -> std::sync::Arc<str> {
+    let mut held = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    held.get_or_insert_with(|| vergence_config::effective_text_with(prefs::desktop_path().as_deref()).into()).clone()
+}
+
+fn reread_desktop() {
+    *DESKTOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}

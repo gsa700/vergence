@@ -196,6 +196,13 @@ optional_calls! {
     // limit (navigate memory milestone 1); given to a web context of ours,
     // the property being construct-only.
     webkit_web_context_get_type: unsafe extern "C" fn() -> GType;
+    // The cache model (set to a web browser's), and looking up a site's
+    // address ahead of a visit (toolbar bookmarks; a hovered link where
+    // Protection is off).
+    webkit_web_context_get_default: unsafe extern "C" fn() -> GPointer;
+    webkit_web_context_get_cache_model: unsafe extern "C" fn(GPointer) -> c_uint;
+    webkit_web_context_set_cache_model: unsafe extern "C" fn(GPointer, c_uint);
+    webkit_network_session_prefetch_dns: unsafe extern "C" fn(GPointer, *const c_char);
     webkit_memory_pressure_settings_new: unsafe extern "C" fn() -> GPointer;
     webkit_memory_pressure_settings_free: unsafe extern "C" fn(GPointer);
     webkit_memory_pressure_settings_set_memory_limit: unsafe extern "C" fn(GPointer, c_uint);
@@ -339,6 +346,8 @@ calls! {
         Option<AsyncReady>,
         GPointer,
     );
+    // A script's answer read back (the debug trace's page timing).
+    webkit_web_view_evaluate_javascript_finish: unsafe extern "C" fn(GPointer, GPointer, *mut *mut GError) -> GPointer;
     webkit_web_view_stop_loading: unsafe extern "C" fn(GPointer);
     webkit_web_view_load_html: unsafe extern "C" fn(GPointer, *const c_char, *const c_char);
     webkit_web_view_set_zoom_level: unsafe extern "C" fn(GPointer, f64);

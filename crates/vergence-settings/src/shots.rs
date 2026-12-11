@@ -61,13 +61,9 @@ pub fn read_grants() -> Vec<(String, String)> {
 }
 
 fn write_grants(g: &[(String, String)]) {
-    use std::os::unix::fs::OpenOptionsExt;
     let Some(p) = grants_path() else { return };
     let text: String = g.iter().map(|(p, n)| format!("allow\t{p}\t{n}\n")).collect();
-    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p) {
-        use std::io::Write;
-        let _ = f.write_all(text.as_bytes());
-    }
+    let _ = vergence_config::write_private(&p, text.as_bytes());
 }
 
 impl App {

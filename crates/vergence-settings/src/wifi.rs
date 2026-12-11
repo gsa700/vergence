@@ -96,6 +96,8 @@ pub enum WifiMsg {
     Join,
     Cancel,
     Forget(u32),
+    /// Leave the network in use and join none, Wi-Fi left on.
+    Disconnect,
     /// Join a known network by itself, or only when chosen.
     Auto(u32, bool),
     /// The card's power saving (desktop.toml `[network] wifi-power-save`; the server applies it).
@@ -170,13 +172,13 @@ fn bars_mark<M: 'static>(n: u8) -> Element<M> {
     .height(Length::Fixed(16.0))
 }
 
-/// The color a signal's strength wears: green when good, amber when fair,
-/// red when weak (the system colors macOS and iOS use for the same).
-fn strength_color(bars: u8) -> Color {
+/// The color a signal's strength wears: the theme's green when good,
+/// orange when fair, red when weak.
+fn strength_color(bars: u8, t: &Theme) -> Color {
     match bars {
-        3..=4 => Color::rgb(0x30, 0xb0, 0x4f),
-        2 => Color::rgb(0xf0, 0x9a, 0x0a),
-        _ => Color::rgb(0xe5, 0x3e, 0x35),
+        3..=4 => t.green,
+        2 => t.orange,
+        _ => t.red,
     }
 }
 
@@ -184,7 +186,7 @@ fn strength_color(bars: u8) -> Color {
 fn bars_colored<M: 'static>(n: u8) -> Element<M> {
     drawing(move |scene: &mut Scene, _: &mut Fonts, r: Rect, t: &Theme| {
         let (x0, base) = (r.x + (r.w - 18.0) / 2.0, r.y + r.h / 2.0 + 6.0);
-        let on = strength_color(n);
+        let on = strength_color(n, t);
         for i in 0..4u8 {
             let h = 3.0 + i as f32 * 3.0;
             let c = if i < n { on } else { Color::rgba(t.dim.r, t.dim.g, t.dim.b, 90) };
@@ -209,7 +211,7 @@ fn signal_chart<M: 'static>(samples: Vec<i32>) -> Element<M> {
         if samples.len() < 2 {
             return;
         }
-        let color = strength_color(wpa::bars(*samples.last().unwrap_or(&-90)));
+        let color = strength_color(wpa::bars(*samples.last().unwrap_or(&-90)), t);
         let step = r.w / (HISTORY - 1) as f32;
         // The newest at the right edge.
         let x0 = r.x + r.w - step * (samples.len() - 1) as f32;
@@ -568,6 +570,17 @@ impl App {
                 }
                 self.wifi_read();
             }
+            WifiMsg::Disconnect => {
+                if let Some(c) = self.wifi_client() {
+                    let name = self.wifi.status.ssid.clone().unwrap_or_default();
+                    self.wifi.joining = None;
+                    self.wifi.said = match c.leave() {
+                        Ok(_) => format!("Left {name}."),
+                        Err(e) => format!("Can't leave {name}: {e}"),
+                    };
+                }
+                self.wifi_read();
+            }
             WifiMsg::Forget(id) => {
                 if let Some(c) = self.wifi_client() {
                     let name = self.wifi.known.iter().find(|k| k.id == id).map(|k| k.ssid.clone()).unwrap_or_default();
@@ -618,6 +631,10 @@ impl App {
             if self.wifi_setting() == 2 { "Off: a network cable is connected.".to_string() } else { "Off.".to_string() }
         } else if w.status.connected() {
             format!("Connected to {}.", w.status.ssid.clone().unwrap_or_default())
+        } else if w.status.state == "DISCONNECTED" || w.status.state == "INACTIVE" {
+            // Left (Disconnect), or nothing known in range: either way the
+            // list below is where to go next.
+            "Not connected. Choose a network below to join one.".to_string()
         } else {
             format!("{}.", state_words(&w.status.state))
         };
@@ -632,7 +649,13 @@ impl App {
                 .and_then(wpa::band_channel)
                 .map(|(b, ch)| format!("In use. {b}, channel {ch}."))
                 .unwrap_or_else(|| "In use.".into());
-            top.push(setting(&w.status.ssid.clone().unwrap_or_default(), &band, bars_colored(n)));
+            let ssid = w.status.ssid.clone().unwrap_or_default();
+            // Leaves it for now (Wi-Fi stays on, joined to nothing); Forget and
+            // "Join automatically" below are the lasting choices.
+            let leave = button(label("Disconnect").size(12.0))
+                .on_press(Message::Wifi(WifiMsg::Disconnect))
+                .name(&format!("Disconnect from {ssid}"));
+            top.push(setting(&ssid, &band, row(vec![bars_colored(n), leave]).spacing(12.0).align(Align::Center)));
             let value = |t: String| label(t).dim();
             // Signal and Speed always there while connected (a dash until read),
             // so the rows never move under the pointer.
@@ -730,7 +753,11 @@ impl App {
                 };
                 let detail = if known { format!("{lock}, known") } else { lock.to_string() };
                 let action: Element<Message> = if current {
-                    label("Connected").dim()
+                    vergence_widgets::chip(
+                        &vergence_widgets::Program::theme(self),
+                        "Connected",
+                        vergence_widgets::Chip::Good,
+                    )
                 } else {
                     button(label("Join").size(12.0))
                         .padding(Padding::hv(4.0, 12.0))

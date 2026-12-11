@@ -80,18 +80,12 @@ fn read_places() -> Vec<(String, i32, i32, String)> {
 
 fn write_places(all: &[(String, i32, i32, String)]) {
     let Some(p) = places_path() else { return };
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
     let text: String = all
         .iter()
         .filter(|(_, _, _, n)| !n.contains(['\t', '\n']))
         .map(|(s, c, r, n)| format!("{s}\t{c}\t{r}\t{n}\n"))
         .collect();
-    let tmp = p.with_extension("new");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
-    }
+    let _ = vergence_config::write_private(&p, text.as_bytes());
 }
 
 /// Cells for names: the placed keep theirs (if inside the grid and free),

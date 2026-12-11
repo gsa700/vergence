@@ -151,7 +151,7 @@ if [ -n "$uninstall" ]; then
     rm -f "$fonts"/InterVariable*.ttf "$fonts"/JetBrainsMono-Variable*.ttf "$fonts"/Liberation*.ttf "$fonts"/Inter-OFL.txt "$fonts"/JetBrainsMono-OFL.txt "$fonts"/Liberation-OFL.txt
     rm -rf "$ownicons" "$cursortheme" "$backgrounds" "$previews" "$syntax"
     rm -f "$defaults/desktop.toml"; rmdir "$defaults" 2>/dev/null || true
-    rm -f "$destdir$prefix/share/vergence/zshrc" "$destdir$prefix/share/vergence/bashrc"
+    rm -f "$destdir$prefix/share/vergence/zshrc" "$destdir$prefix/share/vergence/bashrc" "$destdir$prefix/share/vergence/version"
     rmdir "$words" "$fonts" "$destdir$prefix/share/vergence" 2>/dev/null || true
     rmdir "$libexec" 2>/dev/null || true
     rmdir "$docs" 2>/dev/null || true
@@ -252,6 +252,12 @@ for f in "$root"/data/fonts/*; do install -m 644 "$f" "$fonts/"; done
 # Languages described in files (vergence-syntax rules.rs, docs/syntax-files.md).
 mkdir -p "$syntax"
 for f in "$root"/data/syntax/*.toml; do install -m 644 "$f" "$syntax/"; done
+# Vergence's version, which every About reads (never written into an app):
+# the package's (VERGENCE_VERSION, a lab build's 0.6.1preN), else the
+# workspace's.
+version=${VERGENCE_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -1)}
+mkdir -p "$destdir$prefix/share/vergence"
+printf '%s\n' "$version" > "$destdir$prefix/share/vergence/version" && chmod 644 "$destdir$prefix/share/vergence/version"
 # Every account's defaults (read under /etc's and each person's own) and the
 # wallpapers they name; the prefix written in, so the default picture is found.
 mkdir -p "$defaults" "$backgrounds"

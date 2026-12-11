@@ -529,16 +529,7 @@ pub fn host_of(uri: &str) -> String {
 /// say where the person browses), synced, then put in its place (a power
 /// cut never leaves it half written or empty).
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("new");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)
+    vergence_config::write_private(path, bytes)
 }
 
 /// What is known of a list's copy (kept beside it as `<id>.meta`).

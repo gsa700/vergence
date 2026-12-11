@@ -171,8 +171,12 @@ fn load(path: PathBuf, id: u32, shared: &Shared, waker: Option<Waker>) {
                 }
                 Err(e) => Loaded::Problem {
                     why: format!(
-                        "“{}” could not be shown: {e}",
-                        path.file_name().unwrap_or_default().to_string_lossy()
+                        "“{}” could not be shown. {}",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        match &e {
+                            vergence_decode::Error::Io(io) => vergence_widgets::words::io_problem(io),
+                            other => other.to_string(),
+                        }
                     ),
                     elsewhere: !matches!(e, vergence_decode::Error::Io(_)),
                 },
@@ -197,7 +201,10 @@ fn load(path: PathBuf, id: u32, shared: &Shared, waker: Option<Waker>) {
                         }
                     }
                 }
-                Err(e) => Loaded::Problem { why: format!("It could not be read: {e}"), elsewhere: false },
+                Err(e) => Loaded::Problem {
+                    why: format!("It could not be read. {}", vergence_widgets::words::io_problem(&e)),
+                    elsewhere: false,
+                },
             }
         } else if mime == vergence_types::FOLDER {
             Loaded::Problem { why: "This is a folder.".into(), elsewhere: true }
