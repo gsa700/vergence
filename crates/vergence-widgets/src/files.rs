@@ -180,6 +180,23 @@ pub fn group_key(e: &Entry, by: GroupBy, now: SystemTime) -> (i64, String) {
     }
 }
 
+/// A gray that darkens a light ground and lightens a dark one alike.
+const STRIPE: Color = Color { r: 128, g: 128, b: 128, a: 18 };
+
+/// The ground of a row in a list: the picked one in the Selected look,
+/// every other one striped where the list is, the rest plain. The file
+/// lists' rows and every other list with columns (System Monitor's
+/// processes) use it, so their rows are one look.
+pub fn row_look(picked: bool, striped: bool) -> ButtonLook {
+    if picked {
+        ButtonLook::Selected
+    } else if striped {
+        ButtonLook::Custom { fill: Some(STRIPE), edge: None, radius: 6.0 }
+    } else {
+        ButtonLook::Plain
+    }
+}
+
 /// How the list looks (files milestone 2): row size, the columns' widths
 /// (as [`COLUMNS`]), whether the Kind column shows, striped rows, and the
 /// entries grouped by their family under headings.
@@ -606,8 +623,6 @@ pub fn list<M: Clone + 'static>(
     let head = panel(row(head_items).spacing(0.0).align(Align::Center).width(Length::FILL))
         .padding(Padding::hv(0.0, PAD))
         .width(Length::FILL);
-    // A gray that darkens a light ground and lightens a dark one alike.
-    const STRIPE: Color = Color { r: 128, g: 128, b: 128, a: 18 };
     let mut rows = Vec::with_capacity(v.entries.len() + 8);
     let mut odd = false;
     let mut group: Option<i64> = None;
@@ -666,13 +681,7 @@ pub fn list<M: Clone + 'static>(
             cells.push(f(k, e).width(Length::Fixed(w)));
         }
         let chosen = (v.chosen)(k, e) || v.drop_on == Some(k);
-        let ground = if chosen {
-            ButtonLook::Selected
-        } else if look.stripes && odd {
-            ButtonLook::Custom { fill: Some(STRIPE), edge: None, radius: 6.0 }
-        } else {
-            ButtonLook::Plain
-        };
+        let ground = row_look(chosen, look.stripes && odd);
         let mut b = button(row(cells).spacing(0.0).align(Align::Center).width(Length::FILL))
             .look(ground)
             .padding(Padding::hv(0.0, PAD))

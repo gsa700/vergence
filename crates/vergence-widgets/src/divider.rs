@@ -19,7 +19,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use vergence_scene::{Color, Rect};
+use vergence_scene::{Color, Rect, Scene};
 
 use crate::element::{Element, Length, Touch, drawing};
 
@@ -102,6 +102,51 @@ thread_local! {
     static LAST_PRESS: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+/// The line's colors in a theme: the line, and its grip.
+pub fn colors(t: &crate::Theme) -> (Color, Color) {
+    let line = if t.high_contrast { t.text } else { t.line };
+    (line, Color { a: if t.high_contrast { 200 } else { 70 }, ..t.text })
+}
+
+/// The line and its grip, drawn across the middle of `r` (the divider's
+/// place, [`THICKNESS`] across). For an app whose panes are one surface it
+/// draws itself (the Terminal's splits), so its lines look as every other.
+pub fn draw(scene: &mut Scene, r: Rect, axis: Axis, line: Color, grip: Color) {
+    match axis {
+        Axis::Side => {
+            scene.fill(Rect::new(r.x + r.w / 2.0 - 0.5, r.y, 1.0, r.h), line);
+            // A grip in the middle, so the line reads as something to pull.
+            scene.fill_rounded(Rect::new(r.x + r.w / 2.0 - 1.5, r.y + r.h / 2.0 - 12.0, 3.0, 24.0), 1.5, grip);
+        }
+        Axis::Stack => {
+            scene.fill(Rect::new(r.x, r.y + r.h / 2.0 - 0.5, r.w, 1.0), line);
+            scene.fill_rounded(Rect::new(r.x + r.w / 2.0 - 12.0, r.y + r.h / 2.0 - 1.5, 24.0, 3.0), 1.5, grip);
+        }
+    }
+}
+
+/// The pointer over the line.
+pub fn cursor(axis: Axis) -> vergence_ui::Cursor {
+    match axis {
+        Axis::Side => vergence_ui::Cursor::ColResize,
+        Axis::Stack => {
+            vergence_ui::Cursor::Resize(vergence_ui::Edges { top: true, bottom: true, ..Default::default() })
+        }
+    }
+}
+
+/// A press on a line: true if it is the second within `within` (a
+/// double-click: the panes back to their own sizes).
+pub fn pressed_twice(within: Duration) -> bool {
+    let now = Instant::now();
+    let again = LAST_PRESS.with(|l| l.replace(Some(now)));
+    if again.is_some_and(|then| now.duration_since(then) <= within) {
+        LAST_PRESS.with(|l| l.set(None));
+        return true;
+    }
+    false
+}
+
 /// The line between two panes. `name` says what it changes ("Sidebar
 /// width"), for the meaning tree and the tests; `message` makes the app's
 /// message from what happened.
@@ -117,19 +162,8 @@ pub fn divider<M: 'static>(axis: Axis, name: &str, message: impl Fn(Divide) -> M
     let el = drawing(move |scene, _, r: Rect, t: &crate::Theme| {
         drawn.set(r);
         told.set(Duration::from_millis(t.double_click as u64));
-        let line = if t.high_contrast { t.text } else { t.line };
-        let grip = Color { a: if t.high_contrast { 200 } else { 70 }, ..t.text };
-        match axis {
-            Axis::Side => {
-                scene.fill(Rect::new(r.x + r.w / 2.0 - 0.5, r.y, 1.0, r.h), line);
-                // A grip in the middle, so the line reads as something to pull.
-                scene.fill_rounded(Rect::new(r.x + r.w / 2.0 - 1.5, r.y + r.h / 2.0 - 12.0, 3.0, 24.0), 1.5, grip);
-            }
-            Axis::Stack => {
-                scene.fill(Rect::new(r.x, r.y + r.h / 2.0 - 0.5, r.w, 1.0), line);
-                scene.fill_rounded(Rect::new(r.x + r.w / 2.0 - 12.0, r.y + r.h / 2.0 - 1.5, 24.0, 3.0), 1.5, grip);
-            }
-        }
+        let (line, grip) = colors(t);
+        draw(scene, r, axis, line, grip);
     })
     // Only a press, a pull and a release mean something: a pointer passing
     // over the line sends nothing.
@@ -137,10 +171,7 @@ pub fn divider<M: 'static>(axis: Axis, name: &str, message: impl Fn(Divide) -> M
         let r = place.get();
         match touch {
             Touch::Press { x, y } => {
-                let now = Instant::now();
-                let again = LAST_PRESS.with(|l| l.replace(Some(now)));
-                if again.is_some_and(|then| now.duration_since(then) <= double.get()) {
-                    LAST_PRESS.with(|l| l.set(None));
+                if pressed_twice(double.get()) {
                     return Some(message(Divide::Reset));
                 }
                 Some(message(Divide::Press(along(r, x, y))))
@@ -150,12 +181,7 @@ pub fn divider<M: 'static>(axis: Axis, name: &str, message: impl Fn(Divide) -> M
             Touch::Move { pressed: false, .. } => None,
         }
     })
-    .cursor(match axis {
-        Axis::Side => vergence_ui::Cursor::ColResize,
-        Axis::Stack => {
-            vergence_ui::Cursor::Resize(vergence_ui::Edges { top: true, bottom: true, ..Default::default() })
-        }
-    })
+    .cursor(cursor(axis))
     .name(name.to_string());
     match axis {
         Axis::Side => el.width(Length::Fixed(THICKNESS)).height(Length::FILL),
@@ -166,6 +192,14 @@ pub fn divider<M: 'static>(axis: Axis, name: &str, message: impl Fn(Divide) -> M
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_press_soon_is_a_double_click_once() {
+        let soon = Duration::from_secs(5);
+        assert!(!pressed_twice(soon), "a first press");
+        assert!(pressed_twice(soon), "a second, soon after");
+        assert!(!pressed_twice(soon), "a third starts again");
+    }
 
     #[test]
     fn a_pull_grows_the_pane_before_the_line_within_its_bounds() {
