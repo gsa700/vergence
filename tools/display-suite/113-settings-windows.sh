@@ -8,7 +8,7 @@ scenario() {
     home=$HOME/.cache/vergence-headless/home
     cfg=$home/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
-    node() { vctl find "* > $1" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'; }
+    node() { vctl tree "$1" | grep -F "$2" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
     line() { vctl windows | grep "\"$1\"" | head -1; }
     wait_for() { i=0; while [ -z "$(line "$1")" ] && [ $i -lt 80 ]; do sleep 0.2; i=$((i + 1)); done; [ -n "$(line "$1")" ]; }
     # Stops only what this scenario started: the window's own pid.
@@ -16,6 +16,16 @@ scenario() {
         pid=$(line "$1" | sed -E 's/.* pid ([0-9]+).*/\1/')
         case "$pid" in *[!0-9]* | '') ;; *) kill "$pid" 2>/dev/null ;; esac
         sleep 0.5
+    }
+    # A window's picture by its line's index (Settings titles its window
+    # after the page shown), to $OUT/<name>.png.
+    pic() {
+        idx=$(line "$1" | cut -d' ' -f1)
+        rm -f "$SHOTS/window-$idx.png"
+        vctl picture "$idx" >/dev/null
+        i=0; while [ ! -s "$SHOTS/window-$idx.png" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+        sleep 0.3
+        cp "$SHOTS/window-$idx.png" "$OUT/$2.png"
     }
     # settings <app id> <command> <settings title> <name> [page...]
     settings() {
@@ -32,8 +42,10 @@ scenario() {
             picture "$title" "$name-$style" >/dev/null
             for page in "$@"; do
                 p=$(line "$title" | cut -d' ' -f1)
-                vctl act "$p" "$(node "button \"page: $page\"")" press >/dev/null; sleep 0.8
-                picture "$title" "$name-$(echo "$page" | tr 'A-Z ' 'a-z-')-$style" >/dev/null
+                vctl act "$p" "$(node "$p" "button \"page: $page\"")" press >/dev/null; sleep 0.8
+                f=$name-$(echo "$page" | tr 'A-Z &' 'a-z--' | tr -s -)-$style
+                picture "$title" "$f" >/dev/null
+                check "$(yes_if "! cmp -s '$OUT/$f.png' '$OUT/$name-$style.png'")" "$style: $title › $page shown"
             done
             stop "$title"
         else
@@ -46,10 +58,10 @@ scenario() {
         printf '\n[appearance]\ncolor-scheme = "%s"\n' "$style" >> "$cfg"
         headless "1920x1080 531x299@60" || { check 0 "headless session ($style)"; continue; }
         settings vergence-albumwall "env VERGENCE_SOUND_OFF=pace $TARGET/vergence-albumwall" "AlbumWall Settings" albumwall \
-            Library Playback Appearance "Keys and search" About
+            Playback Appearance "Keys and search" About
         if [ -n "${VERGENCE_WEBKIT_LIB:-}" ] || [ -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
             settings vergence-browser "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" "Navigate Settings" navigate \
-                Protection Sites Pages About
+                Sites Pages "Bookmarks & History" About
         fi
         settings vergence-term "$TARGET/vergence-term" "Terminal Settings" terminal
         settings vergence-edit "$TARGET/vergence-edit" "Edit Settings" edit
@@ -57,7 +69,7 @@ scenario() {
         vctl spawn "$TARGET/vergence-settings" >/dev/null
         if wait_for vergence-settings; then
             sleep 2
-            picture "Settings" "settings-$style" >/dev/null
+            pic vergence-settings "settings-$style"
             stop vergence-settings
         fi
     done
