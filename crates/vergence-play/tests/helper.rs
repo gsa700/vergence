@@ -91,3 +91,34 @@ fn a_clip_is_opened_played_to_its_end_and_sought_in() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The helper confined as for playing (`--probe`): where the kernel has
+/// Landlock, a file of the person's is refused; everywhere on Linux, an
+/// internet socket and another program are.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_confined_helper_cannot_open_files_reach_the_network_or_start_programs() {
+    if !Command::new("gst-inspect-1.0").arg("--version").status().is_ok_and(|s| s.success()) {
+        eprintln!("skipped: GStreamer is not installed");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("vergence-play-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let secret = dir.join("secret.txt");
+    std::fs::write(&secret, b"the person's own").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_vergence-play"))
+        .arg("--probe")
+        .arg(&secret)
+        .output()
+        .expect("the helper runs");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{said} {}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("socket refused"), "{said}");
+    assert!(said.contains("program refused"), "{said}");
+    if said.contains("landlock yes") {
+        assert!(said.contains("file refused"), "{said}");
+    } else {
+        eprintln!("this kernel has no Landlock: the file was not shut off ({})", said.replace('\n', ", "));
+    }
+}

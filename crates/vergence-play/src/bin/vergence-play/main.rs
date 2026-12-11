@@ -12,12 +12,17 @@
 //! with `VERGENCE_SOUND_OFF` set it goes nowhere, at the real rate (test
 //! sessions make no sound).
 //!
+//! The helper is confined before it reads a byte of the file (confine.rs):
+//! it cannot open the person's files, reach the network or start a program.
+//! `--probe FILE` says what a confined helper can still do, for its test.
+//!
 //! GStreamer is loaded when the helper starts (gst.rs); Vergence ships no
 //! codecs, so what the system's plugins decode is what plays, and what they
 //! lack is named to the program (`Told::Missing`).
 //!
 //! Start reading: `main`, then `Player::run`.
 
+mod confine;
 mod gst;
 
 use std::ffi::{c_char, c_int};
@@ -657,7 +662,37 @@ fn tell(t: Told) {
     let _ = output.write_all(&t.encode());
 }
 
+/// `--probe FILE`: confined as for playing, then what can still be done,
+/// a line each (the helper's test reads them): FILE opened, an internet
+/// socket made, a program started.
+fn probe(file: &str, files: confine::Files) {
+    println!("landlock {}", if matches!(files, confine::Files::Landlock(_)) { "yes" } else { "no" });
+    println!("file {}", if std::fs::File::open(file).is_ok() { "opened" } else { "refused" });
+    println!("socket {}", if std::net::UdpSocket::bind("127.0.0.1:0").is_ok() { "made" } else { "refused" });
+    println!(
+        "program {}",
+        if std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).status().is_ok() {
+            "started"
+        } else {
+            "refused"
+        }
+    );
+}
+
 fn main() -> std::process::ExitCode {
+    let refuse = |why: String| {
+        tell(Told::Failed(why));
+        std::process::ExitCode::from(3)
+    };
+    // The person's files shut off first, while there is one thread: every
+    // thread GStreamer starts inherits it.
+    let files = match confine::files() {
+        Ok(f) => f,
+        Err(why) => return refuse(why),
+    };
+    if files == confine::Files::None && cfg!(target_os = "linux") {
+        eprintln!("vergence-play: this kernel has no Landlock: the helper can still open files");
+    }
     let gst = match Gst::load() {
         Ok(g) => &*Box::leak(Box::new(g)),
         Err(why) => {
@@ -665,6 +700,18 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    // GStreamer has started (and scanned its plugins, if it had to): from
+    // here no network and no other program, on every thread.
+    if let Err(why) = confine::calls() {
+        return refuse(why);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if let [_, flag, file] = &args[..]
+        && flag == "--probe"
+    {
+        probe(file, files);
+        return std::process::ExitCode::SUCCESS;
+    }
     let Ok((wake, woken)) = UnixStream::pair() else { return std::process::ExitCode::from(2) };
     let _ = wake.set_nonblocking(true);
     let _ = woken.set_nonblocking(true);
