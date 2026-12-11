@@ -167,8 +167,9 @@ impl Viewer {
             }
         };
         let row_items: Vec<Element<Msg>> = vec![
-            label("Find").size(12.0).dim(),
             field(q.to_string(), Msg::FindText)
+                .placeholder("Find")
+                .search()
                 .autofocus()
                 .on_submit(Msg::Run(cmd::FIND_NEXT))
                 .name("Find")

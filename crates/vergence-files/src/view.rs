@@ -314,6 +314,7 @@ impl Viewer {
         items.push(
             field(self.narrow.clone(), Msg::Narrow)
                 .placeholder(if trash { "Narrow the Trash" } else { "Narrow this folder" })
+                .search()
                 .width(Length::Fixed(200.0))
                 .name("Narrow"),
         );
