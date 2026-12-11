@@ -380,6 +380,15 @@ impl Layout {
         // height they had 9 points above and 3 below and looked low in the bar
         // (see look milestone 1).
         let (buttons, start, end) = Layout::buttons(width, left, right, &z, ((z.bar_h - z.item_h) / 2.0).round());
+        // Room to take hold of the window at each end of the row, one window
+        // button wide, that tabs never take: with many tabs open, the bar
+        // between them was all that was left to move the window by.
+        // In a window too narrow for it, less: the least row (one tab at
+        // its least width, the arrows and list past one tab, and the +) comes
+        // first, or the + runs under the buttons at the far end.
+        let least = z.plus_w + z.gap + TAB_MIN + z.gap + if count > 1 { 3.0 * (z.plus_w + z.gap) } else { 0.0 };
+        let grab = Layout::grab_width(&z).min(((end - start - least) / 2.0).max(0.0));
+        let (start, end) = (start + grab, end - grab);
         // The tabs share what is left after +, down to a least width.
         let room = (end - start - z.plus_w - z.gap).max(0.0);
         let n = count.max(1) as f32;
@@ -453,6 +462,12 @@ impl Layout {
             controls_left,
             sizes: z,
         }
+    }
+
+    /// The width kept free at each end of a row of tabs ([`Layout::scrolled`]):
+    /// one window button's, so it follows the size of controls with them.
+    pub fn grab_width(z: &Sizes) -> f32 {
+        z.button_w
     }
 
     /// The bar of a window without tabs: its buttons, and between them the
@@ -1429,6 +1444,68 @@ mod tests {
     }
 
     #[test]
+    fn in_a_narrow_window_the_grab_space_gives_way_before_the_row_runs_under_the_buttons() {
+        for z in [COMPACT, STANDARD, LARGE] {
+            for layout in ["close,minimize,maximize:", ":minimize,maximize,close"] {
+                let (left, right) = with_app_menu(decoration_layout(layout));
+                // Narrower (about 340 at Standard, 400 at Large) the least row itself
+                // is wider than the room, as it was before the grab space: not this
+                // test's.
+                let widths = if z.button_w > STANDARD.button_w { [420.0, 460.0, 500.0] } else { [360.0, 400.0, 440.0] };
+                for width in widths {
+                    for count in [1, 2, 5] {
+                        let l = Layout::sized(width, count, 0, &left, &right, z);
+                        let row_end = l.plus.x + l.plus.w;
+                        let row_start = l.scroll_back.unwrap_or(l.tabs[l.first]).x;
+                        for (_, b) in &l.buttons {
+                            let apart = b.x >= row_end || b.x + b.w <= row_start;
+                            assert!(apart, "{layout} {width} {count}: button {b:?}, row {row_start}..{row_end}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_button_of_bar_is_kept_at_each_end_of_the_tabs() {
+        for z in [COMPACT, STANDARD, LARGE] {
+            for layout in ["close,minimize,maximize:", ":minimize,maximize,close"] {
+                let (left, right) = with_app_menu(decoration_layout(layout));
+                for count in [1, 3, 12, 40] {
+                    let l = Layout::sized(900.0, count, 0, &left, &right, z);
+                    let inner = |side: bool| {
+                        l.buttons
+                            .iter()
+                            .filter(|(_, r)| (r.x < 450.0) == side)
+                            .map(|(_, r)| if side { r.x + r.w } else { r.x })
+                            .fold(
+                                if side { 0.0f32 } else { 900.0f32 },
+                                |a: f32, b: f32| if side { a.max(b) } else { a.min(b) },
+                            )
+                    };
+                    let row_start = l.scroll_back.unwrap_or(l.tabs[l.first]).x;
+                    let row_end = l.plus.x + l.plus.w;
+                    assert!(
+                        row_start - inner(true) >= z.button_w,
+                        "{layout} {count}: {row_start} after {}",
+                        inner(true)
+                    );
+                    assert!(
+                        inner(false) - row_end >= z.button_w,
+                        "{layout} {count}: {row_end} before {}",
+                        inner(false)
+                    );
+                    // Bare bar there: it moves the window.
+                    let y = l.plus.y + 2.0;
+                    assert_eq!(l.at(row_start - z.button_w / 2.0, y), Some(Part::Bar), "{layout} {count}");
+                    assert_eq!(l.at(row_end + z.button_w / 2.0, y), Some(Part::Bar), "{layout} {count}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_tabs_close_is_on_the_side_the_windows_controls_are() {
         use WinButton::{AppMenu, Close, Maximize, Minimize};
         assert!(controls_on_left(&[Close, Minimize], &[AppMenu]));
@@ -1463,7 +1540,7 @@ mod tests {
         assert!(l.controls_left);
         assert_eq!(l.at(tab.x + 10.0, 20.0), Some(Part::CloseTab(1)));
         assert_eq!(l.at(l.plus.x + 5.0, 20.0), Some(Part::Plus));
-        assert_eq!(l.at(l.plus.x + l.plus.w + 40.0, 20.0), Some(Part::Bar));
+        assert_eq!(l.at(l.plus.x + l.plus.w + 16.0, 20.0), Some(Part::Bar));
         assert_eq!(l.at(tab.x + 5.0, 2.0), Some(Part::Bar), "above the tabs is bare bar");
         assert_eq!(l.at(400.0, BAR_H + 1.0), None, "below the bar is the terminal");
         // Buttons on the right: close at the tab's right end.
