@@ -1,0 +1,65 @@
+# Uniformity milestone 1, the settings window: today's forms side by side
+# before one toolkit part replaces them. AlbumWall's and Navigate's
+# windows of pages (each page pictured), the toolkit's one-page prefs
+# (Terminal, Edit, Calculator), and Settings itself, in light and dark.
+# Checks only that each window opens by its title; the pictures are the
+# sheet's.
+scenario() {
+    home=$HOME/.cache/vergence-headless/home
+    cfg=$home/.config/vergence/desktop.toml
+    kept=$(cat "$cfg" 2>/dev/null)
+    node() { vctl find "* > $1" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'; }
+    line() { vctl windows | grep "\"$1\"" | head -1; }
+    wait_for() { i=0; while [ -z "$(line "$1")" ] && [ $i -lt 80 ]; do sleep 0.2; i=$((i + 1)); done; [ -n "$(line "$1")" ]; }
+    # Stops only what this scenario started: the window's own pid.
+    stop() {
+        pid=$(line "$1" | sed -E 's/.* pid ([0-9]+).*/\1/')
+        case "$pid" in *[!0-9]* | '') ;; *) kill "$pid" 2>/dev/null ;; esac
+        sleep 0.5
+    }
+    # settings <app id> <command> <settings title> <name> [page...]
+    settings() {
+        id=$1 cmd=$2 title=$3 name=$4
+        shift 4
+        vctl spawn "$cmd" >/dev/null
+        wait_for "$id" || { check 0 "$style: $id opened"; return; }
+        sleep 2
+        vctl focus "$(line "$id" | cut -d' ' -f1)" >/dev/null; sleep 0.3
+        vctl key ctrl+, >/dev/null
+        if wait_for "$title"; then
+            check 1 "$style: Ctrl+, opens $title"
+            sleep 1
+            picture "$title" "$name-$style" >/dev/null
+            for page in "$@"; do
+                p=$(line "$title" | cut -d' ' -f1)
+                vctl act "$p" "$(node "button \"page: $page\"")" press >/dev/null; sleep 0.8
+                picture "$title" "$name-$(echo "$page" | tr 'A-Z ' 'a-z-')-$style" >/dev/null
+            done
+            stop "$title"
+        else
+            check 0 "$style: Ctrl+, opens $title"
+        fi
+        stop "$id"
+    }
+    for style in light dark; do
+        printf '%s\n' "$kept" | awk '/^\[/ { skip = ($0 == "[appearance]") } !skip' > "$cfg"
+        printf '\n[appearance]\ncolor-scheme = "%s"\n' "$style" >> "$cfg"
+        headless "1920x1080 531x299@60" || { check 0 "headless session ($style)"; continue; }
+        settings vergence-albumwall "env VERGENCE_SOUND_OFF=pace $TARGET/vergence-albumwall" "AlbumWall Settings" albumwall \
+            Library Playback Appearance "Keys and search" About
+        if [ -n "${VERGENCE_WEBKIT_LIB:-}" ] || [ -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+            settings vergence-browser "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" "Navigate Settings" navigate \
+                Protection Sites Pages About
+        fi
+        settings vergence-term "$TARGET/vergence-term" "Terminal Settings" terminal
+        settings vergence-edit "$TARGET/vergence-edit" "Edit Settings" edit
+        settings vergence-calc "$TARGET/vergence-calc" "Calculator Settings" calc
+        vctl spawn "$TARGET/vergence-settings" >/dev/null
+        if wait_for vergence-settings; then
+            sleep 2
+            picture "Settings" "settings-$style" >/dev/null
+            stop vergence-settings
+        fi
+    done
+    printf '%s\n' "$kept" > "$cfg"
+}
