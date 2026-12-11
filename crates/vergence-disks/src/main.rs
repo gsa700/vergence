@@ -18,8 +18,8 @@ use vergence_scene::Color;
 use vergence_ui::{AppCommand as C, BarStyle, Role, Seen};
 use vergence_widgets::chart::meter;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, column, label, panel, row,
-    rule, scroll, space, vrule,
+    Align, ButtonLook, Chip, Element, Length, Padding, Program, Theme, Waker, Window, button, chip, column, label,
+    panel, row, rule, scroll, space, vrule,
 };
 
 const APP_ID: &str = "vergence-disks";
@@ -103,14 +103,17 @@ impl Disks {
     }
 
     fn line(name: &str, value: impl Into<String>) -> Element<Msg> {
-        panel(
-            row(vec![label(name).width(Length::FILL), label(value.into()).dim().align(Align::End)])
-                .spacing(16.0)
-                .align(Align::Center)
-                .width(Length::FILL),
-        )
-        .padding(Padding::hv(8.0, 12.0))
-        .width(Length::FILL)
+        // Values read as data (an identifier, a path) in the monospace family.
+        let value = label(value.into()).dim().align(Align::End);
+        let value = if DATA_LINES.contains(&name) { value.mono() } else { value };
+        Disks::line_with(name, value)
+    }
+
+    /// A line whose value is a part of its own (a health chip).
+    fn line_with(name: &str, value: Element<Msg>) -> Element<Msg> {
+        panel(row(vec![label(name).width(Length::FILL), value]).spacing(16.0).align(Align::Center).width(Length::FILL))
+            .padding(Padding::hv(8.0, 12.0))
+            .width(Length::FILL)
     }
 
     fn wide(child: Element<Msg>) -> Element<Msg> {
@@ -184,11 +187,8 @@ impl Disks {
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(", ");
-                // On the chosen row's accent the dim text and the pale tint vanished:
-                // there the text takes the button's own color and the tint is solid.
-                let tint = fs_color(&p.fs, t);
-                let swatch = if chosen { Color::rgba(tint.r, tint.g, tint.b, 255) } else { tint };
-                let soft = |l: Element<Msg>| if chosen { l } else { l.dim() };
+                let swatch = fs_color(&p.fs, t);
+                let soft = |l: Element<Msg>| l.dim();
                 button(
                     row(vec![
                         panel(space()).color(swatch).radius(3.0).width(Length::Fixed(12.0)).height(Length::Fixed(12.0)),
@@ -350,12 +350,13 @@ impl Disks {
                     .spacing(6.0)
                     .width(Length::FILL),
                 ),
-                Disks::line("Health", health_word(&p.health)),
+                Disks::line_with("Health", health_chip(t, &p.health)),
                 Disks::line("Errors", if p.errors.is_empty() { "—".into() } else { p.errors.clone() }),
                 Disks::line("Last check", if p.scan.is_empty() { "Never scrubbed".into() } else { p.scan.clone() }),
             ],
         ));
-        let members: Vec<Element<Msg>> = p.members.iter().map(|(m, s)| Disks::line(m, health_word(s))).collect();
+        let members: Vec<Element<Msg>> =
+            p.members.iter().map(|(m, s)| Disks::line_with(m, health_chip(t, s))).collect();
         if !members.is_empty() {
             v.push(self.group(t, Some("Disks in the pool"), members));
         }
@@ -376,6 +377,21 @@ fn fs_color(fs: &str, t: &Theme) -> Color {
         _ => (t.dim.r, t.dim.g, t.dim.b),
     };
     Color::rgba(r, g, b, a)
+}
+
+/// The lines whose values are data, shown in the monospace family.
+const DATA_LINES: [&str; 5] = ["Serial number", "Firmware", "Device", "UUID", "Mounted at"];
+
+/// A pool's or a disk's health as a chip: its words, in green while it is
+/// well, orange while it runs short, red when it has failed.
+fn health_chip(t: &Theme, h: &str) -> Element<Msg> {
+    let kind = match h {
+        "ONLINE" => Chip::Good,
+        "DEGRADED" | "SUSPENDED" => Chip::Warn,
+        "FAULTED" | "OFFLINE" | "UNAVAIL" | "REMOVED" => Chip::Bad,
+        _ => Chip::Note,
+    };
+    chip(t, health_word(h), kind)
 }
 
 fn health_word(h: &str) -> String {
@@ -429,15 +445,11 @@ impl Program for Disks {
         let entry = |title: String, sub: String, sel: Sel| -> Element<Msg> {
             let here = cur == Some(sel);
             button(
-                // Dim text vanished on the accent: there it takes the button's color.
-                column(vec![label(title.clone()).wrap().width(Length::FILL), {
-                    let l = label(sub).size(11.0);
-                    if here { l } else { l.dim() }
-                }])
-                .spacing(1.0)
-                .width(Length::FILL),
+                column(vec![label(title.clone()).wrap().width(Length::FILL), label(sub).size(11.0).dim()])
+                    .spacing(1.0)
+                    .width(Length::FILL),
             )
-            .look(if here { ButtonLook::Accent } else { ButtonLook::Plain })
+            .look(if here { ButtonLook::Selected } else { ButtonLook::Plain })
             .padding(Padding::hv(6.0, 10.0))
             .on_press(Msg::Pick(sel))
             .width(Length::FILL)

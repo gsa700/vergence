@@ -753,7 +753,11 @@ impl App {
                 };
                 let detail = if known { format!("{lock}, known") } else { lock.to_string() };
                 let action: Element<Message> = if current {
-                    label("Connected").dim()
+                    vergence_widgets::chip(
+                        &vergence_widgets::Program::theme(self),
+                        "Connected",
+                        vergence_widgets::Chip::Good,
+                    )
                 } else {
                     button(label("Join").size(12.0))
                         .padding(Padding::hv(4.0, 12.0))
