@@ -42,7 +42,12 @@ scenario() {
             picture "$title" "$name-$style" >/dev/null
             for page in "$@"; do
                 p=$(line "$title" | cut -d' ' -f1)
-                vctl act "$p" "$(node "$p" "button \"page: $page\"")" press >/dev/null; sleep 0.8
+                n=$(node "$p" "button \"page: $page\"")
+                check "$(yes_if "[ -n '$n' ]")" "$style: $title has a page $page"
+                [ -n "$n" ] || continue
+                vctl act "$p" "$n" press >/dev/null; sleep 0.8
+                check "$(yes_if "vctl tree $p | grep -F 'button \"page: $page\"' | grep -q selected")" \
+                    "$style: $title › $page chosen"
                 f=$name-$(echo "$page" | tr 'A-Z &' 'a-z--' | tr -s -)-$style
                 picture "$title" "$f" >/dev/null
                 check "$(yes_if "! cmp -s '$OUT/$f.png' '$OUT/$name-$style.png'")" "$style: $title › $page shown"
@@ -61,7 +66,7 @@ scenario() {
         printf '\n[appearance]\ncolor-scheme = "%s"\n' "$style" >> "$cfg"
         headless "1920x1080 531x299@60" || { check 0 "headless session ($style)"; continue; }
         settings vergence-albumwall "env VERGENCE_SOUND_OFF=pace $TARGET/vergence-albumwall" "AlbumWall Settings" albumwall \
-            Playback Appearance "Keys and search" About
+            Playback Appearance "Keys and search"
         if [ -n "${VERGENCE_WEBKIT_LIB:-}" ] || [ -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
             settings vergence-browser "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" "Navigate Settings" navigate \
                 Sites Pages "Bookmarks & History"

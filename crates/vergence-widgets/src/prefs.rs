@@ -200,7 +200,7 @@ pub trait Rows: 'static {
     /// The element of an app-drawn row ([`Control::App`], [`Control::Wide`]).
     /// Its messages are made with [`app_msg`].
     fn view(&self, _id: u32, _theme: &Theme) -> Element<PrefsMsg> {
-        space().into()
+        space()
     }
 
     /// A page the app asks the open window to show (AlbumWall's Keys, from
@@ -842,7 +842,7 @@ impl Prefs {
                     .width(Length::FILL)
                     .name("Search settings"),
             );
-            items.push(space().height(Length::Fixed(8.0)).into());
+            items.push(space().height(Length::Fixed(8.0)));
         }
         let shown = self.shown_pages(pages);
         for &i in &shown {
