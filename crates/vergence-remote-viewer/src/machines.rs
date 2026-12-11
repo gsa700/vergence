@@ -80,11 +80,8 @@ impl Machines {
 
     fn save(&mut self) {
         let Some(p) = list_path() else { return };
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         let text: String = self.list.iter().map(|h| format!("{h}\n")).collect();
-        if let Err(e) = std::fs::write(&p, text) {
+        if let Err(e) = vergence_widgets::session::write_private(&p, &text) {
             self.notice = Some(format!("The list could not be saved: {e}"));
         }
     }

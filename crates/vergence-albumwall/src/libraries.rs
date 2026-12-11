@@ -148,19 +148,7 @@ impl Libraries {
 /// all: through `path.new` and a rename. For the list of libraries (a server's
 /// token) and the session (a server's address and user name, what was playing).
 pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("new");
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-    }
-    // mode() applies only when the file is made: a .new left by an older build keeps its own.
-    std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-    std::fs::rename(&tmp, path)
+    vergence_config::write_private(path, text.as_bytes())
 }
 
 /// `~/.config/vergence/albumwall` (or under `$XDG_CONFIG_HOME`).
@@ -243,13 +231,9 @@ mod tests {
         let path = dir.join("session");
         std::fs::write(&path, "old\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        // And a .new an older build left behind, open to others.
-        std::fs::write(path.with_extension("new"), "").unwrap();
-        std::fs::set_permissions(path.with_extension("new"), std::fs::Permissions::from_mode(0o644)).unwrap();
         write_private(&path, "new\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(!path.with_extension("new").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -268,7 +252,6 @@ mod tests {
         libs.add_folder(Path::new("/music")).unwrap();
         libs.save(&path).unwrap();
         assert_eq!(Libraries::load(&path), libs);
-        assert!(!path.with_extension("new").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

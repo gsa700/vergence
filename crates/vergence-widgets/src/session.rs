@@ -77,16 +77,7 @@ pub fn state_dir() -> Option<PathBuf> {
 /// Writes `text` to `path`, readable by its owner only: beside it, then
 /// moved into place, so a power cut leaves the old or the new.
 pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    if let Some(dir) = path.parent() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    }
-    let beside = path.with_extension("part");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&beside)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&beside, path)
+    vergence_config::write_private(path, text.as_bytes())
 }
 
 /// desktop.toml as in effect (the shipped defaults and the machine's under

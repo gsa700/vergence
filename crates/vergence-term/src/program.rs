@@ -114,13 +114,7 @@ pub fn load() -> Vec<WindowState> {
 /// Written whole, owner-only, by rename, so a logout midway leaves the old one.
 pub fn save(windows: &[WindowState]) {
     let Some(p) = state_path() else { return };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = p.with_extension("tmp");
-    let res = std::fs::write(&tmp, render(windows))
-        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)))
-        .and_then(|_| std::fs::rename(&tmp, &p));
+    let res = vergence_widgets::session::write_private(&p, &render(windows));
     if let Err(e) = res {
         eprintln!("vergence-term: {}: {e}", p.display());
     }

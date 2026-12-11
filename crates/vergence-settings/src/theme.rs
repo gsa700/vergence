@@ -76,11 +76,7 @@ pub fn set(key: &str, value: &str) -> Result<(), String> {
         "# Vergence XSETTINGS: the desktop's theme, icons, fonts and pointer (and what\n# vergd publishes on Xorg). Written by the settings app's Theme page; edit\n# freely: the server applies changes within a second.\n\n{}",
         vergence_xsettings::to_toml(&s)
     );
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("toml.new");
-    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| e.to_string())
+    vergence_config::write_private(&path, text.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn theme_dirs(kind: &str) -> Vec<PathBuf> {

@@ -470,8 +470,7 @@ impl Hardware {
 
     fn save_splits(&self) {
         if let Some(p) = splits_path() {
-            let _ = p.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(p, splits_text(&self.splits));
+            let _ = vergence_config::write_private(&p, splits_text(&self.splits).as_bytes());
         }
     }
 
