@@ -166,6 +166,7 @@ def main():
         print("FULL: " + ", ".join(full))
         print("  on each machine of the test pool:")
         print("    CARGO_TARGET_DIR=target-check cargo test -q --workspace")
+        print("    python3 tools/app-check-source.py   (seconds: the apps' code against the app spec)")
         print("    tools/lab/display-suite.sh <host>   (here: sh tools/display-suite/run.sh)")
         if shell:
             print("    sh tools/shell-tests/run.sh")
@@ -190,6 +191,9 @@ def main():
     if lint:
         steps.append(f"CARGO_TARGET_DIR=target-check nice cargo clippy -q {lint} --all-targets")
     steps.append("cargo fmt --all -- --check")
+    if programs:
+        # The app spec's rules read from the code: seconds, so whenever an app changed.
+        steps.append("python3 tools/app-check-source.py")
     print("SCOPED, in this checkout alone:" if local else f"SCOPED, on {host} alone:")
     for s in steps:
         print("   ", s)
