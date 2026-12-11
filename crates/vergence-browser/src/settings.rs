@@ -16,10 +16,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use vergence_protocol::web::{Keep, ProtectionState};
-use vergence_widgets::prefs::{self, Part, Prefs, PrefsMsg, Row, Rows};
+use vergence_widgets::prefs::{Drawn, DrawnRows, Prefs, Sections};
 use vergence_widgets::{
-    Align, AreaOptions, ButtonLook, Element, Length, Padding, Protection, SiteData, TextDoc, Theme, Waker, button,
-    choice, column, field, label, panel, row, space, text_area,
+    Align, AreaOptions, ButtonLook, Length, Padding, Protection, SiteData, TextDoc, Theme, Waker, button, choice,
+    column, field, label, panel, row, space, text_area,
 };
 
 use vergence_browser::thousands;
@@ -256,7 +256,6 @@ pub enum Msg {
 
 pub struct Settings {
     link: Shared,
-    theme: Theme,
     /// The address being typed for a list of one's own.
     new_list: String,
     /// The person's own filters being edited, and the text last saved (or
@@ -292,7 +291,7 @@ fn clear_since(i: usize, now: u64) -> u64 {
 }
 
 impl Settings {
-    pub fn new(link: Shared, theme: Theme) -> Settings {
+    pub fn new(link: Shared) -> Settings {
         {
             let mut l = link.borrow_mut();
             l.open = true;
@@ -311,7 +310,6 @@ impl Settings {
         Link::ask(&link, Ask::HistoryStatus);
         Settings {
             link,
-            theme,
             new_list: String::new(),
             mine: TextDoc::with_options("", options),
             mine_saved: None,
@@ -320,7 +318,7 @@ impl Settings {
         }
     }
 
-    fn protection_page(&self, t: &Theme) -> Sections {
+    fn protection_page(&self, t: &Theme) -> Sections<Msg> {
         let l = self.link.borrow();
         let p = l.protection.as_ref();
         let on = p.is_some_and(|p| p.on);
@@ -492,7 +490,7 @@ impl Settings {
         lines
     }
 
-    fn sites_page(&self, _t: &Theme) -> Sections {
+    fn sites_page(&self, _t: &Theme) -> Sections<Msg> {
         let l = self.link.borrow();
         let d = l.site_data.clone().unwrap_or_default();
         let note = |s: String| label(s).dim().wrap().width(Length::FILL);
@@ -605,7 +603,7 @@ impl Settings {
     }
 
     /// How pages are shown: zoom.
-    fn pages_page(&self, t: &Theme) -> Sections {
+    fn pages_page(&self, t: &Theme) -> Sections<Msg> {
         let (text_only, zoomed) = {
             let l = self.link.borrow();
             (l.zoom_text_only, l.zoomed_sites)
@@ -733,7 +731,7 @@ impl Settings {
         lines
     }
 
-    fn bookmarks_page(&self, t: &Theme) -> Sections {
+    fn bookmarks_page(&self, t: &Theme) -> Sections<Msg> {
         let bar = self.link.borrow().bookmarks_bar;
         let lines = Sections::headed(
             "Bookmarks",
@@ -831,7 +829,7 @@ impl Settings {
     }
 
     /// A page's parts, by the page.
-    fn sections(&self, page: Page, t: &Theme) -> Sections {
+    fn sections(&self, page: Page, t: &Theme) -> Sections<Msg> {
         match page {
             Page::Protection => self.protection_page(t),
             Page::Sites => self.sites_page(t),
@@ -933,82 +931,45 @@ impl Settings {
     }
 }
 
-/// A page's parts as Navigate builds them: under each heading (the first
-/// without one), its lines.
-pub(crate) struct Sections(Vec<(String, Vec<Element<Msg>>)>);
-
-impl Sections {
-    fn from(lines: Vec<Element<Msg>>) -> Sections {
-        Sections(vec![(String::new(), lines)])
-    }
-
-    fn headed(heading: &str, lines: Vec<Element<Msg>>) -> Sections {
-        Sections(vec![(heading.into(), lines)])
-    }
-
-    fn push(&mut self, line: Element<Msg>) {
-        if let Some(last) = self.0.last_mut() {
-            last.1.push(line);
-        }
-    }
-
-    fn heading(&mut self, heading: &str) {
-        self.0.push((heading.into(), Vec::new()));
-    }
-}
-
 /// The settings window: the toolkit's, opened at the page last left on.
-pub fn window(link: Shared, theme: Theme) -> Prefs {
-    let rows = NavRows { link: link.clone(), settings: RefCell::new(Settings::new(link, theme)) };
-    Prefs::new("Navigate", crate::APP_ID, "[navigate]", false, Box::new(rows), Rc::new(std::cell::Cell::new(false)))
+pub fn window(link: Shared) -> Prefs {
+    let drawn = NavPages { link: link.clone(), settings: RefCell::new(Settings::new(link)) };
+    Prefs::new(
+        "Navigate",
+        crate::APP_ID,
+        "[navigate]",
+        false,
+        Box::new(DrawnRows(drawn)),
+        Rc::new(std::cell::Cell::new(false)),
+    )
 }
 
-/// Navigate's pages for the toolkit's settings window: a part per section,
-/// each one row Navigate draws (`Row::wide`, numbered page * 100 + section).
-struct NavRows {
+/// Navigate's pages, drawn by Navigate, for the toolkit's settings window.
+struct NavPages {
     link: Shared,
     settings: RefCell<Settings>,
 }
 
-impl NavRows {
-    fn section(&self, id: u32, t: &Theme) -> Option<Vec<Element<Msg>>> {
-        let page = *Page::ALL.get((id / 100) as usize)?;
-        let mut all = self.settings.borrow().sections(page, t).0;
-        let at = (id % 100) as usize;
-        (at < all.len()).then(|| all.swap_remove(at).1)
-    }
-}
+impl Drawn for NavPages {
+    type Msg = Msg;
 
-impl Rows for NavRows {
-    fn pages(&self, _desktop: &str) -> Vec<prefs::Page> {
-        self.settings.borrow_mut().take_filters();
-        let s = self.settings.borrow();
-        let t = s.theme.clone();
-        Page::ALL
-            .iter()
-            .enumerate()
-            .map(|(p, &page)| {
-                let parts = s
-                    .sections(page, &t)
-                    .0
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (title, _))| Part { title, rows: vec![Row::wide((p * 100 + i) as u32)] })
-                    .collect();
-                prefs::Page::new(page.name(), parts)
-            })
-            .collect()
+    fn page_names(&self) -> Vec<String> {
+        Page::ALL.iter().map(|p| p.name().to_string()).collect()
     }
 
-    fn view(&self, id: u32, t: &Theme) -> Element<PrefsMsg> {
-        let lines = self.section(id, t).unwrap_or_default();
-        column(lines).spacing(10.0).width(Length::FILL).map(move |m| prefs::app_msg(id, m))
-    }
-
-    fn message(&self, _id: u32, message: &dyn std::any::Any) {
-        if let Some(m) = message.downcast_ref::<Msg>() {
-            self.settings.borrow_mut().update(m.clone());
+    fn page(&self, page: usize, t: &Theme) -> Sections<Msg> {
+        match Page::ALL.get(page) {
+            Some(&p) => self.settings.borrow().sections(p, t),
+            None => Sections(Vec::new()),
         }
+    }
+
+    fn update(&self, m: Msg, _window: &mut vergence_widgets::Window) {
+        self.settings.borrow_mut().update(m);
+    }
+
+    fn refresh(&self, _desktop: &str) {
+        self.settings.borrow_mut().take_filters();
     }
 
     /// The browser window wakes this one when it is told something new.
@@ -1017,7 +978,7 @@ impl Rows for NavRows {
     }
 }
 
-impl Drop for NavRows {
+impl Drop for NavPages {
     fn drop(&mut self) {
         let mut l = self.link.borrow_mut();
         l.open = false;

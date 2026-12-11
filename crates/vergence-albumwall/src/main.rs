@@ -1261,18 +1261,13 @@ impl AlbumWall {
     }
 
     fn open_settings(&mut self, page: Option<prefswin::Page>, window: &mut Window) {
-        let open = {
-            let mut l = self.link.borrow_mut();
-            if let Some(p) = page {
-                l.page = p;
-            }
-            l.open
-        };
+        let open = self.link.borrow().open;
         self.tell_link();
         if open {
+            self.link.borrow_mut().asked = page;
             self.link.borrow().tell_windows();
         } else {
-            window.open_window(vergence_widgets::window(prefswin::Prefs::new(self.link.clone(), APP_ID)));
+            window.open_window(vergence_widgets::window(prefswin::window(self.link.clone(), APP_ID, page)));
         }
     }
 
@@ -2646,7 +2641,8 @@ impl Program for AlbumWall {
                     APP_ID,
                     "AlbumWall for Vergence",
                     env!("CARGO_PKG_VERSION"),
-                    "A wall of every album you own, played gaplessly at each file's own rate.",
+                    "A wall of every album you own, played gaplessly at each file's own rate by Hymie, AlbumWall's own \
+                     audio engine, each decoder confined in a helper of its own.",
                     self.theme(),
                 );
                 window.open_window(vergence_widgets::window(about));

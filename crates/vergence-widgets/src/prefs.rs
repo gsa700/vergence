@@ -203,8 +203,15 @@ pub trait Rows: 'static {
         space().into()
     }
 
-    /// An app-drawn row's message ([`app_msg`]).
-    fn message(&self, _id: u32, _message: &dyn Any) {}
+    /// A page the app asks the open window to show (AlbumWall's Keys, from
+    /// its menu, with the window already open), asked once.
+    fn page_asked(&self) -> Option<String> {
+        None
+    }
+
+    /// An app-drawn row's message ([`app_msg`]), with the settings window
+    /// (to open another over it: a library's own settings).
+    fn message(&self, _id: u32, _message: &dyn Any, _window: &mut Window) {}
 
     /// The window's waker, for an app whose rows show what changes
     /// elsewhere (a library read again): it wakes the window to redraw.
@@ -213,6 +220,115 @@ pub trait Rows: 'static {
     /// A search field even with few pages.
     fn searchable(&self) -> bool {
         false
+    }
+}
+
+/// A page's parts as an app draws them itself: under each heading (the
+/// first may have none), its lines, in the app's own messages.
+pub struct Sections<M>(pub Vec<(String, Vec<Element<M>>)>);
+
+impl<M> Sections<M> {
+    /// Lines under no heading.
+    pub fn from(lines: Vec<Element<M>>) -> Sections<M> {
+        Sections(vec![(String::new(), lines)])
+    }
+
+    /// Lines under `heading`.
+    pub fn headed(heading: &str, lines: Vec<Element<M>>) -> Sections<M> {
+        Sections(vec![(heading.into(), lines)])
+    }
+
+    pub fn push(&mut self, line: Element<M>) {
+        if self.0.is_empty() {
+            self.0.push((String::new(), Vec::new()));
+        }
+        if let Some(last) = self.0.last_mut() {
+            last.1.push(line);
+        }
+    }
+
+    /// What follows is under `heading`.
+    pub fn heading(&mut self, heading: &str) {
+        self.0.push((heading.into(), Vec::new()));
+    }
+}
+
+/// An app whose settings are its own (lists, numbers, what another window
+/// is told), drawn page by page: [`DrawnRows`] makes them the window's, a
+/// part for each section, each part one row the app draws.
+pub trait Drawn: 'static {
+    type Msg: Clone + 'static;
+
+    /// The pages' names, in the sidebar's order.
+    fn page_names(&self) -> Vec<String>;
+
+    /// Page `page`'s sections.
+    fn page(&self, page: usize, theme: &Theme) -> Sections<Self::Msg>;
+
+    /// One of its messages.
+    fn update(&self, message: Self::Msg, window: &mut Window);
+
+    /// Before each drawing: what has come in since (desktop.toml's text).
+    fn refresh(&self, _desktop: &str) {}
+
+    /// As [`Rows::waker`].
+    fn waker(&self, _waker: Waker) {}
+
+    /// As [`Rows::page_asked`].
+    fn page_asked(&self) -> Option<String> {
+        None
+    }
+}
+
+/// [`Drawn`] pages as the window's: row `page * 100 + section`.
+pub struct DrawnRows<D: Drawn>(pub D);
+
+impl<D: Drawn> DrawnRows<D> {
+    fn section(&self, id: u32, theme: &Theme) -> Vec<Element<D::Msg>> {
+        let mut all = self.0.page((id / 100) as usize, theme).0;
+        let at = (id % 100) as usize;
+        if at < all.len() { all.swap_remove(at).1 } else { Vec::new() }
+    }
+}
+
+impl<D: Drawn> Rows for DrawnRows<D> {
+    fn pages(&self, desktop: &str) -> Vec<Page> {
+        self.0.refresh(desktop);
+        let theme = Theme::from_desktop(desktop, false, "[settings window]");
+        self.0
+            .page_names()
+            .into_iter()
+            .enumerate()
+            .map(|(p, name)| {
+                let parts = self
+                    .0
+                    .page(p, &theme)
+                    .0
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (title, _))| Part { title, rows: vec![Row::wide((p * 100 + i) as u32)] })
+                    .collect();
+                Page::new(&name, parts)
+            })
+            .collect()
+    }
+
+    fn view(&self, id: u32, theme: &Theme) -> Element<PrefsMsg> {
+        column(self.section(id, theme)).spacing(10.0).width(Length::FILL).map(move |m| app_msg(id, m))
+    }
+
+    fn message(&self, _id: u32, message: &dyn Any, window: &mut Window) {
+        if let Some(m) = message.downcast_ref::<D::Msg>() {
+            self.0.update(m.clone(), window);
+        }
+    }
+
+    fn waker(&self, waker: Waker) {
+        self.0.waker(waker);
+    }
+
+    fn page_asked(&self) -> Option<String> {
+        self.0.page_asked()
     }
 }
 
@@ -599,7 +715,7 @@ impl Program for Prefs {
                 self.chosen = true;
             }
             PrefsMsg::Search(q) => self.query = q,
-            PrefsMsg::App(id, AppMsg(m)) => self.rows.message(id, &*m),
+            PrefsMsg::App(id, AppMsg(m)) => self.rows.message(id, &*m, window),
             PrefsMsg::Set(key, value) => {
                 self.drafts.remove(&key);
                 self.write(&key, value.as_ref());
@@ -649,6 +765,10 @@ impl Program for Prefs {
     /// drawn again either way.
     fn woken(&mut self, _window: &mut Window) -> bool {
         self.reread();
+        if let Some(page) = self.rows.page_asked() {
+            self.page = page;
+            self.query.clear();
+        }
         true
     }
 
@@ -915,6 +1035,46 @@ mod page_tests {
         let mut p = Prefs::new("Test", "vergence-test-prefs", "[test]", false, rows, Rc::new(Cell::new(false)));
         p.page.clear();
         p
+    }
+
+    /// Pages an app draws: two sections on its first page, one on its second.
+    struct Drawer(Cell<bool>);
+    impl Drawn for Drawer {
+        type Msg = u8;
+        fn page_names(&self) -> Vec<String> {
+            vec!["Library".into(), "Keys".into()]
+        }
+        fn page(&self, page: usize, _: &Theme) -> Sections<u8> {
+            let mut s = Sections::from(vec![label("Libraries")]);
+            if page == 0 {
+                s.heading("Numbers");
+                s.push(label("12 albums"));
+            }
+            s
+        }
+        fn update(&self, _: u8, _: &mut Window) {}
+        fn page_asked(&self) -> Option<String> {
+            (!self.0.replace(true)).then(|| "Keys".into())
+        }
+    }
+
+    #[test]
+    fn drawn_pages_are_parts_of_one_row_each() {
+        let rows = DrawnRows(Drawer(Cell::new(false)));
+        let pages = rows.pages("");
+        assert_eq!(pages.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["Library", "Keys"]);
+        let titles: Vec<&str> = pages[0].parts.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, ["", "Numbers"]);
+        assert_eq!(pages[0].parts[1].rows.len(), 1);
+        assert_eq!(pages[0].parts[1].rows[0].control, Control::Wide { id: 1 });
+        assert_eq!(pages[1].parts[0].rows[0].control, Control::Wide { id: 100 });
+    }
+
+    #[test]
+    fn a_page_asked_once() {
+        let rows = DrawnRows(Drawer(Cell::new(false)));
+        assert_eq!(rows.page_asked().as_deref(), Some("Keys"));
+        assert_eq!(rows.page_asked(), None);
     }
 
     #[test]

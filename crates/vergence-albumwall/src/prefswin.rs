@@ -1,22 +1,16 @@
-//! AlbumWall's settings window (step 8), laid out as the Avalonia app's
-//! PrefsWindow.axaml on the toolkit: a sidebar of pages, About set apart at
-//! its foot, and the page on a light sheet beside it, each page scrolling on
-//! its own: AlbumWall has too many settings for a single page, as building
-//! the Avalonia app showed, so this is the toolkit in that app's layout.
-//! Every Vergence app's shared settings window (vergence_widgets::prefs) is
-//! one page; this one is AlbumWall's own.
-//!
-//! Light, as the Avalonia app's (the music dark, the paperwork
-//! light), in its colors: the grey desk, the off-white sheet, near-black
-//! ink, the library line picked a shade darker than the sheet. Choices are
-//! written straight through to desktop.toml's `[albumwall]` (no OK button);
-//! the wall follows at once. Light and Tint show on the wall as they move
-//! and are written when let go.
+//! AlbumWall's settings window: the toolkit's (vergence_widgets::prefs),
+//! with AlbumWall's pages (Library, Playback, Appearance, Keys and search)
+//! in its sidebar, each in parts under their headings, every part drawn by
+//! AlbumWall: the libraries and their numbers are AlbumWall's own, not a
+//! switch or a choice. Light or dark as the desktop is. Choices are written
+//! straight through to desktop.toml's `[albumwall]` (no OK button); the
+//! wall follows at once. Light and Tint show on the wall as they move and
+//! are written when let go.
 //!
 //! The window and the wall share a [`Link`]: the wall puts there what the
 //! window shows of it (the libraries, the numbers, the hue), the window puts
 //! there what it asks of the wall (switch to a library, add a folder, read
-//! it again, search), and each wakes the other.
+//! it again, search, a page to show), and each wakes the other.
 //!
 //! Not ported here: Updates (Vergence's package updates AlbumWall), the
 //! Navidrome button, the equalizer and the LED meters' peak hold (milestone
@@ -31,9 +25,10 @@ use vergence_albumwall::player::Loudness;
 use vergence_albumwall::settings::{AfterAlbum, Settings};
 use vergence_albumwall::stats::{self, Stats};
 use vergence_scene::Color;
+use vergence_widgets::prefs::{Drawn, DrawnRows, Sections};
 use vergence_widgets::{
     Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, checkbox, choice, column,
-    field, label, panel, radio, row, scroll, slider, space,
+    field, label, panel, radio, row, slider, space,
 };
 
 /// The pages, in the sidebar's order (the Page enum of PrefsWindow.axaml.cs).
@@ -44,19 +39,17 @@ pub enum Page {
     Playback,
     Appearance,
     Keys,
-    About,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::Library, Page::Playback, Page::Appearance, Page::Keys, Page::About];
+    const ALL: [Page; 4] = [Page::Library, Page::Playback, Page::Appearance, Page::Keys];
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Page::Library => "Library",
             Page::Playback => "Playback",
             Page::Appearance => "Appearance",
             Page::Keys => "Keys and search",
-            Page::About => "About",
         }
     }
 }
@@ -110,7 +103,8 @@ pub struct Link {
     pub preview: Option<(u32, u32)>,
     // The windows.
     pub open: bool,
-    pub page: Page,
+    /// A page for the open settings window to show (Keys, from the menu).
+    pub asked: Option<Page>,
     /// The library whose numbers are shown (None: the one on the wall).
     pub selected: Option<PathBuf>,
     pub lib_open: Option<usize>,
@@ -142,61 +136,25 @@ impl Link {
     }
 }
 
-// The Avalonia window's colors (PrefsWindow.axaml): the desk, the sheet,
-// its edge, the picked line, the ink, the dim text, the sidebar's ink.
-const DESK: Color = Color::rgb(0xE4, 0xE4, 0xE2);
-const SHEET: Color = Color::rgb(0xF6, 0xF6, 0xF4);
-const EDGE: Color = Color::rgb(0xC2, 0xC2, 0xC6);
-const PICKED: Color = Color::rgb(0xCD, 0xCD, 0xD0);
-const INK: Color = Color::rgb(0x1D, 0x1D, 0x20);
-const DIM: Color = Color::rgb(0x62, 0x62, 0x6A);
-const SIDE_INK: Color = Color::rgb(0x3C, 0x3C, 0x42);
-/// "Button.panel": a faint dark ground and edge.
-const PANEL_FILL: Color = Color { r: 0, g: 0, b: 0, a: 0x12 };
-const PANEL_EDGE: Color = Color { r: 0, g: 0, b: 0, a: 0x38 };
 /// The notes under a check box or radio button start under its words.
 const UNDER: f32 = 24.0;
 
-/// The sheet's theme: light, in the Avalonia window's colors, with the
-/// desktop's accent, fonts, text size, contrast and motion; high contrast
-/// keeps its own colors.
+/// The settings windows' theme: the desktop's, light or dark.
 pub fn sheet_theme(desktop: &str) -> Theme {
-    let mut t = Theme::from_desktop(desktop, false, "[settings window]");
-    let d = Theme::new(false, t.accent, t.high_contrast);
-    t = Theme {
-        dark: false,
-        sidebar: d.sidebar,
-        page: d.page,
-        card: d.card,
-        line: d.line,
-        dim: d.dim,
-        text: d.text,
-        hover: d.hover,
-        ..t
-    };
-    if !t.high_contrast {
-        (t.page, t.card, t.line, t.text, t.dim, t.sidebar) = (DESK, SHEET, EDGE, INK, DIM, DESK);
-    }
-    t
+    Theme::from_desktop(desktop, false, "[settings window]")
+}
+
+/// Their title bars, as the toolkit's settings window's.
+pub fn sheet_bar(desktop: &str) -> Option<vergence_ui::BarStyle> {
+    Some(vergence_ui::bar_style_setting(desktop, "[settings window]", vergence_ui::BarStyle::Light))
 }
 
 fn panel_button<M: Clone>(words: &str) -> Element<M> {
-    button(label(words.to_string()).size(13.0))
-        .look(ButtonLook::Custom { fill: Some(PANEL_FILL), edge: Some((PANEL_EDGE, 1.0)), radius: 4.0 })
-        .padding(Padding::hv(5.0, 12.0))
-        .name(words.to_string())
-}
-
-fn title<M>(words: &str) -> Element<M> {
-    label(words.to_string()).size(18.0).weight(600)
-}
-
-fn heading<M>(words: &str) -> Element<M> {
-    panel(label(words.to_string()).size(14.0).weight(600)).padding(Padding { top: 6.0, ..Padding::all(0.0) })
+    button(label(words.to_string())).name(words.to_string())
 }
 
 fn note<M>(words: impl Into<String>) -> Element<M> {
-    label(words).size(13.0).dim().wrap().width(Length::FILL)
+    label(words).dim().wrap().width(Length::FILL)
 }
 
 /// A note under a check box or radio button, in line with its words.
@@ -211,7 +169,6 @@ fn with_note<M>(control: Element<M>, words: &str) -> Element<M> {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Page(Page),
     Resume(bool),
     AutoPlay(bool),
     After(AfterAlbum),
@@ -231,38 +188,36 @@ pub enum Msg {
     Search(String),
 }
 
-pub struct Prefs {
-    pub link: Shared,
-    pub app_id: String,
-    desktop: String,
+/// AlbumWall's pages, drawn for the toolkit's settings window.
+struct Pages {
+    link: Shared,
+    app_id: String,
     stamp: Option<vergence_config::Stamp>,
     settings: Settings,
     /// The sliders while held.
     held: Option<(u32, u32)>,
-    /// The element with the keyboard (a page's line: the arrows move the page).
-    focus: Option<String>,
-    focus_wanted: Option<String>,
-    size: Option<(f32, f32)>,
 }
 
-impl Prefs {
-    pub fn new(link: Shared, app_id: &str) -> Prefs {
-        link.borrow_mut().open = true;
-        let mut p = Prefs {
-            link,
-            app_id: app_id.into(),
-            desktop: String::new(),
-            stamp: None,
-            settings: Settings::default(),
-            held: None,
-            focus: None,
-            focus_wanted: None,
-            size: None,
-        };
-        p.reread();
-        p
+/// The settings window, opened at `page` (the one last left on if none).
+pub fn window(link: Shared, app_id: &str, page: Option<Page>) -> vergence_widgets::prefs::Prefs {
+    link.borrow_mut().open = true;
+    let mut pages = Pages { link, app_id: app_id.into(), stamp: None, settings: Settings::default(), held: None };
+    pages.reread();
+    let w = vergence_widgets::prefs::Prefs::new(
+        "AlbumWall",
+        app_id,
+        "[albumwall]",
+        false,
+        Box::new(DrawnRows(AlbumPages(RefCell::new(pages)))),
+        Rc::new(std::cell::Cell::new(false)),
+    );
+    match page {
+        Some(p) => w.at(p.name()),
+        None => w,
     }
+}
 
+impl Pages {
     fn reread(&mut self) -> bool {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return false };
         let stamp = Some(vergence_config::stamp_with(Some(&path)));
@@ -270,8 +225,7 @@ impl Prefs {
             return false;
         }
         self.stamp = stamp;
-        self.desktop = vergence_config::effective_text_with(Some(&path));
-        self.settings = Settings::from_text(&self.desktop);
+        self.settings = Settings::from_text(&vergence_config::effective_text_with(Some(&path)));
         true
     }
 
@@ -288,51 +242,16 @@ impl Prefs {
         Link::ask(&self.link, Ask::Reread);
     }
 
-    fn sidebar(&self, page: Page) -> Element<Msg> {
-        let mut items = Vec::new();
-        for p in Page::ALL {
-            let picked = p == page;
-            let words = label(p.name())
-                .size(13.0)
-                .weight(if picked { 600 } else { 400 })
-                .color(if picked || self.high_contrast() { INK } else { SIDE_INK });
-            let item = button(row(vec![words, space().width(Length::FILL)]).width(Length::FILL))
-                .look(ButtonLook::Custom {
-                    fill: picked.then_some(PICKED),
-                    edge: Some((if picked { EDGE } else { Color { a: 0, ..EDGE } }, 1.0)),
-                    radius: 5.0,
-                })
-                .padding(Padding::hv(7.0, 12.0))
-                .width(Length::FILL)
-                .on_press(Msg::Page(p))
-                .name(format!("page: {}", p.name()));
-            // About is set apart at the foot: a page about the app, not a setting.
-            let gap = if p == Page::About { 18.0 } else { 0.0 };
-            items.push(panel(item).padding(Padding { top: gap, bottom: 2.0, ..Padding::all(0.0) }).width(Length::FILL));
-        }
-        column(items).width(Length::Fixed(168.0)).name("Settings pages")
-    }
-
-    fn high_contrast(&self) -> bool {
-        sheet_theme(&self.desktop).high_contrast
-    }
-
-    fn page(&self, page: Page, t: &Theme) -> Element<Msg> {
-        let body = match page {
+    fn page(&self, page: Page, t: &Theme) -> Sections<Msg> {
+        match page {
             Page::Library => self.library_page(t),
             Page::Playback => self.playback_page(),
             Page::Appearance => self.appearance_page(t),
             Page::Keys => keys_page(),
-            Page::About => about_page(),
-        };
-        // Each page scrolls on its own; the window never jumps from page to page.
-        scroll(panel(body).padding(Padding { right: 14.0, ..Padding::all(0.0) }).width(Length::FILL))
-            .name(format!("page {}", page.name()))
-            .width(Length::FILL)
-            .height(Length::FILL)
+        }
     }
 
-    fn playback_page(&self) -> Element<Msg> {
+    fn playback_page(&self) -> Sections<Msg> {
         let s = &self.settings;
         let after = |a: AfterAlbum, words: &str, about: &str| {
             with_note(radio(s.after == a, words).on_press(Msg::After(a)), about)
@@ -341,21 +260,24 @@ impl Prefs {
         let gain = s.gain.unwrap_or(Loudness::Album);
         let gain_row =
             |g: Loudness, words: &str, about: &str| with_note(radio(gain == g, words).on_press(Msg::Gain(g)), about);
-        column(vec![
-            title("Playback"),
-            heading("When AlbumWall opens"),
-            with_note(
-                checkbox(s.resume, "Pick up where I left off").on_press(Msg::Resume(!s.resume)),
-                "Brings back the album you had open, the track, and how far into it you were.",
-            ),
-            with_note(
-                {
-                    let c = checkbox(s.auto_play, "…and start playing straight away");
-                    if s.resume { c.on_press(Msg::AutoPlay(!s.auto_play)) } else { c }
-                },
-                "Off, it comes back paused and waits for you. Nothing is heard until you press play.",
-            ),
-            heading("When an album ends"),
+        let mut out = Sections::headed(
+            "When AlbumWall opens",
+            vec![
+                with_note(
+                    checkbox(s.resume, "Pick up where I left off").on_press(Msg::Resume(!s.resume)),
+                    "Brings back the album you had open, the track, and how far into it you were.",
+                ),
+                with_note(
+                    {
+                        let c = checkbox(s.auto_play, "…and start playing straight away");
+                        if s.resume { c.on_press(Msg::AutoPlay(!s.auto_play)) } else { c }
+                    },
+                    "Off, it comes back paused and waits for you. Nothing is heard until you press play.",
+                ),
+            ],
+        );
+        out.heading("When an album ends");
+        for line in [
             after(AfterAlbum::Stop, "Stop", "The music ends with the record, as it would on a turntable."),
             after(
                 AfterAlbum::NextAlbum,
@@ -375,7 +297,11 @@ impl Prefs {
             note(
                 "While the music goes on, the wall opens each album as it starts, and in a shuffle the album of each song.",
             ),
-            heading("Loudness"),
+        ] {
+            out.push(line);
+        }
+        out.heading("Loudness");
+        for line in [
             note(
                 "Records are mastered at different levels. ReplayGain evens them out using the loudness a tagger has measured and written into each file; a file without that plays as it is. Until you choose, albums play by album and a shuffle plays by track.",
             ),
@@ -391,12 +317,13 @@ impl Prefs {
                     .on_press(Msg::MetersAfterGain(!s.meters_after_gain)),
                 "Off, the meters show the record as it was mastered, so a quiet master reads quiet. On, they show what ReplayGain sends on, closer to what you hear.",
             ),
-        ])
-        .spacing(14.0)
-        .width(Length::FILL)
+        ] {
+            out.push(line);
+        }
+        out
     }
 
-    fn appearance_page(&self, t: &Theme) -> Element<Msg> {
+    fn appearance_page(&self, t: &Theme) -> Sections<Msg> {
         let s = &self.settings;
         let (light, tint) = self.held.unwrap_or((s.light, s.tint));
         let (hue, own) = {
@@ -452,8 +379,7 @@ impl Prefs {
             .width(Length::FILL)
         };
         let names: Vec<String> = colors::CHROMES.iter().map(|c| capital(c.name)).collect();
-        column(vec![
-            title("Appearance"),
+        let mut out = Sections::from(vec![
             found,
             slider_row(
                 "Light",
@@ -483,19 +409,26 @@ impl Prefs {
             ])
             .spacing(6.0)
             .width(Length::FILL),
-            heading("Meters"),
-            with_note(
-                checkbox(s.meters, "Show meters in the play controls").on_press(Msg::Meters(!s.meters)),
-                "The VU meters at the end of the play bar.",
-            ),
-            panel(panel_button("Back to the defaults").on_press(Msg::Defaults))
-                .padding(Padding { left: 70.0, top: 2.0, ..Padding::all(0.0) }),
-        ])
-        .spacing(16.0)
-        .width(Length::FILL)
+        ]);
+        out.heading("Meters");
+        out.push(with_note(
+            checkbox(s.meters, "Show meters in the play controls").on_press(Msg::Meters(!s.meters)),
+            "The VU meters at the end of the play bar.",
+        ));
+        out.heading("");
+        out.push(
+            row(vec![
+                note("Light, Tint, Bars and the meters as they first were."),
+                panel_button("Back to the defaults").on_press(Msg::Defaults),
+            ])
+            .spacing(12.0)
+            .align(Align::Center)
+            .width(Length::FILL),
+        );
+        out
     }
 
-    fn library_page(&self, t: &Theme) -> Element<Msg> {
+    fn library_page(&self, t: &Theme) -> Sections<Msg> {
         let l = self.link.borrow();
         let mut lines: Vec<Element<Msg>> = Vec::new();
         let selected = l.selected.clone().filter(|p| l.libraries.iter().any(|x| &x.folder == p));
@@ -508,15 +441,14 @@ impl Prefs {
             let picked = picked_folder.as_ref() == Some(&lib.folder);
             let name = if shown { format!("{}  — on the wall", lib.name) } else { lib.name.clone() };
             let mut parts = vec![
-                label(name).size(13.0).weight(if shown { 600 } else { 400 }),
+                label(name).weight(if shown { 600 } else { 400 }),
                 label(lib.server.clone().unwrap_or_else(|| lib.folder.to_string_lossy().into_owned()))
-                    .size(12.0)
                     .dim()
                     .elide()
                     .width(Length::FILL),
             ];
             if shown && l.reading {
-                parts.push(label("reading…").size(12.0).dim());
+                parts.push(label("reading…").dim());
             }
             // A press anywhere on the line that is not a button selects it.
             let line = button(row(parts).spacing(10.0).align(Align::Center).width(Length::FILL))
@@ -535,25 +467,26 @@ impl Prefs {
             );
             lines.push(
                 panel(row(buttons).spacing(10.0).align(Align::Center).width(Length::FILL))
-                    .color(if picked { PICKED } else { t.page })
-                    .edge(if picked { EDGE } else { t.page }, 1.0)
-                    .radius(4.0)
+                    .color(if picked { Color { a: 34, ..t.accent } } else { Color { a: 0, ..t.card } })
+                    .radius(6.0)
                     .padding(Padding::hv(7.0, 12.0))
                     .width(Length::FILL),
             );
         }
-        let mut page = vec![
-            title("Libraries"),
-            note(
-                "The wall shows one library at a time and never mixes them. Switch to puts a library on the wall, as the name in the bottom bar does. Settings is everything about one library; click a line to see its numbers below.",
-            ),
-            column(lines).spacing(4.0).width(Length::FILL),
-            row(vec![
-                panel_button("Add a folder…").on_press(Msg::AddFolder),
-                panel_button("Add a music server…").on_press(Msg::AddServer),
-            ])
-            .spacing(9.0),
-        ];
+        let mut page = Sections::headed(
+            "Libraries",
+            vec![
+                note(
+                    "The wall shows one library at a time and never mixes them. Switch to puts a library on the wall, as the name in the bottom bar does. Settings is everything about one library; click a line to see its numbers below.",
+                ),
+                column(lines).spacing(4.0).width(Length::FILL),
+                row(vec![
+                    panel_button("Add a folder…").on_press(Msg::AddFolder),
+                    panel_button("Add a music server…").on_press(Msg::AddServer),
+                ])
+                .spacing(9.0),
+            ],
+        );
         if let Some(folder) = picked_folder {
             let name = l.libraries.iter().find(|x| x.folder == folder).map(|x| x.name.clone()).unwrap_or_default();
             let live = l.live.as_ref().filter(|(f, _)| *f == folder).map(|(_, s)| s.clone());
@@ -564,18 +497,16 @@ impl Prefs {
                     None => (None, "not read yet".to_string()),
                 },
             };
-            page.push(numbers(&name, &as_of, s.as_ref(), t));
+            page.heading(&format!("{name}, {as_of}"));
+            page.push(numbers(s.as_ref(), t));
         }
-        column(page).spacing(12.0).width(Length::FILL)
+        page
     }
 }
 
 /// The selected library's numbers (PrefsWindow.Statistics.cs, LibraryNumbers.cs).
-fn numbers(name: &str, as_of: &str, s: Option<&Stats>, t: &Theme) -> Element<Msg> {
-    let mut out = vec![
-        panel(space().height(Length::Fixed(1.0))).color(EDGE).width(Length::FILL).height(Length::Fixed(1.0)),
-        label(format!("{name}  —  {as_of}")).size(14.0).weight(600),
-    ];
+fn numbers(s: Option<&Stats>, t: &Theme) -> Element<Msg> {
+    let mut out = Vec::new();
     let Some(s) = s.filter(|s| s.tracks > 0) else {
         out.push(note("Nothing to count yet. This fills in once the library has been read."));
         return column(out).spacing(10.0).width(Length::FILL);
@@ -615,7 +546,7 @@ fn numbers(name: &str, as_of: &str, s: Option<&Stats>, t: &Theme) -> Element<Msg
             ])
             .width(Length::FILL),
         )
-        .color(EDGE)
+        .color(t.line)
         .radius(3.0)
         .padding(Padding::all(0.0))
         .width(Length::FILL)
@@ -752,7 +683,7 @@ fn numbers(name: &str, as_of: &str, s: Option<&Stats>, t: &Theme) -> Element<Msg
     column(out).spacing(10.0).width(Length::FILL)
 }
 
-fn keys_page() -> Element<Msg> {
+fn keys_page() -> Sections<Msg> {
     let rows = |list: &[(&str, &str)]| -> Vec<Element<Msg>> {
         list.iter()
             .map(|(keys, does)| {
@@ -764,15 +695,8 @@ fn keys_page() -> Element<Msg> {
             })
             .collect()
     };
-    let head = |w: &str, first: bool| -> Element<Msg> {
-        panel(label(w.to_string()).size(14.0).weight(600)).padding(Padding {
-            top: if first { 0.0 } else { 12.0 },
-            bottom: 5.0,
-            ..Padding::all(0.0)
-        })
-    };
-    let mut v = vec![head("Keys", true)];
-    v.extend(rows(&[
+    let mut v = Sections::headed("Keys", Vec::new());
+    for line in rows(&[
         ("Space", "Play or pause."),
         ("Ctrl+→   Ctrl+←", "Next track, previous track."),
         ("Shift+→   Shift+←", "Forward or back ten seconds."),
@@ -781,57 +705,27 @@ fn keys_page() -> Element<Msg> {
         ("Ctrl+L", "Go to the album that is playing, and open it."),
         ("F11", "Full screen, and back."),
         ("Ctrl+,", "Settings."),
-    ]));
+    ]) {
+        v.push(line);
+    }
     v.push(note(
         "The arrow keys move from cover to cover; Page Up and Page Down by a screen, Home and End to either end. Enter opens an album, ↓ from the open one goes into its tracks, Enter plays one and Esc comes back out. From the search box, ↓ goes to the first album found. How loud is the dock's mixer's: AlbumWall plays at full level, untouched.",
     ));
-    v.push(head("Searching", false));
+    v.heading("Searching");
     v.push(note(
         "Type part of an artist's name or an album's title and the wall narrows as you type. Three searches look at the cover art instead:",
     ));
-    v.extend(rows(&[
+    for line in rows(&[
         ("art:missing", "Albums with no cover at all."),
         ("art:small", "Albums whose cover is smaller than 300 pixels."),
         ("art:nonsquare", "Albums whose cover is not square."),
-    ]));
+    ]) {
+        v.push(line);
+    }
     v.push(note(
         "Covers are never fetched from the internet. Better art belongs in the files themselves, put there with a tagger; these searches say which albums to look at.",
     ));
-    column(vec![title("Keys and search"), column(v).spacing(3.0).width(Length::FILL)]).spacing(16.0).width(Length::FILL)
-}
-
-fn about_page() -> Element<Msg> {
-    let fact = |name: &str, words: &str| -> Element<Msg> {
-        row(vec![label(name.to_string()).size(13.0).weight(600).width(Length::Fixed(132.0)), note(words.to_string())])
-            .width(Length::FILL)
-    };
-    column(vec![
-        column(vec![
-            label("AlbumWall").size(34.0).weight(700),
-            label(format!("AlbumWall for Vergence, version {}", env!("CARGO_PKG_VERSION"))).size(13.0).dim(),
-        ])
-        .spacing(2.0),
-        note("A player for a music library you own, built around seeing the whole collection at once."),
-        column(vec![
-            fact("The license", "Apache-2.0 or GPL-2.0-or-later, as all of Vergence: use it, share it, change it."),
-            fact(
-                "The audio engine",
-                "Hymie, AlbumWall's own: the decoders, each run confined in a helper of its own, and gapless playback at each file's own rate.",
-            ),
-            fact(
-                "Accessibility",
-                "Motion, text size and contrast are the desktop's: Settings › Accessibility. Everything can be reached from the keyboard (Keys and search lists it), every control has a name for a screen reader, and text is always held to a minimum contrast against whatever color the wall takes from your covers.",
-            ),
-            fact(
-                "The original",
-                "The AlbumWall this one is rebuilt from runs on the Mac, Windows and the Raspberry Pi, and looks the same.",
-            ),
-        ])
-        .spacing(7.0)
-        .width(Length::FILL),
-    ])
-    .spacing(12.0)
-    .width(Length::FILL)
+    v
 }
 
 /// A plain word for a hue, in degrees (PrefsWindow.HueName).
@@ -892,57 +786,10 @@ fn when_words(secs: i64) -> String {
     format!("{} {}, {h}:{:02} {half}", MONTHS[l.month.clamp(0, 11) as usize], l.mday, l.min)
 }
 
-impl Program for Prefs {
-    type Message = Msg;
-
-    fn title(&self) -> String {
-        "AlbumWall Settings".into()
-    }
-
-    fn app_id(&self) -> String {
-        self.app_id.clone()
-    }
-
-    fn role(&self) -> String {
-        "settings".into()
-    }
-
-    fn theme(&self) -> Theme {
-        sheet_theme(&self.desktop)
-    }
-
-    fn bar_style(&self) -> Option<vergence_ui::BarStyle> {
-        Some(vergence_ui::BarStyle::Light)
-    }
-
-    fn view(&self, t: &Theme) -> Element<Msg> {
-        let page = self.link.borrow().page;
-        panel(
-            row(vec![
-                self.sidebar(page),
-                panel(self.page(page, t))
-                    .color(t.card)
-                    .edge(t.line, 1.0)
-                    .radius(6.0)
-                    .padding(Padding { top: 20.0, right: 8.0, bottom: 20.0, left: 22.0 })
-                    .width(Length::FILL)
-                    .height(Length::FILL),
-            ])
-            .spacing(12.0)
-            .width(Length::FILL)
-            .height(Length::FILL),
-        )
-        .color(t.page)
-        .radius(0.0)
-        .padding(12.0)
-        .width(Length::FILL)
-        .height(Length::FILL)
-    }
-
+impl Pages {
     fn update(&mut self, m: Msg, window: &mut Window) {
         let s = self.settings.clone();
         match m {
-            Msg::Page(p) => self.link.borrow_mut().page = p,
             Msg::Resume(b) => self.write(Settings { resume: b, ..s }),
             Msg::AutoPlay(b) => self.write(Settings { auto_play: b, ..s }),
             Msg::After(a) => self.write(Settings { after: a, ..s }),
@@ -1006,75 +853,51 @@ impl Program for Prefs {
             ))),
             Msg::Search(q) => Link::ask(&self.link, Ask::Search(q)),
         }
-        window.redraw();
+    }
+}
+
+/// [`Pages`] as the toolkit's settings window draws them.
+struct AlbumPages(RefCell<Pages>);
+
+impl Drawn for AlbumPages {
+    type Msg = Msg;
+
+    fn page_names(&self) -> Vec<String> {
+        Page::ALL.iter().map(|p| p.name().to_string()).collect()
     }
 
-    /// The arrow keys move through the pages while one of them has the
-    /// keyboard, and the page follows (the Avalonia ListBox's way).
-    fn key_first(&mut self, input: &vergence_widgets::Input, _window: &mut Window) -> Option<bool> {
-        let vergence_widgets::Input::Key { sym, pressed: true, .. } = input else { return None };
-        if !self.focus.as_deref().is_some_and(|f| f.starts_with("page: ")) {
-            return None;
+    fn page(&self, page: usize, t: &Theme) -> Sections<Msg> {
+        match Page::ALL.get(page) {
+            Some(&p) => self.0.borrow().page(p, t),
+            None => Sections(Vec::new()),
         }
-        let step: isize = match *sym {
-            vergence_ui::sym::UP => -1,
-            vergence_ui::sym::DOWN => 1,
-            _ => return None,
-        };
-        let mut l = self.link.borrow_mut();
-        let at = Page::ALL.iter().position(|p| *p == l.page).unwrap_or(0) as isize;
-        let to = Page::ALL[(at + step).clamp(0, Page::ALL.len() as isize - 1) as usize];
-        l.page = to;
-        self.focus_wanted = Some(format!("page: {}", to.name()));
-        Some(true)
     }
 
-    fn focus_to(&mut self) -> Option<Option<String>> {
-        self.focus_wanted.take().map(Some)
-    }
-
-    fn focus_moved(&mut self, name: Option<String>) {
-        self.focus = name;
-    }
-
-    fn waker(&mut self, waker: Waker) {
-        self.link.borrow_mut().prefs = Some(waker);
+    fn update(&self, m: Msg, window: &mut Window) {
+        self.0.borrow_mut().update(m, window);
     }
 
     /// The wall changed (a library read, the hue measured), or desktop.toml did.
-    fn woken(&mut self, _window: &mut Window) -> bool {
-        self.reread();
-        true
+    fn refresh(&self, _desktop: &str) {
+        self.0.borrow_mut().reread();
     }
 
-    fn closed(&mut self) {
-        let mut l = self.link.borrow_mut();
+    fn waker(&self, waker: Waker) {
+        self.0.borrow().link.borrow_mut().prefs = Some(waker);
+    }
+
+    fn page_asked(&self) -> Option<String> {
+        self.0.borrow().link.borrow_mut().asked.take().map(|p| p.name().to_string())
+    }
+}
+
+impl Drop for AlbumPages {
+    fn drop(&mut self) {
+        let p = self.0.borrow();
+        let mut l = p.link.borrow_mut();
         l.open = false;
         l.prefs = None;
         l.preview = None;
-    }
-
-    fn resized(&mut self, width: f32, height: f32) {
-        self.size = Some((width, height));
-    }
-
-    /// One size that never changes by itself from page to page (780 by 640;
-    /// never smaller than 640 by 480, where the sidebar and a readable page
-    /// still fit).
-    fn opening_size(&self) -> Option<(u32, u32)> {
-        Some((780, 640))
-    }
-
-    fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style {
-            kind: vergence_ui::WinKind::Dialog,
-            modal: false,
-            min: (640.0, 480.0),
-            max: (0.0, 0.0),
-            alone: false,
-            frosted: false,
-            glass: 0.0,
-        }
     }
 }
 
@@ -1136,7 +959,7 @@ impl Program for LibrarySettings {
     }
 
     fn bar_style(&self) -> Option<vergence_ui::BarStyle> {
-        Some(vergence_ui::BarStyle::Light)
+        sheet_bar(&self.desktop)
     }
 
     fn view(&self, t: &Theme) -> Element<LibMsg> {
