@@ -142,6 +142,17 @@ scales 1, 1.25, 1.5 and 2.
 *How:* check (shots in both looks and four scales: nothing unreadable,
 nothing clipped: review of the shots).
 
+**APP-28. A part two apps would draw is the toolkit's.** If the toolkit
+doesn't have it, it is added there first, then used. An app never styles a
+shared part on its own: a sidebar, a list's rows, a divider, a heading, a
+search field, a tab. A change to a shared part reaches every app, so it is
+shown before and after first.
+*Why:* parts each app styled for itself drifted apart and took a day of
+uniformity work to bring back together (Marginal, Disks, AlbumWall,
+Navigate's settings).
+*How:* review; the source check flags style set on a shared part inside an
+app.
+
 **APP-18. The icon holds on a dark dock and a light one.** A tile with an
 edge of its own, drawn on the 64 grid, readable at 16 pixels; a dark tile
 has a lit rim.
