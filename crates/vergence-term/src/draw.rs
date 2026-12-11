@@ -243,10 +243,16 @@ impl Terminal {
                 self.suggest.drawn = Some(draw_suggestions(&mut scene, fonts, &self.suggest, p, mt, size, at, *area));
             }
         }
-        // The lines between panes; the one held, in the accent.
+        // The lines between panes, the toolkit's line and grip in the
+        // terminal's colors; the one held, in the accent.
         for d in &dividers {
             let held = matches!(&self.held, Some(Held::Divider(path)) if *path == d.path);
-            scene.fill(d.line, if held { p.accent } else { Color::rgba(p.fg.r, p.fg.g, p.fg.b, 56) });
+            let (line, grip) = if held {
+                (p.accent, p.accent)
+            } else {
+                (Color::rgba(p.fg.r, p.fg.g, p.fg.b, 56), Color::rgba(p.fg.r, p.fg.g, p.fg.b, 70))
+            };
+            vergence_widgets::divider::draw(&mut scene, d.place(), d.axis.toolkit(), line, grip);
         }
         if let Some(menu) = &self.menu {
             menu.draw(

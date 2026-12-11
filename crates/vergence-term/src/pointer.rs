@@ -5,13 +5,12 @@
 use std::time::Instant;
 
 use vergence_scene::Rect;
-use vergence_ui::{Button, Cursor, Edges, Input, Modifiers, Window, sym};
+use vergence_ui::{Button, Cursor, Input, Modifiers, Window, sym};
 
 use crate::commands::command_of;
 use crate::grid::MouseMode;
 use crate::links;
 use crate::menu::{self, Menu};
-use crate::panes::Axis;
 use crate::scrollbar::Scrollbar;
 use crate::select::{Selection, Unit};
 use crate::session::lock;
@@ -223,11 +222,7 @@ impl Terminal {
         }
         let divider = if part.is_none() { self.areas().1.into_iter().find(|d| d.holds(x, y)) } else { None };
         let cursor = if let Some(d) = divider {
-            Cursor::Resize(if d.axis == Axis::Side {
-                Edges { right: true, ..Edges::default() }
-            } else {
-                Edges { bottom: true, ..Edges::default() }
-            })
+            vergence_widgets::divider::cursor(d.axis.toolkit())
         } else if let Some((id, area)) = pane {
             // The scrollbar's edge and a program that has the mouse get the arrow; text, the text bar.
             let on_bar = self.scrollbar(id, area).is_some_and(|bar| bar.holds(x, y));
@@ -275,6 +270,16 @@ impl Terminal {
         if button == Button::Left
             && let Some(d) = self.areas().1.into_iter().find(|d| d.holds(x, y))
         {
+            // A double-click puts the two panes back to even halves, as the
+            // toolkit's divider puts a sidebar back to its own width.
+            if vergence_widgets::divider::pressed_twice(DOUBLE_CLICK) {
+                if let Some(tab) = self.tabs.get_mut(self.shown) {
+                    tab.tree.set_share(&d.path, 0.5);
+                }
+                self.held = None;
+                window.redraw();
+                return;
+            }
             self.held = Some(Held::Divider(d.path));
             return;
         }

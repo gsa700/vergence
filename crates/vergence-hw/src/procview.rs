@@ -401,8 +401,6 @@ pub fn body<M: Clone + 'static>(
     select: impl Fn(u32) -> M + 'static,
     menu: impl Fn(u32) -> M + 'static,
 ) -> Element<M> {
-    // A gray that darkens a light ground and lightens a dark one alike.
-    const STRIPE: Color = Color { r: 128, g: 128, b: 128, a: 18 };
     let n = rows.len();
     let (pc, ec) =
         (kind_color(vergence_sysinfo::CoreKind::Performance, t), kind_color(vergence_sysinfo::CoreKind::Efficiency, t));
@@ -467,13 +465,8 @@ pub fn body<M: Clone + 'static>(
                 _ => label(words).size(12.0).elide().width(w),
             });
         }
-        let look = if selected == Some(r.pid) {
-            ButtonLook::Selected
-        } else if i % 2 == 1 {
-            ButtonLook::Custom { fill: Some(STRIPE), edge: None, radius: 4.0 }
-        } else {
-            ButtonLook::Plain
-        };
+        // Plain rows, as every list's: the row picked in the Selected look.
+        let look = if selected == Some(r.pid) { ButtonLook::Selected } else { ButtonLook::Plain };
         button(row(cells).align(Align::Center).width(Length::FILL))
             .look(look)
             .padding(Padding::hv(0.0, PAD))

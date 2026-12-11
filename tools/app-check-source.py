@@ -39,7 +39,7 @@ RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28"]
 
 # Line checks: rule, pattern, what it is. Each hit fails unless allowed.
 LINE_CHECKS = [
-    ("APP-13", re.compile(r"\b(scroll_bar|over_bar)\b"), "a scroll bar of its own"),
+    ("APP-13", re.compile(r"\b(scroll_bar|over_bar|Scrollbar)\b"), "a scroll bar of its own"),
     ("APP-27", re.compile(r'"v?\d+\.\d+\.\d+"'), "a version in a string"),
     ("APP-28", re.compile(r"ButtonLook::Custom\b"), "a button look of its own"),
     ("APP-28", re.compile(r"\.on_touch\(|\.cursor\(|(?<!io::)\bCursor::"), "pointer handling or a cursor of its own"),
