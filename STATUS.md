@@ -19,7 +19,8 @@ is not tested now (its code paths remain; a port is welcome).
   Left: clipboard and files (step 5), the desk login taking the monitorless
   session onto the monitors, and full screen for every app (proposed).
 
-**Since v0.5.0** (lab builds 0.5.1pre1 to pre43, toward 0.6.0):
+**v0.6.0 released 2026-12-10**, after a day's soak as the lab build
+0.5.1pre43. Closed since v0.5.0, all in 0.6.0:
 
 - **Performance** (performance milestone 1, steps 1-3, measured on a
   Raspberry Pi 5 at 4K): the pointer on the display's cursor plane (moving
@@ -81,33 +82,6 @@ is not tested now (its code paths remain; a port is welcome).
   clusters with widths from Unicode 18's own tables, color emoji (an
   emoji's sequence one glyph, in both renderers), the CJK and emoji fonts
   installed with Vergence.
-- Fixes: AlbumWall picks up where it was after any session end; a file
-  opened from elsewhere goes to the running Navigate as a tab; the lock
-  screen goes dark again 30 seconds after waking there; white under a web
-  page while it first draws; AlbumWalls session file is its owners only,
-  as its list of libraries is.
-
-**v0.5.0 released 2026-12-02**, after a day's soak as the lab build
-0.4.2pre72. Closed since v0.4.1, all in 0.5.0:
-
-- **Navigate and the web** (web milestones 1 and 2): WPE WebKit in a
-  service process of our own, web views inside any toolkit window, and
-  Navigate, the browser: tabs, bookmarks and history, trails, the start
-  page, Protection (filter lists, scriptlets, the Privacy Report), video
-  and sound, cookies and permissions per site, a site's own certificate.
-- **AlbumWall milestone 2**: a Navidrome server as a library, lyrics, Now
-  Playing for the whole desktop (every MPRIS player) and the media keys.
-- **System Monitor** (was Hardware; system tools milestone 1): tabs
-  for the machine's parts with the cores in the chip's real shape, a
-  process list under each resource's graphs (htop's columns, sort, tree,
-  search; the kind of core each process ran on, P or E; GPU use per
-  process where the kernel keeps it), a details pane, ending and
-  reprioritizing processes (another user's through the elevation prompt).
-  The readings only root may read behind Advanced remain planned.
-- **Disks** (disks milestone 1, step 1): the disk utility's seeing part,
-  with ZFS pools.
-- **Brightness** (brightness milestone 1): panels through vdm, external
-  screens over DDC/CI, the brightness keys and a Display tile.
 - **A laptop's lid and battery:** a laptop awake with its lid shut and no
   other screen is put back to sleep, and what woke it (a USB device) cannot
   again until the lid opens; on the battery, a card at 10 %, one that stays
@@ -144,6 +118,33 @@ is not tested now (its code paths remain; a port is welcome).
   a sign on the dock. By hand: a laptop to a home network's server, from
   inside that network and from a phone's hotspot outside it, names found
   through the tunnel.
+- Fixes: AlbumWall picks up where it was after any session end; a file
+  opened from elsewhere goes to the running Navigate as a tab; the lock
+  screen goes dark again 30 seconds after waking there; white under a web
+  page while it first draws; AlbumWall's session file is its owner's only,
+  as its list of libraries is.
+
+**v0.5.0 released 2026-12-02**, after a day's soak as the lab build
+0.4.2pre72. Closed since v0.4.1, all in 0.5.0:
+
+- **Navigate and the web** (web milestones 1 and 2): WPE WebKit in a
+  service process of our own, web views inside any toolkit window, and
+  Navigate, the browser: tabs, bookmarks and history, trails, the start
+  page, Protection (filter lists, scriptlets, the Privacy Report), video
+  and sound, cookies and permissions per site, a site's own certificate.
+- **AlbumWall milestone 2**: a Navidrome server as a library, lyrics, Now
+  Playing for the whole desktop (every MPRIS player) and the media keys.
+- **System Monitor** (was Hardware; system tools milestone 1): tabs
+  for the machine's parts with the cores in the chip's real shape, a
+  process list under each resource's graphs (htop's columns, sort, tree,
+  search; the kind of core each process ran on, P or E; GPU use per
+  process where the kernel keeps it), a details pane, ending and
+  reprioritizing processes (another user's through the elevation prompt).
+  The readings only root may read behind Advanced remain planned.
+- **Disks** (disks milestone 1, step 1): the disk utility's seeing part,
+  with ZFS pools.
+- **Brightness** (brightness milestone 1): panels through vdm, external
+  screens over DDC/CI, the brightness keys and a Display tile.
 - **Security passes** on the web service and on the rest of Vergence:
   Wi-Fi through vdm-wifi, Remote connections asked about at the desk,
   agent grants tied to a key, downloads marked with where they came from.
