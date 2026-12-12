@@ -1120,6 +1120,10 @@ impl Server {
     }
 
     fn begin_move(&mut self, window: Win, pos: Point<f64, Logical>, time: InputTime) {
+        // A whole-screen window's bar (kept over it) does not move it.
+        if self.fullscreen.contains_key(&window) {
+            return;
+        }
         self.smithay_let_go(pos, time);
         let Some(loc) = self.space.element_location(&window) else { return };
         let unmaximize_on_drag = self.restore.contains_key(&window) || self.snap.snapped.contains_key(&window);
