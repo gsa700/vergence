@@ -1405,3 +1405,106 @@ fn a_page_that_takes_the_keyboard_takes_it_from_the_window_s_field() {
     assert_eq!(ui.focused(), None);
     assert_eq!(ui.focused_name(), None);
 }
+
+/// A strip of `n` thumbnails 60 x 40 side by side in a sideways scrolling
+/// place, over a label; the one at `mark` kept in view.
+fn strip(n: usize, mark: Option<usize>) -> Element<Msg> {
+    let thumbs = (0..n)
+        .map(|i| {
+            let b = button(label(format!("t{i}")))
+                .on_press(Msg::Pick(i))
+                .name(format!("t{i}"))
+                .key(i as u64)
+                .width(Length::Fixed(60.0))
+                .height(Length::Fixed(40.0));
+            if mark == Some(i) { b.keep_in_view() } else { b }
+        })
+        .collect();
+    column(vec![scroll(row(thumbs)).across().name("Strip"), label("Below").name("Below")])
+}
+
+#[test]
+fn a_sideways_place_lays_its_child_out_wide() {
+    // 20 thumbnails of 60: 1200 wide in 300.
+    let ui = laid(strip(20, None), 300.0, 200.0);
+    let s = bounds(&ui, "Strip");
+    assert_eq!((s.w, s.h), (300.0, 40.0 + crate::layout::SCROLL_GUTTER), "as tall as its child and the gutter");
+    assert_eq!(bounds(&ui, "t0").x, 0.0);
+    assert_eq!(bounds(&ui, "t10").x, 600.0, "laid out past the place's edge");
+    assert!(bounds(&ui, "Below").y >= s.h, "what follows sits under it");
+    // Three fit: no gutter, nothing to scroll.
+    let ui = laid(strip(3, None), 300.0, 200.0);
+    assert_eq!(bounds(&ui, "Strip").h, 40.0);
+}
+
+#[test]
+fn a_wheel_moves_a_sideways_place_sideways() {
+    let mut ui = laid(strip(20, None), 300.0, 200.0);
+    // A plain wheel's turn: it has no other way to go.
+    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 0.0, dy: 15.0 });
+    assert_eq!(ui.scroll_offset(), 30.0);
+    let t0 = bounds(&ui, "t0");
+    assert_eq!((t0.x, t0.y), (-30.0, 0.0), "moved left, not up");
+    // A touchpad's sideways swipe.
+    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 10.0, dy: 0.0 });
+    assert_eq!(ui.scroll_offset(), 50.0);
+    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 0.0, dy: 15000.0 });
+    assert_eq!(ui.scroll_offset(), 900.0, "held at the end");
+    // What is under a click is what is shown there.
+    assert_eq!(click(&mut ui, 290.0, 20.0), vec![Msg::Pick(19)]);
+}
+
+#[test]
+fn a_sideways_place_s_bar_runs_along_its_foot() {
+    let mut ui = laid(strip(20, None), 300.0, 200.0);
+    // The thumb: 300 of 1200 shows, so a quarter of the track, at the left,
+    // in the gutter under the thumbnails.
+    let y = 40.0 + crate::layout::SCROLL_GUTTER - 4.0;
+    assert!(press(&mut ui, 10.0, y, true).is_empty(), "the bar, not a thumbnail");
+    ui.input(&Input::PointerMoved { x: 110.0, y });
+    press(&mut ui, 110.0, y, false);
+    // 100 of the 225 the thumb can travel: 4/9 of the 900 there is to see.
+    assert!((ui.scroll_offset() - 400.0).abs() < 0.5, "{}", ui.scroll_offset());
+    let m = ui.meaning().into_iter().find(|m| m.name == "Strip").unwrap();
+    assert_eq!(m.scroll, Some(44));
+}
+
+#[test]
+fn a_finger_scrolls_a_sideways_place() {
+    let mut ui = laid(strip(20, None), 300.0, 200.0);
+    let t = |phase, x| Input::Touch { id: 3, phase, x, y: 20.0 };
+    ui.input(&t(Phase::Down, 200.0));
+    ui.input(&t(Phase::Moved, 190.0));
+    ui.input(&t(Phase::Moved, 170.0));
+    assert_eq!(ui.scroll_offset(), 30.0, "from where it came down, once past the slop");
+    assert!(ui.input(&t(Phase::Up, 170.0)).messages.is_empty(), "a drag, not a press");
+}
+
+#[test]
+fn the_mark_moved_is_kept_in_view() {
+    // Across: the shown thumbnail, the same one each layout, the mark moving.
+    let mut ui = laid(strip(20, Some(0)), 300.0, 200.0);
+    assert_eq!(ui.scroll_offset(), 0.0);
+    ui.layout(strip(20, Some(15)), 300.0, 200.0, &mut Fixed, 10.0);
+    let t = bounds(&ui, "t15");
+    assert!(t.x >= 0.0 && t.x + t.w <= 300.0, "in sight: {t:?}");
+    // Moved away by hand, laid out again with the mark where it was: left be.
+    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 0.0, dy: -15000.0 });
+    ui.layout(strip(20, Some(15)), 300.0, 200.0, &mut Fixed, 10.0);
+    assert_eq!(ui.scroll_offset(), 0.0, "only when the mark moves");
+    // Down: a list's chosen row, keyed by its place (not new each move).
+    let list = |mark: u64| {
+        scroll(column(
+            (0..40)
+                .map(|i| {
+                    let b = button(label(format!("r{i}"))).name(format!("r{i}")).key(i).height(Length::Fixed(20.0));
+                    if i == mark { b.keep_in_view() } else { b }
+                })
+                .collect(),
+        ))
+    };
+    let mut ui = laid(list(0), 200.0, 100.0);
+    ui.layout(list(30), 200.0, 100.0, &mut Fixed, 10.0);
+    let r = bounds(&ui, "r30");
+    assert!(r.y >= 0.0 && r.y + r.h <= 100.0, "in sight: {r:?}");
+}

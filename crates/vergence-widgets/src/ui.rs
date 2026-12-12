@@ -140,6 +140,8 @@ enum Drag {
     Flick {
         id: Id,
         finger: i32,
+        /// Where the finger came down and last was, along the place's way
+        /// (y, or x for one that moves side to side).
         start: f32,
         last: f32,
         at: Instant,
@@ -403,6 +405,12 @@ impl<M> Default for Ui<M> {
             spell: true,
         }
     }
+}
+
+/// A scrolling place's length along its way: its height, or its width when
+/// it moves side to side.
+fn extent(r: &Rect, across: bool) -> f32 {
+    if across { r.w } else { r.h }
 }
 
 fn inside(r: &Rect, x: f32, y: f32) -> bool {
@@ -852,6 +860,7 @@ impl<M: Clone> Ui<M> {
         l.run(root, Rect::new(0.0, 0.0, width, height), &mut nodes);
         self.lazy = l.built.into_iter().map(|(id, lo, hi)| (id, (lo, hi))).collect();
         let before: HashSet<Id> = self.nodes.iter().map(|n| n.id).collect();
+        let marked: HashSet<Id> = self.nodes.iter().filter(|n| n.reveal).map(|n| n.id).collect();
         self.nodes = nodes;
         self.size = (width, height);
         let alive = |id: Option<Id>, nodes: &[Node<M>]| id.filter(|id| nodes.iter().any(|n| n.id == *id && n.active()));
@@ -913,13 +922,13 @@ impl<M: Clone> Ui<M> {
                         (f.anchor, f.caret) = (0, f.text.len());
                     }
                 }
-                What::Scroll { content } => {
+                What::Scroll { content, across } => {
                     let s = self.scrolls.entry(n.id).or_default();
                     if let Some(wanted) = n.name.as_ref().and_then(|name| self.scroll_wanted.remove(name)) {
                         s.offset = wanted;
                         s.velocity = 0.0;
                     }
-                    s.offset = s.offset.clamp(0.0, (content - n.rect.h).max(0.0));
+                    s.offset = s.offset.clamp(0.0, (content - extent(&n.rect, *across)).max(0.0));
                 }
                 What::Switch { on, .. } => {
                     let s = self.switches.entry(n.id).or_insert(SwitchState { shown: *on, changed: None });
@@ -931,8 +940,9 @@ impl<M: Clone> Ui<M> {
                 _ => {}
             }
         }
-        // A node marked to be kept in view, new since the last layout, is scrolled to.
-        if let Some(i) = self.nodes.iter().position(|n| n.reveal && !before.contains(&n.id)) {
+        // A node marked to be kept in view, new since the last layout or the
+        // mark moved to it, is scrolled to.
+        if let Some(i) = self.nodes.iter().position(|n| n.reveal && !marked.contains(&n.id)) {
             self.reveal(i);
         }
     }
@@ -961,23 +971,34 @@ impl<M: Clone> Ui<M> {
         self.nodes.iter().find(|n| n.id == id)
     }
 
-    /// How far node `i` is moved up by the scrolling places it is in.
-    fn offset_of(&self, i: usize) -> f32 {
-        let mut d = 0.0;
+    /// How far node `i` is moved left and up by the scrolling places it is in.
+    fn offset_of(&self, i: usize) -> (f32, f32) {
+        let (mut dx, mut dy) = (0.0, 0.0);
         let mut p = self.nodes[i].parent;
         while let Some(q) = p {
-            if let What::Scroll { .. } = self.nodes[q].what {
-                d += self.scrolls.get(&self.nodes[q].id).map_or(0.0, |s| s.offset);
+            if let What::Scroll { across, .. } = self.nodes[q].what {
+                let o = self.scrolls.get(&self.nodes[q].id).map_or(0.0, |s| s.offset);
+                if across {
+                    dx += o;
+                } else {
+                    dy += o;
+                }
             }
             p = self.nodes[q].parent;
         }
-        d
+        (dx, dy)
     }
 
     /// Node `i`'s rectangle as it is on the screen.
     fn shown(&self, i: usize) -> Rect {
         let r = self.nodes[i].rect;
-        Rect::new(r.x, r.y - self.offset_of(i), r.w, r.h)
+        let (dx, dy) = self.offset_of(i);
+        Rect::new(r.x - dx, r.y - dy, r.w, r.h)
+    }
+
+    /// Whether scrolling place `i` moves side to side.
+    fn across(&self, i: usize) -> bool {
+        matches!(self.nodes[i].what, What::Scroll { across: true, .. })
     }
 
     /// The part of the window node `i` can be seen in: inside every
@@ -1064,7 +1085,7 @@ impl<M: Clone> Ui<M> {
     /// The innermost scrolling place at `x`, `y` that has more than it shows.
     fn scroller_at(&self, x: f32, y: f32) -> Option<usize> {
         (0..self.nodes.len()).rev().find(|&i| {
-            matches!(self.nodes[i].what, What::Scroll { content } if content > self.nodes[i].rect.h + 0.5)
+            matches!(self.nodes[i].what, What::Scroll { content, across } if content > extent(&self.nodes[i].rect, across) + 0.5)
                 && self.hit(i, x, y)
         })
     }
@@ -1109,11 +1130,13 @@ impl<M: Clone> Ui<M> {
             .collect()
     }
 
-    /// Moves scrolling place `i` by `dy`; true if it moved.
+    /// Moves scrolling place `i` by `dy` along its way (down, or across);
+    /// true if it moved.
     fn scroll_by(&mut self, i: usize, dy: f32) -> bool {
-        let What::Scroll { content } = self.nodes[i].what else { return false };
-        let max = (content - self.nodes[i].rect.h).max(0.0);
-        let (id, h) = (self.nodes[i].id, self.nodes[i].rect.h);
+        let What::Scroll { content, across } = self.nodes[i].what else { return false };
+        let h = extent(&self.nodes[i].rect, across);
+        let max = (content - h).max(0.0);
+        let id = self.nodes[i].id;
         let s = self.scrolls.entry(id).or_default();
         let before = s.offset;
         s.offset = (s.offset + dy).clamp(0.0, max);
@@ -1137,7 +1160,7 @@ impl<M: Clone> Ui<M> {
     /// place itself (negative: shorter), as last laid out; None without one.
     pub fn overflow(&self) -> Option<f32> {
         self.nodes.iter().find_map(|n| match n.what {
-            What::Scroll { content } => Some(content - n.rect.h),
+            What::Scroll { content, across: false } => Some(content - n.rect.h),
             _ => None,
         })
     }
@@ -1146,12 +1169,17 @@ impl<M: Clone> Ui<M> {
     /// has one, and how it is drawn now.
     fn bar(&self, i: usize) -> Option<(crate::scrollbar::Bar, crate::scrollbar::State)> {
         use crate::scrollbar::{Axis, Bar, State};
-        let What::Scroll { content } = self.nodes[i].what else { return None };
+        let What::Scroll { content, across } = self.nodes[i].what else { return None };
         let r = self.shown(i);
         let offset = self.scrolls.get(&self.nodes[i].id).map_or(0.0, |s| s.offset);
-        // The track: the place, less any of it under the window's bar.
-        let top = r.y.max(self.under_bar.min(r.y + r.h - 24.0));
-        let bar = Bar::new(Rect::new(r.x, top, r.w, r.y + r.h - top), Axis::Down, content, r.h, offset)?;
+        let bar = if across {
+            // Along the foot, in the gutter the layout left under the child.
+            Bar::new(r, Axis::Across, content, r.w, offset)?
+        } else {
+            // The track: the place, less any of it under the window's bar.
+            let top = r.y.max(self.under_bar.min(r.y + r.h - 24.0));
+            Bar::new(Rect::new(r.x, top, r.w, r.y + r.h - top), Axis::Down, content, r.h, offset)?
+        };
         let held = matches!(self.drag, Some(Drag::Bar { id, .. }) if id == self.nodes[i].id);
         let state = if held {
             State::Held
@@ -1218,19 +1246,22 @@ impl<M: Clone> Ui<M> {
     fn bar_near_at(&self, x: f32, y: f32) -> Option<Id> {
         let s = self.scroller_at(x, y)?;
         let r = self.shown(s);
-        (x >= r.x + r.w - BAR_NEAR && self.thumb(s).is_some()).then_some(self.nodes[s].id)
+        let near = if self.across(s) { y >= r.y + r.h - BAR_NEAR } else { x >= r.x + r.w - BAR_NEAR };
+        (near && self.thumb(s).is_some()).then_some(self.nodes[s].id)
     }
 
     /// Scrolls the places around node `i` so that it can be seen.
     fn reveal(&mut self, i: usize) {
         let mut child = i;
         while let Some(s) = self.scroller_of(child) {
-            let r = self.shown(i);
-            let area = self.shown(s);
-            let dy = if r.y < area.y {
-                r.y - area.y - 8.0
-            } else if r.y + r.h > area.y + area.h {
-                (r.y + r.h - (area.y + area.h) + 8.0).min(r.y - area.y)
+            let (r, area) = (self.shown(i), self.shown(s));
+            // Along the place's way: y and height down, x and width across.
+            let ((at, len), (from, room)) =
+                if self.across(s) { ((r.x, r.w), (area.x, area.w)) } else { ((r.y, r.h), (area.y, area.h)) };
+            let dy = if at < from {
+                at - from - 8.0
+            } else if at + len > from + room {
+                (at + len - (from + room) + 8.0).min(at - from)
             } else {
                 0.0
             };
@@ -2156,7 +2187,7 @@ impl<M: Clone> Ui<M> {
                     match press {
                         Press::Grab(grab) => {
                             self.drag = Some(Drag::Bar { id: self.nodes[s].id, grab });
-                            self.bar_to(s, y, grab);
+                            self.bar_to(s, x, y, grab);
                         }
                         Press::Page(to) => {
                             self.scroll_by(s, to - bar.offset);
@@ -2277,7 +2308,9 @@ impl<M: Clone> Ui<M> {
                     if let Some(st) = self.scrolls.get_mut(&self.nodes[s].id) {
                         st.velocity = 0.0;
                     }
-                    r.redraw = self.scroll_by(s, dy * WHEEL);
+                    // Sideways, a plain wheel's turn moves it too: it has no other way to go.
+                    let d = if self.across(s) && dx != 0.0 { dx } else { dy };
+                    r.redraw = self.scroll_by(s, d * WHEEL);
                     r.used = true;
                     // What is now under the pointer, which did not move.
                     let t = self.target(x, y);
@@ -2334,9 +2367,10 @@ impl<M: Clone> Ui<M> {
         r
     }
 
-    fn bar_to(&mut self, s: usize, y: f32, grab: f32) {
+    fn bar_to(&mut self, s: usize, x: f32, y: f32, grab: f32) {
         let Some((bar, _)) = self.bar(s) else { return };
-        self.scroll_by(s, bar.offset_at(y, grab) - bar.offset);
+        let at = if self.across(s) { x } else { y };
+        self.scroll_by(s, bar.offset_at(at, grab) - bar.offset);
     }
 
     /// The pointer's shape at (x, y) as the widgets are now.
@@ -2443,7 +2477,7 @@ impl<M: Clone> Ui<M> {
             }
             Some(Drag::Bar { id, grab }) => {
                 if let Some(s) = self.index(id) {
-                    self.bar_to(s, y, grab);
+                    self.bar_to(s, x, y, grab);
                     r.redraw = true;
                 }
             }
@@ -2545,11 +2579,12 @@ impl<M: Clone> Ui<M> {
                             if let Some(st) = self.scrolls.get_mut(&self.nodes[s].id) {
                                 st.velocity = 0.0;
                             }
+                            let along = if self.across(s) { x } else { y };
                             self.drag = Some(Drag::Flick {
                                 id: self.nodes[s].id,
                                 finger,
-                                start: y,
-                                last: y,
+                                start: along,
+                                last: along,
                                 at: now,
                                 moved: false,
                                 velocity: 0.0,
@@ -2568,6 +2603,7 @@ impl<M: Clone> Ui<M> {
                 }
                 match self.drag {
                     Some(Drag::Flick { id, finger: f, start, last, at, moved, velocity }) if f == finger => {
+                        let y = self.index(id).map_or(y, |s| if self.across(s) { x } else { y });
                         let moved = moved || (y - start).abs() > SLOP;
                         let mut v = velocity;
                         if moved {
@@ -2815,7 +2851,7 @@ impl<M: Clone> Ui<M> {
                 .and_then(|i| self.scroller_of(i))
                 .or_else(|| (0..self.nodes.len()).find(|&i| matches!(self.nodes[i].what, What::Scroll { .. })));
             if let Some(s) = s {
-                let page = (self.nodes[s].rect.h - 40.0).max(20.0);
+                let page = (extent(&self.nodes[s].rect, self.across(s)) - 40.0).max(20.0);
                 let dy = match key {
                     sym::PAGE_UP => -page,
                     sym::PAGE_DOWN => page,
