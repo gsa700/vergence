@@ -138,6 +138,10 @@ fn work(
     let mut whole = slices == 0;
     let mut since_wake = 0u64;
     let (mut volume, mut muted) = (1.0f32, false);
+    // Output frames still to be faded in after a jump: the sound at the new
+    // place does not begin where the old one left off, and begun at full
+    // level it clicks.
+    let mut fade: Option<(u32, u32)> = None;
     // The file to follow: asked for, and opened ahead once this one plays.
     let mut next_path: Option<PathBuf> = None;
     let mut next: Option<(PathBuf, Sound)> = None;
@@ -174,8 +178,12 @@ fn work(
                     if sound.seek(f).is_ok() {
                         // What was written and not yet heard is the old
                         // place's: thrown away, so the new one is heard at once.
-                        if let Some((st, _)) = out.as_mut() {
+                        if let Some((st, r)) = out.as_mut() {
                             let _ = st.flush();
+                            // Nothing of the old place carried into the new.
+                            *r = Resample::new(info.rate, info.channels as usize, st.rate(), st.channels() as usize);
+                            let ramp = (st.rate() / 100).max(1);
+                            fade = Some((0, ramp));
                         }
                         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                         s.at = f;
@@ -251,6 +259,21 @@ fn work(
                 continue;
             }
             let mut pcm = r.convert(&samples);
+            // Ten milliseconds from silence to full after a jump.
+            if let Some((done, ramp)) = fade {
+                let ch = st.channels().max(1) as usize;
+                let mut at = done;
+                for frame in pcm.chunks_mut(ch) {
+                    if at >= ramp {
+                        break;
+                    }
+                    for v in frame {
+                        *v = (*v as i32 * at as i32 / ramp as i32) as i16;
+                    }
+                    at += 1;
+                }
+                fade = (at < ramp).then_some((at, ramp));
+            }
             if muted {
                 pcm.fill(0);
             } else if volume < 1.0 {

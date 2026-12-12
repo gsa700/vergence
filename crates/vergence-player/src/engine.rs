@@ -63,7 +63,11 @@ impl Engine {
                 match a {
                     Ask::Play => l.ask(listen::Ask::Play),
                     Ask::Pause => l.ask(listen::Ask::Pause),
-                    Ask::Seek { ns, .. } if rate > 0 => {
+                    // Only where the slider is let go: sound has no picture to
+                    // show on the way, and each place gone to while dragging
+                    // would be heard for a moment (a press, which asks twice,
+                    // began twice).
+                    Ask::Seek { ns, exact: true } if rate > 0 => {
                         l.ask(listen::Ask::Seek((ns as u128 * rate as u128 / 1_000_000_000) as u64))
                     }
                     Ask::Volume(v) => l.ask(listen::Ask::Volume(v)),
