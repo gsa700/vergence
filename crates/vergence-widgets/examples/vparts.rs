@@ -17,6 +17,8 @@
 //! `--bar-centered`: the same tools centered on the window as one group,
 //! no title, Open after them, the row 44 points tall (bus v68); with
 //! `--bar-hidden` too, drawn under its row as a viewer.
+//! `--bar-hidden-whole`: as `--bar-hidden`, but the row asked hidden only
+//! in the whole screen (in a window its bar shows): a viewer's way.
 //! `--strip`: a strip of 30 thumbnails along the window's foot that scrolls
 //! sideways (Close-Up's, for several pictures), the one shown marked and
 //! kept in sight; "Last picture" marks the last.
@@ -40,6 +42,9 @@ enum Msg {
     Show(usize),
 }
 
+/// The timer that asks the row hidden, in the whole screen (`--bar-hidden-whole`).
+const HIDE_TIMER: u64 = 1;
+
 /// How many thumbnails the strip holds (`--strip`).
 const STRIP: usize = 30;
 
@@ -48,6 +53,11 @@ struct Parts {
     row: Option<bool>,
     /// The row asked hidden, the window drawn under it (`--bar-hidden`).
     hidden: bool,
+    /// Drawn under it, asked hidden only in the whole screen (`--bar-hidden-whole`),
+    /// a moment after it is there (`hide_now`): the order a viewer's asking
+    /// may come in, after the server has stopped drawing its bar.
+    hidden_whole: bool,
+    hide_now: bool,
     /// In the whole screen (`--bar-hidden`'s "Whole screen").
     whole: bool,
     /// The row holds a viewer's tools (`--bar-tools`), Fit and Crop on or off.
@@ -158,7 +168,7 @@ impl Parts {
             ])
             .spacing(8.0),
             // A hidden bar in the whole screen: kept over the picture.
-            if self.hidden {
+            if self.hidden || self.hidden_whole {
                 button(label(if self.whole { "Leave whole screen" } else { "Whole screen" }))
                     .on_press(Msg::Whole)
                     .name("Whole")
@@ -168,6 +178,13 @@ impl Parts {
         ])
         .spacing(12.0)
         .width(Length::FILL)
+    }
+}
+
+impl Parts {
+    /// Whether the row is asked hidden now: always, or in the whole screen only.
+    fn asks_hidden(&self) -> bool {
+        self.hidden || (self.hidden_whole && self.whole && self.hide_now)
     }
 }
 
@@ -183,7 +200,7 @@ impl Program for Parts {
     }
 
     fn under_bar(&self) -> bool {
-        self.hidden
+        self.hidden || self.hidden_whole
     }
 
     fn bar_row(&self) -> Option<BarRow> {
@@ -200,7 +217,10 @@ impl Program for Parts {
                 BarRow::toggle(29, Icon::Crop, "Crop", self.crop),
             ];
             return Some(
-                BarRow::centered(tools).trail(BarRow::tool(30, Icon::Open, "Open")).height(44).hidden(self.hidden),
+                BarRow::centered(tools)
+                    .trail(BarRow::tool(30, Icon::Open, "Open"))
+                    .height(44)
+                    .hidden(self.asks_hidden()),
             );
         }
         if self.tools {
@@ -237,7 +257,7 @@ impl Program for Parts {
                 .lead(BarRow::icon(12, BarIcon::Forward, "Forward"))
                 .trail(BarRow::label(13, "Share"))
                 .trail(BarRow::icon(14, BarIcon::Forward, "Next album"))
-                .hidden(self.hidden),
+                .hidden(self.asks_hidden()),
         )
     }
 
@@ -250,9 +270,17 @@ impl Program for Parts {
         }
     }
 
+    fn timer(&mut self, id: u64, _window: &mut Window) -> bool {
+        if id == HIDE_TIMER && self.whole {
+            self.hide_now = true;
+        }
+        true
+    }
+
     // Left by the bar's Leave whole screen (bus v68): the button here follows.
     fn fullscreen(&mut self, on: bool, _window: &mut Window) {
         self.whole = on;
+        self.hide_now = false;
         self.pressed = format!("whole screen {}", if on { "on" } else { "off" });
     }
 
@@ -302,7 +330,11 @@ impl Program for Parts {
             Msg::Ask => w.open_window(window(ask::discard("vparts", 3, "edit"))),
             Msg::Whole => {
                 self.whole = !self.whole;
+                self.hide_now = false;
                 w.set_fullscreen(self.whole);
+                if self.whole && self.hidden_whole {
+                    w.wake_after(HIDE_TIMER, std::time::Duration::from_millis(400));
+                }
             }
             Msg::Show(i) => self.strip = Some(i),
         }
@@ -313,12 +345,15 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let row = args.iter().position(|a| a == "--bar-row").map(|i| args.get(i + 1).map(String::as_str) != Some("title"));
     let hidden = args.iter().any(|a| a == "--bar-hidden");
+    let hidden_whole = args.iter().any(|a| a == "--bar-hidden-whole");
     let strip = args.iter().any(|a| a == "--strip").then_some(0);
     let tools = args.iter().any(|a| a == "--bar-tools");
     let centered = args.iter().any(|a| a == "--bar-centered");
     let parts = Parts {
         row,
         hidden,
+        hidden_whole,
+        hide_now: false,
         whole: false,
         strip,
         tools,

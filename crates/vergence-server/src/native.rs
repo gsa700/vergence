@@ -1314,6 +1314,13 @@ impl Server {
                 if let Some(Win::Native(n)) = self.natives.get(&(client, window)).cloned() {
                     let w = Win::Native(n.clone());
                     let was = self.bar_h(&w);
+                    // Asked hidden: kept so for the window's life from now, not from
+                    // its next frame. A viewer asks it only on entering the whole
+                    // screen, where no frame is drawn till the bar is kept over it
+                    // (decor.rs, bar_over), which needs this.
+                    if bar.hidden() && !n.frosted() {
+                        self.decor_hides(&w);
+                    }
                     n.state.lock().unwrap().bar = Some(bar);
                     // A bar of its own may be taller than the one it was placed under.
                     if self.bar_h(&w) != was {
