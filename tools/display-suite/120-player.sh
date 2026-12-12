@@ -1,9 +1,9 @@
 # Media player milestone 1: a clip made by the suite (GStreamer's own tools)
 # opened in the player plays at once in the window: the helper fills the
-# picture's region, and the picture changes. The picture pressed pauses it
-# and it rests; the subtitles of a file beside it show in the picture, and S
-# takes them away; paused, the picture wears the play mark, and pressed twice it takes the whole screen, and again comes
-# back; Right steps on through it; Space plays it to its end, where
+# picture's region, and the picture changes. Space pauses it and it rests;
+# the subtitles of a file beside it show in the picture, and S takes them
+# away; the picture pressed twice takes the whole screen, and again comes
+# back, the playing untouched; Right steps on through it; Space plays it to its end, where
 # it stops, and plays it again from the start. A file that is no video says
 # it cannot be played, in the same window: started again, the running player
 # takes the file. On the session bus it is a media player (Now Playing).
@@ -69,11 +69,10 @@ scenario() {
     moved=$(region "$one" "$two" $(($1 + 40)) $(($2 + 60)) $(($3 - 80)) $(($4 - 160)))
     check "$(yes_if "awk -v m=$moved 'BEGIN { exit !(m > 0.05) }'")" "the picture changes as it plays (differs by $moved)"
     w=$(win_index ball.webm)
-    n=$(vctl tree "$w" | grep 'button "Pause the video"' | grep -oE '#[0-9]+' | head -1 | tr -d '#')
-    vctl act "$w" "$n" press >/dev/null
+    vctl focus "$w" >/dev/null; vctl key space >/dev/null
     until_shown Play
     a=$(at); sleep 1; b=$(at)
-    check "$(yes_if "tree ball.webm | grep -q 'button \"Play\"' && [ '$a' = '$b' ]")" "the picture pressed: paused, resting ($a)"
+    check "$(yes_if "tree ball.webm | grep -q 'button \"Play\"' && [ '$a' = '$b' ]")" "Space pauses it: resting ($a)"
     if command -v dbus-send >/dev/null; then
         check "$(yes_if "status PlaybackStatus | grep -q '\"Paused\"'")" "the bus is told: Paused"
     fi
@@ -86,11 +85,6 @@ scenario() {
     words=$(region "$with" "$without" $(($1 + 200)) $(($2 + 420)) 560 170)
     check "$(yes_if "awk -v m=$words 'BEGIN { exit !(m > 0.3) }'")" "the subtitles beside the file show in the picture; S takes them away (differs by $words)"
     vctl key s >/dev/null; sleep 0.5
-    # Paused, the picture wears the play mark: a triangle in its middle, seen
-    # in the window's own picture (the video is the helper's, behind it).
-    own=$(picture ball.webm mark)
-    mark=$(region "$own" - 380 240 200 200)
-    check "$(yes_if "awk -v m=$mark 'BEGIN { exit !(m > 1) }'")" "paused, the play mark stands on the picture (brightness $mark)"
     vctl pointer $(($1 + 300)) $(($2 + 200)) >/dev/null; sleep 0.5
     # Pressed twice: the whole screen, the playing as it was; and back.
     twice() { vctl press left >/dev/null; vctl release left >/dev/null; vctl press left >/dev/null; vctl release left >/dev/null; sleep 1.5; }
