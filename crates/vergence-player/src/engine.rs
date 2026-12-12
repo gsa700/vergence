@@ -49,7 +49,7 @@ impl Engine {
     /// thread) whenever there is something new to see.
     pub fn open(path: &Path, wake: impl Fn() + Send + Sync + 'static) -> Result<Engine, String> {
         if vergence_play::hymie_plays(Some(vergence_types::of_file(path))) {
-            Ok(Engine::Hymie(Listen::start(path.to_path_buf(), 0, Some(Arc::new(wake)))))
+            Ok(Engine::Hymie(Listen::start(path.to_path_buf(), 0, Some(Arc::new(wake)), "Media Player")))
         } else {
             Ok(Engine::Helper(Video::open(path, wake)?, Cover::default()))
         }

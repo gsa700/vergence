@@ -234,7 +234,7 @@ impl Peek {
     /// the worker started without it is replaced at once, and would click.
     fn listen(&self, path: PathBuf) -> Shows {
         let wake = self.waker.clone().map(|w| std::sync::Arc::new(move || w.wake()) as vergence_play::listen::Wake);
-        let l = vergence_play::listen::Listen::start(path, SLICES, wake);
+        let l = vergence_play::listen::Listen::start(path, SLICES, wake, "File Viewer");
         let off = vergence_ui::table_value(&crate::desktop_text().0, crate::SECTION, "preview-autoplay").as_deref()
             == Some("false");
         if self.waker.is_some() && !off {

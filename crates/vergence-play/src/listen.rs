@@ -69,13 +69,14 @@ impl Drop for Listen {
 
 impl Listen {
     /// Starts the worker for `path`, paused at its start. `slices`: how
-    /// many slices of waveform to draw (0: none).
-    pub fn start(path: PathBuf, slices: u32, waker: Option<Wake>) -> Listen {
+    /// many slices of waveform to draw (0: none). `name`: what the sound
+    /// server lists the playing as ("Media Player").
+    pub fn start(path: PathBuf, slices: u32, waker: Option<Wake>, name: &'static str) -> Listen {
         let state: Arc<Mutex<State>> = Arc::default();
         state.lock().unwrap_or_else(|e| e.into_inner()).path = path.clone();
         let nudge = Arc::new(Condvar::new());
         let (s, n) = (state.clone(), nudge.clone());
-        std::thread::spawn(move || work(path, slices, s, n, waker));
+        std::thread::spawn(move || work(path, slices, s, n, waker, name));
         Listen { state, nudge }
     }
 
@@ -110,7 +111,14 @@ fn announce(sound: &mut Sound, path: &std::path::Path, state: &Mutex<State>, wak
     }
 }
 
-fn work(path: PathBuf, slices: u32, state: Arc<Mutex<State>>, nudge: Arc<Condvar>, waker: Option<Wake>) {
+fn work(
+    path: PathBuf,
+    slices: u32,
+    state: Arc<Mutex<State>>,
+    nudge: Arc<Condvar>,
+    waker: Option<Wake>,
+    name: &'static str,
+) {
     let wake = || {
         if let Some(w) = &waker {
             w();
@@ -139,7 +147,12 @@ fn work(path: PathBuf, slices: u32, state: Arc<Mutex<State>>, nudge: Arc<Condvar
             (std::mem::take(&mut s.asks), s.playing)
         };
         let mut playing = playing;
-        for a in asks {
+        // A slider dragged asks for many places at once: only the last is gone to.
+        let last_seek = asks.iter().rposition(|a| matches!(a, Ask::Seek(_)));
+        for (i, a) in asks.into_iter().enumerate() {
+            if matches!(a, Ask::Seek(_)) && Some(i) != last_seek {
+                continue;
+            }
             match a {
                 Ask::Stop => return,
                 Ask::Pause => {
@@ -159,6 +172,11 @@ fn work(path: PathBuf, slices: u32, state: Arc<Mutex<State>>, nudge: Arc<Condvar
                 Ask::Seek(f) => {
                     let f = f.min(info.frames);
                     if sound.seek(f).is_ok() {
+                        // What was written and not yet heard is the old
+                        // place's: thrown away, so the new one is heard at once.
+                        if let Some((st, _)) = out.as_mut() {
+                            let _ = st.flush();
+                        }
                         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                         s.at = f;
                         s.ended = false;
@@ -175,7 +193,7 @@ fn work(path: PathBuf, slices: u32, state: Arc<Mutex<State>>, nudge: Arc<Condvar
             }
         }
         if playing && out.is_none() {
-            match vergence_sound::stream(info.rate, info.channels as u32) {
+            match vergence_sound::named_stream(info.rate, info.channels as u32, name) {
                 Ok(st) => {
                     let r = Resample::new(info.rate, info.channels as usize, st.rate(), st.channels() as usize);
                     out = Some((st, r));
