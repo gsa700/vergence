@@ -598,8 +598,8 @@ impl Program for Disks {
         vergence_ui::Style { kind: vergence_ui::WinKind::Sidebar, min: (680.0, 440.0), ..Default::default() }
     }
 
-    fn bar(&self) -> Option<vergence_ui::Bar> {
-        Some(vergence_ui::Bar::Tools { buttons: Vec::new(), from: SIDEBAR as f64 })
+    fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
+        Some(vergence_widgets::BarRow::title().from(SIDEBAR as f32))
     }
 }
 

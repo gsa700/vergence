@@ -35,7 +35,6 @@
 
 pub mod about;
 pub mod ask;
-pub mod barrow;
 pub mod chart;
 pub mod divider;
 pub mod edit;
@@ -60,7 +59,6 @@ pub mod words;
 use std::io;
 use std::time::Instant;
 
-pub use barrow::BarRow;
 pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
     Align, ButtonLook, Element, Fit, Length, Padding, SliderColors, Touch, Weight, button, checkbox, choice, column,
@@ -73,6 +71,7 @@ pub use region::Region;
 pub use textarea::{AreaOptions, CODE_SPACING, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
 pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui};
+pub use vergence_ui::BarRow;
 pub use vergence_ui::{Frame, Input, Waker, Window};
 pub use web::{
     BlockedReport, Bookmarks, Facts, FrameChoice, History, Imported, PageCert, PageChoice, PageColor, Protection,

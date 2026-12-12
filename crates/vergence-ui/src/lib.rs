@@ -45,6 +45,7 @@
 
 /// The bar, in its own crate since bar milestone 1 so the server draws the same one.
 pub use vergence_bar as bar;
+pub mod barrow;
 pub mod keyboard;
 mod native;
 mod seen;
@@ -183,6 +184,8 @@ pub struct Frame {
     pub native: bool,
 }
 
+/// One bar row, built up ([`barrow`]).
+pub use barrow::BarRow;
 /// What the bar's description is made of ([`App::bar`]): the native
 /// protocol's own types.
 pub use vergence_protocol::window::{

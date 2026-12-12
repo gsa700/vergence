@@ -24,7 +24,7 @@ Commands (the main ones; the server's control.rs has the rest):
   screen               the screens, and whether the session is locked
   spawn <command>      start a program in the session
   focus <i>            focus window i
-  bar <i>              where each part of window i's bar is, on the screen
+  bar <i>              where each part of window i's bar is, on the screen ("hidden": left out of the picture)
   move <i> <x> <y>     move window i
   key <keys>           press keys in the focused window
   gpus                 the GPUs and which draws each screen
