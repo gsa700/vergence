@@ -240,6 +240,8 @@ pub(crate) enum Kind<M> {
     },
     Scroll {
         child: Box<Element<M>>,
+        /// Side to side rather than up and down.
+        across: bool,
     },
     Grid {
         count: usize,
@@ -378,7 +380,7 @@ impl<M: 'static> Element<M> {
                     Box::new(move |i| f(g(i))) as Box<dyn Fn(usize) -> N>
                 }),
             },
-            Kind::Scroll { child } => Kind::Scroll { child: boxed(child) },
+            Kind::Scroll { child, across } => Kind::Scroll { child: boxed(child), across },
             Kind::Grid { count, fit, gap, build, after } => {
                 let f2 = f.clone();
                 Kind::Grid {
@@ -460,8 +462,8 @@ impl<M> Element<M> {
     }
 
     /// Scrolled into view in the scrolling place it is in when it first
-    /// appears (a list's chosen row, moved with the keys): give the row a
-    /// key so it is a new one each time the choice moves.
+    /// appears, or when the mark moves to it from another (a list's chosen
+    /// row moved with the keys, the thumbnail of the picture shown).
     pub fn keep_in_view(mut self) -> Self {
         self.reveal = true;
         self
@@ -1014,9 +1016,10 @@ pub fn choice<M>(
     )
 }
 
-/// One child, taller than its place, moved up and down within it.
+/// One child, taller than its place, moved up and down within it
+/// ([`Element::across`]: wider, moved side to side).
 pub fn scroll<M>(child: Element<M>) -> Element<M> {
-    Element::new(Kind::Scroll { child: Box::new(child) }, Length::FILL, Length::FILL)
+    Element::new(Kind::Scroll { child: Box::new(child), across: false }, Length::FILL, Length::FILL)
 }
 
 /// A picture already decoded (decoding is done away from the window's
@@ -1079,6 +1082,18 @@ pub fn region_view<M>(region: &crate::region::Region) -> Element<M> {
 }
 
 impl<M> Element<M> {
+    /// A scrolling place that moves side to side (a strip of thumbnails):
+    /// its child as wide as it needs, the scroll bar along the foot in a
+    /// gutter of its own, and a plain wheel's turn moves it sideways (it has
+    /// no other way to go). As tall as its child and the gutter unless given.
+    pub fn across(mut self) -> Self {
+        if let Kind::Scroll { across, .. } = &mut self.kind {
+            *across = true;
+            self.height = Length::Shrink;
+        }
+        self
+    }
+
     /// A grid with `element`, `height` tall and as wide as the grid, after
     /// the row that holds cell `item` (an album unfolding under its row:
     /// which row that is depends on the width, so the grid works it out);

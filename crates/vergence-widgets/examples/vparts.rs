@@ -9,11 +9,14 @@
 //! in the window ("Pressed: …"), for the display suite to read.
 //! `--bar-hidden`: the window draws under its bar and asks for the row
 //! hidden (bus v66), as a player whose controls have faded.
+//! `--strip`: a strip of 30 thumbnails along the window's foot that scrolls
+//! sideways (Close-Up's, for several pictures), the one shown marked and
+//! kept in sight; "Last picture" marks the last.
 
 use vergence_ui::{BarIcon, BarTab, TabEvent};
 use vergence_widgets::{
     Align, Axis, BarRow, ButtonLook, Chip, Divide, Element, Length, Padding, Program, Pull, Pulled, Theme, Window, ask,
-    button, chip, column, divider, key_cap, label, panel, row, run, space, window,
+    button, chip, column, divider, key_cap, label, panel, row, run, scroll, space, window,
 };
 
 #[derive(Debug, Clone)]
@@ -22,13 +25,20 @@ enum Msg {
     Side(Divide),
     Stack(Divide),
     Ask,
+    /// The strip's picture shown (`--strip`).
+    Show(usize),
 }
+
+/// How many thumbnails the strip holds (`--strip`).
+const STRIP: usize = 30;
 
 struct Parts {
     /// The bar as a row, with tabs or the title (`--bar-row`).
     row: Option<bool>,
     /// The row asked hidden, the window drawn under it (`--bar-hidden`).
     hidden: bool,
+    /// The strip's picture shown, with a strip (`--strip`).
+    strip: Option<usize>,
     /// The row's tab in front, and what was last pressed in it.
     front: u32,
     pressed: String,
@@ -47,6 +57,41 @@ const ALBUMS: [(&str, &str); 4] = [
 ];
 
 impl Parts {
+    /// Thumbnails side by side, scrolled sideways: each a tint of its own
+    /// with its number, the one shown marked and kept in sight.
+    fn film(&self, t: &Theme, shown: usize) -> Element<Msg> {
+        let thumbs = (0..STRIP)
+            .map(|i| {
+                let hue = i as f32 / STRIP as f32;
+                let c = |at: f32| (140.0 + 90.0 * (std::f32::consts::TAU * (hue + at)).cos()) as u8;
+                let tint = vergence_scene::Color::rgb(c(0.0), c(0.33), c(0.67));
+                let look = if i == shown {
+                    ButtonLook::Custom { fill: Some(tint), edge: Some((t.accent, 3.0)), radius: 4.0 }
+                } else {
+                    ButtonLook::Custom { fill: Some(tint), edge: None, radius: 4.0 }
+                };
+                let b = button(label(format!("{}", i + 1)))
+                    .look(look)
+                    .on_press(Msg::Show(i))
+                    .name(format!("Picture {}", i + 1))
+                    .key(i as u64)
+                    .width(Length::Fixed(96.0))
+                    .height(Length::Fixed(64.0));
+                if i == shown { b.keep_in_view() } else { b }
+            })
+            .collect();
+        column(vec![
+            row(vec![
+                label(format!("Shown: picture {}", shown + 1)).dim(),
+                button(label("Last picture")).on_press(Msg::Show(STRIP - 1)),
+            ])
+            .spacing(12.0)
+            .padding(Padding::all(8.0)),
+            scroll(row(thumbs).spacing(6.0).padding(Padding::all(6.0))).across().name("Strip"),
+        ])
+        .width(Length::FILL)
+    }
+
     fn list(&self, t: &Theme) -> Element<Msg> {
         let rows: Vec<Element<Msg>> = ALBUMS
             .iter()
@@ -162,9 +207,14 @@ impl Program for Parts {
         ])
         .width(Length::FILL)
         .height(Length::FILL);
-        row(vec![left, divider(Axis::Side, "Sidebar width", Msg::Side), right, space().width(Length::Fixed(0.0))])
-            .width(Length::FILL)
-            .height(Length::FILL)
+        let parts =
+            row(vec![left, divider(Axis::Side, "Sidebar width", Msg::Side), right, space().width(Length::Fixed(0.0))])
+                .width(Length::FILL)
+                .height(Length::FILL);
+        match self.strip {
+            Some(shown) => column(vec![parts, self.film(t, shown)]).width(Length::FILL).height(Length::FILL),
+            None => parts,
+        }
     }
 
     fn update(&mut self, m: Msg, w: &mut Window) {
@@ -181,6 +231,7 @@ impl Program for Parts {
                 Pulled::Nothing => {}
             },
             Msg::Ask => w.open_window(window(ask::discard("vparts", 3, "edit"))),
+            Msg::Show(i) => self.strip = Some(i),
         }
     }
 }
@@ -189,9 +240,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let row = args.iter().position(|a| a == "--bar-row").map(|i| args.get(i + 1).map(String::as_str) != Some("title"));
     let hidden = args.iter().any(|a| a == "--bar-hidden");
+    let strip = args.iter().any(|a| a == "--strip").then_some(0);
     let parts = Parts {
         row,
         hidden,
+        strip,
         front: 1,
         pressed: "nothing".into(),
         picked: 0,
