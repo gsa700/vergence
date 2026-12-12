@@ -2,10 +2,16 @@
 //! in light and dark: chips, key caps, monospace labels, the Selected row
 //! beside Chosen and Plain, the divider both ways, and the ask dialog.
 //! `cargo run --release -p vergence-widgets --example vparts`.
+//!
+//! `--bar-row [tabs|title]`: the window's bar as one row (title bar
+//! milestone 1), back and forward before three tabs (or the title), a
+//! text button and an icon after; what was last pressed in it is written
+//! in the window ("Pressed: …"), for the display suite to read.
 
+use vergence_ui::{BarIcon, BarTab, TabEvent};
 use vergence_widgets::{
-    Align, Axis, ButtonLook, Chip, Divide, Element, Length, Padding, Program, Pull, Pulled, Theme, Window, ask, button,
-    chip, column, divider, key_cap, label, panel, row, run, space, window,
+    Align, Axis, BarRow, ButtonLook, Chip, Divide, Element, Length, Padding, Program, Pull, Pulled, Theme, Window, ask,
+    button, chip, column, divider, key_cap, label, panel, row, run, space, window,
 };
 
 #[derive(Debug, Clone)]
@@ -17,6 +23,11 @@ enum Msg {
 }
 
 struct Parts {
+    /// The bar as a row, with tabs or the title (`--bar-row`).
+    row: Option<bool>,
+    /// The row's tab in front, and what was last pressed in it.
+    front: u32,
+    pressed: String,
     picked: usize,
     side: f32,
     side_pull: Pull,
@@ -95,13 +106,50 @@ impl Program for Parts {
         "vparts".into()
     }
 
+    fn bar_row(&self) -> Option<BarRow> {
+        let tab = |id, title: &str| BarTab {
+            id,
+            title: title.into(),
+            closable: false,
+            alert: false,
+            edited: false,
+            sound: None,
+            attention: false,
+        };
+        let middle = match self.row? {
+            true => BarRow::tabs(vec![tab(1, "Library"), tab(2, "Tags & art"), tab(3, "Lyrics")], self.front).no_plus(),
+            false => BarRow::title(),
+        };
+        Some(
+            middle
+                .lead(BarRow::icon(11, BarIcon::Back, "Back"))
+                .lead(BarRow::icon(12, BarIcon::Forward, "Forward"))
+                .trail(BarRow::label(13, "Share"))
+                .trail(BarRow::icon(14, BarIcon::Forward, "Next album")),
+        )
+    }
+
+    fn bar_button(&mut self, id: u32, _window: &mut Window) {
+        self.pressed = format!("button {id}");
+    }
+
+    fn tab(&mut self, event: TabEvent, _window: &mut Window) {
+        if let TabEvent::Chosen(id) = event {
+            self.front = id;
+            self.pressed = format!("tab {id}");
+        }
+    }
+
     fn view(&self, t: &Theme) -> Element<Msg> {
         let left =
             panel(self.list(t)).color(t.sidebar).padding(6.0).width(Length::Fixed(self.side)).height(Length::FILL);
         let right = column(vec![
             panel(self.details(t)).padding(16.0).width(Length::FILL).height(Length::Fixed(self.top)),
             divider(Axis::Stack, "Height of the details", Msg::Stack),
-            panel(label("Below the line").dim()).padding(16.0).width(Length::FILL).height(Length::FILL),
+            panel(label(format!("Pressed: {}", self.pressed)).dim())
+                .padding(16.0)
+                .width(Length::FILL)
+                .height(Length::FILL),
         ])
         .width(Length::FILL)
         .height(Length::FILL);
@@ -129,7 +177,18 @@ impl Program for Parts {
 }
 
 fn main() {
-    let parts = Parts { picked: 0, side: 300.0, side_pull: Pull::default(), top: 260.0, top_pull: Pull::default() };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let row = args.iter().position(|a| a == "--bar-row").map(|i| args.get(i + 1).map(String::as_str) != Some("title"));
+    let parts = Parts {
+        row,
+        front: 1,
+        pressed: "nothing".into(),
+        picked: 0,
+        side: 300.0,
+        side_pull: Pull::default(),
+        top: 260.0,
+        top_pull: Pull::default(),
+    };
     if let Err(e) = run(parts, (900, 560)) {
         eprintln!("vparts: {e}");
     }

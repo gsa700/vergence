@@ -1322,10 +1322,19 @@ impl<'a> Native<'a> {
         {
             // A title longer than the bus takes (a web page's can be any
             // length) would make the server drop the connection: cut to fit.
-            if let vergence_protocol::window::Bar::Tabs { tabs, .. } = &mut bar {
+            if let vergence_protocol::window::Bar::Tabs { tabs, .. }
+            | vergence_protocol::window::Bar::Row {
+                middle: vergence_protocol::window::Middle::Tabs { tabs, .. },
+                ..
+            } = &mut bar
+            {
                 for t in tabs.iter_mut() {
                     fit_title(&mut t.title);
                 }
+            }
+            // A server older than the row (bus v65): the nearest kind it draws.
+            if !self.client.speaks(65) {
+                bar = bar.older();
             }
             self.send(WinRequest::Bar { window: id, bar })?;
         }

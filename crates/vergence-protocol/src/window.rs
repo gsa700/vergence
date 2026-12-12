@@ -113,6 +113,66 @@ pub enum Bar {
     /// own bar (bus v47: the old version's color and height, with our window
     /// controls and menu), else the desktop's.
     Brand { buttons: Vec<BarButton>, look: Option<BrandLook> },
+    /// One row the program describes and the server lays out (bus v65,
+    /// title bar milestone 1): the window's buttons, the program's `lead`
+    /// buttons (back and forward, a sidebar button), the `middle` (its
+    /// title, its name, or its tabs), room to take hold of the window, its
+    /// `trail` buttons (a menu, a view switch), the window's buttons. `from`
+    /// and `look` as `Tools`' and `Brand`'s. What a button does stays the
+    /// program's: the server says which was pressed, as for `Tools`.
+    Row { lead: Vec<BarButton>, middle: Middle, trail: Vec<BarButton>, from: f64, look: Option<BrandLook> },
+}
+
+/// What stands in the middle of a [`Bar::Row`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Middle {
+    /// The window's title.
+    Title,
+    /// The window's title as the program's name, as [`Bar::Brand`] writes it.
+    Brand,
+    /// Tabs, as [`Bar::Tabs`]' fields.
+    Tabs { tabs: Vec<Tab>, front: u32, plus: bool, accent: Option<u32>, menu: Vec<MenuEntry> },
+}
+
+/// A bar's tabs, wherever they stand ([`Bar::tab_row`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabRow<'a> {
+    pub tabs: &'a [Tab],
+    pub front: u32,
+    pub plus: bool,
+    pub accent: Option<u32>,
+    pub menu: &'a [MenuEntry],
+}
+
+impl Bar {
+    /// Its tabs, a tab bar's or a row's.
+    pub fn tab_row(&self) -> Option<TabRow<'_>> {
+        match self {
+            Bar::Tabs { tabs, front, plus, accent, menu }
+            | Bar::Row { middle: Middle::Tabs { tabs, front, plus, accent, menu }, .. } => {
+                Some(TabRow { tabs, front: *front, plus: *plus, accent: *accent, menu })
+            }
+            _ => None,
+        }
+    }
+
+    /// The nearest bar a server older than [`Bar::Row`] (bus v65) draws:
+    /// the tabs, or the name, or the title with the buttons, as the older
+    /// kinds have them (a row's tabs keep none of its buttons).
+    pub fn older(&self) -> Bar {
+        match self {
+            Bar::Row { middle: Middle::Tabs { tabs, front, plus, accent, menu }, .. } => {
+                Bar::Tabs { tabs: tabs.clone(), front: *front, plus: *plus, accent: *accent, menu: menu.clone() }
+            }
+            Bar::Row { lead, middle: Middle::Brand, trail, look, .. } => {
+                Bar::Brand { buttons: lead.iter().chain(trail).cloned().collect(), look: look.clone() }
+            }
+            Bar::Row { lead, middle: Middle::Title, trail, from, .. } => {
+                Bar::Tools { buttons: lead.iter().chain(trail).cloned().collect(), from: *from }
+            }
+            other => other.clone(),
+        }
+    }
 }
 
 /// A program's own bar under its name (`Bar::Brand`): its ground, the rule
@@ -648,7 +708,7 @@ impl WinRequest {
             | WinRequest::Meaning { .. }
             | WinRequest::Copy { .. }
             | WinRequest::Paste { .. }
-            | WinRequest::Bar { .. }
+            | WinRequest::Bar { bar: Bar::Plain | Bar::Tabs { .. } | Bar::Tools { .. } | Bar::Brand { .. }, .. }
             | WinRequest::UnderBar { .. }
             | WinRequest::Style { .. }
             | WinRequest::Commands { .. }
@@ -675,6 +735,7 @@ impl WinRequest {
             | WinRequest::TextPage { .. }
             | WinRequest::Scene { .. } => 58,
             WinRequest::Select { .. } | WinRequest::PastePrimary { .. } => 61,
+            WinRequest::Bar { bar: Bar::Row { .. }, .. } => 65,
         }
     }
 }
@@ -1609,24 +1670,8 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
             e.u8(0);
         }
         Bar::Tabs { tabs, front, plus, accent, menu } => {
-            e.u8(1).count(tabs.len());
-            for t in tabs {
-                let sound = match t.sound {
-                    None => 0,
-                    Some(false) => 1,
-                    Some(true) => 2,
-                };
-                e.u32(t.id).str(&t.title).bool(t.closable).bool(t.alert).bool(t.edited).u8(sound).bool(t.attention);
-            }
-            e.u32(*front).bool(*plus);
-            match accent {
-                Some(c) => e.bool(true).u32(*c),
-                None => e.bool(false),
-            };
-            e.count(menu.len());
-            for m in menu {
-                e.u32(m.id).str(&m.label);
-            }
+            e.u8(1);
+            put_tabs(e, tabs, *front, *plus, *accent, menu);
         }
         Bar::Tools { buttons, from } => {
             e.u8(2);
@@ -1636,18 +1681,62 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
         Bar::Brand { buttons, look } => {
             e.u8(3);
             put_buttons(e, buttons);
-            match look {
-                Some(l) => {
-                    e.bool(true).u32(l.ground).u32(l.rule).u32(l.ink).u8(l.height).str(&l.mark);
-                    match l.lead {
-                        Some(c) => e.bool(true).u32(c),
-                        None => e.bool(false),
-                    };
+            put_look(e, look);
+        }
+        Bar::Row { lead, middle, trail, from, look } => {
+            e.u8(4);
+            put_buttons(e, lead);
+            match middle {
+                Middle::Title => {
+                    e.u8(0);
                 }
-                None => {
-                    e.bool(false);
+                Middle::Brand => {
+                    e.u8(1);
+                }
+                Middle::Tabs { tabs, front, plus, accent, menu } => {
+                    e.u8(2);
+                    put_tabs(e, tabs, *front, *plus, *accent, menu);
                 }
             }
+            put_buttons(e, trail);
+            e.f64(*from);
+            put_look(e, look);
+        }
+    }
+}
+
+fn put_tabs(e: &mut Encoder, tabs: &[Tab], front: u32, plus: bool, accent: Option<u32>, menu: &[MenuEntry]) {
+    e.count(tabs.len());
+    for t in tabs {
+        let sound = match t.sound {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        e.u32(t.id).str(&t.title).bool(t.closable).bool(t.alert).bool(t.edited).u8(sound).bool(t.attention);
+    }
+    e.u32(front).bool(plus);
+    match accent {
+        Some(c) => e.bool(true).u32(c),
+        None => e.bool(false),
+    };
+    e.count(menu.len());
+    for m in menu {
+        e.u32(m.id).str(&m.label);
+    }
+}
+
+fn put_look(e: &mut Encoder, look: &Option<BrandLook>) {
+    match look {
+        Some(l) => {
+            e.bool(true).u32(l.ground).u32(l.rule).u32(l.ink).u8(l.height).str(&l.mark);
+            match l.lead {
+                Some(c) => e.bool(true).u32(c),
+                None => e.bool(false),
+            };
+        }
+        None => {
+            e.bool(false);
         }
     }
 }
@@ -1669,49 +1758,10 @@ fn put_buttons(e: &mut Encoder, buttons: &[BarButton]) {
 /// A bar description, checked: the limits, ids unique and not 0, the tab in
 /// front one of the tabs (or 0 with none).
 fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
-    let title = |d: &mut Decoder| -> Result<String, WireError> {
-        let t = d.str()?;
-        if t.len() > MAX_TAB_TITLE { Err(WireError::TooLong(t.len())) } else { Ok(t) }
-    };
     Ok(match d.u8()? {
         0 => Bar::Plain,
         1 => {
-            let n = d.count(9)?;
-            if n > MAX_TABS {
-                return Err(WireError::TooLong(n));
-            }
-            let mut tabs: Vec<Tab> = Vec::with_capacity(n);
-            for _ in 0..n {
-                let (id, t, closable, alert, edited) = (d.u32()?, title(d)?, d.bool()?, d.bool()?, d.bool()?);
-                let sound = match d.u8()? {
-                    0 => None,
-                    1 => Some(false),
-                    2 => Some(true),
-                    _ => return Err(WireError::BadValue("tab sound")),
-                };
-                let attention = d.bool()?;
-                if id == 0 || tabs.iter().any(|x| x.id == id) {
-                    return Err(WireError::BadValue("tab id"));
-                }
-                tabs.push(Tab { id, title: t, closable, alert, edited, sound, attention });
-            }
-            let (front, plus) = (d.u32()?, d.bool()?);
-            if (tabs.is_empty() && front != 0) || (!tabs.is_empty() && !tabs.iter().any(|t| t.id == front)) {
-                return Err(WireError::BadValue("tab in front"));
-            }
-            let accent = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
-            let m = d.count(8)?;
-            if m > MAX_MENU {
-                return Err(WireError::TooLong(m));
-            }
-            let mut menu: Vec<MenuEntry> = Vec::with_capacity(m);
-            for _ in 0..m {
-                let (id, label) = (d.u32()?, title(d)?);
-                if menu.iter().any(|x| x.id == id) {
-                    return Err(WireError::BadValue("menu entry id"));
-                }
-                menu.push(MenuEntry { id, label });
-            }
+            let (tabs, front, plus, accent, menu) = get_tabs(d)?;
             Bar::Tabs { tabs, front, plus, accent, menu }
         }
         2 => {
@@ -1724,24 +1774,101 @@ fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
         }
         3 => {
             let buttons = get_buttons(d)?;
-            let look = if d.bool()? {
-                let (ground, rule, ink) = (d.u32()? & 0xff_ffff, d.u32()? & 0xff_ffff, d.u32()? & 0xff_ffff);
-                let height = d.u8()?;
-                if height > BrandLook::MAX_HEIGHT {
-                    return Err(WireError::BadValue("bar height"));
-                }
-                let mark = d.str()?;
-                if mark.len() > BrandLook::MAX_MARK {
-                    return Err(WireError::TooLong(mark.len()));
-                }
-                let lead = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
-                Some(BrandLook { ground, rule, ink, height, mark, lead })
-            } else {
-                None
-            };
+            let look = get_look(d)?;
             Bar::Brand { buttons, look }
         }
+        4 => {
+            let lead = get_buttons(d)?;
+            let middle = match d.u8()? {
+                0 => Middle::Title,
+                1 => Middle::Brand,
+                2 => {
+                    let (tabs, front, plus, accent, menu) = get_tabs(d)?;
+                    Middle::Tabs { tabs, front, plus, accent, menu }
+                }
+                _ => return Err(WireError::BadValue("bar row middle")),
+            };
+            let trail = get_buttons(d)?;
+            if lead.len() + trail.len() > MAX_BAR_BUTTONS {
+                return Err(WireError::TooLong(lead.len() + trail.len()));
+            }
+            if trail.iter().any(|b| lead.iter().any(|a| a.id == b.id)) {
+                return Err(WireError::BadValue("bar button id"));
+            }
+            let from = finite(d.f64()?, "where the title starts")?;
+            if !(0.0..=4096.0).contains(&from) {
+                return Err(WireError::BadValue("where the title starts"));
+            }
+            let look = get_look(d)?;
+            Bar::Row { lead, middle, trail, from, look }
+        }
         _ => return Err(WireError::BadValue("bar")),
+    })
+}
+
+type TabsWire = (Vec<Tab>, u32, bool, Option<u32>, Vec<MenuEntry>);
+
+/// A bar's tabs, checked: the limits, ids unique and not 0, the tab in
+/// front one of them (or 0 with none).
+fn get_tabs(d: &mut Decoder) -> Result<TabsWire, WireError> {
+    let title = |d: &mut Decoder| -> Result<String, WireError> {
+        let t = d.str()?;
+        if t.len() > MAX_TAB_TITLE { Err(WireError::TooLong(t.len())) } else { Ok(t) }
+    };
+    let n = d.count(9)?;
+    if n > MAX_TABS {
+        return Err(WireError::TooLong(n));
+    }
+    let mut tabs: Vec<Tab> = Vec::with_capacity(n);
+    for _ in 0..n {
+        let (id, t, closable, alert, edited) = (d.u32()?, title(d)?, d.bool()?, d.bool()?, d.bool()?);
+        let sound = match d.u8()? {
+            0 => None,
+            1 => Some(false),
+            2 => Some(true),
+            _ => return Err(WireError::BadValue("tab sound")),
+        };
+        let attention = d.bool()?;
+        if id == 0 || tabs.iter().any(|x| x.id == id) {
+            return Err(WireError::BadValue("tab id"));
+        }
+        tabs.push(Tab { id, title: t, closable, alert, edited, sound, attention });
+    }
+    let (front, plus) = (d.u32()?, d.bool()?);
+    if (tabs.is_empty() && front != 0) || (!tabs.is_empty() && !tabs.iter().any(|t| t.id == front)) {
+        return Err(WireError::BadValue("tab in front"));
+    }
+    let accent = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
+    let m = d.count(8)?;
+    if m > MAX_MENU {
+        return Err(WireError::TooLong(m));
+    }
+    let mut menu: Vec<MenuEntry> = Vec::with_capacity(m);
+    for _ in 0..m {
+        let (id, label) = (d.u32()?, title(d)?);
+        if menu.iter().any(|x| x.id == id) {
+            return Err(WireError::BadValue("menu entry id"));
+        }
+        menu.push(MenuEntry { id, label });
+    }
+    Ok((tabs, front, plus, accent, menu))
+}
+/// A program's own bar look, checked (bar height and mark within limits).
+fn get_look(d: &mut Decoder) -> Result<Option<BrandLook>, WireError> {
+    Ok(if d.bool()? {
+        let (ground, rule, ink) = (d.u32()? & 0xff_ffff, d.u32()? & 0xff_ffff, d.u32()? & 0xff_ffff);
+        let height = d.u8()?;
+        if height > BrandLook::MAX_HEIGHT {
+            return Err(WireError::BadValue("bar height"));
+        }
+        let mark = d.str()?;
+        if mark.len() > BrandLook::MAX_MARK {
+            return Err(WireError::TooLong(mark.len()));
+        }
+        let lead = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
+        Some(BrandLook { ground, rule, ink, height, mark, lead })
+    } else {
+        None
     })
 }
 
@@ -2941,6 +3068,52 @@ mod tests {
         assert!(decode(brand(BrandLook::MAX_HEIGHT, "")).is_ok());
         assert!(decode(brand(BrandLook::MAX_HEIGHT + 1, "")).is_err(), "a bar taller than a bar");
         assert!(decode(brand(44, &"x".repeat(BrandLook::MAX_MARK + 1))).is_err(), "a mark longer than a name");
+        let b = |id| BarButton { id, icon: BarIcon::Back, name: "Back".into(), enabled: true };
+        let row = |lead: Vec<BarButton>, trail: Vec<BarButton>| WinRequest::Bar {
+            window: 1,
+            bar: Bar::Row { lead, middle: Middle::Title, trail, from: 0.0, look: None },
+        };
+        assert!(decode(row(vec![b(1)], vec![b(2)])).is_ok());
+        assert!(decode(row(vec![b(1)], vec![b(1)])).is_err(), "an id on both sides");
+        assert!(
+            decode(row((1..=5).map(b).collect(), (6..=9).map(b).collect())).is_err(),
+            "more buttons than a bar holds"
+        );
+    }
+
+    #[test]
+    fn a_row_is_sent_only_to_a_server_that_speaks_it_and_else_as_the_older_kinds() {
+        let tab = Tab {
+            id: 3,
+            title: "One".into(),
+            closable: true,
+            alert: false,
+            edited: false,
+            sound: None,
+            attention: false,
+        };
+        let back = BarButton { id: 1, icon: BarIcon::Back, name: "Back".into(), enabled: true };
+        let menu = BarButton { id: 2, icon: BarIcon::Label, name: "Menu".into(), enabled: true };
+        let tabs = Middle::Tabs { tabs: vec![tab.clone()], front: 3, plus: true, accent: None, menu: vec![] };
+        let row = |middle: Middle| Bar::Row {
+            lead: vec![back.clone()],
+            middle,
+            trail: vec![menu.clone()],
+            from: 40.0,
+            look: None,
+        };
+        assert_eq!(WinRequest::Bar { window: 1, bar: row(Middle::Title) }.since(), 65);
+        assert_eq!(WinRequest::Bar { window: 1, bar: Bar::Plain }.since(), 58);
+        assert_eq!(
+            row(tabs.clone()).older(),
+            Bar::Tabs { tabs: vec![tab.clone()], front: 3, plus: true, accent: None, menu: vec![] }
+        );
+        assert_eq!(row(Middle::Title).older(), Bar::Tools { buttons: vec![back.clone(), menu.clone()], from: 40.0 });
+        assert!(matches!(row(Middle::Brand).older(), Bar::Brand { buttons, .. } if buttons.len() == 2));
+        let r = row(tabs);
+        let t = r.tab_row().unwrap();
+        assert_eq!((t.tabs.len(), t.front, t.plus), (1, 3, true), "a row's tabs read as a tab bar's");
+        assert!(row(Middle::Title).tab_row().is_none());
     }
 
     #[test]
@@ -3039,6 +3212,51 @@ mod tests {
                     ],
                     from: 220.0,
                 },
+            },
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![BarButton { id: 1, icon: BarIcon::Back, name: "Back".into(), enabled: true }],
+                    middle: Middle::Tabs {
+                        tabs: vec![Tab {
+                            id: 4,
+                            title: "Tags & art".into(),
+                            closable: false,
+                            alert: false,
+                            edited: false,
+                            sound: None,
+                            attention: false,
+                        }],
+                        front: 4,
+                        plus: false,
+                        accent: Some(0x3584e4),
+                        menu: vec![MenuEntry { id: 9, label: "Pin".into() }],
+                    },
+                    trail: vec![BarButton { id: 2, icon: BarIcon::Label, name: "Lyrics".into(), enabled: true }],
+                    from: 0.0,
+                    look: None,
+                },
+            },
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![],
+                    middle: Middle::Brand,
+                    trail: vec![],
+                    from: 12.0,
+                    look: Some(BrandLook {
+                        ground: 0x1c1915,
+                        rule: 0x2b2620,
+                        ink: 0xf3eee6,
+                        height: 44,
+                        mark: String::new(),
+                        lead: None,
+                    }),
+                },
+            },
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row { lead: vec![], middle: Middle::Title, trail: vec![], from: 0.0, look: None },
             },
             WinRequest::UnderBar { window: 1 },
             WinRequest::Style {

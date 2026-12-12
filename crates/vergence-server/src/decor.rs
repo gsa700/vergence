@@ -183,6 +183,9 @@ struct Tabs {
     /// The first tab in the row, while more are open than fit (None: the
     /// row placed so the front one is in it).
     first: Option<usize>,
+    /// Each tab can be closed (a close button on it), and a + follows them.
+    closable: Vec<bool>,
+    plus: bool,
 }
 
 impl Decor {
@@ -225,28 +228,40 @@ impl Frame {
         buttons: &(Vec<vergence_bar::WinButton>, Vec<vergence_bar::WinButton>),
         tabs: Option<Tabs>,
         tools: Option<(f32, Vec<Option<f32>>)>,
+        row: Option<RowParts>,
         z: vergence_bar::Sizes,
     ) -> Frame {
         let h = z.bar_h as i32;
         let title = Rectangle::new((content.loc.x, content.loc.y - h).into(), (content.size.w, h).into());
-        let layout = match (&tabs, tools) {
-            (Some(t), _) => {
-                let mut l = vergence_bar::Layout::scrolled(
-                    content.size.w as f32,
-                    t.titles.len(),
-                    t.shown,
-                    t.first,
-                    &buttons.0,
-                    &buttons.1,
-                    z,
-                );
-                l.mark_sounds(&t.sounds.iter().map(Option::is_some).collect::<Vec<_>>());
+        let width = content.size.w as f32;
+        let layout = match (&tabs, tools, row) {
+            // A row the program described: its buttons each side of its middle.
+            (_, _, Some((from, lead, trail))) => {
+                let shape = tabs.as_ref().map(|t| vergence_bar::RowTabs {
+                    count: t.titles.len(),
+                    shown: t.shown,
+                    first: t.first,
+                    plus: t.plus,
+                });
+                let mut l =
+                    vergence_bar::Layout::row_sized(width, &buttons.0, &buttons.1, z, from, &lead, &trail, shape);
+                if let Some(t) = &tabs {
+                    l.mark_sounds(&t.sounds.iter().map(Option::is_some).collect::<Vec<_>>());
+                    l.mark_closable(&t.closable);
+                }
                 l
             }
-            (None, Some((from, widths))) => {
-                vergence_bar::Layout::tools_sized(content.size.w as f32, &buttons.0, &buttons.1, z, from, &widths)
+            (Some(t), _, None) => {
+                let (count, b) = (t.titles.len(), buttons);
+                let mut l = vergence_bar::Layout::scrolled_with(width, count, t.shown, t.first, t.plus, &b.0, &b.1, z);
+                l.mark_sounds(&t.sounds.iter().map(Option::is_some).collect::<Vec<_>>());
+                l.mark_closable(&t.closable);
+                l
             }
-            (None, None) => vergence_bar::Layout::plain_sized(content.size.w as f32, &buttons.0, &buttons.1, z),
+            (None, Some((from, widths)), None) => {
+                vergence_bar::Layout::tools_sized(width, &buttons.0, &buttons.1, z, from, &widths)
+            }
+            (None, None, None) => vergence_bar::Layout::plain_sized(width, &buttons.0, &buttons.1, z),
         };
         Frame { content, title, layout, tabs }
     }
@@ -595,7 +610,9 @@ impl Server {
             // A dialog's own buttons too (preview milestone 1: a preview's "Open with").
             return self
                 .has_title(w)
-                .then(|| self.space.element_geometry(w).map(|g| Frame::of(g, &buttons, None, tool_widths(w), z)))
+                .then(|| {
+                    self.space.element_geometry(w).map(|g| Frame::of(g, &buttons, None, tool_widths(w), row_of(w), z))
+                })
                 .flatten();
         }
         // Every other window has the app button (app settings milestone 1).
@@ -612,7 +629,16 @@ impl Server {
         // new one is in it (kept with the window).
         if let (Some(t), Some(g), Some(n)) = (tabs.as_mut(), geo, w.native()) {
             let count = t.titles.len();
-            let fit = vergence_bar::Layout::tabs_fit(g.size.w as f32, count, &buttons.0, &buttons.1, z).max(1);
+            let (width, b, plus) = (g.size.w as f32, &buttons, t.plus);
+            let fit = match row_of(w) {
+                // A row's tabs have the room its buttons leave.
+                Some((from, lead, trail)) => {
+                    let shape = vergence_bar::RowTabs { count, shown: 0, first: Some(0), plus };
+                    vergence_bar::Layout::row_sized(width, &b.0, &b.1, z, from, &lead, &trail, Some(shape)).visible
+                }
+                None => vergence_bar::Layout::scrolled_with(width, count, 0, Some(0), plus, &b.0, &b.1, z).visible,
+            }
+            .max(1);
             let front = t.ids.get(t.shown).copied().unwrap_or(0);
             let (stored, seen, held) = n.tab_scroll();
             let mut first = stored.unwrap_or_else(|| t.shown.saturating_sub(fit - 1));
@@ -632,7 +658,7 @@ impl Server {
             }
             t.first = Some(first);
         }
-        self.has_title(w).then(|| geo.map(|g| Frame::of(g, &buttons, tabs, tool_widths(w), z))).flatten()
+        self.has_title(w).then(|| geo.map(|g| Frame::of(g, &buttons, tabs, tool_widths(w), row_of(w), z))).flatten()
     }
 
     /// The row of a window's tabs scrolled `step` tabs on (back if less than
@@ -2381,19 +2407,45 @@ pub fn edge_icon(e: ResizeEdge) -> smithay::input::pointer::CursorIcon {
 
 /// A native window's tabs, if it described them (bar milestone 1).
 fn tabs_of(w: &Win) -> Option<Tabs> {
+    let bar = w.native()?.bar()?;
+    let vergence_protocol::window::TabRow { tabs, front, accent, plus, .. } = bar.tab_row()?;
+    Some(Tabs {
+        shown: tabs.iter().position(|t| t.id == front).unwrap_or(0),
+        titles: tabs.iter().map(|t| t.title.clone()).collect(),
+        alerts: tabs.iter().map(|t| t.alert).collect(),
+        edited: tabs.iter().map(|t| t.edited).collect(),
+        sounds: tabs.iter().map(|t| t.sound).collect(),
+        attention: tabs.iter().map(|t| t.attention).collect(),
+        grants: vec![None; tabs.len()],
+        ids: tabs.iter().map(|t| t.id).collect(),
+        accent,
+        first: None,
+        closable: tabs.iter().map(|t| t.closable).collect(),
+        plus,
+    })
+}
+
+/// Whether the tab at `index` of a window's bar can be closed (a row of
+/// fixed views has tabs that cannot).
+pub(crate) fn tab_closable(w: &Win, index: usize) -> bool {
+    tabs_of(w).is_none_or(|t| t.closable.get(index).copied().unwrap_or(true))
+}
+
+/// A described row's parts for the layout (`Bar::Row`, title bar milestone
+/// 1): where its lead starts, and each lead and trail button's width (None
+/// an icon's, a text button's from its name).
+type RowParts = (f32, Vec<Option<f32>>, Vec<Option<f32>>);
+
+fn row_of(w: &Win) -> Option<RowParts> {
+    let widths = |b: &[vergence_protocol::window::BarButton]| {
+        b.iter()
+            .map(|b| (b.icon == vergence_protocol::window::BarIcon::Label).then(|| vergence_bar::label_width(&b.name)))
+            .collect()
+    };
     match w.native()?.bar()? {
-        vergence_protocol::window::Bar::Tabs { tabs, front, accent, .. } => Some(Tabs {
-            shown: tabs.iter().position(|t| t.id == front).unwrap_or(0),
-            titles: tabs.iter().map(|t| t.title.clone()).collect(),
-            alerts: tabs.iter().map(|t| t.alert).collect(),
-            edited: tabs.iter().map(|t| t.edited).collect(),
-            sounds: tabs.iter().map(|t| t.sound).collect(),
-            attention: tabs.iter().map(|t| t.attention).collect(),
-            grants: vec![None; tabs.len()],
-            ids: tabs.iter().map(|t| t.id).collect(),
-            accent,
-            first: None,
-        }),
+        vergence_protocol::window::Bar::Row { lead, trail, from, .. } => {
+            Some((from as f32, widths(&lead), widths(&trail)))
+        }
         _ => None,
     }
 }
@@ -2418,19 +2470,29 @@ fn tools_of(w: &Win) -> Option<(f32, Vec<(vergence_bar::ToolIcon, bool, u32, Str
         vergence_protocol::window::Bar::Tools { buttons, from } => Some((from as f32, own(&buttons))),
         // A brand bar's title starts after the window's buttons, its own buttons as Tools'.
         vergence_protocol::window::Bar::Brand { buttons, .. } => Some((0.0, own(&buttons))),
+        // A row's: lead then trail, as its layout counts them.
+        vergence_protocol::window::Bar::Row { lead, trail, from, .. } => {
+            Some((from as f32, own(&lead.iter().chain(&trail).cloned().collect::<Vec<_>>())))
+        }
         _ => None,
     }
 }
 
 /// The window names itself in its bar (Bar::Brand): its title bold and larger.
 fn brand_of(w: &Win) -> bool {
-    matches!(w.native().and_then(|n| n.bar()), Some(vergence_protocol::window::Bar::Brand { .. }))
+    matches!(
+        w.native().and_then(|n| n.bar()),
+        Some(
+            vergence_protocol::window::Bar::Brand { .. }
+                | vergence_protocol::window::Bar::Row { middle: vergence_protocol::window::Middle::Brand, .. }
+        )
+    )
 }
 
 /// The program's own bar under its name (Bar::Brand's look), if it asked for one.
 pub(crate) fn brand_look(w: &Win) -> Option<vergence_protocol::window::BrandLook> {
     match w.native()?.bar()? {
-        vergence_protocol::window::Bar::Brand { look, .. } => look,
+        vergence_protocol::window::Bar::Brand { look, .. } | vergence_protocol::window::Bar::Row { look, .. } => look,
         _ => None,
     }
 }
@@ -2457,6 +2519,10 @@ fn brand_style(base: &vergence_look::BarLook, l: &vergence_protocol::window::Bra
 /// Where the title starts and each own button's width for the layout: None
 /// an icon button's, a text button's from its name.
 fn tool_widths(w: &Win) -> Option<(f32, Vec<Option<f32>>)> {
+    // A row lays its buttons out by side ([`row_of`]).
+    if row_of(w).is_some() {
+        return None;
+    }
     tools_of(w).map(|(from, t)| {
         (
             from,

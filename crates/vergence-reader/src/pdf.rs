@@ -879,12 +879,6 @@ impl Layout {
         scrollbar::Bar::new(track, Axis::Down, self.thumbs_total(), r.h, self.thumb_top)
     }
 
-    /// The thumbnail strip's bar thumb at rest, in window points.
-    #[cfg(test)]
-    pub fn thumbs_bar(&self, r: Rect) -> Option<Rect> {
-        self.thumbs_scroll_bar(r).map(|b| b.thumb(State::Rest))
-    }
-
     /// The thumbnail strip scrolled so its thumb starts at window y `at`.
     pub fn thumbs_bar_to(&mut self, r: Rect, at: f32) {
         let Some(bar) = self.thumbs_scroll_bar(r) else { return };
