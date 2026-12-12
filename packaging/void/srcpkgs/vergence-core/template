@@ -4,12 +4,12 @@
 # (tools/make-app-packages.py writes theirs, and `vergence`, which brings in
 # the core and the apps); _apps are the programs left to them.
 pkgname=vergence-core
-version=0.6.0
+version=0.6.1pre3
 revision=1
-# The release's tagged commit (v0.6.0). Lab builds after it are 0.6.1preN:
-# xbps orders 0.6.1pre1 after 0.6.0 and before 0.6.1. GitHub serves a
-# commit's tarball as it serves a tag's; the apps' templates take this one.
-_commit=b70d7ab7311f9dc3cdf7787389ea5d6c9cfba55d
+# A lab build after the 0.6.0 release, from a commit: xbps orders
+# 0.6.1pre1 after 0.6.0 and before 0.6.1. GitHub serves a commit's tarball
+# as it serves a tag's; the apps' templates take this one.
+_commit=a785ee78626317c2b8278aafb4c48d969297f87c
 build_style=cargo
 hostmakedepends="pkg-config"
 makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
@@ -34,7 +34,7 @@ depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh nano
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
  noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit"
 short_desc="Vergence's core: its display server, login screen, settings and file manager"
-_apps="vergence-term vergence-term-keeper vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer"
+_apps="vergence-term vergence-term-keeper vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer vergence-player"
 maintainer="David Erickson <gsa700@gmail.com>"
 # The code is Apache-2.0 OR GPL-2.0-or-later; the AAC helper GPL-2.0-or-later
 # alone (FAAD2's code); the fonts OFL-1.1; the spelling list SCOWL's own;
@@ -42,7 +42,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later, GPL-2.0-or-later, OFL-1.1, custom:SCOWL, Unicode-3.0"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=312379582ea2cacc89c6b722ec532503298497c1d5cff9b71b1b0ab3ae435f76
+checksum=b73d84e772f2110e31feffc2dffaf89f9c96fb61c3d7038361c9e25bb1806911
 
 # The login screen's account: owns nothing, logs in nowhere, may use the seat.
 system_accounts="_vdm"

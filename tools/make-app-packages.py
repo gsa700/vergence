@@ -37,6 +37,8 @@ CORE_NEEDS = {
     # The web service's protocol 23 (a page's first frame told; a trail
     # resumed at a page) and the pictures of watched pages.
     "vergence-browser": "0.5.1pre35",
+    # The playing helper (vergence-play) is the core's: Preview starts it too.
+    "vergence-player": "0.6.1pre3",
 }
 
 # Package (= crate = program), what it is, extra run-time dependencies.
@@ -65,28 +67,10 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # _2: the toolkit's menus (a press tells where its button is; long menus cut for an older core).
-    # _2: the toolkit's scroll bars. _3: the toolkit's primary selection. _4: the toolkit's menus.
-    # Edit, AlbumWall _5 and System Monitor _4: a magnifying glass in their search fields.
-    # Every app one more (core 0.5.1pre41): desktop.toml found, read and changed through
-    # vergence-config, in the toolkit and in the apps that change it themselves.
-    "vergence-edit": 6,
-    # Calculator _6: Ctrl+N answered.
-    "vergence-calc": 6,
-    "vergence-closeup": 5,
-    # Disks _6 and System Monitor _6: nothing read while the window is not seen.
-    "vergence-disks": 6,
-    # AlbumWall _6: its MPRIS service waits (no asking every 50 ms).
-    # _8: its session file is written owner-only.
-    "vergence-albumwall": 8,
-    "vergence-remote-viewer": 5,
-    # _2: the toolkit's primary selection. _3: the toolkit's menus.
-    # Reader _5: Go to Page's key reached.
-    "vergence-reader": 5,
-    "vergence-hw": 6,
-    # Navigate reads what is in effect (the machine's and the shipped defaults too).
-    "vergence-browser": 2,
-    "vergence-term": 2,
+    # Calculator _7 (core 0.6.1pre3): the toolkit's bar as one row, its one
+    # scroll bar part, rows that take padding. (The other apps changed in
+    # their own code too and took new versions, at revision 1.)
+    "vergence-calc": 7,
 }
 
 
