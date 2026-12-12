@@ -2084,7 +2084,14 @@ impl Server {
     }
 
     pub(crate) fn native_send_configure(&mut self, n: &NativeWindow) {
-        let bar = self.natives.get(&(n.client, n.id)).cloned().map_or(crate::decor::TITLE_H, |w| self.bar_h(&w));
+        // In the whole screen no strip is kept for the bar: the window is the
+        // screen, and a bar that comes back lies over its top (decor.rs
+        // `bar_over`), the strip an under-bar program keeps for it in a window.
+        let bar = match self.natives.get(&(n.client, n.id)).cloned() {
+            Some(w) if self.fullscreen.contains_key(&w) => 0,
+            Some(w) => self.bar_h(&w),
+            None => crate::decor::TITLE_H,
+        };
         let (serial, size, scale, maximized, activated, inset, text) = {
             let mut s = n.state.lock().unwrap();
             s.sent_serial = s.sent_serial.wrapping_add(1).max(1);

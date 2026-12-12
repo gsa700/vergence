@@ -1200,7 +1200,10 @@ impl Server {
     /// no frame of its own. None for fullscreen, override-redirect and
     /// client-decorated windows.
     pub fn border_of(&self, w: &Win) -> Option<Rectangle<i32, Logical>> {
-        if self.is_desktop(w) {
+        // The whole screen has no edge to outline or take hold of, a bar over
+        // it or not (a native window's picture no longer stands above it
+        // there, which was all that kept it from the last rule below).
+        if self.is_desktop(w) || self.fullscreen.contains_key(w) {
             return None;
         }
         if let Some(f) = self.frame_of(w) {
@@ -2243,8 +2246,11 @@ impl Server {
                     }
                     // A glass window's band below its bar (bus v50): behind its picture
                     // (whose controls stand on it) and in front of its regions, frosted
-                    // as its bar is, or the bar's ground where there is no frost.
-                    if glass_h > n.inset() {
+                    // as its bar is, or the bar's ground where there is no frost. None in
+                    // the whole screen: no bar stands above the picture there (one that
+                    // comes back lies over it, frosted as it is), and a glass asked there
+                    // only puts the regions behind the picture (Navigate's notice, 1 point).
+                    if glass_h > n.inset() && !self.fullscreen.contains_key(&w) {
                         let band = edges_px(
                             Point::from((top.x, top.y + n.inset())) - out.loc,
                             (p.logical.w, (glass_h - n.inset()).min(p.logical.h)).into(),
