@@ -133,6 +133,10 @@ struct Player {
     region: Region,
     /// The slider while it is dragged, in seconds.
     dragging: Option<f32>,
+    /// A place just asked for, and when: the slider and the time show it
+    /// until the playing is told to be there (what the engine tells in
+    /// between is still the old place, and the slider would snap back).
+    sought: Option<(u64, std::time::Instant)>,
     volume: f32,
     muted: bool,
     fullscreen: bool,
@@ -181,6 +185,7 @@ impl Player {
             problem: None,
             region: Region::new(),
             dragging: None,
+            sought: None,
             volume: 1.0,
             muted: false,
             fullscreen: false,
@@ -238,6 +243,7 @@ impl Player {
         self.region = Region::new();
         self.state = State::default();
         self.dragging = None;
+        self.sought = None;
         self.path = Some(path.to_path_buf());
         let waker = self.waker.clone();
         let wake = move || {
@@ -334,6 +340,11 @@ impl Player {
         }
     }
 
+    /// Where the playing is: the place just asked for, until it is there.
+    fn place(&self) -> u64 {
+        self.sought.map_or(self.state.at, |(ns, _)| ns)
+    }
+
     fn toggle(&mut self) {
         let playing = self.state.playing;
         if let Some(v) = self.video.as_mut() {
@@ -346,6 +357,9 @@ impl Player {
         let ns = self.state.duration.map_or(ns, |d| ns.min(d));
         if let Some(v) = self.video.as_mut().filter(|_| self.state.seekable) {
             v.ask(Ask::Seek { ns, exact });
+            if exact {
+                self.sought = Some((ns, std::time::Instant::now()));
+            }
             // A jump is told to the bus: clients run the time on by themselves.
             if let Some(m) = self.mpris.as_ref().filter(|_| exact) {
                 m.send(mpris::Out::Seeked((ns / 1000) as i64));
@@ -461,8 +475,8 @@ impl Player {
             cmd::OPEN => self.open_dialog(window),
             cmd::CLOSE => window.close(),
             cmd::PLAY => self.toggle(),
-            cmd::BACK => self.seek(self.state.at.saturating_sub(STEP), true),
-            cmd::FORWARD => self.seek(self.state.at.saturating_add(STEP), true),
+            cmd::BACK => self.seek(self.place().saturating_sub(STEP), true),
+            cmd::FORWARD => self.seek(self.place().saturating_add(STEP), true),
             cmd::MUTE => self.mute(),
             cmd::NEXT => self.step(1),
             cmd::PREVIOUS => self.step(-1),
@@ -548,7 +562,7 @@ impl Player {
     fn controls(&self) -> Element<Msg> {
         let open = self.video.is_some() && self.state.failed.is_none();
         let length = self.state.duration.unwrap_or(0) as f32 / 1e9;
-        let at = self.dragging.unwrap_or(self.state.at as f32 / 1e9).min(length.max(0.0));
+        let at = self.dragging.unwrap_or(self.place() as f32 / 1e9).min(length.max(0.0));
         let at_words = clock((at as f64 * 1e9) as u64);
         let (play_icon, play_name) = if self.state.playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
         let mut items: Vec<Element<Msg>> = Vec::new();
@@ -755,6 +769,13 @@ impl Program for Player {
         let changed = now != self.state || covered != self.covered;
         self.covered = covered;
         self.state = now;
+        // There, where it was asked to go (or it never said so: two seconds
+        // is long enough to wait): the slider follows the playing again.
+        if let Some((ns, when)) = self.sought
+            && (self.state.at.abs_diff(ns) < 1_500_000_000 || when.elapsed() > std::time::Duration::from_secs(2))
+        {
+            self.sought = None;
+        }
         // Open now: to the place kept for it, if there is one.
         if self.state.ready
             && let Some((at, play)) = self.resume.take()

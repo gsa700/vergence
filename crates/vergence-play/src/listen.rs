@@ -188,6 +188,9 @@ fn work(
                         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                         s.at = f;
                         s.ended = false;
+                        drop(s);
+                        // Told at once, paused or not: the window shows the new place.
+                        wake();
                     }
                 }
                 Ask::Volume(v) => volume = v.clamp(0.0, 1.0),
