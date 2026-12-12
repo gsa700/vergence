@@ -765,18 +765,12 @@ impl Program for Peek {
         }
     }
 
-    fn bar(&self) -> Option<vergence_ui::Bar> {
-        let buttons = self
-            .app
-            .iter()
-            .map(|(_, name)| vergence_ui::BarButton {
-                id: OPEN_WITH,
-                icon: vergence_ui::BarIcon::Label,
-                name: format!("Open with {name}"),
-                enabled: true,
-            })
-            .collect();
-        Some(vergence_ui::Bar::Tools { buttons, from: 0.0 })
+    fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
+        let row = vergence_widgets::BarRow::title();
+        Some(match &self.app {
+            Some((_, name)) => row.trail(vergence_widgets::BarRow::label(OPEN_WITH, &format!("Open with {name}"))),
+            None => row,
+        })
     }
 
     fn bar_button(&mut self, id: u32, window: &mut Window) {
