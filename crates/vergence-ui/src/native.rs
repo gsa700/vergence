@@ -1332,6 +1332,10 @@ impl<'a> Native<'a> {
                     fit_title(&mut t.title);
                 }
             }
+            // A server older than a hidden bar (bus v66): the row shown.
+            if !self.client.speaks(66) {
+                bar = bar.unhidden();
+            }
             // A server older than the row (bus v65): the nearest kind it draws.
             if !self.client.speaks(65) {
                 bar = bar.older();

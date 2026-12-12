@@ -140,6 +140,12 @@ pub struct Decor {
     ghost: Option<((String, i32, i32, u64, bool), MemoryRenderBuffer, (i32, i32))>,
     /// Whether its program runs as the superuser, once asked ([`Server::runs_as_root`]).
     root: Option<bool>,
+    /// When its bar, which the program asked to hide, last had to be shown
+    /// (the pointer in its strip, one of its menus open): it stays a moment
+    /// after ([`Server::bar_hidden_now`]).
+    bar_seen: Option<std::time::Instant>,
+    /// Its bar was left out of the last picture drawn (`vctl bar` says so).
+    bar_left_out: bool,
 }
 
 /// A bar drawn for one scale: what it shows, and the pixels.
@@ -208,6 +214,8 @@ impl Decor {
             flash_corners: Default::default(),
             ghost: None,
             root: None,
+            bar_seen: None,
+            bar_left_out: false,
         }
     }
 }
@@ -799,6 +807,37 @@ impl Server {
         self.bar_sizes(w).bar_h as i32
     }
 
+    /// Whether a window's bar is left out of the picture now: its program
+    /// asked to hide it (bus v66, `Bar::Row`'s `hidden`), it draws under its
+    /// bar so its own picture fills the strip, and the bar is not `wanted` (the
+    /// pointer in its strip, one of its menus open) nor was a moment ago
+    /// ([`vergence_look::BAR_HIDE_MS`]). A frosted window keeps its bar: its
+    /// bar's frost and its body's are one. Only the drawing changes: the strip
+    /// still takes the pointer as the bar, so a pointer coming for the bar's
+    /// buttons finds them, and an app can never hide its way out of them.
+    fn bar_hidden_now(&mut self, w: &Win, wanted: bool) -> bool {
+        let asks = w.native().is_some_and(|n| n.inset() > 0 && !n.frosted() && n.bar().is_some_and(|b| b.hidden()));
+        let d = self.decor.entry(w.clone()).or_insert_with(Decor::new);
+        let now = std::time::Instant::now();
+        if !asks || wanted {
+            d.bar_seen = asks.then_some(now);
+            return false;
+        }
+        let stay = std::time::Duration::from_millis(vergence_look::BAR_HIDE_MS);
+        match d.bar_seen {
+            Some(seen) if now.duration_since(seen) < stay => {
+                self.redraw_at(seen + stay);
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether the window's bar was left out of the last picture drawn.
+    pub fn bar_left_out(&self, w: &Win) -> bool {
+        self.decor.get(w).is_some_and(|d| d.bar_left_out)
+    }
+
     /// The bar height on the screen that holds `area` (its middle).
     pub fn bar_h_in(&self, area: Rectangle<i32, Logical>) -> i32 {
         self.bar_sizes_at((area.loc.x + area.size.w / 2, area.loc.y + area.size.h / 2).into()).bar_h as i32
@@ -1234,6 +1273,23 @@ impl Server {
                 _ => None,
             }
         };
+        // The window whose bar the pointer is on, its grab space included (a
+        // bar its program hid shows while the pointer is there).
+        let bar_pointer: Option<Win> = match self.hit(self.pointer_location()) {
+            Hit::Title(w)
+            | Hit::Close(w)
+            | Hit::Maximize(w)
+            | Hit::Minimize(w)
+            | Hit::Tab(w, _)
+            | Hit::CloseTab(w, _)
+            | Hit::TabSound(w, _)
+            | Hit::Plus(w)
+            | Hit::TabScroll(w, _)
+            | Hit::TabList(w)
+            | Hit::Tool(w, _)
+            | Hit::AppMenu(w) => Some(w),
+            _ => None,
+        };
         let layout_text = self.button_layout_text();
         // Light or dark (Settings > Appearance > Style; look milestone 1).
         let light = self.light_style();
@@ -1519,7 +1575,12 @@ impl Server {
                 }
                 // A bell's dot on a tab is in the desktop's accent.
                 let desktop_accent = self.accent();
+                // A bar its program hid (bus v66): none of it drawn, its frost
+                // neither, the window's own picture shown in the strip.
+                let wanted = bar_pointer.as_ref() == Some(&w) || menu_open || self.menu_of(&w);
+                let bar_hidden = self.bar_hidden_now(&w, wanted);
                 let d = self.decor.get_mut(&w).unwrap();
+                d.bar_left_out = bar_hidden;
                 // A native window with a frosted ground (bus v36; preview milestone
                 // 1, step 6b, to look like the Mac's; preview milestone 1): one frost of what is
                 // behind it under its bar and its whole body, as Quick Look's.
@@ -1546,7 +1607,7 @@ impl Server {
                     .and_then(|_| native_texture(renderer, &w));
                 // A Wayland or X11 window's bar: frosted over what is behind it.
                 let behind = frost.is_some() && (w.native().is_none() || glass_band > 0);
-                if let Some(f) = frame {
+                if let Some(f) = frame.filter(|_| !bar_hidden) {
                     // A program's own ground is solid, as its own bar was.
                     let frosted = brand.is_none() && (under.is_some() || behind || (ground_frosted && frost.is_some()));
                     // The bar, vergence-bar's, drawn once per scale and again when what it shows changes.

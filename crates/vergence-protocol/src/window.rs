@@ -120,7 +120,18 @@ pub enum Bar {
     /// `trail` buttons (a menu, a view switch), the window's buttons. `from`
     /// and `look` as `Tools`' and `Brand`'s. What a button does stays the
     /// program's: the server says which was pressed, as for `Tools`.
-    Row { lead: Vec<BarButton>, middle: Middle, trail: Vec<BarButton>, from: f64, look: Option<BrandLook> },
+    /// `hidden` (bus v66): a window that draws under its bar asks for no bar
+    /// over its picture now (a player whose own controls have faded); the
+    /// server still shows it while the pointer is in its strip or one of its
+    /// menus is open, so the window's buttons are never out of reach.
+    Row {
+        lead: Vec<BarButton>,
+        middle: Middle,
+        trail: Vec<BarButton>,
+        from: f64,
+        look: Option<BrandLook>,
+        hidden: bool,
+    },
 }
 
 /// What stands in the middle of a [`Bar::Row`].
@@ -172,6 +183,25 @@ impl Bar {
             }
             other => other.clone(),
         }
+    }
+
+    /// The same bar never hidden, for a server older than bus v66.
+    pub fn unhidden(&self) -> Bar {
+        match self {
+            Bar::Row { hidden: true, .. } => {
+                let mut bar = self.clone();
+                if let Bar::Row { hidden, .. } = &mut bar {
+                    *hidden = false;
+                }
+                bar
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// Whether it asks for no bar over the window's picture now.
+    pub fn hidden(&self) -> bool {
+        matches!(self, Bar::Row { hidden: true, .. })
     }
 }
 
@@ -735,6 +765,7 @@ impl WinRequest {
             | WinRequest::TextPage { .. }
             | WinRequest::Scene { .. } => 58,
             WinRequest::Select { .. } | WinRequest::PastePrimary { .. } => 61,
+            WinRequest::Bar { bar: Bar::Row { hidden: true, .. }, .. } => 66,
             WinRequest::Bar { bar: Bar::Row { .. }, .. } => 65,
         }
     }
@@ -1683,7 +1714,7 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
             put_buttons(e, buttons);
             put_look(e, look);
         }
-        Bar::Row { lead, middle, trail, from, look } => {
+        Bar::Row { lead, middle, trail, from, look, hidden } => {
             e.u8(4);
             put_buttons(e, lead);
             match middle {
@@ -1701,6 +1732,11 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
             put_buttons(e, trail);
             e.f64(*from);
             put_look(e, look);
+            // Last, and only when set: a shown row is what bus v65 sends, and a
+            // server reading past the row's end finds nothing it must read.
+            if *hidden {
+                e.bool(true);
+            }
         }
     }
 }
@@ -1800,7 +1836,8 @@ fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
                 return Err(WireError::BadValue("where the title starts"));
             }
             let look = get_look(d)?;
-            Bar::Row { lead, middle, trail, from, look }
+            let hidden = if d.at_end() { false } else { d.bool()? };
+            Bar::Row { lead, middle, trail, from, look, hidden }
         }
         _ => return Err(WireError::BadValue("bar")),
     })
@@ -3071,7 +3108,7 @@ mod tests {
         let b = |id| BarButton { id, icon: BarIcon::Back, name: "Back".into(), enabled: true };
         let row = |lead: Vec<BarButton>, trail: Vec<BarButton>| WinRequest::Bar {
             window: 1,
-            bar: Bar::Row { lead, middle: Middle::Title, trail, from: 0.0, look: None },
+            bar: Bar::Row { lead, middle: Middle::Title, trail, from: 0.0, look: None, hidden: false },
         };
         assert!(decode(row(vec![b(1)], vec![b(2)])).is_ok());
         assert!(decode(row(vec![b(1)], vec![b(1)])).is_err(), "an id on both sides");
@@ -3101,8 +3138,17 @@ mod tests {
             trail: vec![menu.clone()],
             from: 40.0,
             look: None,
+            hidden: false,
         };
         assert_eq!(WinRequest::Bar { window: 1, bar: row(Middle::Title) }.since(), 65);
+        // Hidden is bus v66's; a server older than that is sent the row shown.
+        let mut hid = row(Middle::Title);
+        if let Bar::Row { hidden, .. } = &mut hid {
+            *hidden = true;
+        }
+        assert!(hid.hidden());
+        assert_eq!(WinRequest::Bar { window: 1, bar: hid.clone() }.since(), 66);
+        assert_eq!(hid.unhidden(), row(Middle::Title));
         assert_eq!(WinRequest::Bar { window: 1, bar: Bar::Plain }.since(), 58);
         assert_eq!(
             row(tabs.clone()).older(),
@@ -3235,6 +3281,7 @@ mod tests {
                     trail: vec![BarButton { id: 2, icon: BarIcon::Label, name: "Lyrics".into(), enabled: true }],
                     from: 0.0,
                     look: None,
+                    hidden: false,
                 },
             },
             WinRequest::Bar {
@@ -3252,11 +3299,19 @@ mod tests {
                         mark: String::new(),
                         lead: None,
                     }),
+                    hidden: true,
                 },
             },
             WinRequest::Bar {
                 window: 1,
-                bar: Bar::Row { lead: vec![], middle: Middle::Title, trail: vec![], from: 0.0, look: None },
+                bar: Bar::Row {
+                    lead: vec![],
+                    middle: Middle::Title,
+                    trail: vec![],
+                    from: 0.0,
+                    look: None,
+                    hidden: false,
+                },
             },
             WinRequest::UnderBar { window: 1 },
             WinRequest::Style {
