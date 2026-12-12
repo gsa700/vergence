@@ -44,7 +44,7 @@ scenario() {
     check "$(yes_if "! tree | grep -q '\"Thumbnails\"'")" "a picture opened alone: no strip of thumbnails"
     # Its tools are its title bar's, drawn by the server, not a toolbar in the window.
     vctl bar "$(win_index a.jpg)" > "$OUT/bar.txt"
-    check "$(yes_if "[ \$(grep -c '^tool ' '$OUT/bar.txt') = 11 ] && ! tree | grep -q 'button \"Zoom in\"'")" "the eleven tools are in the title bar, none in the window"
+    check "$(yes_if "[ \$(grep -c '^tool ' '$OUT/bar.txt') = 12 ] && ! tree | grep -q 'button \"Zoom in\"'")" "the twelve tools are in the title bar, none in the window"
     key Right
     check "$(yes_if "shows b.jpg '2 of 3'")" "Right: the next picture of the folder"
     key Right; shows c.jpg '3 of 3'; key Right
@@ -65,6 +65,12 @@ scenario() {
     check "$(yes_if "tree | grep -q '\"Thumbnails\"' && [ -n \"\$(thumb c.jpg)\" ] && [ -n \"\$(thumb z.jpg)\" ]")" "opened as several: a strip with a thumbnail of each"
     sleep 1.5
     picture c.jpg closeup-strip >/dev/null
+    # The Thumbnails tool of the bar (the first of the three at its end) turns the strip off and on.
+    press_thumbs() { set -- $(vctl bar "$(win_index c.jpg)" | awk '$1 == "tool" && $2 == 9 { printf "%d %d", $3 + $5 / 2, $4 + $6 / 2 }'); vctl pointer "$1" "$2" >/dev/null; sleep 0.2; vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.6; }
+    press_thumbs
+    off=$(yes_if "! tree | grep -q '\"Thumbnails\"'")
+    press_thumbs
+    check "$(yes_if "[ $off = 1 ] && tree | grep -q '\"Thumbnails\"'")" "the bar's Thumbnails tool: the strip goes ($off), and comes back"
     vctl act "$(win_index c.jpg)" "$(thumb z.jpg)" press >/dev/null
     check "$(yes_if "shows z.jpg '2 of 2'")" "a thumbnail pressed: that picture"
     key Left; shows c.jpg '1 of 2'

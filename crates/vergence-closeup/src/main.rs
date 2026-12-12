@@ -65,6 +65,12 @@ const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 /// The band at each side of the picture where its arrows are: the pointer
 /// resting there keeps them.
 const SIDE: f32 = 96.0;
+/// Whether a zoom is the picture's actual size (one of its points a point
+/// of the screen): the Actual size tool is on then, as Fit is while fitted.
+fn actual(zoom: Option<f32>) -> bool {
+    zoom.is_some_and(|z| (z - 1.0).abs() < 0.001)
+}
+
 /// A thumbnail of the strip: this tall.
 const THUMB: f32 = 64.0;
 /// An arrow over the picture: a round button this far across.
@@ -976,7 +982,11 @@ impl Viewer {
                 } else {
                     tool(Icon::Fit, "Fit to the window", None)
                 },
-                tool(Icon::Actual, "Actual size", on(cmd::ACTUAL)),
+                if picture {
+                    toggle(Icon::Actual, "Actual size", actual(t.zoom), Msg::Run(cmd::ACTUAL))
+                } else {
+                    tool(Icon::Actual, "Actual size", None)
+                },
             ]),
             group(vec![
                 tool(Icon::TurnLeft, "Turn left", on(cmd::TURN_LEFT)),
@@ -988,6 +998,11 @@ impl Viewer {
                 },
             ]),
             flexible(),
+            if self.set.as_ref().is_some_and(|s| s.several() && s.len() > 1) {
+                toggle(Icon::Grid, "Thumbnails", !self.strip_off, Msg::Run(cmd::THUMBNAILS))
+            } else {
+                tool(Icon::Grid, "Thumbnails", None)
+            },
             tool(Icon::Fullscreen, "Whole screen", on(cmd::FULLSCREEN)),
             tool(Icon::Open, "Open…", Some(Msg::Run(cmd::OPEN))),
         ];
@@ -1201,6 +1216,7 @@ impl Program for Viewer {
         let picture = t.is_some_and(|t| matches!(t.content, Content::Picture { .. }));
         let still = t.is_some_and(|t| matches!(&t.content, Content::Picture { frames, .. } if frames.len() == 1));
         let many = self.set.as_ref().is_some_and(|s| s.len() > 1);
+        let several = self.set.as_ref().is_some_and(|s| s.several() && s.len() > 1);
         let tool = |c: u32, icon: Icon, name: &str, enabled: bool| {
             let mut b = BarRow::tool(c, icon, name);
             b.enabled = enabled;
@@ -1217,10 +1233,11 @@ impl Program for Viewer {
             .lead_group(tool(cmd::ZOOM_OUT, Icon::ZoomOut, "Zoom out", picture))
             .lead(tool(cmd::ZOOM_IN, Icon::ZoomIn, "Zoom in", picture))
             .lead(toggle(cmd::FIT, Icon::Fit, "Fit to the window", t.is_some_and(|t| t.zoom.is_none()), picture))
-            .lead(tool(cmd::ACTUAL, Icon::Actual, "Actual size", picture))
+            .lead(toggle(cmd::ACTUAL, Icon::Actual, "Actual size", t.is_some_and(|t| actual(t.zoom)), picture))
             .lead_group(tool(cmd::TURN_LEFT, Icon::TurnLeft, "Turn left", picture))
             .lead(tool(cmd::TURN_RIGHT, Icon::TurnRight, "Turn right", picture))
             .lead(toggle(cmd::CROP, Icon::Crop, "Crop", t.is_some_and(|t| t.crop.is_some()), still))
+            .trail(toggle(cmd::THUMBNAILS, Icon::Grid, "Thumbnails", !self.strip_off, several && !self.fullscreen))
             .trail(tool(cmd::FULLSCREEN, Icon::Fullscreen, "Whole screen", picture))
             .trail(tool(cmd::OPEN, Icon::Open, "Open…", true));
         Some(bar)
@@ -1649,7 +1666,8 @@ impl Program for Viewer {
                 C::role(cmd::ZOOM_IN, Role::ZoomIn).featured(),
                 C::role(cmd::ZOOM_OUT, Role::ZoomOut).featured(),
                 C::own(cmd::FIT, "View", "Fit to the window", "0").checked(fitted),
-                C::own(cmd::ACTUAL, "View", "Actual size", "1"),
+                C::own(cmd::ACTUAL, "View", "Actual size", "1")
+                    .checked(self.shown.as_ref().is_some_and(|t| actual(t.zoom))),
                 C::own(cmd::FULLSCREEN, "View", "Whole screen", "F").checked(self.fullscreen),
                 C::own(cmd::TURN_RIGHT, "Picture", "Turn right", "R").featured(),
                 C::own(cmd::TURN_LEFT, "Picture", "Turn left", "Shift+R"),
