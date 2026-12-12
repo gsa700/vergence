@@ -8,7 +8,8 @@
 //! text button and an icon after; what was last pressed in it is written
 //! in the window ("Pressed: …"), for the display suite to read.
 //! `--bar-hidden`: the window draws under its bar and asks for the row
-//! hidden (bus v66), as a player whose controls have faded.
+//! hidden (bus v66), as a player whose controls have faded; "Whole screen"
+//! takes it to the whole screen, its bar kept over the picture's top.
 //! `--bar-tools`: a viewer's tools in the row beside the title (bus v67):
 //! Previous, Next | Zoom out, Zoom in, Fit, Actual size | Turn left, Turn
 //! right, Crop | Open, the toolbar's icons; Fit and Crop are toggles, Next
@@ -27,6 +28,8 @@ enum Msg {
     Side(Divide),
     Stack(Divide),
     Ask,
+    /// Into the whole screen or back (`--bar-hidden`).
+    Whole,
 }
 
 struct Parts {
@@ -34,6 +37,8 @@ struct Parts {
     row: Option<bool>,
     /// The row asked hidden, the window drawn under it (`--bar-hidden`).
     hidden: bool,
+    /// In the whole screen (`--bar-hidden`'s "Whole screen").
+    whole: bool,
     /// The row holds a viewer's tools (`--bar-tools`), Fit and Crop on or off.
     tools: bool,
     fit: bool,
@@ -102,6 +107,14 @@ impl Parts {
                 button(label("Close with 3 edits…")).on_press(Msg::Ask).name("Ask"),
             ])
             .spacing(8.0),
+            // A hidden bar in the whole screen: kept over the picture.
+            if self.hidden {
+                button(label(if self.whole { "Leave whole screen" } else { "Whole screen" }))
+                    .on_press(Msg::Whole)
+                    .name("Whole")
+            } else {
+                space()
+            },
         ])
         .spacing(12.0)
         .width(Length::FILL)
@@ -210,6 +223,10 @@ impl Program for Parts {
                 Pulled::Nothing => {}
             },
             Msg::Ask => w.open_window(window(ask::discard("vparts", 3, "edit"))),
+            Msg::Whole => {
+                self.whole = !self.whole;
+                w.set_fullscreen(self.whole);
+            }
         }
     }
 }
@@ -222,6 +239,7 @@ fn main() {
     let parts = Parts {
         row,
         hidden,
+        whole: false,
         tools,
         fit: false,
         crop: false,
