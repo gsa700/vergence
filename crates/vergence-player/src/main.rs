@@ -13,7 +13,9 @@
 //!   foot (the line through the file, then play and pause, the queue's
 //!   steps, the volume, the time, the whole screen) and go a few seconds
 //!   after the pointer last moved while it plays; any movement, a key, or a
-//!   pause brings them back. A sound keeps them, under its cover and title. Space plays and pauses; Left and Right step five seconds; Up
+//!   pause brings them back. A sound keeps them, under its cover and title.
+//!   With the window to itself the video runs up under the title bar, and
+//!   the bar goes and comes with the controls. Space plays and pauses; Left and Right step five seconds; Up
 //!   and Down the volume; M mutes; F the whole screen.
 //! - **Subtitles**: a file's own, or a subtitle file beside it under its
 //!   name (film.srt), shown by the helper in the picture; S turns them off.
@@ -50,8 +52,8 @@ use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::toolbar::flexible;
 use vergence_widgets::transport::{self, Glyph, Mark, transport};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Region, Theme, Waker, Window, button, column, label,
-    panel, picture, region_view, row, scroll, slider, space, stack, vrule,
+    Align, BarRow, ButtonLook, Element, Input, Length, Padding, Program, Region, Theme, Waker, Window, button, column,
+    label, panel, picture, region_view, row, scroll, slider, space, stack, vrule,
 };
 
 const APP_ID: &str = "vergence-player";
@@ -602,6 +604,18 @@ impl Player {
         stack(layers).width(Length::FILL).height(Length::FILL)
     }
 
+    /// Whether a video is being shown (the helper fills its region).
+    fn showing(&self) -> bool {
+        self.state.video.is_some() && self.state.joined && self.problem.is_none() && self.state.failed.is_none()
+    }
+
+    /// Whether a video has the whole window, bar and all: shown, with no
+    /// queue beside it, in a session whose server can leave the bar out
+    /// (with an older one the bar would stay over the picture's top).
+    fn alone(&self) -> bool {
+        vergence_ui::bar_hides() && self.showing() && !(self.queue.len() > 1 && !self.queue_hidden && !self.fullscreen)
+    }
+
     /// Whether a video's controls show now: always while it is paused, the
     /// slider is held, or the pointer rests on them; else for a while after
     /// the pointer last moved.
@@ -736,8 +750,7 @@ impl Program for Player {
         // The window paints its own ground (see `style`) everywhere but
         // where the helper's pictures show through: under a video that is
         // being shown, nothing is painted.
-        let shown =
-            self.state.video.is_some() && self.state.joined && self.problem.is_none() && self.state.failed.is_none();
+        let shown = self.showing();
         // A video fills its place, its controls over its foot on a veil
         // of the window's ground while they show; anything else stands on
         // the ground with the controls under it.
@@ -756,9 +769,14 @@ impl Program for Player {
         } else {
             stage
         };
-        // The strip under the server's bar: the window's ground, as the rest.
-        let under = panel(space()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::Fixed(t.top));
-        let mut all = vec![under, top];
+        // The strip under the server's bar: the window's ground, as the rest;
+        // a video with the window to itself runs up under the bar, which is
+        // glass over it while it shows.
+        let mut all = Vec::new();
+        if !self.alone() {
+            all.push(panel(space()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::Fixed(t.top)));
+        }
+        all.push(top);
         if !shown {
             all.push(panel(self.controls(t)).radius(0.0).color(t.ground()).width(Length::FILL));
         }
@@ -973,8 +991,11 @@ impl Program for Player {
         true
     }
 
-    fn bar(&self) -> Option<vergence_ui::Bar> {
-        Some(vergence_ui::Bar::Plain)
+    /// A plain bar with the title; over a video that has the window to
+    /// itself it goes with the controls (the server shows it again whenever
+    /// the pointer is where it belongs).
+    fn bar_row(&self) -> Option<BarRow> {
+        Some(BarRow::title().hidden(self.alone() && !self.controls_shown()))
     }
 
     fn token(&self) -> String {

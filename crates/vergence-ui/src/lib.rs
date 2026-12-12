@@ -572,6 +572,17 @@ pub fn desktop_told() -> bool {
 
 pub(crate) static DESKTOP_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the server leaves a window's bar out when its row says hidden
+/// ([`BarRow::hidden`], bus v66): true once the native road is taken with a
+/// server that does. A program that lays its window out differently when
+/// its bar can go (a video run up under it) asks this first: with an older
+/// server the bar stays, over whatever was put under it.
+pub fn bar_hides() -> bool {
+    BAR_HIDES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) static BAR_HIDES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// What a program may ask of its window while it handles input.
 #[derive(Default)]
 pub struct Window {

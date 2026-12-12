@@ -112,9 +112,10 @@ scenario() {
     vctl pointer $(($1 + 300)) $(($2 + 200)) >/dev/null
     sleep 4.5
     check "$(yes_if "! tree ball.webm | grep -q 'button \"Pause\"'")" "left alone while it plays, its controls go"
+    check "$(yes_if "vctl bar \$(win_index ball.webm) | grep -qx hidden")" "and its title bar with them: the picture has the window"
     vctl pointer $(($1 + 320)) $(($2 + 220)) >/dev/null
     until_shown Pause
-    check "$(yes_if "tree ball.webm | grep -q 'button \"Pause\"'")" "the pointer moved: they are back"
+    check "$(yes_if "tree ball.webm | grep -q 'button \"Pause\"' && ! vctl bar \$(win_index ball.webm) | grep -qx hidden")" "the pointer moved: they are back, the bar too"
     vctl spawn "$run $TARGET/vergence-player $d/broken.mkv" >/dev/null
     i=0; while ! tree broken.mkv | grep -q 'cannot be played' && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "tree broken.mkv | grep -q 'broken.mkv cannot be played'")" "a file that is no video: said in the window"
