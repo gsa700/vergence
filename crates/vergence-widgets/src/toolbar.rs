@@ -441,6 +441,22 @@ pub fn tool<M: Clone + 'static>(which: Icon, name: &str, on: Option<M>) -> Eleme
     }
 }
 
+/// A tool half again as large, for a bar that is the window's main controls
+/// (a player's transport) rather than a strip of tools over a document.
+pub fn tool_large<M: Clone + 'static>(which: Icon, name: &str, on: Option<M>) -> Element<M> {
+    let enabled = on.is_some();
+    let b = button(icon(which, 20.0, !enabled))
+        .look(ButtonLook::Plain)
+        .padding(Padding::all(0.0))
+        .width(Length::Fixed(38.0))
+        .height(Length::Fixed(38.0))
+        .name(name);
+    match on {
+        Some(m) => b.on_press(m),
+        None => b,
+    }
+}
+
 /// A tool that is on or off (the list or icon view, the preview pane): shaded while on.
 pub fn toggle<M: Clone + 'static>(which: Icon, name: &str, on: bool, press: M) -> Element<M> {
     button(icon(which, 16.0, false))

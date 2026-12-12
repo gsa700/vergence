@@ -9,9 +9,11 @@
 //! - **The queue**: several files, or a folder's, play one after another
 //!   (Hymie's without a gap), listed at the window's side; `--queue FILES`
 //!   adds to what plays instead of taking its place.
-//! - **The window**: the picture on a dark ground, and under it play and
-//!   pause, the time and a slider through the file, the volume, the whole
-//!   screen. Space plays and pauses; Left and Right step five seconds; Up
+//! - **The window**: a video fills it. Its controls lie over the picture's
+//!   foot (the line through the file, then play and pause, the queue's
+//!   steps, the volume, the time, the whole screen) and go a few seconds
+//!   after the pointer last moved while it plays; any movement, a key, or a
+//!   pause brings them back. A sound keeps them, under its cover and title. Space plays and pauses; Left and Right step five seconds; Up
 //!   and Down the volume; M mutes; F the whole screen.
 //! - **Subtitles**: a file's own, or a subtitle file beside it under its
 //!   name (film.srt), shown by the helper in the picture; S turns them off.
@@ -45,7 +47,7 @@ use engine::Engine;
 use vergence_play::{Ask, State};
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
-use vergence_widgets::toolbar::{Icon, play_mark, tool};
+use vergence_widgets::toolbar::{Icon, flexible, play_mark, tool_large as tool};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Region, Theme, Waker, Window, button, column, label,
     panel, picture, region_view, row, scroll, slider, space, stack, vrule,
@@ -57,6 +59,11 @@ const SECTION: &str = "[player]";
 const STEP: u64 = 5_000_000_000;
 /// Two presses on the picture within this are a double press.
 const DOUBLE: std::time::Duration = std::time::Duration::from_millis(400);
+/// A playing video's controls go this long after the pointer last moved.
+const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+/// The band at the window's foot where the controls are: the pointer resting
+/// there keeps them.
+const CONTROLS_H: f32 = 84.0;
 /// The player on the session bus.
 const WHO: mpris::Who = mpris::Who { name: "vergenceplayer", identity: "Media Player", desktop_entry: APP_ID };
 
@@ -90,6 +97,8 @@ enum Msg {
     Fullscreen,
     Next,
     Previous,
+    /// The queue's list shown or hidden.
+    Queue,
     /// A file of the queue chosen.
     Jump(usize),
 }
@@ -151,6 +160,13 @@ struct Player {
     /// When the picture was last pressed, and whether it played before that
     /// (a second press soon after is a double press).
     pressed: Option<(std::time::Instant, bool)>,
+    /// Where the pointer last was (how far down the window) and when it
+    /// last moved; none: it has left. And the window's height, to know the
+    /// band its controls are in.
+    pointer: Option<(f32, std::time::Instant)>,
+    height: f32,
+    /// The controls showed when the view was last made.
+    controls_were: bool,
 }
 
 /// A time as a clock shows it: 1:05, 1:02:05.
@@ -198,6 +214,9 @@ impl Player {
             fullscreen: false,
             covered: false,
             pressed: None,
+            pointer: Some((0.0, std::time::Instant::now())),
+            height: 0.0,
+            controls_were: true,
             subtitles: vergence_ui::table_value(&desktop_text().0, SECTION, "subtitles").as_deref() != Some("false"),
         }
     }
@@ -552,11 +571,27 @@ impl Player {
                 .width(Length::FILL)
                 .height(Length::FILL);
         }
-        stack(vec![
+        self.picture(None)
+    }
+
+    /// The video: the helper's region, and over it the window's own parts,
+    /// so a press there is the window's: the picture itself (pressed, it
+    /// plays or pauses; twice, the whole screen) wearing the mark of what a
+    /// press does (always while paused; under the pointer while it plays),
+    /// and at its foot `over`, the controls.
+    fn picture(&self, over: Option<Element<Msg>>) -> Element<Msg> {
+        // While it plays the mark goes with the controls: nothing is left
+        // on a film being watched.
+        let mark: Element<Msg> = if !self.state.playing {
+            play_mark(false)
+        } else if self.controls_shown() {
+            play_mark(true).shown_on_hover()
+        } else {
+            space()
+        };
+        let mut layers = vec![
             region_view(&self.region).name("Video"),
-            // The picture itself is what is pressed; under the pointer, the
-            // mark of what a press does. Pressed twice: the whole screen.
-            button(play_mark(self.state.playing).shown_on_hover())
+            button(mark)
                 .look(ButtonLook::Clear)
                 .padding(0.0)
                 .width(Length::FILL)
@@ -564,39 +599,47 @@ impl Player {
                 .over_pages()
                 .on_press(Msg::Picture)
                 .name(if self.state.playing { "Pause the video" } else { "Play the video" }),
-        ])
-        .width(Length::FILL)
-        .height(Length::FILL)
+        ];
+        if let Some(over) = over {
+            layers.push(column(vec![space().height(Length::FILL), over]).width(Length::FILL).height(Length::FILL));
+        }
+        stack(layers).width(Length::FILL).height(Length::FILL)
     }
 
+    /// Whether a video's controls show now: always while it is paused, the
+    /// slider is held, or the pointer rests on them; else for a while after
+    /// the pointer last moved.
+    fn controls_shown(&self) -> bool {
+        !self.state.playing
+            || self.dragging.is_some()
+            || self.pointer.is_some_and(|(y, when)| y >= self.height - CONTROLS_H || when.elapsed() < HIDE_AFTER)
+    }
+
+    /// The controls: the line through the file across the whole width, and
+    /// under it play and pause, the queue's steps, the volume, the time, and
+    /// at the far end the queue's list and the whole screen.
     fn controls(&self) -> Element<Msg> {
         let open = self.video.is_some() && self.state.failed.is_none();
         let length = self.state.duration.unwrap_or(0) as f32 / 1e9;
         let at = self.dragging.unwrap_or(self.place() as f32 / 1e9).min(length.max(0.0));
         let at_words = clock((at as f64 * 1e9) as u64);
         let (play_icon, play_name) = if self.state.playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
-        let mut items: Vec<Element<Msg>> = Vec::new();
         let several = self.queue.len() > 1;
-        if several {
-            items.push(tool(Icon::SkipBack, "Previous", Some(Msg::Previous)));
-        }
+        let line: Element<Msg> = if open && self.state.seekable && length > 0.0 {
+            slider(0.0, length, at, Msg::Drag)
+                .on_release(Msg::Dropped)
+                .width(Length::FILL)
+                .name("Position")
+                .value(at_words.clone())
+        } else {
+            space().width(Length::FILL).height(Length::Fixed(20.0))
+        };
+        let mut items: Vec<Element<Msg>> = Vec::new();
         items.push(tool(play_icon, play_name, open.then_some(Msg::Toggle)));
         if several {
+            items.push(tool(Icon::SkipBack, "Previous", Some(Msg::Previous)));
             items.push(tool(Icon::SkipForward, "Next", (self.index + 1 < self.queue.len()).then_some(Msg::Next)));
         }
-        items.push(label(at_words.clone()).size(12.0).mono().dim());
-        if open && self.state.seekable && length > 0.0 {
-            items.push(
-                slider(0.0, length, at, Msg::Drag)
-                    .on_release(Msg::Dropped)
-                    .width(Length::FILL)
-                    .name("Position")
-                    .value(at_words),
-            );
-        } else {
-            items.push(space().width(Length::FILL));
-        }
-        items.push(label(self.state.duration.map(clock).unwrap_or_else(|| "–:––".into())).size(12.0).mono().dim());
         items.push(tool(
             if self.muted { Icon::Muted } else { Icon::Sound },
             if self.muted { "Sound on" } else { "Mute" },
@@ -604,16 +647,35 @@ impl Player {
         ));
         items.push(
             slider(0.0, 1.0, self.volume, Msg::Volume)
-                .width(Length::Fixed(90.0))
+                .width(Length::Fixed(84.0))
                 .name("Volume")
                 .value(format!("{}%", (self.volume * 100.0).round())),
         );
+        let whole = self.state.duration.map(clock).unwrap_or_else(|| "–:––".into());
+        items.push(space().width(Length::Fixed(8.0)));
+        items.push(label(format!("{at_words} / {whole}")).size(13.0).mono().name("Time"));
+        items.push(flexible());
+        if several {
+            items.push(tool(
+                Icon::List,
+                if self.queue_hidden { "Show the queue" } else { "Hide the queue" },
+                Some(Msg::Queue),
+            ));
+        }
         items.push(tool(
             Icon::Fullscreen,
             if self.fullscreen { "Leave the whole screen" } else { "Whole screen" },
             Some(Msg::Fullscreen),
         ));
-        row(items).spacing(10.0).align(Align::Center).padding(Padding::hv(8.0, 12.0)).width(Length::FILL)
+        column(vec![
+            panel(line).padding(Padding::hv(0.0, 10.0)).width(Length::FILL),
+            row(items)
+                .spacing(6.0)
+                .align(Align::Center)
+                .padding(Padding { top: 0.0, bottom: 8.0, left: 10.0, right: 10.0 })
+                .width(Length::FILL),
+        ])
+        .width(Length::FILL)
     }
 
     /// The queue down the window's side: each file by name, the one
@@ -663,20 +725,31 @@ impl Program for Player {
         // being shown, nothing is painted.
         let shown =
             self.state.video.is_some() && self.state.joined && self.problem.is_none() && self.state.failed.is_none();
-        let mut stage = panel(self.stage()).radius(0.0).width(Length::FILL).height(Length::FILL);
-        if !shown {
-            stage = stage.color(t.ground());
-        }
+        // A video fills its place, its controls over its foot on a veil
+        // of the window's ground while they show; anything else stands on
+        // the ground with the controls under it.
+        let veil = vergence_scene::Color { a: 214, ..t.ground() };
+        let stage = if shown {
+            let over = self
+                .controls_shown()
+                .then(|| panel(self.controls()).radius(0.0).color(veil).width(Length::FILL).over_pages());
+            self.picture(over)
+        } else {
+            panel(self.stage()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::FILL)
+        };
         let top = if self.queue.len() > 1 && !self.queue_hidden && !self.fullscreen {
             let list = panel(self.queue_list()).radius(0.0).color(t.ground()).height(Length::FILL);
             row(vec![stage, vrule(), list]).width(Length::FILL).height(Length::FILL)
         } else {
             stage
         };
-        let controls = panel(self.controls()).radius(0.0).color(t.ground()).width(Length::FILL);
         // The strip under the server's bar: the window's ground, as the rest.
         let under = panel(space()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::Fixed(t.top));
-        column(vec![under, top, controls]).width(Length::FILL).height(Length::FILL)
+        let mut all = vec![under, top];
+        if !shown {
+            all.push(panel(self.controls()).radius(0.0).color(t.ground()).width(Length::FILL));
+        }
+        column(all).width(Length::FILL).height(Length::FILL)
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
@@ -713,10 +786,34 @@ impl Program for Player {
             Msg::Volume(v) => self.set_volume(v),
             Msg::Mute => self.mute(),
             Msg::Fullscreen => self.set_fullscreen(!self.fullscreen, window),
+            Msg::Queue => self.queue_hidden = !self.queue_hidden,
             Msg::Next => self.step(1),
             Msg::Previous => self.step(-1),
             Msg::Jump(i) => self.go(i),
         }
+    }
+
+    /// The pointer moving, a press or a key brings a video's controls back
+    /// (and keeps them a while); the pointer gone, they go.
+    fn saw(&mut self, input: &Input) {
+        let now = std::time::Instant::now();
+        match input {
+            Input::PointerMoved { y, .. } | Input::Button { y, .. } | Input::Scroll { y, .. } => {
+                self.pointer = Some((*y, now))
+            }
+            Input::PointerLeft => self.pointer = None,
+            Input::Key { pressed: true, .. } => self.pointer = Some((self.pointer.map_or(0.0, |(y, _)| y), now)),
+            _ => {}
+        }
+    }
+
+    fn saw_changed(&mut self) -> bool {
+        let shown = self.controls_shown();
+        std::mem::replace(&mut self.controls_were, shown) != shown
+    }
+
+    fn resized(&mut self, _width: f32, height: f32) {
+        self.height = height;
     }
 
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
@@ -838,7 +935,11 @@ impl Program for Player {
             }
         }
         self.tell_bus();
-        self.reread() | changed
+        // The controls' time ran out (the helper wakes the window ten times
+        // a second while it plays: no timer of its own is kept for this).
+        let shown = self.controls_shown();
+        let hid = std::mem::replace(&mut self.controls_were, shown) != shown;
+        self.reread() | changed | hid
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {

@@ -2,8 +2,7 @@
 # opened in the player plays at once in the window: the helper fills the
 # picture's region, and the picture changes. The picture pressed pauses it
 # and it rests; the subtitles of a file beside it show in the picture, and S
-# takes them away; under the pointer the picture wears the mark of what a
-# press does, and pressed twice it takes the whole screen, and again comes
+# takes them away; paused, the picture wears the play mark, and pressed twice it takes the whole screen, and again comes
 # back; Right steps on through it; Space plays it to its end, where
 # it stops, and plays it again from the start. A file that is no video says
 # it cannot be played, in the same window: started again, the running player
@@ -79,12 +78,12 @@ scenario() {
     words=$(region "$with" "$without" $(($1 + 200)) $(($2 + 420)) 560 170)
     check "$(yes_if "awk -v m=$words 'BEGIN { exit !(m > 0.3) }'")" "the subtitles beside the file show in the picture; S takes them away (differs by $words)"
     vctl key s >/dev/null; sleep 0.5
-    # The mark under the pointer (paused: a triangle in the picture's middle).
-    plain=$(shot MEM-1 mark-off)
-    vctl pointer $(($1 + 300)) $(($2 + 200)) >/dev/null; sleep 0.8
-    marked=$(shot MEM-1 mark-on)
-    mark=$(region "$plain" "$marked" $(($1 + 440)) $(($2 + 290)) 80 80)
-    check "$(yes_if "awk -v m=$mark 'BEGIN { exit !(m > 2) }'")" "under the pointer, the play mark on the picture (differs by $mark)"
+    # Paused, the picture wears the play mark: a triangle in its middle, seen
+    # in the window's own picture (the video is the helper's, behind it).
+    own=$(picture ball.webm mark)
+    mark=$(region "$own" - 380 240 200 200)
+    check "$(yes_if "awk -v m=$mark 'BEGIN { exit !(m > 1) }'")" "paused, the play mark stands on the picture (brightness $mark)"
+    vctl pointer $(($1 + 300)) $(($2 + 200)) >/dev/null; sleep 0.5
     # Pressed twice: the whole screen, the playing as it was; and back.
     twice() { vctl press left >/dev/null; vctl release left >/dev/null; vctl press left >/dev/null; vctl release left >/dev/null; sleep 1.5; }
     twice
@@ -105,6 +104,15 @@ scenario() {
     sleep 0.5
     f=$(at)
     check "$(yes_if "tree ball.webm | grep -q 'button \"Pause\"' && awk -v f=$f 'BEGIN { exit !(f < 6.0) }'")" "Space at the end plays it again from the start ($f)"
+    # Its controls lie over the picture's foot and go when it is left alone
+    # while it plays; the pointer moved brings them back.
+    set -- $(win_geo ball.webm)
+    vctl pointer $(($1 + 300)) $(($2 + 200)) >/dev/null
+    sleep 4.5
+    check "$(yes_if "! tree ball.webm | grep -q 'button \"Pause\"'")" "left alone while it plays, its controls go"
+    vctl pointer $(($1 + 320)) $(($2 + 220)) >/dev/null
+    until_shown Pause
+    check "$(yes_if "tree ball.webm | grep -q 'button \"Pause\"'")" "the pointer moved: they are back"
     vctl spawn "$run $TARGET/vergence-player $d/broken.mkv" >/dev/null
     i=0; while ! tree broken.mkv | grep -q 'cannot be played' && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "tree broken.mkv | grep -q 'broken.mkv cannot be played'")" "a file that is no video: said in the window"
