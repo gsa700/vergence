@@ -314,21 +314,24 @@ impl Layout<'_> {
                 };
                 Size { w: cw + padding.width(), h: ch + padding.height() }
             }
-            Kind::Row { children, spacing, wrap: true, .. } => {
+            Kind::Row { children, spacing, wrap: true, padding, .. } => {
+                let avail = (avail - padding.width()).max(0.0);
                 let lines = self.flow(children, avail, *spacing);
                 let w = lines.iter().map(|l| l.width).fold(0.0, f32::max);
                 let h = lines.iter().map(|l| l.height).sum::<f32>() + gaps(lines.len(), *spacing);
-                Size { w, h }
+                Size { w: w + padding.width(), h: h + padding.height() }
             }
-            Kind::Row { children, spacing, .. } => {
+            Kind::Row { children, spacing, padding, .. } => {
+                let avail = (avail - padding.width()).max(0.0);
                 let natural: f32 = children.iter().map(|c| self.main_natural(c, avail, true)).sum::<f32>()
                     + gaps(children.len(), *spacing);
                 let room = if e.width == Length::Shrink { natural.min(avail) } else { avail };
                 let widths = self.distribute(children, room, *spacing, true, avail);
                 let h = children.iter().zip(&widths).map(|(c, w)| self.cross(c, *w)).fold(0.0, f32::max);
-                Size { w: natural, h }
+                Size { w: natural + padding.width(), h: h + padding.height() }
             }
-            Kind::Column { children, spacing, .. } => {
+            Kind::Column { children, spacing, padding, .. } => {
+                let avail = (avail - padding.width()).max(0.0);
                 let mut w: f32 = 0.0;
                 let mut h = gaps(children.len(), *spacing);
                 for c in children {
@@ -346,7 +349,7 @@ impl Layout<'_> {
                         _ => self.measure(c, cw.min(avail)).h,
                     };
                 }
-                Size { w, h }
+                Size { w: w + padding.width(), h: h + padding.height() }
             }
             Kind::Stack { children } => children.iter().fold(Size { w: 0.0, h: 0.0 }, |a, c| {
                 let s = self.measure(c, avail);
@@ -575,8 +578,9 @@ impl Layout<'_> {
                 );
                 self.place_one(*child, inner, Align::Center, Align::Center, me, id, out);
             }
-            Kind::Row { children, spacing, align, wrap: true } => {
+            Kind::Row { children, spacing, align, wrap: true, padding } => {
                 push(out, What::Group);
+                let rect = inside(rect, &padding);
                 let lines = self.flow(&children, rect.w, spacing);
                 let mut sizes: Vec<(f32, f32)> =
                     lines.iter().flat_map(|l| l.sizes.clone()).collect::<Vec<_>>().into_iter().rev().collect();
@@ -595,8 +599,9 @@ impl Layout<'_> {
                     y += line.height + spacing;
                 }
             }
-            Kind::Row { children, spacing, align, .. } => {
+            Kind::Row { children, spacing, align, padding, .. } => {
                 push(out, What::Group);
+                let rect = inside(rect, &padding);
                 let widths = self.distribute(&children, rect.w, spacing, true, rect.w);
                 let mut x = rect.x;
                 for (i, (c, w)) in children.into_iter().zip(widths).enumerate() {
@@ -611,8 +616,9 @@ impl Layout<'_> {
                     x += w + spacing;
                 }
             }
-            Kind::Column { children, spacing, align } => {
+            Kind::Column { children, spacing, align, padding } => {
                 push(out, What::Group);
+                let rect = inside(rect, &padding);
                 let widths: Vec<f32> = children
                     .iter()
                     .map(|c| {
@@ -837,6 +843,16 @@ struct FlowLine {
 
 /// Room for a choice's arrow.
 pub(crate) const CHEVRON: f32 = 18.0;
+
+/// A row's or column's room for its children, inside its padding.
+fn inside(rect: Rect, padding: &crate::element::Padding) -> Rect {
+    Rect::new(
+        rect.x + padding.left,
+        rect.y + padding.top,
+        (rect.w - padding.width()).max(0.0),
+        (rect.h - padding.height()).max(0.0),
+    )
+}
 
 fn gaps(n: usize, spacing: f32) -> f32 {
     n.saturating_sub(1) as f32 * spacing

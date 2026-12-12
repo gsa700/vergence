@@ -102,6 +102,34 @@ fn a_row_s_children_on_its_middle() {
 }
 
 #[test]
+fn rows_and_columns_pad_as_panels_do() {
+    // The same 100 as a_row_shares_its_width less 8 each side: 84 to share,
+    // the fills' 32 split 1:2.
+    let ui = laid(
+        row(vec![
+            space().width(Length::Fixed(20.0)),
+            label("abcd"),
+            label("one").width(Length::Fill(1)),
+            label("two").width(Length::Fill(2)),
+        ])
+        .spacing(4.0)
+        .padding(Padding::hv(5.0, 8.0))
+        .width(Length::FILL),
+        100.0,
+        50.0,
+    );
+    assert_eq!(bounds(&ui, "abcd"), Rect::new(32.0, 5.0, 20.0, 13.0));
+    assert_eq!(bounds(&ui, "two").x + bounds(&ui, "two").w, 92.0, "the last child ends inside the padding");
+    // A shrinking row is as big as its children and its padding: the label
+    // after it starts below both.
+    let ui = laid(column(vec![row(vec![label("ab")]).padding(6.0), label("next")]), 100.0, 100.0);
+    assert_eq!(bounds(&ui, "ab"), Rect::new(6.0, 6.0, 10.0, 13.0));
+    assert_eq!(bounds(&ui, "next").y, 25.0);
+    let ui = laid(column(vec![label("top")]).padding(Padding::hv(3.0, 4.0)), 100.0, 100.0);
+    assert_eq!(bounds(&ui, "top"), Rect::new(4.0, 3.0, 15.0, 13.0));
+}
+
+#[test]
 fn panels_pad_and_pages_keep_readable() {
     let ui = laid(panel(label("inside")).padding(Padding::hv(5.0, 8.0)), 300.0, 300.0);
     assert_eq!(bounds(&ui, "inside"), Rect::new(8.0, 5.0, 30.0, 13.0));

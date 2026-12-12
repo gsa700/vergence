@@ -194,11 +194,13 @@ pub(crate) enum Kind<M> {
         spacing: f32,
         align: Align,
         wrap: bool,
+        padding: Padding,
     },
     Column {
         children: Vec<Element<M>>,
         spacing: f32,
         align: Align,
+        padding: Padding,
     },
     Stack {
         children: Vec<Element<M>>,
@@ -326,8 +328,12 @@ impl<M: 'static> Element<M> {
             Kind::Button { child, padding, on_press, look, on_drag } => {
                 Kind::Button { child: boxed(child), padding, on_press: one(on_press), look, on_drag: one(on_drag) }
             }
-            Kind::Row { children, spacing, align, wrap } => Kind::Row { children: all(children), spacing, align, wrap },
-            Kind::Column { children, spacing, align } => Kind::Column { children: all(children), spacing, align },
+            Kind::Row { children, spacing, align, wrap, padding } => {
+                Kind::Row { children: all(children), spacing, align, wrap, padding }
+            }
+            Kind::Column { children, spacing, align, padding } => {
+                Kind::Column { children: all(children), spacing, align, padding }
+            }
             Kind::Stack { children } => Kind::Stack { children: all(children) },
             Kind::Switch { on, on_toggle } => Kind::Switch {
                 on,
@@ -651,7 +657,11 @@ impl<M> Element<M> {
     }
 
     pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
-        if let Kind::Panel { padding: p, .. } | Kind::Button { padding: p, .. } = &mut self.kind {
+        if let Kind::Panel { padding: p, .. }
+        | Kind::Button { padding: p, .. }
+        | Kind::Row { padding: p, .. }
+        | Kind::Column { padding: p, .. } = &mut self.kind
+        {
             *p = padding.into();
         }
         self
@@ -911,12 +921,20 @@ fn toggle<M>(look: ButtonLook, words: String) -> Element<M> {
 
 /// Children side by side.
 pub fn row<M>(children: Vec<Element<M>>) -> Element<M> {
-    Element::new(Kind::Row { children, spacing: 0.0, align: Align::Start, wrap: false }, Length::Shrink, Length::Shrink)
+    Element::new(
+        Kind::Row { children, spacing: 0.0, align: Align::Start, wrap: false, padding: Padding::default() },
+        Length::Shrink,
+        Length::Shrink,
+    )
 }
 
 /// Children one under another.
 pub fn column<M>(children: Vec<Element<M>>) -> Element<M> {
-    Element::new(Kind::Column { children, spacing: 0.0, align: Align::Start }, Length::Shrink, Length::Shrink)
+    Element::new(
+        Kind::Column { children, spacing: 0.0, align: Align::Start, padding: Padding::default() },
+        Length::Shrink,
+        Length::Shrink,
+    )
 }
 
 /// Children over one another, the last in front, each the stack's size.
