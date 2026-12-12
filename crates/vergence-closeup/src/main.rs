@@ -1247,7 +1247,14 @@ impl Program for Viewer {
             toggle(cmd::CROP, Icon::Crop, "Crop", t.is_some_and(|t| t.crop.is_some()), still),
         ])
         .trail(toggle(cmd::THUMBNAILS, Icon::Grid, "Thumbnails", !self.strip_off, several && !self.fullscreen))
-        .trail(tool(cmd::FULLSCREEN, Icon::Fullscreen, "Whole screen", picture))
+        // On while the picture has the whole screen: pressed there, it leaves.
+        .trail(toggle(
+            cmd::FULLSCREEN,
+            Icon::Fullscreen,
+            if self.fullscreen { "Leave the whole screen" } else { "Whole screen" },
+            self.fullscreen,
+            picture,
+        ))
         .trail(tool(cmd::OPEN, Icon::Open, "Open…", true))
         .height(BAR_POINTS)
         .hidden(self.fullscreen);
