@@ -5,14 +5,16 @@
 // (dispatch.rs).
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, Event, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
-        PointerButtonEvent, Switch, SwitchState, SwitchToggleEvent,
+        AbsolutePositionEvent, Axis, AxisSource, Event, GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent,
+        GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        Switch, SwitchState, SwitchToggleEvent,
     },
     input::{keyboard::FilterResult, pointer::AxisFrame},
     utils::SERIAL_COUNTER,
 };
 
-use crate::{focus::KeyboardFocus, state::Server};
+use crate::{focus::KeyboardFocus, gestures::Step, state::Server};
+use vergence_protocol::window::GestureKind;
 
 impl Server {
     /// A key went down or up: the keyboard, and the control socket's `key` and
@@ -322,6 +324,39 @@ impl Server {
             InputEvent::PointerButton { event, .. } => {
                 self.touch_mouse_back();
                 self.handle_button(event.button_code(), event.state(), Event::time(&event));
+            }
+            // A trackpad's gestures (gestures.rs).
+            InputEvent::GesturePinchBegin { event, .. } => {
+                let fingers = event.fingers();
+                self.gesture(GestureKind::Pinch, Step::Begin { fingers }, Event::time(&event));
+            }
+            InputEvent::GesturePinchUpdate { event, .. } => {
+                let (dx, dy, scale, turn) = (event.delta_x(), event.delta_y(), event.scale(), event.rotation());
+                self.gesture(GestureKind::Pinch, Step::Update { dx, dy, scale, turn }, Event::time(&event));
+            }
+            InputEvent::GesturePinchEnd { event, .. } => {
+                let cancelled = event.cancelled();
+                self.gesture(GestureKind::Pinch, Step::End { cancelled }, Event::time(&event));
+            }
+            InputEvent::GestureSwipeBegin { event, .. } => {
+                let fingers = event.fingers();
+                self.gesture(GestureKind::Swipe, Step::Begin { fingers }, Event::time(&event));
+            }
+            InputEvent::GestureSwipeUpdate { event, .. } => {
+                let (dx, dy) = (event.delta_x(), event.delta_y());
+                self.gesture(GestureKind::Swipe, Step::Update { dx, dy, scale: 1.0, turn: 0.0 }, Event::time(&event));
+            }
+            InputEvent::GestureSwipeEnd { event, .. } => {
+                let cancelled = event.cancelled();
+                self.gesture(GestureKind::Swipe, Step::End { cancelled }, Event::time(&event));
+            }
+            InputEvent::GestureHoldBegin { event, .. } => {
+                let fingers = event.fingers();
+                self.gesture(GestureKind::Hold, Step::Begin { fingers }, Event::time(&event));
+            }
+            InputEvent::GestureHoldEnd { event, .. } => {
+                let cancelled = event.cancelled();
+                self.gesture(GestureKind::Hold, Step::End { cancelled }, Event::time(&event));
             }
             InputEvent::PointerAxis { event, .. } => {
                 // A wheel notch or a touchpad's scroll, each axis scaled by the

@@ -828,6 +828,23 @@ impl<'a> Native<'a> {
                 let (x, y) = self.windows[i].pointer_at.unwrap_or_default();
                 self.tell(window, Input::Scroll { x, y, dx: dx as f32, dy: dy as f32 })?;
             }
+            // A trackpad's pinch (bus v69); its hold and the desktop's swipes
+            // are nothing of the toolkit's yet.
+            WinEvent::Gesture {
+                window,
+                kind: vergence_protocol::window::GestureKind::Pinch,
+                phase,
+                x,
+                y,
+                scale,
+                turn,
+                ..
+            } => {
+                let Some(i) = self.index(window) else { return Ok(()) };
+                let (x, y) = (x as f32, y as f32 + self.windows[i].inset);
+                self.tell(window, Input::Pinch { x, y, scale: scale as f32, turn: turn as f32, phase })?;
+            }
+            WinEvent::Gesture { .. } => {}
             WinEvent::Touch { window, id, phase, x, y, .. } => {
                 let Some(i) = self.index(window) else { return Ok(()) };
                 let (x, y) = (x as f32, y as f32 + self.windows[i].inset);
