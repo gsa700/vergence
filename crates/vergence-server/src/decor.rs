@@ -715,6 +715,11 @@ impl Server {
     /// does in a window, so its tools, its menus and Close stay in reach;
     /// the window keeps the whole screen. Any other whole-screen window (a
     /// video's, a game's, a Wayland or X11 one) has no bar there, as before.
+    /// The window has asked its bar hidden (bus v66): kept for its life.
+    pub fn decor_hides(&mut self, w: &Win) {
+        self.decor.entry(w.clone()).or_insert_with(Decor::new).hides = true;
+    }
+
     /// Whether a whole-screen window's bar offers Leave whole screen in
     /// Maximize's place: its program is told of it (bus v68).
     pub fn leaves_whole_screen(&self, w: &Win) -> bool {

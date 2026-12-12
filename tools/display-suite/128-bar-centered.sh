@@ -1,10 +1,11 @@
 # A viewer's tools centered in its bar (bus v68), the toolkit's parts
 # example with them (vparts --bar-centered): one group on the window's
 # middle, no title, Open at the far end, the row 44 points tall in the
-# desktop's look; a tool is heard. Then drawn under its bar, asked hidden,
-# in the whole screen: the bar over the picture's top has Leave whole screen
-# in Maximize's place, and pressing it gives the window its place back and
-# tells the program, whose own button follows.
+# desktop's look; a tool is heard. Then drawn under its bar and asking it
+# hidden only once in the whole screen (Close-Up's way): the bar over the
+# picture's top has Leave whole screen in Maximize's place, and pressing it
+# gives the window its place back and tells the program, whose own button
+# follows.
 # Pictures: centered.png, whole-bar.png.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
@@ -40,7 +41,7 @@ scenario() {
     sleep 1
 
     # Drawn under its bar, in the whole screen.
-    vctl spawn "$TARGET/examples/vparts --bar-centered --bar-hidden" >/dev/null
+    vctl spawn "$TARGET/examples/vparts --bar-centered --bar-hidden-whole" >/dev/null
     i=0; while ! vctl windows | grep -q '"vparts"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
     sleep 1.5
     p=$(vctl windows | grep '"vparts"' | head -1 | cut -d' ' -f1)
@@ -63,6 +64,9 @@ scenario() {
     p=$(vctl windows | grep '"vparts"' | head -1 | cut -d' ' -f1)
     vctl pointer 960 700 >/dev/null; sleep 1.2
     check "$(yes_if "[ '$(geo)' = '0 0 1920 1080' ]")" "the window has the whole screen ($(geo))"
+    vctl bar "$p" > "$OUT/bar-away.txt" 2>&1
+    check "$(yes_if "grep -q '^bar ' $OUT/bar-away.txt && grep -qx hidden $OUT/bar-away.txt")" \
+        "asked hidden once there: its bar kept, left out with the pointer away ($(head -1 $OUT/bar-away.txt))"
     vctl pointer 960 10 >/dev/null; sleep 0.6
     vctl bar "$p" > "$OUT/bar-whole.txt"
     shot MEM-1 whole-bar >/dev/null
