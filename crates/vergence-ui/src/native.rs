@@ -674,6 +674,12 @@ impl<'a> Native<'a> {
             ServerMsg::Window(ev) => ev,
             // The settings files were written (bus v64): each window's program told.
             ServerMsg::DesktopChanged => {
+                // The text weight measured with matches the one the server draws with.
+                if crate::read_text_weight() {
+                    for w in &mut self.windows {
+                        w.dirty = true;
+                    }
+                }
                 let ids: Vec<u32> = self.windows.iter().map(|w| w.id).collect();
                 for id in ids {
                     self.with_window(id, |app, w| app.desktop_changed(w))?;

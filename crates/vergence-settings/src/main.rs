@@ -255,6 +255,8 @@ enum Message {
     Pick(&'static str, String),
     FontSize(bool, String),
     TermScheme(String),
+    /// Text weight: an index into fonts.rs's WEIGHT_VALUES.
+    TextWeight(usize),
     // Windows.
     Layout(winbar::Layout),
     /// X11 applications (Xwayland) on or off: desktop.toml `[x11]` enabled.
@@ -1014,7 +1016,9 @@ impl App {
             | Message::TintSlide(..)
             | Message::TintDone
             | Message::Controls(..)) => self.appearance_message(m),
-            m @ (Message::Pick(..) | Message::FontSize(..) | Message::TermScheme(..)) => self.fonts_message(m),
+            m @ (Message::Pick(..) | Message::FontSize(..) | Message::TermScheme(..) | Message::TextWeight(..)) => {
+                self.fonts_message(m)
+            }
             m @ (Message::Contrast(..)
             | Message::Motion(..)
             | Message::Transparency(..)
