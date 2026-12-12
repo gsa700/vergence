@@ -69,6 +69,9 @@ const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 /// The band at the window's foot where the controls are: the pointer resting
 /// there keeps them.
 const CONTROLS_H: f32 = 120.0;
+/// The controls' fade, in milliseconds: quick to come, slower to go.
+const FADE_IN: u64 = 140;
+const FADE_OUT: u64 = 360;
 /// The player on the session bus.
 const WHO: mpris::Who = mpris::Who { name: "vergenceplayer", identity: "Media Player", desktop_entry: APP_ID };
 
@@ -175,6 +178,8 @@ struct Player {
     height: f32,
     /// The controls showed when the view was last made.
     controls_were: bool,
+    /// The controls coming (true) or going, and how far: they fade.
+    fade: Option<(bool, vergence_widgets::motion::Tween)>,
 }
 
 /// A time as a clock shows it: 1:05, 1:02:05.
@@ -225,6 +230,7 @@ impl Player {
             pointer: Some((0.0, std::time::Instant::now())),
             height: 0.0,
             controls_were: true,
+            fade: None,
             subtitles: vergence_ui::table_value(&desktop_text().0, SECTION, "subtitles").as_deref() != Some("false"),
         }
     }
@@ -621,6 +627,31 @@ impl Player {
         vergence_ui::bar_hides() && self.showing() && !(self.queue.len() > 1 && !self.queue_hidden && !self.fullscreen)
     }
 
+    /// Looks whether the controls have just come or gone, and starts their
+    /// fade if so: quick in, slower out (none with reduced motion). True if
+    /// they turned.
+    fn controls_turned(&mut self) -> bool {
+        let shown = self.controls_shown();
+        if std::mem::replace(&mut self.controls_were, shown) == shown {
+            return false;
+        }
+        let reduced = self.theme().reduced_motion;
+        self.fade =
+            Some((shown, vergence_widgets::motion::Tween::new(if shown { FADE_IN } else { FADE_OUT }, reduced)));
+        true
+    }
+
+    /// How much of the controls shows now, 0 to 1: all or nothing, but
+    /// while they fade.
+    fn controls_opacity(&self) -> f32 {
+        let now = std::time::Instant::now();
+        match self.fade {
+            Some((true, t)) if t.running(now) => t.out(now),
+            Some((false, t)) if t.running(now) => 1.0 - t.out(now),
+            _ => self.controls_shown() as u8 as f32,
+        }
+    }
+
     /// Whether a video's controls show now: always while it is paused, the
     /// slider is held, or the pointer rests on them; else for a while after
     /// the pointer last moved.
@@ -820,7 +851,9 @@ impl Program for Player {
         // the ground with the controls under it.
         let veil = vergence_scene::Color { a: 214, ..t.ground() };
         let stage = if shown {
-            let over = self.controls_shown().then(|| self.controls_over(t, veil));
+            // There while they show, and while they fade away.
+            let opacity = self.controls_opacity();
+            let over = (opacity > 0.0).then(|| self.controls_over(t, veil).opacity(opacity));
             self.picture(over)
         } else {
             panel(self.stage()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::FILL)
@@ -891,12 +924,17 @@ impl Program for Player {
     }
 
     fn saw_changed(&mut self) -> bool {
-        let shown = self.controls_shown();
-        std::mem::replace(&mut self.controls_were, shown) != shown
+        self.controls_turned()
     }
 
     fn resized(&mut self, _width: f32, height: f32) {
         self.height = height;
+    }
+
+    /// Only while the controls fade, and a moment past its end, so the
+    /// last picture drawn is the settled one and not one a breath short.
+    fn animating(&self) -> bool {
+        self.fade.is_some_and(|(_, t)| t.start.elapsed() < t.duration + std::time::Duration::from_millis(60))
     }
 
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
@@ -1020,8 +1058,7 @@ impl Program for Player {
         self.tell_bus();
         // The controls' time ran out (the helper wakes the window ten times
         // a second while it plays: no timer of its own is kept for this).
-        let shown = self.controls_shown();
-        let hid = std::mem::replace(&mut self.controls_were, shown) != shown;
+        let hid = self.controls_turned();
         self.reread() | changed | hid
     }
 
