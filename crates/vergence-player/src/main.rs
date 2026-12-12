@@ -57,8 +57,11 @@ const APP_ID: &str = "vergence-player";
 const SECTION: &str = "[player]";
 /// A step by the arrow keys, in nanoseconds.
 const STEP: u64 = 5_000_000_000;
-/// Two presses on the picture within this are a double press.
-const DOUBLE: std::time::Duration = std::time::Duration::from_millis(400);
+/// Two presses on the picture within this are a double press; a single
+/// press plays or pauses once it has passed.
+const DOUBLE: std::time::Duration = std::time::Duration::from_millis(320);
+/// The timer a press on the picture waits on.
+const PRESS_TIMER: u64 = 1;
 /// A playing video's controls go this long after the pointer last moved.
 const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 /// The band at the window's foot where the controls are: the pointer resting
@@ -86,7 +89,8 @@ mod cmd {
 #[derive(Debug, Clone)]
 enum Msg {
     Toggle,
-    /// The picture pressed: play or pause; twice in a row, the whole screen.
+    /// The picture pressed: play or pause (after a moment's wait for a
+    /// second press); twice in a row, the whole screen.
     Picture,
     /// The slider dragged to this many seconds.
     Drag(f32),
@@ -157,9 +161,9 @@ struct Player {
     subtitles: bool,
     /// The file's cover was there when the view was last made.
     covered: bool,
-    /// When the picture was last pressed, and whether it played before that
-    /// (a second press soon after is a double press).
-    pressed: Option<(std::time::Instant, bool)>,
+    /// When the picture was pressed, while it waits to see whether a second
+    /// press follows (a double press).
+    pressed: Option<std::time::Instant>,
     /// Where the pointer last was (how far down the window) and when it
     /// last moved; none: it has left. And the window's height, to know the
     /// band its controls are in.
@@ -756,22 +760,15 @@ impl Program for Player {
         match m {
             Msg::Toggle => self.toggle(),
             Msg::Picture => {
-                let now = std::time::Instant::now();
-                match self.pressed.take().filter(|(t, _)| now.duration_since(*t) < DOUBLE) {
-                    // The second press of two: the first has already paused
-                    // or played, which is taken back (asked for by name: the
-                    // helper may not have told of the first yet), and the
-                    // window goes to the whole screen or comes back.
-                    Some((_, was_playing)) => {
-                        if let Some(v) = self.video.as_mut() {
-                            v.ask(if was_playing { Ask::Play } else { Ask::Pause });
-                        }
-                        self.set_fullscreen(!self.fullscreen, window);
-                    }
-                    None => {
-                        self.pressed = Some((now, self.state.playing));
-                        self.toggle();
-                    }
+                // One press plays or pauses, two take the whole screen: a
+                // press waits a moment to see whether another follows, so
+                // the two presses of a double never pause and play again.
+                if self.pressed.take().is_some_and(|t| t.elapsed() < DOUBLE) {
+                    window.cancel_timer(PRESS_TIMER);
+                    self.set_fullscreen(!self.fullscreen, window);
+                } else {
+                    self.pressed = Some(std::time::Instant::now());
+                    window.wake_after(PRESS_TIMER, DOUBLE);
                 }
             }
             Msg::Drag(s) => {
@@ -814,6 +811,15 @@ impl Program for Player {
 
     fn resized(&mut self, _width: f32, height: f32) {
         self.height = height;
+    }
+
+    /// No second press came: the one press plays or pauses.
+    fn timer(&mut self, id: u64, _window: &mut Window) -> bool {
+        if id == PRESS_TIMER && self.pressed.take().is_some() {
+            self.toggle();
+            return true;
+        }
+        false
     }
 
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
