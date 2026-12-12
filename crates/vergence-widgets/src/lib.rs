@@ -191,6 +191,11 @@ pub trait Program {
     /// toolkit already draws no motion then. Native road only.
     fn seen(&mut self, _seen: bool, _window: &mut Window) {}
 
+    /// The server took the window into the whole screen or out of it (bus
+    /// v68: the bar's Leave whole screen), not the program: what it keeps of
+    /// it (a toggle, its controls) follows.
+    fn fullscreen(&mut self, _on: bool, _window: &mut Window) {}
+
     /// The settings files (desktop.toml, settings.toml) were written (bus
     /// v64). The toolkit reads the theme again and builds the view; this is
     /// for what else the program takes from them. Where
@@ -663,6 +668,12 @@ impl<P: Program> vergence_ui::App for Host<P> {
         // choice made in Settings reaches it at once, not at its next wake.
         self.program.woken(window);
         // The theme read again and the view built with it.
+        self.stale = true;
+        window.redraw();
+    }
+
+    fn fullscreen(&mut self, on: bool, window: &mut Window) {
+        self.program.fullscreen(on, window);
         self.stale = true;
         window.redraw();
     }

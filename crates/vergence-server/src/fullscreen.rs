@@ -69,6 +69,16 @@ impl Server {
         self.redraw_all();
     }
 
+    /// Leave the whole screen at the bar's button, and tell the window's
+    /// program (bus v68), whose own toggle follows.
+    pub fn leave_whole_screen_told(&mut self, w: &Win) {
+        self.leave_fullscreen(w);
+        if let Win::Native(n) = w {
+            let ev = vergence_protocol::window::WinEvent::Fullscreen { window: n.id, on: false };
+            self.bus_send(n.client, vergence_protocol::bus::ServerMsg::Window(ev));
+        }
+    }
+
     /// Some full-screen window covers this screen (with the keyboard or not):
     /// variable refresh follows it there (drm.rs, Surface::follow_vrr).
     pub fn fullscreen_on(&self, screen: Rectangle<i32, Logical>) -> bool {

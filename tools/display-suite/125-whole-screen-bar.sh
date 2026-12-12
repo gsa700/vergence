@@ -4,7 +4,9 @@
 # screen; its bar is left out until the pointer reaches the screen's top,
 # then drawn over the picture there, its buttons heard; a drag on it moves
 # nothing; it has no Maximize; it goes again after the pointer leaves.
-# "Leave whole screen" gives the window and its bar back their places.
+# "Leave whole screen" gives the window and its bar back their places. In
+# the whole screen its picture is the screen's size: no strip is kept above
+# it for the bar.
 # Pictures: whole-hidden.png, whole-shown.png.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
@@ -33,6 +35,10 @@ scenario() {
     vctl pointer 960 700 >/dev/null
     sleep 1.2
     check "$(yes_if "[ '$(geo)' = '0 0 1920 1080' ]")" "the window has the whole screen ($(geo))"
+    # No strip kept above the screen for a bar: the picture is the screen,
+    # the bar comes over its top (it was 36 points taller and set above it).
+    ph=$(vctl windows | grep '"vparts"' | head -1 | grep -oE 'commands, [0-9]+x[0-9]+' | sed -E 's/.*, //')
+    check "$(yes_if "[ '$ph' = '1920x1080' ]")" "its picture is the screen, nothing above it ($ph)"
     check "$(yes_if "vctl bar $p | grep -q '^bar ' && [ $(hidden) = yes ]")" "its bar is kept, left out with the pointer away"
     shot MEM-1 whole-hidden >/dev/null
 
@@ -42,7 +48,7 @@ scenario() {
     shot MEM-1 whole-shown >/dev/null
     bar=$(vctl bar "$p" | awk '$1 == "bar" { print $2, $3, $4 }')
     check "$(yes_if "[ $(hidden) = no ] && [ '$bar' = '0 0 1920' ]")" "the pointer at the top: the bar is drawn over the picture's top ($bar)"
-    check "$(yes_if "! vctl bar $p | grep -q 'button Maximize'")" "it has no Maximize (whole screen is left as it was entered)"
+    check "$(yes_if "! vctl bar $p | grep -q 'button Maximize'")" "it has no Maximize (Leave whole screen is in its place, scenario 128)"
     set -- $(part "tool 2") 0 0
     vctl pointer "$1" "$2" >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.5

@@ -2846,10 +2846,13 @@ impl<M: Clone> Ui<M> {
             }
         }
         // Page keys move the page the focus is on, or the first that scrolls.
+        // Home and End only the one the focus is on: unfocused, they are the
+        // program's (a viewer's first and last picture, past a strip that scrolls).
         if matches!(key, sym::PAGE_UP | sym::PAGE_DOWN | sym::HOME | sym::END) && plain {
-            let s = focused
-                .and_then(|i| self.scroller_of(i))
-                .or_else(|| (0..self.nodes.len()).find(|&i| matches!(self.nodes[i].what, What::Scroll { .. })));
+            let ends = matches!(key, sym::HOME | sym::END);
+            let s = focused.and_then(|i| self.scroller_of(i)).or_else(|| {
+                (0..self.nodes.len()).find(|&i| !ends && matches!(self.nodes[i].what, What::Scroll { .. }))
+            });
             if let Some(s) = s {
                 let page = (extent(&self.nodes[s].rect, self.across(s)) - 40.0).max(20.0);
                 let dy = match key {
