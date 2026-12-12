@@ -1,4 +1,4 @@
-//! Close-Up, the picture viewer: a file's contents in full, in a standalone app.
+//! Close-Up, the picture viewer: pictures in full, in a standalone app.
 //!
 //! The step after File Viewer's Preview (files milestone 1, step 5
 //! §4), connected to the file manager by file type association (see the apps roadmap).
@@ -6,46 +6,47 @@
 //! - **Pictures** (decoded apart by vergence-decode's helper, never in this process): fitted to
 //!   the window, or at any zoom (scroll or the keys, about the pointer), panned by dragging, a
 //!   double click between fitted and actual size; turned a quarter either way; GIF and WebP
-//!   animations played; transparency over a checkerboard. Left and Right step through the
-//!   pictures of the file's folder in File Viewer's order.
-//! - **PDFs** go to Reader (Reader milestone 1): documents have their own app; a window with
-//!   nothing else in it closes.
-//! - **Text**: shown read-only in the toolkit's text area, with "Open in Text Editor".
-//! - **Anything else**: says what it is and offers the app chosen for it.
-//! - **Windows**: one process (hand.rs), one file a window, no tabs (see
-//!   files milestone 2). A file dropped on a window takes its place; files handed over
-//!   or chosen in Open… open in the window if it shows nothing, else each in a window of its own.
-//! - **Preview** (`--preview FILE`): one file in a small window, for File Viewer's space bar;
-//!   Space or Escape closes it, Enter opens it in full.
+//!   animations played; transparency over a checkerboard.
+//! - **A set and a place in it** (set.rs): one picture opened stands for its folder, and Left
+//!   and Right go through the folder's pictures in File Viewer's order; several opened together
+//!   (or a folder) are the set themselves. The pictures either side of the one shown are
+//!   decoded ahead, so a step shows at once.
+//! - **One window** (hand.rs): started again, Close-Up hands its files to the window there is,
+//!   which shows them in place of what it showed, as it does with files dropped on it.
+//! - **Pictures only**: a PDF goes to Reader, text to Text Editor, video and sound to Media
+//!   Player; anything else says what it is and offers the app chosen for it.
 //! - **Its settings** (Ctrl+,): the ground around a picture, whether small pictures stay at
 //!   actual size, animations; desktop.toml `[closeup]`.
 //!
 //! Uses vergence-widgets and vergence-ui for the window, vergence-decode for pictures and
 //! vergence-types for what a file is. Start reading: this file (the app and its messages), then
-//! pictures.rs (zoom levels and drawing), then hand.rs (one process, many windows).
+//! set.rs (what is open), pictures.rs (zoom levels and drawing), hand.rs (one process).
 //!
 //! Rule: no file's bytes are parsed in this process; pictures go through vergence-decode.
 
 mod hand;
 mod pictures;
+mod set;
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use vergence_scene::{Color, Image, Rect};
 use vergence_ui::{AppCommand as C, Bar, BarStyle, Role};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::{
-    Align, AreaOptions, ButtonLook, Element, Input, Length, Padding, Program, TextDoc, Theme, Touch, Waker, Window,
-    button, column, drawing, label, panel, row, rule, text_area,
+    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Touch, Waker, Window, button, column, drawing,
+    label, panel, row, rule,
 };
 
 const APP_ID: &str = "vergence-closeup";
 const SECTION: &str = "[closeup]";
-/// The largest text file shown (more is cut, and said so).
-const MAX_TEXT: usize = 4 << 20;
+/// The most a picture decoded and not shown may hold, in bytes of pixels
+/// (all its frames and levels): a larger one is decoded when it is shown.
+const AHEAD_MAX: usize = 256 << 20;
 /// Zoom limits, as image pixels per screen pixel.
 const MIN_ZOOM: f32 = 0.02;
 const MAX_ZOOM: f32 = 32.0;
@@ -53,7 +54,6 @@ const MAX_ZOOM: f32 = 32.0;
 const ANIM_TIMER: u64 = 1;
 
 mod cmd {
-    pub const NEW_WINDOW: u32 = 1;
     pub const OPEN: u32 = 2;
     pub const CLOSE_TAB: u32 = 3;
     pub const ZOOM_IN: u32 = 4;
@@ -71,43 +71,30 @@ mod cmd {
     pub const ABOUT: u32 = 41;
 }
 
-/// What a file turned out to be, from the worker that read it.
+/// A picture's frames: each one's delay and its levels (pictures.rs).
+type Frames = Vec<(u32, Vec<Arc<Image>>)>;
+
+/// What a picture file turned out to be, from the worker that read it.
 enum Loaded {
-    /// Width, height, and each frame's delay and levels (pictures.rs).
-    Picture {
-        width: u32,
-        height: u32,
-        frames: Vec<(u32, Vec<Arc<Image>>)>,
-    },
-    Text {
-        text: String,
-        cut: bool,
-    },
-    /// A PDF: handed to Reader, which shows documents.
-    HandedOver,
+    /// Its size, its frames, and the file's time when it was read.
+    Picture { width: u32, height: u32, frames: Frames, stamp: Option<SystemTime> },
     /// Why it cannot be shown here, and whether another app might.
-    Problem {
-        why: String,
-        elsewhere: bool,
-    },
+    Problem { why: String, elsewhere: bool },
 }
 
-/// What all windows share (one thread).
-struct Shared {
-    /// Files other starts handed over (hand.rs), and from the Open dialog.
-    inbox: Arc<Mutex<Vec<Vec<PathBuf>>>>,
-    /// Files read by the workers: (tab id, what it was).
-    loaded: Arc<Mutex<Vec<(u32, Loaded)>>>,
-    next_tab: u32,
-}
+/// What the workers have read: each reading's number and what it was.
+type Results = Arc<Mutex<Vec<(u32, Loaded)>>>;
 
-type SharedRef = Rc<RefCell<Shared>>;
+/// Files to show, from other starts (hand.rs) and the Open dialog.
+type Inbox = Arc<Mutex<Vec<Vec<PathBuf>>>>;
 
-/// A tab: one file.
-struct Tab {
-    id: u32,
+/// The file shown.
+struct Shown {
     path: PathBuf,
     content: Content,
+    /// The file's time when it was read: a picture kept to step back to
+    /// is read again if its file has changed since.
+    stamp: Option<SystemTime>,
     /// None: fitted. Some: image pixels per screen pixel.
     zoom: Option<f32>,
     /// Offset of the picture's center from the place's, in points.
@@ -124,12 +111,25 @@ struct Tab {
 
 enum Content {
     Loading,
-    Picture { width: u32, height: u32, frames: Vec<(u32, Vec<Arc<Image>>)> },
-    Text { doc: TextDoc, cut: bool },
+    Picture { width: u32, height: u32, frames: Frames },
     Problem { why: String, elsewhere: bool },
 }
 
-impl Tab {
+impl Shown {
+    /// A file not read yet.
+    fn loading(path: PathBuf) -> Shown {
+        Shown {
+            path,
+            content: Content::Loading,
+            stamp: None,
+            zoom: None,
+            pan: (0.0, 0.0),
+            frame: 0,
+            edited: false,
+            crop: None,
+        }
+    }
+
     fn name(&self) -> String {
         self.path
             .file_name()
@@ -138,87 +138,127 @@ impl Tab {
     }
 }
 
-/// Reads a file in a worker: a picture through the helper (its pyramid made
-/// here, off the window's thread), text, or why not.
-fn load(path: PathBuf, id: u32, shared: &Shared, waker: Option<Waker>) {
-    let out = shared.loaded.clone();
+/// A picture decoded and not shown: one beside the place read ahead, or
+/// the one just left.
+struct Kept {
+    path: PathBuf,
+    stamp: Option<SystemTime>,
+    width: u32,
+    height: u32,
+    frames: Frames,
+}
+
+/// The bytes of pixels a picture's frames hold.
+fn weight(frames: &Frames) -> usize {
+    frames.iter().flat_map(|f| f.1.iter()).map(|l| l.rgba.len()).sum()
+}
+
+fn time_of(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// What follows once the picture shown may be left: its edits saved or
+/// let go.
+enum Then {
+    Close,
+    Step(isize),
+    Go(usize),
+    Open(set::Set),
+}
+
+/// Reads a picture in a worker, through the helper (its pyramid made
+/// here, off the window's thread), or says why not.
+fn load(path: PathBuf, id: u32, out: Results, waker: Waker) {
     std::thread::spawn(move || {
-        let mime = vergence_types::of_file(&path);
-        let loaded = if mime == "application/pdf" {
-            // Documents are Reader's (Reader milestone 1).
-            match std::process::Command::new("vergence-reader").arg(&path).spawn() {
-                Ok(_) => Loaded::HandedOver,
-                Err(e) => Loaded::Problem {
-                    why: format!("PDF documents open in Reader, which could not be started: {e}"),
-                    elsewhere: false,
-                },
+        let stamp = time_of(&path);
+        let loaded = match vergence_decode::decode_file(&path, None) {
+            Ok(p) => {
+                let (w, h) = (p.width, p.height);
+                let still = p.frames.len() == 1;
+                let frames = p
+                    .frames
+                    .into_iter()
+                    .map(|f| {
+                        let img = Image { width: w, height: h, rgba: f.rgba };
+                        // Animations are small as a rule: one level each.
+                        (f.delay_ms, if still { pictures::pyramid(img) } else { vec![Arc::new(img)] })
+                    })
+                    .collect();
+                Loaded::Picture { width: w, height: h, frames, stamp }
             }
-        } else if mime.starts_with("image/") {
-            match vergence_decode::decode_file(&path, None) {
-                Ok(p) => {
-                    let (w, h) = (p.width, p.height);
-                    let still = p.frames.len() == 1;
-                    let frames = p
-                        .frames
-                        .into_iter()
-                        .map(|f| {
-                            let img = Image { width: w, height: h, rgba: f.rgba };
-                            // Animations are small as a rule: one level each.
-                            (f.delay_ms, if still { pictures::pyramid(img) } else { vec![Arc::new(img)] })
-                        })
-                        .collect();
-                    Loaded::Picture { width: w, height: h, frames }
-                }
-                Err(e) => Loaded::Problem {
-                    why: format!(
-                        "“{}” could not be shown. {}",
-                        path.file_name().unwrap_or_default().to_string_lossy(),
-                        match &e {
-                            vergence_decode::Error::Io(io) => vergence_widgets::words::io_problem(io),
-                            other => other.to_string(),
-                        }
-                    ),
-                    elsewhere: !matches!(e, vergence_decode::Error::Io(_)),
-                },
-            }
-        } else if vergence_types::is_a(mime, vergence_types::TEXT) {
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            match vergence_types::open_regular(&path).and_then(|f| f.take(MAX_TEXT as u64 + 1).read_to_end(&mut bytes))
-            {
-                Ok(_) => {
-                    let cut = bytes.len() > MAX_TEXT;
-                    bytes.truncate(MAX_TEXT);
-                    match String::from_utf8(bytes) {
-                        Ok(text) => Loaded::Text { text, cut },
-                        Err(e) => {
-                            let ok = e.utf8_error().valid_up_to();
-                            if cut && ok + 4 >= MAX_TEXT {
-                                Loaded::Text { text: String::from_utf8_lossy(&e.into_bytes()[..ok]).into_owned(), cut }
-                            } else {
-                                Loaded::Problem { why: "This text is not UTF-8.".into(), elsewhere: true }
-                            }
-                        }
+            Err(e) => Loaded::Problem {
+                why: format!(
+                    "“{}” could not be shown. {}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    match &e {
+                        vergence_decode::Error::Io(io) => vergence_widgets::words::io_problem(io),
+                        other => other.to_string(),
                     }
-                }
-                Err(e) => Loaded::Problem {
-                    why: format!("It could not be read. {}", vergence_widgets::words::io_problem(&e)),
-                    elsewhere: false,
-                },
-            }
-        } else if mime == vergence_types::FOLDER {
-            Loaded::Problem { why: "This is a folder.".into(), elsewhere: true }
-        } else {
-            Loaded::Problem {
-                why: format!("Close-Up does not show {} ({mime}) yet.", vergence_types::describe(mime)),
-                elsewhere: true,
-            }
+                ),
+                elsewhere: !matches!(e, vergence_decode::Error::Io(_)),
+            },
         };
         out.lock().unwrap_or_else(|e| e.into_inner()).push((id, loaded));
-        if let Some(w) = waker {
-            w.wake();
-        }
+        waker.wake();
     });
+}
+
+/// The app a file that is no picture belongs to: its program and its name.
+fn app_for(mime: &str) -> Option<(&'static str, &'static str)> {
+    if mime == "application/pdf" {
+        // Documents are Reader's (Reader milestone 1).
+        Some(("vergence-reader", "Reader"))
+    } else if mime.starts_with("video/") || mime.starts_with("audio/") {
+        Some(("vergence-player", "Media Player"))
+    } else if vergence_types::is_a(mime, vergence_types::TEXT) {
+        Some(("vergence-edit", "Text Editor"))
+    } else {
+        None
+    }
+}
+
+/// A file that is no picture, given to the app it belongs to (by name: the
+/// app chosen for its type may be Close-Up itself, which would hand it
+/// back here for ever). Err: why it is still here, and whether the app
+/// chosen for it might take it.
+fn pass_on(path: &Path) -> Result<(), (String, bool)> {
+    let mime = vergence_types::of_file(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match app_for(mime) {
+        Some((program, app)) => match std::process::Command::new(program).arg(path).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+                Ok(())
+            }
+            Err(e) => Err((format!("“{name}” opens in {app}, which could not be started: {e}"), false)),
+        },
+        None => {
+            Err((format!("Close-Up shows pictures: “{name}” is {} ({mime}).", vergence_types::describe(mime)), true))
+        }
+    }
+}
+
+/// What was asked for, dealt out: the pictures as a set; the rest given to
+/// their apps. With no pictures, the first file that could not be given
+/// away (or a folder with no pictures in it), why, and whether the app
+/// chosen for it might take it.
+fn deal(paths: &[PathBuf]) -> (Option<set::Set>, Option<(PathBuf, String, bool)>) {
+    let (set, others) = set::Set::sort(paths);
+    let mut said = None;
+    for p in &others {
+        if let Err((why, elsewhere)) = pass_on(p) {
+            eprintln!("vergence-closeup: {why}");
+            said.get_or_insert((p.clone(), why, elsewhere));
+        }
+    }
+    if set.is_none()
+        && said.is_none()
+        && let Some(dir) = paths.iter().find(|p| p.is_dir())
+    {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        said = Some((dir.clone(), format!("There are no pictures in “{name}”."), false));
+    }
+    (set, said)
 }
 
 /// ~/.config/vergence/desktop.toml.
@@ -258,10 +298,20 @@ fn clamp_pan(r: Rect, dw: f32, dh: f32, pan: (f32, f32)) -> (f32, f32) {
 }
 
 struct Viewer {
-    shared: SharedRef,
-    tabs: Vec<Tab>,
-    front: u32,
-    preview: bool,
+    inbox: Inbox,
+    loaded: Results,
+    /// Readings asked for and not back yet: each one's number and file.
+    asked: Vec<(u32, PathBuf)>,
+    next_ask: u32,
+    /// The pictures open and the place among them; None with nothing
+    /// open, or one file that is no picture (the window says so).
+    set: Option<set::Set>,
+    shown: Option<Shown>,
+    /// Pictures decoded and not shown: the ones either side of the place.
+    kept: Vec<Kept>,
+    /// Pictures beside the place whose reading ahead came to nothing (too
+    /// large to keep, or not readable): not read ahead again.
+    not_ahead: Vec<PathBuf>,
     desktop: String,
     stamp: Option<vergence_config::Stamp>,
     waker: Option<Waker>,
@@ -274,11 +324,12 @@ struct Viewer {
     last_press: Option<std::time::Instant>,
     prefs_open: Rc<Cell<bool>>,
     animating: bool,
-    /// The close question, while it is asked (an edited picture).
-    asking: Option<Rc<Cell<Option<Answer>>>>,
+    /// The save question, while it is asked (an edited picture about to be
+    /// left), and what follows its answer.
+    asking: Option<(Rc<Cell<Option<Answer>>>, Then)>,
 }
 
-/// The close question's answers.
+/// The save question's answers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Answer {
     Save,
@@ -371,19 +422,22 @@ enum Msg {
     /// A command from the toolbar.
     Run(u32),
     OpenWith,
-    OpenInEditor,
     /// The part dragged out kept.
     Crop,
 }
 
 impl Viewer {
-    fn new(shared: SharedRef, preview: bool) -> Viewer {
+    fn new(inbox: Inbox) -> Viewer {
         let (desktop, stamp) = desktop_text();
         Viewer {
-            shared,
-            tabs: Vec::new(),
-            front: 0,
-            preview,
+            inbox,
+            loaded: Arc::default(),
+            asked: Vec::new(),
+            next_ask: 0,
+            set: None,
+            shown: None,
+            kept: Vec::new(),
+            not_ahead: Vec::new(),
             desktop,
             stamp,
             waker: None,
@@ -415,90 +469,149 @@ impl Viewer {
         true
     }
 
-    /// Files to show: the first here if this window shows nothing (or
-    /// `replace`, a drop), the rest each in a new window.
-    fn take(&mut self, paths: &[PathBuf], replace: bool, window: &mut Window) {
-        let mut rest = paths.iter();
-        if (self.tabs.is_empty() || replace || self.preview)
-            && let Some(first) = rest.next()
+    /// A reading asked of a worker, unless one of the file is on its way.
+    /// Before the window can be woken nothing is asked: `waker` asks then.
+    fn ask(&mut self, path: &Path) {
+        if self.asked.iter().any(|(_, p)| p == path) {
+            return;
+        }
+        let Some(waker) = self.waker.clone() else { return };
+        self.next_ask += 1;
+        self.asked.push((self.next_ask, path.to_path_buf()));
+        load(path.to_path_buf(), self.next_ask, self.loaded.clone(), waker);
+    }
+
+    /// The set's place shown: from the pictures kept if it is among them
+    /// and its file is as it was, else read. The picture left is kept, if
+    /// it is as its file has it.
+    fn show(&mut self) {
+        let Some(path) = self.set.as_ref().map(|s| s.shown().to_path_buf()) else { return };
+        if let Some(was) = self.shown.take()
+            && !was.edited
+            && let Content::Picture { width, height, frames } = was.content
         {
-            self.tabs.clear();
-            self.open_paths(std::slice::from_ref(first));
+            self.kept.retain(|k| k.path != was.path);
+            self.kept.push(Kept { path: was.path, stamp: was.stamp, width, height, frames });
         }
-        for p in rest {
-            if self.tabs.iter().any(|t| t.path == *p) {
-                continue;
+        let mut shown = Shown::loading(path.clone());
+        if let Some(i) = self.kept.iter().position(|k| k.path == path) {
+            let k = self.kept.swap_remove(i);
+            if k.stamp == time_of(&path) {
+                shown.stamp = k.stamp;
+                shown.content = Content::Picture { width: k.width, height: k.height, frames: k.frames };
             }
-            let mut w = Viewer::new(self.shared.clone(), false);
-            w.queue(p.clone());
-            window.open_window(vergence_widgets::window(w));
+        }
+        if matches!(shown.content, Content::Loading) {
+            self.ask(&path);
+        }
+        self.shown = Some(shown);
+        self.drag = None;
+        self.read_ahead();
+    }
+
+    /// The pictures kept brought down to the ones either side of the
+    /// place; those of them not kept are asked for, once the one shown is
+    /// in (a run of steps reads what it lands on first).
+    fn read_ahead(&mut self) {
+        let near = self.set.as_ref().map(|s| s.near()).unwrap_or_default();
+        self.kept.retain(|k| near.contains(&k.path));
+        if self.shown.as_ref().is_none_or(|s| matches!(s.content, Content::Loading)) {
+            return;
+        }
+        for p in near {
+            if !self.kept.iter().any(|k| k.path == p) && !self.not_ahead.contains(&p) {
+                self.ask(&p);
+            }
         }
     }
 
-    /// A file shown once the window can be woken (its `waker` reads it).
-    fn queue(&mut self, p: PathBuf) {
-        let id = {
-            let mut s = self.shared.borrow_mut();
-            s.next_tab += 1;
-            s.next_tab
+    /// A set opened in place of what there was.
+    fn open(&mut self, set: set::Set) {
+        self.set = Some(set);
+        self.not_ahead.clear();
+        self.show();
+    }
+
+    /// A file that is no picture said so in the window, alone.
+    fn problem(&mut self, path: PathBuf, why: String, elsewhere: bool) {
+        let mut shown = Shown::loading(path);
+        shown.content = Content::Problem { why, elsewhere };
+        self.set = None;
+        self.kept.clear();
+        self.shown = Some(shown);
+    }
+
+    /// Files to show (handed over, chosen in Open…, dropped): the pictures
+    /// among them take the window, the rest go to their own apps. With no
+    /// pictures the window stays as it was, or with nothing in it says
+    /// why. True if pictures were taken.
+    fn take(&mut self, paths: &[PathBuf], window: &mut Window) -> bool {
+        match deal(paths) {
+            (Some(set), _) => {
+                self.leave(Then::Open(set), window);
+                true
+            }
+            (None, Some((path, why, elsewhere))) if self.set.is_none() => {
+                self.problem(path, why, elsewhere);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// `then`, once the picture shown may be left: at once, unless it has
+    /// edits not saved, which are asked about first (as Edit asks: a modal
+    /// dialog; its answer comes back through `woken`).
+    fn leave(&mut self, then: Then, window: &mut Window) {
+        let Some(s) = self.shown.as_ref().filter(|s| s.edited) else { return self.act(then, window) };
+        if self.asking.is_some() {
+            return;
+        }
+        let answer = Rc::new(Cell::new(None));
+        let q = SaveQuestion {
+            name: s.name(),
+            copy: !s.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")),
+            answer: answer.clone(),
+            waker: self.waker.clone(),
+            theme: self.theme(),
         };
-        self.tabs.push(Tab {
-            id,
-            path: p,
-            content: Content::Loading,
-            zoom: None,
-            pan: (0.0, 0.0),
-            frame: 0,
-            edited: false,
-            crop: None,
-        });
-        self.front = id;
+        self.asking = Some((answer, then));
+        window.open_window(vergence_widgets::window(q));
     }
 
-    fn open_paths(&mut self, paths: &[PathBuf]) {
-        for p in paths {
-            let p = std::path::absolute(p).unwrap_or_else(|_| p.clone());
-            // Already open: brought to the front.
-            if let Some(t) = self.tabs.iter().find(|t| t.path == p) {
-                self.front = t.id;
-                continue;
+    fn act(&mut self, then: Then, window: &mut Window) {
+        match then {
+            Then::Close => return window.close(),
+            Then::Step(by) => {
+                if let Some(set) = self.set.as_mut() {
+                    set.refresh();
+                    set.step(by);
+                }
+                self.show();
             }
-            let id = {
-                let mut s = self.shared.borrow_mut();
-                s.next_tab += 1;
-                s.next_tab
-            };
-            load(p.clone(), id, &self.shared.borrow(), self.waker.clone());
-            self.tabs.push(Tab {
-                id,
-                path: p,
-                content: Content::Loading,
-                zoom: None,
-                pan: (0.0, 0.0),
-                frame: 0,
-                edited: false,
-                crop: None,
-            });
-            self.front = id;
-            if self.preview {
-                // A preview shows one file: the newest.
-                self.tabs.retain(|t| t.id == id);
+            Then::Go(to) => {
+                if let Some(set) = self.set.as_mut() {
+                    set.refresh();
+                    set.go(to);
+                }
+                self.show();
             }
+            Then::Open(set) => self.open(set),
         }
+        self.arm_animation(window);
+        window.redraw();
     }
 
-    fn front_tab(&self) -> Option<&Tab> {
-        self.tabs.iter().find(|t| t.id == self.front).or(self.tabs.first())
-    }
-
-    fn front_mut(&mut self) -> Option<&mut Tab> {
-        let id = self.front_tab()?.id;
-        self.tabs.iter_mut().find(|t| t.id == id)
+    /// The next or previous picture of the set, where there is one.
+    fn step(&mut self, by: isize, window: &mut Window) {
+        if self.set.as_ref().is_some_and(|s| s.len() > 1) {
+            self.leave(Then::Step(by), window);
+        }
     }
 
     /// The front picture's zoom as drawn now.
     fn zoom_now(&self) -> Option<f32> {
-        let t = self.front_tab()?;
+        let t = self.shown.as_ref()?;
         let Content::Picture { width, height, .. } = &t.content else { return None };
         Some(placed(self.area.get(), self.scale, (*width, *height), t.zoom, t.pan, self.small_actual()).0)
     }
@@ -507,7 +620,7 @@ impl Viewer {
     fn zoom_to(&mut self, z: f32, at: Option<(f32, f32)>) {
         let (r, scale, small) = (self.area.get(), self.scale, self.small_actual());
         let Some(now) = self.zoom_now() else { return };
-        let Some(t) = self.front_mut() else { return };
+        let Some(t) = self.shown.as_mut() else { return };
         let Content::Picture { width, height, .. } = &t.content else { return };
         let (w, h) = (*width, *height);
         let z = z.clamp(MIN_ZOOM, MAX_ZOOM);
@@ -521,14 +634,14 @@ impl Viewer {
     }
 
     fn fit(&mut self) {
-        if let Some(t) = self.front_mut() {
+        if let Some(t) = self.shown.as_mut() {
             t.zoom = None;
             t.pan = (0.0, 0.0);
         }
     }
 
     fn turn(&mut self, left: bool) {
-        let Some(t) = self.front_mut() else { return };
+        let Some(t) = self.shown.as_mut() else { return };
         if let Content::Picture { width, height, frames } = &mut t.content {
             // A still picture's turn can be saved; an animation's is for looking.
             t.edited |= frames.len() == 1;
@@ -546,7 +659,7 @@ impl Viewer {
     /// In crop mode, a point of the picture area as the picture's pixel
     /// (clamped to it); None when not cropping.
     fn crop_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
-        let t = self.front_tab()?;
+        let t = self.shown.as_ref()?;
         t.crop?;
         let Content::Picture { width, height, .. } = &t.content else { return None };
         let r = self.area.get();
@@ -558,7 +671,7 @@ impl Viewer {
 
     /// Crop mode on (or off, letting go of a part dragged out).
     fn crop_toggle(&mut self) {
-        let Some(t) = self.front_mut() else { return };
+        let Some(t) = self.shown.as_mut() else { return };
         let still = matches!(&t.content, Content::Picture { frames, .. } if frames.len() == 1);
         t.crop = if t.crop.is_some() || !still { None } else { Some(None) };
     }
@@ -566,7 +679,7 @@ impl Viewer {
     /// The part dragged out kept, the rest cut away (each level made again
     /// from the whole).
     fn crop_apply(&mut self) {
-        let Some(t) = self.front_mut() else { return };
+        let Some(t) = self.shown.as_mut() else { return };
         let Some(Some((x0, y0, x1, y1))) = t.crop else { return };
         let Content::Picture { width, height, frames } = &mut t.content else { return };
         let (x0, y0) = (x0.max(0.0).round() as u32, y0.max(0.0).round() as u32);
@@ -589,7 +702,7 @@ impl Viewer {
     /// kind as a PNG copy beside it (a JPEG is not made again, losing more),
     /// which the window then shows. False (and why, in the log) if not.
     fn save(&mut self) -> bool {
-        let Some(t) = self.front_mut() else { return false };
+        let Some(t) = self.shown.as_mut() else { return false };
         let Content::Picture { frames, .. } = &t.content else { return false };
         let Some(full) = frames.first().and_then(|f| f.1.first()).cloned() else { return false };
         let png = t.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
@@ -607,39 +720,10 @@ impl Viewer {
         }
     }
 
-    /// The next or previous picture in the front file's folder.
-    fn step(&mut self, by: isize) {
-        let Some(t) = self.front_tab() else { return };
-        // Edits not saved: kept until saved or the window is closed (which asks).
-        if t.edited {
-            return;
-        }
-        if !matches!(t.content, Content::Picture { .. } | Content::Loading | Content::Problem { .. }) {
-            return;
-        }
-        let list = pictures::siblings(&t.path);
-        let Some(i) = list.iter().position(|p| *p == t.path) else { return };
-        let j = (i as isize + by).rem_euclid(list.len() as isize) as usize;
-        if j == i {
-            return;
-        }
-        let next = list[j].clone();
-        let waker = self.waker.clone();
-        let shared = self.shared.clone();
-        let Some(t) = self.front_mut() else { return };
-        t.path = next.clone();
-        t.content = Content::Loading;
-        t.zoom = None;
-        t.pan = (0.0, 0.0);
-        t.frame = 0;
-        let id = t.id;
-        load(next, id, &shared.borrow(), waker);
-    }
-
     fn open_dialog(&mut self, window: &mut Window) {
-        let inbox = self.shared.borrow().inbox.clone();
+        let inbox = self.inbox.clone();
         let waker = self.waker.clone();
-        let dir = self.front_tab().and_then(|t| t.path.parent().map(Path::to_path_buf));
+        let dir = self.shown.as_ref().and_then(|t| t.path.parent().map(Path::to_path_buf));
         let mut d = vergence_widgets::filedialog::FileDialog::open(APP_ID, "Open", self.theme(), move |paths| {
             if !paths.is_empty() {
                 inbox.lock().unwrap_or_else(|e| e.into_inner()).push(paths);
@@ -649,11 +733,7 @@ impl Viewer {
             }
         })
         .multiple(true)
-        .filters(vec![
-            vergence_widgets::filedialog::Filter::of_types("Pictures", &["image/*"]),
-            vergence_widgets::filedialog::Filter::of_types("Text", &["text/plain"]),
-            vergence_widgets::filedialog::Filter::new("All files", &[]),
-        ]);
+        .filters(vec![vergence_widgets::filedialog::Filter::of_types("Pictures", &["image/*"])]);
         if let Some(dir) = dir {
             d = d.folder(&dir);
         }
@@ -674,20 +754,16 @@ impl Viewer {
         window.open_window(vergence_widgets::window(prefs));
     }
 
-    /// The front file with the app chosen for it (by the server, as File Viewer will).
-    fn open_with(&self, editor: bool) {
-        let Some(t) = self.front_tab() else { return };
-        let mut c = std::process::Command::new("vergence-open");
-        if editor {
-            c.args(["--with", "vergence-edit"]);
-        }
-        let _ = c.arg(&t.path).spawn();
+    /// The file shown with the app chosen for it (by the server, as File Viewer will).
+    fn open_with(&self) {
+        let Some(t) = self.shown.as_ref() else { return };
+        let _ = std::process::Command::new("vergence-open").arg(&t.path).spawn();
     }
 
     /// Animations: the next frame after the front one's delay.
     fn arm_animation(&mut self, window: &mut Window) {
         let animate = self.setting("animate").as_deref() != Some("false");
-        let delay = self.front_tab().and_then(|t| match &t.content {
+        let delay = self.shown.as_ref().and_then(|t| match &t.content {
             Content::Picture { frames, .. } if frames.len() > 1 && animate => frames.get(t.frame).map(|f| f.0.max(20)),
             _ => None,
         });
@@ -706,10 +782,6 @@ impl Viewer {
 
     fn run(&mut self, id: u32, window: &mut Window) {
         match id {
-            cmd::NEW_WINDOW => {
-                let w = Viewer::new(self.shared.clone(), false);
-                window.open_window(vergence_widgets::window(w));
-            }
             cmd::OPEN => self.open_dialog(window),
             cmd::CLOSE_TAB => window.close(),
             cmd::ZOOM_IN => {
@@ -730,16 +802,16 @@ impl Viewer {
             cmd::SAVE => {
                 self.save();
             }
-            cmd::NEXT => self.step(1),
-            cmd::PREVIOUS => self.step(-1),
-            cmd::OPEN_WITH => self.open_with(false),
+            cmd::NEXT => self.step(1, window),
+            cmd::PREVIOUS => self.step(-1, window),
+            cmd::OPEN_WITH => self.open_with(),
             cmd::SETTINGS => self.open_settings(window),
             cmd::ABOUT => {
                 let about = vergence_widgets::about::About::new(
                     APP_ID,
                     "Close-Up",
                     env!("CARGO_PKG_VERSION"),
-                    "A file's contents in full: pictures (PNG, JPEG, GIF, WebP, BMP, SVG), decoded apart from the app, and text. The step after FileView's Preview. PDF documents open in Reader.",
+                    "Pictures in full (PNG, JPEG, GIF, WebP, BMP, SVG), decoded apart from the app: one, a folder of them, or the ones you chose. The step after File Viewer's Preview.",
                     self.theme(),
                 );
                 window.open_window(vergence_widgets::window(about));
@@ -750,7 +822,7 @@ impl Viewer {
         window.redraw();
     }
 
-    fn picture_view(&self, t: &Tab, width: u32, height: u32, frames: &[(u32, Vec<Arc<Image>>)]) -> Element<Msg> {
+    fn picture_view(&self, t: &Shown, width: u32, height: u32, frames: &[(u32, Vec<Arc<Image>>)]) -> Element<Msg> {
         let levels = frames.get(t.frame).or(frames.first()).map(|f| f.1.clone()).unwrap_or_default();
         let (zoom, pan, scale, small) = (t.zoom, t.pan, self.scale, self.small_actual());
         let crop = t.crop.flatten();
@@ -823,13 +895,13 @@ impl Viewer {
         .height(Length::FILL)
     }
 
-    /// The toolbar: through the folder, zoom, turn; Open at the end.
-    fn toolbar(&self, t: &Tab, th: &Theme) -> Element<Msg> {
+    /// The toolbar: through the set, zoom, turn; Open at the end.
+    fn toolbar(&self, t: &Shown, th: &Theme) -> Element<Msg> {
         use vergence_widgets::toolbar::{Icon, flexible, group, toggle, tool, toolbar};
         let picture = matches!(t.content, Content::Picture { .. });
         let still = matches!(&t.content, Content::Picture { frames, .. } if frames.len() == 1);
         let on = |c: u32| picture.then_some(Msg::Run(c));
-        let many = picture && pictures::siblings(&t.path).len() > 1;
+        let many = self.set.as_ref().is_some_and(|s| s.len() > 1);
         let step = |c: u32| many.then_some(Msg::Run(c));
         let items = vec![
             group(vec![
@@ -861,7 +933,7 @@ impl Viewer {
         toolbar(items, th)
     }
 
-    fn status(&self, t: &Tab, th: &Theme) -> Element<Msg> {
+    fn status(&self, t: &Shown, th: &Theme) -> Element<Msg> {
         let mut items: Vec<Element<Msg>> = vec![label(t.name()).size(12.0).width(Length::FILL)];
         match &t.content {
             Content::Picture { width, height, frames } => {
@@ -877,11 +949,8 @@ impl Viewer {
                             .dim(),
                     );
                 }
-                let list = pictures::siblings(&t.path);
-                if list.len() > 1
-                    && let Some(i) = list.iter().position(|p| *p == t.path)
-                {
-                    items.push(label(format!("{} of {}", i + 1, list.len())).size(12.0).dim());
+                if let Some(set) = self.set.as_ref().filter(|s| s.len() > 1) {
+                    items.push(label(format!("{} of {}", set.place() + 1, set.len())).size(12.0).dim());
                 }
                 match t.crop {
                     Some(None) => items.push(label("Drag over the part to keep").size(12.0).dim()),
@@ -905,17 +974,6 @@ impl Viewer {
                     );
                 }
             }
-            Content::Text { cut, .. } => {
-                if *cut {
-                    items.push(label(format!("the first {} MB", MAX_TEXT >> 20)).size(12.0).dim());
-                }
-                items.push(
-                    button(label("Open in Edit").size(12.0))
-                        .padding(Padding::hv(2.0, 10.0))
-                        .on_press(Msg::OpenInEditor)
-                        .name("Open in Edit"),
-                );
-            }
             _ => {}
         }
         let _ = th;
@@ -930,7 +988,7 @@ impl Program for Viewer {
     type Message = Msg;
 
     fn title(&self) -> String {
-        self.front_tab().map(Tab::name).unwrap_or_else(|| "Close-Up".into())
+        self.shown.as_ref().map(Shown::name).unwrap_or_else(|| "Close-Up".into())
     }
 
     fn app_id(&self) -> String {
@@ -948,16 +1006,16 @@ impl Program for Viewer {
 
     /// The toolbar reaches up under the bar: one band (toolbar.rs).
     fn under_bar(&self) -> bool {
-        !self.preview
+        true
     }
 
-    /// A plain title bar: one file a window.
+    /// A plain title bar: the picture's name.
     fn bar(&self) -> Option<Bar> {
-        (!self.preview).then_some(Bar::Plain)
+        Some(Bar::Plain)
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
-        let Some(tab) = self.front_tab() else {
+        let Some(tab) = self.shown.as_ref() else {
             return panel(label("Nothing open: Ctrl+O opens a picture.").size(13.0).dim())
                 .padding(Padding { top: t.top + 24.0, bottom: 24.0, left: 24.0, right: 24.0 })
                 .width(Length::FILL)
@@ -968,7 +1026,6 @@ impl Program for Viewer {
                 panel(label("Opening…").size(13.0).dim()).padding(24.0).width(Length::FILL).height(Length::FILL)
             }
             Content::Picture { width, height, frames } => self.picture_view(tab, *width, *height, frames),
-            Content::Text { doc, .. } => text_area(doc).key(tab.id as u64).name(tab.name()),
             Content::Problem { why, elsewhere } => {
                 let mut items: Vec<Element<Msg>> = vec![label(why.clone()).size(13.0).wrap().width(Length::FILL)];
                 if *elsewhere {
@@ -986,21 +1043,12 @@ impl Program for Viewer {
                     .height(Length::FILL)
             }
         };
-        let mut all = Vec::new();
-        if !self.preview {
-            all.push(self.toolbar(tab, t));
-        }
-        all.push(
-            panel(body)
-                .padding(Padding { top: if self.preview { t.top } else { 0.0 }, ..Padding::default() })
-                .radius(0.0)
-                .width(Length::FILL)
-                .height(Length::FILL),
-        );
-        if !self.preview {
-            all.push(rule());
-            all.push(self.status(tab, t));
-        }
+        let all = vec![
+            self.toolbar(tab, t),
+            panel(body).radius(0.0).width(Length::FILL).height(Length::FILL),
+            rule(),
+            self.status(tab, t),
+        ];
         column(all).width(Length::FILL).height(Length::FILL)
     }
 
@@ -1015,7 +1063,7 @@ impl Program for Viewer {
                 self.pointer.set((r.x + x, r.y + y));
                 if double {
                     // Between fitted and actual size, about the point pressed.
-                    let fitted = self.front_tab().is_some_and(|t| t.zoom.is_none());
+                    let fitted = self.shown.as_ref().is_some_and(|t| t.zoom.is_none());
                     if fitted {
                         self.zoom_to(1.0, Some((r.x + x, r.y + y)));
                     } else {
@@ -1023,11 +1071,11 @@ impl Program for Viewer {
                     }
                     self.last_press = None;
                 } else if let Some(at) = self.crop_point(x, y) {
-                    if let Some(t) = self.front_mut() {
+                    if let Some(t) = self.shown.as_mut() {
                         t.crop = Some(Some((at.0, at.1, at.0, at.1)));
                     }
                     self.last_press = None;
-                } else if let Some(t) = self.front_tab() {
+                } else if let Some(t) = self.shown.as_ref() {
                     self.drag = Some(((x, y), t.pan));
                 }
             }
@@ -1036,14 +1084,14 @@ impl Program for Viewer {
                 self.pointer.set((r.x + x, r.y + y));
                 if pressed
                     && let Some(at) = self.crop_point(x, y)
-                    && let Some(t) = self.front_mut()
+                    && let Some(t) = self.shown.as_mut()
                     && let Some(Some(c)) = t.crop.as_mut()
                 {
                     c.2 = at.0;
                     c.3 = at.1;
                 } else if pressed && let Some(((sx, sy), start)) = self.drag {
                     let (scale, small) = (self.scale, self.small_actual());
-                    if let Some(t) = self.front_mut()
+                    if let Some(t) = self.shown.as_mut()
                         && let Content::Picture { width, height, .. } = &t.content
                     {
                         let (_, _, _, dw, dh) = placed(r, scale, (*width, *height), t.zoom, (0.0, 0.0), small);
@@ -1056,8 +1104,7 @@ impl Program for Viewer {
             }
             Msg::Touch(Touch::Leave) => self.drag = None,
             Msg::Run(c) => return self.run(c, window),
-            Msg::OpenWith => self.open_with(false),
-            Msg::OpenInEditor => self.open_with(true),
+            Msg::OpenWith => self.open_with(),
             Msg::Crop => self.crop_apply(),
         }
         window.redraw();
@@ -1089,11 +1136,9 @@ impl Program for Viewer {
                 const RETURN: u32 = 0xff0d;
                 const KP_ADD: u32 = 0xffab;
                 const KP_SUB: u32 = 0xffad;
-                let picture = self.front_tab().is_some_and(|t| !matches!(t.content, Content::Text { .. }));
                 if m.ctrl {
                     match *sym {
                         0x6f | 0x4f => self.run(cmd::OPEN, window),
-                        0x6e | 0x4e => self.run(cmd::NEW_WINDOW, window),
                         0x77 | 0x57 => self.run(cmd::CLOSE_TAB, window),
                         0x2c => self.run(cmd::SETTINGS, window),
                         0x3d | 0x2b | KP_ADD => self.run(cmd::ZOOM_IN, window),
@@ -1109,24 +1154,12 @@ impl Program for Viewer {
                     }
                     return true;
                 }
-                if self.preview && (*sym == ESCAPE || *sym == 0x20) {
-                    window.close();
-                    return true;
-                }
-                if self.preview && *sym == RETURN {
-                    // In full: a Close-Up of its own (or the one running) takes it.
-                    if let (Some(t), Ok(me)) = (self.front_tab(), std::env::current_exe()) {
-                        let _ = std::process::Command::new(me).arg(&t.path).spawn();
-                    }
-                    window.close();
-                    return true;
-                }
-                if !picture {
+                if self.shown.is_none() {
                     return false;
                 }
                 let c = text.as_deref().unwrap_or("");
                 // Cropping: Enter keeps the part dragged out, Escape lets go.
-                if self.front_tab().is_some_and(|t| t.crop.is_some()) && (*sym == RETURN || *sym == ESCAPE) {
+                if self.shown.as_ref().is_some_and(|t| t.crop.is_some()) && (*sym == RETURN || *sym == ESCAPE) {
                     if *sym == RETURN {
                         self.crop_apply();
                     } else {
@@ -1139,11 +1172,10 @@ impl Program for Viewer {
                     RIGHT => self.run(cmd::NEXT, window),
                     LEFT => self.run(cmd::PREVIOUS, window),
                     HOME | END => {
-                        if let Some(t) = self.front_tab() {
-                            let list = pictures::siblings(&t.path);
-                            if let Some(i) = list.iter().position(|p| *p == t.path) {
-                                let to = if *sym == HOME { 0 } else { list.len() - 1 };
-                                self.step(to as isize - i as isize);
+                        if let Some(set) = self.set.as_ref() {
+                            let to = if *sym == HOME { 0 } else { set.len() - 1 };
+                            if to != set.place() {
+                                self.leave(Then::Go(to), window);
                             }
                         }
                         window.redraw();
@@ -1168,95 +1200,85 @@ impl Program for Viewer {
     }
 
     fn waker(&mut self, waker: Waker) {
-        // The first window listens for other starts' files.
-        let first = self.waker.is_none();
-        self.waker = Some(waker.clone());
-        if first && !self.preview {
-            let inbox = self.shared.borrow().inbox.clone();
+        // The window listens for other starts' files.
+        if self.waker.is_none() {
             let w = waker.clone();
-            let _ = hand::listen(inbox, move || w.wake());
+            let _ = hand::listen(self.inbox.clone(), move || w.wake());
         }
-        // More files from the command line wait for windows of their own.
-        if !self.shared.borrow().inbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-            waker.wake();
-        }
-        // Files asked for before the window could wake (the command line's).
-        let pending: Vec<(u32, PathBuf)> = self
-            .tabs
-            .iter()
-            .filter(|t| matches!(t.content, Content::Loading))
-            .map(|t| (t.id, t.path.clone()))
-            .collect();
-        for (id, path) in pending {
-            load(path, id, &self.shared.borrow(), Some(waker.clone()));
+        self.waker = Some(waker);
+        // The picture asked for before the window could wake (the command line's).
+        if let Some(path) =
+            self.shown.as_ref().filter(|s| matches!(s.content, Content::Loading)).map(|s| s.path.clone())
+        {
+            self.ask(&path);
         }
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
-        // The close question answered.
-        if let Some(a) = self.asking.as_ref().and_then(|c| c.take()) {
-            self.asking = None;
-            match a {
-                Answer::Save if self.save() => window.close(),
-                Answer::Discard => {
-                    if let Some(t) = self.front_mut() {
-                        t.edited = false;
+        // The save question answered, or its dialog closed without an
+        // answer (the dialog holds the other half of `answer`).
+        if let Some((answer, _)) = &self.asking
+            && (answer.get().is_some() || Rc::strong_count(answer) == 1)
+        {
+            let Some((answer, then)) = self.asking.take() else { return true };
+            match answer.take().unwrap_or(Answer::Cancel) {
+                Answer::Save => {
+                    if self.save() {
+                        self.act(then, window);
                     }
-                    window.close();
                 }
-                _ => {}
+                Answer::Discard => {
+                    // Closing asks once more, and is let through; a step
+                    // lets the edits go by not keeping the picture left.
+                    if matches!(then, Then::Close)
+                        && let Some(s) = self.shown.as_mut()
+                    {
+                        s.edited = false;
+                    }
+                    self.act(then, window);
+                }
+                Answer::Cancel => {}
             }
             return true;
         }
-        // Woken by the drawing (its place changed) or a PDF's page drawn: look again.
+        // Woken by the drawing (its place changed): look again.
         let mut changed =
-            self.reread() || self.front_tab().is_some_and(|t| matches!(t.content, Content::Picture { .. }));
-        let asked: Vec<Vec<PathBuf>> =
-            std::mem::take(&mut *self.shared.borrow().inbox.lock().unwrap_or_else(|e| e.into_inner()));
-        for paths in asked {
-            self.take(&paths, false, window);
-            // Handed over by a start (or the Open dialog): forward, if the server agrees.
-            window.activate();
+            self.reread() || self.shown.as_ref().is_some_and(|t| matches!(t.content, Content::Picture { .. }));
+        let arrived: Vec<Vec<PathBuf>> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        for paths in arrived {
+            // Handed over by a start (or the Open dialog): forward, if the
+            // server agrees. A start with no files asks for the window.
+            if self.take(&paths, window) || paths.is_empty() {
+                window.activate();
+            }
             changed = true;
         }
-        let done: Vec<(u32, Loaded)> = {
-            let shared = self.shared.borrow();
-            let mut all = shared.loaded.lock().unwrap_or_else(|e| e.into_inner());
-            let (mine, rest): (Vec<_>, Vec<_>) =
-                all.drain(..).partition(|(id, _)| self.tabs.iter().any(|t| t.id == *id));
-            *all = rest;
-            mine
-        };
+        let done: Vec<(u32, Loaded)> = std::mem::take(&mut *self.loaded.lock().unwrap_or_else(|e| e.into_inner()));
         for (id, loaded) in done {
-            if matches!(loaded, Loaded::HandedOver) {
-                self.tabs.retain(|t| t.id != id);
-                if self.tabs.is_empty() {
-                    window.close();
-                    return false;
-                }
-                changed = true;
-                continue;
-            }
-            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-                t.content = match loaded {
-                    Loaded::Picture { width, height, frames } => Content::Picture { width, height, frames },
-                    Loaded::Text { text, cut } => {
-                        let options = AreaOptions {
-                            editable: false,
-                            complete: false,
-                            spell: false,
-                            current_line: false,
-                            ..AreaOptions::default()
-                        };
-                        Content::Text { doc: TextDoc::with_options(&text, options), cut }
+            let Some(i) = self.asked.iter().position(|(n, _)| *n == id) else { continue };
+            let (_, path) = self.asked.swap_remove(i);
+            if let Some(s) = self.shown.as_mut().filter(|s| s.path == path && matches!(s.content, Content::Loading)) {
+                match loaded {
+                    Loaded::Picture { width, height, frames, stamp } => {
+                        s.content = Content::Picture { width, height, frames };
+                        s.stamp = stamp;
                     }
-                    Loaded::HandedOver => continue,
-                    Loaded::Problem { why, elsewhere } => Content::Problem { why, elsewhere },
-                };
-                t.frame = 0;
+                    Loaded::Problem { why, elsewhere } => s.content = Content::Problem { why, elsewhere },
+                }
+                s.frame = 0;
                 changed = true;
+            } else if self.set.as_ref().is_some_and(|s| s.near().contains(&path)) {
+                // Read ahead: kept for the step that may come.
+                match loaded {
+                    Loaded::Picture { width, height, frames, stamp } if weight(&frames) <= AHEAD_MAX => {
+                        self.kept.retain(|k| k.path != path);
+                        self.kept.push(Kept { path, stamp, width, height, frames });
+                    }
+                    _ => self.not_ahead.push(path),
+                }
             }
         }
+        self.read_ahead();
         if changed {
             self.arm_animation(window);
         }
@@ -1268,7 +1290,7 @@ impl Program for Viewer {
             return false;
         }
         self.animating = false;
-        if let Some(t) = self.front_mut()
+        if let Some(t) = self.shown.as_mut()
             && let Content::Picture { frames, .. } = &t.content
             && frames.len() > 1
         {
@@ -1278,13 +1300,9 @@ impl Program for Viewer {
         true
     }
 
-    /// A file dropped here takes this window's place (more, windows of their own).
+    /// Files dropped here are shown in place of what there was.
     fn drag_over(&mut self, _x: f32, _y: f32, kinds: &[String], _ctrl: bool) -> u8 {
-        if !self.preview && kinds.iter().any(|k| k == "text/uri-list") {
-            vergence_ui::DROP_COPY
-        } else {
-            vergence_ui::DROP_NONE
-        }
+        if kinds.iter().any(|k| k == "text/uri-list") { vergence_ui::DROP_COPY } else { vergence_ui::DROP_NONE }
     }
 
     fn dropped(&mut self, _x: f32, _y: f32, _action: u8, items: &[(String, Vec<u8>)], window: &mut Window) {
@@ -1295,7 +1313,7 @@ impl Program for Viewer {
                 String::from_utf8_lossy(v).lines().filter_map(|l| vergence_types::path_of_link(l.trim())).collect()
             })
             .unwrap_or_default();
-        self.take(&paths, true, window);
+        self.take(&paths, window);
         window.redraw();
     }
 
@@ -1305,11 +1323,10 @@ impl Program for Viewer {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        let picture = self.front_tab().is_some_and(|t| matches!(t.content, Content::Picture { .. }));
-        let fitted = self.front_tab().is_some_and(|t| t.zoom.is_none());
+        let picture = self.shown.as_ref().is_some_and(|t| matches!(t.content, Content::Picture { .. }));
+        let fitted = self.shown.as_ref().is_some_and(|t| t.zoom.is_none());
         let mut list = vec![
             C::role(cmd::OPEN, Role::Open).featured(),
-            C::role(cmd::NEW_WINDOW, Role::NewWindow),
             C::role(cmd::CLOSE_TAB, Role::CloseWindow),
             C::own(cmd::OPEN_WITH, "File", "Open with its app", ""),
         ];
@@ -1321,7 +1338,8 @@ impl Program for Viewer {
                 C::own(cmd::ACTUAL, "View", "Actual size", "1"),
                 C::own(cmd::TURN_RIGHT, "Picture", "Turn right", "R").featured(),
                 C::own(cmd::TURN_LEFT, "Picture", "Turn left", "Shift+R"),
-                C::own(cmd::CROP, "Picture", "Crop", "C").checked(self.front_tab().is_some_and(|t| t.crop.is_some())),
+                C::own(cmd::CROP, "Picture", "Crop", "C")
+                    .checked(self.shown.as_ref().is_some_and(|t| t.crop.is_some())),
                 C::role(cmd::SAVE, Role::Save),
                 C::own(cmd::NEXT, "Go", "Next picture", "Right"),
                 C::own(cmd::PREVIOUS, "Go", "Previous picture", "Left"),
@@ -1339,22 +1357,12 @@ impl Program for Viewer {
         vergence_ui::Style { min: (320.0, 240.0), ..Default::default() }
     }
 
-    /// An edited picture asks before its window closes.
+    /// An edited picture asks before the window closes.
     fn close_asked(&mut self, window: &mut Window) -> bool {
-        let Some(t) = self.front_tab().filter(|t| t.edited) else { return true };
-        if self.asking.is_none() {
-            let answer = Rc::new(Cell::new(None));
-            let copy = !t.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-            let q = SaveQuestion {
-                name: t.name(),
-                copy,
-                answer: answer.clone(),
-                waker: self.waker.clone(),
-                theme: self.theme(),
-            };
-            self.asking = Some(answer);
-            window.open_window(vergence_widgets::window(q));
+        if !self.shown.as_ref().is_some_and(|s| s.edited) {
+            return true;
         }
+        self.leave(Then::Close, window);
         false
     }
 }
@@ -1456,31 +1464,29 @@ fn main() {
         println!("vergence-closeup {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let preview = args.iter().any(|a| a == "--preview");
     let files: Vec<PathBuf> = args
         .iter()
         .filter(|a| !a.starts_with("--"))
         .map(|a| vergence_types::path_of_link(a).unwrap_or_else(|| PathBuf::from(a)))
         .map(|p| std::path::absolute(&p).unwrap_or(p))
         .collect();
-    // One Close-Up for all its windows: a running one takes the files.
-    if !preview && hand::hand_over(&files) {
+    // One Close-Up, one window: a running one takes the files.
+    if hand::hand_over(&files) {
         return;
     }
-    let shared = Rc::new(RefCell::new(Shared { inbox: Arc::default(), loaded: Arc::default(), next_tab: 0 }));
-    let mut viewer = Viewer::new(shared, preview);
-    // The first file here, read once the window can be woken (waker()); the
-    // others go into windows of their own when it is (woken()).
-    let mut files = files.into_iter();
-    if let Some(p) = files.next() {
-        viewer.queue(p);
+    let (set, said) = deal(&files);
+    // Nothing here for Close-Up, and all of it gone to its own apps: no window.
+    if set.is_none() && said.is_none() && !files.is_empty() {
+        return;
     }
-    let more: Vec<PathBuf> = files.collect();
-    if !more.is_empty() {
-        viewer.shared.borrow().inbox.lock().unwrap_or_else(|e| e.into_inner()).push(more);
+    let mut viewer = Viewer::new(Arc::default());
+    // The picture is read once the window can be woken (waker()).
+    if let Some(set) = set {
+        viewer.open(set);
+    } else if let Some((path, why, elsewhere)) = said {
+        viewer.problem(path, why, elsewhere);
     }
-    let size = if preview { (720, 540) } else { (960, 680) };
-    if let Err(e) = vergence_widgets::run(viewer, size) {
+    if let Err(e) = vergence_widgets::run(viewer, (960, 680)) {
         eprintln!("vergence-closeup: {e}");
         std::process::exit(1);
     }

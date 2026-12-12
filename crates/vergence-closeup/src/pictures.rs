@@ -175,18 +175,16 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// The pictures in a file's folder (by their names' types), in order,
-/// hidden ones left out unless the file itself is one.
-pub fn siblings(file: &Path) -> Vec<PathBuf> {
-    let Some(dir) = file.parent() else { return vec![file.to_path_buf()] };
-    let hidden_ok = file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+/// The pictures in a folder (by their names' types), in the order of
+/// their names; hidden ones only if `hidden`.
+pub fn in_folder(dir: &Path, hidden: bool) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
                 .map(|e| e.path())
                 .filter(|p| {
                     let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return false };
-                    (hidden_ok || !name.starts_with('.'))
+                    (hidden || !name.starts_with('.'))
                         && vergence_types::of_name(name).is_some_and(|m| m.starts_with("image/"))
                         && p.is_file()
                 })
@@ -200,6 +198,15 @@ pub fn siblings(file: &Path) -> Vec<PathBuf> {
             &b.file_name().unwrap_or_default().to_string_lossy(),
         )
     });
+    out
+}
+
+/// The pictures in a file's folder, in order, the file among them; hidden
+/// ones left out unless the file itself is one.
+pub fn siblings(file: &Path) -> Vec<PathBuf> {
+    let Some(dir) = file.parent() else { return vec![file.to_path_buf()] };
+    let hidden = file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+    let mut out = in_folder(dir, hidden);
     if !out.iter().any(|p| p == file) {
         out.push(file.to_path_buf());
     }

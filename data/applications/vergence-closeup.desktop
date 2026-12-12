@@ -2,7 +2,7 @@
 Type=Application
 Name=Close-Up
 GenericName=Picture Viewer
-Comment=A file's contents in full: pictures and text
+Comment=Pictures in full: one, a folder of them, or the ones you chose
 Exec=vergence-closeup %F
 Icon=vergence-closeup
 Terminal=false
