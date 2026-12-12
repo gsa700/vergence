@@ -47,8 +47,8 @@ use engine::Engine;
 use vergence_play::{Ask, State};
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
-use vergence_widgets::toolbar::{Icon, flexible, play_mark, tool_large as tool};
-use vergence_widgets::transport::{self, Glyph, transport};
+use vergence_widgets::toolbar::{flexible, play_mark};
+use vergence_widgets::transport::{self, Glyph, Mark, transport};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Region, Theme, Waker, Window, button, column, label,
     panel, picture, region_view, row, scroll, slider, space, stack, vrule,
@@ -650,10 +650,12 @@ impl Player {
             items.push(transport(Glyph::Next, transport::SIZE, "Next", next, t));
         }
         items.push(space().width(Length::Fixed(6.0)));
-        items.push(tool(
-            if self.muted { Icon::Muted } else { Icon::Sound },
+        items.push(transport(
+            if self.muted { Mark::Muted } else { Mark::Sound },
+            transport::SIZE,
             if self.muted { "Sound on" } else { "Mute" },
             Some(Msg::Mute),
+            t,
         ));
         items.push(
             slider(0.0, 1.0, self.volume, Msg::Volume)
@@ -666,16 +668,20 @@ impl Player {
         items.push(label(format!("{at_words} / {whole}")).size(13.0).mono().name("Time"));
         items.push(flexible());
         if several {
-            items.push(tool(
-                Icon::List,
+            items.push(transport(
+                Mark::Queue,
+                transport::SIZE,
                 if self.queue_hidden { "Show the queue" } else { "Hide the queue" },
                 Some(Msg::Queue),
+                t,
             ));
         }
-        items.push(tool(
-            Icon::Fullscreen,
+        items.push(transport(
+            if self.fullscreen { Mark::Windowed } else { Mark::Fullscreen },
+            transport::SIZE,
             if self.fullscreen { "Leave the whole screen" } else { "Whole screen" },
             Some(Msg::Fullscreen),
+            t,
         ));
         column(vec![
             panel(line).padding(Padding::hv(0.0, 14.0)).width(Length::FILL),
