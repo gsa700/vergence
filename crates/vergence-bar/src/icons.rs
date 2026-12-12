@@ -136,8 +136,9 @@ pub fn draw(scene: &mut Scene, which: Icon, r: Rect, size: f32, ink: Color, acce
             line!((5.5, 3.5), (5.5, 12.5));
             line!((10.0, 4.5), (11.5, 3.5));
             line!((11.5, 3.5), (11.5, 12.5));
-            scene.fill_rounded(rect(7.6, 6.0, 1.1, 1.1), 0.55 * k, ink);
-            scene.fill_rounded(rect(7.6, 9.5, 1.1, 1.1), 0.55 * k, ink);
+            // Heavy enough to read as a colon at scale 1 (lighter, it read "11").
+            scene.fill_rounded(rect(7.15, 5.3, 1.8, 1.8), 0.9 * k, ink);
+            scene.fill_rounded(rect(7.15, 9.2, 1.8, 1.8), 0.9 * k, ink);
         }
         Icon::TurnLeft | Icon::TurnRight => {
             // A rounded arrow: three sides of a square, the head at the open end.
