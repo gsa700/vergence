@@ -35,11 +35,13 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use vergence_scene::{Color, Image, Rect};
-use vergence_ui::{AppCommand as C, Bar, BarStyle, Role};
+use vergence_ui::{AppCommand as C, BarRow, BarStyle, Role};
+use vergence_widgets::motion::Reveal;
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
+use vergence_widgets::transport::{Mark, transport};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Touch, Waker, Window, button, column, drawing,
-    label, panel, row, rule,
+    label, panel, row, rule, space, stack,
 };
 
 const APP_ID: &str = "vergence-closeup";
@@ -52,6 +54,17 @@ const MIN_ZOOM: f32 = 0.02;
 const MAX_ZOOM: f32 = 32.0;
 /// The animation's timer.
 const ANIM_TIMER: u64 = 1;
+/// The timer for what lies over the picture going, once the pointer has rested.
+const REVEAL_TIMER: u64 = 2;
+/// What lies over the picture goes this long after the pointer last moved.
+const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+/// The band at each side of the picture where its arrows are, and the one
+/// at its foot where the whole screen's tools are: the pointer resting
+/// there keeps them.
+const SIDE: f32 = 96.0;
+const FOOT: f32 = 110.0;
+/// An arrow over the picture: a round button this far across.
+const ARROW: f32 = 40.0;
 
 mod cmd {
     pub const OPEN: u32 = 2;
@@ -67,6 +80,7 @@ mod cmd {
     pub const OPEN_WITH: u32 = 14;
     pub const CROP: u32 = 15;
     pub const SAVE: u32 = 16;
+    pub const FULLSCREEN: u32 = 17;
     pub const SETTINGS: u32 = 40;
     pub const ABOUT: u32 = 41;
 }
@@ -324,6 +338,12 @@ struct Viewer {
     last_press: Option<std::time::Instant>,
     prefs_open: Rc<Cell<bool>>,
     animating: bool,
+    /// The picture has the whole screen.
+    fullscreen: bool,
+    /// What lies over the picture (the arrows at its sides; in the whole
+    /// screen the tools at its foot) coming with the pointer and going
+    /// after it rests.
+    reveal: Reveal,
     /// The save question, while it is asked (an edited picture about to be
     /// left), and what follows its answer.
     asking: Option<(Rc<Cell<Option<Answer>>>, Then)>,
@@ -448,6 +468,8 @@ impl Viewer {
             last_press: None,
             prefs_open: Rc::new(Cell::new(false)),
             animating: false,
+            fullscreen: false,
+            reveal: Reveal::hidden(HIDE_AFTER),
             asking: None,
         }
     }
@@ -799,6 +821,7 @@ impl Viewer {
             cmd::TURN_RIGHT => self.turn(false),
             cmd::TURN_LEFT => self.turn(true),
             cmd::CROP => self.crop_toggle(),
+            cmd::FULLSCREEN => self.set_fullscreen(!self.fullscreen, window),
             cmd::SAVE => {
                 self.save();
             }
@@ -826,7 +849,9 @@ impl Viewer {
         let levels = frames.get(t.frame).or(frames.first()).map(|f| f.1.clone()).unwrap_or_default();
         let (zoom, pan, scale, small) = (t.zoom, t.pan, self.scale, self.small_actual());
         let crop = t.crop.flatten();
+        // In the whole screen the picture stands on black, whatever is chosen for a window.
         let ground = match self.setting("ground").as_deref() {
+            _ if self.fullscreen => Some(Color::rgb(0, 0, 0)),
             Some("light") => Some(Color::rgb(0xf2, 0xf2, 0xf2)),
             Some("window") => None,
             _ => Some(Color::rgb(0x1c, 0x1c, 0x1e)),
@@ -928,9 +953,110 @@ impl Viewer {
                 },
             ]),
             flexible(),
+            tool(Icon::Fullscreen, "Whole screen", on(cmd::FULLSCREEN)),
             tool(Icon::Open, "Open…", Some(Msg::Run(cmd::OPEN))),
         ];
         toolbar(items, th)
+    }
+
+    fn set_fullscreen(&mut self, on: bool, window: &mut Window) {
+        self.fullscreen = on;
+        window.set_fullscreen(on);
+    }
+
+    /// Whether what lies over the picture shows now: while the pointer is
+    /// over the picture and has moved not long ago, or rests where they
+    /// are (a side; in the whole screen the foot too).
+    fn over_shown(&self) -> bool {
+        let Some((x, y)) = self.reveal.pointer() else { return false };
+        let r = self.area.get();
+        if x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h {
+            return false;
+        }
+        let on_them = x < r.x + SIDE || x > r.x + r.w - SIDE || (self.fullscreen && y > r.y + r.h - FOOT);
+        self.reveal.shown(on_them)
+    }
+
+    /// Looks whether what lies over the picture has just come or gone, and
+    /// starts its fade if so. True if it turned.
+    fn over_turned(&mut self) -> bool {
+        let (shown, reduced) = (self.over_shown(), self.theme().reduced_motion);
+        self.reveal.turned(shown, reduced)
+    }
+
+    /// What lies over the picture while the pointer is about: an arrow at
+    /// each side where there is a picture to step to, and in the whole
+    /// screen (where the toolbar is not) the tools as a floating piece at
+    /// its foot. None while nothing of it shows.
+    fn over(&self, tab: &Shown, t: &Theme) -> Option<Element<Msg>> {
+        let many = self.set.as_ref().is_some_and(|s| s.len() > 1);
+        if !many && !self.fullscreen {
+            return None;
+        }
+        let opacity = self.reveal.opacity(self.over_shown());
+        if opacity <= 0.0 {
+            return None;
+        }
+        // On a veil of the window's ground, so they read on any picture.
+        let veil = Color { a: 214, ..t.ground() };
+        let edge = Color { a: 40, ..t.text };
+        let arrow = |mark: Mark, name: &str, c: u32| -> Element<Msg> {
+            if !many {
+                return space().width(Length::Fixed(ARROW));
+            }
+            panel(transport(mark, ARROW, name, Some(Msg::Run(c)), t))
+                .radius(ARROW / 2.0 + 4.0)
+                .padding(4.0)
+                .color(veil)
+                .edge(edge, 1.0)
+        };
+        let sides = row(vec![
+            arrow(Mark::StepBack, "Previous", cmd::PREVIOUS),
+            space().width(Length::FILL),
+            arrow(Mark::StepOn, "Next", cmd::NEXT),
+        ])
+        .align(Align::Center)
+        .padding(Padding::hv(0.0, 14.0))
+        .width(Length::FILL)
+        .height(Length::FILL);
+        let mut layers = vec![sides];
+        if self.fullscreen {
+            use vergence_widgets::toolbar::{Icon, group, toggle, tool};
+            let picture = matches!(tab.content, Content::Picture { .. });
+            let on = |c: u32| picture.then_some(Msg::Run(c));
+            let tools = vec![
+                group(vec![
+                    tool(Icon::ZoomOut, "Zoom out", on(cmd::ZOOM_OUT)),
+                    tool(Icon::ZoomIn, "Zoom in", on(cmd::ZOOM_IN)),
+                    if picture {
+                        toggle(Icon::Fit, "Fit to the screen", tab.zoom.is_none(), Msg::Run(cmd::FIT))
+                    } else {
+                        tool(Icon::Fit, "Fit to the screen", None)
+                    },
+                    tool(Icon::Actual, "Actual size", on(cmd::ACTUAL)),
+                ]),
+                group(vec![
+                    tool(Icon::TurnLeft, "Turn left", on(cmd::TURN_LEFT)),
+                    tool(Icon::TurnRight, "Turn right", on(cmd::TURN_RIGHT)),
+                ]),
+                toggle(Icon::Fullscreen, "Leave the whole screen", true, Msg::Run(cmd::FULLSCREEN)),
+            ];
+            let piece = panel(row(tools).spacing(10.0).align(Align::Center))
+                .radius(16.0)
+                .padding(Padding::hv(6.0, 10.0))
+                .color(veil)
+                .edge(edge, 1.0);
+            layers.push(
+                column(vec![
+                    space().height(Length::FILL),
+                    row(vec![space().width(Length::FILL), piece, space().width(Length::FILL)]).width(Length::FILL),
+                    space().height(Length::Fixed(18.0)),
+                ])
+                .width(Length::FILL)
+                .height(Length::FILL),
+            );
+        }
+        Some(stack(layers).width(Length::FILL).height(Length::FILL).opacity(opacity))
     }
 
     fn status(&self, t: &Shown, th: &Theme) -> Element<Msg> {
@@ -1009,9 +1135,11 @@ impl Program for Viewer {
         true
     }
 
-    /// A plain title bar: the picture's name.
-    fn bar(&self) -> Option<Bar> {
-        Some(Bar::Plain)
+    /// A plain title bar, the picture's name; in the whole screen it is
+    /// left out (the server shows it again whenever the pointer is where
+    /// it belongs).
+    fn bar_row(&self) -> Option<BarRow> {
+        Some(BarRow::title().hidden(self.fullscreen))
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
@@ -1043,6 +1171,21 @@ impl Program for Viewer {
                     .height(Length::FILL)
             }
         };
+        let body = match self.over(tab, t) {
+            Some(over) => stack(vec![body, over]).width(Length::FILL).height(Length::FILL),
+            None => body,
+        };
+        if self.fullscreen {
+            // The picture alone: the screen is its place (under a bar that
+            // cannot be left out, what is below the bar).
+            let top = if vergence_ui::bar_hides() { 0.0 } else { t.top };
+            return panel(body)
+                .radius(0.0)
+                .color(Color::rgb(0, 0, 0))
+                .padding(Padding { top, ..Padding::default() })
+                .width(Length::FILL)
+                .height(Length::FILL);
+        }
         let all = vec![
             self.toolbar(tab, t),
             panel(body).radius(0.0).width(Length::FILL).height(Length::FILL),
@@ -1053,6 +1196,14 @@ impl Program for Viewer {
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
+        // The pointer on the picture (`saw` has noted it): what lies over
+        // the picture goes once it has rested, and nothing else wakes the
+        // window then.
+        if matches!(m, Msg::Touch(Touch::Press { .. } | Touch::Move { .. }))
+            && let Some(left) = self.reveal.rest_left()
+        {
+            window.wake_after(REVEAL_TIMER, left + std::time::Duration::from_millis(30));
+        }
         match m {
             Msg::Touch(Touch::Press { x, y }) => {
                 let now = std::time::Instant::now();
@@ -1136,6 +1287,7 @@ impl Program for Viewer {
                 const RETURN: u32 = 0xff0d;
                 const KP_ADD: u32 = 0xffab;
                 const KP_SUB: u32 = 0xffad;
+                const F11: u32 = 0xffc8;
                 if m.ctrl {
                     match *sym {
                         0x6f | 0x4f => self.run(cmd::OPEN, window),
@@ -1168,7 +1320,12 @@ impl Program for Viewer {
                     window.redraw();
                     return true;
                 }
+                if *sym == ESCAPE && self.fullscreen {
+                    self.run(cmd::FULLSCREEN, window);
+                    return true;
+                }
                 match *sym {
+                    F11 => self.run(cmd::FULLSCREEN, window),
                     RIGHT => self.run(cmd::NEXT, window),
                     LEFT => self.run(cmd::PREVIOUS, window),
                     HOME | END => {
@@ -1190,6 +1347,7 @@ impl Program for Viewer {
                         "r" => self.run(cmd::TURN_RIGHT, window),
                         "R" => self.run(cmd::TURN_LEFT, window),
                         "c" => self.run(cmd::CROP, window),
+                        "f" | "F" => self.run(cmd::FULLSCREEN, window),
                         _ => return false,
                     },
                 }
@@ -1285,7 +1443,27 @@ impl Program for Viewer {
         changed
     }
 
+    /// The pointer's moves bring what lies over the picture (keys do not:
+    /// going through pictures by the keys leaves them clear).
+    fn saw(&mut self, input: &Input) {
+        if !matches!(input, Input::Key { .. }) {
+            self.reveal.saw(input);
+        }
+    }
+
+    fn saw_changed(&mut self) -> bool {
+        self.over_turned()
+    }
+
+    /// Only while what lies over the picture fades.
+    fn animating(&self) -> bool {
+        self.reveal.animating()
+    }
+
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
+        if id == REVEAL_TIMER {
+            return self.over_turned();
+        }
         if id != ANIM_TIMER {
             return false;
         }
@@ -1336,6 +1514,7 @@ impl Program for Viewer {
                 C::role(cmd::ZOOM_OUT, Role::ZoomOut).featured(),
                 C::own(cmd::FIT, "View", "Fit to the window", "0").checked(fitted),
                 C::own(cmd::ACTUAL, "View", "Actual size", "1"),
+                C::own(cmd::FULLSCREEN, "View", "Whole screen", "F").checked(self.fullscreen),
                 C::own(cmd::TURN_RIGHT, "Picture", "Turn right", "R").featured(),
                 C::own(cmd::TURN_LEFT, "Picture", "Turn left", "Shift+R"),
                 C::own(cmd::CROP, "Picture", "Crop", "C")

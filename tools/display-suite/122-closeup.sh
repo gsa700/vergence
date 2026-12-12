@@ -68,6 +68,38 @@ scenario() {
     key Left
     check "$(yes_if "shows a.jpg '1 of 3' && ! tree | grep -q 'button \"Save'")" "back on it, the picture is as its file has it (nothing to save)"
 
+    # Arrows over the picture's sides come with the pointer and go once it
+    # has rested, unless it rests on them.
+    set -- $(win_geo a.jpg)
+    node() { tree | sed -n "s/^ *#\\([0-9]*\\) button \"$1\" .*/\\1/p" | head -1; }
+    check "$(yes_if "[ -z \"\$(node Next)\" ]")" "no arrows over the picture while the pointer is elsewhere"
+    vctl pointer $(($1 + $3 / 2)) $(($2 + $4 / 2)) >/dev/null; sleep 0.8
+    check "$(yes_if "[ -n \"\$(node Next)\" ] && [ -n \"\$(node Previous)\" ]")" "the pointer on the picture: an arrow at each side"
+    picture a.jpg closeup-arrows >/dev/null
+    shot MEM-1 closeup-window >/dev/null
+    vctl act "$(win_index a.jpg)" "$(node Next)" press >/dev/null
+    check "$(yes_if "shows b.jpg '2 of 3'")" "the arrow pressed: the next picture"
+    sleep 4.2
+    check "$(yes_if "[ -z \"\$(node Next)\" ]")" "the pointer at rest: the arrows go"
+    vctl pointer $(($1 + $3 - 30)) $(($2 + $4 / 2)) >/dev/null; sleep 4.2
+    check "$(yes_if "[ -n \"\$(node Next)\" ]")" "the pointer resting on an arrow: they stay"
+
+    # F: the picture has the whole screen, alone; Escape: back in its window.
+    key f; sleep 1.5
+    check "$(yes_if "[ \"\$(win_geo b.jpg | cut -d' ' -f3,4)\" = '1920 1080' ] && ! tree | grep -q 'button \"Open…\"' && ! tree | grep -q 'label \"2 of 3\"'")" "F: the whole screen, the toolbar and the status line gone"
+    vctl pointer 960 1040 >/dev/null; sleep 0.8
+    check "$(yes_if "tree | grep -q 'button \"Leave the whole screen\"' && tree | grep -q 'button \"Zoom in\"'")" "the pointer at the foot: the tools as a floating piece"
+    shot MEM-1 closeup-whole-screen >/dev/null
+    vctl pointer 960 500 >/dev/null; sleep 4.4
+    check "$(yes_if "! tree | grep -q ' button '")" "the pointer at rest: the picture alone"
+    shot MEM-1 closeup-whole-screen-alone >/dev/null
+    key Right
+    check "$(yes_if "i=0; while ! vctl windows | grep -q '\"c.jpg\"' && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done; vctl windows | grep -q '\"c.jpg\"' && ! tree | grep -q ' button '")" "Right steps on there, and brings nothing over the picture"
+    key Escape; sleep 1.5
+    check "$(yes_if "[ \"\$(win_geo c.jpg | cut -d' ' -f3)\" = $3 ] && shows c.jpg '3 of 3'")" "Escape: back in its window"
+    key Home
+    check "$(yes_if "shows a.jpg '1 of 3'")" "Home: the first picture"
+
     # Pictures only: text goes to Text Editor, the window as it was.
     vctl spawn "$run $TARGET/vergence-closeup $d/notes.txt" >/dev/null
     i=0; while ! vctl windows | grep -q '"vergence-edit"' && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done

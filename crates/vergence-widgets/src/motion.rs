@@ -75,6 +75,12 @@ impl Reveal {
         Reveal { after, pointer: Some(((0.0, 0.0), Instant::now())), was: true, fade: None }
     }
 
+    /// Not showing at first (the pointer is taken to be elsewhere): they
+    /// come when it first moves.
+    pub fn hidden(after: Duration) -> Reveal {
+        Reveal { after, pointer: None, was: false, fade: None }
+    }
+
     /// The pointer moving, a press, the wheel or a key brings them back
     /// (and keeps them a while); the pointer gone from the window, they go.
     pub fn saw(&mut self, input: &Input) {
@@ -189,6 +195,10 @@ mod tests {
         // With reduced motion they are there or not, at once.
         let mut r = Reveal::new(Duration::ZERO);
         assert!(!r.shown(false), "a rest of no time is over at once");
+        // Hidden at first: nothing to fade away, there when kept.
+        let mut h = Reveal::hidden(Duration::from_secs(3));
+        assert!(!h.shown(false) && !h.turned(false, false) && h.opacity(false) == 0.0);
+        assert!(h.turned(true, false) && h.animating());
         assert!(r.turned(false, true));
         assert_eq!(r.opacity(false), 0.0);
     }
