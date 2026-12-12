@@ -1066,10 +1066,13 @@ impl Viewer {
                 .color(veil)
                 .edge(edge, 1.0);
             layers.push(
+                // At the head, where the tools are in a window; below the
+                // strip where the hidden bar comes back, so neither covers
+                // the other.
                 column(vec![
-                    space().height(Length::FILL),
+                    space().height(Length::Fixed(vergence_ui::bar::BAR_H + 12.0)),
                     row(vec![space().width(Length::FILL), piece, space().width(Length::FILL)]).width(Length::FILL),
-                    space().height(Length::Fixed(18.0)),
+                    space().height(Length::FILL),
                 ])
                 .width(Length::FILL)
                 .height(Length::FILL),

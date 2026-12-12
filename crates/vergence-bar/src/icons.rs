@@ -85,11 +85,12 @@ pub fn draw(scene: &mut Scene, which: Icon, r: Rect, size: f32, ink: Color, acce
             }
         }
         Icon::Fullscreen => {
-            for (x, y, dx, dy) in
-                [(2.5, 2.5, 1.0, 1.0), (13.5, 2.5, -1.0, 1.0), (13.5, 13.5, -1.0, -1.0), (2.5, 13.5, 1.0, -1.0)]
-            {
-                line!((x, y), (x + 3.5 * dx, y));
-                line!((x, y), (x, y + 3.5 * dy));
+            // Two arrows pulling the corners apart: Fit is the four corners,
+            // and the two must not be taken for each other side by side.
+            for (x, y, d) in [(13.5f32, 2.5f32, 1.0f32), (2.5, 13.5, -1.0)] {
+                line!((x - 4.5 * d, y + 4.5 * d), (x, y));
+                line!((x, y), (x - 4.0 * d, y));
+                line!((x, y), (x, y + 4.0 * d));
             }
         }
         Icon::Grid => {
