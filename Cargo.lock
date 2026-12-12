@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-albumwall"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "vergence-config",
  "vergence-dbus",
@@ -2209,7 +2209,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-browser"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "png 0.18.1",
  "vergence-config",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-closeup"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "png 0.18.1",
  "vergence-config",
@@ -2269,7 +2269,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-disks"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "vergence-config",
  "vergence-scene",
@@ -2293,7 +2293,7 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-edit"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "vergence-config",
  "vergence-scene",
@@ -2343,7 +2343,7 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-hw"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "vergence-actions",
  "vergence-config",
@@ -2460,7 +2460,7 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-reader"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "vergence-config",
  "vergence-pdf",
@@ -2480,7 +2480,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-remote-viewer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vergence-remote",
  "vergence-render",
@@ -2608,7 +2608,7 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-term"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "base64",
  "vergence-actions",
