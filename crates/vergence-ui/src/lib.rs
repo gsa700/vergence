@@ -1063,6 +1063,11 @@ pub trait App {
     /// A window starts seen. On the native road only.
     fn seen(&mut self, _seen: bool, _window: &mut Window) {}
 
+    /// The server took the window into the whole screen or out of it (bus
+    /// v68: the bar's Leave whole screen), not the program: what the program
+    /// keeps of it (a toggle, its controls) follows. On the native road only.
+    fn fullscreen(&mut self, _on: bool, _window: &mut Window) {}
+
     /// The settings files (desktop.toml, settings.toml) were written (bus
     /// v64): what the program takes from them is read again. Told to each
     /// of its windows; where [`desktop_told`] is false nothing tells, and a

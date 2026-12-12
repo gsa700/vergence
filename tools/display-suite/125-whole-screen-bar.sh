@@ -48,7 +48,7 @@ scenario() {
     shot MEM-1 whole-shown >/dev/null
     bar=$(vctl bar "$p" | awk '$1 == "bar" { print $2, $3, $4 }')
     check "$(yes_if "[ $(hidden) = no ] && [ '$bar' = '0 0 1920' ]")" "the pointer at the top: the bar is drawn over the picture's top ($bar)"
-    check "$(yes_if "! vctl bar $p | grep -q 'button Maximize'")" "it has no Maximize (whole screen is left as it was entered)"
+    check "$(yes_if "! vctl bar $p | grep -q 'button Maximize'")" "it has no Maximize (Leave whole screen is in its place, scenario 128)"
     set -- $(part "tool 2") 0 0
     vctl pointer "$1" "$2" >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.5

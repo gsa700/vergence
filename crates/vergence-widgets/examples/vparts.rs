@@ -14,6 +14,9 @@
 //! Previous, Next | Zoom out, Zoom in, Fit, Actual size | Turn left, Turn
 //! right, Crop | Open, the toolbar's icons; Fit and Crop are toggles, Next
 //! cannot be used.
+//! `--bar-centered`: the same tools centered on the window as one group,
+//! no title, Open after them, the row 44 points tall (bus v68); with
+//! `--bar-hidden` too, drawn under its row as a viewer.
 //! `--strip`: a strip of 30 thumbnails along the window's foot that scrolls
 //! sideways (Close-Up's, for several pictures), the one shown marked and
 //! kept in sight; "Last picture" marks the last.
@@ -49,6 +52,8 @@ struct Parts {
     whole: bool,
     /// The row holds a viewer's tools (`--bar-tools`), Fit and Crop on or off.
     tools: bool,
+    /// Those tools centered, the row taller (`--bar-centered`).
+    centered: bool,
     fit: bool,
     crop: bool,
     /// The strip's picture shown, with a strip (`--strip`).
@@ -182,6 +187,22 @@ impl Program for Parts {
     }
 
     fn bar_row(&self) -> Option<BarRow> {
+        if self.centered {
+            let tools = vec![
+                BarRow::tool(21, Icon::Previous, "Previous"),
+                BarButton { enabled: false, ..BarRow::tool(22, Icon::Next, "Next") },
+                BarButton { gap: true, ..BarRow::tool(23, Icon::ZoomOut, "Zoom out") },
+                BarRow::tool(24, Icon::ZoomIn, "Zoom in"),
+                BarRow::toggle(25, Icon::Fit, "Fit", self.fit),
+                BarRow::tool(26, Icon::Actual, "Actual size"),
+                BarButton { gap: true, ..BarRow::tool(27, Icon::TurnLeft, "Turn left") },
+                BarRow::tool(28, Icon::TurnRight, "Turn right"),
+                BarRow::toggle(29, Icon::Crop, "Crop", self.crop),
+            ];
+            return Some(
+                BarRow::centered(tools).trail(BarRow::tool(30, Icon::Open, "Open")).height(44).hidden(self.hidden),
+            );
+        }
         if self.tools {
             return Some(
                 BarRow::title()
@@ -227,6 +248,12 @@ impl Program for Parts {
             29 => self.crop = !self.crop,
             _ => {}
         }
+    }
+
+    // Left by the bar's Leave whole screen (bus v68): the button here follows.
+    fn fullscreen(&mut self, on: bool, _window: &mut Window) {
+        self.whole = on;
+        self.pressed = format!("whole screen {}", if on { "on" } else { "off" });
     }
 
     fn tab(&mut self, event: TabEvent, _window: &mut Window) {
@@ -288,12 +315,14 @@ fn main() {
     let hidden = args.iter().any(|a| a == "--bar-hidden");
     let strip = args.iter().any(|a| a == "--strip").then_some(0);
     let tools = args.iter().any(|a| a == "--bar-tools");
+    let centered = args.iter().any(|a| a == "--bar-centered");
     let parts = Parts {
         row,
         hidden,
         whole: false,
         strip,
         tools,
+        centered,
         fit: false,
         crop: false,
         front: 1,

@@ -785,6 +785,24 @@ fn a_page_scrolls() {
     assert_eq!(ui.scroll_offset(), 700.0);
 }
 
+/// With no focus in it, a page takes Page Up and Down but not Home and End:
+/// those stay the program's (a viewer's first and last picture).
+#[test]
+fn home_and_end_go_to_a_page_only_with_the_focus_in_it() {
+    let mut ui = laid(long_page(), 200.0, 100.0);
+    key(&mut ui, sym::END, false);
+    assert_eq!(ui.scroll_offset(), 0.0, "End left to the program");
+    key(&mut ui, sym::PAGE_DOWN, false);
+    let paged = ui.scroll_offset();
+    assert!(paged > 0.0, "Page Down still moves it");
+    key(&mut ui, sym::HOME, false);
+    assert_eq!(ui.scroll_offset(), paged, "Home left to the program");
+    // The focus in it: Home and End move it.
+    key(&mut ui, sym::TAB, false);
+    key(&mut ui, sym::END, false);
+    assert_eq!(ui.scroll_offset(), 700.0);
+}
+
 /// A scroll bar widens once the pointer stays near it, not for one passing
 /// over it, and narrows when the pointer leaves the window.
 #[test]

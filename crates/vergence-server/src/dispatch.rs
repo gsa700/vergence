@@ -610,7 +610,12 @@ impl Server {
                 }
                 Out::Maximize(id) => {
                     if let Some(w) = self.input.wins.get(&id).cloned() {
-                        self.toggle_maximize(&w);
+                        // In Maximize's place in the whole screen: Leave whole screen.
+                        if self.leaves_whole_screen(&w) {
+                            self.leave_whole_screen_told(&w);
+                        } else {
+                            self.toggle_maximize(&w);
+                        }
                     }
                 }
                 Out::Close(id) => {
