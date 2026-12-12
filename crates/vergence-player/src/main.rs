@@ -69,9 +69,6 @@ const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 /// The band at the window's foot where the controls are: the pointer resting
 /// there keeps them.
 const CONTROLS_H: f32 = 120.0;
-/// The controls' fade, in milliseconds: quick to come, slower to go.
-const FADE_IN: u64 = 140;
-const FADE_OUT: u64 = 360;
 /// The player on the session bus.
 const WHO: mpris::Who = mpris::Who { name: "vergenceplayer", identity: "Media Player", desktop_entry: APP_ID };
 
@@ -171,15 +168,10 @@ struct Player {
     /// When the picture was last pressed (a second press soon after makes
     /// a double press).
     pressed: Option<std::time::Instant>,
-    /// Where the pointer last was (how far down the window) and when it
-    /// last moved; none: it has left. And the window's height, to know the
-    /// band its controls are in.
-    pointer: Option<(f32, std::time::Instant)>,
+    /// A video's controls coming with the pointer and going after it
+    /// rests. And the window's height, to know the band they are in.
+    reveal: vergence_widgets::motion::Reveal,
     height: f32,
-    /// The controls showed when the view was last made.
-    controls_were: bool,
-    /// The controls coming (true) or going, and how far: they fade.
-    fade: Option<(bool, vergence_widgets::motion::Tween)>,
 }
 
 /// A time as a clock shows it: 1:05, 1:02:05.
@@ -227,10 +219,8 @@ impl Player {
             fullscreen: false,
             covered: false,
             pressed: None,
-            pointer: Some((0.0, std::time::Instant::now())),
+            reveal: vergence_widgets::motion::Reveal::new(HIDE_AFTER),
             height: 0.0,
-            controls_were: true,
-            fade: None,
             subtitles: vergence_ui::table_value(&desktop_text().0, SECTION, "subtitles").as_deref() != Some("false"),
         }
     }
@@ -628,37 +618,26 @@ impl Player {
     }
 
     /// Looks whether the controls have just come or gone, and starts their
-    /// fade if so: quick in, slower out (none with reduced motion). True if
-    /// they turned.
+    /// fade if so (none with reduced motion). True if they turned.
     fn controls_turned(&mut self) -> bool {
-        let shown = self.controls_shown();
-        if std::mem::replace(&mut self.controls_were, shown) == shown {
-            return false;
-        }
-        let reduced = self.theme().reduced_motion;
-        self.fade =
-            Some((shown, vergence_widgets::motion::Tween::new(if shown { FADE_IN } else { FADE_OUT }, reduced)));
-        true
+        let (shown, reduced) = (self.controls_shown(), self.theme().reduced_motion);
+        self.reveal.turned(shown, reduced)
     }
 
     /// How much of the controls shows now, 0 to 1: all or nothing, but
     /// while they fade.
     fn controls_opacity(&self) -> f32 {
-        let now = std::time::Instant::now();
-        match self.fade {
-            Some((true, t)) if t.running(now) => t.out(now),
-            Some((false, t)) if t.running(now) => 1.0 - t.out(now),
-            _ => self.controls_shown() as u8 as f32,
-        }
+        self.reveal.opacity(self.controls_shown())
     }
 
     /// Whether a video's controls show now: always while it is paused, the
     /// slider is held, or the pointer rests on them; else for a while after
     /// the pointer last moved.
     fn controls_shown(&self) -> bool {
-        !self.state.playing
+        let kept = !self.state.playing
             || self.dragging.is_some()
-            || self.pointer.is_some_and(|(y, when)| y >= self.height - CONTROLS_H || when.elapsed() < HIDE_AFTER)
+            || self.reveal.pointer().is_some_and(|(_, y)| y >= self.height - CONTROLS_H);
+        self.reveal.shown(kept)
     }
 
     /// The controls, as a floating piece (`pill`: a video's) or a bar (a
@@ -912,15 +891,7 @@ impl Program for Player {
     /// The pointer moving, a press or a key brings a video's controls back
     /// (and keeps them a while); the pointer gone, they go.
     fn saw(&mut self, input: &Input) {
-        let now = std::time::Instant::now();
-        match input {
-            Input::PointerMoved { y, .. } | Input::Button { y, .. } | Input::Scroll { y, .. } => {
-                self.pointer = Some((*y, now))
-            }
-            Input::PointerLeft => self.pointer = None,
-            Input::Key { pressed: true, .. } => self.pointer = Some((self.pointer.map_or(0.0, |(y, _)| y), now)),
-            _ => {}
-        }
+        self.reveal.saw(input);
     }
 
     fn saw_changed(&mut self) -> bool {
@@ -931,10 +902,9 @@ impl Program for Player {
         self.height = height;
     }
 
-    /// Only while the controls fade, and a moment past its end, so the
-    /// last picture drawn is the settled one and not one a breath short.
+    /// Only while the controls fade.
     fn animating(&self) -> bool {
-        self.fade.is_some_and(|(_, t)| t.start.elapsed() < t.duration + std::time::Duration::from_millis(60))
+        self.reveal.animating()
     }
 
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
