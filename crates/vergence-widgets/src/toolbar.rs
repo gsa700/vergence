@@ -74,6 +74,20 @@ pub enum Icon {
     /// A tree: a line with two lines hanging under it (a list shown as
     /// parents and children).
     Tree,
+    /// Play: a triangle pointing right.
+    Play,
+    /// Pause: two upright bars.
+    Pause,
+    /// Sound: a speaker and a wave from it.
+    Sound,
+    /// Sound off: a speaker and a cross.
+    Muted,
+    /// The whole screen: four corners pointing out.
+    Fullscreen,
+    /// To the one before (a queue's): a bar and a triangle pointing left.
+    SkipBack,
+    /// To the next (a queue's): a triangle pointing right and a bar.
+    SkipForward,
 }
 
 /// An icon at `size` points, in the theme's text color (dim when `dim`).
@@ -115,6 +129,50 @@ pub fn icon<M: 'static>(which: Icon, size: f32, dim: bool) -> Element<M> {
                 line!((4.5, 3.5), (4.5, 12.5));
                 line!((4.5, 8.0), (13.5, 8.0));
                 line!((4.5, 12.5), (13.5, 12.5));
+            }
+            Icon::Play => {
+                line!((5.0, 3.0), (13.0, 8.0));
+                line!((13.0, 8.0), (5.0, 13.0));
+                line!((5.0, 13.0), (5.0, 3.0));
+            }
+            Icon::SkipBack => {
+                line!((4.0, 3.5), (4.0, 12.5));
+                line!((12.5, 3.5), (6.0, 8.0));
+                line!((6.0, 8.0), (12.5, 12.5));
+                line!((12.5, 12.5), (12.5, 3.5));
+            }
+            Icon::SkipForward => {
+                line!((12.0, 3.5), (12.0, 12.5));
+                line!((3.5, 3.5), (10.0, 8.0));
+                line!((10.0, 8.0), (3.5, 12.5));
+                line!((3.5, 12.5), (3.5, 3.5));
+            }
+            Icon::Pause => {
+                scene.stroke(rect(4.0, 3.5, 2.5, 9.0), 0.5 * k, w, ink);
+                scene.stroke(rect(9.5, 3.5, 2.5, 9.0), 0.5 * k, w, ink);
+            }
+            Icon::Sound | Icon::Muted => {
+                line!((2.5, 6.0), (5.0, 6.0));
+                line!((5.0, 6.0), (8.5, 3.0));
+                line!((8.5, 3.0), (8.5, 13.0));
+                line!((8.5, 13.0), (5.0, 10.0));
+                line!((5.0, 10.0), (2.5, 10.0));
+                line!((2.5, 10.0), (2.5, 6.0));
+                if which == Icon::Muted {
+                    line!((10.5, 6.0), (14.0, 10.0));
+                    line!((14.0, 6.0), (10.5, 10.0));
+                } else {
+                    line!((11.0, 5.5), (12.5, 8.0));
+                    line!((12.5, 8.0), (11.0, 10.5));
+                }
+            }
+            Icon::Fullscreen => {
+                for (x, y, dx, dy) in
+                    [(2.5, 2.5, 1.0, 1.0), (13.5, 2.5, -1.0, 1.0), (13.5, 13.5, -1.0, -1.0), (2.5, 13.5, 1.0, -1.0)]
+                {
+                    line!((x, y), (x + 3.5 * dx, y));
+                    line!((x, y), (x, y + 3.5 * dy));
+                }
             }
             Icon::Grid => {
                 for (x, y) in [(2.5, 2.5), (9.0, 2.5), (2.5, 9.0), (9.0, 9.0)] {
@@ -337,6 +395,34 @@ pub fn icon<M: 'static>(which: Icon, size: f32, dim: bool) -> Element<M> {
     })
     .width(Length::Fixed(size))
     .height(Length::Fixed(size))
+}
+
+/// The mark over a picture that plays when pressed (a video; a cover): a
+/// faint wash over it, a dark disc in its middle, and on the disc a triangle
+/// (press to play) or, with `pause`, two bars (press to pause). As wide and
+/// tall as it may be; put in the button that plays, shown under the pointer
+/// ([`Element::shown_on_hover`]). Its colors are its own: it stands on a
+/// picture, not on the theme's ground.
+pub fn play_mark<M: 'static>(pause: bool) -> Element<M> {
+    drawing(move |scene, _, r: Rect, _t: &Theme| {
+        let shade = |a: u8| Color { r: 0, g: 0, b: 0, a };
+        let ink = Color { r: 255, g: 255, b: 255, a: 232 };
+        scene.fill(r, shade(46));
+        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        scene.fill_rounded(Rect::new(cx - 44.0, cy - 44.0, 88.0, 88.0), 44.0, shade(89));
+        if pause {
+            scene.fill_rounded(Rect::new(cx - 14.0, cy - 16.0, 10.0, 32.0), 2.0, ink);
+            scene.fill_rounded(Rect::new(cx + 4.0, cy - 16.0, 10.0, 32.0), 2.0, ink);
+        } else {
+            // The triangle, 27 wide and 32 tall, nudged right as the eye expects.
+            for k in 0..32 {
+                let t = 1.0 - ((k as f32 + 0.5) - 16.0).abs() / 16.0;
+                scene.fill(Rect::new(cx - 13.5 + 3.5, cy - 16.0 + k as f32, 27.0 * t, 1.05), ink);
+            }
+        }
+    })
+    .width(Length::FILL)
+    .height(Length::FILL)
 }
 
 /// A tool: its icon in a square button, named for the screen reader and the

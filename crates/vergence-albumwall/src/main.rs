@@ -2445,7 +2445,7 @@ impl Program for AlbumWall {
         if let Some(client) = MPRIS_CLIENT.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let (tx, rx) = std::sync::mpsc::channel();
             let w = waker.clone();
-            self.mpris = Some(mpris::Service::start(client, tx, move || w.wake()));
+            self.mpris = Some(mpris::Service::start(mpris::WHO, client, tx, move || w.wake()));
             self.mpris_cmds = Some(rx);
         }
         self.waker = Some(waker);

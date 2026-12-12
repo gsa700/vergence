@@ -1,0 +1,348 @@
+//! The helper's confinement. GStreamer cannot run under the strict filter
+//! the picture, PDF and Hymie helpers have (no file system, no new
+//! descriptor): it loads its plugins as it meets formats, talks to the sound
+//! server, and keeps a registry of its plugins. So the helper shuts off what
+//! a decoder gone wrong would want instead:
+//!
+//! - **The person's files** (Linux: Landlock, the kernel's own, by three
+//!   system calls): the helper may read the system (/usr, /etc and the
+//!   like), use devices and its runtime directory, and write GStreamer's
+//!   registry cache; nothing else under the home, /tmp, or any mounted
+//!   drive can be opened. The file it plays was opened by the program and
+//!   handed over as a descriptor, so it needs no path. [`files`], before
+//!   GStreamer starts: every thread started after inherits it.
+//! - **The network and other programs** (Linux: a seccomp filter): no
+//!   internet, netlink or packet socket, no program started, no other
+//!   process traced. [`calls`], once GStreamer has started (it may run its
+//!   plugin scanner while starting), set on every thread.
+//!
+//! A kernel without Landlock (before 5.13, or with it turned off) still
+//! plays, with the filter alone, and says so on standard error. On systems
+//! other than Linux nothing is shut off yet: a port brings its own
+//! (Capsicum cannot open plugins by path after entering; it needs their
+//! directories opened first).
+
+/// What [`files`] did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Files {
+    /// Shut off, by this Landlock version.
+    Landlock(u32),
+    /// This kernel has none.
+    None,
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::ffi::{CString, c_int, c_long, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    unsafe extern "C" {
+        fn syscall(n: c_long, ...) -> c_long;
+        fn prctl(option: c_int, a: u64, b: u64, c: u64, d: u64) -> c_int;
+        fn open(path: *const std::ffi::c_char, flags: c_int, ...) -> c_int;
+        fn close(fd: c_int) -> c_int;
+    }
+
+    // The same numbers on every processor (they came after the tables were unified).
+    const SYS_LANDLOCK_CREATE_RULESET: c_long = 444;
+    const SYS_LANDLOCK_ADD_RULE: c_long = 445;
+    const SYS_LANDLOCK_RESTRICT_SELF: c_long = 446;
+    const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
+    const LANDLOCK_RULE_PATH_BENEATH: c_int = 1;
+    const PR_SET_NO_NEW_PRIVS: c_int = 38;
+    const O_PATH: c_int = 0o10000000;
+    const O_CLOEXEC: c_int = 0o2000000;
+
+    // Landlock's rights over files (linux/landlock.h).
+    const EXECUTE: u64 = 1 << 0;
+    const WRITE_FILE: u64 = 1 << 1;
+    const READ_FILE: u64 = 1 << 2;
+    const READ_DIR: u64 = 1 << 3;
+    const REMOVE_FILE: u64 = 1 << 5;
+    const MAKE_REG: u64 = 1 << 8;
+    /// Every right of the first version: all are refused where no rule gives them.
+    const ALL_V1: u64 = (1 << 13) - 1;
+    const REFER: u64 = 1 << 13;
+    const TRUNCATE: u64 = 1 << 14;
+    /// Version 4's rights over the network: TCP bound or connected.
+    const NET_TCP: u64 = 0b11;
+
+    #[repr(C)]
+    struct RulesetAttr {
+        handled_access_fs: u64,
+        handled_access_net: u64,
+    }
+
+    #[repr(C, packed)]
+    struct PathBeneathAttr {
+        allowed_access: u64,
+        parent_fd: c_int,
+    }
+
+    /// What the helper may do, and where: read and run the system; use
+    /// devices; read, write and make files in its runtime directory and
+    /// GStreamer's own cache; read the person's fonts (subtitles), sound
+    /// settings and own plugins.
+    fn rules(home: Option<PathBuf>, runtime: Option<PathBuf>, cache: Option<PathBuf>) -> Vec<(PathBuf, u64)> {
+        let read = READ_FILE | READ_DIR;
+        let write = read | WRITE_FILE | MAKE_REG | REMOVE_FILE | TRUNCATE;
+        let mut out: Vec<(PathBuf, u64)> = Vec::new();
+        for system in
+            ["/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/opt", "/etc", "/var/cache", "/var/lib", "/nix"]
+        {
+            out.push((system.into(), read | EXECUTE));
+        }
+        for told in ["/proc", "/sys", "/run"] {
+            out.push((told.into(), read));
+        }
+        out.push(("/dev".into(), read | WRITE_FILE));
+        out.push(("/dev/shm".into(), write));
+        if let Some(r) = runtime {
+            out.push((r, write));
+        }
+        let cache = cache.or_else(|| home.as_ref().map(|h| h.join(".cache")));
+        if let Some(c) = &cache {
+            out.push((c.join("gstreamer-1.0"), write));
+            out.push((c.join("fontconfig"), read));
+        }
+        if let Some(h) = &home {
+            for (theirs, rights) in [
+                (".local/share/gstreamer-1.0", read | EXECUTE),
+                (".local/share/fonts", read),
+                (".fonts", read),
+                (".config/fontconfig", read),
+                (".config/pulse", read),
+                (".config/pipewire", read),
+            ] {
+                out.push((h.join(theirs), rights));
+            }
+        }
+        out
+    }
+
+    pub fn files() -> Result<super::Files, String> {
+        // SAFETY: asks only for the version; no ruleset is made.
+        let version = unsafe {
+            syscall(SYS_LANDLOCK_CREATE_RULESET, std::ptr::null::<c_void>(), 0usize, LANDLOCK_CREATE_RULESET_VERSION)
+        };
+        if version < 1 {
+            return Ok(super::Files::None);
+        }
+        let mut handled = ALL_V1;
+        if version >= 2 {
+            handled |= REFER;
+        }
+        if version >= 3 {
+            handled |= TRUNCATE;
+        }
+        let attr =
+            RulesetAttr { handled_access_fs: handled, handled_access_net: if version >= 4 { NET_TCP } else { 0 } };
+        // The first three versions know only the first field.
+        let size = if version >= 4 { std::mem::size_of::<RulesetAttr>() } else { 8 };
+        // SAFETY: a valid attribute of the size said; the result is checked.
+        let ruleset = unsafe { syscall(SYS_LANDLOCK_CREATE_RULESET, &attr as *const RulesetAttr, size, 0u32) } as c_int;
+        if ruleset < 0 {
+            return Err(format!("Landlock's rules could not be made: {}", std::io::Error::last_os_error()));
+        }
+        // The cache is made first if it is not there: a rule needs a place.
+        let env = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
+        let (home, cache) = (env("HOME"), env("XDG_CACHE_HOME"));
+        if let Some(c) = cache.clone().or_else(|| home.as_ref().map(|h| h.join(".cache"))) {
+            let _ = std::fs::create_dir_all(c.join("gstreamer-1.0"));
+        }
+        for (path, rights) in rules(home, env("XDG_RUNTIME_DIR"), cache) {
+            add(ruleset, &path, rights & handled);
+        }
+        // SAFETY: plain numbers; then the ruleset made above, closed after.
+        let ok = unsafe {
+            prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset, 0u32) == 0
+        };
+        let why = std::io::Error::last_os_error();
+        // SAFETY: our descriptor, not used again.
+        unsafe { close(ruleset) };
+        if ok {
+            Ok(super::Files::Landlock(version as u32))
+        } else {
+            Err(format!("Landlock could not be entered: {why}"))
+        }
+    }
+
+    /// One rule; a place that is not there needs none.
+    fn add(ruleset: c_int, path: &Path, rights: u64) {
+        let Ok(c) = CString::new(path.as_os_str().as_bytes()) else { return };
+        // SAFETY: a C string; the descriptor, if any, is closed below.
+        let fd = unsafe { open(c.as_ptr(), O_PATH | O_CLOEXEC) };
+        if fd < 0 {
+            return;
+        }
+        let rule = PathBeneathAttr { allowed_access: rights, parent_fd: fd };
+        // SAFETY: a valid rule for a live ruleset and place.
+        unsafe {
+            syscall(SYS_LANDLOCK_ADD_RULE, ruleset, LANDLOCK_RULE_PATH_BENEATH, &rule as *const PathBeneathAttr, 0u32);
+            close(fd);
+        }
+    }
+
+    // The seccomp filter: classic BPF over the call's number and first argument.
+    #[repr(C)]
+    struct Filter {
+        code: u16,
+        jt: u8,
+        jf: u8,
+        k: u32,
+    }
+
+    #[repr(C)]
+    struct Program {
+        len: u16,
+        filter: *const Filter,
+    }
+
+    const LOAD: u16 = 0x20; // BPF_LD | BPF_W | BPF_ABS
+    const JEQ: u16 = 0x15; // BPF_JMP | BPF_JEQ | BPF_K
+    const JGE: u16 = 0x35; // BPF_JMP | BPF_JGE | BPF_K
+    const RET: u16 = 0x06; // BPF_RET | BPF_K
+    const ALLOW: u32 = 0x7fff_0000;
+    const KILL: u32 = 0x8000_0000;
+    /// Refused with "operation not permitted" (EPERM).
+    const REFUSE: u32 = 0x0005_0000 | 1;
+    // Where things are in the call's data (struct seccomp_data), little-endian.
+    const NR: u32 = 0;
+    const ARCH: u32 = 4;
+    const ARG0: u32 = 16;
+
+    #[cfg(target_arch = "x86_64")]
+    mod nr {
+        pub const ARCH: u32 = 0xc000_003e;
+        pub const SOCKET: u32 = 41;
+        pub const EXECVE: u32 = 59;
+        pub const EXECVEAT: u32 = 322;
+        pub const PTRACE: u32 = 101;
+        pub const SECCOMP: i64 = 317;
+    }
+    #[cfg(target_arch = "aarch64")]
+    mod nr {
+        pub const ARCH: u32 = 0xc000_00b7;
+        pub const SOCKET: u32 = 198;
+        pub const EXECVE: u32 = 221;
+        pub const EXECVEAT: u32 = 281;
+        pub const PTRACE: u32 = 117;
+        pub const SECCOMP: i64 = 277;
+    }
+
+    /// The socket families refused: IPv4, IPv6, netlink, packet.
+    const FAMILIES: [u32; 4] = [2, 10, 16, 17];
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn program() -> Vec<Filter> {
+        let f = |code, jt, jf, k| Filter { code, jt, jf, k };
+        let mut p = vec![
+            // Another processor's calls (a 32-bit call on a 64-bit kernel) are not ours.
+            f(LOAD, 0, 0, ARCH),
+            f(JEQ, 1, 0, nr::ARCH),
+            f(RET, 0, 0, KILL),
+            f(LOAD, 0, 0, NR),
+            // The x32 calls (numbers from 0x40000000) would pass the checks below.
+            f(JGE, 0, 1, 0x4000_0000),
+            f(RET, 0, 0, REFUSE),
+        ];
+        for call in [nr::EXECVE, nr::EXECVEAT, nr::PTRACE] {
+            p.push(f(JEQ, 0, 1, call));
+            p.push(f(RET, 0, 0, REFUSE));
+        }
+        // socket(family, ...): refused for the families above.
+        p.push(f(JEQ, 1, 0, nr::SOCKET));
+        p.push(f(RET, 0, 0, ALLOW));
+        p.push(f(LOAD, 0, 0, ARG0));
+        for family in FAMILIES {
+            p.push(f(JEQ, 0, 1, family));
+            p.push(f(RET, 0, 0, REFUSE));
+        }
+        p.push(f(RET, 0, 0, ALLOW));
+        p
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub fn calls() -> Result<(), String> {
+        const SECCOMP_SET_MODE_FILTER: u32 = 1;
+        const SECCOMP_FILTER_FLAG_TSYNC: u32 = 1;
+        let filter = program();
+        let prog = Program { len: filter.len() as u16, filter: filter.as_ptr() };
+        // SAFETY: plain numbers; then a valid program that lives through
+        // the call (the kernel copies it), set on every thread.
+        let ok = unsafe {
+            prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                && syscall(nr::SECCOMP, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog as *const Program)
+                    == 0
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("the system call filter could not be set: {}", std::io::Error::last_os_error()))
+        }
+    }
+
+    /// A processor the filter is not written for: nothing set (said by the caller).
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub fn calls() -> Result<(), String> {
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn nothing_of_the_persons_but_what_gstreamer_keeps() {
+            let all = rules(Some("/home/a".into()), Some("/run/user/1000".into()), None);
+            let of = |p: &str| all.iter().find(|(q, _)| q == Path::new(p)).map(|(_, r)| *r);
+            assert_eq!(of("/home/a"), None, "the home itself is never opened");
+            assert_eq!(of("/tmp"), None);
+            let cache = of("/home/a/.cache/gstreamer-1.0").expect("the registry cache");
+            assert!(cache & WRITE_FILE != 0 && cache & MAKE_REG != 0);
+            assert_eq!(of("/usr").map(|r| r & WRITE_FILE), Some(0), "the system is read, never written");
+            assert!(of("/usr").is_some_and(|r| r & EXECUTE != 0), "plugins are loaded from it");
+            assert!(of("/run/user/1000").is_some_and(|r| r & WRITE_FILE != 0));
+            // Every rule under the home is one of the few named, none writable but the cache.
+            for (p, r) in all.iter().filter(|(p, _)| p.starts_with("/home/a")) {
+                let cache = p.ends_with(".cache/gstreamer-1.0");
+                assert_eq!(r & WRITE_FILE != 0, cache, "{}", p.display());
+            }
+            // With the caches elsewhere, the registry follows.
+            let moved = rules(Some("/home/a".into()), None, Some("/var/tmp/c".into()));
+            assert!(moved.iter().any(|(p, _)| p == Path::new("/var/tmp/c/gstreamer-1.0")));
+        }
+
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[test]
+        fn the_filter_is_well_formed() {
+            let p = program();
+            // Every jump lands inside the program, and it ends by answering.
+            for (i, f) in p.iter().enumerate() {
+                if f.code == JEQ || f.code == JGE {
+                    assert!(i + 1 + (f.jt.max(f.jf) as usize) < p.len(), "jump {i}");
+                }
+            }
+            assert_eq!(p.last().map(|f| (f.code, f.k)), Some((RET, ALLOW)));
+            assert_eq!(p.iter().filter(|f| f.code == RET && f.k == REFUSE).count(), 1 + 3 + FAMILIES.len());
+        }
+    }
+}
+
+/// Shuts the person's files off (see the top of this file). Before
+/// GStreamer is loaded, while the helper has one thread.
+pub fn files() -> Result<Files, String> {
+    #[cfg(target_os = "linux")]
+    return linux::files();
+    #[cfg(not(target_os = "linux"))]
+    Ok(Files::None)
+}
+
+/// Shuts the network and other programs off. Once GStreamer has started.
+pub fn calls() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return linux::calls();
+    #[cfg(not(target_os = "linux"))]
+    Ok(())
+}

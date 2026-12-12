@@ -116,6 +116,9 @@ pub(crate) enum What<M> {
     Web {
         view: crate::web::WebView,
     },
+    Region {
+        region: crate::region::Region,
+    },
     Area {
         doc: crate::textarea::TextDoc,
         on_change: Option<M>,
@@ -362,9 +365,11 @@ impl Layout<'_> {
                 let after = after.as_ref().map(|a| (a.0 / cols.max(1), a.1));
                 Size { w: avail, h: grid_rows(*count, cols, cell_h, gap.1, after).1 }
             }
-            Kind::Picture { .. } | Kind::Drawing { .. } | Kind::Web { .. } | Kind::Area { .. } => {
-                Size { w: 0.0, h: 0.0 }
-            }
+            Kind::Picture { .. }
+            | Kind::Drawing { .. }
+            | Kind::Web { .. }
+            | Kind::Region { .. }
+            | Kind::Area { .. } => Size { w: 0.0, h: 0.0 },
         };
         Size {
             w: clamp_w(
@@ -687,6 +692,7 @@ impl Layout<'_> {
             Kind::Picture { image, fit, radius, opacity } => push(out, What::Picture { image, fit, radius, opacity }),
             Kind::Drawing { draw, on_touch, cursor } => push(out, What::Drawing { draw, on_touch, cursor }),
             Kind::Web { view } => push(out, What::Web { view }),
+            Kind::Region { region } => push(out, What::Region { region }),
             Kind::Area { doc, on_change, autofocus } => push(out, What::Area { doc, on_change, autofocus }),
             Kind::Grid { count, fit, gap, build, after } => {
                 push(out, What::Group);
