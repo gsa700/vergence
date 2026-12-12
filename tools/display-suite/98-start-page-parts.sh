@@ -8,7 +8,7 @@ scenario() {
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     marks=$home/.local/share/vergence/web/bookmarks
     state=$home/.local/state/vergence
     prefs=$state/navigate-prefs
@@ -115,7 +115,7 @@ print(*(sum(p[i] for p in px) // len(px) for i in range(3)))"
     }
     set -- $(top_color "$OUT/wide.png") 0 0 0
     check "$(yes_if "[ $3 -ge $1 ]")" "no wallpaper told: the page's top in the accent's tone ($1 $2 $3)"
-    cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
+    cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     printf '%s\n\n[wallpaper]\ncolor = "#b02020"\nimage = ""\n' "$kept" >"$cfg"
     sleep 3.5

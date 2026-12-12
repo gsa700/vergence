@@ -3,7 +3,7 @@
 # once, heavier at Full and lighter at Light than at Standard, with no
 # restart; and Settings shows the choice.
 scenario() {
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     weight() { # weight <word>: desktop.toml's [appearance] says so, all else kept

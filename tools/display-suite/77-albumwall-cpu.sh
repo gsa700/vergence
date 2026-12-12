@@ -35,7 +35,7 @@ for n in range(1, 13):
         ("TRACKNUMBER", n)]))
 PY
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     mkdir -p "$home/.config/vergence/albumwall"
     printf '# AlbumWall for Vergence: its libraries\ncurrent\t0\nfolder\tCpu\t%s\n' "$music" \
         > "$home/.config/vergence/albumwall/libraries"
@@ -60,7 +60,7 @@ PY
     sleep 1
     two=$(picture AlbumWall meters-2)
     sleep 1
-    pid=$(pgrep -n -x vergence-albumw)
+    pid=$(spgrep -x vergence-albumw | tail -1)
     ticks() { awk '{print $14 + $15}' "/proc/$pid/stat"; }
     hz=$(getconf CLK_TCK)
     layouts() { grep -c 'button "Pause"' "$OUT/trees.txt"; }

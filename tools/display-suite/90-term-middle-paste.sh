@@ -5,7 +5,7 @@
 # Return runs it: the word is a shell function that writes a file.
 scenario() {
     headless "1920x1080 531x299@60" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rc=$home/vg-paste-rc
     rm -f "$OUT/pasted.txt"
     printf '%s\n' "PS1='$ '" \

@@ -28,7 +28,7 @@ scenario() {
     vctl focus "$w" >/dev/null; vctl key ctrl+w >/dev/null 2>&1; sleep 0.3
     vctl action close >/dev/null 2>&1; sleep 1.5
     if vctl windows | grep -q '"vergence-remote-viewer"'; then
-        pkill -f vergence-remote-viewer; sleep 1.5
+        spkill -f vergence-remote-viewer; sleep 1.5
     fi
     check "$(yes_if "[ -z \"\$(vctl remote list)\" ] && ! vctl tiles | grep -q 'viewing this computer'")" "the viewer gone: no view, no tile"
 }

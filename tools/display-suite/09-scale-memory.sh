@@ -7,7 +7,7 @@ scenario() {
     pattern W --size 420 260 || check 0 "window opens"
     move W 300 200
     before=$(win_geo W)
-    pkill -x testpattern
+    spkill -x testpattern
     sleep 1
     vctl scale MEM-1 2 >/dev/null
     sleep 1.5

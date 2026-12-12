@@ -9,7 +9,7 @@
 scenario() {
     [ -x /usr/bin/vergence-calc ] || { echo "  skip no installed vergence-calc"; return; }
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    log=$HOME/.cache/vergence-headless/server.log
+    log=$HEADLESS/server.log
     for app in vergence-calc vergence-term; do
         [ -x "/usr/bin/$app" ] || continue
         vctl spawn "/usr/bin/$app" >/dev/null

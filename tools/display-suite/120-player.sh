@@ -16,7 +16,7 @@ scenario() {
         gst-inspect-1.0 --exists "$e" || { echo "  skip GStreamer has no $e"; return; }
     done
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -f "$home/.local/state/vergence/player-session" "$home/.local/state/vergence/player-places" \
         "$home/.local/state/vergence/files-session"
     d=$OUT/media
@@ -42,9 +42,9 @@ scenario() {
     # a player in the session on the monitors has helpers of its own), the
     # dead ones not yet collected left out.
     helpers() {
-        for p in $(pgrep -x vergence-play); do
+        for p in $(spgrep -x vergence-play); do
             [ "$(ps -o stat= -p "$p" | cut -c1)" = Z ] && continue
-            tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "XDG_RUNTIME_DIR=$HOME/.cache/vergence-headless/run" && echo "$p"
+            tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "XDG_RUNTIME_DIR=$HEADLESS/run" && echo "$p"
         done | wc -l
     }
 

@@ -27,7 +27,7 @@ EOF
     # a link runs the program by its real path); never by name alone, which
     # would find the session on the monitors' own web service.
     real=$(cd "$TARGET" 2>/dev/null && pwd -P)
-    service() { pgrep -f "$TARGET/vergence-web\$" >/dev/null || pgrep -f "$real/vergence-web\$" >/dev/null; }
+    service() { spgrep -f "$TARGET/vergence-web\$" >/dev/null || spgrep -f "$real/vergence-web\$" >/dev/null; }
     mean() {
         python3 -c "
 import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region

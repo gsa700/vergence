@@ -71,7 +71,7 @@ scenario() {
     vctl press right >/dev/null; vctl release right >/dev/null; sleep 1.2
     shot MEM-1 row-menu >/dev/null
     # The menu is the server's (not in the app's tree): its log says so.
-    check "$(yes_if "grep -q 'right-click menu: 11 lines' '$HOME/.cache/vergence-headless/server.log'")" "a row's right click opens its menu (11 lines)"
+    check "$(yes_if "grep -q 'right-click menu: 11 lines' '$HEADLESS/server.log'")" "a row's right click opens its menu (11 lines)"
     # Its first line, Quit, just below and right of the click: asked in the
     # pane, which opens for it; answered, the process ends.
     vctl pointer $(( $1 + $3 / 3 + 40 )) $(( $2 + $4 / 2 + 20 )) >/dev/null; sleep 0.3

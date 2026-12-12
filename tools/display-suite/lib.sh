@@ -5,6 +5,32 @@
 
 vctl() { sh "$ROOT/tools/vctl" "$@"; }
 
+# This scenario's session's folder (run.sh gives each worker its own, so
+# scenarios run side by side), and the throwaway HOME in it.
+HEADLESS=${VERGENCE_HEADLESS_DIR:-$HEADLESS}
+HEADLESS_HOME=$HEADLESS/home
+export VERGENCE_HEADLESS_DIR=$HEADLESS
+
+# Processes of this scenario's session alone, found as pgrep finds them
+# (spgrep -x name, spgrep -f pattern): another worker's session runs the
+# same programs. Its runtime directory in their environment tells them.
+# True if any. spkill stops those (by pid: never another session's).
+spgrep() {
+    found=1
+    for p in $(pgrep "$@"); do
+        if [ -r "/proc/$p/environ" ]; then
+            tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null
+        else
+            procstat -e "$p" 2>/dev/null | tr ' ' '\n'
+        fi | grep -qx "XDG_RUNTIME_DIR=$HEADLESS/run" && { echo "$p"; found=0; }
+    done
+    return $found
+}
+spkill() { for p in $(spgrep "$@"); do kill "$p" 2>/dev/null; done; }
+
+# A free TCP port on this machine, for a scenario's own server.
+free_port() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+
 # Start this scenario's session with its screens ("WxH MMxMM@HZ" each).
 headless() {
     "$ROOT/tools/vergence-headless" stop >/dev/null 2>&1
@@ -13,17 +39,17 @@ headless() {
     shift "$n"
     # Vergence Remote is off by default (Privacy > Remote): on for the suite,
     # whatever an earlier scenario left in the throwaway profile.
-    cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
+    cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     mkdir -p "$(dirname "$cfg")"
     grep -q '^\[remote\]' "$cfg" 2>/dev/null || printf '\n[remote]\nenabled = true\n' >> "$cfg"
     # Protection off, its lists and filters gone, whatever an earlier scenario
     # left: a web view must never start fetching the real lists in a test.
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/protection" "$home/.config/vergence/protection-filters" \
         "$home/.local/share/vergence/web/lists" "$home/.local/share/vergence/web/filters"
     VERGENCE_SERVER="$TARGET/vergence-server" "$ROOT/tools/vergence-headless" start "$@" >/dev/null || return 1
     eval "$("$ROOT/tools/vergence-headless" env)"
-    SHOTS=$HOME/.cache/vergence-headless/home/.cache/vergence-lab/shots
+    SHOTS=$HEADLESS_HOME/.cache/vergence-lab/shots
     mkdir -p "$SHOTS"
 }
 

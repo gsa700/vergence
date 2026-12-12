@@ -12,7 +12,7 @@ scenario() {
     for e in vp9enc opusenc webmmux; do
         gst-inspect-1.0 --exists "$e" || { echo "  skip GStreamer has no $e (gst-plugins-good1)"; return; }
     done
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/protection" "$home/.local/share/vergence/web" "$home/.local/state/vergence/navigate-tabs"
     site=$OUT/site
     mkdir -p "$site"

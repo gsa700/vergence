@@ -9,7 +9,7 @@ scenario() {
         return
     fi
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     web=$home/.local/share/vergence/web
     rm -rf "$web/cookies.sqlite" "$home/.config/vergence/protection" "$home/.local/state/vergence/navigate-tabs"
     site=$OUT/site
@@ -37,7 +37,7 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl spawn "env VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser $url" >/dev/null
     check "$(yes_if 'titled "cookie=no stored=no — Navigate"')" "a first visit: no cookie yet ($(nav_title))"
     sleep 1
-    svc=$(pgrep -n -x vergence-web)
+    svc=$(spgrep -x vergence-web | tail -1)
     check "$(yes_if '[ -n "$svc" ]')" "the web service running ($svc)"
     # Closed by the person, and the web service gone after its linger.
     vctl focus "$(nav_line | cut -d' ' -f1)" >/dev/null; sleep 0.3

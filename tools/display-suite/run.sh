@@ -35,7 +35,7 @@ mkdir -p "$BASE"
 # vergence-headless gives its programs): vergence-remote run here must find
 # the test session alone, not a real monitorless session the person left
 # running (it looks in that place always).
-export VERGENCE_MONITORLESS_DIR=$HOME/.cache/vergence-headless/monitorless
+export VERGENCE_MONITORLESS_DIR=$HEADLESS/monitorless
 # Vergence Remote asks at the desk for a connection that did not come
 # through SSH; the suite's sessions have no desk, so they let local ones in
 # (honored only by sessions started without monitors).
@@ -66,7 +66,7 @@ for f in $list; do
     ) >"$OUT/log.txt" 2>&1
     status=$?
     "$ROOT/tools/vergence-headless" stop >/dev/null 2>&1
-    cp "$HOME/.cache/vergence-headless/server.log" "$OUT/server.log" 2>/dev/null
+    cp "$HEADLESS/server.log" "$OUT/server.log" 2>/dev/null
     took=$(($(date +%s) - started))
     if [ $status -eq 0 ]; then
         echo "PASS $name (${took}s)"

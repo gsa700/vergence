@@ -4,7 +4,7 @@
 # was; typing in Edit moves the point to the caret.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    rm -rf "$HOME/.cache/vergence-headless/home/.local/state/vergence/edit"
+    rm -rf "$HEADLESS_HOME/.local/state/vergence/edit"
     pattern A --size 900 600 || check 0 "the test pattern opens"
     move A 300 200
     # The pointer out of the way: drawn, it is magnified too.
