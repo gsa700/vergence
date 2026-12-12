@@ -16,6 +16,7 @@ vergence-widgets.workspace = true
 vergence-scene.workspace = true
 vergence-decode.workspace = true
 vergence-types.workspace = true
+vergence-thumbs.workspace = true
 png = "0.18"
 
 [[bin]]

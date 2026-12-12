@@ -2241,6 +2241,7 @@ dependencies = [
  "vergence-config",
  "vergence-decode",
  "vergence-scene",
+ "vergence-thumbs",
  "vergence-types",
  "vergence-ui",
  "vergence-widgets",

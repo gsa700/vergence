@@ -45,7 +45,7 @@ use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::transport::{Mark, transport};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Touch, Waker, Window, button, column, drawing,
-    label, panel, row, rule, space, stack,
+    label, panel, picture, row, rule, scroll, space, stack,
 };
 
 const APP_ID: &str = "vergence-closeup";
@@ -65,6 +65,8 @@ const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 /// The band at each side of the picture where its arrows are: the pointer
 /// resting there keeps them.
 const SIDE: f32 = 96.0;
+/// A thumbnail of the strip: this tall.
+const THUMB: f32 = 64.0;
 /// An arrow over the picture: a round button this far across.
 const ARROW: f32 = 40.0;
 
@@ -83,6 +85,7 @@ mod cmd {
     pub const CROP: u32 = 15;
     pub const SAVE: u32 = 16;
     pub const FULLSCREEN: u32 = 17;
+    pub const THUMBNAILS: u32 = 18;
     pub const SETTINGS: u32 = 40;
     pub const ABOUT: u32 = 41;
 }
@@ -342,6 +345,14 @@ struct Viewer {
     desktop: String,
     stamp: Option<vergence_config::Stamp>,
     waker: Option<Waker>,
+    /// The strip's thumbnails, made apart (from when the window can be
+    /// woken), how many were made when last looked, and each picture's
+    /// file time when its thumbnail was first asked for.
+    thumbs: Option<vergence_thumbs::Thumbnailer>,
+    thumbs_made: usize,
+    thumb_stamps: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<SystemTime>>>,
+    /// View > Thumbnails turned off: no strip for this window.
+    strip_off: bool,
     scale: f32,
     /// The picture's place as last drawn, and the pointer in it.
     area: Rc<Cell<Rect>>,
@@ -456,6 +467,8 @@ enum Msg {
     Touch(Touch),
     /// A command from the toolbar.
     Run(u32),
+    /// A thumbnail of the strip pressed: the set's picture at that place.
+    Go(usize),
     OpenWith,
     /// The part dragged out kept.
     Crop,
@@ -476,6 +489,10 @@ impl Viewer {
             desktop,
             stamp,
             waker: None,
+            thumbs: None,
+            thumbs_made: 0,
+            thumb_stamps: Default::default(),
+            strip_off: false,
             scale: 1.0,
             area: Rc::new(Cell::new(Rect::new(0.0, 0.0, 1.0, 1.0))),
             pointer: Rc::new(Cell::new((0.0, 0.0))),
@@ -822,6 +839,7 @@ impl Viewer {
         match id {
             cmd::OPEN => self.open_dialog(window),
             cmd::CLOSE_TAB => window.close(),
+            cmd::THUMBNAILS => self.strip_off = !self.strip_off,
             cmd::ZOOM_IN => {
                 if let Some(z) = self.zoom_now() {
                     self.zoom_to(z * 1.25, None);
@@ -1037,6 +1055,60 @@ impl Viewer {
         Some(stack(vec![sides]).width(Length::FILL).height(Length::FILL).opacity(opacity))
     }
 
+    /// A picture's thumbnail for the strip, if made; asked for if not.
+    fn thumb(&self, p: &Path) -> Option<Arc<Image>> {
+        let thumbs = self.thumbs.as_ref()?;
+        let stamp = *self.thumb_stamps.borrow_mut().entry(p.to_path_buf()).or_insert_with(|| time_of(p));
+        match thumbs.get(p, stamp) {
+            Some(made) => made,
+            None => {
+                thumbs.want(p, stamp);
+                None
+            }
+        }
+    }
+
+    /// The strip along the window's foot, for pictures opened as several
+    /// (a selection, a folder): each one's thumbnail, the one shown marked
+    /// and kept in sight, one pressed shown. None for a picture opened
+    /// alone, in the whole screen, or with View > Thumbnails off.
+    fn strip(&self, t: &Theme) -> Option<Element<Msg>> {
+        let set = self.set.as_ref().filter(|s| s.several() && s.len() > 1)?;
+        if self.strip_off || self.fullscreen {
+            return None;
+        }
+        let at = set.place();
+        let ground = Color { a: 28, ..t.text };
+        let thumbs = set
+            .files()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                // As wide as the picture's shape asks, within reason for a
+                // panorama or a tall scan; a square until it is made.
+                let (w, inner): (f32, Element<Msg>) = match self.thumb(p) {
+                    Some(img) => {
+                        let w = (THUMB * img.width as f32 / img.height.max(1) as f32).clamp(THUMB / 2.0, THUMB * 2.0);
+                        (w, picture(img).width(Length::Fixed(w)).height(Length::Fixed(THUMB)))
+                    }
+                    None => (THUMB, space().width(Length::Fixed(THUMB)).height(Length::Fixed(THUMB))),
+                };
+                let edge = (i == at).then_some((t.accent, 2.0));
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let b = button(inner)
+                    .look(ButtonLook::Custom { fill: Some(ground), edge, radius: 4.0 })
+                    .padding(3.0)
+                    .on_press(Msg::Go(i))
+                    .name(name)
+                    .key(i as u64)
+                    .width(Length::Fixed(w + 6.0))
+                    .height(Length::Fixed(THUMB + 6.0));
+                if i == at { b.keep_in_view() } else { b }
+            })
+            .collect();
+        Some(scroll(row(thumbs).spacing(6.0).padding(Padding::all(6.0))).across().name("Thumbnails"))
+    }
+
     fn status(&self, t: &Shown, th: &Theme) -> Element<Msg> {
         let mut items: Vec<Element<Msg>> = vec![label(t.name()).size(12.0).width(Length::FILL)];
         match &t.content {
@@ -1206,8 +1278,11 @@ impl Program for Viewer {
         // The tools are the bar's where the server draws them there: the
         // picture starts under the bar. Else a toolbar of the window's own.
         let head = if vergence_ui::bar_tools() { space().height(Length::Fixed(t.top)) } else { self.toolbar(tab, t) };
-        let all =
-            vec![head, panel(body).radius(0.0).width(Length::FILL).height(Length::FILL), rule(), self.status(tab, t)];
+        let mut all = vec![head, panel(body).radius(0.0).width(Length::FILL).height(Length::FILL)];
+        if let Some(strip) = self.strip(t) {
+            all.extend([rule(), strip]);
+        }
+        all.extend([rule(), self.status(tab, t)]);
         column(all).width(Length::FILL).height(Length::FILL)
     }
 
@@ -1271,6 +1346,7 @@ impl Program for Viewer {
             }
             Msg::Touch(Touch::Leave) => self.drag = None,
             Msg::Run(c) => return self.run(c, window),
+            Msg::Go(to) => return self.leave(Then::Go(to), window),
             Msg::OpenWith => self.open_with(),
             Msg::Crop => self.crop_apply(),
         }
@@ -1373,11 +1449,33 @@ impl Program for Viewer {
         }
     }
 
+    /// Home and End with the strip showing: the set's first and last
+    /// picture, as without it. The strip is a scrolling place, and the
+    /// toolkit would take the two keys as its own ends.
+    fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
+        const HOME: u32 = 0xff50;
+        const END: u32 = 0xff57;
+        let Input::Key { sym, pressed: true, modifiers: m, .. } = input else { return None };
+        if m.ctrl || m.alt || m.shift || !matches!(*sym, HOME | END) || self.strip_off || self.fullscreen {
+            return None;
+        }
+        let set = self.set.as_ref().filter(|s| s.several() && s.len() > 1)?;
+        let to = if *sym == HOME { 0 } else { set.len() - 1 };
+        if to != set.place() {
+            self.leave(Then::Go(to), window);
+        }
+        Some(true)
+    }
+
     fn waker(&mut self, waker: Waker) {
         // The window listens for other starts' files.
         if self.waker.is_none() {
             let w = waker.clone();
             let _ = hand::listen(self.inbox.clone(), move || w.wake());
+        }
+        if self.thumbs.is_none() {
+            let w = waker.clone();
+            self.thumbs = Some(vergence_thumbs::Thumbnailer::new(move || w.wake()));
         }
         self.waker = Some(waker);
         // The picture asked for before the window could wake (the command line's).
@@ -1418,6 +1516,11 @@ impl Program for Viewer {
         // Woken by the drawing (its place changed): look again.
         let mut changed =
             self.reread() || self.shown.as_ref().is_some_and(|t| matches!(t.content, Content::Picture { .. }));
+        // A thumbnail of the strip made.
+        if let Some(made) = self.thumbs.as_ref().map(|t| t.made()).filter(|n| *n != self.thumbs_made) {
+            self.thumbs_made = made;
+            changed = true;
+        }
         let arrived: Vec<Vec<PathBuf>> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
         for paths in arrived {
             // Handed over by a start (or the Open dialog): forward, if the
@@ -1538,6 +1641,9 @@ impl Program for Viewer {
             C::role(cmd::CLOSE_TAB, Role::CloseWindow),
             C::own(cmd::OPEN_WITH, "File", "Open with its app", ""),
         ];
+        if self.set.as_ref().is_some_and(|s| s.several() && s.len() > 1) {
+            list.push(C::own(cmd::THUMBNAILS, "View", "Thumbnails", "").checked(!self.strip_off));
+        }
         if picture {
             list.extend([
                 C::role(cmd::ZOOM_IN, Role::ZoomIn).featured(),

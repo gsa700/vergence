@@ -41,6 +41,7 @@ scenario() {
     vctl spawn "$run $TARGET/vergence-closeup $d/a.jpg" >/dev/null
     check "$(yes_if "shows a.jpg '1 of 3'")" "a picture opened stands for its folder: a.jpg, 1 of 3"
     tree > "$OUT/tree-first.txt"
+    check "$(yes_if "! tree | grep -q '\"Thumbnails\"'")" "a picture opened alone: no strip of thumbnails"
     # Its tools are its title bar's, drawn by the server, not a toolbar in the window.
     vctl bar "$(win_index a.jpg)" > "$OUT/bar.txt"
     check "$(yes_if "[ \$(grep -c '^tool ' '$OUT/bar.txt') = 11 ] && ! tree | grep -q 'button \"Zoom in\"'")" "the eleven tools are in the title bar, none in the window"
@@ -58,6 +59,15 @@ scenario() {
     # Two pictures: they are the set, not their folders.
     vctl spawn "$run $TARGET/vergence-closeup $d/c.jpg $d/more/z.jpg" >/dev/null
     check "$(yes_if "shows c.jpg '1 of 2' && [ \$(closeups) = 1 ]")" "two pictures opened together are the set: c.jpg, 1 of 2"
+    # Opened as several, they have a strip of thumbnails along the foot:
+    # the one shown marked, one pressed shown.
+    thumb() { tree | sed -n "s/^ *#\\([0-9]*\\) button \"$1\" .*/\\1/p" | head -1; }
+    check "$(yes_if "tree | grep -q '\"Thumbnails\"' && [ -n \"\$(thumb c.jpg)\" ] && [ -n \"\$(thumb z.jpg)\" ]")" "opened as several: a strip with a thumbnail of each"
+    sleep 1.5
+    picture c.jpg closeup-strip >/dev/null
+    vctl act "$(win_index c.jpg)" "$(thumb z.jpg)" press >/dev/null
+    check "$(yes_if "shows z.jpg '2 of 2'")" "a thumbnail pressed: that picture"
+    key Left; shows c.jpg '1 of 2'
     key Right
     check "$(yes_if "shows z.jpg '2 of 2'")" "Right: the other of the two"
 
