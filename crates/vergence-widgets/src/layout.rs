@@ -6,8 +6,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 /// Room kept on the right of a scrolled child for the scroll bar (ui.rs
-/// draws it 6 wide, 2 in from the edge).
+/// draws it 6 wide, 2 in from the edge), or below one that scrolls sideways.
 pub(crate) const SCROLL_GUTTER: f32 = 10.0;
+
+/// The room a sideways scrolling place measures its child in: as wide as it
+/// likes (a label in it does not wrap).
+const WIDE: f32 = 1.0e6;
 
 use vergence_scene::{Color, Image, Rect};
 
@@ -98,9 +102,10 @@ pub(crate) enum What<M> {
         baseline: f32,
         step: f32,
     },
-    /// `content`: the height of what is in it.
+    /// `content`: the height of what is in it (its width, `across`).
     Scroll {
         content: f32,
+        across: bool,
     },
     Picture {
         image: Arc<Image>,
@@ -362,7 +367,20 @@ impl Layout<'_> {
                 let widest = options.iter().map(|o| self.measure.width(self.text_size, 400, o)).fold(0.0, f32::max);
                 Size { w: (widest + 2.0 * FIELD_PAD_H + CHEVRON).ceil(), h: self.field_height() }
             }
-            Kind::Scroll { child } => self.measure(child, avail),
+            Kind::Scroll { child, across: false } => self.measure(child, avail),
+            // As tall as its child, and the bar's gutter when it is wider than the room.
+            Kind::Scroll { child, across: true } => {
+                let s = self.measure(child, WIDE);
+                let w = match child.width {
+                    Length::Fixed(w) => w,
+                    _ => s.w,
+                };
+                let h = match child.height {
+                    Length::Fixed(h) => h,
+                    _ => s.h,
+                };
+                Size { w: w.min(avail), h: h + if w > avail + 0.5 { SCROLL_GUTTER } else { 0.0 } }
+            }
             Kind::Grid { count, fit, gap, after, .. } => {
                 let (cols, _, cell_h) = fit(avail);
                 let after = after.as_ref().map(|a| (a.0 / cols.max(1), a.1));
@@ -746,8 +764,33 @@ impl Layout<'_> {
                     self.arrange(*e, Rect::new(rect.x, y, rect.w, extra), Some(me), cid, out);
                 }
             }
-            Kind::Scroll { child } => {
-                push(out, What::Scroll { content: rect.h });
+            Kind::Scroll { child, across: true } => {
+                push(out, What::Scroll { content: rect.w, across: true });
+                // The child as wide as it needs (or the place, if more), at the
+                // place's height less the bar's gutter when it is wider.
+                let w = clamp_w(
+                    &child,
+                    match child.width {
+                        Length::Fixed(w) => w,
+                        Length::Shrink => self.measure(&child, WIDE).w,
+                        Length::Fill(_) => rect.w,
+                    },
+                );
+                let room = if w > rect.w + 0.5 { (rect.h - SCROLL_GUTTER).max(0.0) } else { rect.h };
+                let h = match child.height {
+                    Length::Fixed(h) => h.min(room),
+                    Length::Shrink => self.measure(&child, w).h.min(room),
+                    Length::Fill(_) => room,
+                };
+                let content = w.max(rect.w);
+                let cid = child_id(id, 0, child.key);
+                self.arrange(*child, Rect::new(rect.x, rect.y, content, h), Some(me), cid, out);
+                if let What::Scroll { content: c, .. } = &mut out[me].what {
+                    *c = content;
+                }
+            }
+            Kind::Scroll { child, across: false } => {
+                push(out, What::Scroll { content: rect.h, across: false });
                 // What is worth building of a grid inside: what shows and a
                 // screen either side (scrolled further, it is laid out again).
                 let offset = self.offsets.get(&id).copied().unwrap_or(0.0).max(0.0);
@@ -779,7 +822,7 @@ impl Layout<'_> {
                 let h = natural.max(rect.h);
                 let cid = child_id(id, 0, child.key);
                 self.arrange(*child, Rect::new(rect.x, rect.y, w, h), Some(me), cid, out);
-                if let What::Scroll { content } = &mut out[me].what {
+                if let What::Scroll { content, .. } = &mut out[me].what {
                     *content = h;
                 }
                 if self.grid_seen {
