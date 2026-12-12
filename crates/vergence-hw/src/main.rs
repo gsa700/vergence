@@ -34,6 +34,9 @@ use vergence_widgets::{
 const APP_ID: &str = "vergence-hw";
 /// Samples kept for the charts: a minute.
 const SLOTS: usize = 60;
+/// How long after a reading the next may be: a little under the second the
+/// reading threads sleep, so a wake a little early is not missed.
+const SAMPLE_EVERY: Duration = Duration::from_millis(900);
 /// A thread's graph in the core grid, in points, and the gaps that show the
 /// chip's shape: threads of one core close, cores of a cluster further.
 const GRAPH_W: f32 = 46.0;
@@ -247,6 +250,8 @@ struct Hardware {
     gpus: Vec<vergence_power::Gpu>,
     power: vergence_power::Power,
     tick: u64,
+    /// When the last reading was made ([`SAMPLE_EVERY`]).
+    sampled: std::cell::Cell<Option<std::time::Instant>>,
     desktop: String,
     /// The processes, read once a second on a thread of their own.
     procs_in: Arc<Mutex<Option<Vec<vergence_sysinfo::procs::Process>>>>,
@@ -328,6 +333,7 @@ impl Hardware {
             gpus: Vec::new(),
             power: Default::default(),
             tick: 0,
+            sampled: std::cell::Cell::new(None),
             desktop,
             procs_in: Arc::new(Mutex::new(None)),
             procs: Vec::new(),
@@ -1518,7 +1524,14 @@ impl Program for Hardware {
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {
-        self.sample();
+        // A second's readings once a second: two threads wake the window
+        // each second (the processes, the server's GPU numbers), and a
+        // reading for each wake read the sensors twice and gave the graphs
+        // two points a second.
+        if self.sampled.get().is_none_or(|t| t.elapsed() >= SAMPLE_EVERY) {
+            self.sampled.set(Some(std::time::Instant::now()));
+            self.sample();
+        }
         if let Some(list) = self.procs_in.lock().ok().and_then(|mut o| o.take()) {
             self.procs = list;
         }

@@ -201,6 +201,18 @@ struct Shared {
     failed: Mutex<std::collections::HashSet<Key>>,
     ready: Condvar,
     wake: Box<dyn Fn() + Send + Sync>,
+    /// The Covers dropped: the workers end. Told through `ready`, so a
+    /// worker waits without a timeout and an idle program wakes for nothing.
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl Drop for Covers {
+    fn drop(&mut self) {
+        // Set under the queue's lock, so no worker misses it between its look and its wait.
+        let _q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.shared.ready.notify_all();
+    }
 }
 
 impl Covers {
@@ -219,6 +231,7 @@ impl Covers {
             failed: Mutex::default(),
             ready: Condvar::new(),
             wake: Box::new(wake),
+            closed: std::sync::atomic::AtomicBool::new(false),
         });
         for i in 0..workers {
             let (s, decode) = (shared.clone(), decode.clone());
@@ -231,14 +244,10 @@ impl Covers {
                                 break k;
                             }
                             // The program gone: nothing will ask again.
-                            if Arc::strong_count(&s) == 1 {
+                            if s.closed.load(std::sync::atomic::Ordering::SeqCst) {
                                 return;
                             }
-                            q = s
-                                .ready
-                                .wait_timeout(q, std::time::Duration::from_secs(1))
-                                .unwrap_or_else(|e| e.into_inner())
-                                .0;
+                            q = s.ready.wait(q).unwrap_or_else(|e| e.into_inner());
                         }
                     };
                     if s.lru.lock().unwrap_or_else(|e| e.into_inner()).get(&key).is_some() {

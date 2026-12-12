@@ -51,6 +51,7 @@ mod native;
 mod seen;
 pub use seen::Seen;
 pub mod touch;
+pub mod watch;
 
 use std::{
     collections::HashMap,

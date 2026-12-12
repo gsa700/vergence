@@ -43,8 +43,10 @@ const CELL_H: f32 = 100.0;
 const MARGIN: f32 = 12.0;
 /// The icon's square in its cell.
 const ICON: f32 = 56.0;
+/// The Desktop folder looked at where nothing tells of its changes
+/// (vergence_ui::watch): a network share, a system with no watcher.
 const WATCH_TIMER: u64 = 1;
-const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+const WATCH_EVERY: std::time::Duration = vergence_ui::watch::LOOK_EVERY;
 const DOUBLE: std::time::Duration = std::time::Duration::from_millis(450);
 
 /// The user's Desktop folder: the XDG user-dirs file's, else ~/Desktop.
@@ -200,6 +202,8 @@ pub struct Desktop {
     last_click: Option<(Instant, usize)>,
     mods: Modifiers,
     waker: Option<Waker>,
+    /// The Desktop folder watched (None: looked at every WATCH_EVERY).
+    watch: Option<vergence_ui::watch::Watch>,
     /// Space's preview (preview milestone 1), while it is open.
     peek: Option<crate::preview::LinkRef>,
     /// Marks decoded by workers: a picture's own, a launcher's icon.
@@ -233,6 +237,7 @@ impl Desktop {
             last_click: None,
             mods: Modifiers::default(),
             waker: None,
+            watch: None,
             peek: None,
             marks: Arc::default(),
             asked: RefCell::default(),
@@ -1357,6 +1362,11 @@ impl Program for Desktop {
 
     fn waker(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
+        // Told when the folder changes or a drive comes or goes, rather than
+        // looking on a timer: the desktop left alone wakes for nothing.
+        let w = waker.clone();
+        self.watch = vergence_ui::watch::Watch::start(std::slice::from_ref(&self.dir), move || w.wake());
+        files::wake_on_drives(waker.clone());
         waker.wake();
     }
 
@@ -1381,7 +1391,15 @@ impl Program for Desktop {
             }
         }
         self.sync_peek();
-        window.wake_after(WATCH_TIMER, WATCH_EVERY);
+        // Woken for a change told (the folder, the drives) or for the
+        // preview: either way a look costs a stat and the drive list kept.
+        if let Some(w) = &self.watch {
+            w.take_changed();
+        }
+        self.look();
+        if self.watch.is_none() {
+            window.wake_after(WATCH_TIMER, WATCH_EVERY);
+        }
         self.want_marks();
         true
     }
@@ -1391,23 +1409,7 @@ impl Program for Desktop {
             return false;
         }
         window.wake_after(WATCH_TIMER, WATCH_EVERY);
-        let now = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
-        // A drive plugged in or ejected: its icon comes or goes.
-        let all = files::mounted_disks();
-        // A drive ejected and then pulled out is forgotten (plugged in again, it shows).
-        self.ejected.retain(|p| all.contains(p));
-        let disks: Vec<String> =
-            all.iter().filter(|m| !self.ejected.contains(*m)).map(|m| format!("::volume:{}", m.display())).collect();
-        let shown: Vec<String> =
-            self.entries.iter().filter(|e| self.fixed_of(e) == Some(Fixed::Volume)).map(|e| e.name.clone()).collect();
-        let wants_volumes =
-            vergence_ui::table_value(&self.desktop_text, "[desktop]", "volumes").as_deref() != Some("false");
-        if now != self.stamp || (wants_volumes && disks != shown) {
-            self.read();
-            self.want_marks();
-            return true;
-        }
-        false
+        self.look()
     }
 
     /// Files dragged here: moved in (Ctrl copies); the desktop's own: placed where let go.
@@ -1631,6 +1633,30 @@ fn dropped_links(items: &[(String, Vec<u8>)]) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+impl Desktop {
+    /// The Desktop folder read again if it changed, and drive icons put in
+    /// or taken out; true if anything did.
+    fn look(&mut self) -> bool {
+        let now = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
+        // A drive plugged in or ejected: its icon comes or goes.
+        let all = files::mounted_disks();
+        // A drive ejected and then pulled out is forgotten (plugged in again, it shows).
+        self.ejected.retain(|p| all.contains(p));
+        let disks: Vec<String> =
+            all.iter().filter(|m| !self.ejected.contains(*m)).map(|m| format!("::volume:{}", m.display())).collect();
+        let shown: Vec<String> =
+            self.entries.iter().filter(|e| self.fixed_of(e) == Some(Fixed::Volume)).map(|e| e.name.clone()).collect();
+        let wants_volumes =
+            vergence_ui::table_value(&self.desktop_text, "[desktop]", "volumes").as_deref() != Some("false");
+        if now != self.stamp || (wants_volumes && disks != shown) {
+            self.read();
+            self.want_marks();
+            return true;
+        }
+        false
+    }
 }
 
 #[cfg(test)]
