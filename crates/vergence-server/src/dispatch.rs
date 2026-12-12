@@ -820,8 +820,11 @@ impl Server {
                     self.open_tab_menu(&w, tab, slot);
                 }
             }
+            // A middle click closes a tab, one that can be closed.
             Target::Server(Part::Tab(id, i)) if pressed && button == vergence_seat::BTN_MIDDLE => {
-                self.tab_event(id, i, |window, tab| WinEvent::TabClose { window, tab })
+                if self.input.wins.get(&id).is_some_and(|w| crate::decor::tab_closable(w, i as usize)) {
+                    self.tab_event(id, i, |window, tab| WinEvent::TabClose { window, tab })
+                }
             }
             Target::Server(Part::CloseTab(id, i)) if pressed && button == vergence_seat::BTN_LEFT => {
                 self.tab_event(id, i, |window, tab| WinEvent::TabClose { window, tab })

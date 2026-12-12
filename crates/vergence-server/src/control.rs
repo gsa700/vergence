@@ -603,6 +603,27 @@ impl Server {
                     }
                 }
             }
+            // Where each part of a window's bar is, on the screen: for a
+            // scenario to press what the server drew (title bar milestone 1).
+            "bar" => {
+                let Some(i) = args.first().and_then(|a| a.parse::<usize>().ok()) else { return "bar <i>".into() };
+                let Some(w) = self.space.elements().nth(i).cloned() else { return format!("no window {i}") };
+                let Some((at, l)) = self.bar_of(&w) else { return format!("window {i}: no bar") };
+                let (ox, oy) = (at.loc.x as f32, at.loc.y as f32);
+                let line = |name: String, r: &vergence_scene::Rect| {
+                    (r.w > 0.0).then(|| format!("{name} {} {} {} {}", ox + r.x, oy + r.y, r.w, r.h))
+                };
+                let mut out = vec![format!("bar {} {} {} {}", at.loc.x, at.loc.y, at.size.w, at.size.h)];
+                out.extend(l.buttons.iter().filter_map(|(b, r)| line(format!("button {b:?}"), r)));
+                out.extend(l.tools.iter().enumerate().filter_map(|(k, r)| line(format!("tool {k}"), r)));
+                out.extend(l.tabs.iter().enumerate().filter_map(|(k, r)| line(format!("tab {k}"), r)));
+                out.extend(
+                    l.closes.iter().enumerate().filter_map(|(k, r)| r.as_ref().and_then(|r| line(format!("close {k}"), r))),
+                );
+                out.extend(line("plus".into(), &l.plus));
+                out.extend(l.title.as_ref().and_then(|r| line("title".into(), r)));
+                out.join("\n")
+            }
             "picture" => {
                 if self.backend.is_none() {
                     return "picture: only with --drm or --headless".into();

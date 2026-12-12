@@ -35,6 +35,7 @@
 
 pub mod about;
 pub mod ask;
+pub mod barrow;
 pub mod chart;
 pub mod divider;
 pub mod edit;
@@ -57,6 +58,7 @@ pub mod words;
 use std::io;
 use std::time::Instant;
 
+pub use barrow::BarRow;
 pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
     Align, ButtonLook, Element, Fit, Length, Padding, SliderColors, Touch, Weight, button, checkbox, choice, column,
@@ -149,6 +151,13 @@ pub trait Program {
     /// The bar the server draws: its own buttons and where the title starts
     /// (`Bar::Tools`), say. None: a plain bar with the title.
     fn bar(&self) -> Option<vergence_ui::Bar> {
+        None
+    }
+
+    /// The bar as one row (title bar milestone 1): its own buttons before
+    /// and after its title, name or tabs, which the server lays out with
+    /// room to take hold of the window. Takes the place of [`Program::bar`].
+    fn bar_row(&self) -> Option<BarRow> {
         None
     }
 
@@ -497,11 +506,11 @@ impl<P: Program> vergence_ui::App for Host<P> {
     }
 
     fn tabs_by_server(&self) -> bool {
-        self.program.bar().is_some()
+        self.program.bar_row().is_some() || self.program.bar().is_some()
     }
 
     fn bar(&mut self) -> Option<vergence_ui::Bar> {
-        let bar = self.program.bar();
+        let bar = self.program.bar_row().map(BarRow::into_bar).or_else(|| self.program.bar());
         if bar.is_some() && bar != self.bar_sent {
             self.bar_sent = bar.clone();
             bar

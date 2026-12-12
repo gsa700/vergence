@@ -189,11 +189,16 @@
 //! none has to look at their times on a timer of its own to follow the look
 //! (Mind the battery). It says only that they changed; a program reads them
 //! as it did.
+//!
+//! Version 65 (title bar milestone 1): `window::Bar::Row`, one bar row the
+//! program describes: its own buttons before and after the middle (its
+//! title, its name, or its tabs), the server laying it out with room to take
+//! hold of the window. A client sends an older server `Bar::older`.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 64;
+pub const VERSION: u32 = 65;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

@@ -307,6 +307,17 @@ pub enum ToolIcon {
     Label,
 }
 
+/// A row's tabs for the layout: how many, the one in front, the first in
+/// the row when it scrolls (None: so the front one is in it), and whether a
+/// + follows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowTabs {
+    pub count: usize,
+    pub shown: usize,
+    pub first: Option<usize>,
+    pub plus: bool,
+}
+
 /// The width of a text button showing `name` (a measure from its letters,
 /// so the layout needs no fonts; the text is drawn centered in it).
 pub fn label_width(name: &str) -> f32 {
@@ -379,19 +390,54 @@ impl Layout {
         // window's buttons in the bar's middle, as in a plain bar: at the tabs'
         // height they had 9 points above and 3 below and looked low in the bar
         // (see look milestone 1).
+        Layout::scrolled_with(width, count, shown, first, true, left, right, z)
+    }
+
+    /// [`Layout::scrolled`], with the + after the tabs or not (`plus`: a row
+    /// of fixed views has none).
+    #[allow(clippy::too_many_arguments)]
+    pub fn scrolled_with(
+        width: f32,
+        count: usize,
+        shown: usize,
+        first: Option<usize>,
+        plus: bool,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+    ) -> Layout {
         let (buttons, start, end) = Layout::buttons(width, left, right, &z, ((z.bar_h - z.item_h) / 2.0).round());
+        let shape = RowTabs { count, shown, first, plus };
+        Layout::tab_row(buttons, start, end, shape, controls_on_left(left, right), z)
+    }
+
+    /// A row of `count` tabs between `start` and `end` (after the window's
+    /// buttons and the program's own), with the room to take hold of the
+    /// window at both its ends: [`Layout::scrolled`]'s, and a row's
+    /// ([`Layout::row_sized`]).
+    #[allow(clippy::too_many_arguments)]
+    fn tab_row(
+        buttons: Vec<(WinButton, Rect)>,
+        start: f32,
+        end: f32,
+        RowTabs { count, shown, first, plus }: RowTabs,
+        controls_left: bool,
+        z: Sizes,
+    ) -> Layout {
+        // The + and the gap before it, when the row has one.
+        let plus_room = if plus { z.plus_w + z.gap } else { 0.0 };
         // Room to take hold of the window at each end of the row, one window
         // button wide, that tabs never take: with many tabs open, the bar
         // between them was all that was left to move the window by.
         // In a window too narrow for it, less: the least row (one tab at
         // its least width, the arrows and list past one tab, and the +) comes
         // first, or the + runs under the buttons at the far end.
-        let least = z.plus_w + z.gap + TAB_MIN + z.gap + if count > 1 { 3.0 * (z.plus_w + z.gap) } else { 0.0 };
+        let least = plus_room + TAB_MIN + z.gap + if count > 1 { 3.0 * (z.plus_w + z.gap) } else { 0.0 };
         // (Measured with the arrows: the grab space gives way before they do.)
         let grab = Layout::grab_width(&z).min(((end - start - least) / 2.0).max(0.0));
         let (start, end) = (start + grab, end - grab);
         // The tabs share what is left after +, down to a least width.
-        let room = (end - start - z.plus_w - z.gap).max(0.0);
+        let room = (end - start - plus_room).max(0.0);
         let n = count.max(1) as f32;
         let natural = (room - z.gap * n) / n;
         // Too many to read at TAB_FLOOR: as many as fit at it, between the
@@ -414,7 +460,6 @@ impl Layout {
             let share = (room - z.gap).max(0.0);
             (natural.clamp(TAB_MIN.min(share), TAB_W), count, 0)
         };
-        let controls_left = controls_on_left(left, right);
         // The tabs a touch taller than the buttons, reaching up from the
         // bottom edge, so they stand apart from the centered controls: 3 points
         // at Standard and Large, 2 at Compact.
@@ -467,7 +512,7 @@ impl Layout {
             list,
             first,
             visible,
-            plus: Rect::new(x, top, z.plus_w, tab_h),
+            plus: Rect::new(x, top, if plus { z.plus_w } else { 0.0 }, tab_h),
             title: None,
             tools: Vec::new(),
             controls_left,
@@ -579,6 +624,73 @@ impl Layout {
         }
     }
 
+    /// One row a program describes (`Bar::Row`, title bar milestone 1): the
+    /// window's buttons, its `lead` buttons from `from` in (or after the
+    /// window's buttons, if they reach further), the middle (its tabs, or
+    /// its title), and its `trail` buttons
+    /// before the window's buttons at the far end. Each button's width:
+    /// None an icon's, else a text button's ([`label_width`]). The tools
+    /// are `lead` then `trail`, [`Part::Tool`] counting them so. Tabs keep
+    /// the room to take hold of the window at both ends of their row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_sized(
+        width: f32,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+        from: f32,
+        lead: &[Option<f32>],
+        trail: &[Option<f32>],
+        tabs: Option<RowTabs>,
+    ) -> Layout {
+        let top = ((z.bar_h - z.item_h) / 2.0).round();
+        let (buttons, start, mut end) = Layout::buttons(width, left, right, &z, top);
+        let none = Rect::new(0.0, top, 0.0, z.item_h);
+        let mut x = start.max(from + z.side);
+        let mut leads = Vec::with_capacity(lead.len());
+        for w in lead.iter().map(|w| w.unwrap_or(z.button_w)) {
+            if x + w <= end {
+                leads.push(Rect::new(x, top, w, z.item_h));
+                x += w + z.gap;
+            } else {
+                leads.push(none);
+            }
+        }
+        let mut trails = vec![none; trail.len()];
+        for (i, w) in trail.iter().map(|w| w.unwrap_or(z.button_w)).enumerate().rev() {
+            if end - w >= x {
+                end -= w;
+                trails[i] = Rect::new(end, top, w, z.item_h);
+                end -= z.gap;
+            }
+        }
+        let tools: Vec<Rect> = leads.into_iter().chain(trails).collect();
+        let controls_left = controls_on_left(left, right);
+        match tabs {
+            Some(shape) => {
+                let mut l = Layout::tab_row(buttons, x, end, shape, controls_left, z);
+                l.tools = tools;
+                l
+            }
+            None => Layout {
+                buttons,
+                tabs: Vec::new(),
+                closes: Vec::new(),
+                sounds: Vec::new(),
+                scroll_back: None,
+                scroll_on: None,
+                list: None,
+                first: 0,
+                visible: 0,
+                plus: Rect::new(end, top, 0.0, z.item_h),
+                title: Some(Rect::new(x + 6.0, top, (end - x - 12.0).max(0.0), z.item_h)),
+                tools,
+                controls_left,
+                sizes: z,
+            },
+        }
+    }
+
     /// The window's buttons on their sides, and where the room between them
     /// starts and ends.
     fn buttons(
@@ -602,6 +714,16 @@ impl Layout {
             end -= z.gap;
         }
         (buttons, x + if left.is_empty() { 0.0 } else { z.gap }, end)
+    }
+
+    /// No close button on the tabs that cannot be closed (`closable`, by
+    /// place: a row of fixed views).
+    pub fn mark_closable(&mut self, closable: &[bool]) {
+        for (c, ok) in self.closes.iter_mut().zip(closable) {
+            if !ok {
+                *c = None;
+            }
+        }
     }
 
     /// A speaker for each tab that plays sound (`sounding`, by place), before
@@ -1060,6 +1182,10 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
     // The program's own buttons: shaded under the pointer, faint when they cannot be pressed.
     for (i, r) in layout.tools.iter().enumerate() {
         let Some(&(what, enabled)) = look.tools.get(i) else { continue };
+        // Left out, the bar too narrow for it.
+        if r.w <= 0.0 {
+            continue;
+        }
         if enabled && look.hover == Some(Part::Tool(i)) {
             let drawn = Rect::new(
                 r.x + vergence_look::BUTTON_INSET_X,
@@ -1072,9 +1198,6 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
         let mark = if enabled { ink } else { Color::rgba(ink.r, ink.g, ink.b, FAINT) };
         if what == ToolIcon::Label {
             // A text button: shaded at rest while the window has the keyboard, its name centered.
-            if r.w <= 0.0 {
-                continue;
-            }
             let drawn = Rect::new(
                 r.x + vergence_look::BUTTON_INSET_X,
                 r.y + vergence_look::BUTTON_INSET_Y,
@@ -1523,6 +1646,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_row_lays_out_lead_middle_and_trail_between_the_window_buttons() {
+        let (l, r) = (vec![WinButton::Close], vec![WinButton::Minimize, WinButton::Maximize]);
+        let menu = label_width("Lyrics");
+        let z = STANDARD;
+        for tabs in [None, Some(RowTabs { count: 3, shown: 1, first: None, plus: true })] {
+            let row = Layout::row_sized(900.0, &l, &r, z, 0.0, &[None, None], &[Some(menu), None], tabs);
+            let close = row.buttons[0].1;
+            let minimize = row.buttons.iter().find(|(b, _)| *b == WinButton::Minimize).unwrap().1;
+            let t = &row.tools;
+            assert_eq!(t.len(), 4, "lead then trail");
+            assert!(t[0].x >= close.x + close.w && t[1].x > t[0].x, "the lead after Close, in order");
+            assert!(t[2].x < t[3].x, "the trail in order");
+            assert!(t[3].x + t[3].w <= minimize.x, "the trail before the window's buttons");
+            assert_eq!(row.at(t[2].x + 4.0, t[2].y + 4.0), Some(Part::Tool(2)));
+            let (from, to) = (t[1].x + t[1].w, t[2].x);
+            match tabs {
+                Some(_) => {
+                    let grab = Layout::grab_width(&z);
+                    assert!(row.tabs[0].x >= from + grab, "room to grab after the lead");
+                    assert!(row.plus.x + row.plus.w + grab <= to, "and before the trail");
+                    assert_eq!(row.at(row.tabs[2].x + 30.0, row.tabs[2].y + 5.0), Some(Part::Tab(2)));
+                    assert_eq!(row.at(to - grab / 2.0, z.bar_h / 2.0), Some(Part::Bar), "the grab space is bar");
+                }
+                None => {
+                    let title = row.title.unwrap();
+                    assert!(title.x >= from && title.x + title.w <= to, "the title between");
+                }
+            }
+        }
+        // Controls on the right: the lead from the left edge, `from` in.
+        let row = Layout::row_sized(900.0, &[], &[WinButton::Close], z, 220.0, &[None], &[], None);
+        assert_eq!(row.tools[0].x, 220.0 + z.side, "from the sidebar's edge");
+    }
+
+    #[test]
+    fn a_row_of_fixed_views_has_no_plus_and_its_tabs_no_close() {
+        let z = STANDARD;
+        let shape = |plus| Some(RowTabs { count: 3, shown: 0, first: None, plus });
+        let with = Layout::row_sized(900.0, &[WinButton::Close], &[], z, 0.0, &[], &[], shape(true));
+        let mut without = Layout::row_sized(900.0, &[WinButton::Close], &[], z, 0.0, &[], &[], shape(false));
+        assert!(with.plus.w > 0.0 && without.plus.w == 0.0, "no +");
+        assert!(without.tabs[2].w >= with.tabs[2].w, "its room goes to the tabs");
+        assert_ne!(without.at(without.plus.x + 1.0, without.plus.y + 2.0), Some(Part::Plus));
+        without.mark_closable(&[false, true, false]);
+        assert!(without.closes[0].is_none() && without.closes[1].is_some() && without.closes[2].is_none());
+    }
+
+    #[test]
+    fn a_narrow_row_leaves_out_what_does_not_fit_rather_than_overlap() {
+        let z = STANDARD;
+        let row = Layout::row_sized(
+            200.0,
+            &[WinButton::Close],
+            &[],
+            z,
+            0.0,
+            &[None, None, None],
+            &[Some(label_width("A long label")), Some(label_width("Another one"))],
+            Some(RowTabs { count: 4, shown: 0, first: None, plus: true }),
+        );
+        let drawn: Vec<&Rect> = row.tools.iter().filter(|r| r.w > 0.0).collect();
+        for (i, a) in drawn.iter().enumerate() {
+            assert!(a.x + a.w <= 200.0, "inside the bar");
+            for b in &drawn[i + 1..] {
+                assert!(a.x + a.w <= b.x || b.x + b.w <= a.x, "no two overlap");
+            }
+        }
+        assert!(drawn.len() < 5, "something gave way");
+        assert!(row.tools.iter().filter(|r| r.w == 0.0).all(|r| row.at(r.x, r.y + 2.0) != Some(Part::Tool(0))));
     }
 
     #[test]
