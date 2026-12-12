@@ -62,11 +62,9 @@ const ANIM_TIMER: u64 = 1;
 const REVEAL_TIMER: u64 = 2;
 /// What lies over the picture goes this long after the pointer last moved.
 const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
-/// The band at each side of the picture where its arrows are, and the one
-/// at its foot where the whole screen's tools are: the pointer resting
-/// there keeps them.
+/// The band at each side of the picture where its arrows are: the pointer
+/// resting there keeps them.
 const SIDE: f32 = 96.0;
-const FOOT: f32 = 110.0;
 /// An arrow over the picture: a round button this far across.
 const ARROW: f32 = 40.0;
 
@@ -985,14 +983,14 @@ impl Viewer {
 
     /// Whether what lies over the picture shows now: while the pointer is
     /// over the picture and has moved not long ago, or rests where they
-    /// are (a side; in the whole screen the foot too).
+    /// are (a side).
     fn over_shown(&self) -> bool {
         let Some((x, y)) = self.reveal.pointer() else { return false };
         let r = self.area.get();
         if x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h {
             return false;
         }
-        let on_them = x < r.x + SIDE || x > r.x + r.w - SIDE || (self.fullscreen && y > r.y + r.h - FOOT);
+        let on_them = x < r.x + SIDE || x > r.x + r.w - SIDE;
         self.reveal.shown(on_them)
     }
 
@@ -1004,12 +1002,13 @@ impl Viewer {
     }
 
     /// What lies over the picture while the pointer is about: an arrow at
-    /// each side where there is a picture to step to, and in the whole
-    /// screen (where the toolbar is not) the tools as a floating piece at
-    /// its foot. None while nothing of it shows.
-    fn over(&self, tab: &Shown, t: &Theme) -> Option<Element<Msg>> {
+    /// each side where there is a picture to step to. The whole screen has
+    /// nothing more over the picture: its tools are the bar's, which the
+    /// server brings back while the pointer is at the head of the screen.
+    /// None while nothing of it shows.
+    fn over(&self, t: &Theme) -> Option<Element<Msg>> {
         let many = self.set.as_ref().is_some_and(|s| s.len() > 1);
-        if !many && !self.fullscreen {
+        if !many {
             return None;
         }
         let opacity = self.reveal.opacity(self.over_shown());
@@ -1020,9 +1019,6 @@ impl Viewer {
         let veil = Color { a: 214, ..t.ground() };
         let edge = Color { a: 40, ..t.text };
         let arrow = |mark: Mark, name: &str, c: u32| -> Element<Msg> {
-            if !many {
-                return space().width(Length::Fixed(ARROW));
-            }
             panel(transport(mark, ARROW, name, Some(Msg::Run(c)), t))
                 .radius(ARROW / 2.0 + 4.0)
                 .padding(4.0)
@@ -1038,47 +1034,7 @@ impl Viewer {
         .padding(Padding::hv(0.0, 14.0))
         .width(Length::FILL)
         .height(Length::FILL);
-        let mut layers = vec![sides];
-        if self.fullscreen {
-            use vergence_widgets::toolbar::{Icon, group, toggle, tool};
-            let picture = matches!(tab.content, Content::Picture { .. });
-            let on = |c: u32| picture.then_some(Msg::Run(c));
-            let tools = vec![
-                group(vec![
-                    tool(Icon::ZoomOut, "Zoom out", on(cmd::ZOOM_OUT)),
-                    tool(Icon::ZoomIn, "Zoom in", on(cmd::ZOOM_IN)),
-                    if picture {
-                        toggle(Icon::Fit, "Fit to the screen", tab.zoom.is_none(), Msg::Run(cmd::FIT))
-                    } else {
-                        tool(Icon::Fit, "Fit to the screen", None)
-                    },
-                    tool(Icon::Actual, "Actual size", on(cmd::ACTUAL)),
-                ]),
-                group(vec![
-                    tool(Icon::TurnLeft, "Turn left", on(cmd::TURN_LEFT)),
-                    tool(Icon::TurnRight, "Turn right", on(cmd::TURN_RIGHT)),
-                ]),
-                toggle(Icon::Fullscreen, "Leave the whole screen", true, Msg::Run(cmd::FULLSCREEN)),
-            ];
-            let piece = panel(row(tools).spacing(10.0).align(Align::Center))
-                .radius(16.0)
-                .padding(Padding::hv(6.0, 10.0))
-                .color(veil)
-                .edge(edge, 1.0);
-            layers.push(
-                // At the head, where the tools are in a window; below the
-                // strip where the hidden bar comes back, so neither covers
-                // the other.
-                column(vec![
-                    space().height(Length::Fixed(vergence_ui::bar::BAR_H + 12.0)),
-                    row(vec![space().width(Length::FILL), piece, space().width(Length::FILL)]).width(Length::FILL),
-                    space().height(Length::FILL),
-                ])
-                .width(Length::FILL)
-                .height(Length::FILL),
-            );
-        }
-        Some(stack(layers).width(Length::FILL).height(Length::FILL).opacity(opacity))
+        Some(stack(vec![sides]).width(Length::FILL).height(Length::FILL).opacity(opacity))
     }
 
     fn status(&self, t: &Shown, th: &Theme) -> Element<Msg> {
@@ -1232,7 +1188,7 @@ impl Program for Viewer {
                     .height(Length::FILL)
             }
         };
-        let body = match self.over(tab, t) {
+        let body = match self.over(t) {
             Some(over) => stack(vec![body, over]).width(Length::FILL).height(Length::FILL),
             None => body,
         };

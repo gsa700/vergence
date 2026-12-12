@@ -94,8 +94,13 @@ scenario() {
     # F: the picture has the whole screen, alone; Escape: back in its window.
     key f; sleep 1.5
     check "$(yes_if "[ \"\$(win_geo b.jpg | cut -d' ' -f3,4)\" = '1920 1080' ] && ! tree | grep -q 'button \"Open…\"' && ! tree | grep -q 'label \"2 of 3\"'")" "F: the whole screen, the toolbar and the status line gone"
-    vctl pointer 960 70 >/dev/null; sleep 0.8
-    check "$(yes_if "tree | grep -q 'button \"Leave the whole screen\"' && tree | grep -q 'button \"Zoom in\"'")" "the pointer at the head: the tools as a floating piece"
+    # Nothing floats over the picture there: the tools are the bar's, left
+    # out until the pointer is at the head of the screen.
+    barred() { vctl bar "$(win_index b.jpg)" | grep -qx hidden && echo no || echo yes; }
+    vctl pointer 960 500 >/dev/null; sleep 1.5
+    away=$(barred)
+    vctl pointer 960 10 >/dev/null; sleep 0.8
+    check "$(yes_if "[ $away = no ] && [ \$(barred) = yes ] && vctl bar \$(win_index b.jpg) | grep -q '^tool 10 ' && ! tree | grep -q Zoom")" "the pointer at the head: the bar and its tools come back, nothing floats"
     shot MEM-1 closeup-whole-screen >/dev/null
     vctl pointer 960 500 >/dev/null; sleep 4.4
     check "$(yes_if "! tree | grep -q ' button '")" "the pointer at rest: the picture alone"
