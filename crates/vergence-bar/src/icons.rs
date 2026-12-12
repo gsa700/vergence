@@ -85,11 +85,12 @@ pub fn draw(scene: &mut Scene, which: Icon, r: Rect, size: f32, ink: Color, acce
             }
         }
         Icon::Fullscreen => {
-            for (x, y, dx, dy) in
-                [(2.5, 2.5, 1.0, 1.0), (13.5, 2.5, -1.0, 1.0), (13.5, 13.5, -1.0, -1.0), (2.5, 13.5, 1.0, -1.0)]
-            {
-                line!((x, y), (x + 3.5 * dx, y));
-                line!((x, y), (x, y + 3.5 * dy));
+            // Two arrows pulling the corners apart: Fit is the four corners,
+            // and the two must not be taken for each other side by side.
+            for (x, y, d) in [(13.5f32, 2.5f32, 1.0f32), (2.5, 13.5, -1.0)] {
+                line!((x - 4.5 * d, y + 4.5 * d), (x, y));
+                line!((x, y), (x - 4.0 * d, y));
+                line!((x, y), (x, y + 4.0 * d));
             }
         }
         Icon::Grid => {
@@ -135,8 +136,9 @@ pub fn draw(scene: &mut Scene, which: Icon, r: Rect, size: f32, ink: Color, acce
             line!((5.5, 3.5), (5.5, 12.5));
             line!((10.0, 4.5), (11.5, 3.5));
             line!((11.5, 3.5), (11.5, 12.5));
-            scene.fill_rounded(rect(7.6, 6.0, 1.1, 1.1), 0.55 * k, ink);
-            scene.fill_rounded(rect(7.6, 9.5, 1.1, 1.1), 0.55 * k, ink);
+            // Heavy enough to read as a colon at scale 1 (lighter, it read "11").
+            scene.fill_rounded(rect(7.15, 5.3, 1.8, 1.8), 0.9 * k, ink);
+            scene.fill_rounded(rect(7.15, 9.2, 1.8, 1.8), 0.9 * k, ink);
         }
         Icon::TurnLeft | Icon::TurnRight => {
             // A rounded arrow: three sides of a square, the head at the open end.
