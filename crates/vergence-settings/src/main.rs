@@ -1259,8 +1259,8 @@ impl Program for App {
     /// No buttons and no title in the bar over the page, since the page shows
     /// its own name; the bar still starts where the sidebar ends
     /// (settings milestone 1).
-    fn bar(&self) -> Option<vergence_ui::Bar> {
-        Some(vergence_ui::Bar::Tools { buttons: Vec::new(), from: (SIDEBAR_W + 1.0) as f64 })
+    fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
+        Some(vergence_widgets::BarRow::title().from(SIDEBAR_W + 1.0))
     }
 
     fn scroll_to(&mut self) -> Vec<(String, f32)> {

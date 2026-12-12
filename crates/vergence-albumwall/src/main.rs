@@ -2274,20 +2274,17 @@ impl Program for AlbumWall {
     /// (App.Wordmark; the title stays "AlbumWall", what is read out); the
     /// window's buttons and app menu stay the desktop's (a merger: the
     /// app's logo in place of the standard title).
-    fn bar(&self) -> Option<vergence_ui::Bar> {
+    fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
         let g = self.ground();
         let hex = |c: colors::Rgb| (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32;
-        Some(vergence_ui::Bar::Brand {
-            buttons: Vec::new(),
-            look: Some(vergence_ui::BrandLook {
-                ground: hex(g.bar),
-                rule: hex(g.edge),
-                ink: hex(colors::BODY_TEXT),
-                height: 44,
-                mark: WORDMARK.into(),
-                lead: Some(hex(g.wordmark)),
-            }),
-        })
+        Some(vergence_widgets::BarRow::brand().look(vergence_ui::BrandLook {
+            ground: hex(g.bar),
+            rule: hex(g.edge),
+            ink: hex(colors::BODY_TEXT),
+            height: 44,
+            mark: WORDMARK.into(),
+            lead: Some(hex(g.wordmark)),
+        }))
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
