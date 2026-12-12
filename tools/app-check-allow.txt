@@ -6,13 +6,7 @@
 # there".
 
 # APP-13, a scroll bar of the app's own.
-APP-13 crates/vergence-reader/src/main.rs "over_bar"  # to fix: the toolkit's scroll bar, with Reader's virtual scroll (uniformity inventory section 7)
-APP-13 crates/vergence-reader/src/update.rs "over_bar"  # to fix: as main.rs
-APP-13 crates/vergence-reader/src/view.rs "over_bar"  # to fix: as main.rs
-APP-28 crates/vergence-reader/src/view.rs "self.over_bar"  # to fix: as main.rs (the arrow over its bar)
-APP-13 crates/vergence-term/src/scrollbar.rs "Scrollbar"  # to fix: the toolkit's scroll bar over content not built whole (the scrollback), the same part Reader's virtual scroll needs
-APP-13 crates/vergence-term/src/pointer.rs "Scrollbar"  # to fix: as scrollbar.rs
-APP-13 crates/vergence-term/src/session.rs "Scrollbar"  # to fix: as scrollbar.rs
+APP-28 crates/vergence-reader/src/view.rs "self.over_bar"  # the arrow over the scroll bar (the toolkit's part) drawn in the page view, as over every bar
 
 # APP-27, versions: what a protocol asks the program to say about itself.
 APP-27 crates/vergence-term/src/conformance.rs "\x1bP>|vergence-term"  # XTVERSION's answer, asked by programs in the terminal

@@ -95,9 +95,10 @@ use vergence_ui::{App, Button, Frame, Input, Waker, Window};
 
 /// Space around the cells, in reference units.
 const PAD: f32 = 4.0;
-/// The room at the right edge kept for the scrollbar (its width, its margin
-/// from the edge, and a little air before the text).
-const RIGHT_GUTTER: f32 = scrollbar::WIDTH + 2.0 + 4.0;
+/// The room at the right edge kept for the scrollbar: its width and its
+/// margin from the edge, and a little air before the text (kept at what it
+/// was, so the columns that fit a window stay as they were).
+const RIGHT_GUTTER: f32 = 11.0;
 /// Two presses on the bar within this are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -278,6 +279,8 @@ struct Terminal {
     over: Option<u64>,
     maximized: bool,
     bar_press: Option<Instant>,
+    /// What a press on the scroll bar's track does (desktop.toml [mouse]).
+    bar_click: vergence_widgets::scrollbar::Click,
     held: Option<Held>,
     /// Taps and drags, read from the fingers on the window.
     fingers: vergence_ui::touch::Reader,
@@ -450,6 +453,7 @@ impl Terminal {
             over: None,
             maximized: false,
             bar_press: None,
+            bar_click: vergence_widgets::scrollbar::Click::of(&config("desktop.toml")),
             held: None,
             fingers: Default::default(),
             dragged: 0.0,
@@ -498,7 +502,7 @@ const TIMER_TEXT_BLINK: u64 = 6;
 /// A scrollbar the pointer stayed on widens (pointer.rs `hover`).
 const TIMER_BAR: u64 = 7;
 /// How long the pointer stays on a scrollbar before it widens.
-const BAR_SETTLE: Duration = Duration::from_millis(120);
+const BAR_SETTLE: Duration = vergence_widgets::scrollbar::SETTLE;
 
 /// Text size for a while: steps of a tenth, from half to three times.
 const ZOOM_STEP: f32 = 0.1;
@@ -852,6 +856,7 @@ impl App for Terminal {
             (self.blink, self.ask_close) = (term_flag(&desktop, "blink", true), term_flag(&desktop, "ask-close", true));
             grid::set_scrollback(scrollback_of(&desktop));
             self.reduced_motion = reduced_motion(&desktop);
+            self.bar_click = vergence_widgets::scrollbar::Click::of(&desktop);
             self.bell_sound = term_flag(&desktop, "bell-sound", false);
             self.notify_finished = term_flag(&desktop, "notify-finished", false);
             vergence_term_keeper::set_outlive(term_flag(&desktop, "keep-after-logout", false));

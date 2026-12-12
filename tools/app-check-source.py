@@ -7,7 +7,8 @@
 Reads each app's crates/<app>/src (tests left out) for what a rule forbids
 and a person would otherwise have to notice in review:
 
-  APP-13  a scroll bar of the app's own
+  APP-13  a scroll bar of the app's own: scroll bar code in an app that
+          never uses the toolkit's part (vergence_widgets::scrollbar)
   APP-15  a settings window that isn't the toolkit's (prefs)
   APP-17  colors written into the app (NOTE: a count per app; most are a
           picture's own or a terminal's palette, until their own pass)
@@ -49,6 +50,8 @@ NOTE_CHECKS = [
     ("APP-17", re.compile(r"\bColor::rgba?\(|\bColor \{ r\b"), "a color written into the app"),
     ("APP-20", re.compile(r"\bfs::write\(|\bFile::create\(|\bOpenOptions::new\("), "a file written"),
 ]
+# An app that draws its bars through the toolkit's part names them too.
+USES_SCROLLBAR = re.compile(r"\bvergence_widgets::scrollbar\b")
 VERSION = re.compile(r'env!\("CARGO_PKG_VERSION"\)')
 # Where an app's own version belongs: its About and --version.
 VERSION_PLACES = re.compile(r"About::new\(|--version|\"-V\"")
@@ -203,6 +206,13 @@ def main(argv):
         print(f"== {app}")
         got = {r: [] for r in RULES}  # rule: [(status, words)]
         counts = {"APP-17": [], "APP-20": []}
+        # Its scroll bars named in code that draws them through the part.
+        uses_part = any(
+            USES_SCROLLBAR.search(open(os.path.join(d, f), encoding="utf-8").read())
+            for d, _, fs in os.walk(src)
+            for f in fs
+            if f.endswith(".rs")
+        )
         for dirpath, _, files in os.walk(src):
             for f in sorted(files):
                 if not f.endswith(".rs") or f == "tests.rs" or f.endswith("_tests.rs"):
@@ -212,7 +222,7 @@ def main(argv):
                 hits = []
                 for n, c in code:
                     for rule, pat, what in LINE_CHECKS:
-                        if pat.search(c):
+                        if pat.search(c) and not (rule == "APP-13" and uses_part):
                             hits.append((rule, n, c, what))
                     for rule, pat, what in NOTE_CHECKS:
                         if pat.search(c):

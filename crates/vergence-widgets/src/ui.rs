@@ -83,6 +83,9 @@ pub struct Meaning {
     pub depth: usize,
     /// What it offers to choose from (a choice's items), by name.
     pub items: Vec<String>,
+    /// How far in a view that scrolls is, in percent: sent as the state
+    /// "scroll:N%" (None: it has nothing to scroll).
+    pub scroll: Option<u8>,
 }
 
 /// A field's own copy of its text while it is being typed in.
@@ -256,15 +259,13 @@ const SLIDE: Duration = Duration::from_millis(120);
 const SLOP: f32 = 8.0;
 /// Points scrolled for each unit of the wheel's value (15 a notch).
 const WHEEL: f32 = 2.0;
-pub const BAR_W: f32 = 6.0;
-/// A scroll bar the pointer has come for: wider and darker, easier to catch
-/// (as macOS and GNOME widen theirs), within
-/// BAR_NEAR points of the place's right edge.
-pub const BAR_W_WIDE: f32 = 11.0;
-const BAR_NEAR: f32 = 18.0;
-/// How long the pointer stays near a scroll bar before it widens: one passing
-/// over it on the way somewhere leaves it as it was.
-const BAR_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+use crate::scrollbar::Press;
+
+/// The scroll bar's widths and timing are the part's ([`crate::scrollbar`]).
+pub const BAR_W: f32 = crate::scrollbar::WIDTH;
+pub const BAR_W_WIDE: f32 = crate::scrollbar::WIDE;
+const BAR_NEAR: f32 = crate::scrollbar::NEAR;
+const BAR_SETTLE: std::time::Duration = crate::scrollbar::SETTLE;
 /// The longest text a field holds, in bytes.
 pub(crate) const MAX_FIELD: usize = 4096;
 const ITEM_PAD: f32 = 4.0;
@@ -340,6 +341,8 @@ pub struct Ui<M> {
     steady: bool,
     /// The longest time between the clicks of a double-click.
     double: Duration,
+    /// What a press on a scroll bar's track does.
+    bar_click: crate::scrollbar::Click,
     /// The last click on a field, for double and triple clicks.
     click: Option<(Instant, Id, u8)>,
     /// The drawing the pointer is over.
@@ -391,6 +394,7 @@ impl<M> Default for Ui<M> {
             caret_at: std::cell::Cell::new(None),
             steady: false,
             double: Duration::from_millis(400),
+            bar_click: crate::scrollbar::Click::Jump,
             click: None,
             over_drawing: None,
             last_tick: None,
@@ -944,6 +948,11 @@ impl<M: Clone> Ui<M> {
         self.double = Duration::from_millis(ms.clamp(100, 2000) as u64);
     }
 
+    /// What a press on a scroll bar's track does (the desktop's choice).
+    pub fn set_bar_click(&mut self, click: crate::scrollbar::Click) {
+        self.bar_click = click;
+    }
+
     fn index(&self, id: Id) -> Option<usize> {
         self.nodes.iter().position(|n| n.id == id)
     }
@@ -1133,22 +1142,30 @@ impl<M: Clone> Ui<M> {
         })
     }
 
-    /// The scrollbar's thumb of scrolling place `i`, if it has one.
-    fn thumb(&self, i: usize) -> Option<Rect> {
+    /// The scroll bar of scrolling place `i` ([`crate::scrollbar`]), if it
+    /// has one, and how it is drawn now.
+    fn bar(&self, i: usize) -> Option<(crate::scrollbar::Bar, crate::scrollbar::State)> {
+        use crate::scrollbar::{Axis, Bar, State};
         let What::Scroll { content } = self.nodes[i].what else { return None };
         let r = self.shown(i);
-        if content <= r.h + 0.5 {
-            return None;
-        }
         let offset = self.scrolls.get(&self.nodes[i].id).map_or(0.0, |s| s.offset);
         // The track: the place, less any of it under the window's bar.
         let top = r.y.max(self.under_bar.min(r.y + r.h - 24.0));
-        let track = r.y + r.h - top;
-        let h = (track * r.h / content).max(24.0).min(track);
-        let y = top + (track - h) * offset / (content - r.h);
+        let bar = Bar::new(Rect::new(r.x, top, r.w, r.y + r.h - top), Axis::Down, content, r.h, offset)?;
         let held = matches!(self.drag, Some(Drag::Bar { id, .. }) if id == self.nodes[i].id);
-        let w = if held || self.bar_near == Some(self.nodes[i].id) { BAR_W_WIDE } else { BAR_W };
-        Some(Rect::new(r.x + r.w - w - 2.0, y, w, h))
+        let state = if held {
+            State::Held
+        } else if self.bar_near == Some(self.nodes[i].id) {
+            State::Near
+        } else {
+            State::Rest
+        };
+        Some((bar, state))
+    }
+
+    /// The scroll bar's thumb of scrolling place `i`, if it has one.
+    fn thumb(&self, i: usize) -> Option<Rect> {
+        self.bar(i).map(|(b, state)| b.thumb(state))
     }
 
     /// The scrolling place whose bar a pointer at (x, y) has come for: over
@@ -2004,11 +2021,19 @@ impl<M: Clone> Ui<M> {
             What::Area { doc, .. } => {
                 let doc = doc.clone();
                 self.focus = Some(id);
-                let grab = doc.borrow().bar_hit(x, y);
-                if let Some(grab) = grab {
-                    doc.borrow_mut().bar_to(y, grab);
-                    self.drag = Some(Drag::AreaBar { id, grab });
-                    return;
+                let press = doc.borrow().bar_press(x, y, self.bar_click);
+                match press {
+                    Some(Press::Grab(grab)) => {
+                        doc.borrow_mut().bar_to(y, grab);
+                        self.drag = Some(Drag::AreaBar { id, grab });
+                        return;
+                    }
+                    Some(Press::Page(to)) => {
+                        doc.borrow_mut().bar_offset(to);
+                        r.redraw = true;
+                        return;
+                    }
+                    None => {}
                 }
                 let now = Instant::now();
                 let count = match self.click {
@@ -2125,12 +2150,18 @@ impl<M: Clone> Ui<M> {
                 if self.open.is_some() {
                     self.press_with_list_open(x, y, &mut r);
                 } else if let Some(s) = self.scroller_at(x, y)
-                    && let Some(t) = self.thumb(s)
-                    && x >= t.x - 2.0
+                    && let Some((bar, state)) = self.bar(s)
+                    && let Some(press) = bar.press_as(x, y, state, self.bar_click)
                 {
-                    let grab = if inside(&t, x, y) { y - t.y } else { t.h / 2.0 };
-                    self.drag = Some(Drag::Bar { id: self.nodes[s].id, grab });
-                    self.bar_to(s, y, grab);
+                    match press {
+                        Press::Grab(grab) => {
+                            self.drag = Some(Drag::Bar { id: self.nodes[s].id, grab });
+                            self.bar_to(s, y, grab);
+                        }
+                        Press::Page(to) => {
+                            self.scroll_by(s, to - bar.offset);
+                        }
+                    }
                     r.redraw = true;
                     r.used = true;
                 } else {
@@ -2304,16 +2335,8 @@ impl<M: Clone> Ui<M> {
     }
 
     fn bar_to(&mut self, s: usize, y: f32, grab: f32) {
-        let What::Scroll { content } = self.nodes[s].what else { return };
-        let area = self.shown(s);
-        let Some(t) = self.thumb(s) else { return };
-        // The track starts below the window's bar, as the thumb does.
-        let top = area.y.max(self.under_bar.min(area.y + area.h - 24.0));
-        let room = (area.y + area.h - top - t.h).max(1.0);
-        let f = ((y - grab - top) / room).clamp(0.0, 1.0);
-        let want = f * (content - area.h);
-        let have = self.scrolls.get(&self.nodes[s].id).map_or(0.0, |st| st.offset);
-        self.scroll_by(s, want - have);
+        let Some((bar, _)) = self.bar(s) else { return };
+        self.scroll_by(s, bar.offset_at(y, grab) - bar.offset);
     }
 
     /// The pointer's shape at (x, y) as the widgets are now.
@@ -3326,23 +3349,8 @@ impl<M: Clone> Ui<M> {
     }
 
     fn draw_bar(&self, scene: &mut Scene, i: usize, theme: &Theme) {
-        if let Some(t) = self.thumb(i) {
-            let held = matches!(self.drag, Some(Drag::Bar { id, .. }) if id == self.nodes[i].id);
-            let near = self.bar_near == Some(self.nodes[i].id);
-            scene.fill_rounded(
-                t,
-                t.w / 2.0,
-                alpha(
-                    theme.text,
-                    if held {
-                        150
-                    } else if near {
-                        115
-                    } else {
-                        80
-                    },
-                ),
-            );
+        if let Some((bar, state)) = self.bar(i) {
+            bar.draw(scene, theme.text, state);
         }
     }
 
@@ -3427,7 +3435,18 @@ impl<M: Clone> Ui<M> {
                 _ => Vec::new(),
             };
             let mk = |role, name, value: Option<String>, states| {
-                Some(Meaning { id, parent, role, name, value, states, bounds, depth, items: items.clone() })
+                Some(Meaning {
+                    id,
+                    parent,
+                    role,
+                    name,
+                    value,
+                    states,
+                    bounds,
+                    depth,
+                    items: items.clone(),
+                    scroll: None,
+                })
             };
             let off = |usable: bool, states: &mut Vec<&'static str>| {
                 if !usable {
@@ -3483,7 +3502,8 @@ impl<M: Clone> Ui<M> {
                     }
                     mk("choice", named(String::new()), selected.map(|k| options[k].clone()), states)
                 }
-                What::Scroll { .. } => mk("scroll area", named(String::new()), None, states),
+                What::Scroll { .. } => mk("scroll area", named(String::new()), None, states)
+                    .map(|m| Meaning { scroll: self.bar(i).map(|(b, _)| b.percent()), ..m }),
                 What::Picture { .. } => mk("picture", named(String::new()), None, states),
                 // An icon in a button is the button's (its name says it).
                 What::Drawing { .. } if parent_in_button && n.name.is_none() => None,
@@ -3507,6 +3527,7 @@ impl<M: Clone> Ui<M> {
                         states.insert(0, "read-only");
                     }
                     mk("text area", named(String::new()), Some(d.meaning_value()), states)
+                        .map(|m| Meaning { scroll: d.scroll_bar().map(|b| b.percent()), ..m })
                 }
                 _ => None,
             };

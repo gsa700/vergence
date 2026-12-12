@@ -49,6 +49,10 @@ pub struct AppMenu {
     /// caught), and the panel whose bar the pointer has come for (wide).
     bar_drag: Option<(usize, i32)>,
     bar_near: Option<usize>,
+    /// The panel whose bar the pointer came near, and when: it widens once
+    /// the pointer has stayed (vergence_shell::appmenu::BAR_SETTLE), as
+    /// every scroll bar does; one passing over it leaves it narrow.
+    bar_wait: Option<(usize, std::time::Instant)>,
     /// The window last told of the menu over it, and what it was told (its
     /// chosen line and nodes): told again only when that changes.
     told: Option<(Win, u64, Vec<Node>)>,
@@ -311,7 +315,7 @@ impl Server {
     pub fn app_menu_close(&mut self) {
         if self.app_menu.open.take().is_some() {
             self.app_menu.pictures = [None, None];
-            (self.app_menu.bar_drag, self.app_menu.bar_near) = (None, None);
+            (self.app_menu.bar_drag, self.app_menu.bar_near, self.app_menu.bar_wait) = (None, None, None);
             self.redraw_all();
         }
     }
@@ -789,8 +793,43 @@ impl Server {
             }
             o.settle(false);
         }
-        if o.state != before || near != self.app_menu.bar_near {
-            self.app_menu.bar_near = near;
+        // The bar widens once the pointer has stayed near it; narrows at once.
+        let wide = match near {
+            None => {
+                self.app_menu.bar_wait = None;
+                None
+            }
+            Some(_) if near == self.app_menu.bar_near => near,
+            Some(k) => {
+                match self.app_menu.bar_wait {
+                    Some((w, since)) if w == k && since.elapsed() >= appmenu::BAR_SETTLE => {
+                        self.app_menu.bar_wait = None;
+                        Some(k)
+                    }
+                    Some((w, _)) if w == k => self.app_menu.bar_near,
+                    _ => {
+                        let since = std::time::Instant::now();
+                        self.app_menu.bar_wait = Some((k, since));
+                        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+                        let _ = self.loop_handle.insert_source(
+                            Timer::from_duration(appmenu::BAR_SETTLE),
+                            move |_, _, st| {
+                                // Still near the same bar since then: wide now.
+                                if st.app_menu.bar_wait == Some((k, since)) {
+                                    st.app_menu.bar_wait = None;
+                                    st.app_menu.bar_near = Some(k);
+                                    st.redraw_all();
+                                }
+                                TimeoutAction::Drop
+                            },
+                        );
+                        None
+                    }
+                }
+            }
+        };
+        if o.state != before || wide != self.app_menu.bar_near {
+            self.app_menu.bar_near = wide;
             self.redraw_all();
         }
     }
@@ -810,13 +849,29 @@ impl Server {
             return;
         }
         // A scroll bar: its thumb caught, or a press on its track brings the
-        // thumb there (caught at its middle).
+        // thumb there (caught at its middle), or moves a page toward it, as
+        // the desktop chose (Settings › Mouse), as every scroll bar does.
+        let page = matches!(
+            self.settings.current.get(&(crate::settings::LOOK.to_string(), "scroll-bar-click".to_string())),
+            Some(vergence_protocol::bus::SettingValue::U32(1))
+        );
         if button == vergence_seat::BTN_LEFT
             && let Some(o) = self.app_menu.open.as_mut()
             && let Some((k, t)) = o.bar_at(pos)
         {
             let y = pos.y as i32;
-            let grab = if (t.loc.y..t.loc.y + t.size.h).contains(&y) { y - t.loc.y } else { t.size.h / 2 };
+            let on_thumb = (t.loc.y..t.loc.y + t.size.h).contains(&y);
+            if page && !on_thumb {
+                if let Some((r, lines)) = o.panel(k) {
+                    // A page, less a little kept in sight (as the toolkit's).
+                    let step = (r.size.h * 9 / 10).max(1);
+                    let to = if y < t.loc.y { o.state.scroll[k] - step } else { o.state.scroll[k] + step };
+                    o.state.scroll[k] = to.clamp(0, appmenu::max_scroll(&lines, r.size.h));
+                }
+                self.redraw_all();
+                return;
+            }
+            let grab = if on_thumb { y - t.loc.y } else { t.size.h / 2 };
             if let Some((r, lines)) = o.panel(k) {
                 o.state.scroll[k] = appmenu::scroll_for_thumb(&lines, r.size.h, y - r.loc.y - grab);
             }

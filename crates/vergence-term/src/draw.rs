@@ -203,8 +203,7 @@ impl Terminal {
                 metrics: mt,
                 size,
                 keyboard: active && self.focused,
-                thumb_held: active && matches!(self.held, Some(Held::Thumb(_))),
-                bar_near: self.bar_near == Some(*id),
+                bar: self.bar_state(*id),
                 above,
                 cursor: self.cursor_shape,
                 cursor_on: !self.blink || self.blink_on,
@@ -413,10 +412,8 @@ struct PaneLook<'a> {
     size: f32,
     /// The keys go to this pane, and the window has the keyboard.
     keyboard: bool,
-    /// The scrollbar's thumb is held.
-    thumb_held: bool,
-    /// The pointer is over this pane's scroll bar: drawn wide.
-    bar_near: bool,
+    /// How this pane's scroll bar is drawn: held, come for, or at rest.
+    bar: vergence_widgets::scrollbar::State,
     /// How much room above the pane lies under the window's bar: filled with
     /// the lines before the top row (none on the alternate screen).
     above: f32,
@@ -727,33 +724,16 @@ fn draw_pane(
             scene.fill(shape, Color::rgba(p.accent.r, p.accent.g, p.accent.b, 140));
         }
     }
-    // The scrollbar: faint at the live screen, clearer while scrolled back or held.
-    if let Some(mut bar) = s.scrollbar(area) {
-        // Under the pointer or held, wider (toward the text) and easier to catch.
-        if look.thumb_held || look.bar_near {
-            let grow = scrollbar::WIDE - scrollbar::WIDTH;
-            for r in [&mut bar.track, &mut bar.thumb] {
-                r.x -= grow;
-                r.w += grow;
-            }
-        }
-        // Its ends: the window's one radius, as far as a bar this narrow can take it.
-        let radius = vergence_look::RADIUS.min(bar.thumb.w / 2.0);
-        scene.fill_rounded(bar.track, radius, Color::rgba(p.fg.r, p.fg.g, p.fg.b, 15));
-        let alpha = if look.thumb_held {
-            166
-        } else if s.scroll > 0 {
-            128
-        } else {
-            64
-        };
-        scene.fill_rounded(bar.thumb, radius, Color::rgba(p.fg.r, p.fg.g, p.fg.b, alpha));
+    // The scrollbar, the toolkit's: a shade darker while scrolled back,
+    // wider under the pointer or held.
+    if let Some(bar) = s.scrollbar(area) {
+        bar.draw(scene, p.fg, look.bar, s.scroll > 0);
     }
     // Scrolled back: how far, in the top right corner (left of the scrollbar).
     if s.scroll > 0 {
         let label = if s.scroll == 1 { "1 line back".to_string() } else { format!("{} lines back", s.scroll) };
         let width = label.chars().count() as f32 * cw + 16.0;
-        let at = Rect::new(area.x + area.w - width - PAD - scrollbar::GRAB, first, width, ch + 4.0);
+        let at = Rect::new(area.x + area.w - width - PAD - scrollbar::LABEL_GAP, first, width, ch + 4.0);
         scene.fill_rounded(at, bar::RADIUS, Color::rgba(p.accent.r, p.accent.g, p.accent.b, 235));
         let font = font_number(scene, fonts, numbers, mt.regular);
         let glyphs = label
