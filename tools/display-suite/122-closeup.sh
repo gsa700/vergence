@@ -6,9 +6,13 @@
 # with a folder, the pictures in it. A picture turned and stepped away from
 # asks about its edits first. A text file given to it goes to Text Editor
 # and the window stays as it was; with nothing but a text file and no
-# window yet, it opens none.
+# window yet, it opens none. Closed by the person it keeps nothing; what a
+# session's end kept (the pictures open, the one shown) comes back when it
+# is started with nothing to show.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
+    state=$HOME/.cache/vergence-headless/home/.local/state/vergence/closeup-session
+    rm -f "$state"
     d=$OUT/pictures
     rm -rf "$d"
     mkdir -p "$d/more"
@@ -113,4 +117,11 @@ scenario() {
     check "$(yes_if "[ \$(closeups) = 0 ]")" "Ctrl+W closes the window"
     vctl spawn "$run $TARGET/vergence-closeup $d/notes.txt" >/dev/null; sleep 3
     check "$(yes_if "[ \$(closeups) = 0 ]")" "started with only a text file: no Close-Up window"
+
+    # What a session's end kept comes back; a window the person closed kept nothing.
+    check "$(yes_if "[ ! -s '$state' ]")" "closed by the person: nothing kept for the next start"
+    mkdir -p "$(dirname "$state")"
+    printf 'shown %s\nfile %s\nfile %s\n' "$d/more/z.jpg" "$d/c.jpg" "$d/more/z.jpg" > "$state"
+    vctl spawn "$run $TARGET/vergence-closeup" >/dev/null
+    check "$(yes_if "shows z.jpg '2 of 2'")" "started with nothing to show: the set a session's end kept, at its place"
 }

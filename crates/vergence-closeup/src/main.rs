@@ -13,6 +13,7 @@
 //!   decoded ahead, so a step shows at once.
 //! - **One window** (hand.rs): started again, Close-Up hands its files to the window there is,
 //!   which shows them in place of what it showed, as it does with files dropped on it.
+//!   What was open when the session ended comes back with the next (keep.rs).
 //! - **Pictures only**: a PDF goes to Reader, text to Text Editor, video and sound to Media
 //!   Player; anything else says what it is and offers the app chosen for it.
 //! - **Its settings** (Ctrl+,): the ground around a picture, whether small pictures stay at
@@ -25,6 +26,7 @@
 //! Rule: no file's bytes are parsed in this process; pictures go through vergence-decode.
 
 mod hand;
+mod keep;
 mod pictures;
 mod set;
 
@@ -202,12 +204,12 @@ fn load(path: PathBuf, id: u32, out: Results, waker: Waker) {
             }
             Err(e) => Loaded::Problem {
                 why: format!(
-                    "“{}” could not be shown. {}",
+                    "“{}” could not be shown. {}.",
                     path.file_name().unwrap_or_default().to_string_lossy(),
-                    match &e {
+                    sentence(&match &e {
                         vergence_decode::Error::Io(io) => vergence_widgets::words::io_problem(io),
                         other => other.to_string(),
-                    }
+                    })
                 ),
                 elsewhere: !matches!(e, vergence_decode::Error::Io(_)),
             },
@@ -215,6 +217,17 @@ fn load(path: PathBuf, id: u32, out: Results, waker: Waker) {
         out.lock().unwrap_or_else(|e| e.into_inner()).push((id, loaded));
         waker.wake();
     });
+}
+
+/// A reason as a sentence of its own: its first letter a capital, no full
+/// stop at its end (the decoder's reasons are written to follow a colon).
+fn sentence(why: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    let mut letters = why.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
 }
 
 /// The app a file that is no picture belongs to: its program and its name.
@@ -340,6 +353,8 @@ struct Viewer {
     animating: bool,
     /// The picture has the whole screen.
     fullscreen: bool,
+    /// The session is ending: what is open is kept for the next.
+    ending: bool,
     /// What lies over the picture (the arrows at its sides; in the whole
     /// screen the tools at its foot) coming with the pointer and going
     /// after it rests.
@@ -469,6 +484,7 @@ impl Viewer {
             prefs_open: Rc::new(Cell::new(false)),
             animating: false,
             fullscreen: false,
+            ending: false,
             reveal: Reveal::hidden(HIDE_AFTER),
             asking: None,
         }
@@ -1443,6 +1459,20 @@ impl Program for Viewer {
         changed
     }
 
+    /// The session ending: the pictures open and the one shown are kept, to
+    /// come back with the next.
+    fn session_ending(&mut self) {
+        self.ending = true;
+        self.set.as_ref().map(keep::Session::of).unwrap_or_default().save();
+    }
+
+    /// Closed by the person: nothing is kept for the next start.
+    fn closed(&mut self) {
+        if !self.ending {
+            keep::Session::default().save();
+        }
+    }
+
     /// The pointer's moves bring what lies over the picture (keys do not:
     /// going through pictures by the keys leaves them clear).
     fn saw(&mut self, input: &Input) {
@@ -1653,7 +1683,11 @@ fn main() {
     if hand::hand_over(&files) {
         return;
     }
-    let (set, said) = deal(&files);
+    let (mut set, said) = deal(&files);
+    // Started with nothing to show: what was open when the last session ended.
+    if files.is_empty() {
+        set = keep::Session::load().set();
+    }
     // Nothing here for Close-Up, and all of it gone to its own apps: no window.
     if set.is_none() && said.is_none() && !files.is_empty() {
         return;

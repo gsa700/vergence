@@ -14,10 +14,7 @@ pub struct Set {
     files: Vec<PathBuf>,
     at: usize,
     /// Opened as several: these are what was asked for, not a folder
-    /// stood in for by one of its pictures. (Read by the strip of
-    /// thumbnails, which only such a set has; until it is built, by the
-    /// tests alone.)
-    #[allow(dead_code)]
+    /// stood in for by one of its pictures.
     several: bool,
     /// A folder stood in for: its path and its time when it was listed,
     /// so pictures that come and go in it are found (`refresh`).
@@ -66,6 +63,17 @@ impl Set {
         (set, others)
     }
 
+    /// These pictures as a set of several, at `shown` if it is among them.
+    pub fn of_several(files: Vec<PathBuf>, shown: &Path) -> Set {
+        let at = files.iter().position(|p| p == shown).unwrap_or(0);
+        Set { files, at, several: true, folder: None }
+    }
+
+    /// The set's pictures, in order.
+    pub fn files(&self) -> &[PathBuf] {
+        &self.files
+    }
+
     /// The picture at the place.
     pub fn shown(&self) -> &Path {
         &self.files[self.at]
@@ -79,7 +87,6 @@ impl Set {
         self.at
     }
 
-    #[allow(dead_code)]
     pub fn several(&self) -> bool {
         self.several
     }
