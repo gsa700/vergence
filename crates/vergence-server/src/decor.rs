@@ -244,15 +244,16 @@ impl Frame {
         let width = content.size.w as f32;
         let layout = match (&tabs, tools, row) {
             // A row the program described: its buttons each side of its middle.
-            (_, _, Some((from, lead, trail))) => {
+            (_, _, Some((from, lead, trail, gaps))) => {
                 let shape = tabs.as_ref().map(|t| vergence_bar::RowTabs {
                     count: t.titles.len(),
                     shown: t.shown,
                     first: t.first,
                     plus: t.plus,
                 });
-                let mut l =
-                    vergence_bar::Layout::row_sized(width, &buttons.0, &buttons.1, z, from, &lead, &trail, shape);
+                let mut l = vergence_bar::Layout::row_spaced(
+                    width, &buttons.0, &buttons.1, z, from, &lead, &trail, &gaps, shape,
+                );
                 if let Some(t) = &tabs {
                     l.mark_sounds(&t.sounds.iter().map(Option::is_some).collect::<Vec<_>>());
                     l.mark_closable(&t.closable);
@@ -640,9 +641,10 @@ impl Server {
             let (width, b, plus) = (g.size.w as f32, &buttons, t.plus);
             let fit = match row_of(w) {
                 // A row's tabs have the room its buttons leave.
-                Some((from, lead, trail)) => {
+                Some((from, lead, trail, gaps)) => {
                     let shape = vergence_bar::RowTabs { count, shown: 0, first: Some(0), plus };
-                    vergence_bar::Layout::row_sized(width, &b.0, &b.1, z, from, &lead, &trail, Some(shape)).visible
+                    vergence_bar::Layout::row_spaced(width, &b.0, &b.1, z, from, &lead, &trail, &gaps, Some(shape))
+                        .visible
                 }
                 None => vergence_bar::Layout::scrolled_with(width, count, 0, Some(0), plus, &b.0, &b.1, z).visible,
             }
@@ -1630,6 +1632,7 @@ impl Server {
                         tools_of(&w).map(|(_, t)| t.iter().map(|(i, e, _, _)| (*i, *e)).collect()).unwrap_or_default();
                     let tool_names: Vec<String> =
                         tools_of(&w).map(|(_, t)| t.into_iter().map(|(_, _, _, n)| n).collect()).unwrap_or_default();
+                    let tools_on = tools_on_of(&w);
                     // The bar's height is part of it too (with a touch panel
                     // unplugged the bars got shorter but kept the touch size's wide
                     // buttons, the old picture squeezed).
@@ -1639,7 +1642,7 @@ impl Server {
                         active,
                         hover,
                         format!(
-                            "{layout_text}{tools:?}{tool_names:?}{menu_open}{} h{}{grants:?}{}{brand:?}{attention:?}{desktop_accent:?}",
+                            "{layout_text}{tools:?}{tools_on:?}{tool_names:?}{menu_open}{} h{}{grants:?}{}{brand:?}{attention:?}{desktop_accent:?}",
                             app_icon.is_some(),
                             f.title.size.h,
                             brand_of(&w)
@@ -1710,6 +1713,7 @@ impl Server {
                             dragged,
                             tools: &tools,
                             tool_names: &tool_names,
+                            tools_on: &tools_on,
                             app_icon: app_icon.as_ref().map(|i| {
                                 std::sync::Arc::new(vergence_scene::Image {
                                     width: i.width,
@@ -2495,7 +2499,8 @@ pub(crate) fn tab_closable(w: &Win, index: usize) -> bool {
 /// A described row's parts for the layout (`Bar::Row`, title bar milestone
 /// 1): where its lead starts, and each lead and trail button's width (None
 /// an icon's, a text button's from its name).
-type RowParts = (f32, Vec<Option<f32>>, Vec<Option<f32>>);
+/// and (title bar milestone 3) where a group of tools starts, lead then trail.
+type RowParts = (f32, Vec<Option<f32>>, Vec<Option<f32>>, Vec<bool>);
 
 fn row_of(w: &Win) -> Option<RowParts> {
     let widths = |b: &[vergence_protocol::window::BarButton]| {
@@ -2505,7 +2510,8 @@ fn row_of(w: &Win) -> Option<RowParts> {
     };
     match w.native()?.bar()? {
         vergence_protocol::window::Bar::Row { lead, trail, from, .. } => {
-            Some((from as f32, widths(&lead), widths(&trail)))
+            let gaps = lead.iter().chain(&trail).map(|b| b.gap).collect();
+            Some((from as f32, widths(&lead), widths(&trail), gaps))
         }
         _ => None,
     }
@@ -2522,6 +2528,7 @@ fn tools_of(w: &Win) -> Option<(f32, Vec<(vergence_bar::ToolIcon, bool, u32, Str
                     vergence_protocol::window::BarIcon::Back => vergence_bar::ToolIcon::Back,
                     vergence_protocol::window::BarIcon::Forward => vergence_bar::ToolIcon::Forward,
                     vergence_protocol::window::BarIcon::Label => vergence_bar::ToolIcon::Label,
+                    vergence_protocol::window::BarIcon::Tool(i) => vergence_bar::ToolIcon::Tool(i),
                 };
                 (icon, b.enabled, b.id, b.name.clone())
             })
@@ -2536,6 +2543,17 @@ fn tools_of(w: &Win) -> Option<(f32, Vec<(vergence_bar::ToolIcon, bool, u32, Str
             Some((from as f32, own(&lead.iter().chain(&trail).cloned().collect::<Vec<_>>())))
         }
         _ => None,
+    }
+}
+
+/// Which of a row's buttons are on (a tool that is on: Fit, Crop), lead then
+/// trail; none for a bar of another kind.
+fn tools_on_of(w: &Win) -> Vec<bool> {
+    match w.native().and_then(|n| n.bar()) {
+        Some(vergence_protocol::window::Bar::Row { lead, trail, .. }) => {
+            lead.iter().chain(&trail).map(|b| b.on).collect()
+        }
+        _ => Vec::new(),
     }
 }
 

@@ -20,6 +20,8 @@
 //!
 //! Rule: drawing and hit testing both go through [`Layout`]; never place a part anywhere else.
 
+pub mod icons;
+
 use vergence_render::text;
 use vergence_scene::{Color, Point, Rect, Scene};
 use vergence_text::{FaceId, Fonts};
@@ -305,7 +307,17 @@ pub enum ToolIcon {
     /// Its name as text ([`Look::tool_names`]), at the bar's far end
     /// (preview milestone 1: "Open with Reader").
     Label,
+    /// One of the toolbar's icons (title bar milestone 3: a viewer's tools),
+    /// drawn as the toolbar draws it ([`icons`]).
+    Tool(icons::Icon),
 }
+
+/// A tool's icon in the bar: the toolbar's size.
+pub const ICON_SIZE: f32 = 16.0;
+
+/// The room between two groups of a row's tools, beyond the usual gap: a
+/// toolbar's groups stand as far apart.
+pub const GROUP_GAP: f32 = 10.0;
 
 /// A row's tabs for the layout: how many, the one in front, the first in
 /// the row when it scrolls (None: so the front one is in it), and whether a
@@ -643,12 +655,34 @@ impl Layout {
         trail: &[Option<f32>],
         tabs: Option<RowTabs>,
     ) -> Layout {
+        Layout::row_spaced(width, left, right, z, from, lead, trail, &[], tabs)
+    }
+
+    /// As [`Layout::row_sized`], with `gaps` (lead then trail; missing: none)
+    /// saying where a group of tools starts: set [`GROUP_GAP`] further from
+    /// the one before it (title bar milestone 3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_spaced(
+        width: f32,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+        from: f32,
+        lead: &[Option<f32>],
+        trail: &[Option<f32>],
+        gaps: &[bool],
+        tabs: Option<RowTabs>,
+    ) -> Layout {
+        let apart = |i: usize| if gaps.get(i).copied().unwrap_or(false) { GROUP_GAP } else { 0.0 };
         let top = ((z.bar_h - z.item_h) / 2.0).round();
         let (buttons, start, mut end) = Layout::buttons(width, left, right, &z, top);
         let none = Rect::new(0.0, top, 0.0, z.item_h);
         let mut x = start.max(from + z.side);
         let mut leads = Vec::with_capacity(lead.len());
-        for w in lead.iter().map(|w| w.unwrap_or(z.button_w)) {
+        for (i, w) in lead.iter().map(|w| w.unwrap_or(z.button_w)).enumerate() {
+            if i > 0 {
+                x += apart(i);
+            }
             if x + w <= end {
                 leads.push(Rect::new(x, top, w, z.item_h));
                 x += w + z.gap;
@@ -662,6 +696,9 @@ impl Layout {
                 end -= w;
                 trails[i] = Rect::new(end, top, w, z.item_h);
                 end -= z.gap;
+                if i > 0 {
+                    end -= apart(lead.len() + i);
+                }
             }
         }
         let tools: Vec<Rect> = leads.into_iter().chain(trails).collect();
@@ -786,7 +823,7 @@ fn tool_icon(scene: &mut Scene, r: &Rect, what: ToolIcon, size: f32, ink: Color)
     let s = match what {
         ToolIcon::Back => 1.0,
         ToolIcon::Forward => -1.0,
-        ToolIcon::Label => return,
+        ToolIcon::Label | ToolIcon::Tool(_) => return,
     };
     let w = h * 0.6;
     scene.line(Point::new(cx + s * w, cy - h), Point::new(cx - s * w, cy), 1.5, ink);
@@ -944,6 +981,9 @@ pub struct Look<'a> {
     /// The program's own buttons' icons and whether each can be pressed
     /// ([`Layout::tools`] gives where).
     pub tools: &'a [(ToolIcon, bool)],
+    /// Which of them are on (a tool that is on, Fit or Crop): shown as a
+    /// toolbar's chosen tool, in the accent. Missing: off.
+    pub tools_on: &'a [bool],
     /// The program's own buttons' names: a [`ToolIcon::Label`] shows its own.
     pub tool_names: &'a [String],
     /// The app's icon for the app button (the one the dock shows), drawn
@@ -1196,6 +1236,25 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
             scene.fill_rounded(drawn, RADIUS, shape_hover);
         }
         let mark = if enabled { ink } else { Color::rgba(ink.r, ink.g, ink.b, FAINT) };
+        if let ToolIcon::Tool(icon) = what {
+            // As the toolbar draws it, a 16-point icon; one that is on in the
+            // accent with white, as a toolbar's chosen tool.
+            let on = look.tools_on.get(i).copied().unwrap_or(false);
+            let mark = if on {
+                let drawn = Rect::new(
+                    r.x + vergence_look::BUTTON_INSET_X,
+                    r.y + vergence_look::BUTTON_INSET_Y,
+                    r.w - 2.0 * vergence_look::BUTTON_INSET_X,
+                    r.h - 2.0 * vergence_look::BUTTON_INSET_Y,
+                );
+                scene.fill_rounded(drawn, RADIUS, look.accent);
+                if enabled { Color::rgb(255, 255, 255) } else { Color::rgba(255, 255, 255, FAINT) }
+            } else {
+                mark
+            };
+            icons::draw(scene, icon, *r, ICON_SIZE.min(r.h - 4.0), mark, look.accent, !enabled);
+            continue;
+        }
         if what == ToolIcon::Label {
             // A text button: shaded at rest while the window has the keyboard, its name centered.
             let drawn = Rect::new(
@@ -1859,6 +1918,7 @@ mod tests {
                     dragged: None,
                     tools: &[],
                     tool_names: &[],
+                    tools_on: &[],
                     app_icon: None,
                     menu_open: false,
                     root,

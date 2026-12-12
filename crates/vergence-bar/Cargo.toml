@@ -15,3 +15,4 @@ vergence-scene.workspace = true
 vergence-text.workspace = true
 vergence-render.workspace = true
 vergence-look.workspace = true
+vergence-protocol.workspace = true

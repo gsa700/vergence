@@ -2194,6 +2194,7 @@ version = "0.6.0"
 dependencies = [
  "vergence-config",
  "vergence-look",
+ "vergence-protocol",
  "vergence-render",
  "vergence-scene",
  "vergence-text",
@@ -2698,6 +2699,7 @@ dependencies = [
 name = "vergence-widgets"
 version = "0.6.0"
 dependencies = [
+ "vergence-bar",
  "vergence-config",
  "vergence-decode",
  "vergence-look",
