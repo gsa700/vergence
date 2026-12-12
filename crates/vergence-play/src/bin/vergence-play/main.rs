@@ -68,6 +68,24 @@ struct Shared {
     wake: UnixStream,
 }
 
+/// An element was added somewhere inside playbin (GstBin's
+/// deep-element-added). The one that draws subtitles is told to draw them
+/// on a shaded ground: white words with a hairline round them cannot be
+/// read over a white picture.
+unsafe extern "C" fn on_element(_bin: P, _inside: P, element: P, data: P) {
+    // SAFETY: `data` is the leaked Gst; the element is alive for the call;
+    // its type's name is GLib's own static string.
+    unsafe {
+        let gst = &*(data as *const Gst);
+        let name = (gst.core.g_type_name_from_instance)(element);
+        if !name.is_null() && std::ffi::CStr::from_ptr(name).to_bytes() == b"GstTextOverlay" {
+            let end = std::ptr::null::<c_char>();
+            (gst.core.g_object_set)(element, c("shaded-background").as_ptr(), 1 as c_int, end);
+            (gst.core.g_object_set)(element, c("shading-value").as_ptr(), 110 as c_int, end);
+        }
+    }
+}
+
 unsafe extern "C" fn on_preroll(sink: P, data: P) -> c_int {
     // SAFETY: `data` is the Shared given to the sink, which lives as long as the process.
     unsafe { took(sink, data, true) }
@@ -194,7 +212,16 @@ impl Player {
             (core.gst_object_unref)(sink);
             let end = std::ptr::null::<c_char>();
             (core.g_object_set)(playbin, c("uri").as_ptr(), c("fd://3").as_ptr(), c("video-sink").as_ptr(), bin, end);
-            // Subtitles in the system's plain sans, as the desktop's words are.
+            // Subtitles on a shaded ground (on_element), in the system's
+            // plain sans, as the desktop's words are.
+            (core.g_signal_connect_data)(
+                playbin,
+                c("deep-element-added").as_ptr(),
+                on_element as *const () as P,
+                gst as *const Gst as P,
+                std::ptr::null_mut(),
+                0,
+            );
             (core.g_object_set)(playbin, c("subtitle-font-desc").as_ptr(), c("Sans").as_ptr(), end);
             if subtitles {
                 (core.g_object_set)(playbin, c("suburi").as_ptr(), c("fd://4").as_ptr(), end);

@@ -51,6 +51,7 @@ pub mod session;
 pub mod textarea;
 mod theme;
 pub mod toolbar;
+pub mod transport;
 mod ui;
 pub mod web;
 pub mod words;

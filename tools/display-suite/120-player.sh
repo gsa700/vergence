@@ -1,10 +1,9 @@
 # Media player milestone 1: a clip made by the suite (GStreamer's own tools)
 # opened in the player plays at once in the window: the helper fills the
-# picture's region, and the picture changes. The picture pressed pauses it
-# and it rests; the subtitles of a file beside it show in the picture, and S
-# takes them away; under the pointer the picture wears the mark of what a
-# press does, and pressed twice it takes the whole screen, and again comes
-# back; Right steps on through it; Space plays it to its end, where
+# picture's region, and the picture changes. Space pauses it and it rests;
+# the subtitles of a file beside it show in the picture, and S takes them
+# away; the picture pressed twice takes the whole screen, and again comes
+# back, the playing untouched; Right steps on through it; Space plays it to its end, where
 # it stops, and plays it again from the start. A file that is no video says
 # it cannot be played, in the same window: started again, the running player
 # takes the file. On the session bus it is a media player (Now Playing).
@@ -39,7 +38,15 @@ scenario() {
     # until_shown <Play|Pause>: the player's button says so (the tree
     # follows the window's frames, a moment behind the press).
     until_shown() { i=0; while ! tree ball.webm | grep -q "button \"$1\"" && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; }
-    helpers() { pgrep -x vergence-play | while read -r p; do [ "$(ps -o stat= -p "$p" | cut -c1)" = Z ] || echo "$p"; done | wc -l; }
+    # The playing helpers of this session alone (by its runtime directory:
+    # a player in the session on the monitors has helpers of its own), the
+    # dead ones not yet collected left out.
+    helpers() {
+        for p in $(pgrep -x vergence-play); do
+            [ "$(ps -o stat= -p "$p" | cut -c1)" = Z ] && continue
+            tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "XDG_RUNTIME_DIR=$HOME/.cache/vergence-headless/run" && echo "$p"
+        done | wc -l
+    }
 
     vctl spawn "$run $TARGET/vergence-player $d/ball.webm" >/dev/null
     i=0; while [ -z "$(win_line ball.webm)" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
@@ -62,11 +69,10 @@ scenario() {
     moved=$(region "$one" "$two" $(($1 + 40)) $(($2 + 60)) $(($3 - 80)) $(($4 - 160)))
     check "$(yes_if "awk -v m=$moved 'BEGIN { exit !(m > 0.05) }'")" "the picture changes as it plays (differs by $moved)"
     w=$(win_index ball.webm)
-    n=$(vctl tree "$w" | grep 'button "Pause the video"' | grep -oE '#[0-9]+' | head -1 | tr -d '#')
-    vctl act "$w" "$n" press >/dev/null
+    vctl focus "$w" >/dev/null; vctl key space >/dev/null
     until_shown Play
     a=$(at); sleep 1; b=$(at)
-    check "$(yes_if "tree ball.webm | grep -q 'button \"Play\"' && [ '$a' = '$b' ]")" "the picture pressed: paused, resting ($a)"
+    check "$(yes_if "tree ball.webm | grep -q 'button \"Play\"' && [ '$a' = '$b' ]")" "Space pauses it: resting ($a)"
     if command -v dbus-send >/dev/null; then
         check "$(yes_if "status PlaybackStatus | grep -q '\"Paused\"'")" "the bus is told: Paused"
     fi
@@ -79,12 +85,7 @@ scenario() {
     words=$(region "$with" "$without" $(($1 + 200)) $(($2 + 420)) 560 170)
     check "$(yes_if "awk -v m=$words 'BEGIN { exit !(m > 0.3) }'")" "the subtitles beside the file show in the picture; S takes them away (differs by $words)"
     vctl key s >/dev/null; sleep 0.5
-    # The mark under the pointer (paused: a triangle in the picture's middle).
-    plain=$(shot MEM-1 mark-off)
-    vctl pointer $(($1 + 300)) $(($2 + 200)) >/dev/null; sleep 0.8
-    marked=$(shot MEM-1 mark-on)
-    mark=$(region "$plain" "$marked" $(($1 + 440)) $(($2 + 290)) 80 80)
-    check "$(yes_if "awk -v m=$mark 'BEGIN { exit !(m > 2) }'")" "under the pointer, the play mark on the picture (differs by $mark)"
+    vctl pointer $(($1 + 300)) $(($2 + 200)) >/dev/null; sleep 0.5
     # Pressed twice: the whole screen, the playing as it was; and back.
     twice() { vctl press left >/dev/null; vctl release left >/dev/null; vctl press left >/dev/null; vctl release left >/dev/null; sleep 1.5; }
     twice
@@ -94,7 +95,7 @@ scenario() {
     vctl key Right >/dev/null
     i=0; while [ "$(at)" = "$a" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     c=$(at)
-    check "$(yes_if "awk -v a=$a -v c=$c 'BEGIN { exit !(c - a > 4.5 && c - a < 5.5) }'")" "Right steps five seconds on through it ($a to $c)"
+    check "$(yes_if "awk -v a=$a -v c=$c 'BEGIN { exit !(c - a > 9.5 && c - a < 10.5) }'")" "Right steps ten seconds on through it ($a to $c)"
     vctl key space >/dev/null
     until_shown Pause
     i=0; while ! tree ball.webm | grep -q 'button "Play"' && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
@@ -105,6 +106,16 @@ scenario() {
     sleep 0.5
     f=$(at)
     check "$(yes_if "tree ball.webm | grep -q 'button \"Pause\"' && awk -v f=$f 'BEGIN { exit !(f < 6.0) }'")" "Space at the end plays it again from the start ($f)"
+    # Its controls lie over the picture's foot and go when it is left alone
+    # while it plays; the pointer moved brings them back.
+    set -- $(win_geo ball.webm)
+    vctl pointer $(($1 + 300)) $(($2 + 200)) >/dev/null
+    sleep 4.5
+    check "$(yes_if "! tree ball.webm | grep -q 'button \"Pause\"'")" "left alone while it plays, its controls go"
+    check "$(yes_if "vctl bar \$(win_index ball.webm) | grep -qx hidden")" "and its title bar with them: the picture has the window"
+    vctl pointer $(($1 + 320)) $(($2 + 220)) >/dev/null
+    until_shown Pause
+    check "$(yes_if "tree ball.webm | grep -q 'button \"Pause\"' && ! vctl bar \$(win_index ball.webm) | grep -qx hidden")" "the pointer moved: they are back, the bar too"
     vctl spawn "$run $TARGET/vergence-player $d/broken.mkv" >/dev/null
     i=0; while ! tree broken.mkv | grep -q 'cannot be played' && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "tree broken.mkv | grep -q 'broken.mkv cannot be played'")" "a file that is no video: said in the window"
