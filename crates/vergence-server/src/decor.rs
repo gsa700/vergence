@@ -146,6 +146,9 @@ pub struct Decor {
     bar_seen: Option<std::time::Instant>,
     /// Its bar was left out of the last picture drawn (`vctl bar` says so).
     bar_left_out: bool,
+    /// Its program has asked its bar row hidden (bus v66) at least once: in
+    /// the whole screen it keeps that bar over its picture ([`Server::bar_over`]).
+    hides: bool,
 }
 
 /// A bar drawn for one scale: what it shows, and the pixels.
@@ -216,6 +219,7 @@ impl Decor {
             root: None,
             bar_seen: None,
             bar_left_out: false,
+            hides: false,
         }
     }
 }
@@ -283,8 +287,12 @@ impl Frame {
         self.layout.at((pos.x - self.title.loc.x as f64) as f32, (pos.y - self.title.loc.y as f64) as f32)
     }
 
-    /// Title bar and content.
+    /// Title bar and content (a bar kept over a whole-screen window's
+    /// picture adds nothing to it).
     fn whole(&self) -> Rectangle<i32, Logical> {
+        if self.title.loc.y >= self.content.loc.y {
+            return self.content;
+        }
         Rectangle::new(self.title.loc, (self.content.size.w, self.content.size.h + self.title.size.h).into())
     }
 }
@@ -668,7 +676,35 @@ impl Server {
             }
             t.first = Some(first);
         }
-        self.has_title(w).then(|| geo.map(|g| Frame::of(g, &buttons, tabs, tool_widths(w), row_of(w), z))).flatten()
+        // A whole-screen window that hides its bar keeps it, over its picture's top.
+        let over = self.bar_over(w);
+        if over {
+            buttons.0.retain(|b| *b != vergence_bar::WinButton::Maximize);
+            buttons.1.retain(|b| *b != vergence_bar::WinButton::Maximize);
+        }
+        let frame = (self.has_title(w) || over)
+            .then(|| geo.map(|g| Frame::of(g, &buttons, tabs, tool_widths(w), row_of(w), z)))
+            .flatten();
+        frame.map(|mut f| {
+            if over {
+                f.title.loc.y = f.content.loc.y;
+            }
+            f
+        })
+    }
+
+    /// Whether a whole-screen window keeps its bar, drawn over the top of its
+    /// picture: a native one whose program has asked its bar row hidden (bus
+    /// v66), as a player or a viewer does while its controls are away. Its
+    /// bar comes when the pointer reaches the screen's top, as a hidden bar
+    /// does in a window, so its tools, its menus and Close stay in reach;
+    /// the window keeps the whole screen. Any other whole-screen window (a
+    /// video's, a game's, a Wayland or X11 one) has no bar there, as before.
+    pub fn bar_over(&self, w: &Win) -> bool {
+        self.fullscreen.contains_key(w)
+            && !self.is_desktop(w)
+            && w.native().is_some_and(|n| !n.frosted() && n.bar().is_some())
+            && self.decor.get(w).is_some_and(|d| d.hides)
     }
 
     /// The row of a window's tabs scrolled `step` tabs on (back if less than
@@ -818,7 +854,14 @@ impl Server {
     /// still takes the pointer as the bar, so a pointer coming for the bar's
     /// buttons finds them, and an app can never hide its way out of them.
     fn bar_hidden_now(&mut self, w: &Win, wanted: bool) -> bool {
-        let asks = w.native().is_some_and(|n| n.inset() > 0 && !n.frosted() && n.bar().is_some_and(|b| b.hidden()));
+        let hidden = w.native().is_some_and(|n| !n.frosted() && n.bar().is_some_and(|b| b.hidden()));
+        let under = w.native().is_some_and(|n| n.inset() > 0);
+        if hidden {
+            // Once asked, kept for the window's life: a player asks only while
+            // its controls are away, and its whole screen keeps one bar.
+            self.decor.entry(w.clone()).or_insert_with(Decor::new).hides = true;
+        }
+        let asks = hidden && (under || self.bar_over(w));
         let d = self.decor.entry(w.clone()).or_insert_with(Decor::new);
         let now = std::time::Instant::now();
         if !asks || wanted {
@@ -1581,6 +1624,7 @@ impl Server {
                 // neither, the window's own picture shown in the strip.
                 let wanted = bar_pointer.as_ref() == Some(&w) || menu_open || self.menu_of(&w);
                 let bar_hidden = self.bar_hidden_now(&w, wanted);
+                let over = self.bar_over(&w);
                 let d = self.decor.get_mut(&w).unwrap();
                 d.bar_left_out = bar_hidden;
                 // A native window with a frosted ground (bus v36; preview milestone
@@ -1597,7 +1641,9 @@ impl Server {
                 // frosted window's: its strip is clear, the frost behind shows).
                 let under = frost
                     .as_ref()
-                    .filter(|_| !ground_frosted && glass_band == 0 && w.native().is_some_and(|n| n.inset() > 0))
+                    .filter(|_| {
+                        !ground_frosted && glass_band == 0 && (w.native().is_some_and(|n| n.inset() > 0) || over)
+                    })
                     .and_then(|_| native_texture(renderer, &w));
                 // A frosted window whose glass is its own (the terminal's, frost
                 // milestone 1), with its picture on the GPU: the strip at the picture's
@@ -1871,10 +1917,19 @@ impl Server {
                     if let (Some(program), Some((_, texture, px, logical))) = (frost.as_ref(), under.as_ref()) {
                         use smithay::backend::renderer::gles::{Uniform, UniformValue};
                         let per_point = px.w as f64 / logical.w.max(1) as f64;
-                        let rows = (f.title.size.h as f64 * per_point).round().min(px.h as f64);
+                        // A bar kept over a whole-screen window lies over the picture
+                        // below the strip the window still draws for a bar above it
+                        // (off the screen's top): what is under it starts there.
+                        let skip = if over {
+                            (w.native().map_or(0, |n| n.inset()) as f64 * per_point).round().min(px.h as f64)
+                        } else {
+                            0.0
+                        };
+                        let rows = (f.title.size.h as f64 * per_point).round().min(px.h as f64 - skip);
                         // As wide as the bar covers, one pixel for one (shown_px).
                         let cols = shown_px((px.w, px.h), bar_px.size).size.w;
-                        let strip = Rectangle::<f64, smithay::utils::Buffer>::from_size((cols, rows).into());
+                        let strip =
+                            Rectangle::<f64, smithay::utils::Buffer>::new((0.0, skip).into(), (cols, rows).into());
                         let dst = bar_px;
                         // The frost's tint: the bar's ground, the alarm's while a superuser's tab
                         // is in front or the window's program is the superuser's.
@@ -2397,6 +2452,11 @@ impl Server {
 
     /// Fill the monitor the window is mostly on (title bar included), or restore.
     pub fn toggle_maximize(&mut self, w: &Win) {
+        // Whole screen is left the way it was entered (its program's): a
+        // double-click on the bar kept over it does nothing.
+        if self.fullscreen.contains_key(w) {
+            return;
+        }
         if let Some(old) = self.restore.remove(w) {
             self.set_window_rect(w, old, false);
             self.remember(w);
