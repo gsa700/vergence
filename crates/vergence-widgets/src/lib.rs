@@ -45,6 +45,7 @@ mod layout;
 pub mod marks;
 pub mod motion;
 pub mod prefs;
+pub mod scrollbar;
 pub mod session;
 pub mod textarea;
 mod theme;
@@ -646,6 +647,10 @@ impl<P: Program> vergence_ui::App for Host<P> {
     fn desktop_changed(&mut self, window: &mut Window) {
         reread_desktop();
         self.program.desktop_changed(window);
+        // A program that keeps its own copy of the settings (Edit, Reader,
+        // Calc, Close-Up, Files) reads it again when woken: woken now, so a
+        // choice made in Settings reaches it at once, not at its next wake.
+        self.program.woken(window);
         // The theme read again and the view built with it.
         self.stale = true;
         window.redraw();
@@ -675,7 +680,12 @@ impl<P: Program> vergence_ui::App for Host<P> {
                 role: m.role.to_string(),
                 name: m.name,
                 value: m.value,
-                states: m.states.iter().map(|s| s.to_string()).collect(),
+                states: m
+                    .states
+                    .iter()
+                    .map(|s| s.to_string())
+                    .chain(m.scroll.map(|p| format!("scroll:{p}%")))
+                    .collect(),
                 x: m.bounds.x,
                 y: m.bounds.y,
                 w: m.bounds.w,
@@ -928,6 +938,7 @@ impl<P: Program> Host<P> {
             self.ui.set_under_bar(self.theme.top);
             self.ui.set_reduced_motion(self.theme.reduced_motion);
             self.ui.set_double_click(self.theme.double_click);
+            self.ui.set_bar_click(self.theme.bar_click);
             self.stale = false;
             if self.laid_at != (frame.width, frame.height) {
                 self.program.resized(frame.width, frame.height);

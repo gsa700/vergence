@@ -92,10 +92,6 @@ const PAD_X: f32 = 6.0;
 const PAD_Y: f32 = 4.0;
 /// Room each side of the line numbers.
 const GUTTER_PAD: f32 = 8.0;
-const BAR_W: f32 = 6.0;
-/// The bar the pointer has come for (or holds): wider and darker (ui.rs sets `bar_near`).
-const BAR_W_WIDE: f32 = 11.0;
-const MIN_THUMB: f32 = 24.0;
 /// A text this long or shorter is told whole to a screen reader and to an
 /// agent, which reads it in pages (bus v37; 64 KB before: an editor's longer
 /// document gave an agent nothing to read). The tree is built again at each
@@ -1971,24 +1967,41 @@ impl Doc {
     /// Whether a point is on the scroll bar's thumb or track; with the grab
     /// (where on the thumb it was taken).
     pub(crate) fn bar_hit(&self, x: f32, y: f32) -> Option<f32> {
-        let t = self.geom.thumb?;
-        let r = self.geom.rect;
-        if x < t.x - 3.0 || x > r.x + r.w || y < r.y || y > r.y + r.h {
-            return None;
-        }
-        Some(if y >= t.y && y < t.y + t.h { y - t.y } else { t.h / 2.0 })
+        self.scroll_bar()?.press(x, y, self.bar_state())
+    }
+
+    /// A press on the scroll bar, as the desktop's choice has it (a grab
+    /// of the thumb, or a page's move toward the press).
+    pub(crate) fn bar_press(&self, x: f32, y: f32, click: crate::scrollbar::Click) -> Option<crate::scrollbar::Press> {
+        self.scroll_bar()?.press_as(x, y, self.bar_state(), click)
+    }
+
+    /// Scrolled to `offset` down the bar (a page's move from it).
+    pub(crate) fn bar_offset(&mut self, offset: f32) {
+        let Some(bar) = self.scroll_bar() else { return };
+        self.scroll_by(offset - bar.offset);
     }
 
     /// The scroll bar dragged: the thumb's top to `y - grab`.
     pub(crate) fn bar_to(&mut self, y: f32, grab: f32) {
-        let Some(t) = self.geom.thumb else { return };
-        let r = self.geom.rect;
-        let (_, total, view) = self.extent();
-        let f = ((y - grab - r.y) / (r.h - t.h).max(1.0)).clamp(0.0, 1.0);
-        let want = f * (total - view).max(0.0);
+        let Some(bar) = self.scroll_bar() else { return };
+        let want = bar.offset_at(y, grab);
         self.top = 0;
         self.top_off = 0.0;
         self.scroll_by(want);
+    }
+
+    /// Its scroll bar ([`crate::scrollbar`]), when there is more than fits:
+    /// along the view, which starts below the window's bar.
+    pub(crate) fn scroll_bar(&self) -> Option<crate::scrollbar::Bar> {
+        let (above, total, view) = self.extent();
+        crate::scrollbar::Bar::new(self.geom.rect, crate::scrollbar::Axis::Down, total, view, above)
+    }
+
+    /// How the scroll bar is drawn: wide while the pointer has come for it
+    /// or holds it (ui.rs decides, and sets `bar_near`).
+    fn bar_state(&self) -> crate::scrollbar::State {
+        if self.bar_near { crate::scrollbar::State::Near } else { crate::scrollbar::State::Rest }
     }
 
     /// The text above the view, all of it, and the view's height, in points.
@@ -2158,7 +2171,7 @@ impl Doc {
         let digits = n.to_string().len().max(3);
         let gutter = if self.options.line_numbers { (digits as f32 * digit_w + 2.0 * GUTTER_PAD).ceil() } else { 0.0 };
         let text_x = r.x + gutter + PAD_X;
-        let text_w = (r.w - gutter - PAD_X - BAR_W - 6.0).max(char_w * 4.0);
+        let text_w = (r.w - gutter - PAD_X - crate::scrollbar::WIDTH - 6.0).max(char_w * 4.0);
         let wrap_w = if self.options.wrap { text_w } else { 0.0 };
         let tab_w = char_w * self.options.tab_width as f32;
         let key = (size.to_bits(), wrap_w.to_bits(), tab_w.to_bits(), self.options.font.clone());
@@ -2239,7 +2252,7 @@ impl Doc {
                         syntax::Ground::Done => vergence_scene::Color::rgba(46, 160, 67, a),
                         syntax::Ground::Part => vergence_scene::Color::rgba(214, 150, 26, a),
                     };
-                    scene.fill(Rect::new(text_x - 4.0, y, r.x + r.w - text_x - BAR_W - 2.0, h), c);
+                    scene.fill(Rect::new(text_x - 4.0, y, r.x + r.w - text_x - crate::scrollbar::WIDTH - 2.0, h), c);
                 }
                 scene.push_clip(text_clip, 0.0);
                 for (k, &(rs, rx)) in s.rows.iter().enumerate() {
@@ -2461,17 +2474,12 @@ impl Doc {
             scene.fill(Rect::new(r.x + gutter - 1.0, r.y, 1.0, r.h), alpha(theme.line, 160));
         }
         scene.pop_clip();
-        // The scroll bar, when there is more than fits.
-        let (above, total, view) = self.extent();
-        // Its track starts below the bar.
-        self.geom.thumb = (total > view + 1.0 && view > 0.0).then(|| {
-            let th = (v.h * view / total).max(MIN_THUMB).min(v.h);
-            let f = (above / (total - view).max(1.0)).clamp(0.0, 1.0);
-            let w = if self.bar_near { BAR_W_WIDE } else { BAR_W };
-            Rect::new(v.x + v.w - w - 2.0, v.y + (v.h - th) * f, w, th)
-        });
-        if let Some(t) = self.geom.thumb {
-            scene.fill_rounded(t, t.w / 2.0, alpha(theme.text, if self.bar_near { 115 } else { 80 }));
+        // The scroll bar, when there is more than fits; its track starts
+        // below the bar, with the view.
+        let bar = self.scroll_bar();
+        self.geom.thumb = bar.map(|b| b.thumb(self.bar_state()));
+        if let Some(b) = bar {
+            b.draw(scene, theme.text, self.bar_state());
         }
     }
 }

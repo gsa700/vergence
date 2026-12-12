@@ -15,6 +15,7 @@ use crate::scrollbar::Scrollbar;
 use crate::select::{Selection, Unit};
 use crate::session::lock;
 use crate::{DOUBLE_CLICK, Held, PAD, Terminal, mouse};
+use vergence_widgets::scrollbar::Press;
 
 impl Terminal {
     /// The left button went down on the active pane's text: a selection
@@ -104,6 +105,19 @@ impl Terminal {
         }
     }
 
+    /// How pane `id`'s scroll bar is drawn now: held, come for, or at rest.
+    pub(crate) fn bar_state(&self, id: u64) -> vergence_widgets::scrollbar::State {
+        use vergence_widgets::scrollbar::State;
+        let active = self.active().is_some_and(|(a, _)| a == id);
+        if active && matches!(self.held, Some(Held::Thumb(_))) {
+            State::Held
+        } else if self.bar_near == Some(id) {
+            State::Near
+        } else {
+            State::Rest
+        }
+    }
+
     /// The scrollbar of a pane of the front tab, if it has one now.
     fn scrollbar(&self, id: u64, area: Rect) -> Option<Scrollbar> {
         lock(&self.session(id)?.screen).scrollbar(area)
@@ -114,7 +128,7 @@ impl Terminal {
         let (Some((_, area)), Some(session)) = (self.active(), self.front()) else { return };
         let mut s = lock(&session.screen);
         if let Some(bar) = s.scrollbar(area) {
-            let to = bar.scroll_for(y - grab);
+            let to = bar.scroll_at(y, grab);
             if to != s.scroll {
                 s.scroll = to;
                 s.clamp_scroll();
@@ -225,7 +239,7 @@ impl Terminal {
             vergence_widgets::divider::cursor(d.axis.toolkit())
         } else if let Some((id, area)) = pane {
             // The scrollbar's edge and a program that has the mouse get the arrow; text, the text bar.
-            let on_bar = self.scrollbar(id, area).is_some_and(|bar| bar.holds(x, y));
+            let on_bar = self.scrollbar(id, area).is_some_and(|bar| bar.near(x, y));
             // The bar widens under the pointer, as the toolkit's do: once the
             // pointer has stayed BAR_SETTLE (one passing over it leaves it
             // narrow), and narrows at once when it goes.
@@ -300,13 +314,27 @@ impl Terminal {
             self.retitle(window);
             window.redraw();
         }
-        // The scrollbar: a press takes hold of the thumb, which comes to the pointer if it was not under it.
+        // The scrollbar: a press takes hold of the thumb (which comes to the
+        // pointer if it was not under it), or moves a page toward it, as the
+        // desktop chose (Settings › Mouse).
         if button == Button::Left
-            && let Some(bar) = self.scrollbar(id, area).filter(|bar| bar.holds(x, y))
+            && let Some(bar) = self.scrollbar(id, area)
+            && let Some(press) = bar.press_as(x, y, self.bar_state(id), self.bar_click)
         {
-            let grab = bar.grab(y);
-            self.held = Some(Held::Thumb(grab));
-            return self.drag_thumb(y, grab, window);
+            match press {
+                Press::Grab(grab) => {
+                    self.held = Some(Held::Thumb(grab));
+                    return self.drag_thumb(y, grab, window);
+                }
+                Press::Page(to) => {
+                    if let Some(session) = self.front() {
+                        let mut s = lock(&session.screen);
+                        s.scroll = bar.scroll_for(to);
+                        s.clamp_scroll();
+                    }
+                    return window.redraw();
+                }
+            }
         }
         if !m.shift && self.report(id, area, mouse::Action::Press(button), x, y, m) {
             self.held = Some(Held::Reported(button));

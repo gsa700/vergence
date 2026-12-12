@@ -113,7 +113,10 @@ scenario() {
     vctl pointer $((tx + tw / 2)) $((ty + th / 2)) >/dev/null; sleep 0.5; pic "$t" term-away
     vctl pointer $((tx + tw - 4)) $((ty + th / 2)) >/dev/null; sleep 0.5; pic "$t" term-near
     pw=$(python3 -c "import struct,sys; print(struct.unpack('>I', open(sys.argv[1],'rb').read()[16:20])[0])" "$OUT/term-near.png")
-    d=$(region "$OUT/term-away.png" "$OUT/term-near.png" $((pw - 20)) 30 20 $((th - 60)))
+    ph=$(python3 -c "import struct,sys; print(struct.unpack('>I', open(sys.argv[1],'rb').read()[20:24])[0])" "$OUT/term-near.png")
+    # The whole height of the right edge: on the live screen the thumb is at
+    # the bottom, and the bar draws no track to widen with it.
+    d=$(region "$OUT/term-away.png" "$OUT/term-near.png" $((pw - 20)) 0 20 "$ph")
     check "$(yes_if "more '$d' 0.5")" "the terminal's scroll bar widens as the pointer comes ($d)"
 
     # A text area's own (Edit): a long file.
