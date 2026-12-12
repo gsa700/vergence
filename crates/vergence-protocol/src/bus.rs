@@ -205,11 +205,18 @@
 //! toolbar's icons (`BarIcon::Tool`), on (a tool that is on) or after a gap
 //! (a group's start), up to 16 of them: a viewer's tools beside its title.
 //! A client sends an older server `Bar::plainer`.
+//!
+//! Version 68 (title bar milestone 4): a bar row's middle may be tools
+//! centered on the window with no title (`Middle::Tools`), and a row may be
+//! taller than the desktop's bar in the desktop's look (`Bar::Row`'s
+//! `height`): a client sends an older server `Bar::v67`. In the whole screen
+//! the bar's Maximize gives way to Leave whole screen, for a v68 program: the
+//! server leaves and tells it (`WinEvent::Fullscreen`).
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 67;
+pub const VERSION: u32 = 68;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

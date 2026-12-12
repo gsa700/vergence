@@ -77,8 +77,10 @@ const KEEP_TIMER: u64 = 1;
 const WATCH_TIMER: u64 = 2;
 /// How long after a change what is kept is written.
 const KEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
-/// How often open files are looked at for changes on disk.
-const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often open files are looked at for changes on disk where nothing
+/// tells of them (vergence_ui::watch): a network share, a system with no
+/// watcher.
+const WATCH_EVERY: std::time::Duration = vergence_ui::watch::LOOK_EVERY;
 
 type SharedRef = Rc<RefCell<Shared>>;
 
@@ -135,6 +137,10 @@ struct EditWindow {
     token: String,
     keep_pending: bool,
     watching: bool,
+    /// The tabs' files watched (told of a change rather than looking on a
+    /// timer: a window left alone wakes for nothing), and which they are.
+    watch: Option<vergence_ui::watch::Watch>,
+    watched: Vec<PathBuf>,
     /// The page's color as last drawn (with the wallpaper's tint): the tab in
     /// front wears it, so the two match.
     page_drawn: Cell<Option<u32>>,
@@ -169,6 +175,8 @@ impl EditWindow {
             token: String::new(),
             keep_pending: false,
             watching: false,
+            watch: None,
+            watched: Vec::new(),
             page_drawn: Cell::new(None),
         };
         if w.tabs.is_empty() {
@@ -196,6 +204,27 @@ impl EditWindow {
         }
         // Woken once, to start watching its files (and open the windows kept).
         w.wake();
+    }
+
+    /// The tabs' files watched, when they are not the ones watched already:
+    /// told of a change; where nothing can tell, looked at every
+    /// WATCH_EVERY instead.
+    fn rewatch(&mut self, window: &mut Window) {
+        if !self.watching {
+            return;
+        }
+        let paths: Vec<PathBuf> = self.tabs.iter().filter_map(|t| t.path.clone()).collect();
+        if paths == self.watched {
+            return;
+        }
+        self.watch = None;
+        self.watch = self.waker.clone().and_then(|w| vergence_ui::watch::Watch::start(&paths, move || w.wake()));
+        self.watched = paths;
+        if self.watch.is_none() && !self.watched.is_empty() {
+            window.wake_at(WATCH_TIMER, std::time::Instant::now() + WATCH_EVERY);
+        } else {
+            window.cancel_timer(WATCH_TIMER);
+        }
     }
 }
 
@@ -263,6 +292,8 @@ impl Program for EditWindow {
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
+        // A tab closed or saved under another name in the last update: watched as it is now.
+        self.rewatch(window);
         match m {
             Msg::Changed => {
                 // One of our own lines in the text's right-click menu.
@@ -414,7 +445,9 @@ impl Program for EditWindow {
                 false
             }
             WATCH_TIMER => {
-                window.wake_at(WATCH_TIMER, std::time::Instant::now() + WATCH_EVERY);
+                if self.watch.is_none() {
+                    window.wake_at(WATCH_TIMER, std::time::Instant::now() + WATCH_EVERY);
+                }
                 let changed = self.check_disk();
                 if changed {
                     self.keep_soon(window);
@@ -485,8 +518,12 @@ impl Program for EditWindow {
         let mut changed = self.reread();
         if !self.watching {
             self.watching = true;
-            window.wake_at(WATCH_TIMER, std::time::Instant::now() + WATCH_EVERY);
             self.keep_soon(window);
+        }
+        // A file shown changed on disk (the watch woke us).
+        if self.watch.as_ref().is_some_and(|w| w.take_changed()) && self.check_disk() {
+            self.keep_soon(window);
+            changed = true;
         }
         // The other windows kept from the last run.
         let pending = std::mem::take(&mut self.shared.borrow_mut().pending);
@@ -546,6 +583,7 @@ impl Program for EditWindow {
                 }
             }
         }
+        self.rewatch(window);
         changed
     }
 

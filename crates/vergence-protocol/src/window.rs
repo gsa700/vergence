@@ -124,6 +124,10 @@ pub enum Bar {
     /// over its picture now (a player whose own controls have faded); the
     /// server still shows it while the pointer is in its strip or one of its
     /// menus is open, so the window's buttons are never out of reach.
+    /// `height` (bus v68): the row taller than the desktop's bar, in points at
+    /// the Standard size of controls, in the desktop's look (0: the desktop's
+    /// height; never shorter, at most [`BrandLook::MAX_HEIGHT`]); a `look`'s
+    /// own height wins.
     Row {
         lead: Vec<BarButton>,
         middle: Middle,
@@ -131,6 +135,7 @@ pub enum Bar {
         from: f64,
         look: Option<BrandLook>,
         hidden: bool,
+        height: u8,
     },
 }
 
@@ -143,6 +148,11 @@ pub enum Middle {
     Brand,
     /// Tabs, as [`Bar::Tabs`]' fields.
     Tabs { tabs: Vec<Tab>, front: u32, plus: bool, accent: Option<u32>, menu: Vec<MenuEntry> },
+    /// Tools, as one group centered on the window and no title in the bar
+    /// (bus v68: a viewer's; the window keeps its title for the dock and the
+    /// window switcher). Where the window is too narrow the group moves
+    /// toward the lead and then gives up tools from its end, as a row does.
+    Tools(Vec<BarButton>),
 }
 
 /// A bar's tabs, wherever they stand ([`Bar::tab_row`]).
@@ -185,6 +195,25 @@ impl Bar {
         }
     }
 
+    /// The same bar for a server older than bus v68: centered tools after
+    /// the lead (the first set apart), the title in the middle, the desktop's
+    /// height.
+    pub fn v67(&self) -> Bar {
+        let Bar::Row { lead, middle, trail, from, look, hidden, .. } = self else { return self.clone() };
+        let (mut lead, middle) = (lead.clone(), middle.clone());
+        let middle = match middle {
+            Middle::Tools(tools) => {
+                let apart = !lead.is_empty();
+                for (i, t) in tools.into_iter().enumerate() {
+                    lead.push(BarButton { gap: t.gap || (i == 0 && apart), ..t });
+                }
+                Middle::Title
+            }
+            other => other,
+        };
+        Bar::Row { lead, middle, trail: trail.clone(), from: *from, look: look.clone(), hidden: *hidden, height: 0 }
+    }
+
     /// The same bar never hidden, for a server older than bus v66.
     pub fn unhidden(&self) -> Bar {
         match self {
@@ -203,7 +232,7 @@ impl Bar {
     /// apart, a tool's Back and Forward (Previous, Next) as the bar's own,
     /// the other tools left out, and at most the 8 buttons it takes.
     pub fn plainer(&self) -> Bar {
-        let Bar::Row { lead, middle, trail, from, look, hidden } = self else { return self.clone() };
+        let Bar::Row { lead, middle, trail, from, look, hidden, height } = self else { return self.clone() };
         let plain = |b: &BarButton| -> Option<BarButton> {
             let icon = match b.icon {
                 BarIcon::Tool(ToolIcon::Back | ToolIcon::Previous) => BarIcon::Back,
@@ -215,7 +244,15 @@ impl Bar {
         };
         let lead: Vec<BarButton> = lead.iter().filter_map(plain).take(MAX_BAR_BUTTONS_V66).collect();
         let trail = trail.iter().filter_map(plain).take(MAX_BAR_BUTTONS_V66 - lead.len()).collect();
-        Bar::Row { lead, middle: middle.clone(), trail, from: *from, look: look.clone(), hidden: *hidden }
+        Bar::Row {
+            lead,
+            middle: middle.clone(),
+            trail,
+            from: *from,
+            look: look.clone(),
+            hidden: *hidden,
+            height: *height,
+        }
     }
 
     /// Whether it asks for no bar over the window's picture now.
@@ -937,6 +974,8 @@ impl WinRequest {
             | WinRequest::TextPage { .. }
             | WinRequest::Scene { .. } => 58,
             WinRequest::Select { .. } | WinRequest::PastePrimary { .. } => 61,
+            WinRequest::Bar { bar: Bar::Row { middle: Middle::Tools(_), .. }, .. } => 68,
+            WinRequest::Bar { bar: Bar::Row { height, .. }, .. } if *height != 0 => 68,
             WinRequest::Bar { bar: Bar::Row { lead, trail, .. }, .. }
                 if lead.len() + trail.len() > MAX_BAR_BUTTONS_V66 || lead.iter().chain(trail).any(BarButton::newer) =>
             {
@@ -1557,6 +1596,13 @@ pub enum WinEvent {
         offset: u32,
         len: u32,
     },
+    /// The window has the whole screen now, or has left it (bus v68), told
+    /// when the server changes it, not the program: the bar's Leave whole
+    /// screen button, so the program's own toggle follows.
+    Fullscreen {
+        window: u32,
+        on: bool,
+    },
 }
 
 impl WinEvent {
@@ -1612,6 +1658,7 @@ impl WinEvent {
             | WinEvent::ReadText { .. } => 58,
             WinEvent::PrimaryOffer { .. } | WinEvent::PrimarySend { .. } => 61,
             WinEvent::Wallpaper { .. } => 63,
+            WinEvent::Fullscreen { .. } => 68,
         }
     }
 }
@@ -1727,6 +1774,7 @@ pub(crate) mod op {
     pub const PRIMARY_OFFER: u16 = 149;
     pub const PRIMARY_SEND: u16 = 150;
     pub const WALLPAPER: u16 = 151;
+    pub const FULLSCREEN_EVENT: u16 = 152;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -1891,7 +1939,7 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
             put_buttons(e, buttons);
             put_look(e, look);
         }
-        Bar::Row { lead, middle, trail, from, look, hidden } => {
+        Bar::Row { lead, middle, trail, from, look, hidden, height } => {
             e.u8(4);
             put_buttons(e, lead);
             match middle {
@@ -1905,6 +1953,14 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
                     e.u8(2);
                     put_tabs(e, tabs, *front, *plus, *accent, menu);
                 }
+                Middle::Tools(tools) => {
+                    // Bus v68's alone: each tool's marks with it.
+                    e.u8(3);
+                    put_buttons(e, tools);
+                    for b in tools {
+                        e.u8(b.on as u8 | (b.gap as u8) << 1);
+                    }
+                }
             }
             put_buttons(e, trail);
             e.f64(*from);
@@ -1912,16 +1968,21 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
             // Last, and only when there is something to say: a shown row of
             // plain buttons is what bus v65 sends, and a server reading past the
             // row's end finds nothing it must read. Then (bus v67) each
-            // button's on and gap, lead then trail, when any is set.
+            // button's on and gap, lead then trail, when any is set; then
+            // (bus v68) the row's height, when it has one.
             let flags = lead.iter().chain(trail.iter()).any(|b| b.on || b.gap);
-            if *hidden || flags {
+            let tall = *height != 0;
+            if *hidden || flags || tall {
                 e.bool(*hidden);
             }
-            if flags {
+            if flags || tall {
                 e.count(lead.len() + trail.len());
                 for b in lead.iter().chain(trail.iter()) {
                     e.u8(b.on as u8 | (b.gap as u8) << 1);
                 }
+            }
+            if tall {
+                e.u8(*height);
             }
         }
     }
@@ -2008,13 +2069,24 @@ fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
                     let (tabs, front, plus, accent, menu) = get_tabs(d)?;
                     Middle::Tabs { tabs, front, plus, accent, menu }
                 }
+                3 => {
+                    let mut tools = get_buttons(d)?;
+                    for b in tools.iter_mut() {
+                        let f = d.u8()?;
+                        (b.on, b.gap) = (f & 1 != 0, f & 2 != 0);
+                    }
+                    Middle::Tools(tools)
+                }
                 _ => return Err(WireError::BadValue("bar row middle")),
             };
             let trail = get_buttons(d)?;
-            if lead.len() + trail.len() > MAX_BAR_BUTTONS {
-                return Err(WireError::TooLong(lead.len() + trail.len()));
+            let tools: &[BarButton] = if let Middle::Tools(t) = &middle { t } else { &[] };
+            let all = lead.len() + tools.len() + trail.len();
+            if all > MAX_BAR_BUTTONS {
+                return Err(WireError::TooLong(all));
             }
-            if trail.iter().any(|b| lead.iter().any(|a| a.id == b.id)) {
+            let ids: Vec<u32> = lead.iter().chain(tools).chain(trail.iter()).map(|b| b.id).collect();
+            if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
                 return Err(WireError::BadValue("bar button id"));
             }
             let from = finite(d.f64()?, "where the title starts")?;
@@ -2034,7 +2106,11 @@ fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
                     (b.on, b.gap) = (f & 1 != 0, f & 2 != 0);
                 }
             }
-            Bar::Row { lead, middle, trail, from, look, hidden }
+            let height = if d.at_end() { 0 } else { d.u8()? };
+            if height > BrandLook::MAX_HEIGHT {
+                return Err(WireError::BadValue("bar row height"));
+            }
+            Bar::Row { lead, middle, trail, from, look, hidden, height }
         }
         _ => return Err(WireError::BadValue("bar")),
     })
@@ -2901,6 +2977,11 @@ impl WinEvent {
                 e.u32(*window).str(why);
                 e
             }
+            WinEvent::Fullscreen { window, on } => {
+                let mut e = Encoder::frame(op::FULLSCREEN_EVENT);
+                e.u32(*window).bool(*on);
+                e
+            }
             WinEvent::Wallpaper { window, rgb } => {
                 let mut e = Encoder::frame(op::WALLPAPER);
                 e.u32(*window);
@@ -3046,6 +3127,7 @@ impl WinEvent {
                 let rgb = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
                 WinEvent::Wallpaper { window, rgb }
             }
+            op::FULLSCREEN_EVENT => WinEvent::Fullscreen { window: d.u32()?, on: d.bool()? },
             op::COMMAND => WinEvent::Command { window: d.u32()?, id: d.u32()? },
             op::DRAG_OVER => {
                 let (window, x, y, mods) = (d.u32()?, finite(d.f64()?, "x")?, finite(d.f64()?, "y")?, d.u8()?);
@@ -3306,7 +3388,7 @@ mod tests {
         let b = |id| BarButton { id, icon: BarIcon::Back, name: "Back".into(), enabled: true, on: false, gap: false };
         let row = |lead: Vec<BarButton>, trail: Vec<BarButton>| WinRequest::Bar {
             window: 1,
-            bar: Bar::Row { lead, middle: Middle::Title, trail, from: 0.0, look: None, hidden: false },
+            bar: Bar::Row { lead, middle: Middle::Title, trail, from: 0.0, look: None, hidden: false, height: 0 },
         };
         assert!(decode(row(vec![b(1)], vec![b(2)])).is_ok());
         assert!(decode(row(vec![b(1)], vec![b(1)])).is_err(), "an id on both sides");
@@ -3314,6 +3396,23 @@ mod tests {
             decode(row((1..=9).map(b).collect(), (10..=17).map(b).collect())).is_err(),
             "more buttons than a bar holds"
         );
+        // Centered tools (bus v68) count with the lead and the trail, their ids too.
+        let centered = |tools: Vec<BarButton>, height| WinRequest::Bar {
+            window: 1,
+            bar: Bar::Row {
+                lead: vec![b(1)],
+                middle: Middle::Tools(tools),
+                trail: vec![b(2)],
+                from: 0.0,
+                look: None,
+                hidden: false,
+                height,
+            },
+        };
+        assert!(decode(centered(vec![b(3), b(4)], 44)).is_ok());
+        assert!(decode(centered(vec![b(3), b(2)], 0)).is_err(), "a tool's id the trail's");
+        assert!(decode(centered((3..=17).map(b).collect(), 0)).is_err(), "more tools than a bar holds");
+        assert!(decode(centered(vec![b(3)], BrandLook::MAX_HEIGHT + 1)).is_err(), "a row taller than a bar");
         assert!(decode(row((1..=8).map(b).collect(), (9..=16).map(b).collect())).is_ok(), "16: a viewer's tools");
     }
 
@@ -3338,6 +3437,7 @@ mod tests {
             from: 40.0,
             look: None,
             hidden: false,
+            height: 0,
         };
         assert_eq!(WinRequest::Bar { window: 1, bar: row(Middle::Title) }.since(), 65);
         // Hidden is bus v66's; a server older than that is sent the row shown.
@@ -3359,9 +3459,42 @@ mod tests {
             from: 0.0,
             look: None,
             hidden: false,
+            height: 0,
         };
         assert_eq!(WinRequest::Bar { window: 1, bar: tools.clone() }.since(), 67);
         let Bar::Row { lead, trail, .. } = tools.plainer() else { panic!("a row") };
+        // Centered tools and a height are bus v68's; an older server is sent
+        // the tools after the lead (set apart) beside the title, its own height.
+        let centered = Bar::Row {
+            lead: vec![back.clone()],
+            middle: Middle::Tools(vec![tool(8, ToolIcon::ZoomIn, false, false), tool(9, ToolIcon::Fit, true, false)]),
+            trail: vec![],
+            from: 0.0,
+            look: None,
+            hidden: true,
+            height: 44,
+        };
+        assert_eq!(WinRequest::Bar { window: 1, bar: centered.clone() }.since(), 68);
+        let tall = Bar::Row {
+            lead: vec![back.clone()],
+            middle: Middle::Title,
+            trail: vec![],
+            from: 0.0,
+            look: None,
+            hidden: false,
+            height: 44,
+        };
+        assert_eq!(WinRequest::Bar { window: 1, bar: tall.clone() }.since(), 68);
+        let Bar::Row { lead: l67, middle: m67, height: h67, hidden: hid67, .. } = centered.v67() else {
+            panic!("a row")
+        };
+        assert_eq!((m67, h67, hid67), (Middle::Title, 0, true));
+        assert_eq!(
+            l67.iter().map(|b| (b.id, b.gap, b.on)).collect::<Vec<_>>(),
+            [(1, false, false), (8, true, false), (9, false, true)]
+        );
+        assert_eq!(WinRequest::Bar { window: 1, bar: centered.v67() }.since(), 67);
+        assert_eq!(WinRequest::Bar { window: 1, bar: tall.v67() }.since(), 65);
         assert_eq!((lead.len(), trail.len(), lead[0].icon, lead[0].on || lead[0].gap), (1, 0, BarIcon::Back, false));
         assert_eq!(ToolIcon::from_wire(ToolIcon::TextSelect.wire()), Some(ToolIcon::TextSelect));
         assert_eq!(WinRequest::Bar { window: 1, bar: Bar::Plain }.since(), 58);
@@ -3542,6 +3675,7 @@ mod tests {
                     from: 0.0,
                     look: None,
                     hidden: false,
+                    height: 0,
                 },
             },
             WinRequest::Bar {
@@ -3560,6 +3694,7 @@ mod tests {
                         lead: None,
                     }),
                     hidden: true,
+                    height: 0,
                 },
             },
             WinRequest::Bar {
@@ -3571,6 +3706,49 @@ mod tests {
                     from: 0.0,
                     look: None,
                     hidden: false,
+                    height: 0,
+                },
+            },
+            // Bus v68: tools centered, marks kept; a row of its own height.
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![],
+                    middle: Middle::Tools(vec![
+                        BarButton {
+                            id: 5,
+                            icon: BarIcon::Tool(ToolIcon::ZoomIn),
+                            name: "Zoom in".into(),
+                            enabled: true,
+                            on: false,
+                            gap: false,
+                        },
+                        BarButton {
+                            id: 6,
+                            icon: BarIcon::Tool(ToolIcon::Crop),
+                            name: "Crop".into(),
+                            enabled: false,
+                            on: true,
+                            gap: true,
+                        },
+                    ]),
+                    trail: vec![],
+                    from: 0.0,
+                    look: None,
+                    hidden: false,
+                    height: 44,
+                },
+            },
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![],
+                    middle: Middle::Title,
+                    trail: vec![],
+                    from: 0.0,
+                    look: None,
+                    hidden: true,
+                    height: 40,
                 },
             },
             WinRequest::UnderBar { window: 1 },
@@ -3778,6 +3956,7 @@ mod tests {
             WinEvent::Tint { window: 1, rgb: None },
             WinEvent::Wallpaper { window: 1, rgb: Some(0x203a5c) },
             WinEvent::Wallpaper { window: 1, rgb: None },
+            WinEvent::Fullscreen { window: 1, on: false },
             WinEvent::Command { window: 1, id: 7 },
             WinEvent::DragOver { window: 1, x: 10.5, y: 20.0, kinds: vec!["text/uri-list".into()], mods: DRAG_CTRL },
             WinEvent::DragLeave { window: 1 },

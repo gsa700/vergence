@@ -22,7 +22,8 @@
 //!   13-point text at scale 2, 26 pixels to the em, got none, and every
 //!   size of text at scale 2 was lighter than at scale 1).
 //!
-//! `VERGENCE_TEXT_DARKEN=<pixels at 12 px or less>` overrides the amount
+//! The amount follows the desktop's text weight ([`crate::weight`]).
+//! `VERGENCE_TEXT_DARKEN=<pixels at 12 px or less>` overrides it
 //! (0 turns it off; read once per process), for setting it by eye.
 
 use std::sync::OnceLock;
@@ -31,8 +32,8 @@ use std::sync::OnceLock;
 pub const SMALL_EM: f32 = 24.0;
 /// The most the vertical scale is changed for the x-height.
 pub const MAX_NUDGE: f32 = 0.08;
-/// The widening at 12 pixels to the em or less, in pixels, unless
-/// VERGENCE_TEXT_DARKEN says.
+/// The widening at 12 pixels to the em or less, in pixels, at the Standard
+/// text weight (weight.rs), unless VERGENCE_TEXT_DARKEN says.
 pub const DARKEN: f32 = 0.3;
 
 /// The vertical scale that puts an x-height of `x_height_px` pixels (at an
@@ -59,15 +60,15 @@ pub fn darkening_at(em_px: f32, scale: f32) -> f32 {
 /// scale 1: the full amount at 12 or less, nothing from SMALL_EM up,
 /// straight between.
 pub fn darkening(em_px: f32) -> f32 {
-    static AMOUNT: OnceLock<f32> = OnceLock::new();
-    let full = *AMOUNT.get_or_init(|| {
+    static AMOUNT: OnceLock<Option<f32>> = OnceLock::new();
+    let set = *AMOUNT.get_or_init(|| {
         std::env::var("VERGENCE_TEXT_DARKEN")
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite())
-            .map_or(DARKEN, |v| v.clamp(0.0, 1.0))
+            .map(|v| v.clamp(0.0, 1.0))
     });
-    darkening_of(full, em_px)
+    darkening_of(set.unwrap_or_else(|| crate::weight::now().darken()), em_px)
 }
 
 fn darkening_of(full: f32, em_px: f32) -> f32 {

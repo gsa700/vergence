@@ -248,7 +248,11 @@ impl Frame {
         let width = content.size.w as f32;
         let layout = match (&tabs, tools, row) {
             // A row the program described: its buttons each side of its middle.
-            (_, _, Some((from, lead, trail, gaps))) => {
+            // Its tools centered, no title (bus v68).
+            (_, _, Some((from, lead, Some(middle), trail, gaps))) => vergence_bar::Layout::row_centered(
+                width, &buttons.0, &buttons.1, z, from, &lead, &middle, &trail, &gaps,
+            ),
+            (_, _, Some((from, lead, None, trail, gaps))) => {
                 let shape = tabs.as_ref().map(|t| vergence_bar::RowTabs {
                     count: t.titles.len(),
                     shown: t.shown,
@@ -634,8 +638,10 @@ impl Server {
         }
         // Every other window has the app button (app settings milestone 1).
         buttons = vergence_bar::with_app_menu(buttons);
+        // A whole-screen window that hides its bar keeps it, over its picture's top.
+        let over = self.bar_over(w);
         // No maximize button where the window cannot be maximized (style.rs).
-        if !self.maximizable(w) {
+        if !self.maximizable(w) && !over {
             buttons.0.retain(|b| *b != vergence_bar::WinButton::Maximize);
             buttons.1.retain(|b| *b != vergence_bar::WinButton::Maximize);
         }
@@ -649,7 +655,7 @@ impl Server {
             let (width, b, plus) = (g.size.w as f32, &buttons, t.plus);
             let fit = match row_of(w) {
                 // A row's tabs have the room its buttons leave.
-                Some((from, lead, trail, gaps)) => {
+                Some((from, lead, _, trail, gaps)) => {
                     let shape = vergence_bar::RowTabs { count, shown: 0, first: Some(0), plus };
                     vergence_bar::Layout::row_spaced(width, &b.0, &b.1, z, from, &lead, &trail, &gaps, Some(shape))
                         .visible
@@ -676,11 +682,20 @@ impl Server {
             }
             t.first = Some(first);
         }
-        // A whole-screen window that hides its bar keeps it, over its picture's top.
-        let over = self.bar_over(w);
+        // There, Maximize's place is Leave whole screen's, for a program told
+        // when it leaves (bus v68); else no Maximize, whole screen being left
+        // as it was entered.
         if over {
-            buttons.0.retain(|b| *b != vergence_bar::WinButton::Maximize);
-            buttons.1.retain(|b| *b != vergence_bar::WinButton::Maximize);
+            let leave = self.leaves_whole_screen(w);
+            for side in [&mut buttons.0, &mut buttons.1] {
+                if leave {
+                    for b in side.iter_mut().filter(|b| **b == vergence_bar::WinButton::Maximize) {
+                        *b = vergence_bar::WinButton::LeaveWholeScreen;
+                    }
+                } else {
+                    side.retain(|b| *b != vergence_bar::WinButton::Maximize);
+                }
+            }
         }
         let frame = (self.has_title(w) || over)
             .then(|| geo.map(|g| Frame::of(g, &buttons, tabs, tool_widths(w), row_of(w), z)))
@@ -700,6 +715,12 @@ impl Server {
     /// does in a window, so its tools, its menus and Close stay in reach;
     /// the window keeps the whole screen. Any other whole-screen window (a
     /// video's, a game's, a Wayland or X11 one) has no bar there, as before.
+    /// Whether a whole-screen window's bar offers Leave whole screen in
+    /// Maximize's place: its program is told of it (bus v68).
+    pub fn leaves_whole_screen(&self, w: &Win) -> bool {
+        self.bar_over(w) && w.native().is_some_and(|n| self.client_speaks(n.client, 68))
+    }
+
     pub fn bar_over(&self, w: &Win) -> bool {
         self.fullscreen.contains_key(w)
             && !self.is_desktop(w)
@@ -794,7 +815,7 @@ impl Server {
         // A program's own bar height (Bar::Brand's look), given at the Standard
         // size of controls and scaled with the setting; never shorter than the
         // desktop's, so the buttons keep their room.
-        if brand_look(w).is_some_and(|l| l.height > 0) {
+        if own_height(w) > 0 {
             let bar_h = self.branded_bar_h(w, z.bar_h as i32, at) as f32;
             return vergence_bar::Sizes { bar_h, ..z };
         }
@@ -820,7 +841,7 @@ impl Server {
     /// look) makes it: that height, given at the Standard size of controls,
     /// scaled with the setting and never shorter than the desktop's.
     fn branded_bar_h(&self, w: &Win, screen_h: i32, at: Point<i32, Logical>) -> i32 {
-        match brand_look(w).map(|l| l.height).filter(|h| *h > 0) {
+        match Some(own_height(w)).filter(|h| *h > 0) {
             Some(h) => {
                 let want = (h as f32 * screen_h as f32 / vergence_bar::STANDARD.bar_h).round() as i32;
                 crate::grid::snap_len(want.max(screen_h), self.grid_step_at(at))
@@ -1200,7 +1221,10 @@ impl Server {
     /// no frame of its own. None for fullscreen, override-redirect and
     /// client-decorated windows.
     pub fn border_of(&self, w: &Win) -> Option<Rectangle<i32, Logical>> {
-        if self.is_desktop(w) {
+        // The whole screen has no edge to outline or take hold of, a bar over
+        // it or not (a native window's picture no longer stands above it
+        // there, which was all that kept it from the last rule below).
+        if self.is_desktop(w) || self.fullscreen.contains_key(w) {
             return None;
         }
         if let Some(f) = self.frame_of(w) {
@@ -1231,7 +1255,11 @@ impl Server {
                 use vergence_bar::{Part, WinButton};
                 match f.part_at(pos) {
                     Some(Part::Button(WinButton::Close)) => return Hit::Close(w.clone()),
-                    Some(Part::Button(WinButton::Maximize)) => return Hit::Maximize(w.clone()),
+                    // Leave whole screen is in Maximize's place, and does its work
+                    // there (dispatch.rs, Out::Maximize).
+                    Some(Part::Button(WinButton::Maximize | WinButton::LeaveWholeScreen)) => {
+                        return Hit::Maximize(w.clone());
+                    }
                     Some(Part::Button(WinButton::Minimize)) => return Hit::Minimize(w.clone()),
                     Some(Part::Button(WinButton::AppMenu)) => return Hit::AppMenu(w.clone()),
                     Some(Part::Tab(i)) => return Hit::Tab(w.clone(), i),
@@ -1305,7 +1333,11 @@ impl Server {
             use vergence_bar::{Part, WinButton};
             match self.hit(self.pointer_location()) {
                 Hit::Close(w) => Some((w, Part::Button(WinButton::Close))),
-                Hit::Maximize(w) => Some((w, Part::Button(WinButton::Maximize))),
+                Hit::Maximize(w) => {
+                    let b =
+                        if self.leaves_whole_screen(&w) { WinButton::LeaveWholeScreen } else { WinButton::Maximize };
+                    Some((w, Part::Button(b)))
+                }
                 Hit::Minimize(w) => Some((w, Part::Button(WinButton::Minimize))),
                 Hit::Tab(w, i) => Some((w, Part::Tab(i))),
                 Hit::CloseTab(w, i) => Some((w, Part::CloseTab(i))),
@@ -2243,8 +2275,11 @@ impl Server {
                     }
                     // A glass window's band below its bar (bus v50): behind its picture
                     // (whose controls stand on it) and in front of its regions, frosted
-                    // as its bar is, or the bar's ground where there is no frost.
-                    if glass_h > n.inset() {
+                    // as its bar is, or the bar's ground where there is no frost. None in
+                    // the whole screen: no bar stands above the picture there (one that
+                    // comes back lies over it, frosted as it is), and a glass asked there
+                    // only puts the regions behind the picture (Navigate's notice, 1 point).
+                    if glass_h > n.inset() && !self.fullscreen.contains_key(&w) {
                         let band = edges_px(
                             Point::from((top.x, top.y + n.inset())) - out.loc,
                             (p.logical.w, (glass_h - n.inset()).min(p.logical.h)).into(),
@@ -2560,7 +2595,10 @@ pub(crate) fn tab_closable(w: &Win, index: usize) -> bool {
 /// 1): where its lead starts, and each lead and trail button's width (None
 /// an icon's, a text button's from its name).
 /// and (title bar milestone 3) where a group of tools starts, lead then trail.
-type RowParts = (f32, Vec<Option<f32>>, Vec<Option<f32>>, Vec<bool>);
+/// A row's parts for its layout: where its lead starts, the lead's widths,
+/// its centered tools' (bus v68), the trail's, and where groups start (lead,
+/// centered, trail).
+type RowParts = (f32, Vec<Option<f32>>, Option<Vec<Option<f32>>>, Vec<Option<f32>>, Vec<bool>);
 
 fn row_of(w: &Win) -> Option<RowParts> {
     let widths = |b: &[vergence_protocol::window::BarButton]| {
@@ -2569,9 +2607,14 @@ fn row_of(w: &Win) -> Option<RowParts> {
             .collect()
     };
     match w.native()?.bar()? {
-        vergence_protocol::window::Bar::Row { lead, trail, from, .. } => {
-            let gaps = lead.iter().chain(&trail).map(|b| b.gap).collect();
-            Some((from as f32, widths(&lead), widths(&trail), gaps))
+        vergence_protocol::window::Bar::Row { lead, middle, trail, from, .. } => {
+            let centered = centered_of(&middle);
+            let gaps = lead.iter().chain(centered).chain(&trail).map(|b| b.gap).collect();
+            let middle = match middle {
+                vergence_protocol::window::Middle::Tools(t) => Some(widths(&t)),
+                _ => None,
+            };
+            Some((from as f32, widths(&lead), middle, widths(&trail), gaps))
         }
         _ => None,
     }
@@ -2598,11 +2641,20 @@ fn tools_of(w: &Win) -> Option<(f32, Vec<(vergence_bar::ToolIcon, bool, u32, Str
         vergence_protocol::window::Bar::Tools { buttons, from } => Some((from as f32, own(&buttons))),
         // A brand bar's title starts after the window's buttons, its own buttons as Tools'.
         vergence_protocol::window::Bar::Brand { buttons, .. } => Some((0.0, own(&buttons))),
-        // A row's: lead then trail, as its layout counts them.
-        vergence_protocol::window::Bar::Row { lead, trail, from, .. } => {
-            Some((from as f32, own(&lead.iter().chain(&trail).cloned().collect::<Vec<_>>())))
-        }
+        // A row's: lead, centered (bus v68) then trail, as its layout counts them.
+        vergence_protocol::window::Bar::Row { lead, middle, trail, from, .. } => Some((
+            from as f32,
+            own(&lead.iter().chain(centered_of(&middle)).chain(&trail).cloned().collect::<Vec<_>>()),
+        )),
         _ => None,
+    }
+}
+
+/// A row's tools centered on the window (bus v68), none for another middle.
+fn centered_of(middle: &vergence_protocol::window::Middle) -> &[vergence_protocol::window::BarButton] {
+    match middle {
+        vergence_protocol::window::Middle::Tools(t) => t,
+        _ => &[],
     }
 }
 
@@ -2610,8 +2662,8 @@ fn tools_of(w: &Win) -> Option<(f32, Vec<(vergence_bar::ToolIcon, bool, u32, Str
 /// trail; none for a bar of another kind.
 fn tools_on_of(w: &Win) -> Vec<bool> {
     match w.native().and_then(|n| n.bar()) {
-        Some(vergence_protocol::window::Bar::Row { lead, trail, .. }) => {
-            lead.iter().chain(&trail).map(|b| b.on).collect()
+        Some(vergence_protocol::window::Bar::Row { lead, middle, trail, .. }) => {
+            lead.iter().chain(centered_of(&middle)).chain(&trail).map(|b| b.on).collect()
         }
         _ => Vec::new(),
     }
@@ -2626,6 +2678,22 @@ fn brand_of(w: &Win) -> bool {
                 | vergence_protocol::window::Bar::Row { middle: vergence_protocol::window::Middle::Brand, .. }
         )
     )
+}
+
+/// The height a program asked of its bar, in points at the Standard size of
+/// controls (0: the desktop's): its own bar's (`BrandLook`), else its row's
+/// in the desktop's look (bus v68).
+fn own_height(w: &Win) -> u8 {
+    match w.native().and_then(|n| n.bar()) {
+        Some(
+            vergence_protocol::window::Bar::Row { look: Some(l), .. }
+            | vergence_protocol::window::Bar::Brand { look: Some(l), .. },
+        ) if l.height > 0 => l.height,
+        Some(vergence_protocol::window::Bar::Row { height, .. }) => {
+            height.min(vergence_protocol::window::BrandLook::MAX_HEIGHT)
+        }
+        _ => 0,
+    }
 }
 
 /// The program's own bar under its name (Bar::Brand's look), if it asked for one.

@@ -1273,6 +1273,17 @@ static DRIVES: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Option<Vec<Dr
 /// Bumped each time the server's list comes: windows that show drives look again.
 static DRIVES_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Windows woken when the server's drive list comes ([`wake_on_drives`]).
+static DRIVE_WAKERS: std::sync::Mutex<Vec<crate::Waker>> = std::sync::Mutex::new(Vec::new());
+
+/// `waker` woken each time the server's drive list comes, so a window that
+/// shows drives hears of one plugged in or ejected without looking on a
+/// timer. Starts following the list if nothing has asked yet.
+pub fn wake_on_drives(waker: crate::Waker) {
+    DRIVE_WAKERS.lock().unwrap_or_else(|e| e.into_inner()).push(waker);
+    let _ = server_drives();
+}
+
 fn server_drives() -> Option<Vec<DriveInfo>> {
     std::env::var_os(vergence_protocol::BUS_ENV)?;
     let cell = DRIVES.get_or_init(|| {
@@ -1288,6 +1299,9 @@ fn server_drives() -> Option<Vec<DriveInfo>> {
                 if let ServerMsg::Drives { drives, .. } = m {
                     *c.lock().unwrap_or_else(|e| e.into_inner()) = Some(drives);
                     DRIVES_SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    for w in DRIVE_WAKERS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                        w.wake();
+                    }
                 }
             }
             // The bus gone: back to reading the mounts here.

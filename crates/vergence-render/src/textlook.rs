@@ -25,24 +25,24 @@
 
 use std::sync::OnceLock;
 
-/// The defaults, set by eye on an LG (4K, 27") and an ASUS (1080p, 21.5")
-/// monitor, light and dark.
+/// The Standard text weight's, set by eye on an LG (4K, 27") and an ASUS
+/// (1080p, 21.5") monitor, light and dark.
 pub const GAMMA: f32 = 1.45;
 pub const CONTRAST: f32 = 0.5;
 
-/// The gamma and contrast in force: the defaults or VERGENCE_TEXT_LOOK's.
+/// The gamma and contrast in force: the desktop's text weight's
+/// (vergence_text::weight; Standard's are [`GAMMA`] and [`CONTRAST`]), or
+/// VERGENCE_TEXT_LOOK's.
 pub fn look() -> (f32, f32) {
-    static LOOK: OnceLock<(f32, f32)> = OnceLock::new();
-    *LOOK.get_or_init(|| {
-        std::env::var("VERGENCE_TEXT_LOOK")
-            .ok()
-            .and_then(|v| {
-                let (g, c) = v.split_once(',')?;
-                let (g, c) = (g.trim().parse::<f32>().ok()?, c.trim().parse::<f32>().ok()?);
-                (g.is_finite() && c.is_finite()).then_some((g.clamp(1.0, 3.0), c.clamp(0.0, 1.0)))
-            })
-            .unwrap_or((GAMMA, CONTRAST))
-    })
+    static LOOK: OnceLock<Option<(f32, f32)>> = OnceLock::new();
+    let set = *LOOK.get_or_init(|| {
+        std::env::var("VERGENCE_TEXT_LOOK").ok().and_then(|v| {
+            let (g, c) = v.split_once(',')?;
+            let (g, c) = (g.trim().parse::<f32>().ok()?, c.trim().parse::<f32>().ok()?);
+            (g.is_finite() && c.is_finite()).then_some((g.clamp(1.0, 3.0), c.clamp(0.0, 1.0)))
+        })
+    });
+    set.unwrap_or_else(|| vergence_text::weight::now().look())
 }
 
 /// The ink's luminance from its sRGB values (0 to 1), as Rec. 709 weighs

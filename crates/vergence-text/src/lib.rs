@@ -43,6 +43,7 @@ pub mod hint;
 pub mod kern;
 pub mod sfnt;
 pub mod unicode;
+pub mod weight;
 
 #[cfg(test)]
 mod fuzz;
@@ -192,6 +193,9 @@ pub struct Fonts {
     /// When a miss last looked for new fonts, and how often it may.
     looked: Option<Instant>,
     refresh_every: Duration,
+    /// The text weight the faces and glyphs were made at: another, and they
+    /// are made again ([`Fonts::follow_weight`]).
+    weight: crate::weight::Weight,
 }
 
 impl Fonts {
@@ -213,6 +217,7 @@ impl Fonts {
             cache_bytes: 0,
             looked: None,
             refresh_every: REFRESH_EVERY,
+            weight: crate::weight::now(),
         }
     }
 
@@ -220,10 +225,29 @@ impl Fonts {
         &self.db
     }
 
+    /// The desktop's text weight changed (weight.rs): faces are looked up
+    /// and loaded again at the new weight, and glyphs drawn again. Faces
+    /// already loaded stay, so a FaceId held anywhere still names a face;
+    /// what asks again gets the new one.
+    fn follow_weight(&mut self) {
+        let now = crate::weight::now();
+        if now != self.weight {
+            self.weight = now;
+            self.by_entry.clear();
+            self.fallbacks.clear();
+            self.color_faces.clear();
+            self.clusters.clear();
+            self.cache.clear();
+            self.front.fill(None);
+            self.cache_bytes = 0;
+        }
+    }
+
     /// The face for a family (or a generic name) at a weight and slant, the
     /// nearest the machine has. None if there is no such family, or no font
     /// at all.
     pub fn face(&mut self, family: &str, weight: u16, italic: bool) -> Option<FaceId> {
+        self.follow_weight();
         let entry = match self.db.find(family, weight, italic) {
             Some(entry) => entry,
             None if self.look_for_new_fonts() => self.db.find(family, weight, italic)?,
@@ -278,8 +302,10 @@ impl Fonts {
         let bytes = std::fs::read(&e.path).ok()?;
         let opsz_axis = kern::axis(&bytes, e.info.index, b"opsz");
         let mut settings: Vec<([u8; 4], f32)> = Vec::new();
-        if e.info.weight_axis.is_some() {
-            settings.push((*b"wght", weight as f32));
+        if let Some((lo, hi)) = e.info.weight_axis {
+            // The desktop's text weight moves every weight asked for (weight.rs).
+            let w = (weight as f32 + crate::weight::now().shift()).clamp(lo as f32, hi as f32);
+            settings.push((*b"wght", w));
         }
         if opsz != 0 && opsz_axis.is_some() {
             settings.push((*b"opsz", opsz as f32));
@@ -477,6 +503,7 @@ impl Fonts {
     /// As [`Fonts::raster`], on a screen at `scale`: the strokes widened for
     /// the size in points, so text has the same weight at every scale.
     pub fn raster_at(&mut self, face: FaceId, glyph: u32, em_px: f32, scale: f32, sub_x: u8) -> Option<Arc<Bitmap>> {
+        self.follow_weight();
         if !(em_px.is_finite() && em_px > 0.0 && em_px <= MAX_EM_PX) {
             return None;
         }

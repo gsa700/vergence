@@ -8,6 +8,10 @@ use super::*;
 // ---- Terminal: desktop.toml [appearance] terminal-colors, the default each
 // terminal's own settings start from (vergence-term reads it) ----
 const TERM_SCHEMES: [&str; 2] = ["Catppuccin", "Tango"];
+/// Text weight's choices, in `[appearance] text-weight`'s words
+/// (vergence_text::weight).
+const WEIGHT_NAMES: [&str; 3] = ["Light", "Standard", "Full"];
+const WEIGHT_VALUES: [&str; 3] = ["light", "standard", "full"];
 
 fn term_scheme(d: &toml::Table) -> &'static str {
     match d
@@ -66,6 +70,8 @@ impl App {
             ])
             .spacing(6.0)
         };
+        let weight_at =
+            WEIGHT_VALUES.iter().position(|v| *v == appearance_text(&self.desktop, "text-weight")).unwrap_or(1);
         let schemes: Vec<String> = TERM_SCHEMES.iter().map(|s| s.to_string()).collect();
         let term_at = TERM_SCHEMES.iter().position(|s| *s == term_scheme(&self.desktop));
         self.page_layout(
@@ -80,6 +86,11 @@ impl App {
                 self.group(Some("Fonts"), vec![
                     setting("Interface", "Menus, buttons, labels, and the title bars.", font_row(false)),
                     setting("Monospace", "Terminals and code.", font_row(true)),
+                    setting(
+                        "Text weight",
+                        "How heavy every app's text is drawn. Light is thinner, crisp on a sharp screen; Full is heavier.",
+                        choice(WEIGHT_NAMES.iter().map(|s| s.to_string()).collect(), Some(weight_at), Message::TextWeight).width(Length::Fixed(160.0)).name("Text weight"),
+                    ),
                 ]),
                 self.group(Some("Terminal"), vec![setting(
                     "Colors",
@@ -110,6 +121,10 @@ impl App {
                     t.insert("terminal-colors".into(), v.into());
                 })
             }
+            // The desktop's text weight: the server and every program read it.
+            Message::TextWeight(i) => self.save_appearance(|t| {
+                t.insert("text-weight".into(), WEIGHT_VALUES[i.min(2)].into());
+            }),
             _ => {}
         }
     }

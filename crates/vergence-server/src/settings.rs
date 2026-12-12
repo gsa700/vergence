@@ -79,6 +79,13 @@ fn stamps() -> Vec<Option<SystemTime>> {
         .collect()
 }
 
+/// The desktop's text weight from desktop.toml (vergence_text::weight),
+/// for all the server draws; true if it changed.
+fn text_weight_reload() -> bool {
+    let text = config("desktop.toml").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    vergence_text::weight::set_from_desktop(&text)
+}
+
 /// "#rrggbb" -> channels 0..1.
 pub fn parse_rgb(s: &str) -> Option<(f64, f64, f64)> {
     let h = s.trim().strip_prefix('#')?;
@@ -388,6 +395,7 @@ impl Server {
     pub fn start_settings(&mut self) {
         self.settings.current = load();
         self.settings.stamps = stamps();
+        text_weight_reload();
         self.apply_key_repeat();
         let res =
             self.loop_handle.insert_marked(Timer::from_duration(std::time::Duration::from_secs(1)), |_, _, state| {
@@ -412,6 +420,10 @@ impl Server {
                     state.tiles_reload();
                     // Snapping's choices (snap.rs).
                     state.snap_reload();
+                    // The text weight: of what the server draws, programs' text included.
+                    if text_weight_reload() {
+                        state.redraw_all();
+                    }
                     // Title bar styles of apps not ours (decor.rs).
                     let bars = crate::decor::app_bars();
                     if bars != state.app_bars {

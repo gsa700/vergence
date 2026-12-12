@@ -620,6 +620,12 @@ impl Server {
         self.bus.recorder.as_mut()
     }
 
+    /// Whether bus client `id` speaks bus version `v` (0, a version not
+    /// agreed yet, speaks none newer than the oldest taken).
+    pub(crate) fn client_speaks(&self, id: u32, v: u32) -> bool {
+        self.bus.clients.get(&id).is_some_and(|c| c.version >= v)
+    }
+
     pub(crate) fn bus_send(&mut self, id: u32, m: ServerMsg) {
         // Nothing newer than the version agreed with the client (bus version 59).
         if let Some(c) = self.bus.clients.get(&id)

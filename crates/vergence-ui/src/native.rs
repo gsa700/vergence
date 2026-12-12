@@ -675,6 +675,12 @@ impl<'a> Native<'a> {
             ServerMsg::Window(ev) => ev,
             // The settings files were written (bus v64): each window's program told.
             ServerMsg::DesktopChanged => {
+                // The text weight measured with matches the one the server draws with.
+                if crate::read_text_weight() {
+                    for w in &mut self.windows {
+                        w.dirty = true;
+                    }
+                }
                 let ids: Vec<u32> = self.windows.iter().map(|w| w.id).collect();
                 for id in ids {
                     self.with_window(id, |app, w| app.desktop_changed(w))?;
@@ -961,6 +967,11 @@ impl<'a> Native<'a> {
                 self.with_window(window, |app, w| app.keys_captured(on, w))?;
             }
             // Whether the window can be seen (bus v42).
+            // The server left the whole screen (bus v68: the bar's Leave
+            // whole screen), so the program's toggle follows.
+            WinEvent::Fullscreen { window, on } => {
+                self.with_window(window, |app, w| app.fullscreen(on, w))?;
+            }
             WinEvent::Seen { window, seen } => {
                 self.with_window(window, |app, w| app.seen(seen, w))?;
             }
@@ -1333,6 +1344,11 @@ impl<'a> Native<'a> {
                 for t in tabs.iter_mut() {
                     fit_title(&mut t.title);
                 }
+            }
+            // A server older than centered tools and a row's height (bus v68):
+            // the tools after the lead, the desktop's height.
+            if !self.client.speaks(68) {
+                bar = bar.v67();
             }
             // A server older than a row's tools (bus v67): the plain row.
             if !self.client.speaks(67) {

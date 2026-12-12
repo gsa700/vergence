@@ -24,11 +24,12 @@ pub struct BarRow {
     from: f64,
     look: Option<BrandLook>,
     hidden: bool,
+    height: u8,
 }
 
 impl BarRow {
     fn with(middle: BarMiddle) -> BarRow {
-        BarRow { lead: Vec::new(), middle, trail: Vec::new(), from: 0.0, look: None, hidden: false }
+        BarRow { lead: Vec::new(), middle, trail: Vec::new(), from: 0.0, look: None, hidden: false, height: 0 }
     }
 
     /// The window's title in the middle.
@@ -39,6 +40,14 @@ impl BarRow {
     /// The window's title as the program's name, bold and larger.
     pub fn brand() -> BarRow {
         BarRow::with(BarMiddle::Brand)
+    }
+
+    /// Tools centered on the window, as one group, and no title in the bar
+    /// (bus v68: a viewer's tools; the window keeps its title for the dock
+    /// and the window switcher). An older server shows them after the lead,
+    /// beside the title.
+    pub fn centered(tools: Vec<BarButton>) -> BarRow {
+        BarRow::with(BarMiddle::Tools(tools))
     }
 
     /// Tabs in the middle, `front` the id of the one in front, with a + that
@@ -96,6 +105,15 @@ impl BarRow {
         self
     }
 
+    /// The row `points` tall at the Standard size of controls (bus v68), in
+    /// the desktop's look: a viewer's tools given room. Never shorter than the
+    /// desktop's bar, at most [`BrandLook::MAX_HEIGHT`]; an older server draws
+    /// the desktop's height. A window under its bar finds its top there.
+    pub fn height(mut self, points: u8) -> BarRow {
+        self.height = points.min(BrandLook::MAX_HEIGHT);
+        self
+    }
+
     /// No bar over the window's picture now, for a window that draws under its
     /// bar (a player whose own controls have faded): the server still shows it
     /// while the pointer is in its strip or one of its menus is open.
@@ -147,6 +165,7 @@ impl BarRow {
             from: self.from,
             look: self.look,
             hidden: self.hidden,
+            height: self.height,
         }
     }
 }
@@ -172,10 +191,14 @@ mod tests {
             .trail(BarRow::label(8, "Lyrics"))
             .from(200.0)
             .into_bar();
-        let Bar::Row { lead, middle, trail, from, look, hidden } = bar else { panic!("a row") };
+        let Bar::Row { lead, middle, trail, from, look, hidden, .. } = bar else { panic!("a row") };
         assert_eq!((lead[0].id, trail[0].id, from, look, hidden), (7, 8, 200.0, None, false));
         assert!(BarRow::title().hidden(true).into_bar().hidden());
         assert!(matches!(middle, BarMiddle::Tabs { front: 2, plus: false, .. }));
         assert!(matches!(BarRow::title().no_plus().into_bar(), Bar::Row { middle: BarMiddle::Title, .. }));
+        let tools = BarRow::centered(vec![BarRow::tool(3, ToolIcon::ZoomIn, "Zoom in")]).height(200).into_bar();
+        assert!(
+            matches!(tools, Bar::Row { middle: BarMiddle::Tools(t), height: BrandLook::MAX_HEIGHT, .. } if t.len() == 1)
+        );
     }
 }

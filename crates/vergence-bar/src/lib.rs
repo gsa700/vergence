@@ -92,6 +92,9 @@ pub enum WinButton {
     Close,
     Minimize,
     Maximize,
+    /// In the whole screen, in Maximize's place (bus v68): back to the
+    /// window's place. Never in a layout the desktop reads.
+    LeaveWholeScreen,
     /// The app button (app settings milestone 1): the app's icon and a
     /// chevron; it opens the app menu. GNOME's layout calls it `appmenu`.
     AppMenu,
@@ -728,6 +731,61 @@ impl Layout {
         }
     }
 
+    /// As [`Layout::row_spaced`] with no title: `middle`'s tools as one
+    /// group centered on the window (bus v68, a viewer's). Where the room
+    /// between the lead and the trail is too narrow to center them the group
+    /// moves toward the lead, and then the tools at its end that do not fit
+    /// are left out. The tools are `lead`, `middle` then `trail`, and so are
+    /// `gaps`. The room either side of the group still takes hold of the window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_centered(
+        width: f32,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+        from: f32,
+        lead: &[Option<f32>],
+        middle: &[Option<f32>],
+        trail: &[Option<f32>],
+        gaps: &[bool],
+    ) -> Layout {
+        // The lead and the trail as a row lays them out, their gaps where a
+        // row's are (lead then trail).
+        let outer: Vec<bool> = gaps[..lead.len().min(gaps.len())]
+            .iter()
+            .chain(gaps.get(lead.len() + middle.len()..).unwrap_or(&[]))
+            .copied()
+            .collect();
+        let mut l = Layout::row_spaced(width, left, right, z, from, lead, trail, &outer, None);
+        let room = l.title.take().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+        // The room between them, without the title's margins.
+        let (start, end) = (room.x - 6.0, room.x + room.w + 6.0);
+        let apart = |i: usize| {
+            if i > 0 && gaps.get(lead.len() + i).copied().unwrap_or(false) { GROUP_GAP } else { 0.0 }
+        };
+        let widths: Vec<f32> = middle.iter().map(|w| w.unwrap_or(z.button_w)).collect();
+        let total: f32 = widths.iter().enumerate().map(|(i, w)| w + apart(i)).sum::<f32>()
+            + z.gap * widths.len().saturating_sub(1) as f32;
+        let gap_before = if lead.is_empty() { 0.0 } else { z.gap + apart(0).max(GROUP_GAP) };
+        let gap_after = if trail.is_empty() { 0.0 } else { z.gap };
+        let x0 = ((width - total) / 2.0).round().min(end - gap_after - total).max(start + gap_before);
+        let top = ((z.bar_h - z.item_h) / 2.0).round();
+        let none = Rect::new(0.0, top, 0.0, z.item_h);
+        let mut x = x0;
+        let mut centered = Vec::with_capacity(widths.len());
+        let mut fits = true;
+        for (i, w) in widths.iter().enumerate() {
+            x += apart(i);
+            fits = fits && x + w <= end - gap_after;
+            centered.push(if fits { Rect::new(x, top, *w, z.item_h) } else { none });
+            x += w + z.gap;
+        }
+        let trail_rects = l.tools.split_off(lead.len());
+        l.tools.extend(centered);
+        l.tools.extend(trail_rects);
+        l
+    }
+
     /// The window's buttons on their sides, and where the room between them
     /// starts and ends.
     fn buttons(
@@ -866,6 +924,16 @@ fn icon(scene: &mut Scene, r: &Rect, what: Part, size: f32, ink: Color) {
             line((h, -h), (h, h));
             line((h, h), (-h, h));
             line((-h, h), (-h, -h));
+        }
+        // Four corners turned in: the box made smaller, as the tools' Leave
+        // whole screen draws it.
+        Part::Button(WinButton::LeaveWholeScreen) => {
+            let k = h * 0.45;
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let corner = (sx * k, sy * k);
+                line((sx * h, corner.1), corner);
+                line((corner.0, sy * h), corner);
+            }
         }
         Part::Plus => {
             line((0.0, -h), (0.0, h));
@@ -1740,6 +1808,36 @@ mod tests {
         // Controls on the right: the lead from the left edge, `from` in.
         let row = Layout::row_sized(900.0, &[], &[WinButton::Close], z, 220.0, &[None], &[], None);
         assert_eq!(row.tools[0].x, 220.0 + z.side, "from the sidebar's edge");
+    }
+
+    #[test]
+    fn centered_tools_sit_on_the_window_middle_then_move_toward_the_lead_then_drop() {
+        let (left, right) =
+            (vec![WinButton::Close, WinButton::Minimize, WinButton::Maximize], vec![WinButton::AppMenu]);
+        let z = STANDARD;
+        let middle = vec![None; 5];
+        let gaps = [false, false, false, true, false, false, false];
+        let at = |width: f32| Layout::row_centered(width, &left, &right, z, 0.0, &[None], &middle, &[None], &gaps);
+        let wide = at(1200.0);
+        assert!(wide.title.is_none(), "no title with centered tools");
+        assert_eq!(wide.tools.len(), 7, "lead, the five, trail");
+        let group = &wide.tools[1..6];
+        let (a, b) = (group[0].x, group[4].x + group[4].w);
+        assert!(((a + b) / 2.0 - 600.0).abs() <= 1.0, "centered on the window: {a}..{b}");
+        assert!(group[2].x - (group[1].x + group[1].w) > z.gap, "a group's gap kept");
+        assert!(wide.tools[6].w > 0.0 && wide.tools[6].x > b, "the trail after them");
+        // Narrower: the group against the lead, all still in.
+        let narrow = at(520.0);
+        let lead_end = narrow.tools[0].x + narrow.tools[0].w;
+        assert!(narrow.tools[1..6].iter().all(|r| r.w > 0.0), "all five fit");
+        assert!(narrow.tools[1].x >= lead_end + z.gap, "after the lead");
+        assert!(narrow.tools[1].x < (520.0 - 5.0 * z.button_w) / 2.0, "moved toward the lead");
+        // Narrower still: the last tools left out, never over the trail.
+        let tight = at(380.0);
+        assert!(tight.tools[5].w == 0.0, "the last tool left out");
+        let trail = tight.tools[6];
+        assert!(tight.tools[1..6].iter().filter(|r| r.w > 0.0).all(|r| r.x + r.w <= trail.x || trail.w == 0.0));
+        assert_eq!(wide.at(300.0, 18.0), Some(Part::Bar), "room to take hold of it");
     }
 
     #[test]

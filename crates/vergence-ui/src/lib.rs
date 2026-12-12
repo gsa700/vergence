@@ -51,6 +51,7 @@ mod native;
 mod seen;
 pub use seen::Seen;
 pub mod touch;
+pub mod watch;
 
 use std::{
     collections::HashMap,
@@ -1073,6 +1074,11 @@ pub trait App {
     /// A window starts seen. On the native road only.
     fn seen(&mut self, _seen: bool, _window: &mut Window) {}
 
+    /// The server took the window into the whole screen or out of it (bus
+    /// v68: the bar's Leave whole screen), not the program: what the program
+    /// keeps of it (a toggle, its controls) follows. On the native road only.
+    fn fullscreen(&mut self, _on: bool, _window: &mut Window) {}
+
     /// The settings files (desktop.toml, settings.toml) were written (bus
     /// v64): what the program takes from them is read again. Told to each
     /// of its windows; where [`desktop_told`] is false nothing tells, and a
@@ -1326,11 +1332,25 @@ fn decoration_manager_offered(offered: &[(Interface, u32, u32)]) -> bool {
 /// Our bar's title size (the settings app's interface text).
 const BAR_FONT_SIZE: f32 = bar::FONT_SIZE;
 
+/// The desktop's text weight (`[appearance] text-weight`) set for this
+/// process from desktop.toml; true if it changed. A face's advances move a
+/// little with its weight, so a program measures at the weight the server
+/// draws at: read at the start and when the settings files change.
+pub(crate) fn read_text_weight() -> bool {
+    let path = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+        .map(|b| b.join("vergence/desktop.toml"));
+    vergence_text::weight::set_from_desktop(&path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default())
+}
+
 /// Opens the window and runs until the program's last window is closed.
 /// `size` is the size asked for, in reference units; the server may give
 /// another. Windows the program opens later ([`Window::open_window`]) run
 /// on the same connection.
 pub fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
+    // Text measured at the weight the server draws it (vergence_text::weight).
+    read_text_weight();
     // The native road first, in a Vergence session; it returns before
     // telling the program anything if the window is to be opened over Wayland.
     if native::run(app, size)?.is_some() {
