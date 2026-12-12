@@ -200,11 +200,16 @@
 //! controls faded); the server shows it again while the pointer is in its
 //! strip or one of its menus is open. A client sends an older server
 //! `Bar::unhidden`.
+//!
+//! Version 67 (title bar milestone 3): a bar row's buttons may be the
+//! toolbar's icons (`BarIcon::Tool`), on (a tool that is on) or after a gap
+//! (a group's start), up to 16 of them: a viewer's tools beside its title.
+//! A client sends an older server `Bar::plainer`.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 66;
+pub const VERSION: u32 = 67;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

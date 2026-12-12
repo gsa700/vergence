@@ -16,6 +16,7 @@ vergence-text.workspace = true
 vergence-render.workspace = true
 vergence-ui.workspace = true
 vergence-look.workspace = true
+vergence-bar.workspace = true
 vergence-spell.workspace = true
 # Syntax colors in the text area (Edit syntax milestone 1).
 vergence-syntax.workspace = true
