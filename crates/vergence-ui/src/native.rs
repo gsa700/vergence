@@ -222,6 +222,7 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
     };
     crate::DESKTOP_TOLD.store(client.speaks(64), std::sync::atomic::Ordering::Relaxed);
     crate::BAR_HIDES.store(client.speaks(66), std::sync::atomic::Ordering::Relaxed);
+    crate::BAR_TOOLS.store(client.speaks(67), std::sync::atomic::Ordering::Relaxed);
     let (bar_by_server, request) = create_request(app, 1, 0, size);
     let created = client.request(|serial| {
         let mut r = request.clone();

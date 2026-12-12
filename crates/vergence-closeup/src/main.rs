@@ -16,6 +16,8 @@
 //!   What was open when the session ended comes back with the next (keep.rs).
 //! - **Pictures only**: a PDF goes to Reader, text to Text Editor, video and sound to Media
 //!   Player; anything else says what it is and offers the app chosen for it.
+//! - **Its tools** are in its title bar (the server draws them in the bar's row); with a
+//!   server too old for that, in a toolbar of the window's own.
 //! - **Its settings** (Ctrl+,): the ground around a picture, whether small pictures stay at
 //!   actual size, animations; desktop.toml `[closeup]`.
 //!
@@ -936,7 +938,8 @@ impl Viewer {
         .height(Length::FILL)
     }
 
-    /// The toolbar: through the set, zoom, turn; Open at the end.
+    /// The toolbar, where the server cannot draw the tools in the bar:
+    /// through the set, zoom, turn; Open at the end.
     fn toolbar(&self, t: &Shown, th: &Theme) -> Element<Msg> {
         use vergence_widgets::toolbar::{Icon, flexible, group, toggle, tool, toolbar};
         let picture = matches!(t.content, Content::Picture { .. });
@@ -1146,16 +1149,55 @@ impl Program for Viewer {
         Some(vergence_ui::bar_style_setting(&self.desktop, SECTION, BarStyle::Dark))
     }
 
-    /// The toolbar reaches up under the bar: one band (toolbar.rs).
+    /// The window draws under its bar: in the whole screen the picture has
+    /// that strip too (and an in-window toolbar is one band with the bar).
     fn under_bar(&self) -> bool {
         true
     }
 
-    /// A plain title bar, the picture's name; in the whole screen it is
-    /// left out (the server shows it again whenever the pointer is where
-    /// it belongs).
+    /// The title bar: the picture's name, and with it the tools, where the
+    /// server can draw them (through the set, zoom, turn and crop before
+    /// the name; the whole screen and Open after it). In the whole screen
+    /// it is left out (the server shows it again whenever the pointer is
+    /// where it belongs).
     fn bar_row(&self) -> Option<BarRow> {
-        Some(BarRow::title().hidden(self.fullscreen))
+        use vergence_widgets::toolbar::Icon;
+        let mut bar = BarRow::title().hidden(self.fullscreen);
+        if !vergence_ui::bar_tools() {
+            return Some(bar);
+        }
+        let t = self.shown.as_ref();
+        let picture = t.is_some_and(|t| matches!(t.content, Content::Picture { .. }));
+        let still = t.is_some_and(|t| matches!(&t.content, Content::Picture { frames, .. } if frames.len() == 1));
+        let many = self.set.as_ref().is_some_and(|s| s.len() > 1);
+        let tool = |c: u32, icon: Icon, name: &str, enabled: bool| {
+            let mut b = BarRow::tool(c, icon, name);
+            b.enabled = enabled;
+            b
+        };
+        let toggle = |c: u32, icon: Icon, name: &str, on: bool, enabled: bool| {
+            let mut b = BarRow::toggle(c, icon, name, on && enabled);
+            b.enabled = enabled;
+            b
+        };
+        bar = bar
+            .lead(tool(cmd::PREVIOUS, Icon::Previous, "Previous picture", many))
+            .lead(tool(cmd::NEXT, Icon::Next, "Next picture", many))
+            .lead_group(tool(cmd::ZOOM_OUT, Icon::ZoomOut, "Zoom out", picture))
+            .lead(tool(cmd::ZOOM_IN, Icon::ZoomIn, "Zoom in", picture))
+            .lead(toggle(cmd::FIT, Icon::Fit, "Fit to the window", t.is_some_and(|t| t.zoom.is_none()), picture))
+            .lead(tool(cmd::ACTUAL, Icon::Actual, "Actual size", picture))
+            .lead_group(tool(cmd::TURN_LEFT, Icon::TurnLeft, "Turn left", picture))
+            .lead(tool(cmd::TURN_RIGHT, Icon::TurnRight, "Turn right", picture))
+            .lead(toggle(cmd::CROP, Icon::Crop, "Crop", t.is_some_and(|t| t.crop.is_some()), still))
+            .trail(tool(cmd::FULLSCREEN, Icon::Fullscreen, "Whole screen", picture))
+            .trail(tool(cmd::OPEN, Icon::Open, "Open…", true));
+        Some(bar)
+    }
+
+    /// One of the bar's tools pressed: each has its command's number.
+    fn bar_button(&mut self, id: u32, window: &mut Window) {
+        self.run(id, window);
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
@@ -1202,12 +1244,11 @@ impl Program for Viewer {
                 .width(Length::FILL)
                 .height(Length::FILL);
         }
-        let all = vec![
-            self.toolbar(tab, t),
-            panel(body).radius(0.0).width(Length::FILL).height(Length::FILL),
-            rule(),
-            self.status(tab, t),
-        ];
+        // The tools are the bar's where the server draws them there: the
+        // picture starts under the bar. Else a toolbar of the window's own.
+        let head = if vergence_ui::bar_tools() { space().height(Length::Fixed(t.top)) } else { self.toolbar(tab, t) };
+        let all =
+            vec![head, panel(body).radius(0.0).width(Length::FILL).height(Length::FILL), rule(), self.status(tab, t)];
         column(all).width(Length::FILL).height(Length::FILL)
     }
 

@@ -41,6 +41,9 @@ scenario() {
     vctl spawn "$run $TARGET/vergence-closeup $d/a.jpg" >/dev/null
     check "$(yes_if "shows a.jpg '1 of 3'")" "a picture opened stands for its folder: a.jpg, 1 of 3"
     tree > "$OUT/tree-first.txt"
+    # Its tools are its title bar's, drawn by the server, not a toolbar in the window.
+    vctl bar "$(win_index a.jpg)" > "$OUT/bar.txt"
+    check "$(yes_if "[ \$(grep -c '^tool ' '$OUT/bar.txt') = 11 ] && ! tree | grep -q 'button \"Zoom in\"'")" "the eleven tools are in the title bar, none in the window"
     key Right
     check "$(yes_if "shows b.jpg '2 of 3'")" "Right: the next picture of the folder"
     key Right; shows c.jpg '3 of 3'; key Right

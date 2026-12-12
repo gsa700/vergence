@@ -583,6 +583,17 @@ pub fn bar_hides() -> bool {
 
 pub(crate) static BAR_HIDES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether this session's server draws a toolbar's tools in a bar row
+/// ([`BarRow::tool`], bus v67): true once the native road is taken with a
+/// server that does. A program that moves its tools into its bar asks this
+/// first: an older server draws the row without them, so the program keeps
+/// them in its window there.
+pub fn bar_tools() -> bool {
+    BAR_TOOLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) static BAR_TOOLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// What a program may ask of its window while it handles input.
 #[derive(Default)]
 pub struct Window {
