@@ -71,6 +71,8 @@ fn actual(zoom: Option<f32>) -> bool {
     zoom.is_some_and(|z| (z - 1.0).abs() < 0.001)
 }
 
+/// The bar's height, in points at the Standard size: AlbumWall's.
+const BAR_POINTS: u8 = 44;
 /// A thumbnail of the strip: this tall.
 const THUMB: f32 = 64.0;
 /// An arrow over the picture: a round button this far across.
@@ -1208,9 +1210,8 @@ impl Program for Viewer {
     /// where it belongs).
     fn bar_row(&self) -> Option<BarRow> {
         use vergence_widgets::toolbar::Icon;
-        let mut bar = BarRow::title().hidden(self.fullscreen);
         if !vergence_ui::bar_tools() {
-            return Some(bar);
+            return Some(BarRow::title().hidden(self.fullscreen));
         }
         let t = self.shown.as_ref();
         let picture = t.is_some_and(|t| matches!(t.content, Content::Picture { .. }));
@@ -1227,20 +1228,36 @@ impl Program for Viewer {
             b.enabled = enabled;
             b
         };
-        bar = bar
-            .lead(tool(cmd::PREVIOUS, Icon::Previous, "Previous picture", many))
-            .lead(tool(cmd::NEXT, Icon::Next, "Next picture", many))
-            .lead_group(tool(cmd::ZOOM_OUT, Icon::ZoomOut, "Zoom out", picture))
-            .lead(tool(cmd::ZOOM_IN, Icon::ZoomIn, "Zoom in", picture))
-            .lead(toggle(cmd::FIT, Icon::Fit, "Fit to the window", t.is_some_and(|t| t.zoom.is_none()), picture))
-            .lead(toggle(cmd::ACTUAL, Icon::Actual, "Actual size", t.is_some_and(|t| actual(t.zoom)), picture))
-            .lead_group(tool(cmd::TURN_LEFT, Icon::TurnLeft, "Turn left", picture))
-            .lead(tool(cmd::TURN_RIGHT, Icon::TurnRight, "Turn right", picture))
-            .lead(toggle(cmd::CROP, Icon::Crop, "Crop", t.is_some_and(|t| t.crop.is_some()), still))
-            .trail(toggle(cmd::THUMBNAILS, Icon::Grid, "Thumbnails", !self.strip_off, several && !self.fullscreen))
-            .trail(tool(cmd::FULLSCREEN, Icon::Fullscreen, "Whole screen", picture))
-            .trail(tool(cmd::OPEN, Icon::Open, "Open…", true));
+        // A gap before it: the first of a group.
+        let apart = |b: vergence_ui::BarButton| vergence_ui::BarButton { gap: true, ..b };
+        // The picture's tools stand centered in the bar, which shows no
+        // title (the status line names the picture; the window keeps its
+        // title for the dock and the switcher) and is a little taller than
+        // the desktop's, as AlbumWall's is. The whole screen and Open at
+        // its end.
+        let bar = BarRow::centered(vec![
+            tool(cmd::PREVIOUS, Icon::Previous, "Previous picture", many),
+            tool(cmd::NEXT, Icon::Next, "Next picture", many),
+            apart(tool(cmd::ZOOM_OUT, Icon::ZoomOut, "Zoom out", picture)),
+            tool(cmd::ZOOM_IN, Icon::ZoomIn, "Zoom in", picture),
+            toggle(cmd::FIT, Icon::Fit, "Fit to the window", t.is_some_and(|t| t.zoom.is_none()), picture),
+            toggle(cmd::ACTUAL, Icon::Actual, "Actual size", t.is_some_and(|t| actual(t.zoom)), picture),
+            apart(tool(cmd::TURN_LEFT, Icon::TurnLeft, "Turn left", picture)),
+            tool(cmd::TURN_RIGHT, Icon::TurnRight, "Turn right", picture),
+            toggle(cmd::CROP, Icon::Crop, "Crop", t.is_some_and(|t| t.crop.is_some()), still),
+        ])
+        .trail(toggle(cmd::THUMBNAILS, Icon::Grid, "Thumbnails", !self.strip_off, several && !self.fullscreen))
+        .trail(tool(cmd::FULLSCREEN, Icon::Fullscreen, "Whole screen", picture))
+        .trail(tool(cmd::OPEN, Icon::Open, "Open…", true))
+        .height(BAR_POINTS)
+        .hidden(self.fullscreen);
         Some(bar)
+    }
+
+    /// The server took the window out of the whole screen (the bar's Leave
+    /// whole screen) or into it: what is drawn follows.
+    fn fullscreen(&mut self, on: bool, _window: &mut Window) {
+        self.fullscreen = on;
     }
 
     /// One of the bar's tools pressed: each has its command's number.
@@ -1464,24 +1481,6 @@ impl Program for Viewer {
             }
             _ => false,
         }
-    }
-
-    /// Home and End with the strip showing: the set's first and last
-    /// picture, as without it. The strip is a scrolling place, and the
-    /// toolkit would take the two keys as its own ends.
-    fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
-        const HOME: u32 = 0xff50;
-        const END: u32 = 0xff57;
-        let Input::Key { sym, pressed: true, modifiers: m, .. } = input else { return None };
-        if m.ctrl || m.alt || m.shift || !matches!(*sym, HOME | END) || self.strip_off || self.fullscreen {
-            return None;
-        }
-        let set = self.set.as_ref().filter(|s| s.several() && s.len() > 1)?;
-        let to = if *sym == HOME { 0 } else { set.len() - 1 };
-        if to != set.place() {
-            self.leave(Then::Go(to), window);
-        }
-        Some(true)
     }
 
     fn waker(&mut self, waker: Waker) {
