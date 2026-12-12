@@ -38,7 +38,15 @@ scenario() {
     # until_shown <Play|Pause>: the player's button says so (the tree
     # follows the window's frames, a moment behind the press).
     until_shown() { i=0; while ! tree ball.webm | grep -q "button \"$1\"" && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; }
-    helpers() { pgrep -x vergence-play | while read -r p; do [ "$(ps -o stat= -p "$p" | cut -c1)" = Z ] || echo "$p"; done | wc -l; }
+    # The playing helpers of this session alone (by its runtime directory:
+    # a player in the session on the monitors has helpers of its own), the
+    # dead ones not yet collected left out.
+    helpers() {
+        for p in $(pgrep -x vergence-play); do
+            [ "$(ps -o stat= -p "$p" | cut -c1)" = Z ] && continue
+            tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "XDG_RUNTIME_DIR=$HOME/.cache/vergence-headless/run" && echo "$p"
+        done | wc -l
+    }
 
     vctl spawn "$run $TARGET/vergence-player $d/ball.webm" >/dev/null
     i=0; while [ -z "$(win_line ball.webm)" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
