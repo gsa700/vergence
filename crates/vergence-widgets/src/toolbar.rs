@@ -397,6 +397,34 @@ pub fn icon<M: 'static>(which: Icon, size: f32, dim: bool) -> Element<M> {
     .height(Length::Fixed(size))
 }
 
+/// The mark over a picture that plays when pressed (a video; a cover): a
+/// faint wash over it, a dark disc in its middle, and on the disc a triangle
+/// (press to play) or, with `pause`, two bars (press to pause). As wide and
+/// tall as it may be; put in the button that plays, shown under the pointer
+/// ([`Element::shown_on_hover`]). Its colors are its own: it stands on a
+/// picture, not on the theme's ground.
+pub fn play_mark<M: 'static>(pause: bool) -> Element<M> {
+    drawing(move |scene, _, r: Rect, _t: &Theme| {
+        let shade = |a: u8| Color { r: 0, g: 0, b: 0, a };
+        let ink = Color { r: 255, g: 255, b: 255, a: 232 };
+        scene.fill(r, shade(46));
+        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        scene.fill_rounded(Rect::new(cx - 44.0, cy - 44.0, 88.0, 88.0), 44.0, shade(89));
+        if pause {
+            scene.fill_rounded(Rect::new(cx - 14.0, cy - 16.0, 10.0, 32.0), 2.0, ink);
+            scene.fill_rounded(Rect::new(cx + 4.0, cy - 16.0, 10.0, 32.0), 2.0, ink);
+        } else {
+            // The triangle, 27 wide and 32 tall, nudged right as the eye expects.
+            for k in 0..32 {
+                let t = 1.0 - ((k as f32 + 0.5) - 16.0).abs() / 16.0;
+                scene.fill(Rect::new(cx - 13.5 + 3.5, cy - 16.0 + k as f32, 27.0 * t, 1.05), ink);
+            }
+        }
+    })
+    .width(Length::FILL)
+    .height(Length::FILL)
+}
+
 /// A tool: its icon in a square button, named for the screen reader and the
 /// hover word; None for a tool that cannot be used now (drawn faint).
 pub fn tool<M: Clone + 'static>(which: Icon, name: &str, on: Option<M>) -> Element<M> {

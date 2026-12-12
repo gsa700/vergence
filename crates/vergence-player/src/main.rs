@@ -45,7 +45,7 @@ use engine::Engine;
 use vergence_play::{Ask, State};
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
-use vergence_widgets::toolbar::{Icon, tool};
+use vergence_widgets::toolbar::{Icon, play_mark, tool};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Region, Theme, Waker, Window, button, column, label,
     panel, picture, region_view, row, scroll, slider, space, stack, vrule,
@@ -55,6 +55,8 @@ const APP_ID: &str = "vergence-player";
 const SECTION: &str = "[player]";
 /// A step by the arrow keys, in nanoseconds.
 const STEP: u64 = 5_000_000_000;
+/// Two presses on the picture within this are a double press.
+const DOUBLE: std::time::Duration = std::time::Duration::from_millis(400);
 /// The player on the session bus.
 const WHO: mpris::Who = mpris::Who { name: "vergenceplayer", identity: "Media Player", desktop_entry: APP_ID };
 
@@ -77,6 +79,8 @@ mod cmd {
 #[derive(Debug, Clone)]
 enum Msg {
     Toggle,
+    /// The picture pressed: play or pause; twice in a row, the whole screen.
+    Picture,
     /// The slider dragged to this many seconds.
     Drag(f32),
     /// The slider let go.
@@ -144,6 +148,9 @@ struct Player {
     subtitles: bool,
     /// The file's cover was there when the view was last made.
     covered: bool,
+    /// When the picture was last pressed, and whether it played before that
+    /// (a second press soon after is a double press).
+    pressed: Option<(std::time::Instant, bool)>,
 }
 
 /// A time as a clock shows it: 1:05, 1:02:05.
@@ -190,6 +197,7 @@ impl Player {
             muted: false,
             fullscreen: false,
             covered: false,
+            pressed: None,
             subtitles: vergence_ui::table_value(&desktop_text().0, SECTION, "subtitles").as_deref() != Some("false"),
         }
     }
@@ -546,13 +554,15 @@ impl Player {
         }
         stack(vec![
             region_view(&self.region).name("Video"),
-            // Nothing to see: the picture itself is what is pressed.
-            button(space())
+            // The picture itself is what is pressed; under the pointer, the
+            // mark of what a press does. Pressed twice: the whole screen.
+            button(play_mark(self.state.playing).shown_on_hover())
                 .look(ButtonLook::Clear)
+                .padding(0.0)
                 .width(Length::FILL)
                 .height(Length::FILL)
                 .over_pages()
-                .on_press(Msg::Toggle)
+                .on_press(Msg::Picture)
                 .name(if self.state.playing { "Pause the video" } else { "Play the video" }),
         ])
         .width(Length::FILL)
@@ -647,19 +657,50 @@ impl Program for Player {
         Some(vergence_ui::bar_style_setting(&self.desktop, SECTION, BarStyle::Dark))
     }
 
-    fn view(&self, _: &Theme) -> Element<Msg> {
-        let stage = panel(self.stage()).radius(0.0).width(Length::FILL).height(Length::FILL);
+    fn view(&self, t: &Theme) -> Element<Msg> {
+        // The window paints its own ground (see `style`) everywhere but
+        // where the helper's pictures show through: under a video that is
+        // being shown, nothing is painted.
+        let shown =
+            self.state.video.is_some() && self.state.joined && self.problem.is_none() && self.state.failed.is_none();
+        let mut stage = panel(self.stage()).radius(0.0).width(Length::FILL).height(Length::FILL);
+        if !shown {
+            stage = stage.color(t.ground());
+        }
         let top = if self.queue.len() > 1 && !self.queue_hidden && !self.fullscreen {
-            row(vec![stage, vrule(), self.queue_list()]).width(Length::FILL).height(Length::FILL)
+            let list = panel(self.queue_list()).radius(0.0).color(t.ground()).height(Length::FILL);
+            row(vec![stage, vrule(), list]).width(Length::FILL).height(Length::FILL)
         } else {
             stage
         };
-        column(vec![top, self.controls()]).width(Length::FILL).height(Length::FILL)
+        let controls = panel(self.controls()).radius(0.0).color(t.ground()).width(Length::FILL);
+        // The strip under the server's bar: the window's ground, as the rest.
+        let under = panel(space()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::Fixed(t.top));
+        column(vec![under, top, controls]).width(Length::FILL).height(Length::FILL)
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
             Msg::Toggle => self.toggle(),
+            Msg::Picture => {
+                let now = std::time::Instant::now();
+                match self.pressed.take().filter(|(t, _)| now.duration_since(*t) < DOUBLE) {
+                    // The second press of two: the first has already paused
+                    // or played, which is taken back (asked for by name: the
+                    // helper may not have told of the first yet), and the
+                    // window goes to the whole screen or comes back.
+                    Some((_, was_playing)) => {
+                        if let Some(v) = self.video.as_mut() {
+                            v.ask(if was_playing { Ask::Play } else { Ask::Pause });
+                        }
+                        self.set_fullscreen(!self.fullscreen, window);
+                    }
+                    None => {
+                        self.pressed = Some((now, self.state.playing));
+                        self.toggle();
+                    }
+                }
+            }
             Msg::Drag(s) => {
                 self.dragging = Some(s);
                 self.seek((s.max(0.0) as f64 * 1e9) as u64, false);
@@ -825,6 +866,15 @@ impl Program for Player {
         self.run(id, window);
     }
 
+    /// Under its bar, for the glass (`style`): the strip there is its ground.
+    fn under_bar(&self) -> bool {
+        true
+    }
+
+    fn bar(&self) -> Option<vergence_ui::Bar> {
+        Some(vergence_ui::Bar::Plain)
+    }
+
     fn token(&self) -> String {
         if self.token.is_empty() { "new".into() } else { self.token.clone() }
     }
@@ -852,7 +902,12 @@ impl Program for Player {
     }
 
     fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style { min: (360.0, 240.0), ..Default::default() }
+        // Any glass at all puts the helper's pictures behind the window's
+        // own (in front otherwise), so the mark can stand on the video; the
+        // server takes it only from a window drawing under its bar
+        // (`under_bar`), and the window then paints its own ground
+        // wherever the video is not.
+        vergence_ui::Style { min: (360.0, 240.0), glass: 1.0, ..Default::default() }
     }
 }
 

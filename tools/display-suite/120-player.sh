@@ -2,7 +2,9 @@
 # opened in the player plays at once in the window: the helper fills the
 # picture's region, and the picture changes. The picture pressed pauses it
 # and it rests; the subtitles of a file beside it show in the picture, and S
-# takes them away; Right steps on through it; Space plays it to its end, where
+# takes them away; under the pointer the picture wears the mark of what a
+# press does, and pressed twice it takes the whole screen, and again comes
+# back; Right steps on through it; Space plays it to its end, where
 # it stops, and plays it again from the start. A file that is no video says
 # it cannot be played, in the same window: started again, the running player
 # takes the file. On the session bus it is a media player (Now Playing).
@@ -77,6 +79,18 @@ scenario() {
     words=$(region "$with" "$without" $(($1 + 200)) $(($2 + 420)) 560 170)
     check "$(yes_if "awk -v m=$words 'BEGIN { exit !(m > 0.3) }'")" "the subtitles beside the file show in the picture; S takes them away (differs by $words)"
     vctl key s >/dev/null; sleep 0.5
+    # The mark under the pointer (paused: a triangle in the picture's middle).
+    plain=$(shot MEM-1 mark-off)
+    vctl pointer $(($1 + 300)) $(($2 + 200)) >/dev/null; sleep 0.8
+    marked=$(shot MEM-1 mark-on)
+    mark=$(region "$plain" "$marked" $(($1 + 440)) $(($2 + 290)) 80 80)
+    check "$(yes_if "awk -v m=$mark 'BEGIN { exit !(m > 2) }'")" "under the pointer, the play mark on the picture (differs by $mark)"
+    # Pressed twice: the whole screen, the playing as it was; and back.
+    twice() { vctl press left >/dev/null; vctl release left >/dev/null; vctl press left >/dev/null; vctl release left >/dev/null; sleep 1.5; }
+    twice
+    check "$(yes_if "[ \"\$(win_geo ball.webm | cut -d' ' -f3,4)\" = '1920 1080' ] && tree ball.webm | grep -q 'button \"Play\"'")" "the picture pressed twice: the whole screen, still paused"
+    twice
+    check "$(yes_if "[ \"\$(win_geo ball.webm | cut -d' ' -f3)\" = $3 ]")" "pressed twice again: back in its window"
     vctl key Right >/dev/null
     i=0; while [ "$(at)" = "$a" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     c=$(at)
