@@ -74,6 +74,8 @@ pub(crate) mod cmd {
     pub const MOUNT_IMAGE: u32 = 75;
     pub const EXTRACT_HERE: u32 = 76;
     pub const EXTRACT_TO: u32 = 77;
+    /// Sound and video files added to what the media player plays.
+    pub const ADD_TO_QUEUE: u32 = 78;
     /// Open With's applications: this, plus their place in the list.
     pub const OPEN_WITH: u32 = 1000;
     pub const MAX_OPEN_WITH: usize = 16;
@@ -379,6 +381,12 @@ impl Viewer {
                 }
             }
             cmd::SIDE_HIDE_RECENT => self.write_key("recent", Some("false")),
+            cmd::ADD_TO_QUEUE => {
+                let chosen = self.chosen_paths();
+                if !chosen.is_empty() {
+                    let _ = std::process::Command::new("vergence-player").arg("--queue").args(&chosen).spawn();
+                }
+            }
             cmd::MOUNT_IMAGE => {
                 if let [one] = self.chosen_paths().as_slice() {
                     self.mount_image(one.clone());
@@ -422,6 +430,17 @@ impl Viewer {
         window.redraw();
     }
 
+    /// Whether what is chosen is sound and video files and nothing else:
+    /// what the media player's queue takes.
+    pub(crate) fn chosen_media(&self) -> bool {
+        let chosen = self.chosen_paths();
+        !chosen.is_empty()
+            && chosen.iter().all(|p| {
+                let t = vergence_types::of_file(p);
+                !p.is_dir() && (t.starts_with("audio/") || t.starts_with("video/"))
+            })
+    }
+
     /// A chosen item's menu, a blend of macOS's and Windows' with a Linux flavor
     /// (the apps roadmap): every line always there, faint when it cannot be done.
     pub(crate) fn item_menu(&mut self) -> Vec<MenuLine> {
@@ -436,6 +455,10 @@ impl Viewer {
             one && !trash && self.visible().iter().any(|e| Some(&e.path) == chosen.first() && files::is_disk_image(e));
         if image {
             lines.push(MenuLine::item(cmd::MOUNT_IMAGE, "Mount Disk Image", ""));
+        }
+        // Sound and video: after what the media player plays, not in its place.
+        if !trash && self.chosen_media() {
+            lines.push(MenuLine::item(cmd::ADD_TO_QUEUE, "Add to Queue", "Shift+Enter"));
         }
         // Open With: the applications for the files' type, when they share one.
         self.open_with.clear();

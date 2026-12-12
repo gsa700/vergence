@@ -46,6 +46,7 @@ mod layout;
 pub mod marks;
 pub mod motion;
 pub mod prefs;
+pub mod region;
 pub mod scrollbar;
 pub mod session;
 pub mod textarea;
@@ -62,11 +63,12 @@ pub use barrow::BarRow;
 pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
     Align, ButtonLook, Element, Fit, Length, Padding, SliderColors, Touch, Weight, button, checkbox, choice, column,
-    drawing, field, grid, label, panel, picture, radio, row, rule, scroll, slider, space, stack, switch, vrule,
-    web_view,
+    drawing, field, grid, label, panel, picture, radio, region_view, row, rule, scroll, slider, space, stack, switch,
+    vrule, web_view,
 };
 pub use layout::{Id, Line, Measure};
 pub use marks::{Chip, chip, key_cap};
+pub use region::Region;
 pub use textarea::{AreaOptions, CODE_SPACING, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
 pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui};
@@ -790,12 +792,18 @@ impl<P: Program> vergence_ui::App for Host<P> {
         self.ui.embeds()
     }
 
-    fn embed_token(&mut self, region: u32, token: &str, _window: &mut Window) {
-        self.ui.embed_token(region, token);
+    fn embed_token(&mut self, region: u32, token: &str, window: &mut Window) {
+        // A region of the program's own: it is told at once (`woken`), to
+        // hand the token on.
+        if self.ui.embed_token(region, token) && self.program.woken(window) {
+            self.changed(window);
+        }
     }
 
-    fn embed_state(&mut self, region: u32, joined: bool, _window: &mut Window) {
-        self.ui.embed_state(region, joined);
+    fn embed_state(&mut self, region: u32, joined: bool, window: &mut Window) {
+        if self.ui.embed_state(region, joined) && self.program.woken(window) {
+            self.changed(window);
+        }
     }
 
     fn woken(&mut self, window: &mut Window) {

@@ -36,7 +36,7 @@ const VIEW: u32 = 1;
 
 /// Region numbers, unique in the process (a window's regions never meet
 /// another's, but one counter is simplest).
-static NEXT_REGION: AtomicU32 = AtomicU32::new(1);
+pub(crate) static NEXT_REGION: AtomicU32 = AtomicU32::new(1);
 
 /// What the connection's thread shares with the window.
 #[derive(Default)]

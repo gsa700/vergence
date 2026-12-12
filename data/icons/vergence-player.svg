@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Media Player: a dark screen with a lit rim, a play triangle, and the line through a file with its place marked. Drawn by the project. -->
+  <rect x="5" y="8" width="54" height="48" rx="9" fill="#232842"/>
+  <rect x="6.25" y="9.25" width="51.5" height="45.5" rx="7.75" fill="none" stroke="#7f8fd0" stroke-width="2.5"/>
+  <path d="M26 19.5 Q26 16.5 28.6 18 L43.4 26.6 Q46 28 43.4 29.4 L28.6 38 Q26 39.5 26 36.5 Z" fill="#fbfbfc"/>
+  <rect x="13" y="45" width="38" height="3" rx="1.5" fill="#5b6388"/>
+  <rect x="13" y="45" width="17" height="3" rx="1.5" fill="#4d9bf0"/>
+  <circle cx="30" cy="46.5" r="3.5" fill="#fbfbfc"/>
+</svg>

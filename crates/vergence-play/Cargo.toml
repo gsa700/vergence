@@ -1,0 +1,26 @@
+[package]
+name = "vergence-play"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The playing part: sound through Hymie, and video and the sound formats Hymie lacks decoded apart by the system's GStreamer in a helper that fills a region of the window"
+
+# GStreamer (LGPL) is loaded at run time (dlopen) by the helper alone, never
+# linked: the workspace builds and tests on every machine, GStreamer or not,
+# and only playing a video needs its packages. Vergence ships no codecs: what
+# the system's plugins decode is what plays.
+[dependencies]
+vergence-protocol.workspace = true
+# Sound in Hymie's formats: decoded by its confined helper, played here.
+vergence-hymie.workspace = true
+vergence-sound.workspace = true
+vergence-decode.workspace = true
+vergence-scene.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vergence-play"
+path = "src/bin/vergence-play/main.rs"

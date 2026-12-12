@@ -81,6 +81,9 @@ pub enum ButtonLook {
     /// a bar of the accent at its leading edge over a faint tint of it, the
     /// words in their own color, so a list of many reads quietly.
     Selected,
+    /// Nothing drawn, under the pointer or pressed: what is pressed is what
+    /// shows there already (a video's picture, pressed to play or pause).
+    Clear,
     /// The program's own: a ground, an edge (color, width), a radius.
     Custom { fill: Option<Color>, edge: Option<(Color, f32)>, radius: f32 },
     /// A check box, ticked or not, its words beside it ([`checkbox`]).
@@ -260,6 +263,10 @@ pub(crate) enum Kind<M> {
     Web {
         view: crate::web::WebView,
     },
+    /// A region of the window a program of the app's choosing fills (region.rs).
+    Region {
+        region: crate::region::Region,
+    },
     Area {
         doc: crate::textarea::TextDoc,
         on_change: Option<M>,
@@ -386,6 +393,7 @@ impl<M: 'static> Element<M> {
                 cursor,
             },
             Kind::Web { view } => Kind::Web { view },
+            Kind::Region { region } => Kind::Region { region },
             Kind::Area { doc, on_change, autofocus } => Kind::Area { doc, on_change: one(on_change), autofocus },
         };
         Element {
@@ -1042,6 +1050,14 @@ pub fn drawing<M>(draw: impl Fn(&mut Scene, &mut Fonts, Rect, &Theme) + 'static)
 /// find, what the page said). The native road only; elsewhere a line says so.
 pub fn web_view<M>(view: &crate::web::WebView) -> Element<M> {
     Element::new(Kind::Web { view: view.clone() }, Length::FILL, Length::FILL)
+}
+
+/// A part of the window another program fills (a video's pictures, from the
+/// helper that decodes them), as wide and tall as it may be: `region` is the
+/// program's handle on it (region.rs). The native road only; elsewhere a
+/// line says so.
+pub fn region_view<M>(region: &crate::region::Region) -> Element<M> {
+    Element::new(Kind::Region { region: region.clone() }, Length::FILL, Length::FILL)
 }
 
 impl<M> Element<M> {

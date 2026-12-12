@@ -2,13 +2,17 @@
 //! window of its own over FileView's, shaped for what it shows, as macOS's
 //! Quick Look. A picture fills a
 //! window of its proportions, a PDF's pages scroll beside their thumbnails,
-//! text is shown whole in the fixed-width font, and anything else as a large
-//! icon and its facts. Its title is the file's name; its bar's one button
+//! text is shown whole in the fixed-width font, a sound plays over its
+//! waveform, a video plays in its picture, and anything else is a large icon
+//! and its facts. Its title is the file's name; its bar's one button
 //! opens the file with the app chosen for its type.
 //!
 //! What decodes the data (whitepaper §6.10): never this process. Pictures
 //! are decoded by `vergence-decode`'s confined helper and PDFs drawn by
-//! `vergence-pdf`'s; text is only read and checked for UTF-8.
+//! `vergence-pdf`'s; sound by Hymie's; a video, and a sound in a format
+//! Hymie lacks, by the system's GStreamer in vergence-play's helper, which
+//! puts the pictures into a region of this window itself; text is only read
+//! and checked for UTF-8.
 //!
 //! The window and FileView's share a [`Link`]: FileView puts the file its
 //! cursor is on there, and the preview passes back the keys that move the
@@ -24,9 +28,10 @@ use vergence_scene::{Image, Rect};
 use vergence_ui::keyboard::sym;
 use vergence_widgets::files::{self, Entry, Kind};
 use vergence_widgets::textarea::{AreaOptions, TextDoc, text_area};
+use vergence_widgets::toolbar::{Icon, tool};
 use vergence_widgets::{
-    Element, Input, Length, Padding, Program, Theme, Waker, Window, button, column, drawing, label, panel, row, scroll,
-    space,
+    Align, ButtonLook, Element, Input, Length, Padding, Program, Region, Theme, Waker, Window, button, column, drawing,
+    label, panel, region_view, row, scroll, slider, space, stack,
 };
 
 /// What the preview and the window it came from share.
@@ -72,8 +77,26 @@ enum Shows {
     Pages,
     Text(TextDoc),
     /// A sound file, through Hymie's helper (listen.rs).
-    Sound(crate::listen::Listen),
+    Sound(vergence_play::listen::Listen),
+    /// A video, or a sound in a format Hymie lacks, through vergence-play's helper.
+    Video(Box<Watch>),
 }
+
+/// A file playing in vergence-play's helper.
+struct Watch {
+    /// None: the helper could not be started (`problem` says why).
+    video: Option<vergence_play::Video>,
+    problem: Option<String>,
+    /// Where the helper puts the pictures.
+    region: Region,
+    /// What the helper last told, as the view shows it.
+    state: vergence_play::State,
+    /// The slider while it is dragged, in seconds.
+    dragging: Option<f32>,
+}
+
+/// The room under a video for its controls.
+const CONTROLS_H: f32 = 46.0;
 
 /// The waveform's slices, and its height.
 const SLICES: u32 = 1000;
@@ -131,6 +154,9 @@ pub enum Msg {
     /// Play or pause the sound; the waveform clicked at this x.
     PlayPause,
     Seek(f32),
+    /// A video's slider dragged to this many seconds, and let go.
+    Drag(f32),
+    Dropped,
 }
 
 impl Peek {
@@ -180,7 +206,8 @@ impl Peek {
                 self.decode(e.path.clone());
                 Shows::Picture
             }
-            Some(e) if e.kind() == Kind::Sound => self.listen(e.path.clone()),
+            Some(e) if e.kind() == Kind::Sound && vergence_play::hymie_plays(e.mime) => self.listen(e.path.clone()),
+            Some(e) if matches!(e.kind(), Kind::Sound | Kind::Video) => self.watch(&e.path),
             Some(e) if e.kind() == Kind::Text => match read_text(&e.path) {
                 Some(text) => {
                     let options = AreaOptions {
@@ -206,13 +233,38 @@ impl Peek {
     /// `[files] preview-autoplay = false`. Not before the waker has come:
     /// the worker started without it is replaced at once, and would click.
     fn listen(&self, path: PathBuf) -> Shows {
-        let l = crate::listen::Listen::start(path, SLICES, self.waker.clone());
+        let wake = self.waker.clone().map(|w| std::sync::Arc::new(move || w.wake()) as vergence_play::listen::Wake);
+        let l = vergence_play::listen::Listen::start(path, SLICES, wake, "File Viewer");
         let off = vergence_ui::table_value(&crate::desktop_text().0, crate::SECTION, "preview-autoplay").as_deref()
             == Some("false");
         if self.waker.is_some() && !off {
-            l.ask(crate::listen::Ask::Play);
+            l.ask(vergence_play::listen::Ask::Play);
         }
         Shows::Sound(l)
+    }
+
+    /// A video's helper, playing at once as a sound does. Not before the
+    /// waker has come (`waker` starts it): until then, the file's facts.
+    fn watch(&self, path: &Path) -> Shows {
+        let Some(waker) = self.waker.clone() else { return Shows::Facts };
+        let off = vergence_ui::table_value(&crate::desktop_text().0, crate::SECTION, "preview-autoplay").as_deref()
+            == Some("false");
+        let (video, problem) = match vergence_play::Video::open(path, move || waker.wake()) {
+            Ok(mut v) => {
+                if !off {
+                    v.ask(vergence_play::Ask::Play);
+                }
+                (Some(v), None)
+            }
+            Err(why) => (None, Some(why)),
+        };
+        Shows::Video(Box::new(Watch {
+            video,
+            problem,
+            region: Region::new(),
+            state: Default::default(),
+            dragging: None,
+        }))
     }
 
     fn decode(&self, path: PathBuf) {
@@ -321,6 +373,16 @@ impl Peek {
                 (page_w + STRIP_W + 3.0 * PAD, page_w * first.1 / first.0.max(1.0) + 2.0 * PAD)
             }
             Shows::Sound(_) => (720.0, 2.0 * PAD + 160.0 + 12.0 + WAVE_H + 12.0 + 46.0),
+            Shows::Video(w) => match w.state.video {
+                // As a picture: small ones shown larger, the server shrinks large ones.
+                Some((vw, vh)) => {
+                    let (vw, vh) = (vw as f32, vh as f32);
+                    let up = (480.0 / vw.max(vh)).max(1.0);
+                    (vw * up, vh * up + CONTROLS_H)
+                }
+                None if w.state.ready || w.problem.is_some() || w.state.failed.is_some() => (520.0, 150.0 + CONTROLS_H),
+                None => (640.0, 360.0 + CONTROLS_H),
+            },
             Shows::Text(doc) => {
                 let lines = doc.borrow().buffer().line_count() as f32;
                 let line_h = self.theme.mono_size * 1.45;
@@ -381,7 +443,7 @@ impl Peek {
 
     /// A sound: its cover and words, the waveform (played in the accent
     /// color, a click plays from there), Play or Pause and the time.
-    fn sound_view(&self, l: &crate::listen::Listen, theme: &Theme) -> Element<Msg> {
+    fn sound_view(&self, l: &vergence_play::listen::Listen, theme: &Theme) -> Element<Msg> {
         let s = l.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(e) = &self.entry else { return space() };
         let cover: Element<Msg> = match &s.cover {
@@ -466,6 +528,83 @@ impl Peek {
             .width(Length::FILL),
         ])
         .spacing(12.0)
+        .width(Length::FILL)
+        .height(Length::FILL)
+    }
+
+    /// A video: its picture (the helper's region, pressed to play or pause)
+    /// over Play or Pause, the time and a slider through it; a sound Hymie
+    /// lacks: its words in the picture's place; or why it cannot be played.
+    fn video_view(&self, w: &Watch) -> Element<Msg> {
+        let s = &w.state;
+        let name = self.entry.as_ref().map(|e| e.name.clone()).unwrap_or_default();
+        let words = |lines: Vec<Element<Msg>>| -> Element<Msg> {
+            panel(column(lines).spacing(6.0).align(Align::Center).width(Length::Fixed(440.0)))
+                .align(Align::Center)
+                .width(Length::FILL)
+                .height(Length::FILL)
+        };
+        if let Some(why) = w.problem.clone().or_else(|| s.trouble()) {
+            return words(vec![
+                label(name).size(15.0).weight(600).wrap().width(Length::FILL),
+                label(format!("This cannot be played. {why}")).size(12.0).dim().wrap().width(Length::FILL),
+            ]);
+        }
+        let stage: Element<Msg> = if s.video.is_some() {
+            stack(vec![
+                region_view(&w.region).name("Video"),
+                // Nothing to see: the picture itself is what is pressed.
+                button(space())
+                    .look(ButtonLook::Clear)
+                    .width(Length::FILL)
+                    .height(Length::FILL)
+                    .over_pages()
+                    .on_press(Msg::PlayPause)
+                    .name(if s.playing { "Pause the video" } else { "Play the video" }),
+            ])
+            .width(Length::FILL)
+            .height(Length::FILL)
+        } else if !s.ready {
+            words(vec![label("…").size(14.0).dim()])
+        } else {
+            let mut lines =
+                vec![label(if s.title.is_empty() { name } else { s.title.clone() }).size(17.0).weight(600).wrap()];
+            for w in [&s.artist, &s.album].into_iter().filter(|w| !w.is_empty()) {
+                lines.push(label(w.clone()).size(13.0).wrap());
+            }
+            words(lines)
+        };
+        let length = s.duration.unwrap_or(0) as f32 / 1e9;
+        let at = w.dragging.unwrap_or(s.at as f32 / 1e9).min(length.max(0.0));
+        let mut controls: Vec<Element<Msg>> = vec![
+            tool(
+                if s.playing { Icon::Pause } else { Icon::Play },
+                if s.playing { "Pause" } else { "Play" },
+                Some(Msg::PlayPause),
+            ),
+            label(clock(at as f64)).size(12.0).dim(),
+        ];
+        if s.seekable && length > 0.0 {
+            controls.push(
+                slider(0.0, length, at, Msg::Drag)
+                    .on_release(Msg::Dropped)
+                    .width(Length::FILL)
+                    .name("Position")
+                    .value(clock(at as f64)),
+            );
+        } else {
+            controls.push(space().width(Length::FILL));
+        }
+        controls.push(label(clock(length as f64)).size(12.0).dim());
+        column(vec![
+            stage,
+            row(controls)
+                .spacing(10.0)
+                .align(Align::Center)
+                .padding(Padding::hv(0.0, PAD))
+                .width(Length::FILL)
+                .height(Length::Fixed(CONTROLS_H)),
+        ])
         .width(Length::FILL)
         .height(Length::FILL)
     }
@@ -662,6 +801,9 @@ impl Program for Peek {
                 }
                 Shows::Pages => self.draw_pages(e.path),
                 Shows::Sound(_) => self.shows = self.listen(e.path),
+                Shows::Facts if !e.dir && matches!(e.kind(), Kind::Sound | Kind::Video) => {
+                    self.shows = self.watch(&e.path)
+                }
                 _ => {}
             }
         }
@@ -693,7 +835,22 @@ impl Program for Peek {
             window.close();
             return false;
         }
+        // A video: the region's token to its helper, which fills it from
+        // then on; and what the helper has told since.
+        if let Shows::Video(w) = &mut self.shows
+            && let Some(v) = w.video.as_mut()
+        {
+            if let Some(token) = w.region.take_token() {
+                v.ask(vergence_play::Ask::Join(token));
+            }
+            w.state = v.state().clone();
+        }
         let sound = match &self.shows {
+            Shows::Video(w) => {
+                let s = &w.state;
+                let seen = s.video.map_or(0, |v| v.0 as usize) + s.joined as usize;
+                (s.ready, seen, s.playing, s.at / 100_000_000, s.failed.is_some())
+            }
             Shows::Sound(l) => {
                 let s = l.state.lock().unwrap_or_else(|e| e.into_inner());
                 let rate = s.info.as_ref().map_or(1, |i| i.rate.max(1)) as u64;
@@ -728,9 +885,31 @@ impl Program for Peek {
         let i = match message {
             Msg::Page(i) => i,
             Msg::PlayPause => {
+                if let Shows::Video(w) = &mut self.shows
+                    && let Some(v) = w.video.as_mut()
+                {
+                    v.ask(if w.state.playing { vergence_play::Ask::Pause } else { vergence_play::Ask::Play });
+                }
                 if let Shows::Sound(l) = &self.shows {
                     let playing = l.state.lock().unwrap_or_else(|e| e.into_inner()).playing;
-                    l.ask(if playing { crate::listen::Ask::Pause } else { crate::listen::Ask::Play });
+                    l.ask(if playing { vergence_play::listen::Ask::Pause } else { vergence_play::listen::Ask::Play });
+                }
+                return;
+            }
+            Msg::Drag(_) | Msg::Dropped => {
+                if let Shows::Video(w) = &mut self.shows
+                    && let Some(v) = w.video.as_mut()
+                {
+                    // Dragged: the nearest picture that decodes alone, to
+                    // keep up; let go: the very picture.
+                    let (to, exact) = match message {
+                        Msg::Drag(s) => (Some(s), false),
+                        _ => (w.dragging, true),
+                    };
+                    w.dragging = if exact { None } else { to };
+                    if let Some(s) = to {
+                        v.ask(vergence_play::Ask::Seek { ns: (s.max(0.0) as f64 * 1e9) as u64, exact });
+                    }
                 }
                 return;
             }
@@ -739,8 +918,8 @@ impl Program for Peek {
                     let frames =
                         l.state.lock().unwrap_or_else(|e| e.into_inner()).info.as_ref().map_or(0, |i| i.frames);
                     let w = (self.card_w() - 2.0 * PAD).max(1.0);
-                    l.ask(crate::listen::Ask::Seek(((x / w).clamp(0.0, 1.0) as f64 * frames as f64) as u64));
-                    l.ask(crate::listen::Ask::Play);
+                    l.ask(vergence_play::listen::Ask::Seek(((x / w).clamp(0.0, 1.0) as f64 * frames as f64) as u64));
+                    l.ask(vergence_play::listen::Ask::Play);
                 }
                 return;
             }
@@ -767,6 +946,7 @@ impl Program for Peek {
             // The text area has no ground of its own: the page color under it.
             Shows::Text(doc) => panel(text_area(doc)).color(theme.page).padding(Padding::all(CARD_R / 2.0)),
             Shows::Sound(l) => panel(self.sound_view(l, theme)).color(theme.card).padding(PAD),
+            Shows::Video(w) => panel(self.video_view(w)).color(theme.card),
         };
         let card = card.radius(CARD_R).width(Length::FILL).height(Length::FILL);
         panel(card).radius(0.0).padding(MARGIN).width(Length::FILL).height(Length::FILL)
