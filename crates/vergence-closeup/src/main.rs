@@ -1087,13 +1087,12 @@ impl Viewer {
     /// (a selection, a folder): each one's thumbnail, the one shown marked
     /// and kept in sight, one pressed shown. None for a picture opened
     /// alone, in the whole screen, or with View > Thumbnails off.
-    fn strip(&self, t: &Theme) -> Option<Element<Msg>> {
+    fn strip(&self) -> Option<Element<Msg>> {
         let set = self.set.as_ref().filter(|s| s.several() && s.len() > 1)?;
         if self.strip_off || self.fullscreen {
             return None;
         }
         let at = set.place();
-        let ground = Color { a: 28, ..t.text };
         let thumbs = set
             .files()
             .iter()
@@ -1108,10 +1107,11 @@ impl Viewer {
                     }
                     None => (THUMB, space().width(Length::Fixed(THUMB)).height(Length::Fixed(THUMB))),
                 };
-                let edge = (i == at).then_some((t.accent, 2.0));
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let b = button(inner)
-                    .look(ButtonLook::Custom { fill: Some(ground), edge, radius: 4.0 })
+                    // The toolkit's own looks: the one shown stands on the accent
+                    // (a frame of it around the picture), the rest on nothing.
+                    .look(if i == at { ButtonLook::Chosen } else { ButtonLook::Plain })
                     .padding(3.0)
                     .on_press(Msg::Go(i))
                     .name(name)
@@ -1296,7 +1296,7 @@ impl Program for Viewer {
         // picture starts under the bar. Else a toolbar of the window's own.
         let head = if vergence_ui::bar_tools() { space().height(Length::Fixed(t.top)) } else { self.toolbar(tab, t) };
         let mut all = vec![head, panel(body).radius(0.0).width(Length::FILL).height(Length::FILL)];
-        if let Some(strip) = self.strip(t) {
+        if let Some(strip) = self.strip() {
             all.extend([rule(), strip]);
         }
         all.extend([rule(), self.status(tab, t)]);
