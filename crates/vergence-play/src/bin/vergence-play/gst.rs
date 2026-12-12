@@ -182,6 +182,8 @@ calls! { Core from "GStreamer" {
     gst_tag_list_get_sample_index: unsafe extern "C" fn(P, *const c_char, c_uint, *mut P) -> Gboolean;
     g_object_set: unsafe extern "C" fn(P, *const c_char, ...);
     g_object_get: unsafe extern "C" fn(P, *const c_char, ...);
+    g_signal_connect_data: unsafe extern "C" fn(P, *const c_char, P, P, P, c_int) -> std::ffi::c_ulong;
+    g_type_name_from_instance: unsafe extern "C" fn(P) -> *const c_char;
     g_free: unsafe extern "C" fn(P);
     g_error_free: unsafe extern "C" fn(*mut GError);
 }}
