@@ -9,11 +9,13 @@
 //! - **The queue**: several files, or a folder's, play one after another
 //!   (Hymie's without a gap), listed at the window's side; `--queue FILES`
 //!   adds to what plays instead of taking its place.
-//! - **The window**: a video fills it. Its controls lie over the picture's
-//!   foot (the line through the file, then play and pause, the queue's
-//!   steps, the volume, the time, the whole screen) and go a few seconds
-//!   after the pointer last moved while it plays; any movement, a key, or a
-//!   pause brings them back. A sound keeps them, under its cover and title.
+//! - **The window**: a video fills it. Its controls are one floating piece
+//!   over the picture's foot (the volume, the transport's five in the
+//!   middle: previous, back ten seconds, play or pause, on ten seconds,
+//!   next; subtitles, the queue, the whole screen; under them the time and
+//!   the line through the file), gone a few seconds after the pointer last
+//!   moved while it plays; any movement, a key, or a pause brings them
+//!   back. A sound has them as a bar under its cover and title, always.
 //!   With the window to itself the video runs up under the title bar, and
 //!   the bar goes and comes with the controls. Space plays and pauses; Left and Right step five seconds; Up
 //!   and Down the volume; M mutes; F the whole screen.
@@ -59,14 +61,14 @@ use vergence_widgets::{
 const APP_ID: &str = "vergence-player";
 const SECTION: &str = "[player]";
 /// A step by the arrow keys, in nanoseconds.
-const STEP: u64 = 5_000_000_000;
+const STEP: u64 = 10_000_000_000;
 /// Two presses on the picture within this are a double press.
 const DOUBLE: std::time::Duration = std::time::Duration::from_millis(400);
 /// A playing video's controls go this long after the pointer last moved.
 const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 /// The band at the window's foot where the controls are: the pointer resting
 /// there keeps them.
-const CONTROLS_H: f32 = 84.0;
+const CONTROLS_H: f32 = 120.0;
 /// The player on the session bus.
 const WHO: mpris::Who = mpris::Who { name: "vergenceplayer", identity: "Media Player", desktop_entry: APP_ID };
 
@@ -100,6 +102,9 @@ enum Msg {
     Fullscreen,
     Next,
     Previous,
+    /// Ten seconds on (true) or back.
+    Skip(bool),
+    Subtitles,
     /// The queue's list shown or hidden.
     Queue,
     /// A file of the queue chosen.
@@ -625,11 +630,11 @@ impl Player {
             || self.pointer.is_some_and(|(y, when)| y >= self.height - CONTROLS_H || when.elapsed() < HIDE_AFTER)
     }
 
-    /// The controls: the line through the file across the whole width, and
-    /// under it, in the middle, the transport (previous, play or pause,
-    /// next); to its left the volume and the time, to its right the queue's
-    /// list and the whole screen.
-    fn controls(&self, t: &Theme) -> Element<Msg> {
+    /// The controls, as a floating piece (`pill`: a video's) or a bar (a
+    /// sound's): the transport's five in the middle, the volume, subtitles,
+    /// the queue's list and the whole screen about them, the time and the
+    /// line through the file.
+    fn controls(&self, t: &Theme, pill: bool) -> Element<Msg> {
         let open = self.video.is_some() && self.state.failed.is_none();
         let length = self.state.duration.unwrap_or(0) as f32 / 1e9;
         let at = self.dragging.unwrap_or(self.place() as f32 / 1e9).min(length.max(0.0));
@@ -645,20 +650,34 @@ impl Player {
         } else {
             space().width(Length::FILL).height(Length::Fixed(20.0))
         };
-        // The transport, as AlbumWall's, in the bar's middle: previous, play
-        // or pause, next.
-        let mut middle: Vec<Element<Msg>> = Vec::new();
-        if several {
-            middle.push(transport(Glyph::Previous, transport::SIZE, "Previous", Some(Msg::Previous), t));
-        }
-        middle.push(transport(play_glyph, transport::PLAY_SIZE, play_name, open.then_some(Msg::Toggle), t));
-        if several {
-            let next = (self.index + 1 < self.queue.len()).then_some(Msg::Next);
-            middle.push(transport(Glyph::Next, transport::SIZE, "Next", next, t));
-        }
-        // To its left: sound, and the time.
+        // The transport, as AlbumWall's, in the middle: previous, back ten
+        // seconds, play or pause, on ten seconds, next.
+        let seconds = (STEP / 1_000_000_000) as u8;
+        // All five always there, in their places; one that does not apply
+        // now (no queue, nowhere to step to) is faint.
+        let seekable = open && self.state.seekable;
+        let next = (several && self.index + 1 < self.queue.len()).then_some(Msg::Next);
+        let middle: Vec<Element<Msg>> = vec![
+            transport(Glyph::Previous, transport::SIZE, "Previous", several.then_some(Msg::Previous), t),
+            transport(
+                Mark::Back(seconds),
+                transport::SIZE,
+                "Back ten seconds",
+                seekable.then_some(Msg::Skip(false)),
+                t,
+            ),
+            transport(play_glyph, transport::PLAY_SIZE, play_name, open.then_some(Msg::Toggle), t),
+            transport(
+                Mark::Forward(seconds),
+                transport::SIZE,
+                "Forward ten seconds",
+                seekable.then_some(Msg::Skip(true)),
+                t,
+            ),
+            transport(Glyph::Next, transport::SIZE, "Next", next, t),
+        ];
         let whole = self.state.duration.map(clock).unwrap_or_else(|| "–:––".into());
-        let left: Vec<Element<Msg>> = vec![
+        let sound: Vec<Element<Msg>> = vec![
             transport(
                 if self.muted { Mark::Muted } else { Mark::Sound },
                 transport::SIZE,
@@ -670,14 +689,19 @@ impl Player {
                 .width(Length::Fixed(84.0))
                 .name("Volume")
                 .value(format!("{}%", (self.volume * 100.0).round())),
-            space().width(Length::Fixed(8.0)),
-            label(format!("{at_words} / {whole}")).size(13.0).mono().name("Time"),
-            flexible(),
         ];
-        // To its right: the queue's list and the whole screen.
-        let mut right: Vec<Element<Msg>> = vec![flexible()];
+        let mut ends: Vec<Element<Msg>> = Vec::new();
+        if self.state.subtitles {
+            ends.push(transport(
+                Mark::Subtitles,
+                transport::SIZE,
+                if self.subtitles { "Hide the subtitles" } else { "Show the subtitles" },
+                Some(Msg::Subtitles),
+                t,
+            ));
+        }
         if several {
-            right.push(transport(
+            ends.push(transport(
                 Mark::Queue,
                 transport::SIZE,
                 if self.queue_hidden { "Show the queue" } else { "Hide the queue" },
@@ -685,24 +709,64 @@ impl Player {
                 t,
             ));
         }
-        right.push(transport(
+        ends.push(transport(
             if self.fullscreen { Mark::Windowed } else { Mark::Fullscreen },
             transport::SIZE,
             if self.fullscreen { "Leave the whole screen" } else { "Whole screen" },
             Some(Msg::Fullscreen),
             t,
         ));
-        // The sides as wide as each other, so the middle is the bar's middle.
-        let side = |items: Vec<Element<Msg>>| row(items).spacing(6.0).align(Align::Center).width(Length::FILL);
-        let items = vec![side(left), row(middle).spacing(6.0).align(Align::Center), side(right)];
+        let group = |items: Vec<Element<Msg>>| row(items).spacing(6.0).align(Align::Center);
+        if pill {
+            // Everything in one floating piece: sound, the transport, the
+            // rest; under them the time on either side of the line.
+            let mut right = vec![flexible()];
+            right.extend(ends);
+            let mut left = sound;
+            left.push(flexible());
+            let top = row(vec![group(left).width(Length::FILL), group(middle), group(right).width(Length::FILL)])
+                .align(Align::Center)
+                .width(Length::FILL);
+            let under = row(vec![
+                label(at_words.clone()).size(12.0).mono().name("Time played"),
+                line,
+                label(whole).size(12.0).mono().name("Length"),
+            ])
+            .spacing(10.0)
+            .align(Align::Center)
+            .width(Length::FILL);
+            return panel(column(vec![top, under]).spacing(4.0).width(Length::FILL))
+                .padding(Padding { top: 10.0, right: 16.0, bottom: 8.0, left: 16.0 })
+                .width(Length::Fixed(600.0));
+        }
+        // A bar: the line across the whole width; under it the time at the
+        // left, the transport in the middle, sound and the rest at the right.
+        let mut right = vec![flexible()];
+        right.extend(sound);
+        right.push(space().width(Length::Fixed(6.0)));
+        right.extend(ends);
+        let left = vec![label(format!("{at_words} / {whole}")).size(13.0).mono().name("Time"), flexible()];
+        let items = vec![group(left).width(Length::FILL), group(middle), group(right).width(Length::FILL)];
         column(vec![
             panel(line).padding(Padding::hv(0.0, 14.0)).width(Length::FILL),
             // A row takes no padding of its own: the room around it is a panel's.
             panel(row(items).spacing(6.0).align(Align::Center).width(Length::FILL))
-                .padding(Padding { top: 2.0, bottom: 10.0, left: 14.0, right: 12.0 })
+                .padding(Padding { top: 2.0, bottom: 10.0, left: 16.0, right: 12.0 })
                 .width(Length::FILL),
         ])
         .width(Length::FILL)
+    }
+
+    /// The controls as they lie over a video's foot: one floating piece in
+    /// its middle, the picture showing round it.
+    fn controls_over(&self, t: &Theme, veil: vergence_scene::Color) -> Element<Msg> {
+        let piece = panel(self.controls(t, true))
+            .radius(16.0)
+            .color(veil)
+            .edge(vergence_scene::Color { a: 40, ..t.text }, 1.0)
+            .over_pages();
+        column(vec![row(vec![flexible(), piece, flexible()]).width(Length::FILL), space().height(Length::Fixed(18.0))])
+            .width(Length::FILL)
     }
 
     /// The queue down the window's side: each file by name, the one
@@ -756,9 +820,7 @@ impl Program for Player {
         // the ground with the controls under it.
         let veil = vergence_scene::Color { a: 214, ..t.ground() };
         let stage = if shown {
-            let over = self
-                .controls_shown()
-                .then(|| panel(self.controls(t)).radius(0.0).color(veil).width(Length::FILL).over_pages());
+            let over = self.controls_shown().then(|| self.controls_over(t, veil));
             self.picture(over)
         } else {
             panel(self.stage()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::FILL)
@@ -778,7 +840,7 @@ impl Program for Player {
         }
         all.push(top);
         if !shown {
-            all.push(panel(self.controls(t)).radius(0.0).color(t.ground()).width(Length::FILL));
+            all.push(panel(self.controls(t, false)).radius(0.0).color(t.ground()).width(Length::FILL));
         }
         column(all).width(Length::FILL).height(Length::FILL)
     }
@@ -806,6 +868,8 @@ impl Program for Player {
             Msg::Mute => self.mute(),
             Msg::Fullscreen => self.set_fullscreen(!self.fullscreen, window),
             Msg::Queue => self.queue_hidden = !self.queue_hidden,
+            Msg::Skip(on) => self.run(if on { cmd::FORWARD } else { cmd::BACK }, window),
+            Msg::Subtitles => self.run(cmd::SUBTITLES, window),
             Msg::Next => self.step(1),
             Msg::Previous => self.step(-1),
             Msg::Jump(i) => self.go(i),
@@ -968,8 +1032,8 @@ impl Program for Player {
                 C::role(cmd::OPEN, Role::Open).featured(),
                 C::role(cmd::CLOSE, Role::CloseWindow),
                 C::own(cmd::PLAY, "Playing", if self.state.playing { "Pause" } else { "Play" }, "Space").featured(),
-                C::own(cmd::BACK, "Playing", "Back five seconds", "Left"),
-                C::own(cmd::FORWARD, "Playing", "Forward five seconds", "Right"),
+                C::own(cmd::BACK, "Playing", "Back ten seconds", "Left"),
+                C::own(cmd::FORWARD, "Playing", "Forward ten seconds", "Right"),
                 C::own(cmd::NEXT, "Playing", "Next in the queue", "Ctrl+Right"),
                 C::own(cmd::PREVIOUS, "Playing", "Previous in the queue", "Ctrl+Left"),
                 C::own(cmd::MUTE, "Playing", "Mute", "M").checked(self.muted),

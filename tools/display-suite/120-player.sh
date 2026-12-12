@@ -95,7 +95,7 @@ scenario() {
     vctl key Right >/dev/null
     i=0; while [ "$(at)" = "$a" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
     c=$(at)
-    check "$(yes_if "awk -v a=$a -v c=$c 'BEGIN { exit !(c - a > 4.5 && c - a < 5.5) }'")" "Right steps five seconds on through it ($a to $c)"
+    check "$(yes_if "awk -v a=$a -v c=$c 'BEGIN { exit !(c - a > 9.5 && c - a < 10.5) }'")" "Right steps ten seconds on through it ($a to $c)"
     vctl key space >/dev/null
     until_shown Pause
     i=0; while ! tree ball.webm | grep -q 'button "Play"' && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done

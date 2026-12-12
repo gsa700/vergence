@@ -10,7 +10,7 @@ use vergence_scene::{Color, Point, Rect, Scene};
 
 pub use vergence_render::transport::Glyph;
 
-use crate::{ButtonLook, Element, Length, Theme, button, drawing};
+use crate::{Align, ButtonLook, Element, Length, Theme, button, drawing, label, panel, stack};
 
 /// The size of a transport button, and of the one that plays and pauses.
 pub const SIZE: f32 = 32.0;
@@ -32,6 +32,12 @@ pub enum Mark {
     Fullscreen,
     /// Back from the whole screen: four corners pointing in.
     Windowed,
+    /// Back, and on, by a count of seconds: an arrow turning round the
+    /// count, which is written in its middle.
+    Back(u8),
+    Forward(u8),
+    /// Subtitles: a caption's box with words in it.
+    Subtitles,
 }
 
 impl From<Glyph> for Mark {
@@ -83,6 +89,39 @@ fn draw(scene: &mut Scene, mark: Mark, r: Rect, ink: Color) {
                 scene.fill_rounded(Rect::new(x0 + 4.2, y0 + y, 9.8, 2.0), 1.0, ink);
             }
         }
+        Mark::Back(_) | Mark::Forward(_) => {
+            // Most of a circle about the button's middle, open at the top
+            // beside its arrowhead: turning clockwise for on, the other way
+            // for back. The count is the button's (a label over this).
+            let back = matches!(mark, Mark::Back(_));
+            let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let radius = r.w.min(r.h) * 0.3;
+            let mirror = if back { -1.0 } else { 1.0 };
+            let on = |deg: f32| {
+                let a = deg.to_radians();
+                Point::new(cx + mirror * radius * a.sin(), cy - radius * a.cos())
+            };
+            let (from, to, steps) = (62.0f32, 378.0f32, 28);
+            for k in 0..steps {
+                let a = |i: usize| from + (to - from) * i as f32 / steps as f32;
+                scene.line(on(a(k)), on(a(k + 1)), 1.6, ink);
+            }
+            // The head, where the turning arrives: two strokes back from it.
+            let tip = on(to);
+            let a = to.to_radians();
+            for lean in [-38.0f32, 52.0] {
+                let d = a + lean.to_radians();
+                let (dx, dy) = (d.cos(), d.sin());
+                scene.line(tip, Point::new(tip.x - mirror * 3.6 * dx, tip.y - 3.6 * dy), 1.6, ink);
+            }
+        }
+        Mark::Subtitles => {
+            scene.stroke(Rect::new(x0, y0 + 0.5, 14.0, 11.0), 2.4, 1.6, ink);
+            solid(scene, 2.8, 4.0, 3.4, 1.6);
+            solid(scene, 7.6, 4.0, 3.6, 1.6);
+            solid(scene, 2.8, 7.2, 5.6, 1.6);
+            solid(scene, 9.8, 7.2, 1.4, 1.6);
+        }
         Mark::Fullscreen | Mark::Windowed => {
             // A corner: two solid arms 2 thick; pointing out, its angle is at
             // the box's corner; pointing in, at the middle of the box's quarter.
@@ -117,12 +156,23 @@ pub fn transport<M: Clone + 'static>(
     let mark = mark.into();
     let enabled = on.is_some();
     let disc = Color { a: 0x18, ..t.text };
-    let face = drawing(move |scene, _, r: Rect, t: &Theme| {
+    let drawn = drawing(move |scene, _, r: Rect, t: &Theme| {
         let ink = if enabled { t.text } else { Color { a: 90, ..t.text } };
         draw(scene, mark, r, ink);
     })
     .width(Length::Fixed(size))
     .height(Length::Fixed(size));
+    // A count of seconds is written in the arrow's middle.
+    let face = match mark {
+        Mark::Back(n) | Mark::Forward(n) => stack(vec![
+            drawn,
+            panel(label(n.to_string()).size(9.0).weight(700))
+                .align(Align::Center)
+                .width(Length::Fixed(size))
+                .height(Length::Fixed(size)),
+        ]),
+        _ => drawn,
+    };
     let b = button(face)
         .look(ButtonLook::Custom { fill: Some(disc), edge: None, radius: size / 2.0 })
         .padding(0.0)
