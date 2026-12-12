@@ -12,6 +12,7 @@
 //! ```
 
 use crate::{Bar, BarButton, BarIcon, BarMenuEntry, BarMiddle, BarTab, BrandLook};
+use vergence_protocol::window::ToolIcon;
 
 /// A bar row, built up: [`BarRow::title`], [`BarRow::brand`] or
 /// [`BarRow::tabs`], then its buttons.
@@ -106,7 +107,30 @@ impl BarRow {
     /// An icon button: its id (unique in the row, not 0), what it shows and
     /// its name, which a screen reader says.
     pub fn icon(id: u32, icon: BarIcon, name: &str) -> BarButton {
-        BarButton { id, icon, name: name.into(), enabled: true }
+        BarButton { id, icon, name: name.into(), enabled: true, on: false, gap: false }
+    }
+
+    /// One of the toolbar's icons (bus v67): the same picture the app's
+    /// toolbar would show, so a tool looks the same in the bar.
+    pub fn tool(id: u32, icon: ToolIcon, name: &str) -> BarButton {
+        BarRow::icon(id, BarIcon::Tool(icon), name)
+    }
+
+    /// A tool that is on or off (Fit, Crop): shown as a toolbar's chosen
+    /// tool while on.
+    pub fn toggle(id: u32, icon: ToolIcon, name: &str, on: bool) -> BarButton {
+        BarButton { on, ..BarRow::tool(id, icon, name) }
+    }
+
+    /// A button before the middle that starts a group of tools, set apart
+    /// from the one before it.
+    pub fn lead_group(self, b: BarButton) -> BarRow {
+        self.lead(BarButton { gap: true, ..b })
+    }
+
+    /// A button after the middle that starts a group of tools.
+    pub fn trail_group(self, b: BarButton) -> BarRow {
+        self.trail(BarButton { gap: true, ..b })
     }
 
     /// A button showing its name.

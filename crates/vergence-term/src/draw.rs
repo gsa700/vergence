@@ -167,6 +167,7 @@ impl Terminal {
                     dragged: None,
                     tools: &[],
                     tool_names: &[],
+                    tools_on: &[],
                     app_icon: None,
                     menu_open: false,
                     root: false,

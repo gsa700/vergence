@@ -9,11 +9,16 @@
 //! in the window ("Pressed: …"), for the display suite to read.
 //! `--bar-hidden`: the window draws under its bar and asks for the row
 //! hidden (bus v66), as a player whose controls have faded.
+//! `--bar-tools`: a viewer's tools in the row beside the title (bus v67):
+//! Previous, Next | Zoom out, Zoom in, Fit, Actual size | Turn left, Turn
+//! right, Crop | Open, the toolbar's icons; Fit and Crop are toggles, Next
+//! cannot be used.
 //! `--strip`: a strip of 30 thumbnails along the window's foot that scrolls
 //! sideways (Close-Up's, for several pictures), the one shown marked and
 //! kept in sight; "Last picture" marks the last.
 
-use vergence_ui::{BarIcon, BarTab, TabEvent};
+use vergence_ui::{BarButton, BarIcon, BarTab, TabEvent};
+use vergence_widgets::toolbar::Icon;
 use vergence_widgets::{
     Align, Axis, BarRow, ButtonLook, Chip, Divide, Element, Length, Padding, Program, Pull, Pulled, Theme, Window, ask,
     button, chip, column, divider, key_cap, label, panel, row, run, scroll, space, window,
@@ -37,6 +42,10 @@ struct Parts {
     row: Option<bool>,
     /// The row asked hidden, the window drawn under it (`--bar-hidden`).
     hidden: bool,
+    /// The row holds a viewer's tools (`--bar-tools`), Fit and Crop on or off.
+    tools: bool,
+    fit: bool,
+    crop: bool,
     /// The strip's picture shown, with a strip (`--strip`).
     strip: Option<usize>,
     /// The row's tab in front, and what was last pressed in it.
@@ -160,6 +169,21 @@ impl Program for Parts {
     }
 
     fn bar_row(&self) -> Option<BarRow> {
+        if self.tools {
+            return Some(
+                BarRow::title()
+                    .lead(BarRow::tool(21, Icon::Previous, "Previous"))
+                    .lead(BarButton { enabled: false, ..BarRow::tool(22, Icon::Next, "Next") })
+                    .lead_group(BarRow::tool(23, Icon::ZoomOut, "Zoom out"))
+                    .lead(BarRow::tool(24, Icon::ZoomIn, "Zoom in"))
+                    .lead(BarRow::toggle(25, Icon::Fit, "Fit", self.fit))
+                    .lead(BarRow::tool(26, Icon::Actual, "Actual size"))
+                    .lead_group(BarRow::tool(27, Icon::TurnLeft, "Turn left"))
+                    .lead(BarRow::tool(28, Icon::TurnRight, "Turn right"))
+                    .lead(BarRow::toggle(29, Icon::Crop, "Crop", self.crop))
+                    .trail(BarRow::tool(30, Icon::Open, "Open")),
+            );
+        }
         let tab = |id, title: &str| BarTab {
             id,
             title: title.into(),
@@ -185,6 +209,11 @@ impl Program for Parts {
 
     fn bar_button(&mut self, id: u32, _window: &mut Window) {
         self.pressed = format!("button {id}");
+        match id {
+            25 => self.fit = !self.fit,
+            29 => self.crop = !self.crop,
+            _ => {}
+        }
     }
 
     fn tab(&mut self, event: TabEvent, _window: &mut Window) {
@@ -241,10 +270,14 @@ fn main() {
     let row = args.iter().position(|a| a == "--bar-row").map(|i| args.get(i + 1).map(String::as_str) != Some("title"));
     let hidden = args.iter().any(|a| a == "--bar-hidden");
     let strip = args.iter().any(|a| a == "--strip").then_some(0);
+    let tools = args.iter().any(|a| a == "--bar-tools");
     let parts = Parts {
         row,
         hidden,
         strip,
+        tools,
+        fit: false,
+        crop: false,
         front: 1,
         pressed: "nothing".into(),
         picked: 0,
