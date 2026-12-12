@@ -194,11 +194,17 @@
 //! program describes: its own buttons before and after the middle (its
 //! title, its name, or its tabs), the server laying it out with room to take
 //! hold of the window. A client sends an older server `Bar::older`.
+//!
+//! Version 66 (title bar milestone 2): `Bar::Row`'s `hidden`, a window that
+//! draws under its bar asking for no bar over its picture now (a player's
+//! controls faded); the server shows it again while the pointer is in its
+//! strip or one of its menus is open. A client sends an older server
+//! `Bar::unhidden`.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 65;
+pub const VERSION: u32 = 66;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

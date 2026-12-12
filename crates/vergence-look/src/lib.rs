@@ -97,6 +97,12 @@ pub const SCROLL_BAR_MIN_THUMB: f32 = 24.0;
 pub const SCROLL_BAR_INSET: f32 = 2.0;
 pub const SCROLL_BAR_SETTLE_MS: u64 = 120;
 
+/// How long a bar its window asked to hide (bus v66) stays after the pointer
+/// has left its strip or its menu has closed, in milliseconds: long enough
+/// that a pointer passing out and back in, or across to a menu, never sees it
+/// flicker away.
+pub const BAR_HIDE_MS: u64 = 600;
+
 /// Everything a window's bar and border are drawn with, in one style: its
 /// ground, what is written and drawn on it, the tab in front when the
 /// program gives no page color of its own, the border line, and the shapes

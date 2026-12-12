@@ -622,6 +622,10 @@ impl Server {
                 );
                 out.extend(line("plus".into(), &l.plus));
                 out.extend(l.title.as_ref().and_then(|r| line("title".into(), r)));
+                // A bar its program hid (bus v66) and the server left out of the picture.
+                if self.bar_left_out(&w) {
+                    out.push("hidden".into());
+                }
                 out.join("\n")
             }
             "picture" => {
