@@ -12,8 +12,8 @@ use crate::grid::MouseMode;
 use crate::panes::Axis;
 use crate::session::{Tab, lock};
 use crate::{
-    BLINK, DOUBLE_CLICK, FLICK_FRICTION, FLICK_MAX, FLICK_MIN, FLICK_STOP, FLICK_TICK, Held, ROOT_TICK, TIMER_BLINK,
-    TIMER_FLICK, TIMER_LONG_PRESS, TIMER_ROOT, Terminal, WHEEL_LINES, ZOOM_STEP, mouse,
+    BLINK, DOUBLE_CLICK, FLICK_FRICTION, FLICK_MAX, FLICK_MIN, FLICK_STOP, FLICK_TICK, Held, TIMER_BLINK, TIMER_FLICK,
+    TIMER_LONG_PRESS, TIMER_ROOT, Terminal, WHEEL_LINES, ZOOM_STEP, mouse,
 };
 
 impl Terminal {
@@ -198,7 +198,8 @@ impl Terminal {
                 if now_root != told {
                     window.redraw();
                 }
-                window.wake_after(TIMER_ROOT, ROOT_TICK);
+                // The next wake (output) arms it again.
+                self.root_timer = false;
             }
             // A finger held still on the text is the right button there: the menu.
             TIMER_LONG_PRESS => {

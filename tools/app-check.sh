@@ -45,6 +45,10 @@ home=$HOME/.cache/vergence-headless/home
 # How many wakeups in ten seconds left alone still count as idle: a stray
 # one or two, not a timer (one every two seconds is five).
 IDLE_MOST=2
+# Apps whose window shows live readings (System Monitor's, Disks'):
+# reading while seen is what they are for, so they are measured minimized,
+# where they must be at rest like any other (scenarios 101 and 102).
+LIVE_WHILE_SEEN="vergence-hw vergence-disks"
 
 # said <rule> <PASS|FAIL|NOTE> <words>: the line, and the table's cell.
 said() {
@@ -155,10 +159,16 @@ check_running() {
     by_line=$(vctl windows | grep "\"$by\"" | head -1)
     vctl focus "$(echo "$by_line" | cut -d' ' -f1)" >/dev/null
     vctl pointer 5 5 >/dev/null
+    live=
+    case " $LIVE_WHILE_SEEN " in *" $app "*)
+        live=$(app_line | cut -d' ' -f1)
+        vctl minimize "$live" >/dev/null ;;
+    esac
     sleep 2
     wakeups "$pid" > "$RUN/$app.woke-before"
     sleep 10
     wakeups "$pid" > "$RUN/$app.woke-after"
+    [ -n "$live" ] && vctl restore "$live" >/dev/null
     woke=$(woke_between "$RUN/$app.woke-before" "$RUN/$app.woke-after")
     by_pid=$(echo "$by_line" | sed -n -E 's/.* pid ([0-9]+).*/\1/p')
     [ -n "$by_pid" ] && kill "$by_pid" 2>/dev/null && gone_pid "$by_pid"
@@ -167,7 +177,7 @@ check_running() {
     if [ -z "$pid" ] || [ ! -s "$RUN/$app.woke-before" ] || ! kill -0 "$pid" 2>/dev/null; then
         said APP-5 FAIL "not measured: the app's process was not there throughout the ten seconds"
     elif [ "$woke" -le "$IDLE_MOST" ]; then
-        said APP-5 PASS "woke $woke times in ten seconds left alone"
+        said APP-5 PASS "woke $woke times in ten seconds left alone${live:+ (minimized: it reads live while seen)}"
     else
         said APP-5 FAIL "woke $woke times in ten seconds left alone (at most $IDLE_MOST)"
     fi

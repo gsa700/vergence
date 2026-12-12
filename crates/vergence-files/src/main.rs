@@ -240,6 +240,9 @@ struct Viewer {
     desktop: String,
     stamp: Option<vergence_config::Stamp>,
     waker: Option<Waker>,
+    /// The tabs' folders watched (watch.rs), and which they are.
+    watch: Option<vergence_ui::watch::Watch>,
+    watched: Vec<PathBuf>,
     view: ViewKind,
     pane: bool,
     hidden: bool,
@@ -469,6 +472,8 @@ impl Viewer {
             desktop,
             stamp,
             waker: None,
+            watch: None,
+            watched: Vec::new(),
             view,
             pane,
             hidden,
@@ -718,6 +723,8 @@ impl Program for Viewer {
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
+        // Where the tabs are scrolled is kept once things settle (watch.rs).
+        window.wake_after(watch::WATCH_TIMER, watch::KEEP_AFTER);
         // A name being changed in its row is kept when anything else is done,
         // a click elsewhere included (files milestone 3); a click on
         // its own row leaves it be.
@@ -1020,6 +1027,8 @@ impl Program for Viewer {
             let inbox = self.shared.borrow().inbox.clone();
             let w = waker.clone();
             let _ = hand::listen(if self.trash_window { TRASH_ID } else { APP_ID }, inbox, move || w.wake());
+            // Drives plugged in or ejected: told, every window looks (woken() is each window's).
+            files::wake_on_drives(waker.clone());
         }
         // Once woken, the folder watch's timer is set (woken() has the window).
         waker.wake();

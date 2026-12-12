@@ -375,9 +375,11 @@ impl Viewer {
             self.tab_changed();
             changed = true;
         }
-        if !self.watching {
-            self.watching = true;
-            window.wake_after(WATCH_TIMER, WATCH_EVERY);
+        self.watching = true;
+        // A file shown changed on disk (the watch woke us): read again.
+        if self.watch.as_ref().is_some_and(|w| w.take_changed()) {
+            self.watch();
+            changed = true;
         }
         let done: Vec<(u32, Loaded)> = {
             let shared = self.shared.borrow();
@@ -423,6 +425,28 @@ impl Viewer {
         }
         // Documents opened, moved or closed: kept for the next start.
         self.keep();
+        self.rewatch(window);
         changed
+    }
+
+    /// The tabs' files watched, when they are not the ones watched already:
+    /// told of a change; where nothing can tell, looked at every
+    /// WATCH_EVERY instead.
+    pub(crate) fn rewatch(&mut self, window: &mut Window) {
+        if !self.watching {
+            return;
+        }
+        let paths: Vec<PathBuf> = self.tabs.iter().map(|t| t.path.clone()).collect();
+        if paths == self.watched {
+            return;
+        }
+        self.watch = None;
+        self.watch = self.waker.clone().and_then(|w| vergence_ui::watch::Watch::start(&paths, move || w.wake()));
+        self.watched = paths;
+        if self.watch.is_none() && !self.watched.is_empty() {
+            window.wake_after(WATCH_TIMER, WATCH_EVERY);
+        } else {
+            window.cancel_timer(WATCH_TIMER);
+        }
     }
 }

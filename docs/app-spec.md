@@ -58,11 +58,16 @@ maximize (`style()`).
 **APP-5. Idle is idle.** A window that is not seen (`seen(false)`), or in
 which nothing changes, draws nothing and holds no timer; `animating()` is
 true only while something moves. A caret blinks only in the window with the
-keyboard (the toolkit's fields do this). A thread that reads on a timer (a
-sensor, a folder, a machine's reachable mark over the network) waits while
-the window is not seen: the toolkit's `Seen` is the gate.
+keyboard (the toolkit's fields do this). A file or folder shown is watched
+(`vergence_ui::watch`), not looked at on a timer; where nothing can tell (a
+network share), a look every `LOOK_EVERY`. A thread that reads on a timer
+(a sensor, a machine's reachable mark over the network) waits while the
+window is not seen: the toolkit's `Seen` is the gate. An app whose window
+shows live readings (System Monitor, Disks) reads while seen, and is at
+rest minimized.
 *Why:* CONTRIBUTING.md, "Mind the battery".
-*How:* check (the app left alone for ten seconds: no frames, no wakeups).
+*How:* check (the app left alone for ten seconds: no frames, at most two
+wakeups; an app of live readings minimized).
 
 ## Menus, keys and the pointer
 

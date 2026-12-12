@@ -109,8 +109,12 @@ const WHEEL_LINES: isize = 3;
 /// The terminal's timers (`Window::wake_after`).
 const TIMER_LONG_PRESS: u64 = 1;
 const TIMER_FLICK: u64 = 2;
-/// Once a second: has a tab's program become the superuser, or stopped
-/// being (look milestone 1)? A frame, and the bar told, only if one has.
+/// A second after output: has a tab's program become the superuser, or
+/// stopped being (look milestone 1)? A frame, and the bar told, only if one
+/// has. After output, not on a clock: a program that becomes the superuser
+/// (sudo, su) or stops being prints something on the way (a password's
+/// question, the shell's next prompt), and a terminal left alone wakes for
+/// nothing.
 const TIMER_ROOT: u64 = 3;
 const ROOT_TICK: Duration = Duration::from_secs(1);
 /// At most one notification a terminal this often (a program's output
@@ -206,7 +210,7 @@ struct Terminal {
     bar_h: f32,
     /// We draw our own bar (other desktops); else the server draws it.
     own_bar: bool,
-    /// The superuser check's timer is running.
+    /// The superuser check is due (armed by a wake, mostly output).
     root_timer: bool,
     /// The bar as last described to the server: each tab's id and title, the front one.
     bar_told: Option<(Vec<(u32, String, bool, bool)>, u32, u32)>,
@@ -829,7 +833,8 @@ impl App for Terminal {
             return;
         }
         self.change_answered(window);
-        // The superuser check's timer, armed at the first wake (output, settings).
+        // The superuser check, a second after this wake (output, mostly),
+        // unless one is already due.
         if !self.root_timer {
             self.root_timer = true;
             window.wake_after(TIMER_ROOT, ROOT_TICK);

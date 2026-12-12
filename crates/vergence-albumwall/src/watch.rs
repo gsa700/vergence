@@ -25,12 +25,14 @@ pub const POLL: Duration = Duration::from_secs(15 * 60);
 /// burst of changes has settled. Dropped, it stops.
 pub struct Watcher {
     changed: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
+    /// Closed when dropped: the thread waits on it beside the watch, so it
+    /// ends at once without waking now and then to ask.
+    stop: Option<std::fs::File>,
 }
 
 impl Drop for Watcher {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.take();
     }
 }
 
@@ -61,6 +63,7 @@ pub fn is_network(path: &Path) -> bool {
 mod imp {
     use super::*;
     use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::time::Instant;
 
@@ -69,6 +72,7 @@ mod imp {
         fn inotify_add_watch(fd: i32, path: *const std::ffi::c_char, mask: u32) -> i32;
         fn close(fd: i32) -> i32;
         fn poll(fds: *mut PollFd, n: u64, timeout: i32) -> i32;
+        fn pipe2(fds: *mut i32, flags: i32) -> i32;
         fn statfs(path: *const std::ffi::c_char, buf: *mut u8) -> i32;
     }
 
@@ -154,22 +158,35 @@ mod imp {
             unsafe { close(fd) };
             return None;
         }
+        let mut ends = [-1i32; 2];
+        // SAFETY: pipe2(2) writes two descriptors into our array.
+        if unsafe { pipe2(ends.as_mut_ptr(), IN_CLOEXEC) } != 0 {
+            // SAFETY: our own descriptor, closed once.
+            unsafe { close(fd) };
+            return None;
+        }
+        // SAFETY: both ends are new and ours, each handed to one File.
+        let (stop_read, stop) = unsafe { (std::fs::File::from_raw_fd(ends[0]), std::fs::File::from_raw_fd(ends[1])) };
         let changed = Arc::new(AtomicBool::new(false));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (c, s) = (changed.clone(), stop.clone());
+        let c = changed.clone();
         let spawned = std::thread::Builder::new().name("watch".into()).spawn(move || {
             use std::io::Read;
-            use std::os::fd::FromRawFd;
             // SAFETY: the descriptor is ours and handed to this File alone,
             // which closes it when the thread ends.
             let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
             let mut buf = vec![0u8; 64 << 10];
             let mut pending: Option<Instant> = None;
-            while !s.load(Ordering::Relaxed) {
-                let mut p = PollFd { fd, events: 1, revents: 0 };
-                // SAFETY: poll(2) on one pollfd of ours, a second at most.
-                let ready = unsafe { poll(&mut p, 1, 1000) };
-                if ready > 0 {
+            loop {
+                let mut p =
+                    [PollFd { fd, events: 1, revents: 0 }, PollFd { fd: stop_read.as_raw_fd(), events: 1, revents: 0 }];
+                // Waits for a change or the stop, or, with changes pending, until they have been quiet QUIET.
+                let timeout = pending.map_or(-1, |t| QUIET.saturating_sub(t.elapsed()).as_millis() as i32 + 1);
+                // SAFETY: poll(2) on two pollfds of ours.
+                let ready = unsafe { poll(p.as_mut_ptr(), 2, timeout) };
+                if p[1].revents != 0 {
+                    return;
+                }
+                if ready > 0 && p[0].revents != 0 {
                     let n = match file.read(&mut buf) {
                         Ok(n) if n > 0 => n as isize,
                         _ => continue,
@@ -211,7 +228,7 @@ mod imp {
             unsafe { close(fd) };
             return None;
         }
-        Some(Watcher { changed, stop })
+        Some(Watcher { changed, stop: Some(stop) })
     }
 }
 

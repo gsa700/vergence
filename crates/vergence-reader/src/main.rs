@@ -62,7 +62,9 @@ pub(crate) const BAR_TIMER: u64 = 4;
 /// How long the pointer rests on a scroll bar before it widens: one passing
 /// over it leaves it as it was.
 pub(crate) const BAR_SETTLE: std::time::Duration = vergence_widgets::scrollbar::SETTLE;
-const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often open files are looked at for changes where nothing tells of
+/// them (vergence_ui::watch): a network share, a system with no watcher.
+const WATCH_EVERY: std::time::Duration = vergence_ui::watch::LOOK_EVERY;
 
 /// What all windows share (one thread).
 struct Shared {
@@ -136,8 +138,12 @@ struct Viewer {
     /// `page_focus`, takes the keyboard: Go to Page).
     page_key: u64,
     page_focus: bool,
-    /// The files are being watched for changes (the timer armed).
+    /// The files are being watched for changes.
     watching: bool,
+    /// The tabs' files watched (told of a change rather than looking on a
+    /// timer: a window left alone wakes for nothing), and which they are.
+    watch: Option<vergence_ui::watch::Watch>,
+    watched: Vec<PathBuf>,
     /// A scroll bar held: which, and where on its thumb it was taken
     /// (window points from the thumb's start).
     bar_drag: Option<(pdf::Bar, f32)>,
@@ -210,6 +216,8 @@ impl Viewer {
             page_key: 0,
             page_focus: false,
             watching: false,
+            watch: None,
+            watched: Vec::new(),
             bar_drag: None,
             thumb_bar_drag: None,
             hand: hand_remembered(),
@@ -421,6 +429,8 @@ impl Program for Viewer {
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
+        // A tab closed in the last update: watched as it is now.
+        self.rewatch(window);
         self.on_update(m, window)
     }
 
@@ -470,7 +480,9 @@ impl Program for Viewer {
         }
         if id == WATCH_TIMER {
             self.watch();
-            window.wake_after(WATCH_TIMER, WATCH_EVERY);
+            if self.watch.is_none() {
+                window.wake_after(WATCH_TIMER, WATCH_EVERY);
+            }
         }
         // The pointer stayed on a scroll bar: drawn wide (a move off it since
         // took the wait away).
