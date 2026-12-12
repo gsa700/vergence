@@ -48,6 +48,7 @@ use vergence_play::{Ask, State};
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::toolbar::{Icon, flexible, play_mark, tool_large as tool};
+use vergence_widgets::transport::{self, Glyph, transport};
 use vergence_widgets::{
     Align, ButtonLook, Element, Input, Length, Padding, Program, Region, Theme, Waker, Window, button, column, label,
     panel, picture, region_view, row, scroll, slider, space, stack, vrule,
@@ -622,12 +623,12 @@ impl Player {
     /// The controls: the line through the file across the whole width, and
     /// under it play and pause, the queue's steps, the volume, the time, and
     /// at the far end the queue's list and the whole screen.
-    fn controls(&self) -> Element<Msg> {
+    fn controls(&self, t: &Theme) -> Element<Msg> {
         let open = self.video.is_some() && self.state.failed.is_none();
         let length = self.state.duration.unwrap_or(0) as f32 / 1e9;
         let at = self.dragging.unwrap_or(self.place() as f32 / 1e9).min(length.max(0.0));
         let at_words = clock((at as f64 * 1e9) as u64);
-        let (play_icon, play_name) = if self.state.playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
+        let (play_glyph, play_name) = if self.state.playing { (Glyph::Pause, "Pause") } else { (Glyph::Play, "Play") };
         let several = self.queue.len() > 1;
         let line: Element<Msg> = if open && self.state.seekable && length > 0.0 {
             slider(0.0, length, at, Msg::Drag)
@@ -639,11 +640,16 @@ impl Player {
             space().width(Length::FILL).height(Length::Fixed(20.0))
         };
         let mut items: Vec<Element<Msg>> = Vec::new();
-        items.push(tool(play_icon, play_name, open.then_some(Msg::Toggle)));
+        // The transport, as AlbumWall's: previous, play or pause, next.
         if several {
-            items.push(tool(Icon::SkipBack, "Previous", Some(Msg::Previous)));
-            items.push(tool(Icon::SkipForward, "Next", (self.index + 1 < self.queue.len()).then_some(Msg::Next)));
+            items.push(transport(Glyph::Previous, transport::SIZE, "Previous", Some(Msg::Previous), t));
         }
+        items.push(transport(play_glyph, transport::PLAY_SIZE, play_name, open.then_some(Msg::Toggle), t));
+        if several {
+            let next = (self.index + 1 < self.queue.len()).then_some(Msg::Next);
+            items.push(transport(Glyph::Next, transport::SIZE, "Next", next, t));
+        }
+        items.push(space().width(Length::Fixed(6.0)));
         items.push(tool(
             if self.muted { Icon::Muted } else { Icon::Sound },
             if self.muted { "Sound on" } else { "Mute" },
@@ -672,11 +678,10 @@ impl Player {
             Some(Msg::Fullscreen),
         ));
         column(vec![
-            panel(line).padding(Padding::hv(0.0, 10.0)).width(Length::FILL),
-            row(items)
-                .spacing(6.0)
-                .align(Align::Center)
-                .padding(Padding { top: 0.0, bottom: 8.0, left: 10.0, right: 10.0 })
+            panel(line).padding(Padding::hv(0.0, 14.0)).width(Length::FILL),
+            // A row takes no padding of its own: the room around it is a panel's.
+            panel(row(items).spacing(6.0).align(Align::Center).width(Length::FILL))
+                .padding(Padding { top: 2.0, bottom: 10.0, left: 14.0, right: 12.0 })
                 .width(Length::FILL),
         ])
         .width(Length::FILL)
@@ -736,7 +741,7 @@ impl Program for Player {
         let stage = if shown {
             let over = self
                 .controls_shown()
-                .then(|| panel(self.controls()).radius(0.0).color(veil).width(Length::FILL).over_pages());
+                .then(|| panel(self.controls(t)).radius(0.0).color(veil).width(Length::FILL).over_pages());
             self.picture(over)
         } else {
             panel(self.stage()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::FILL)
@@ -751,7 +756,7 @@ impl Program for Player {
         let under = panel(space()).radius(0.0).color(t.ground()).width(Length::FILL).height(Length::Fixed(t.top));
         let mut all = vec![under, top];
         if !shown {
-            all.push(panel(self.controls()).radius(0.0).color(t.ground()).width(Length::FILL));
+            all.push(panel(self.controls(t)).radius(0.0).color(t.ground()).width(Length::FILL));
         }
         column(all).width(Length::FILL).height(Length::FILL)
     }
