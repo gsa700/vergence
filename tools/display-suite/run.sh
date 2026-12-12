@@ -3,7 +3,11 @@
 # On your own machine (the lab runs it on a dev box with
 # tools/lab/display-suite.sh <host>):
 #
-#   sh tools/display-suite/run.sh [scenario...]     # e.g. 04-hotplug-add
+#   sh tools/display-suite/run.sh [-j N] [scenario...]     # e.g. 04-hotplug-add
+#
+# -j N: N scenarios at a time, each worker with a headless session of its own
+# (its own folder, ~/.cache/vergence-headless-wK), the longest first by the
+# last run's times; one at a time in ~/.cache/vergence-headless by default.
 #
 # Builds the server, the checker and the test pattern into target-check
 # (never the build a session runs), then runs each scenario
@@ -12,6 +16,12 @@
 # FAIL, its checks below a failure; everything in
 # ~/.cache/vergence-lab/display-suite/<time>/. Exit 1 if any failed.
 set -u
+JOBS=${VERGENCE_SUITE_JOBS:-1}
+if [ "${1:-}" = "-j" ]; then
+    JOBS=${2:-1}
+    shift 2
+fi
+case "$JOBS" in '' | *[!0-9]* | 0) echo "run.sh: -j takes a number" >&2; exit 2 ;; esac
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 export ROOT
@@ -31,11 +41,6 @@ PATTERN=$TARGET/examples/testpattern
 HARNESS=$TARGET/vergence-harness
 BASE=${XDG_CACHE_HOME:-$HOME/.cache}/vergence-lab/display-suite/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BASE"
-# The test session's own place for sessions with no monitors (the same as
-# vergence-headless gives its programs): vergence-remote run here must find
-# the test session alone, not a real monitorless session the person left
-# running (it looks in that place always).
-export VERGENCE_MONITORLESS_DIR=$HEADLESS/monitorless
 # Vergence Remote asks at the desk for a connection that did not come
 # through SSH; the suite's sessions have no desk, so they let local ones in
 # (honored only by sessions started without monitors).
@@ -48,33 +53,75 @@ else
     # more: with only two looked for, the hundredth was never run).
     list=$(ls "$ROOT"/tools/display-suite/[0-9][0-9]*-*.sh | sort -V)
 fi
-failed=0
-total=0
-for f in $list; do
+# The longest first, by the last run's times, so the workers end together.
+last=$(ls -dt "$BASE"/../*/times.txt 2>/dev/null | head -1)
+if [ "$JOBS" -gt 1 ] && [ -n "$last" ]; then
+    list=$(for f in $list; do
+        t=$(awk -v n="$(basename "$f" .sh)" '$1 == n { print $2 }' "$last")
+        echo "${t:-999} $f"
+    done | sort -rn -k1,1 | cut -d' ' -f2)
+fi
+mkdir -p "$BASE/.claimed"
+
+# One scenario in a headless session of its own: PASS or FAIL, and its time.
+one() { # one <file> <session folder>
+    f=$1
     name=$(basename "$f" .sh)
     OUT=$BASE/$name
     mkdir -p "$OUT"
-    total=$((total + 1))
     started=$(date +%s)
     # Each in a subshell: its own variables, its own headless session.
     (
         export ROOT TARGET PATTERN HARNESS OUT
+        export VERGENCE_HEADLESS_DIR="$2"
+        # The session's own place for sessions with no monitors (as
+        # vergence-headless gives its programs): vergence-remote run here
+        # must find this session alone, not another worker's or a real
+        # monitorless session the person left running.
+        export VERGENCE_MONITORLESS_DIR="$2/monitorless"
         . "$ROOT/tools/display-suite/lib.sh"
         . "$f"
         scenario
         [ "$FAILS" -eq 0 ]
     ) >"$OUT/log.txt" 2>&1
     status=$?
-    "$ROOT/tools/vergence-headless" stop >/dev/null 2>&1
-    cp "$HEADLESS/server.log" "$OUT/server.log" 2>/dev/null
+    VERGENCE_HEADLESS_DIR="$2" "$ROOT/tools/vergence-headless" stop >/dev/null 2>&1
+    cp "$2/server.log" "$OUT/server.log" 2>/dev/null
     took=$(($(date +%s) - started))
+    echo "$name $took $status" >>"$BASE/times.txt"
     if [ $status -eq 0 ]; then
         echo "PASS $name (${took}s)"
     else
         echo "FAIL $name (${took}s)"
         grep -E 'FAIL|error|Error' "$OUT/log.txt" | head -8 | sed 's/^/     /'
-        failed=$((failed + 1))
     fi
-done
+}
+
+# A worker takes the next scenario no other has claimed (mkdir is the claim:
+# it succeeds for one only) till none are left. Each scenario's lines are
+# printed together, so workers' lines never interleave within one.
+worker() { # worker <session folder>
+    for f in $list; do
+        mkdir "$BASE/.claimed/$(basename "$f" .sh)" 2>/dev/null || continue
+        out=$(one "$f" "$1")
+        echo "$out"
+    done
+}
+
+if [ "$JOBS" -eq 1 ]; then
+    worker "${VERGENCE_HEADLESS_DIR:-$HOME/.cache/vergence-headless}"
+else
+    k=1
+    while [ $k -le "$JOBS" ]; do
+        worker "$HOME/.cache/vergence-headless-w$k" &
+        k=$((k + 1))
+    done
+    wait
+fi
+rm -rf "$BASE/.claimed"
+total=$(wc -l <"$BASE/times.txt" 2>/dev/null || echo 0)
+failed=$(awk '$3 != 0' "$BASE/times.txt" 2>/dev/null | wc -l)
+total=$((total + 0))
+failed=$((failed + 0))
 echo "$((total - failed)) of $total scenarios passed; logs and shots in $BASE"
 [ $failed -eq 0 ]

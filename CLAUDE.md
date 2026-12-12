@@ -34,8 +34,10 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
 - **The display suite** (`sh tools/display-suite/run.sh [scenario...]`):
   each scenario in a headless session of its own (`tools/vergence-headless`),
   never touching the session on the monitors. Before pushing anything that
-  draws. Never run another headless test on the same machine while it runs
-  (they share the headless session). Logs and shots go to
+  draws. `-j N` runs N at a time, each worker's session in a folder of its
+  own (`VERGENCE_HEADLESS_DIR`); scenarios find their session's processes
+  with `spgrep`/`spkill` (lib.sh), never by name alone. Never run another
+  headless test in the same folder while it runs. Logs and shots go to
   `~/.cache/vergence-lab/display-suite/`: look at the shots.
 - **The display check** (`tools/lab/display-check.sh`) changes a live
   screen's scale for minutes: never on a screen someone is working at
