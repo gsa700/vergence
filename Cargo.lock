@@ -2235,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-closeup"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "png 0.18.1",
  "vergence-config",
