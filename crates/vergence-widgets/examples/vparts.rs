@@ -7,6 +7,8 @@
 //! milestone 1), back and forward before three tabs (or the title), a
 //! text button and an icon after; what was last pressed in it is written
 //! in the window ("Pressed: …"), for the display suite to read.
+//! `--bar-hidden`: the window draws under its bar and asks for the row
+//! hidden (bus v66), as a player whose controls have faded.
 
 use vergence_ui::{BarIcon, BarTab, TabEvent};
 use vergence_widgets::{
@@ -25,6 +27,8 @@ enum Msg {
 struct Parts {
     /// The bar as a row, with tabs or the title (`--bar-row`).
     row: Option<bool>,
+    /// The row asked hidden, the window drawn under it (`--bar-hidden`).
+    hidden: bool,
     /// The row's tab in front, and what was last pressed in it.
     front: u32,
     pressed: String,
@@ -106,6 +110,10 @@ impl Program for Parts {
         "vparts".into()
     }
 
+    fn under_bar(&self) -> bool {
+        self.hidden
+    }
+
     fn bar_row(&self) -> Option<BarRow> {
         let tab = |id, title: &str| BarTab {
             id,
@@ -125,7 +133,8 @@ impl Program for Parts {
                 .lead(BarRow::icon(11, BarIcon::Back, "Back"))
                 .lead(BarRow::icon(12, BarIcon::Forward, "Forward"))
                 .trail(BarRow::label(13, "Share"))
-                .trail(BarRow::icon(14, BarIcon::Forward, "Next album")),
+                .trail(BarRow::icon(14, BarIcon::Forward, "Next album"))
+                .hidden(self.hidden),
         )
     }
 
@@ -179,8 +188,10 @@ impl Program for Parts {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let row = args.iter().position(|a| a == "--bar-row").map(|i| args.get(i + 1).map(String::as_str) != Some("title"));
+    let hidden = args.iter().any(|a| a == "--bar-hidden");
     let parts = Parts {
         row,
+        hidden,
         front: 1,
         pressed: "nothing".into(),
         picked: 0,

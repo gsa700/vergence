@@ -248,6 +248,17 @@ impl Server {
         self.menu.is_some()
     }
 
+    /// Is the open menu one of `w`'s bar's (its window menu, a tab's menu or
+    /// its list of tabs)? A bar its program hid shows while it is.
+    pub fn menu_of(&self, w: &crate::win::Win) -> bool {
+        self.menu.as_ref().is_some_and(|m| {
+            m.entries.iter().any(|e| match e {
+                Entry::Tab(of, ..) | Entry::TabsFrom(of, ..) | Entry::Layout(of, ..) => of == w,
+                _ => false,
+            })
+        })
+    }
+
     /// Is `pos` on the open menu (dispatch.rs: a press elsewhere closes it)?
     pub fn menu_contains(&self, pos: Point<f64, Logical>) -> bool {
         self.menu.as_ref().is_some_and(|m| m.rect().to_f64().contains(pos))

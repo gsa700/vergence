@@ -22,11 +22,12 @@ pub struct BarRow {
     trail: Vec<BarButton>,
     from: f64,
     look: Option<BrandLook>,
+    hidden: bool,
 }
 
 impl BarRow {
     fn with(middle: BarMiddle) -> BarRow {
-        BarRow { lead: Vec::new(), middle, trail: Vec::new(), from: 0.0, look: None }
+        BarRow { lead: Vec::new(), middle, trail: Vec::new(), from: 0.0, look: None, hidden: false }
     }
 
     /// The window's title in the middle.
@@ -94,6 +95,14 @@ impl BarRow {
         self
     }
 
+    /// No bar over the window's picture now, for a window that draws under its
+    /// bar (a player whose own controls have faded): the server still shows it
+    /// while the pointer is in its strip or one of its menus is open.
+    pub fn hidden(mut self, hidden: bool) -> BarRow {
+        self.hidden = hidden;
+        self
+    }
+
     /// An icon button: its id (unique in the row, not 0), what it shows and
     /// its name, which a screen reader says.
     pub fn icon(id: u32, icon: BarIcon, name: &str) -> BarButton {
@@ -107,7 +116,14 @@ impl BarRow {
 
     /// The protocol's description, which the toolkit sends.
     pub fn into_bar(self) -> Bar {
-        Bar::Row { lead: self.lead, middle: self.middle, trail: self.trail, from: self.from, look: self.look }
+        Bar::Row {
+            lead: self.lead,
+            middle: self.middle,
+            trail: self.trail,
+            from: self.from,
+            look: self.look,
+            hidden: self.hidden,
+        }
     }
 }
 
@@ -132,8 +148,9 @@ mod tests {
             .trail(BarRow::label(8, "Lyrics"))
             .from(200.0)
             .into_bar();
-        let Bar::Row { lead, middle, trail, from, look } = bar else { panic!("a row") };
-        assert_eq!((lead[0].id, trail[0].id, from, look), (7, 8, 200.0, None));
+        let Bar::Row { lead, middle, trail, from, look, hidden } = bar else { panic!("a row") };
+        assert_eq!((lead[0].id, trail[0].id, from, look, hidden), (7, 8, 200.0, None, false));
+        assert!(BarRow::title().hidden(true).into_bar().hidden());
         assert!(matches!(middle, BarMiddle::Tabs { front: 2, plus: false, .. }));
         assert!(matches!(BarRow::title().no_plus().into_bar(), Bar::Row { middle: BarMiddle::Title, .. }));
     }
