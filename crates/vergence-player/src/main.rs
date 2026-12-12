@@ -138,6 +138,8 @@ struct Player {
     fullscreen: bool,
     /// Subtitles are shown where a file has them (`[player] subtitles`).
     subtitles: bool,
+    /// The file's cover was there when the view was last made.
+    covered: bool,
 }
 
 /// A time as a clock shows it: 1:05, 1:02:05.
@@ -182,6 +184,7 @@ impl Player {
             volume: 1.0,
             muted: false,
             fullscreen: false,
+            covered: false,
             subtitles: vergence_ui::table_value(&desktop_text().0, SECTION, "subtitles").as_deref() != Some("false"),
         }
     }
@@ -737,8 +740,20 @@ impl Program for Player {
             self.path = Some(path);
             self.follow();
         }
+        // A cover the helper found in the file: decoded apart, shown when it comes.
+        if let Some(v) = self.video.as_mut() {
+            let waker = self.waker.clone();
+            v.decode_cover(move || {
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            });
+        }
         let now = self.video.as_ref().map(|v| v.now()).unwrap_or_default();
-        let changed = now != self.state;
+        // A cover comes after the rest, with nothing else new.
+        let covered = self.video.as_ref().is_some_and(|v| v.cover().is_some());
+        let changed = now != self.state || covered != self.covered;
+        self.covered = covered;
         self.state = now;
         // Open now: to the place kept for it, if there is one.
         if self.state.ready

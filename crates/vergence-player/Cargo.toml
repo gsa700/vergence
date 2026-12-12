@@ -17,6 +17,7 @@ vergence-play.workspace = true
 vergence-dbus.workspace = true
 vergence-types.workspace = true
 vergence-scene.workspace = true
+vergence-decode.workspace = true
 
 [[bin]]
 name = "vergence-player"

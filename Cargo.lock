@@ -2418,6 +2418,7 @@ version = "0.1.0"
 dependencies = [
  "vergence-config",
  "vergence-dbus",
+ "vergence-decode",
  "vergence-play",
  "vergence-scene",
  "vergence-types",
