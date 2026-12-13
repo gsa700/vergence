@@ -115,6 +115,8 @@ scenario() {
     check "$(yes_if "vctl bar \$(win_index ball.webm) | grep -qx hidden")" "and its title bar with them: the picture has the window"
     vctl pointer $(($1 + 320)) $(($2 + 220)) >/dev/null
     until_shown Pause
+    # The bar comes back with them, though not always in the same frame.
+    i=0; while vctl bar "$(win_index ball.webm)" | grep -qx hidden && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "tree ball.webm | grep -q 'button \"Pause\"' && ! vctl bar \$(win_index ball.webm) | grep -qx hidden")" "the pointer moved: they are back, the bar too"
     vctl spawn "$run $TARGET/vergence-player $d/broken.mkv" >/dev/null
     i=0; while ! tree broken.mkv | grep -q 'cannot be played' && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done

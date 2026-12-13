@@ -42,9 +42,13 @@ headless() {
     cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     mkdir -p "$(dirname "$cfg")"
     grep -q '^\[remote\]' "$cfg" 2>/dev/null || printf '\n[remote]\nenabled = true\n' >> "$cfg"
+    home=$HEADLESS_HOME
+    # An empty ~/.zshrc, not none: zsh greets a home without one with its
+    # setup menu, which takes what a scenario types into a Terminal. 34 and 85
+    # leave one; a worker's new folder has none yet.
+    [ -e "$home/.zshrc" ] || : > "$home/.zshrc"
     # Protection off, its lists and filters gone, whatever an earlier scenario
     # left: a web view must never start fetching the real lists in a test.
-    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/protection" "$home/.config/vergence/protection-filters" \
         "$home/.local/share/vergence/web/lists" "$home/.local/share/vergence/web/filters"
     VERGENCE_SERVER="$TARGET/vergence-server" "$ROOT/tools/vergence-headless" start "$@" >/dev/null || return 1
