@@ -80,6 +80,9 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl key ctrl+t >/dev/null
     check "$(yes_if 'has "Nothing blocked this week yet."')" "forgotten: the site's count gone from the report"
     f=$home/.local/share/vergence/web/blocked
+    # Forgetting saves it at once, but written whole (synced, then renamed
+    # into place): under load that takes a moment after the card changes.
+    j=0; while [ ! -e "$f" ] && [ $j -lt 50 ]; do sleep 0.1; j=$((j + 1)); done
     check "$(yes_if "[ -e '$f' ] && [ \"\$(stat -c %a '$f' 2>/dev/null || stat -f %Lp '$f')\" = 600 ]")" "the counts' file is the person's alone"
     kill $srv 2>/dev/null
 }
