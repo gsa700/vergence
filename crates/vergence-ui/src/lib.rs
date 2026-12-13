@@ -496,6 +496,9 @@ pub enum Cursor {
     Resize(Edges),
     /// ↔ between two columns, pulled to change a column's width.
     ColResize,
+    /// A new part of something is about to be marked out (a crop): the
+    /// toolkit's part chooser gives it, never an app.
+    Crosshair,
 }
 
 /// Sides of the window, for resizing.
@@ -526,6 +529,7 @@ impl Cursor {
             Cursor::Grab => wl::SHAPE_GRAB,
             Cursor::Grabbing => wl::SHAPE_GRABBING,
             Cursor::ColResize => wl::SHAPE_COL_RESIZE,
+            Cursor::Crosshair => wl::SHAPE_CROSSHAIR,
             Cursor::Resize(e) => match (e.top, e.bottom, e.left, e.right) {
                 (true, _, true, _) => wl::SHAPE_NW_RESIZE,
                 (true, _, _, true) => wl::SHAPE_NE_RESIZE,

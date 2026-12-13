@@ -122,6 +122,7 @@ pub const EDGE_RIGHT: u32 = 8;
 /// `wp_cursor_shape_device_v1` shapes (the ones the toolkit uses).
 pub const SHAPE_DEFAULT: u32 = 1;
 pub const SHAPE_POINTER: u32 = 4;
+pub const SHAPE_CROSSHAIR: u32 = 8;
 pub const SHAPE_TEXT: u32 = 9;
 pub const SHAPE_MOVE: u32 = 13;
 pub const SHAPE_GRAB: u32 = 16;

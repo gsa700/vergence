@@ -349,6 +349,11 @@ pub struct Ui<M> {
     click: Option<(Instant, Id, u8)>,
     /// The drawing the pointer is over.
     over_drawing: Option<Id>,
+    /// A part chooser's shape while it is pressed: the one the press began
+    /// with (a corner's arrows stay a corner's wherever it is pulled). The
+    /// press itself may go on to the program (Close-Up takes its crop's
+    /// presses in Program::input): the shape is the toolkit's either way.
+    chooser_held: Option<Cursor>,
     /// When momentum was last moved on.
     last_tick: Option<Instant>,
     /// Shift was held at the last press (a click in a text area extends the selection).
@@ -399,6 +404,7 @@ impl<M> Default for Ui<M> {
             bar_click: crate::scrollbar::Click::Jump,
             click: None,
             over_drawing: None,
+            chooser_held: None,
             last_tick: None,
             shift_press: false,
             field_menu: None,
@@ -2096,6 +2102,30 @@ impl<M: Clone> Ui<M> {
     }
 
     pub fn input(&mut self, input: &Input) -> Response<M> {
+        // A part chooser's press: its held shape at once, and gone when let go.
+        let chooser_change = match *input {
+            Input::Button { button: MouseButton::Left, pressed: true, x, y, .. } if self.open.is_none() => {
+                let t = self.target(x, y);
+                self.chooser_held = self
+                    .chooser_under(x, y)
+                    .filter(|c| t.is_none_or(|t| t == *c))
+                    .and_then(|id| self.chooser_cursor(id, x, y, true));
+                self.chooser_held.map(|_| (x, y))
+            }
+            Input::Button { button: MouseButton::Left, pressed: false, x, y, .. } if self.chooser_held.is_some() => {
+                self.chooser_held = None;
+                Some((x, y))
+            }
+            _ => None,
+        };
+        let mut r = self.input_widgets(input);
+        if let Some((x, y)) = chooser_change {
+            r.cursor = Some(self.cursor_at(x, y));
+        }
+        r
+    }
+
+    fn input_widgets(&mut self, input: &Input) -> Response<M> {
         let mut r = Response::default();
         // A field's menu, open, has the pointer and the keys it uses.
         if let Some(menu) = self.field_menu.clone() {
@@ -2383,12 +2413,26 @@ impl<M: Clone> Ui<M> {
         let on_bar = matches!(what, Some(What::Area { doc, .. }) if doc.borrow().bar_hit(x, y).is_some());
         // A drawing pulled keeps its shape wherever the pointer goes.
         let pulled = match self.drag {
-            Some(Drag::Drawing { id, .. }) => self.node(id).and_then(|n| match n.what {
-                What::Drawing { cursor, .. } => cursor,
-                _ => None,
+            Some(Drag::Drawing { id, .. }) => self.chooser_held.or_else(|| {
+                self.node(id).and_then(|n| match n.what {
+                    What::Drawing { cursor, .. } => cursor,
+                    _ => None,
+                })
             }),
             _ => None,
         };
+        // A part chooser under the pointer, unless something that takes the
+        // pointer is in front of it.
+        let chosen = match self.chooser_under(x, y) {
+            Some(c) if t.is_none_or(|t| t == c) => self.chooser_cursor(c, x, y, false),
+            _ => None,
+        };
+        // Pressed on one, the press gone on to the program: the shape it began with.
+        if self.drag.is_none()
+            && let Some(held) = self.chooser_held
+        {
+            return held;
+        }
         let asked = t.and_then(|id| self.node(id)).and_then(|n| n.pointer);
         match (what, self.drag) {
             _ if pulled.is_some() => pulled.unwrap_or(Cursor::Default),
@@ -2397,11 +2441,33 @@ impl<M: Clone> Ui<M> {
             (Some(What::Area { .. }), None) if on_bar => Cursor::Default,
             (_, Some(Drag::Select { .. } | Drag::AreaSelect { .. }))
             | (Some(What::Field { .. } | What::Area { .. }), _) => Cursor::Text,
+            (Some(What::Drawing { .. }) | None, _) if chosen.is_some() => chosen.unwrap_or(Cursor::Default),
             (Some(What::Drawing { cursor, .. }), _) => cursor.unwrap_or(Cursor::Default),
             // Buttons, switches, sliders: the arrow, as on the Mac and
             // Windows; the hand only where asked (a link).
             (None, _) | (Some(_), _) => Cursor::Default,
         }
+    }
+
+    /// The drawing with a part chooser at (x, y), the frontmost: whether or
+    /// not it takes the pointer itself (its program may).
+    fn chooser_under(&self, x: f32, y: f32) -> Option<Id> {
+        let hidden = self.hidden();
+        (0..self.nodes.len())
+            .rev()
+            .find(|&i| {
+                !hidden[i] && matches!(self.nodes[i].what, What::Drawing { chooser: Some(_), .. }) && self.hit(i, x, y)
+            })
+            .map(|i| self.nodes[i].id)
+    }
+
+    /// The shape a drawing's part chooser gives at (x, y), in the window's
+    /// coordinates; None for a drawing without one, or for anything else.
+    fn chooser_cursor(&self, id: Id, x: f32, y: f32, held: bool) -> Option<Cursor> {
+        let i = self.index(id)?;
+        let What::Drawing { chooser: Some(over), .. } = &self.nodes[i].what else { return None };
+        let o = self.shown(i);
+        Some(over(x - o.x, y - o.y).cursor(held))
     }
 
     /// The pointer's shape now, if it is over the window: after a new
