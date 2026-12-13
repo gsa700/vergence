@@ -62,8 +62,11 @@ pub enum Sound {
 /// What the server asks of the helper.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
-    /// Build the pipeline for pictures this size, in pixels.
-    Start { width: u32, height: u32, formats: Formats, sound: Sound },
+    /// Build the pipeline for pictures this size, in pixels. `rate`: the
+    /// pictures a second the file is at, evenly (the last picture repeated
+    /// while the screen is still, extras dropped); 0 = each picture at its
+    /// own time, unevenly. The server takes about that many a second.
+    Start { width: u32, height: u32, formats: Formats, sound: Sound, rate: u32 },
     /// The slot holds the picture as it was at `ns`. Times only grow.
     Frame { slot: u8, ns: u64 },
     /// The recording ends at `ns` (the last picture lasts until then).
@@ -170,11 +173,12 @@ impl Ask {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
-            Ask::Start { width, height, formats, sound } => {
+            Ask::Start { width, height, formats, sound, rate } => {
                 let mut b = width.to_le_bytes().to_vec();
                 b.extend_from_slice(&height.to_le_bytes());
                 b.push(formats.byte());
                 b.push(sound.byte());
+                b.extend_from_slice(&rate.to_le_bytes());
                 put(&mut out, b'S', &b);
             }
             Ask::Frame { slot, ns } => {
@@ -196,6 +200,8 @@ impl Ask {
                 height: b.u32()?,
                 formats: Formats::from_byte(b.u8()?)?,
                 sound: Sound::from_byte(b.u8()?)?,
+                // Added later: a Start without it is at each picture's time.
+                rate: b.u32().unwrap_or(0),
             },
             b'F' => Ask::Frame { slot: b.u8()?, ns: b.u64()? },
             b'E' => Ask::Stop { ns: b.u64()? },
@@ -293,8 +299,8 @@ mod tests {
 
     #[test]
     fn every_message_goes_and_comes_back() {
-        ask_round(Ask::Start { width: 2560, height: 1600, formats: Formats::Best, sound: Sound::Both });
-        ask_round(Ask::Start { width: 1, height: 1, formats: Formats::Compatible, sound: Sound::None });
+        ask_round(Ask::Start { width: 2560, height: 1600, formats: Formats::Best, sound: Sound::Both, rate: 30 });
+        ask_round(Ask::Start { width: 1, height: 1, formats: Formats::Compatible, sound: Sound::None, rate: 0 });
         ask_round(Ask::Frame { slot: 1, ns: 16_666_667 });
         ask_round(Ask::Stop { ns: u64::MAX - 1 });
         ask_round(Ask::Quit);
@@ -308,6 +314,15 @@ mod tests {
         told_round(Told::Done { ns: 5_000_000_000, bytes: 44_879_498 });
         told_round(Told::Missing("pulsesrc".into()));
         told_round(Told::Failed("no encoder".into()));
+    }
+
+    #[test]
+    fn a_start_from_before_the_rate_is_at_each_pictures_time() {
+        let old = [0x00, 0x0a, 0, 0, 0xa0, 0x05, 0, 0, 0, 3];
+        assert_eq!(
+            Ask::decode(b'S', &old),
+            Some(Ask::Start { width: 2560, height: 1440, formats: Formats::Best, sound: Sound::Both, rate: 0 })
+        );
     }
 
     #[test]

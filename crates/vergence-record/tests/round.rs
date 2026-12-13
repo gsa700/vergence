@@ -66,7 +66,7 @@ fn record(formats: Formats, sound: Sound) -> Option<(Told, Told, Vec<u8>, Option
     let mut child = cmd.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut out = child.stdout.take().unwrap();
-    proto::write(&mut input, &Ask::Start { width: w, height: h, formats, sound }.encode()).unwrap();
+    proto::write(&mut input, &Ask::Start { width: w, height: h, formats, sound, rate: 0 }.encode()).unwrap();
     // Missing before Ready: a part the recording goes on without (the
     // sound). Missing and the end: GStreamer itself is not here (skipped).
     let mut missing = None;
@@ -189,7 +189,7 @@ fn a_size_no_encoder_takes_is_said_so() {
     let mut out = child.stdout.take().unwrap();
     proto::write(
         &mut input,
-        &Ask::Start { width: w, height: h, formats: Formats::Compatible, sound: Sound::None }.encode(),
+        &Ask::Start { width: w, height: h, formats: Formats::Compatible, sound: Sound::None, rate: 0 }.encode(),
     )
     .unwrap();
     let said = told(&mut out);

@@ -129,6 +129,14 @@ pub struct Rec {
     /// Pictures handed on in the last whole second, and the server's own
     /// time for them (said by `vctl record`).
     rate: Rate,
+    /// Pictures a second asked (the setting, at most the screen's refresh),
+    /// the time between them, and the screen's own frame.
+    per_second: u32,
+    every: std::time::Duration,
+    frame: std::time::Duration,
+    /// When the next picture is due: taken at the first frame the screen
+    /// draws from about then (half a frame early is on time).
+    due: Option<Instant>,
     /// What the helper uses, once ready: encoder, codec, hardware, extension.
     ready: Option<(String, String, bool, String)>,
     started: Instant,
@@ -179,11 +187,46 @@ pub struct Config {
     pub formats: Formats,
     /// Where recordings go, `~/` or absolute; a folder for each day inside.
     pub folder: String,
+    /// Pictures a second: `rate = 15 | 30 | 60 | "screen"`.
+    pub rate: RateSetting,
+}
+
+/// How many pictures a second a recording takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateSetting {
+    /// This many, at most the screen's own refresh.
+    Fixed(u32),
+    /// Each frame the screen draws, up to [`RATE_MAX`].
+    Screen,
+}
+
+/// Small files at 15, smooth enough for most at 30 (the default), 60 and
+/// the screen's own for when smoothness is the point.
+pub const RATE_DEFAULT: u32 = 30;
+
+/// The most pictures a second a recording takes, whatever the screen.
+pub const RATE_MAX: u32 = 240;
+
+impl RateSetting {
+    /// The rate for a screen refreshing `refresh_mhz` (millihertz; 0 when
+    /// unknown: 60 Hz): never more than it draws.
+    pub fn on(self, refresh_mhz: i32) -> u32 {
+        let screen = if refresh_mhz > 0 { ((refresh_mhz as f64) / 1000.0).round() as u32 } else { 60 };
+        let screen = screen.clamp(1, RATE_MAX);
+        match self {
+            RateSetting::Fixed(n) => n.clamp(1, screen),
+            RateSetting::Screen => screen,
+        }
+    }
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { formats: Formats::Best, folder: "~/Videos/Screen Recordings".into() }
+        Config {
+            formats: Formats::Best,
+            folder: "~/Videos/Screen Recordings".into(),
+            rate: RateSetting::Fixed(RATE_DEFAULT),
+        }
     }
 }
 
@@ -203,6 +246,11 @@ pub fn config_from(text: &str) -> Config {
         .filter(|f| !f.is_empty() && (f.starts_with('/') || f.starts_with("~/")))
     {
         c.folder = f.to_string();
+    }
+    match t.get("rate") {
+        Some(toml::Value::String(s)) if s == "screen" => c.rate = RateSetting::Screen,
+        Some(toml::Value::Integer(n)) if (1..=RATE_MAX as i64).contains(n) => c.rate = RateSetting::Fixed(*n as u32),
+        _ => {}
     }
     c
 }
@@ -302,24 +350,57 @@ struct Rate {
     since: Option<Instant>,
     frames: u32,
     busy: std::time::Duration,
-    /// The last whole second's: pictures, and the main thread's time for
-    /// each, in milliseconds.
-    shown: Option<(u32, f64)>,
+    lost: u32,
+    /// The last whole second's: pictures, the main thread's time for each
+    /// in milliseconds, and pictures lost (see [`Rate::add`]).
+    shown: Option<(u32, f64, u32)>,
 }
 
 impl Rate {
-    fn add(&mut self, frames: u32, busy: std::time::Duration) {
+    /// `frames` handed on, taking `busy` of the main thread; `lost`
+    /// pictures that the screen changed for but the file will not have: one
+    /// written over before a slot was free for it (the encoder behind), or
+    /// due while the screen drew nothing (the desktop behind).
+    fn add(&mut self, frames: u32, busy: std::time::Duration, lost: u32) {
         let since = *self.since.get_or_insert_with(Instant::now);
         self.frames += frames;
         self.busy += busy;
+        self.lost += lost;
         if since.elapsed().as_secs_f64() >= 1.0 {
             let secs = since.elapsed().as_secs_f64();
             let fps = (self.frames as f64 / secs).round() as u32;
             let ms = if self.frames == 0 { 0.0 } else { self.busy.as_secs_f64() * 1000.0 / self.frames as f64 };
-            self.shown = Some((fps, ms));
+            let lost = (self.lost as f64 / secs).round() as u32;
+            self.shown = Some((fps, ms, lost));
             *self = Rate { shown: self.shown, ..Rate::default() };
         }
     }
+}
+
+/// Behind: of `asked` a second, about how many the file has of their own
+/// (the rest repeat the picture before), when that is clearly fewer.
+pub fn kept_of(asked: u32, lost: u32) -> Option<u32> {
+    // A picture or two now and then is not worth saying.
+    (lost * 10 > asked).then(|| asked.saturating_sub(lost))
+}
+
+/// The pacing: whether a frame drawn at `now` takes the picture due at
+/// `due` (half a frame early counts as on time: frames drift against the
+/// rate); and if so, when the next is due and how many due between were
+/// missed (no frame drawn for them).
+pub fn pace(
+    due: Instant,
+    now: Instant,
+    every: std::time::Duration,
+    frame: std::time::Duration,
+) -> Option<(Instant, u32)> {
+    if now + frame / 2 < due {
+        return None;
+    }
+    let late = now.saturating_duration_since(due);
+    let missed = (late.as_nanos() / every.as_nanos().max(1)) as u32;
+    // On the rate's own grid, from the one this frame took.
+    Some((due + every * (missed + 1), missed))
 }
 
 /// What the recording's thread is given.
@@ -603,7 +684,11 @@ impl Server {
                 let _ = sender.send(Heard::Gone(serial));
             })
             .map_err(|e| e.to_string())?;
-        let start = Ask::Start { width: part.2, height: part.3, formats, sound };
+        // The rate: the setting's, never more than the screen draws.
+        let refresh_mhz = output.current_mode().map_or(0, |m| m.refresh);
+        let per_second = config().rate.on(refresh_mhz);
+        let refresh_mhz = if refresh_mhz > 0 { refresh_mhz } else { 60_000 };
+        let start = Ask::Start { width: part.2, height: part.3, formats, sound, rate: per_second };
         if let Err(e) = proto::write(&mut to, &start.encode()) {
             let _ = std::fs::remove_file(&path);
             return Err(format!("the recording helper: {e}"));
@@ -650,6 +735,10 @@ impl Server {
             last_at: None,
             last_ns: 0,
             rate: Rate::default(),
+            per_second,
+            every: std::time::Duration::from_nanos(1_000_000_000 / u64::from(per_second)),
+            frame: std::time::Duration::from_nanos(1_000_000_000_000 / refresh_mhz.max(1000) as u64),
+            due: None,
             ready: None,
             started: Instant::now(),
             file: path,
@@ -685,6 +774,13 @@ impl Server {
         }
         rec.stopping = true;
         rec.why = why.map(str::to_string);
+        // The pictures read back since the last pass go in before the end
+        // (at 15 a second that is up to a fifteenth of a second of it).
+        // (Stopping is set, so a pass that fails cannot come back here.)
+        if rec.ready.is_some() {
+            self.record_pass(0);
+        }
+        let Some(rec) = self.recording.now.as_mut() else { return true };
         let view = rec.view;
         let ask =
             if rec.ready.is_some() { Ask::Stop { ns: rec.started.elapsed().as_nanos() as u64 } } else { Ask::Quit };
@@ -695,8 +791,10 @@ impl Server {
         true
     }
 
-    /// On Remote's clock: what changed handed to the helper, when it has a
-    /// picture free.
+    /// On Remote's clock (every 16 ms): what stops a recording by itself
+    /// (the lock, its screen gone or resized), and before the helper is
+    /// ready, nothing kept. The pictures themselves are taken on the
+    /// screen's own frames ([`Server::recording_drawn`]).
     pub fn recording_service(&mut self) {
         let Some(rec) = self.recording.now.as_ref() else { return };
         if rec.stopping || rec.ready.is_none() {
@@ -714,20 +812,43 @@ impl Server {
         }
         let view = rec.view;
         match crate::drm::view_size(self, view) {
-            None => {
-                self.record_stop(Some("its screen went away"));
-                return;
-            }
-            Some(s) if s != (0, 0) && s != rec.view_size => {
-                self.record_stop(Some("its screen changed size"));
-                return;
-            }
-            _ => {}
+            None => self.record_stop(Some("its screen went away")),
+            Some(s) if s != (0, 0) && s != rec.view_size => self.record_stop(Some("its screen changed size")),
+            _ => false,
+        };
+    }
+
+    /// Screen `connector` drew a frame, and with it the recording's view
+    /// (a screen with nothing new draws the view alone every 16 ms): when a
+    /// picture is due, it is taken.
+    pub fn recording_drawn(&mut self, connector: &str) {
+        let Some(rec) = self.recording.now.as_mut() else { return };
+        if rec.stopping || rec.ready.is_none() || rec.source != connector {
+            return;
         }
+        let now = Instant::now();
+        let due = *rec.due.get_or_insert(now);
+        let Some((next, missed)) = pace(due, now, rec.every, rec.frame) else { return };
+        rec.due = Some(next);
+        self.record_pass(missed);
+    }
+
+    /// The pictures read back at the last pass handed to the helper (when
+    /// it has a slot free), and what changed since read back while the next
+    /// frames draw. `missed`: pictures due since the last pass with no
+    /// frame drawn for them.
+    fn record_pass(&mut self, missed: u32) {
+        let Some(rec) = self.recording.now.as_ref() else { return };
+        let view = rec.view;
         let began = Instant::now();
         let reads = crate::drm::record_take(self, view, true);
         let Some(rec) = self.recording.now.as_mut() else { return };
+        let mut lost = 0;
         if let Some(at) = reads.iter().map(|r| r.at).max() {
+            // A picture still waiting for a slot is written over.
+            lost += u32::from(rec.changed);
+            // Due while the screen changed but drew nothing.
+            lost += missed;
             rec.changed = true;
             rec.last_at = Some(at);
         }
@@ -750,7 +871,7 @@ impl Server {
         // What changed since, read back while the next frames draw.
         crate::drm::record_issue(self, view);
         if let Some(rec) = self.recording.now.as_mut() {
-            rec.rate.add(u32::from(sent), began.elapsed());
+            rec.rate.add(u32::from(sent), began.elapsed(), lost);
         }
     }
 
@@ -974,18 +1095,23 @@ impl Server {
         let now = match &self.recording.now {
             Some(r) => {
                 format!(
-                    "recording {}: {} {}x{}{}, {:.1} s{}",
+                    "recording {}: {} {}x{} at {} a second{}, {:.1} s{}",
                     r.serial,
                     r.source,
                     r.part.2,
                     r.part.3,
+                    r.per_second,
                     r.ready.as_ref().map(|(e, c, _, x)| format!(" {c} by {e} (.{x})")).unwrap_or(" (starting)".into()),
                     r.started.elapsed().as_secs_f64(),
                     if r.stopping { ", stopping" } else { "" }
                 ) + &r
                     .rate
                     .shown
-                    .map(|(fps, ms)| format!(", {fps} pictures a second ({ms:.1} ms each on the server's thread)"))
+                    .map(|(fps, ms, lost)| {
+                        format!(
+                            ", {fps} pictures a second ({ms:.1} ms each on the server's thread), {lost} lost a second"
+                        )
+                    })
                     .unwrap_or_default()
                     + &if r.missing.is_empty() { String::new() } else { format!(", without: {}", r.missing.join(", ")) }
             }
@@ -1019,6 +1145,12 @@ impl Server {
             None => "starting".into(),
         };
         let title = if rec.stopping { "Saving the recording" } else { "Recording the screen" };
+        // Behind: said, and the recording goes on (never a slower desktop).
+        let asked = rec.per_second;
+        let rate = match rec.rate.shown.and_then(|(_, _, lost)| kept_of(asked, lost)) {
+            Some(kept) => format!("{asked} asked, about {kept} kept"),
+            None => format!("{asked} a second"),
+        };
         let tile = Tile {
             id: "recording".into(),
             value: format!("\u{25CF} {time}"),
@@ -1034,6 +1166,7 @@ impl Server {
                     ("Screen".into(), rec.source.clone()),
                     ("Size".into(), format!("{} x {}", rec.part.2, rec.part.3)),
                     ("Format".into(), how),
+                    ("Frame rate".into(), rate),
                 ]
                 .into_iter()
                 .chain(
@@ -1144,6 +1277,63 @@ mod tests {
         let l = vergence_shell::tiles::Local { year: 2026, month: 11, mday: 13, wday: 0, hour: 0, min: 0, sec: 0 };
         assert_eq!(folder_in("/srv/rec", &l), PathBuf::from("/srv/rec/2026-12-13"));
         assert!(folder_in("~/Desktop", &l).ends_with("Desktop/2026-12-13"));
+    }
+
+    #[test]
+    fn the_rate_is_the_settings_never_more_than_the_screen_draws() {
+        assert_eq!(config_from("").rate, RateSetting::Fixed(30));
+        assert_eq!(config_from("[recording]\nrate = 60\n").rate, RateSetting::Fixed(60));
+        assert_eq!(config_from("[recording]\nrate = \"screen\"\n").rate, RateSetting::Screen);
+        assert_eq!(config_from("[recording]\nrate = 0\n").rate, RateSetting::Fixed(30), "refused");
+        assert_eq!(config_from("[recording]\nrate = \"fast\"\n").rate, RateSetting::Fixed(30), "refused");
+        assert_eq!(RateSetting::Fixed(30).on(120_000), 30);
+        assert_eq!(RateSetting::Fixed(60).on(30_000), 30, "at most the screen's");
+        assert_eq!(RateSetting::Screen.on(119_880), 120);
+        assert_eq!(RateSetting::Screen.on(360_000), RATE_MAX);
+        assert_eq!(RateSetting::Screen.on(0), 60, "unknown: 60 Hz");
+    }
+
+    #[test]
+    fn thirty_on_a_hundred_and_twenty_takes_every_fourth_frame() {
+        use std::time::Duration;
+        let every = Duration::from_nanos(1_000_000_000 / 30);
+        let frame = Duration::from_nanos(1_000_000_000 / 120);
+        let t0 = Instant::now();
+        let mut due = t0;
+        let mut taken = Vec::new();
+        // Frames a little uneven, as a screen's are.
+        for n in 0..120u32 {
+            let jitter = Duration::from_micros(u64::from(n % 3) * 300);
+            let now = t0 + frame * n + jitter;
+            if let Some((next, missed)) = pace(due, now, every, frame) {
+                assert_eq!(missed, 0);
+                due = next;
+                taken.push(n);
+            }
+        }
+        assert_eq!(taken.len(), 30);
+        assert!(taken.windows(2).all(|w| w[1] - w[0] == 4), "{taken:?}");
+    }
+
+    #[test]
+    fn a_frame_long_after_its_picture_was_due_counts_the_ones_missed() {
+        use std::time::Duration;
+        let every = Duration::from_millis(100);
+        let frame = Duration::from_millis(10);
+        let t0 = Instant::now();
+        assert_eq!(pace(t0, t0 - Duration::from_millis(20), every, frame), None, "too early");
+        assert_eq!(pace(t0, t0 - Duration::from_millis(4), every, frame), Some((t0 + every, 0)), "half a frame early");
+        let (next, missed) = pace(t0, t0 + Duration::from_millis(350), every, frame).unwrap();
+        assert_eq!(missed, 3);
+        assert_eq!(next, t0 + Duration::from_millis(400), "on the rate's grid");
+    }
+
+    #[test]
+    fn behind_is_said_only_when_clearly_behind() {
+        assert_eq!(kept_of(30, 0), None);
+        assert_eq!(kept_of(30, 2), None, "now and then");
+        assert_eq!(kept_of(30, 8), Some(22));
+        assert_eq!(kept_of(60, 70), Some(0));
     }
 
     #[test]

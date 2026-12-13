@@ -1391,6 +1391,9 @@ fn render(state: &mut Server, crtc: Key) {
         s.idle = false;
         s.renders += 1;
     }
+    // A recording of this screen takes its pictures on its frames.
+    let recorded =
+        if state.recording.now.is_some() { backend.surfaces.get(&crtc).map(|s| s.connector.clone()) } else { None };
     let t = std::time::Instant::now();
     render_with(state, &mut backend, crtc);
     let ms = t.elapsed().as_millis();
@@ -1418,6 +1421,9 @@ fn render(state: &mut Server, crtc: Key) {
         reset_displays(&mut backend);
     }
     state.backend = Some(backend);
+    if let Some(name) = recorded {
+        state.recording_drawn(&name);
+    }
 }
 
 impl Server {
@@ -3189,6 +3195,9 @@ fn remote_alone(state: &mut Server, key: Key) {
             let pointer_at = state.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
             let clear = state.background_color(&connector);
             remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &connector, geo, pointer_at, clear);
+            state.backend = Some(b);
+            state.recording_drawn(&connector);
+            return;
         }
     }
     state.backend = Some(b);

@@ -607,7 +607,7 @@ fn run(gst: &'static Gst, more: &'static More) -> Result<(), String> {
         };
         let Some(ask) = Ask::decode(kind, &body) else { return Err(format!("not understood: kind {kind}")) };
         match ask {
-            Ask::Start { width, height, formats, sound } => {
+            Ask::Start { width, height, formats, sound, .. } => {
                 if recording.is_some() {
                     return Err("started twice".into());
                 }
