@@ -885,7 +885,7 @@ impl Server {
             return;
         }
         match h {
-            Heard::Told(_, Told::Ready { encoder, codec, hardware, extension }) => {
+            Heard::Told(_, Told::Ready { encoder, codec, hardware, extension, .. }) => {
                 tracing::info!(
                     "recording {serial}: {codec} by {encoder}{}, .{extension}",
                     if hardware { " on the graphics chip" } else { " in software" }
@@ -952,6 +952,8 @@ impl Server {
                     self.record_tile();
                 }
             }
+            // The answer to a Buffers ring (step 3): the server sends none yet.
+            Heard::Told(_, Told::Imported(_)) => {}
             Heard::Told(_, Told::Failed(why)) => {
                 let line = format!("failed: {why}");
                 tracing::warn!("recording {serial}: {line}");
