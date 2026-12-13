@@ -98,11 +98,22 @@ pub fn socket_is_live(path: &std::path::Path) -> bool {
     UnixStream::connect(path).is_ok()
 }
 
+/// The session's name: the first number whose bus no running server holds
+/// (as Wayland numbers its sockets), so a session nested in another, or a
+/// test session beside one, names its sockets apart.
+pub fn free_session_name(runtime: &std::path::Path) -> String {
+    (1..)
+        .map(|n: u32| n.to_string())
+        .find(|n| !socket_is_live(&vergence_protocol::bus_socket_for(runtime, n)))
+        .unwrap_or_default()
+}
+
 pub fn listen(state: &mut Server) {
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
         return tracing::warn!("bus: no XDG_RUNTIME_DIR");
     };
-    let path = vergence_protocol::bus_socket_for(&runtime, &state.socket_name.to_string_lossy());
+    state.session_name = free_session_name(&runtime);
+    let path = vergence_protocol::bus_socket_for(&runtime, &state.session_name);
     if socket_is_live(&path) {
         return tracing::warn!("bus: {} belongs to a running server; no bus here", path.display());
     }

@@ -22,7 +22,7 @@
 // What happens to the tile is printed, one line each: "card-opened",
 // "card-closed", "clicked", "action <control> <value>".
 //
-// Finds the bus from $VERGENCE_BUS, else $WAYLAND_DISPLAY in $XDG_RUNTIME_DIR.
+// Finds the bus from $VERGENCE_BUS (a path, or a name in $XDG_RUNTIME_DIR).
 
 use std::io::{BufRead, Write};
 

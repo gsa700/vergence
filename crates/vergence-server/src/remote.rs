@@ -155,7 +155,7 @@ pub fn listen(state: &mut Server) {
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
         return tracing::warn!("remote: no XDG_RUNTIME_DIR");
     };
-    let path = vergence_remote::socket_for(&runtime, &state.socket_name.to_string_lossy());
+    let path = vergence_remote::socket_for(&runtime, &state.session_name);
     if UnixStream::connect(&path).is_ok() {
         return tracing::warn!("remote: {} belongs to a running server", path.display());
     }

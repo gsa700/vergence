@@ -10,7 +10,7 @@
 //   vbus notify <summary> [body] [--critical] [--action key=Label]...
 //                             show a notification and wait until it closes
 //
-// Finds the bus from $VERGENCE_BUS, else $WAYLAND_DISPLAY in $XDG_RUNTIME_DIR.
+// Finds the bus from $VERGENCE_BUS (a path, or a name in $XDG_RUNTIME_DIR).
 // --socket <path> names it directly.
 
 use vergence_protocol::{

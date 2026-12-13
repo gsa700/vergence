@@ -36,6 +36,9 @@ pub struct OutputRegion {
 pub struct Server {
     pub start_time: std::time::Instant,
     pub socket_name: OsString,
+    /// The session's own name (`1`, `2`, ...: bus.rs), which names its bus,
+    /// remote and D-Bus sockets; apart from the Wayland socket's name.
+    pub session_name: String,
     pub display_handle: DisplayHandle,
 
     pub space: Space<Win>,
@@ -345,6 +348,7 @@ impl Server {
             space,
             loop_signal,
             socket_name,
+            session_name: String::new(),
 
             compositor_state,
             xdg_shell_state,

@@ -142,7 +142,7 @@ pub fn listen(state: &mut Server) {
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
         return tracing::warn!("dbus: no XDG_RUNTIME_DIR");
     };
-    let path = runtime.join(format!("vergence-dbus-{}", state.socket_name.to_string_lossy()));
+    let path = runtime.join(format!("vergence-dbus-{}", state.session_name));
     if crate::bus::socket_is_live(&path) {
         return tracing::warn!("dbus: {} belongs to a running server; no edge here", path.display());
     }

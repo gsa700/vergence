@@ -2080,8 +2080,8 @@ fn other_render_node(seat: &str, display: &std::path::Path) -> Option<smithay::b
 fn session_render_node(node: smithay::backend::drm::DrmNode) {
     let Some(path) = node.dev_path() else { return };
     tracing::info!("apps draw on {}", path.display());
-    // SAFETY: set while the session starts, as WAYLAND_DISPLAY and the bus's
-    // address are (main.rs, bus.rs), before any program is started.
+    // SAFETY: set while the session starts, as the bus's address is (bus.rs),
+    // before any program is started.
     unsafe { std::env::set_var(vergence_protocol::RENDER_NODE_ENV, &path) };
 }
 

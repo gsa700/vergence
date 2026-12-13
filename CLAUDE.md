@@ -66,7 +66,8 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
   only small letters, digits, space and `- = , . ;`. vctl refuses while the
   screen is locked.
 - The agent interface (`vagent --name Claude ...`, or `vergence-agent-mcp`)
-  needs `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY`; each app is asked of the
+  needs `XDG_RUNTIME_DIR` and `VERGENCE_BUS` (`vergence-bus-1`, the
+  session's, in that folder); each app is asked of the
   person in a server-drawn dialog. A text area's value in the tree is cut at
   512 characters: read the whole of it with `vagent read <client> <window>
   <node>`. Terminals: `vagent terminal open`, then `vagent type|key`.

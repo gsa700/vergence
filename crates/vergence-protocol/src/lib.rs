@@ -39,7 +39,9 @@ use bus::{ClientMsg, ServerMsg, VERSION};
 use wire::{FrameReader, WireError};
 
 /// The environment variable that names the bus socket, set by the server for
-/// everything it starts (like `WAYLAND_DISPLAY`).
+/// everything it starts. Our programs find the session by it alone: a
+/// Vergence session needs no Wayland (`WAYLAND_DISPLAY` is for programs of
+/// other desktops).
 pub const BUS_ENV: &str = "VERGENCE_BUS";
 
 /// The render node the server draws the screens with ("/dev/dri/renderD129"),
@@ -62,20 +64,24 @@ fn render_nodes_from(env: Option<&str>) -> Vec<u32> {
 /// The bus socket for a server whose Wayland socket is `wayland_name`:
 /// `$XDG_RUNTIME_DIR/vergence-bus-<wayland_name>`, so a nested server and the
 /// session's own never share one.
-pub fn bus_socket_for(runtime_dir: &std::path::Path, wayland_name: &str) -> PathBuf {
-    runtime_dir.join(format!("vergence-bus-{wayland_name}"))
+pub fn bus_socket_for(runtime_dir: &std::path::Path, session: &str) -> PathBuf {
+    runtime_dir.join(format!("vergence-bus-{session}"))
 }
 
-/// Where a client finds the bus: `$VERGENCE_BUS` if set (a path, or a name
-/// inside `$XDG_RUNTIME_DIR`), else derived from `$WAYLAND_DISPLAY`.
+/// The session's name from the bus's path (`.../vergence-bus-1` -> `1`),
+/// for what else is named by the session (Navigate's one-window socket).
+pub fn session_of(bus: &std::path::Path) -> Option<String> {
+    bus.file_name()?.to_str()?.strip_prefix("vergence-bus-").map(str::to_string)
+}
+
+/// Where a client finds the bus: `$VERGENCE_BUS` (a path, or a name inside
+/// `$XDG_RUNTIME_DIR`), and nothing else.
 pub fn socket_path() -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    if let Some(v) = std::env::var_os(BUS_ENV) {
-        let p = PathBuf::from(v);
-        return if p.is_absolute() { Some(p) } else { runtime.map(|r| r.join(p)) };
+    let p = PathBuf::from(std::env::var_os(BUS_ENV)?);
+    if p.is_absolute() {
+        return Some(p);
     }
-    let wayland = std::env::var("WAYLAND_DISPLAY").ok()?;
-    Some(bus_socket_for(&runtime?, &wayland))
+    Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(p))
 }
 
 #[derive(Debug)]
@@ -100,7 +106,7 @@ impl std::fmt::Display for ClientError {
             ClientError::Wire(e) => write!(f, "protocol: {e}"),
             ClientError::Refused(code, msg) => write!(f, "refused ({code:?}): {msg}"),
             ClientError::Unexpected(m) => write!(f, "unexpected reply {m:?}"),
-            ClientError::NoSocket => write!(f, "no bus: set {BUS_ENV} or WAYLAND_DISPLAY and XDG_RUNTIME_DIR"),
+            ClientError::NoSocket => write!(f, "no bus: set {BUS_ENV} (a path, or a name in XDG_RUNTIME_DIR)"),
             ClientError::NotSpoken(needs, speaks) => {
                 write!(f, "this needs bus version {needs}; the server speaks {speaks} (a newer Vergence has it)")
             }
@@ -315,5 +321,12 @@ mod tests {
         assert_eq!(v.len(), 8);
         assert_eq!(v.iter().filter(|n| **n == 129).count(), 1);
         assert_eq!(render_nodes_from(Some("nonsense")), (128..136).collect::<Vec<_>>());
+    }
+    #[test]
+    fn the_session_is_named_by_its_bus_not_by_wayland() {
+        let bus = bus_socket_for(std::path::Path::new("/run/user/1000"), "2");
+        assert_eq!(bus, PathBuf::from("/run/user/1000/vergence-bus-2"));
+        assert_eq!(session_of(&bus).as_deref(), Some("2"));
+        assert_eq!(session_of(std::path::Path::new("/tmp/other")), None);
     }
 }

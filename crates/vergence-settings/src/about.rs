@@ -157,9 +157,10 @@ impl App {
     /// The summary's lines, name and value, as shown and as copied.
     fn summary(&self) -> Vec<(&'static str, String)> {
         let f = facts();
-        let session = match (std::env::var("VERGENCE_BUS"), std::env::var("WAYLAND_DISPLAY")) {
-            (Ok(_), Ok(w)) => format!("Vergence on {w}"),
-            (_, Ok(w)) => format!("another Wayland desktop ({w})"),
+        let bus = vergence_protocol::socket_path();
+        let session = match (bus.as_deref().and_then(vergence_protocol::session_of), std::env::var("WAYLAND_DISPLAY")) {
+            (Some(n), _) => format!("Vergence, session {n}"),
+            (None, Ok(w)) => format!("another Wayland desktop ({w})"),
             _ => "an X11 desktop".to_string(),
         };
         let mut v = vec![

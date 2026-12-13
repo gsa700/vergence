@@ -4174,8 +4174,11 @@ mod handoff {
     fn path() -> Option<std::path::PathBuf> {
         let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
         // One a session: a headless test session beside the real one has its own.
-        let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default().replace('/', "_");
-        Some(std::path::Path::new(&dir).join(format!("vergence-navigate-{display}.sock")))
+        let session = vergence_protocol::socket_path()
+            .and_then(|b| vergence_protocol::session_of(&b))
+            .unwrap_or_default()
+            .replace('/', "_");
+        Some(std::path::Path::new(&dir).join(format!("vergence-navigate-{session}.sock")))
     }
 
     /// The addresses handed to the running Navigate; false if none is listening.

@@ -24,7 +24,7 @@
 //                                          Down, Left, Right, Home, End, ctrl+c, ...
 //
 // --name N says who the agent is (default "vagent"). Finds the bus from
-// $VERGENCE_BUS, else $WAYLAND_DISPLAY in $XDG_RUNTIME_DIR.
+// $VERGENCE_BUS (a path, or a name in $XDG_RUNTIME_DIR).
 
 use vergence_protocol::{
     Client,
