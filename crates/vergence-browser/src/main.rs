@@ -420,6 +420,8 @@ struct Navigate {
     hints: Hints,
     /// Each site's zoom, and whether zooming grows the text alone.
     zooms: Zooms,
+    /// A trackpad's pinch: its scale when it last took the page a zoom step.
+    pinch: Option<f32>,
     /// The start page's list of every watch is open.
     /// The watched pages' pictures as last read from the service's files,
     /// each with its file's time (read again when the file is newer).
@@ -499,6 +501,7 @@ impl Navigate {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| Zooms::parse(&t))
                 .unwrap_or_default(),
+            pinch: None,
             renaming: None,
             to_rename: false,
             trail_query: String::new(),
@@ -934,6 +937,22 @@ impl Navigate {
         if let Some(w) = &l.settings {
             w.wake();
         }
+    }
+
+    /// A step of a trackpad's pinch: the front page goes a zoom step each
+    /// time the fingers have spread or closed far enough since the last.
+    fn pinch(&mut self, scale: f32, phase: vergence_ui::GesturePhase) -> bool {
+        match phase {
+            vergence_ui::GesturePhase::Begin => self.pinch = Some(scale),
+            vergence_ui::GesturePhase::Update => {
+                let Some(from) = self.pinch else { return false };
+                let Some(up) = vergence_browser::pinch_step(from, scale) else { return false };
+                self.pinch = Some(scale);
+                self.zoom_front(Some(up));
+            }
+            _ => self.pinch = None,
+        }
+        true
     }
 
     /// The front page zoomed a step in or out, or (None) back to its size;
@@ -3443,6 +3462,19 @@ impl Program for Navigate {
     }
 
     /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
+    /// A trackpad's pinch zooms the front page by Ctrl+plus's and
+    /// Ctrl+minus's steps, kept for its site as they are.
+    /// (Over the toolbar; over the page the web service passes it on, and
+    /// woken_pages does the same with it.)
+    fn input(&mut self, input: &Input, window: &mut Window) -> bool {
+        let Input::Pinch { scale, phase, .. } = input else { return false };
+        let changed = self.pinch(*scale, *phase);
+        if changed {
+            window.redraw();
+        }
+        changed
+    }
+
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
         if id == timer::DESKTOP {
             window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
@@ -3700,6 +3732,7 @@ impl Navigate {
         let mut flooded_downloads = false;
         let mut unload = Vec::new();
         let mut crashed = Vec::new();
+        let mut pinches = Vec::new();
         let mut to_start = Vec::new();
         let front = self.front;
         // The front tab's page refused for its certificate: its address shown.
@@ -3831,6 +3864,9 @@ impl Navigate {
                     }
                     WebEvent::OverMemory { .. } => tab.over_memory = true,
                     WebEvent::Painted { .. } => tab.arriving = None,
+                    // A pinch on the page, which the service passes on (the
+                    // engine takes none): Navigate zooms the page in front.
+                    WebEvent::Pinch { scale, phase, .. } if tab.id == front => pinches.push((scale as f32, phase)),
                     WebEvent::Picture { part, more, .. } => {
                         tab.picturing.extend_from_slice(&part);
                         if !more {
@@ -4008,6 +4044,9 @@ impl Navigate {
             }
         }
         self.read_watch_pictures();
+        for (scale, phase) in pinches {
+            self.pinch(scale, phase);
+        }
         for (id, memory) in crashed {
             self.unload_tab(id);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.id == front && t.unloaded.is_some()) {

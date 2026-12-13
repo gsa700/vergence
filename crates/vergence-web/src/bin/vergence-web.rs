@@ -39,7 +39,7 @@ use vergence_protocol::{
     bus::{ClientMsg, OutputInfo, ServerMsg, Topic},
     sock,
     web::{self, Keep, ListStatus, ProtectionState, Remembered, Security, WebEvent, WebRequest},
-    window::{WinEvent, WinRequest},
+    window::{GestureKind, WinEvent, WinRequest},
     wire::FrameReader,
 };
 use vergence_web::{
@@ -2084,6 +2084,13 @@ impl Service {
                     _ => {}
                 }
                 let Some(v) = self.views.get_mut(&window) else { return };
+                // A pinch on the page: WebKit takes none from us, so its
+                // program has it, to zoom the page with.
+                if let WinEvent::Gesture { kind: GestureKind::Pinch, phase, x, y, scale, .. } = ev {
+                    let (program, view) = (v.program, v.number);
+                    self.send(program, &WebEvent::Pinch { view, x, y, scale, phase });
+                    return;
+                }
                 // The page has the keyboard: its program's own fields let go.
                 let keys_in = matches!(ev, WinEvent::KeyboardEnter { .. }).then_some((v.program, v.number));
                 if !handle_event(&self.server, window, &mut v.web, ev) {
@@ -2665,7 +2672,8 @@ fn window_of_event(ev: &WinEvent) -> Option<u32> {
         | WinEvent::PointerAxis { window, .. }
         | WinEvent::KeyboardEnter { window, .. }
         | WinEvent::KeyboardLeave { window, .. }
-        | WinEvent::Key { window, .. } => *window,
+        | WinEvent::Key { window, .. }
+        | WinEvent::Gesture { window, .. } => *window,
         _ => return None,
     })
 }

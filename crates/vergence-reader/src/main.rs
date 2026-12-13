@@ -115,6 +115,9 @@ struct Viewer {
     prefs_open: Rc<Cell<bool>>,
     /// Ctrl held (the wheel zooms then; scroll events carry no keys).
     ctrl: bool,
+    /// A trackpad's pinch on the pages: its scale at the last step (the page
+    /// zooms by the change from it).
+    pinch: Option<f32>,
     /// The status line's page number while it is being typed.
     page_field: Option<String>,
     /// Text to put on the clipboard (the window does it in update).
@@ -203,6 +206,7 @@ impl Viewer {
             drag: None,
             prefs_open: Rc::new(Cell::new(false)),
             ctrl: false,
+            pinch: None,
             page_field: None,
             copy_out: None,
             saved_place: None,

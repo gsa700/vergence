@@ -291,6 +291,9 @@ fn main() {
                     }
                     WebEvent::KeysIn { view } => format!("keys {view}"),
                     WebEvent::Painted { view } => format!("painted {view}"),
+                    WebEvent::Pinch { view, x, y, scale, phase } => {
+                        format!("pinch {view} {phase:?} scale {scale:.2} at {x:.0},{y:.0}")
+                    }
                     WebEvent::OverMemory { view } => format!("over memory {view}"),
                     WebEvent::Picture { view, part, more } => {
                         format!("picture {view}: {} bytes{}", part.len(), if more { ", more" } else { "" })

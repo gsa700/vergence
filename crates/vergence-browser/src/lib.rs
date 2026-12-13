@@ -393,6 +393,25 @@ pub fn zoom_step(level: f64, up: bool) -> f64 {
     next.unwrap_or(level)
 }
 
+/// How far the fingers of a pinch spread (or close) for the page to go a
+/// zoom step: the page is laid out again at each level, so a pinch goes by
+/// steps, not freely.
+pub const PINCH_STEP: f32 = 1.2;
+
+/// A pinch's step: `scale` against its scale at the last step taken, in
+/// (`Some(true)`), out, or not yet.
+pub fn pinch_step(from: f32, scale: f32) -> Option<bool> {
+    if from <= 0.0 || scale <= 0.0 {
+        None
+    } else if scale / from >= PINCH_STEP {
+        Some(true)
+    } else if from / scale >= PINCH_STEP {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Each site's zoom, and whether zooming grows the text alone: kept for the
 /// next start, a site at its own size not kept.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -607,6 +626,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_pinch_goes_a_step_each_fifth_wider_or_narrower() {
+        assert_eq!(pinch_step(1.0, 1.1), None, "too little yet");
+        assert_eq!(pinch_step(1.0, 1.2), Some(true));
+        assert_eq!(pinch_step(1.2, 1.3), None, "from the last step taken, not the start");
+        assert_eq!(pinch_step(1.0, 0.8), Some(false));
+        assert_eq!(pinch_step(1.0, 0.9), None);
+        assert_eq!(pinch_step(0.0, 1.0), None);
+    }
 
     #[test]
     fn zoom_steps_and_sites_kept() {
