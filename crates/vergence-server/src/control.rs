@@ -725,13 +725,22 @@ impl Server {
             // compared with the view's whole picture, which is saved as
             // remote-ID.png.
             "record" => {
-                let usage = "record [status | start screen NAME | start area X Y W H (then: compatible, no-pointer) | stop]";
+                let usage = "record [status | start screen NAME | start area X Y W H (then: compatible, no-pointer, sound=computer|microphone|both) | stop]";
                 let formats = if args.contains(&"compatible") {
                     vergence_record::proto::Formats::Compatible
                 } else {
                     vergence_record::proto::Formats::Best
                 };
                 let pointer = !args.contains(&"no-pointer");
+                let sound = {
+                    use vergence_record::proto::Sound;
+                    match args.iter().find_map(|a| a.strip_prefix("sound=")) {
+                        Some("computer") => Sound::Computer,
+                        Some("microphone") => Sound::Microphone,
+                        Some("both") => Sound::Both,
+                        _ => Sound::None,
+                    }
+                };
                 let num = |i: usize| args.get(i).and_then(|v| v.parse::<i32>().ok());
                 let what = match (args.first().copied(), args.get(1).copied()) {
                     (None | Some("status"), _) => return self.record_status(),
@@ -748,7 +757,7 @@ impl Server {
                     },
                     _ => return usage.into(),
                 };
-                match self.record_start(what, formats, vergence_record::proto::Sound::None, pointer) {
+                match self.record_start(what, formats, sound, pointer) {
                     Ok(line) => line,
                     Err(e) => format!("record: {e}"),
                 }

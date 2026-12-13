@@ -84,6 +84,9 @@ pub struct Rec {
     stopping: bool,
     /// Why it stopped, when it stopped by itself.
     why: Option<String>,
+    /// What the helper said this system lacks (the sound, before Ready):
+    /// the recording goes on without it.
+    missing: Vec<String>,
 }
 
 /// The recording's state in the server.
@@ -422,6 +425,7 @@ impl Server {
             file: path,
             stopping: false,
             why: None,
+            missing: Vec::new(),
         });
         self.record_tile();
         Ok(format!("recording {serial}: {source} {}x{}", part.2, part.3))
@@ -540,6 +544,10 @@ impl Server {
                 // Times count from here: the first picture is at the start.
                 rec.started = Instant::now();
                 rec.ready = Some((encoder, codec, hardware, extension));
+                if !rec.missing.is_empty() {
+                    let what = rec.missing.join(" and no ");
+                    self.record_notice("Recording without sound", format!("This system has no {what}."));
+                }
                 self.record_tile();
             }
             Heard::Told(_, Told::Taken { slot }) => {
@@ -572,10 +580,16 @@ impl Server {
                 self.recording.last = line;
                 self.record_end();
             }
+            // Before Ready: it records without that part (the sound); with
+            // no Ready after, the helper goes and the recording fails (Gone).
             Heard::Told(_, Told::Missing(what)) => {
-                let line = format!("failed: this system has no {what}");
-                tracing::warn!("recording {serial}: {line}");
-                self.record_fail(line);
+                tracing::warn!("recording {serial}: going on without {what}");
+                rec.missing.push(what);
+                if rec.ready.is_some() {
+                    let what = rec.missing.join(" and no ");
+                    self.record_notice("Recording without sound", format!("This system has no {what}."));
+                    self.record_tile();
+                }
             }
             Heard::Told(_, Told::Failed(why)) => {
                 let line = format!("failed: {why}");
@@ -586,6 +600,8 @@ impl Server {
                 // Gone without saying the file is whole: it is not kept.
                 let line = if rec.stopping && rec.ready.is_none() {
                     "given up before it began".to_string()
+                } else if rec.ready.is_none() && !rec.missing.is_empty() {
+                    format!("failed: this system has no {}", rec.missing.join(" and no "))
                 } else {
                     "failed: the recording helper ended".to_string()
                 };
@@ -666,16 +682,18 @@ impl Server {
     /// `vctl record status`: what runs, or how the last one ended.
     pub fn record_status(&self) -> String {
         match &self.recording.now {
-            Some(r) => format!(
-                "recording {}: {} {}x{}{}, {:.1} s{}",
-                r.serial,
-                r.source,
-                r.part.2,
-                r.part.3,
-                r.ready.as_ref().map(|(e, c, _, x)| format!(" {c} by {e} (.{x})")).unwrap_or(" (starting)".into()),
-                r.started.elapsed().as_secs_f64(),
-                if r.stopping { ", stopping" } else { "" }
-            ),
+            Some(r) => {
+                format!(
+                    "recording {}: {} {}x{}{}, {:.1} s{}",
+                    r.serial,
+                    r.source,
+                    r.part.2,
+                    r.part.3,
+                    r.ready.as_ref().map(|(e, c, _, x)| format!(" {c} by {e} (.{x})")).unwrap_or(" (starting)".into()),
+                    r.started.elapsed().as_secs_f64(),
+                    if r.stopping { ", stopping" } else { "" }
+                ) + &if r.missing.is_empty() { String::new() } else { format!(", without: {}", r.missing.join(", ")) }
+            }
             None if self.recording.last.is_empty() => "not recording".into(),
             None => format!("not recording; last: {}", self.recording.last),
         }
@@ -715,7 +733,12 @@ impl Server {
                     ("Screen".into(), rec.source.clone()),
                     ("Size".into(), format!("{} x {}", rec.part.2, rec.part.3)),
                     ("Format".into(), how),
-                ],
+                ]
+                .into_iter()
+                .chain(
+                    (!rec.missing.is_empty()).then(|| ("Without".into(), format!("no {}", rec.missing.join(", no ")))),
+                )
+                .collect(),
                 chart: Vec::new(),
                 controls: if rec.stopping {
                     Vec::new()

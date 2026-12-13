@@ -52,12 +52,13 @@ scenario() {
         cp "$OUT/discover.txt" "$OUT/discover-screen.txt"
     fi
     # A part of the screen: its pixels, even sides.
-    out=$(vctl record start area 101 51 401 301)
+    out=$(vctl record start area 101 51 401 301 sound=both)
     echo "  .. $out"
     check "$(yes_if "echo '$out' | grep -q 'MEM-1 400x300'")" "a part of the screen, with even sides"
     j=0
     while ! vctl record | grep -q ' by ' && vctl record | grep -q '^recording' && [ $j -lt 30 ]; do sleep 0.2; j=$((j + 1)); done
     check "$(yes_if "vctl record start screen MEM-1 | grep -q 'already recording'")" "one recording at a time"
+    check "$(yes_if "! vctl record | grep -q 'without'")" "with sound (the helper's test tones)"
     move Recorded 150 80
     sleep 1
     # Locking stops it, the file kept; nothing of the lock goes in.
@@ -69,6 +70,11 @@ scenario() {
     check "$(yes_if "echo '$locked' | grep -q 'last: saved.*stopped: the screen locked'")" "the lock stopped it, the file kept"
     check "$(yes_if "vctl record start screen MEM-1 | grep -q 'locked'")" "no recording starts while locked"
     vctl lock test-unlock >/dev/null
+    if command -v gst-discoverer-1.0 >/dev/null; then
+        part=$(ls -t "$vids"/*/'Screen Recording '*.mp4 "$vids"/*/'Screen Recording '*.webm 2>/dev/null | head -1)
+        gst-discoverer-1.0 "$part" > "$OUT/discover-part.txt" 2>&1
+        check "$(yes_if "grep -qi 'width: 400' '$OUT/discover-part.txt' && grep -qi 'audio' '$OUT/discover-part.txt'")" "the part: 400 wide, with its sound"
+    fi
     n=$(ls "$vids"/*/ | grep -cE '\.(mp4|webm)$')
     check "$(yes_if "[ '$n' -eq 2 ]")" "two recordings saved ($n)"
 }
