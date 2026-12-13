@@ -5,7 +5,7 @@
 # Checks only that each window opens by its title; the pictures are the
 # sheet's.
 scenario() {
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     node() { vctl tree "$1" | grep -F "$2" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }

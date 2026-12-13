@@ -6,7 +6,7 @@
 scenario() {
     zsh=$(command -v zsh) || { echo "  ok   skipped: no zsh on this machine"; return 0; }
     headless "1920x1080 531x299@60" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     # A still cursor, so pictures of the terminal compare; the settings put
     # back as they were at the end (the profile is shared, and a second
     # [terminal] table makes the file unreadable for the scenarios after).

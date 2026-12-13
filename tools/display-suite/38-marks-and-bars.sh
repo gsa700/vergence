@@ -8,12 +8,12 @@ scenario() {
     command -v python3 >/dev/null || { echo "  ok   skipped: no python3 on this machine"; return 0; }
     region() { python3 "$ROOT/tools/display-suite/region.py" "$@"; }
     more() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
-    port=47543
+    port=$(free_port)
     WAV_SECONDS=12 python3 "$ROOT/tools/display-suite/subsonic-standin.py" $port good > "$OUT/standin.log" 2>&1 &
     SRV=$!
     sleep 0.5
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $SRV 2>/dev/null; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/albumwall" "$home/.cache/vergence/albumwall"
     # A still cursor in the terminal; the settings put back at the end (34's note).
     cfg=$home/.config/vergence/desktop.toml

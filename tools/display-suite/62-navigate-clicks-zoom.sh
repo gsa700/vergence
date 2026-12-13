@@ -12,7 +12,7 @@ scenario() {
     fi
     check "$(yes_if "grep -q '^MimeType=.*x-scheme-handler/https' '$ROOT/data/applications/vergence-browser.desktop'")" \
         "Navigate's entry names the web's types (offered in Default apps)"
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     state=$home/.local/state/vergence
     rm -f "$state/navigate-tabs" "$state/navigate-zoom"
     site=$OUT/site

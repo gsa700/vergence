@@ -8,7 +8,7 @@ scenario() {
     headless "1920x1080 531x299@60" || return 1
     # Terminal reopens the tabs of the windows it last had: none, so the
     # count is this scenario's.
-    rm -f "$HOME/.cache/vergence-headless/home/.local/state/vergence/terminal-windows"
+    rm -f "$HEADLESS_HOME/.local/state/vergence/terminal-windows"
     vctl spawn "$TARGET/vergence-term" >/dev/null
     term_line() { vctl windows | grep '"vergence-term"' | head -1; }
     i=0; while [ -z "$(term_line)" ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done

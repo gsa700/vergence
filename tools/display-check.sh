@@ -46,13 +46,14 @@ if [ -n "$headless" ]; then
     "$root/tools/vergence-headless" stop >/dev/null 2>&1
     VERGENCE_SERVER=$target/release/vergence-server "$root/tools/vergence-headless" start --screen "$headless" || exit 2
     eval "$("$root/tools/vergence-headless" env)"
-    SHOTS_DIR=$HOME/.cache/vergence-headless/home/.cache/vergence-lab/shots
+    # The session's own folder: the suite gives each of its workers one.
+    SHOTS_DIR=${VERGENCE_HEADLESS_DIR:-$HOME/.cache/vergence-headless}/home/.cache/vergence-lab/shots
     trap '"$root/tools/vergence-headless" stop >/dev/null' EXIT
 fi
 
 # Where the server writes its shots: its HOME's (a headless session has its own).
 shots=${SHOTS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/vergence-lab/shots}
-out=${XDG_CACHE_HOME:-$HOME/.cache}/vergence-lab/display-check/$(date +%Y%m%d-%H%M%S)
+out=${XDG_CACHE_HOME:-$HOME/.cache}/vergence-lab/display-check/$(date +%Y%m%d-%H%M%S)-$$
 mkdir -p "$out"
 report=$out/report.txt
 : >"$report"
@@ -67,7 +68,10 @@ pattern_line() {
     vctl windows | grep '"Test pattern" "vergence-testpattern"' | head -1
 }
 
-pkill -f "$pattern" 2>/dev/null
+# A pattern left open in a running session, closed first. Not with
+# --headless: that session is new and stops at the end, and a pkill by name
+# would reach the patterns of other sessions (the suite runs several at once).
+[ -n "$headless" ] || pkill -f "$pattern" 2>/dev/null
 vctl spawn "$pattern --size 320 200" >/dev/null
 i=0
 while [ -z "$(pattern_line)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -129,7 +133,7 @@ EOF
 done
 
 vctl scale "$screen" reset >/dev/null
-pkill -f "$pattern" 2>/dev/null
+[ -n "$headless" ] || pkill -f "$pattern" 2>/dev/null
 grep -E '^(==|FAIL)' "$report"
 echo "$checked shots checked, $failed with failures; shots and report in $out"
 [ $failed -eq 0 ]

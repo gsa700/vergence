@@ -3,7 +3,7 @@
 # headless session of its own (tools/vergence-headless, never the session on
 # the monitors), one line a rule with its number.
 #
-#   sh tools/app-check.sh [app...]        # e.g. vergence-calc; none: every app
+#   sh tools/app-check.sh [-j N] [app...]   # e.g. vergence-calc; none: every app
 #
 # The rules checked so far (the others are still a person's to look at):
 #   APP-1   the window comes back where it was
@@ -21,13 +21,23 @@
 # A line is PASS, FAIL or NOTE (something to look at that is not a failure by
 # itself: a name used twice may be two buttons that do the same thing). Ends
 # with a table; exits 1 if any rule failed. Logs go to
-# ~/.cache/vergence-lab/app-check/<time>/. Never run beside the display suite
-# or another headless test: they share the headless session.
+# ~/.cache/vergence-lab/app-check/<time>/.
+#
+# -j N (or VERGENCE_CHECK_JOBS): N apps at once, each worker's sessions in a
+# folder of its own (~/.cache/vergence-headless-cK, VERGENCE_HEADLESS_DIR),
+# so it can run beside the display suite, whose workers use -wK. With one
+# (the default), the apps one by one in ~/.cache/vergence-headless, which
+# no other headless test may use meanwhile.
 #
 # TARGET names where the programs are, if not target-check/release (built
 # there otherwise: the server and every app).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+JOBS=${VERGENCE_CHECK_JOBS:-1}
+if [ "${1:-}" = -j ]; then
+    JOBS=${2:?usage: app-check.sh [-j N] [app...]}
+    shift 2
+fi
 APPS="vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks
 vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-player"
 [ $# -gt 0 ] && APPS="$*"
@@ -40,7 +50,7 @@ RUN=$HOME/.cache/vergence-lab/app-check/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$RUN"
 : > "$RUN/started"
 . "$ROOT/tools/display-suite/lib.sh"
-home=$HOME/.cache/vergence-headless/home
+home=$HEADLESS_HOME
 
 # How many wakeups in ten seconds left alone still count as idle: a stray
 # one or two, not a timer (one every two seconds is five).
@@ -53,7 +63,7 @@ LIVE_WHILE_SEEN="vergence-hw vergence-disks"
 # said <rule> <PASS|FAIL|NOTE> <words>: the line, and the table's cell.
 said() {
     printf '  %-7s %-4s %s\n' "$1" "$2" "$3"
-    echo "$app $1 $2" >> "$RUN/cells"
+    echo "$app $1 $2" >> "$RUN/$app.cells"
 }
 
 app_line() { vctl windows | grep "\"$app\"" | head -1; }
@@ -233,9 +243,11 @@ check_running() {
     fi
 
     # APP-20: what it made in the home folder, anyone else's to read or not.
+    # (Paths in the home, so the home's own folder is never what matches.)
     find "$home" -type f -newer "$marker" -perm /077 2>/dev/null \
-        | grep -v -e '/\.cache/vergence-lab/' -e '/\.cache/vergence-headless/' -e '/\.cache/mesa' -e '/\.cache/fontconfig' \
-        | sed "s|^$home/||" > "$RUN/$app.open-files"
+        | sed "s|^$home/||" \
+        | grep -v -e '^\.cache/vergence-lab/' -e '^\.cache/vergence-headless/' -e '^\.cache/mesa' -e '^\.cache/fontconfig' \
+        > "$RUN/$app.open-files"
     n=$(wc -l < "$RUN/$app.open-files")
     if [ "$n" = 0 ]; then
         said APP-20 PASS "nothing it made can be read by others"
@@ -250,7 +262,18 @@ check_running() {
 echo "the apps' code (tools/app-check-source.py):"
 python3 "$ROOT/tools/app-check-source.py" --cells "$RUN/cells" $APPS 2>&1 | tee "$RUN/source.txt" | grep -E ' (FAIL|NOTE) |^==|failed$|matching nothing|^  line'
 echo
-for app in $APPS; do
+
+# One app, its sessions in folder $2: its lines on stdout, its cells in
+# $RUN/<app>.cells.
+check_app() {
+    app=$1
+    HEADLESS=$2
+    HEADLESS_HOME=$2/home
+    home=$HEADLESS_HOME
+    VERGENCE_HEADLESS_DIR=$2
+    VERGENCE_MONITORLESS_DIR=$2/monitorless
+    export VERGENCE_HEADLESS_DIR VERGENCE_MONITORLESS_DIR
+    : > "$RUN/$app.cells"
     echo "$app"
     check_static
     if [ -x "$TARGET/$app" ]; then
@@ -258,8 +281,39 @@ for app in $APPS; do
     else
         said run FAIL "not built ($TARGET/$app)"
     fi
-done 2>&1 | tee "$RUN/log.txt"
-"$ROOT/tools/vergence-headless" stop >/dev/null 2>&1
+    "$ROOT/tools/vergence-headless" stop >/dev/null 2>&1
+}
+
+# A worker: the apps not yet taken (a folder made in $RUN/.claimed takes
+# one), each in its own subshell, its lines kept in $RUN/<app>.lines.
+worker() {
+    for a in $APPS; do
+        mkdir "$RUN/.claimed/$a" 2>/dev/null || continue
+        (check_app "$a" "$1") > "$RUN/$a.lines" 2>&1
+        [ "$JOBS" -gt 1 ] && echo "  ($a checked)" >&2
+    done
+}
+
+mkdir -p "$RUN/.claimed"
+if [ "$JOBS" -le 1 ]; then
+    HOMES=$HEADLESS_HOME
+    for a in $APPS; do
+        mkdir "$RUN/.claimed/$a"
+        (check_app "$a" "$HEADLESS") 2>&1 | tee "$RUN/$a.lines"
+    done
+else
+    HOMES=
+    k=1
+    while [ $k -le "$JOBS" ]; do
+        HOMES="$HOMES $HOME/.cache/vergence-headless-c$k/home"
+        worker "$HOME/.cache/vergence-headless-c$k" &
+        k=$((k + 1))
+    done
+    wait
+    for a in $APPS; do cat "$RUN/$a.lines"; done
+fi
+for a in $APPS; do cat "$RUN/$a.lines"; done > "$RUN/log.txt"
+for a in $APPS; do cat "$RUN/$a.cells" 2>/dev/null; done >> "$RUN/cells"
 
 # APP-20 again, over everything Vergence keeps in the test home (an app
 # checked above is only seen writing what it wrote while it was checked):
@@ -267,9 +321,16 @@ done 2>&1 | tee "$RUN/log.txt"
 # during this run are to be traced and fixed; older ones were left by an
 # earlier run or an older build and are listed apart (a fixed app rewrites
 # its file owner-only the next time it saves it).
-kept="$home/.config/vergence $home/.local/state/vergence $home/.local/share/vergence"
-find $kept -type f -perm /077 -newer "$RUN/started" 2>/dev/null | sed "s|^$home/||" > "$RUN/open-files"
-find $kept -type f -perm /077 ! -newer "$RUN/started" 2>/dev/null | sed "s|^$home/||" > "$RUN/open-files-older"
+# (Every worker's home: paths shown in the home, whichever it is.)
+: > "$RUN/open-files"
+: > "$RUN/open-files-older"
+for home in $HOMES; do
+    kept="$home/.config/vergence $home/.local/state/vergence $home/.local/share/vergence"
+    find $kept -type f -perm /077 -newer "$RUN/started" 2>/dev/null | sed "s|^$home/||" >> "$RUN/open-files"
+    find $kept -type f -perm /077 ! -newer "$RUN/started" 2>/dev/null | sed "s|^$home/||" >> "$RUN/open-files-older"
+done
+sort -u -o "$RUN/open-files" "$RUN/open-files"
+sort -u -o "$RUN/open-files-older" "$RUN/open-files-older"
 {
     if [ -s "$RUN/open-files" ]; then
         echo

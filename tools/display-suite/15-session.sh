@@ -5,7 +5,7 @@
 # it, scrolled; Settings > Session shows its rows.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    state=$HOME/.cache/vergence-headless/home/.local/state/vergence
+    state=$HEADLESS_HOME/.local/state/vergence
     rm -f "$state/reader-session" "$state/reader-places" "$state/settings-page"
     doc=$ROOT/docs/Vergence-Whitepaper.pdf
     pid_of() { vctl windows | grep "\"$1\"" | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/'; }

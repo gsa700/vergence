@@ -7,7 +7,7 @@
 # grip in the middle of the line) and split-pulled.png.
 scenario() {
     headless "1920x1080 531x299@60" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     loop=$home/vg-cols.sh
     printf '%s\n' 'while :; do printf "\033]0;cols %s\007" "$(stty size | cut -d" " -f2)"; sleep 0.2; done' > "$loop"
     vctl spawn "$TARGET/vergence-term -e sh $loop" >/dev/null

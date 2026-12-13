@@ -6,7 +6,7 @@
 # Return runs it, which writes a file.
 scenario() {
     headless "1920x1080 531x299@60" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rc=$home/vg-primary-rc
     files=$OUT/files
     rm -rf "$files" "$OUT/pasted.txt"

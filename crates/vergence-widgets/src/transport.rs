@@ -38,6 +38,10 @@ pub enum Mark {
     Forward(u8),
     /// Subtitles: a caption's box with words in it.
     Subtitles,
+    /// A step back, and on, through a set (a viewer's pictures): a
+    /// chevron.
+    StepBack,
+    StepOn,
 }
 
 impl From<Glyph> for Mark {
@@ -114,6 +118,12 @@ fn draw(scene: &mut Scene, mark: Mark, r: Rect, ink: Color) {
                 let (dx, dy) = (d.cos(), d.sin());
                 scene.line(tip, Point::new(tip.x - mirror * 3.6 * dx, tip.y - 3.6 * dy), 1.6, ink);
             }
+        }
+        Mark::StepBack | Mark::StepOn => {
+            // Two strokes meeting at the chevron's point.
+            let (point, open) = if mark == Mark::StepBack { (4.6, 9.4) } else { (9.4, 4.6) };
+            scene.line(at(open, 1.0), at(point, 6.0), 2.0, ink);
+            scene.line(at(point, 6.0), at(open, 11.0), 2.0, ink);
         }
         Mark::Subtitles => {
             scene.stroke(Rect::new(x0, y0 + 0.5, 14.0, 11.0), 2.4, 1.6, ink);

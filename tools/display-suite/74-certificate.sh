@@ -9,7 +9,7 @@ scenario() {
         return
     fi
     command -v openssl >/dev/null && command -v python3 >/dev/null || { echo "  skip openssl or python3 missing"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     kept=$home/.local/share/vergence/web/certificates
     rm -f "$kept" "$home/.local/state/vergence/navigate-tabs"
     site=$OUT/site
@@ -42,7 +42,7 @@ PY
         [ -n "$pid" ] && kill "$pid" 2>/dev/null
         i=0; while [ -n "$(nav_line)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
         # The service gone too (its linger), so the next start is a new one.
-        i=0; while pgrep -f "$TARGET/vergence-web\$" >/dev/null && [ $i -lt 60 ]; do sleep 0.1; i=$((i + 1)); done
+        i=0; while spgrep -f "$TARGET/vergence-web\$" >/dev/null && [ $i -lt 60 ]; do sleep 0.1; i=$((i + 1)); done
     }
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill "$server"; return; }

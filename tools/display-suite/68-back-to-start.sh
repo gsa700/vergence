@@ -8,7 +8,7 @@ scenario() {
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
-    rm -f "$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-tabs"
+    rm -f "$HEADLESS_HOME/.local/state/vergence/navigate-tabs"
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     w() { nav_line | cut -d' ' -f1; }
     tree() { vctl tree | sed -n '/vergence-browser/,$p'; }

@@ -15,7 +15,7 @@ scenario() {
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    rm -f "$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-tabs"
+    rm -f "$HEADLESS_HOME/.local/state/vergence/navigate-tabs"
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser file://$web/page.html" >/dev/null
     check "$(yes_if 'titled "web suite — Navigate"')" "the first Navigate, its page in front ($(nav_title))"
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser $web/asks.html" >/dev/null

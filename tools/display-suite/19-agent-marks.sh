@@ -7,7 +7,7 @@
 # twice in the person's tab takes its mark away. The shots are for the eye.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     mkdir -p "$home/.config/vergence"
     printf '[agents]\nenabled = true\n' > "$home/.config/vergence/desktop.toml"
     rm -f "$home/.local/state/vergence/agents.tsv"

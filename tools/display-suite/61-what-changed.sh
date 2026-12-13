@@ -11,7 +11,7 @@ scenario() {
         return
     fi
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.local/share/vergence/web/watches" "$home/.local/share/vergence/web/trails" \
         "$home/.local/share/vergence/web/watch-pictures" \
         "$home/.local/state/vergence/navigate-tabs"
@@ -109,7 +109,7 @@ print(sum(1 for p in px if p[2] > p[0] + 10 and p[0] > 200))" 2>/dev/null)
     # The watched pages are listed whenever the part is open.
     check "$(yes_if 'has "choice \"How often Suite Shop"')" "the list: how often each is read"
     # The whole part folds away, and that is kept; Show brings it back.
-    prefs=$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-prefs
+    prefs=$HEADLESS_HOME/.local/state/vergence/navigate-prefs
     vctl act "$(w)" "$(node 'button "Hide What changed"')" press >/dev/null
     check "$(yes_if 'gone "choice \"How often Suite Shop"')" "Hide: What changed folded away"
     check "$(yes_if "grep -q '^start-hide changes' '$prefs'")" "and kept so"
