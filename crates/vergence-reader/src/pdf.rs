@@ -647,8 +647,13 @@ impl Layout {
             Mode::Width => room.0 / self.widest(),
             Mode::Page => {
                 let rows = self.rows();
-                let row = &rows[self.row_of(self.current(r).min(self.pages.len() - 1)).min(rows.len() - 1)];
-                let (w, h) = self.row_size(row);
+                let (w, h) = if self.view == View::Two {
+                    // Two pages: a whole spread, the cover's row too (it
+                    // is a book's), so no row is wider than the window.
+                    (self.widest(), rows.iter().map(|row| self.row_size(row).1).fold(1.0, f32::max))
+                } else {
+                    self.row_size(&rows[self.row_of(self.current(r).min(self.pages.len() - 1)).min(rows.len() - 1)])
+                };
                 (room.0 / w).min(room.1 / h)
             }
             Mode::Zoom(z) => z,
@@ -1567,6 +1572,23 @@ mod tests {
         assert!((d.zoom(r) - (1300.0 - 2.0 * MARGIN) / (2.0 * LETTER.0 + GAP)).abs() < 1e-4);
         d.go_to(4, r);
         assert_eq!(d.current(r), 3, "the row's first page");
+    }
+
+    #[test]
+    fn two_pages_whole_fits_a_spread_even_at_the_cover() {
+        let mut d = Layout::sized(vec![LETTER; 5]);
+        let r = Rect::new(0.0, 0.0, 1300.0, 900.0);
+        d.set_view(View::Two, r);
+        d.set_mode(Mode::Page, None, r);
+        d.go_to(0, r);
+        let room = (r.w - 2.0 * MARGIN, r.h - 2.0 * MARGIN);
+        let z = d.zoom(r);
+        for row in d.rows() {
+            let (w, h) = d.row_size(&row);
+            assert!(w * z <= room.0 + 1e-3 && h * z <= room.1 + 1e-3, "row {row:?} fits at the cover's zoom");
+        }
+        d.go_to(2, r);
+        assert!((d.zoom(r) - z).abs() < 1e-4, "the same zoom at a spread as at the cover");
     }
 
     #[test]
