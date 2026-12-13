@@ -14,7 +14,8 @@ scenario() {
     prefs=$state/navigate-prefs
     site=$OUT/site
     mkdir -p "$(dirname "$marks")" "$state" "$site"
-    rm -f "$state/navigate-tabs" "$home/.local/share/vergence/web/trails"
+    # The hints as on a first start (58 leaves them used up): the arrow shows.
+    rm -f "$state/navigate-tabs" "$state/navigate-hints" "$home/.local/share/vergence/web/trails"
     # Four pages, a bookmark for each: opened from the start page, each is
     # an errand of its own, so a trail of its own.
     {
