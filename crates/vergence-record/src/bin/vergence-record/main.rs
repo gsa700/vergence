@@ -420,6 +420,33 @@ fn exists(gst: &Gst, name: &str) -> bool {
     !e.is_null()
 }
 
+/// Why no way works for this size, truthfully: none installed; or some
+/// installed that refuse this many pixels (they work at a small size); or
+/// some installed that start at no size (a driver that is not there).
+fn why_none(gst: &Gst, more: &More, formats: Formats, width: u32, height: u32) -> String {
+    let mut installed: Vec<Way> = ways(formats).into_iter().filter(|w| exists(gst, &w.encoder)).collect();
+    installed.dedup_by(|a, b| a.encoder == b.encoder);
+    let small = installed.iter().any(|w| works(gst, more, w, 640, 480));
+    why_words(&installed.iter().map(|w| w.encoder.as_str()).collect::<Vec<_>>(), small, width, height)
+}
+
+/// The words for [`why_none`]: the encoders installed, whether any works
+/// at a small size.
+fn why_words(installed: &[&str], small: bool, width: u32, height: u32) -> String {
+    match (installed, small) {
+        ([], _) => "no video encoder is installed (GStreamer's openh264 or x264, in gst-plugins-bad1 and                     gst-plugins-ugly1, or a graphics chip's through VA-API)"
+            .into(),
+        (names, true) => format!(
+            "{width} x {height} pixels is more than this computer's encoders take ({})",
+            names.join(", ")
+        ),
+        (names, false) => format!(
+            "this computer's encoders ({}) would not start: is the graphics chip's VA-API driver installed?",
+            names.join(", ")
+        ),
+    }
+}
+
 /// The first way that works for these formats and this size.
 fn choose(gst: &Gst, more: &More, formats: Formats, width: u32, height: u32) -> Option<Way> {
     ways(formats).into_iter().find(|w| works(gst, more, w, width, height))
@@ -438,7 +465,7 @@ impl Recording {
             return Err(format!("{width} x {height} pixels cannot be recorded"));
         }
         let Some(way) = choose(gst, more, formats, width, height) else {
-            return Err("no H.264 encoder on this system (GStreamer's openh264 or x264, or a graphics chip's)".into());
+            return Err(why_none(gst, more, formats, width, height));
         };
         let frames = Frames::map(width, height)?;
         // With sound if it can be had; else the pictures alone, and the
@@ -710,6 +737,16 @@ mod tests {
         );
         assert_eq!(sound_encoders("webm"), ["opusenc"]);
         assert_eq!(sound_encoders("mp4")[0], "fdkaacenc");
+    }
+
+    #[test]
+    fn no_encoder_is_said_as_what_it_is() {
+        assert!(why_words(&[], false, 5120, 2880).starts_with("no video encoder is installed"));
+        assert_eq!(
+            why_words(&["vah264lpenc", "openh264enc"], true, 5120, 2880),
+            "5120 x 2880 pixels is more than this computer's encoders take (vah264lpenc, openh264enc)"
+        );
+        assert!(why_words(&["vah264enc"], false, 1920, 1080).contains("would not start"));
     }
 
     #[test]
