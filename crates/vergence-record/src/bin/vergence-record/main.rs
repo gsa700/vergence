@@ -549,6 +549,27 @@ fn which(gst: &Gst, more: &More) {
     }
 }
 
+/// `--fit W H best|compatible`: whether a recording of W x H pixels can go
+/// at that size whole: "full <encoder>" when the way chosen for it runs on
+/// the graphics chip, else "capped" (the server then records at most
+/// H.264's size, its drm::record_px: a software encoder could not keep up
+/// with a screen that large, nor do H.264's take it). The server asks once a
+/// screen and remembers.
+fn fit(gst: &Gst, more: &More, width: u32, height: u32, formats: Formats) {
+    match fit_way(width, height, |w, h| choose(gst, more, formats, w, h)) {
+        Some(way) => println!("full {}", way.encoder),
+        None => println!("capped"),
+    }
+}
+
+/// The way for a whole W x H, if it is on the graphics chip.
+fn fit_way(width: u32, height: u32, choose: impl Fn(u32, u32) -> Option<Way>) -> Option<Way> {
+    if width == 0 || height == 0 || width % 2 == 1 || height % 2 == 1 {
+        return None;
+    }
+    choose(width, height).filter(|w| w.hardware)
+}
+
 fn run(gst: &'static Gst, more: &'static More) -> Result<(), String> {
     let mut input = std::io::stdin().lock();
     let mut recording: Option<Recording> = None;
@@ -620,6 +641,17 @@ fn main() -> std::process::ExitCode {
         which(gst, more);
         return std::process::ExitCode::SUCCESS;
     }
+    let args: Vec<String> = std::env::args().collect();
+    if let [_, flag, w, h, formats] = &args[..]
+        && flag == "--fit"
+    {
+        let formats = if formats == "compatible" { Formats::Compatible } else { Formats::Best };
+        match (w.parse(), h.parse()) {
+            (Ok(w), Ok(h)) => fit(gst, more, w, h, formats),
+            _ => println!("capped"),
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     match run(gst, more) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(why) => {
@@ -678,6 +710,16 @@ mod tests {
         );
         assert_eq!(sound_encoders("webm"), ["opusenc"]);
         assert_eq!(sound_encoders("mp4")[0], "fdkaacenc");
+    }
+
+    #[test]
+    fn a_whole_size_only_on_the_graphics_chip() {
+        let hw = ways(Formats::Best)[0].clone();
+        let soft = ways(Formats::Compatible).into_iter().find(|w| !w.hardware).unwrap();
+        assert_eq!(fit_way(5120, 2880, |_, _| Some(hw.clone())), Some(hw.clone()));
+        assert_eq!(fit_way(5120, 2880, |_, _| Some(soft.clone())), None, "software at 5K: capped");
+        assert_eq!(fit_way(5120, 2880, |_, _| None), None);
+        assert_eq!(fit_way(5121, 2880, |_, _| Some(hw.clone())), None, "odd sides are never whole");
     }
 
     #[test]

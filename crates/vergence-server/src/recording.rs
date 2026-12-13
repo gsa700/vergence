@@ -53,6 +53,40 @@ pub fn xrgb_to_rgba(xrgb: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The helper's `--fit` for W x H: whether it says "full". Given 30 s (a
+/// cold plugin registry takes a couple); past that it is stopped (this
+/// child alone, by its pid) and the answer is no.
+fn ask_fit(program: &Path, w: u32, h: u32, words: &str) -> bool {
+    use std::io::Read;
+    let Ok(mut child) = Command::new(program)
+        .args(["--fit", &w.to_string(), &h.to_string(), words])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let until = Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                tracing::warn!("recording: the helper's --fit {w}x{h} took too long");
+                return false;
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(mut o) = child.stdout.take() {
+        let _ = o.read_to_string(&mut out);
+    }
+    out.lines().any(|l| l.starts_with("full "))
+}
+
 /// What is recorded.
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
@@ -109,6 +143,10 @@ pub struct Recording {
     sender: Option<channel::Sender<Heard>>,
     /// The last recording's end, for `vctl record status`.
     pub last: String,
+    /// Whether a screen of this many pixels is recorded whole, for each
+    /// formats choice (true: compatible): the helper's `--fit`, asked once
+    /// on a thread; None while it is asked. Until known, at most H.264's.
+    fits: std::collections::HashMap<(u32, u32, bool), Option<bool>>,
 }
 
 /// The helper: beside the server (a checkout's target/), else
@@ -355,8 +393,11 @@ impl Server {
             self.space.outputs().find(|o| o.name() == source).cloned().ok_or(format!("no screen named {source}"))?;
         let geo = self.space.output_geometry(&output).ok_or("the screen has no place")?;
         // The view's pixels: the screen's own, or fewer on a screen larger
-        // than H.264 takes (a 5K one); the area is taken at the same scale.
-        let (size, scale) = crate::drm::record_px(geo.size, output.current_scale().fractional_scale());
+        // than H.264 takes (a 5K one) unless its encoder takes it whole (the
+        // helper said so: HEVC on the graphics chip); the area is taken at
+        // the same scale.
+        let whole = self.record_whole(&source, formats);
+        let (size, scale) = crate::drm::record_px_whole(geo.size, output.current_scale().fractional_scale(), whole);
         let part = part_of(&what, size, (geo.loc.x, geo.loc.y, geo.size.w, geo.size.h), scale)?;
         let program =
             helper_path().ok_or("the recording helper (libexec/vergence/vergence-record) is not installed")?;
@@ -449,7 +490,7 @@ impl Server {
             return Err(format!("the recording helper: {e}"));
         }
 
-        let (view, view_size) = match crate::drm::record_view_start(self, &source, pointer) {
+        let (view, view_size) = match crate::drm::record_view_start(self, &source, pointer, whole) {
             Ok(v) => v,
             Err(e) => {
                 let _ = proto::write(&mut to, &Ask::Quit.encode());
@@ -696,6 +737,38 @@ impl Server {
         std::thread::spawn(move || {
             let _ = tx.send(crate::capture::thumb_pixels(w, h, &rgba, s));
         });
+    }
+
+    /// Whether a recording of the screen `source` goes at its own pixels
+    /// (its encoder takes them on the graphics chip: HEVC at 5K), asked of
+    /// the helper the first time and remembered; false until it has said.
+    pub fn record_whole(&mut self, source: &str, formats: Formats) -> bool {
+        let Some(output) = self.space.outputs().find(|o| o.name() == source).cloned() else { return false };
+        let Some(geo) = self.space.output_geometry(&output) else { return false };
+        let scale = output.current_scale().fractional_scale();
+        let px = ((geo.size.w as f64 * scale).round() as u32, (geo.size.h as f64 * scale).round() as u32);
+        // A screen within H.264's size is whole anyway.
+        if crate::drm::record_px(geo.size, scale).0 == px {
+            return true;
+        }
+        let key = (px.0, px.1, formats == Formats::Compatible);
+        if let Some(known) = self.recording.fits.get(&key) {
+            return known.unwrap_or(false);
+        }
+        let Some(program) = helper_path() else { return false };
+        self.recording.fits.insert(key, None);
+        let (tx, rx) = channel::channel::<bool>();
+        let _ = self.loop_handle.insert_marked(rx, move |ev, _, st| {
+            if let channel::Event::Msg(whole) = ev {
+                tracing::info!("recording: {}x{} {} whole", key.0, key.1, if whole { "is" } else { "is not" });
+                st.recording.fits.insert(key, Some(whole));
+            }
+        });
+        let words = if key.2 { "compatible" } else { "best" };
+        std::thread::spawn(move || {
+            let _ = tx.send(ask_fit(&program, key.0, key.1, words));
+        });
+        false
     }
 
     /// The recording failed: its file removed, its helper told to go.

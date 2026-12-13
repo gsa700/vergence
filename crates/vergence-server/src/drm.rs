@@ -2937,13 +2937,18 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
 
 /// A recording's view of the screen `source` at its own pixels (recording.rs);
 /// its id and its size in pixels.
-pub fn record_view_start(state: &mut Server, source: &str, pointer: bool) -> Result<(u32, (u32, u32)), String> {
+pub fn record_view_start(
+    state: &mut Server,
+    source: &str,
+    pointer: bool,
+    whole: bool,
+) -> Result<(u32, (u32, u32)), String> {
     let Some(output) = state.space.outputs().find(|o| o.name() == source).cloned() else {
         return Err(format!("no screen named {source}"));
     };
     let geo = state.space.output_geometry(&output).ok_or("the screen has no place")?;
     let scale = output.current_scale().fractional_scale();
-    let (want, _) = record_px(geo.size, scale);
+    let (want, _) = record_px_whole(geo.size, scale, whole);
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
     let Some((key, _)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
         return Err(format!("no screen named {source}"));
@@ -2999,6 +3004,19 @@ pub fn record_px(geo: smithay::utils::Size<i32, Logical>, scale: f64) -> ((u32, 
         let f = (RECORD_MACROBLOCKS as f64 * 256.0 / (px.0 as f64 * px.1 as f64)).sqrt().min(0.9999);
         want = ((px.0 as f64 * f).floor() as u32, (px.1 as f64 * f).floor() as u32);
     }
+}
+
+/// The size a recording draws: the screen's own pixels when `whole` (its
+/// encoder takes them: recording.rs asks the helper, `--fit`), else
+/// [`record_px`]'s, at most H.264's. Shares keep record_px (PipeWire's
+/// readers are H.264 more often than not).
+pub fn record_px_whole(geo: smithay::utils::Size<i32, Logical>, scale: f64, whole: bool) -> ((u32, u32), f64) {
+    if !whole {
+        return record_px(geo, scale);
+    }
+    let (gw, gh) = (geo.w.max(1) as f64, geo.h.max(1) as f64);
+    let fit = remote_fit(geo, ((gw * scale).round() as u32, (gh * scale).round() as u32));
+    (((gw * fit).round() as u32, (gh * fit).round() as u32), fit)
 }
 
 /// A view's size in pixels now (0x0 before its first frame); None if gone.
