@@ -122,7 +122,8 @@ impl Server {
             p.windows.len()
         )];
         for (i, t) in p.thumbs.iter().enumerate() {
-            out.push(format!("{i} {} {} {} {}", t.loc.x, t.loc.y, t.size.w, t.size.h));
+            let kind = p.windows.get(i).and_then(window_kind).unwrap_or("native");
+            out.push(format!("{i} {} {} {} {} {kind}", t.loc.x, t.loc.y, t.size.w, t.size.h));
         }
         out.join("\n")
     }
@@ -273,9 +274,19 @@ impl Server {
                 Rectangle::new((t.x + tw - TITLE_H, t.y + th).into(), (TITLE_H, TITLE_H).into())
             })
             .collect();
+        // Another desktop's window says so before its title (no Wayland
+        // milestone 1, step 4): first, so no title can push it out of view
+        // or pass for it.
         let titles: Vec<String> = windows
             .iter()
-            .map(|w| self.window_title(w).chars().filter(|c| !c.is_control()).take(200).collect())
+            .map(|w| {
+                let t: String = self.window_title(w).chars().filter(|c| !c.is_control()).take(200).collect();
+                let t = if t.is_empty() { "Untitled".to_string() } else { t };
+                match window_kind(w) {
+                    Some(kind) => format!("{kind} · {t}"),
+                    None => t,
+                }
+            })
             .collect();
         let minimized: Vec<bool> = windows.iter().map(|w| self.is_minimized(w)).collect();
         let light = self.light_style();
@@ -339,7 +350,7 @@ impl Server {
                 let text_ink = if minimized[i] { ink(s.menu_ink_off) } else { ink(s.menu_ink) };
                 scene.push_clip(SceneRect::new(tx, ty + th as f32, tw as f32 - close_w, TITLE_H as f32), 0.0);
                 let baseline = (ty + th as f32 + (TITLE_H as f32 - (m.ascent + m.descent)) / 2.0 + m.ascent).round();
-                let title = if titles[i].is_empty() { "Untitled".to_string() } else { titles[i].clone() };
+                let title = titles[i].clone();
                 vergence_render::text(
                     &mut scene,
                     fonts,
@@ -422,5 +433,17 @@ impl Server {
             }
         }
         elements
+    }
+}
+
+/// Which other desktop's protocol a window speaks, said on its tile:
+/// "Wayland" or "X11"; None for one of ours.
+pub fn window_kind(w: &crate::win::Win) -> Option<&'static str> {
+    if w.is_x11() {
+        Some("X11")
+    } else if w.native().is_none() {
+        Some("Wayland")
+    } else {
+        None
     }
 }

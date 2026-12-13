@@ -1788,14 +1788,16 @@ impl Server {
         // The apps button's: the Vergence tile (data/icons/vergence-apps.svg).
         let apps_icon = self.shelf_icon("vergence-apps", pixels);
         let accent = self.accent();
-        // Each application's windows, and how many of them are minimized: a
-        // dot for each window under its icon, hollow for a minimized one
-        // (overview milestone 1, step 2): as
-        // on the Mac and Windows, the dots say there is something there. The
-        // icon is never faint.
-        let counts: Vec<(usize, usize)> = items
+        // Each application's windows: a mark for each under its icon, hollow
+        // for a minimized one (overview milestone 1, step 2): as on the Mac
+        // and Windows, the marks say there is something there. Round for a
+        // window of ours, square for one of another desktop's programs, on
+        // the Wayland layer (Wayland or X11: no Wayland milestone 1, step 4),
+        // so one of ours that is not native is plain to see. The icon is
+        // never faint. Each window as (minimized, another desktop's).
+        let marks: Vec<Vec<(bool, bool)>> = items
             .iter()
-            .map(|(_, windows)| (windows.len(), windows.iter().filter(|w| self.is_minimized(w)).count()))
+            .map(|(_, windows)| windows.iter().map(|w| (self.is_minimized(w), w.native().is_none())).collect())
             .collect();
         // One that is starting says so with a mark that grows and shrinks, ten
         // steps a second (a still one where motion is not wanted).
@@ -1835,7 +1837,7 @@ impl Server {
             }
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for (((item, _), icon), count) in items.iter().zip(&icons).zip(&counts) {
+        for (((item, _), icon), count) in items.iter().zip(&icons).zip(&marks) {
             (&item.key, &item.name, item.focused, icon.is_some(), count).hash(&mut hasher);
         }
         starting.hash(&mut hasher);
@@ -1949,9 +1951,10 @@ impl Server {
                 let square = SceneRect::new(at.x as f32, at.y as f32, at.w as f32, at.h as f32);
                 // The marks, on the dock's outside edge, away from the windows:
                 // starting, a bar that grows and shrinks;
-                // asking, a long bar in the accent; otherwise a dot for each
-                // window, up to three, hollow for a minimized one, in the
-                // accent for the application that has the keyboard.
+                // asking, a long bar in the accent; otherwise a mark for each
+                // window, up to three, hollow for a minimized one, square for
+                // another desktop's, in the accent for the application that
+                // has the keyboard.
                 let outside = match side {
                     Edge::Left => Edge::Right,
                     Edge::Right => Edge::Left,
@@ -1976,15 +1979,12 @@ impl Server {
                     _ => None,
                 };
                 let faint = false;
-                let (open_n, gone) = counts[index];
+                let shown_marks = dock_marks(&marks[index]);
                 if let Some((long, mark)) = bar {
                     scene.fill_rounded(along_edge(long * k), 1.5, mark);
-                } else if open_n > 0 {
+                } else if !shown_marks.is_empty() {
                     let mark = if item.focused { accent } else { color(s.mark) };
-                    let shown = open_n.min(3);
-                    // The minimized ones' dots last; with more than three, as many
-                    // hollow as fit after the open ones (at least one if any is).
-                    let hollow = if gone == 0 { 0 } else { gone.min(shown).max(1).min(shown) };
+                    let shown = shown_marks.len();
                     // Big enough that a hollow one reads as a ring at scale 1.
                     let (d, gap) = (6.0 * k.max(0.75), 3.0 * k.max(0.75));
                     let long = shown as f32 * d + (shown as f32 - 1.0) * gap;
@@ -1994,15 +1994,19 @@ impl Server {
                         let off = i as f32 * (d + gap);
                         let (x, y) = if vertical { (row.x - 1.5, row.y + off) } else { (row.x + off, row.y - 2.0) };
                         let dot = SceneRect::new(x, y, d, d);
-                        if i >= shown - hollow {
+                        let (minimized, foreign) = shown_marks[i];
+                        // A square's corners just softened, so it reads as square
+                        // beside the round ones at every scale.
+                        let r = if foreign { 1.0 * k.max(0.75) } else { d / 2.0 };
+                        if minimized {
                             scene.stroke(
                                 SceneRect::new(dot.x + 0.75, dot.y + 0.75, d - 1.5, d - 1.5),
-                                (d - 1.5) / 2.0,
+                                if foreign { (r - 0.75).max(0.0) } else { (d - 1.5) / 2.0 },
                                 1.5,
                                 mark,
                             );
                         } else {
-                            scene.fill_rounded(dot, d / 2.0, mark);
+                            scene.fill_rounded(dot, r, mark);
                         }
                     }
                 }
@@ -2534,9 +2538,35 @@ fn fit_line(text: &str, max: f32, mut width: impl FnMut(&str) -> f32) -> String 
     "\u{2026}".to_string()
 }
 
+/// The marks under an application's icon, at most three: its open windows'
+/// first, then the minimized ones'; with more than three, as many minimized
+/// as fit after the open ones, at least one if any is. Each is (minimized,
+/// another desktop's), as given.
+pub fn dock_marks(windows: &[(bool, bool)]) -> Vec<(bool, bool)> {
+    let open: Vec<(bool, bool)> = windows.iter().copied().filter(|w| !w.0).collect();
+    let gone: Vec<(bool, bool)> = windows.iter().copied().filter(|w| w.0).collect();
+    let shown = windows.len().min(3);
+    let hollow = if gone.is_empty() { 0 } else { gone.len().min(shown).max(1) };
+    open.into_iter().take(shown - hollow).chain(gone.into_iter().take(hollow)).collect()
+}
 #[cfg(test)]
 mod tests {
     use super::fit_line;
+
+    #[test]
+    fn the_docks_marks_are_round_for_ours_square_for_others_hollow_when_minimized() {
+        use super::dock_marks;
+        // (minimized, another desktop's)
+        assert_eq!(dock_marks(&[]), vec![]);
+        assert_eq!(dock_marks(&[(false, false)]), vec![(false, false)], "one of ours: a round dot");
+        assert_eq!(dock_marks(&[(false, true)]), vec![(false, true)], "Firefox: a square");
+        assert_eq!(dock_marks(&[(true, true)]), vec![(true, true)], "Firefox minimized: a hollow square");
+        // Open first, then minimized, each keeping its own shape.
+        assert_eq!(dock_marks(&[(true, false), (false, true)]), vec![(false, true), (true, false)]);
+        // More than three: three shown, at least one of them minimized.
+        let five = [(false, false), (false, true), (false, false), (false, true), (true, true)];
+        assert_eq!(dock_marks(&five), vec![(false, false), (false, true), (true, true)]);
+    }
 
     #[test]
     fn fit_line_cuts_with_an_ellipsis() {
