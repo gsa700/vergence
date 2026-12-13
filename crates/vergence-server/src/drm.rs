@@ -2730,6 +2730,10 @@ struct RemoteView {
         smithay::backend::renderer::gles::GlesMapping,
         std::time::Instant,
     )>,
+    /// A recording's ring (record_ring): buffers in graphics memory the
+    /// helper's encoder reads itself; the view is copied into one on the
+    /// GPU instead of read back. Empty: read back (shared memory).
+    ring: Vec<smithay::backend::allocator::dmabuf::Dmabuf>,
 }
 
 static REMOTE_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -2939,6 +2943,7 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         record: false,
         no_pointer: false,
         reads: Vec::new(),
+        ring: Vec::new(),
     });
     tracing::info!("remote view {id}: {source} for a viewer of {}x{}", want.0, want.1);
     let first = b.remotes.len() == 1;
@@ -2987,6 +2992,7 @@ pub fn record_view_start(
         record: true,
         no_pointer: !pointer,
         reads: Vec::new(),
+        ring: Vec::new(),
     });
     tracing::info!("recording view {id}: {source} at {}x{}", want.0, want.1);
     let first = b.remotes.len() == 1;
@@ -3138,6 +3144,129 @@ pub fn record_issue(state: &mut Server, id: u32) -> bool {
     let any = !issued.is_empty();
     r.reads.extend(issued);
     any
+}
+
+/// A recording's ring: `count` XRGB8888 buffers of the recorded part's
+/// size (`w`, `h`) in graphics memory, for the helper's encoder to read where it is. Made on
+/// the device the server draws with: with one of the modifiers the
+/// encoder takes (`takes`, fourcc and modifier) when the encoder is on the
+/// same device (`same`), else LINEAR, which an encoder on another chip can
+/// import (a laptop drawing on one GPU and encoding on the other).
+pub fn record_ring(
+    state: &mut Server,
+    id: u32,
+    count: usize,
+    (w, h): (u32, u32),
+    same: bool,
+    takes: &[(u32, u64)],
+) -> Result<Vec<smithay::backend::allocator::dmabuf::Dmabuf>, String> {
+    use smithay::backend::allocator::Modifier;
+    let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return Err("no such view".into()) };
+    let drawable: Vec<Modifier> = b
+        .renderer
+        .egl_context()
+        .dmabuf_render_formats()
+        .iter()
+        .filter(|f| f.code == Fourcc::Xrgb8888)
+        .map(|f| f.modifier)
+        .collect();
+    let mut mods: Vec<Modifier> = if same {
+        takes
+            .iter()
+            .filter(|(code, _)| *code == Fourcc::Xrgb8888 as u32)
+            .map(|(_, m)| Modifier::from(*m))
+            .filter(|m| drawable.contains(m) && *m != Modifier::Invalid)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if mods.is_empty() {
+        if !drawable.contains(&Modifier::Linear) {
+            return Err("this graphics chip cannot draw into a linear buffer".into());
+        }
+        mods.push(Modifier::Linear);
+    }
+    let ring = match b.gbm.as_ref() {
+        Some(gbm) => ring_on(gbm, count, w, h, &mods),
+        None => {
+            // A headless session draws through EGL alone: its render node
+            // opened for GBM here.
+            let path = std::env::var_os(vergence_protocol::RENDER_NODE_ENV).ok_or("no render node")?;
+            let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).map_err(|e| e.to_string())?;
+            let gbm = GbmDevice::new(std::sync::Arc::new(file)).map_err(|e| e.to_string())?;
+            ring_on(&gbm, count, w, h, &mods)
+        }
+    }?;
+    r.ring = ring.clone();
+    r.whole = true;
+    tracing::info!(
+        "recording view {id}: a ring of {count} {w}x{h} buffers in graphics memory ({:?})",
+        ring.first().map(|d| smithay::backend::allocator::Buffer::format(d).modifier)
+    );
+    Ok(ring)
+}
+
+fn ring_on<T: std::os::fd::AsFd + Clone + 'static>(
+    gbm: &GbmDevice<T>,
+    count: usize,
+    w: u32,
+    h: u32,
+    mods: &[smithay::backend::allocator::Modifier],
+) -> Result<Vec<smithay::backend::allocator::dmabuf::Dmabuf>, String> {
+    use smithay::backend::allocator::{Allocator, dmabuf::AsDmabuf};
+    let mut alloc = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING);
+    (0..count)
+        .map(|_| {
+            let bo = alloc.create_buffer(w, h, Fourcc::Xrgb8888, mods).map_err(|e| format!("{e:?}"))?;
+            bo.export().map_err(|e| format!("{e:?}"))
+        })
+        .collect()
+}
+
+/// Whether a recording's view drew anything since this was last asked.
+pub fn record_dirty(state: &mut Server, id: u32) -> bool {
+    let Some(b) = state.backend.as_mut() else { return false };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return false };
+    let dirty = r.whole || !r.pending.is_empty();
+    r.whole = false;
+    r.pending.clear();
+    dirty
+}
+
+/// The recorded part (`x, y, w, h` in the view's pixels) as it is now,
+/// copied into ring buffer `slot` on the GPU: the returned fence is passed
+/// when the copy is done (waited on the recording's own thread, not here).
+pub fn record_blit(
+    state: &mut Server,
+    id: u32,
+    slot: usize,
+    (x, y, w, h): (u32, u32, u32, u32),
+) -> Result<smithay::backend::renderer::sync::SyncPoint, String> {
+    use smithay::backend::renderer::{Bind, Blit, TextureFilter};
+    let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return Err("no such view".into()) };
+    let src = Rectangle::<i32, smithay::utils::Physical>::new((x as i32, y as i32).into(), (w as i32, h as i32).into());
+    let dst = Rectangle::<i32, smithay::utils::Physical>::from_size((w as i32, h as i32).into());
+    let (Some(tex), Some(buf)) = (r.tex.as_mut(), r.ring.get_mut(slot)) else { return Err("no such buffer".into()) };
+    let from = b.renderer.bind(tex).map_err(|e| e.to_string())?;
+    let mut to = b.renderer.bind(buf).map_err(|e| e.to_string())?;
+    b.renderer.blit(&from, &mut to, src, dst, TextureFilter::Nearest).map_err(|e| e.to_string())
+}
+
+/// The recording's view as it is now, read back whole (XRGB8888 in memory
+/// order BGRA, as the helper's pictures): the thumbnail of a recording that
+/// went through the ring. Waits for the GPU: once, at the end.
+pub fn record_picture(state: &mut Server, id: u32) -> Option<Vec<u8>> {
+    use smithay::backend::renderer::{Bind, ExportMem};
+    let b = state.backend.as_mut()?;
+    let r = b.remotes.iter_mut().find(|r| r.id == id)?;
+    let buf = smithay::utils::Size::<i32, smithay::utils::Buffer>::from((r.px.w, r.px.h));
+    let tex = r.tex.as_mut()?;
+    let fb = b.renderer.bind(tex).ok()?;
+    let mapping = b.renderer.copy_framebuffer(&fb, smithay::utils::Rectangle::from_size(buf), Fourcc::Argb8888).ok()?;
+    drop(fb);
+    b.renderer.map_texture(&mapping).ok().map(<[u8]>::to_vec)
 }
 
 /// A view's size in pixels now (0x0 before its first frame); None if gone.

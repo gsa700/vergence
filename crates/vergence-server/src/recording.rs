@@ -137,6 +137,9 @@ pub struct Rec {
     /// When the next picture is due: taken at the first frame the screen
     /// draws from about then (half a frame early is on time).
     due: Option<Instant>,
+    /// The helper reads the pictures from a ring of buffers in graphics
+    /// memory (copied there on the GPU), not from the shared slots.
+    ring: bool,
     /// What the helper uses, once ready: encoder, codec, hardware, extension.
     ready: Option<(String, String, bool, String)>,
     started: Instant,
@@ -410,6 +413,9 @@ pub enum Job {
     Pictures { reads: Vec<crate::drm::RecordRead>, send: Option<(u8, u64)> },
     /// Said to the helper after everything before it (Stop, Quit).
     Say(Ask),
+    /// The part copied into ring buffer `slot` on the GPU: once the copy is
+    /// done (its fence passed), the buffer handed to the helper at `ns`.
+    Ring { sync: smithay::backend::renderer::sync::SyncPoint, slot: u8, ns: u64 },
 }
 
 /// The recording's own thread: it keeps the part's picture (`now`) and
@@ -458,6 +464,13 @@ fn spawn_worker(
                     }
                     Job::Say(ask) => {
                         let _ = proto::write(&mut to, &ask.encode());
+                    }
+                    Job::Ring { sync, slot, ns } => {
+                        // The GPU's copy finishes while the server goes on.
+                        let _ = sync.wait();
+                        if proto::write(&mut to, &Ask::Frame { slot, ns }.encode()).is_err() {
+                            return;
+                        }
                     }
                 }
             }
@@ -739,6 +752,7 @@ impl Server {
             every: std::time::Duration::from_nanos(1_000_000_000 / u64::from(per_second)),
             frame: std::time::Duration::from_nanos(1_000_000_000_000 / refresh_mhz.max(1000) as u64),
             due: None,
+            ring: false,
             ready: None,
             started: Instant::now(),
             file: path,
@@ -779,6 +793,18 @@ impl Server {
         // (Stopping is set, so a pass that fails cannot come back here.)
         if rec.ready.is_some() {
             self.record_pass(0);
+        }
+        // Through the ring nothing was read back: the last picture, for the
+        // thumbnail, read once now.
+        if let Some(rec) = self.recording.now.as_ref()
+            && rec.ring
+        {
+            let (view, part, now) = (rec.view, rec.part, rec.now.clone());
+            let size = crate::drm::view_size(self, view).unwrap_or_default();
+            if let Some(xrgb) = crate::drm::record_picture(self, view) {
+                let mut now = now.lock().unwrap_or_else(|e| e.into_inner());
+                copy_into(&mut now, part, 0, 0, size.0, size.1, &xrgb);
+            }
         }
         let Some(rec) = self.recording.now.as_mut() else { return true };
         let view = rec.view;
@@ -840,6 +866,10 @@ impl Server {
     fn record_pass(&mut self, missed: u32) {
         let Some(rec) = self.recording.now.as_ref() else { return };
         let view = rec.view;
+        if rec.ring {
+            self.record_pass_ring(missed);
+            return;
+        }
         let began = Instant::now();
         let reads = crate::drm::record_take(self, view, true);
         let Some(rec) = self.recording.now.as_mut() else { return };
@@ -870,6 +900,50 @@ impl Server {
         }
         // What changed since, read back while the next frames draw.
         crate::drm::record_issue(self, view);
+        if let Some(rec) = self.recording.now.as_mut() {
+            rec.rate.add(u32::from(sent), began.elapsed(), lost);
+        }
+    }
+
+    /// [`Server::record_pass`] through the ring: the part copied on the GPU
+    /// into a free buffer when the view drew anything since; nothing read
+    /// back, nothing copied by the processor.
+    fn record_pass_ring(&mut self, missed: u32) {
+        let Some(rec) = self.recording.now.as_ref() else { return };
+        let (view, part) = (rec.view, rec.part);
+        let began = Instant::now();
+        let dirty = crate::drm::record_dirty(self, view);
+        let Some(rec) = self.recording.now.as_mut() else { return };
+        let mut lost = 0;
+        if dirty {
+            lost += u32::from(rec.changed) + missed;
+            rec.changed = true;
+            rec.last_at = Some(began);
+        }
+        let slot = if rec.changed { rec.free.iter().position(|f| *f) } else { None };
+        let mut sent = false;
+        if let Some(slot) = slot {
+            let at = rec.last_at.unwrap_or(began);
+            let ns = (at.saturating_duration_since(rec.started).as_nanos() as u64).max(rec.last_ns + 1);
+            match crate::drm::record_blit(self, view, slot, part) {
+                Ok(sync) => {
+                    let Some(rec) = self.recording.now.as_mut() else { return };
+                    rec.last_ns = ns;
+                    rec.free[slot] = false;
+                    rec.changed = false;
+                    if rec.jobs.send(Job::Ring { sync, slot: slot as u8, ns }).is_err() {
+                        self.record_stop(Some("the helper stopped listening"));
+                        return;
+                    }
+                    sent = true;
+                }
+                Err(e) => {
+                    tracing::warn!("recording: a picture could not be copied: {e}");
+                    self.record_stop(Some("a picture could not be copied"));
+                    return;
+                }
+            }
+        }
         if let Some(rec) = self.recording.now.as_mut() {
             rec.rate.add(u32::from(sent), began.elapsed(), lost);
         }
