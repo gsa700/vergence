@@ -1080,10 +1080,9 @@ fn main() {
     let measured = args.iter().any(|a| a == "--tabs" || a == "--panes")
         || std::env::var_os("VTERM_FRAMES").is_some()
         || terminal.for_agent.is_some();
-    let native =
-        std::env::var_os("VERGENCE_BUS").is_some() && std::env::var("VERGENCE_UI_WAYLAND").as_deref() != Ok("1");
+    let native = std::env::var_os("VERGENCE_BUS").is_some();
     // Shells held by the keeper, so they outlive a restart of the display
-    // server (pty.rs): in a Vergence session, on the native road, and not for
+    // server (pty.rs): in a Vergence session, and not for
     // a terminal started to be measured.
     pty::use_keeper(native && !measured && pty::keeper_possible());
     // Shells after logging out (a setting, off by default): a keeper started

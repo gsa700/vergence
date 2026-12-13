@@ -2,28 +2,22 @@
 //!
 //! In a Vergence session (`VERGENCE_BUS` names the server's bus) a window is
 //! opened on the project's own protocol, on the connection that carries the
-//! session bus, instead of over Wayland. Nothing in a program changes: the
-//! same [`App`], [`Window`], [`Input`] and [`Frame`], the same keyboard and
-//! touch handling, timers, waker and clipboard behavior as the Wayland road
-//! in lib.rs, which this follows event for event. Elsewhere (another
-//! desktop), or when the server refuses the window, [`run`] returns
-//! `Ok(None)` before the program has been told anything, and lib.rs opens
-//! the window over Wayland. `VERGENCE_UI_WAYLAND=1` keeps to Wayland, to
-//! compare the two.
+//! session bus. Elsewhere, or when the server refuses the window, [`run`]
+//! returns an error that says which, before the program has been told
+//! anything: our programs have no other road.
 //!
-//! The differences from Wayland, all in the protocol (vergence-protocol's
-//! window.rs): one configure carries the size in reference units and the
-//! monitor's exact scale; shared memory is copied by the server when it
-//! reads the attach, so one buffer serves every frame; a GPU buffer is free
-//! again once a later picture has been attached and a frame has followed;
-//! cursor shapes and resize edges use the same numbers as Wayland's.
+//! The protocol (vergence-protocol's window.rs): one configure carries the
+//! size in reference units and the monitor's exact scale; shared memory is
+//! copied by the server when it reads the attach, so one buffer serves every
+//! frame; a GPU buffer is free again once a later picture has been attached
+//! and a frame has followed.
 //!
 //! A program may have several windows (bar milestone 1, step 4:
 //! [`Window::open_window`]). They share the connection, the keyboard and its
 //! repeat, the clipboard, the GPU and the fonts, and the waker (a wake goes
 //! to every window); each has its own picture, size and scale, frames,
 //! pointer, fingers, cursor and timers. The first window is created before
-//! anything else, since it decides between this road and Wayland; the others
+//! anything else; the others
 //! as the program asks. The program ends when its last window closes.
 
 use std::{
@@ -200,25 +194,19 @@ fn client_error(e: ClientError) -> io::Error {
     }
 }
 
-/// Opens the window natively and runs until the program's last window is
-/// closed. Ok(None): not in a Vergence session, or the server would not open
-/// a window this way; the program has not been called, and the caller opens
-/// it over Wayland.
-pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>> {
-    if std::env::var("VERGENCE_UI_WAYLAND").as_deref() == Ok("1")
-        || std::env::var_os(vergence_protocol::BUS_ENV).is_none()
-    {
-        return Ok(None);
+/// Opens the window and runs until the program's last window is closed.
+/// Not in a Vergence session, or the server would not open the window: an
+/// error that says which, before the program has been called.
+pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
+    if std::env::var_os(vergence_protocol::BUS_ENV).is_none() {
+        return Err(io::Error::other(format!(
+            "not in a Vergence session ({} is not set): Vergence's apps run in a Vergence session only",
+            vergence_protocol::BUS_ENV
+        )));
     }
-    // Refused or unreachable: said once on the error output (the server's log
-    // for apps it starts), then Wayland. A silent fallback hid a two-day-old
-    // terminal speaking an older bus version in headless sessions.
     let mut client = match Client::connect_needing(&app.app_id(), app.bus_needs()) {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("{}: the native road refused ({e}); opening the window over Wayland", app.app_id());
-            return Ok(None);
-        }
+        Err(e) => return Err(io::Error::other(format!("the Vergence session could not be reached ({e})"))),
     };
     crate::DESKTOP_TOLD.store(client.speaks(64), std::sync::atomic::Ordering::Relaxed);
     crate::BAR_HIDES.store(client.speaks(66), std::sync::atomic::Ordering::Relaxed);
@@ -233,16 +221,13 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
     });
     let token = match created {
         Ok(ServerMsg::Window(WinEvent::Created { token, .. })) => token,
-        // A server without native windows says "not yet", or something else:
-        // Wayland it is, and said why.
         other => {
             let why = match &other {
                 Ok(ServerMsg::Error { message, .. }) => message.clone(),
                 Ok(m) => format!("{m:?}").chars().take(120).collect(),
                 Err(e) => e.to_string(),
             };
-            eprintln!("{}: no native window ({why}); opening it over Wayland", app.app_id());
-            return Ok(None);
+            return Err(io::Error::other(format!("the Vergence session would not open the window ({why})")));
         }
     };
     app.token_given(&token);
@@ -324,7 +309,7 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
     for w in std::mem::take(&mut n.windows) {
         let _ = n.client.send(&ClientMsg::Window(WinRequest::Destroy { window: w.id }));
     }
-    result.map(Some)
+    result
 }
 
 /// The Style request for an app's window, if it says anything a normal window
@@ -503,13 +488,12 @@ impl<'a> Native<'a> {
                 Command::Redraw => self.windows[i].dirty = true,
                 Command::Close => self.windows[i].closing = true,
                 // The server's bar and edges move and resize a native window.
-                Command::Move | Command::Resize(_) => {}
                 Command::Cursor(cursor) => {
                     let w = &mut self.windows[i];
                     if cursor != w.cursor {
                         w.cursor = cursor;
                         if w.pointer_at.is_some() {
-                            self.send(WinRequest::Cursor { window: id, shape: cursor.wire() as u16 })?;
+                            self.send(WinRequest::Cursor { window: id, shape: cursor.wire() })?;
                         }
                     }
                 }
@@ -792,7 +776,7 @@ impl<'a> Native<'a> {
                 let y = y + self.windows[i].inset as f64;
                 self.windows[i].pointer_at = Some((x as f32, y as f32));
                 // A pointer that enters has no shape until it is given one.
-                let shape = self.windows[i].cursor.wire() as u16;
+                let shape = self.windows[i].cursor.wire();
                 self.send(WinRequest::Cursor { window, shape })?;
                 self.tell(window, Input::PointerMoved { x: x as f32, y: y as f32 })?;
             }
@@ -1338,7 +1322,7 @@ impl<'a> Native<'a> {
         {
             w.cursor = c;
             let window = w.id;
-            self.send(WinRequest::Cursor { window, shape: c.wire() as u16 })?;
+            self.send(WinRequest::Cursor { window, shape: c.wire() })?;
         }
         let w = &mut self.windows[i];
         let ms = t.elapsed().as_secs_f64() * 1e3;

@@ -1,5 +1,5 @@
 //! File descriptors beside the bytes on a Unix socket (native milestone 1,
-//! step 1; moved here from vergence-wl, which uses it too).
+//! step 1).
 //!
 //! A window's pixels (shared memory, GPU buffers), a keymap and the
 //! clipboard's pipe travel as file descriptors, sent as `SCM_RIGHTS` control
@@ -298,8 +298,7 @@ unsafe extern "C" {
 /// Waits until one of `fds` can be read (or has been closed at its far
 /// end), or `timeout` passes (None: no limit). Returns, for each, whether it
 /// is ready; a None in `fds` is not watched. The same on Linux and FreeBSD
-/// (struct pollfd and POLLIN agree). Moved here from vergence-wl so the
-/// toolkit's native and Wayland roads share it.
+/// (struct pollfd and POLLIN agree).
 pub fn poll_readable(fds: &[Option<RawFd>], timeout: Option<std::time::Duration>) -> io::Result<Vec<bool>> {
     let ms = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128) as i32);
     let mut set: Vec<PollFd> = fds.iter().map(|f| PollFd { fd: f.unwrap_or(-1), events: POLLIN, revents: 0 }).collect();

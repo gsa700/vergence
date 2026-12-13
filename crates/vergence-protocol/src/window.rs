@@ -607,6 +607,27 @@ pub fn key_name_ok(name: &str) -> bool {
         || name.strip_prefix("ctrl+").is_some_and(|k| k.len() == 1 && k.as_bytes()[0].is_ascii_lowercase())
 }
 
+/// [`WinRequest::Cursor`]'s shapes: the numbers of the cursor-shape
+/// protocol (wp_cursor_shape_device_v1), so the server reads one list.
+pub mod shape {
+    pub const DEFAULT: u16 = 1;
+    pub const POINTER: u16 = 4;
+    pub const CROSSHAIR: u16 = 8;
+    pub const TEXT: u16 = 9;
+    pub const MOVE: u16 = 13;
+    pub const GRAB: u16 = 16;
+    pub const GRABBING: u16 = 17;
+    pub const E_RESIZE: u16 = 18;
+    pub const N_RESIZE: u16 = 19;
+    pub const NE_RESIZE: u16 = 20;
+    pub const NW_RESIZE: u16 = 21;
+    pub const S_RESIZE: u16 = 22;
+    pub const SE_RESIZE: u16 = 23;
+    pub const SW_RESIZE: u16 = 24;
+    pub const W_RESIZE: u16 = 25;
+    pub const COL_RESIZE: u16 = 30;
+}
+
 /// What a client asks of its windows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WinRequest {
@@ -650,7 +671,8 @@ pub enum WinRequest {
         buffer: Buffer,
         damage: Vec<Damage>,
     },
-    /// The pointer's shape over this window (the cursor-shape protocol's numbers).
+    /// The pointer's shape over this window (the cursor-shape protocol's
+    /// numbers: [`shape`]).
     Cursor {
         window: u32,
         shape: u16,

@@ -103,10 +103,9 @@ its tabs, buttons and commands (`WinRequest::Bar`, `Commands`, `Style`); the
 server lays them out, hit-tests them and tells the app what was pressed.
 This is why a window's name cannot be faked by the app.
 
-If there is no Vergence server, or it refuses the window, the toolkit falls
-back to Wayland with `vergence-wl`, its own Wayland client code. The program
-cannot tell which road it is on. `VERGENCE_UI_WAYLAND=1` forces the Wayland
-road for comparison.
+The toolkit has no other road: outside a Vergence session, or when the
+server refuses the window, an app says why and ends. Our programs never
+speak Wayland.
 
 Applications that are not ours speak Wayland to Smithay's front end, or X11
 to Xwayland (off by default; `[x11] enabled = true` in desktop.toml turns it
@@ -122,8 +121,8 @@ Files to open:
 - [crates/vergence-server/src/native.rs](crates/vergence-server/src/native.rs):
   the server's side of native windows, placement and the clipboard.
 - [crates/vergence-ui/src/native.rs](crates/vergence-ui/src/native.rs): the
-  toolkit's native road; [crates/vergence-ui/src/lib.rs](crates/vergence-ui/src/lib.rs)
-  holds the Wayland road and the `App` trait.
+  toolkit's window on the native protocol; [crates/vergence-ui/src/lib.rs](crates/vergence-ui/src/lib.rs)
+  holds the `App` trait, `Window` and `Input`.
 - [crates/vergence-server/src/win.rs](crates/vergence-server/src/win.rs),
   [place.rs](crates/vergence-server/src/place.rs),
   [memory.rs](crates/vergence-server/src/memory.rs),
@@ -446,8 +445,7 @@ of its entry file saying what it is for and where to start.
 | vergence-scene | The display list: a window as validated data in reference units | `src/lib.rs` |
 | vergence-render | A scene into pixels: CPU reference renderer and GPU renderer; frost and corner shaders | `src/lib.rs` |
 | vergence-text | Fonts, fallback per character, glyph positions, glyph cache | `src/lib.rs` |
-| vergence-wl | Our own Wayland client code, for the toolkit's Wayland road | `src/lib.rs` |
-| vergence-ui | A window, its input and its frames, on the native or the Wayland road | `src/lib.rs`, `src/native.rs` |
+| vergence-ui | A window, its input and its frames, on the native protocol | `src/lib.rs`, `src/native.rs` |
 | vergence-widgets | Widgets, layout and meaning; text areas, the Open/Save dialog, file views, app settings windows, web views (`web_view`) | `src/lib.rs`, `src/ui.rs` |
 | vergence-web | The web service (`vergence-web`, libexec): WPE WebKit, loaded at run time, behind a WPE platform of our own; web views filling programs' regions; what Protection blocked, trails (history by task) and watched pages, kept on this computer | `src/bin/vergence-web.rs`, `src/platform.rs`, `src/report.rs`, `src/trails.rs`, `src/watches.rs` |
 | vergence-filter | Filter lists (uBlock Origin, EasyList, hosts files) read into an engine-neutral model, what cannot be carried counted; compiled into WebKit's content blockers, which vergence-web keeps in WebKit's store (`src/filters.rs`) | `src/parse.rs`, `src/compile.rs` |

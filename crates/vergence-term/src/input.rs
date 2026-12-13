@@ -456,13 +456,12 @@ impl Terminal {
                     self.show_tab(next, window)
                 }
                 (Button::Left, Some(Part::Bar)) => {
-                    // Twice on the bare bar: larger or back. Once: the user moves the window.
+                    // Twice on the bare bar: larger or back.
                     if self.bar_press.take().is_some_and(|t| t.elapsed() < DOUBLE_CLICK) {
                         self.maximized = !self.maximized;
                         window.set_maximized(self.maximized);
                     } else {
                         self.bar_press = Some(Instant::now());
-                        window.start_move();
                     }
                 }
                 _ => {}

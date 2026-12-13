@@ -3434,7 +3434,7 @@ impl Program for Navigate {
             window.activate();
         }
         // desktop.toml's time looked at on a timer only where nothing tells
-        // it was written (an older server, the Wayland road).
+        // it was written (an older server).
         if !self.desktop_armed && !vergence_ui::desktop_told() {
             self.desktop_armed = true;
             window.wake_after(timer::DESKTOP, DESKTOP_EVERY);

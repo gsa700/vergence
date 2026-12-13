@@ -6,7 +6,7 @@
 //! connection; [`agent`] is the agent interface, [`tile`] the dock's live tiles, [`commands`]
 //! an app's menu commands by role, [`web`] the web protocol between a program and vergence-web
 //! (its own socket, not the bus). Used by vergence-server (the other end), vergence-ui (the
-//! toolkit's native road), vergence-wl, vergence-widgets, vergence-shell, vergence-media and the
+//! toolkit), vergence-widgets, vergence-shell, vergence-media and the
 //! apps that talk to the bus. Its own programs (src/bin): `vbus` (the bus from a shell),
 //! `vagent` and `vergence-agent-mcp` (the agent interface), `vtile` (a live tile from a script),
 //! `vergence-screenshot`.

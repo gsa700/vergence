@@ -2689,7 +2689,6 @@ dependencies = [
  "vergence-render",
  "vergence-scene",
  "vergence-text",
- "vergence-wl",
 ]
 
 [[package]]
@@ -2732,13 +2731,6 @@ dependencies = [
 [[package]]
 name = "vergence-wireguard"
 version = "0.6.0"
-
-[[package]]
-name = "vergence-wl"
-version = "0.6.0"
-dependencies = [
- "vergence-protocol",
-]
 
 [[package]]
 name = "vergence-xsettings"

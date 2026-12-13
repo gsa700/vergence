@@ -5,8 +5,7 @@
 //   on a socket of its own (owner-only, in the runtime directory); starting
 //   it again asks that one for a new window and exits. Joining a tab to
 //   another window, tearing one off, moving a section into its own window:
-//   all inside the one process, on either road (the Wayland road too since
-//   bar milestone 1, step 4b). Not for a terminal started to be measured
+//   all inside the one process. Not for a terminal started to be measured
 //   (--tabs, --panes, VTERM_FRAMES), which wants a process of its own.
 //   Windows are kept and restored on the native road only: by their
 //   tokens, which another desktop does not give.
