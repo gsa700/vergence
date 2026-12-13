@@ -28,6 +28,12 @@
 //! little-endian), then each frame: its delay in milliseconds and width x height x 4 bytes of
 //! straight RGBA.
 //!
+//! Two more things the helper does for a program that saves a picture, with the same limits:
+//! [`jpeg_turned`] gives back a JPEG file turned by quarter turns through its orientation tag
+//! alone (jpegturn.rs: the file's bytes are walked, so it is the helper's work), and
+//! [`jpeg_from`] makes a JPEG of pixels the program holds (`image`'s encoder, kept out of the
+//! programs themselves).
+//!
 //! Start reading: [`decode_file`] (the client), [`helper_main`] and [`confine`] (the helper),
 //! then the seccomp module (Linux's allow list).
 //!
@@ -35,6 +41,7 @@
 //! that runs in the caller.
 
 pub mod bmp;
+pub mod jpegturn;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -201,6 +208,111 @@ fn decode_file_sized(path: &Path, size: Size) -> Result<Picture, Error> {
         Some(c) => Err(Error::Crashed(format!("exit {c}: {}", why.trim()))),
         None => Err(Error::Crashed("killed (a limit, or a fault in the file)".into())),
     }
+}
+
+/// What the helper is given to read.
+enum Feed {
+    File(std::fs::File),
+    Bytes(Vec<u8>),
+}
+
+/// The helper run with `args` over `feed`, its answer's bytes as they are
+/// (at most `most`), under the same watchman as a decode.
+fn ask(args: &[String], feed: Feed, most: usize) -> Result<Vec<u8>, Error> {
+    let helper = helper().ok_or(Error::NoHelper)?;
+    let mut cmd = std::process::Command::new(helper);
+    cmd.args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let bytes = match feed {
+        Feed::File(f) => {
+            cmd.stdin(f);
+            None
+        }
+        Feed::Bytes(b) => {
+            cmd.stdin(std::process::Stdio::piped());
+            Some(b)
+        }
+    };
+    let mut child = cmd.spawn().map_err(Error::Io)?;
+    let pid = child.id();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let watchman = std::thread::spawn(move || {
+        if done_rx.recv_timeout(TIMEOUT).is_err() {
+            unsafe extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            // SAFETY: kill(2) on our own child; no memory passed.
+            unsafe { kill(pid as i32, 9) };
+            return true;
+        }
+        false
+    });
+    // Written from a thread of its own: the helper may answer before it has
+    // read everything only by ending, and a full pipe must not hold us.
+    let writer = bytes.and_then(|b| {
+        child.stdin.take().map(|mut si| {
+            std::thread::spawn(move || {
+                let _ = si.write_all(&b);
+            })
+        })
+    });
+    let mut out = Vec::new();
+    let read = child.stdout.take().map(|so| so.take(most as u64 + 1).read_to_end(&mut out));
+    let mut why = String::new();
+    if let Some(mut se) = child.stderr.take() {
+        let _ = se.by_ref().take(4096).read_to_string(&mut why);
+    }
+    let status = child.wait().map_err(Error::Io)?;
+    let _ = done_tx.send(());
+    let timed_out = watchman.join().unwrap_or(false);
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    if timed_out {
+        return Err(Error::TimedOut);
+    }
+    if let Some(Err(e)) = read {
+        return Err(Error::Io(e));
+    }
+    match status.code() {
+        Some(0) if out.len() <= most => Ok(out),
+        Some(0) => Err(Error::Crashed("an answer too large".into())),
+        Some(1) => Err(Error::Refused(why.trim().to_string())),
+        Some(c) => Err(Error::Crashed(format!("exit {c}: {}", why.trim()))),
+        None => Err(Error::Crashed("killed (a limit, or a fault in the file)".into())),
+    }
+}
+
+/// A JPEG file's bytes turned `quarter_turns` to the right (1 to 3) by its
+/// orientation tag alone: nothing decoded, nothing lost (jpegturn.rs).
+/// Refused where the file is no JPEG or has EXIF data without the tag; the
+/// caller then saves a copy made of its pixels.
+pub fn jpeg_turned(path: &Path, quarter_turns: u8) -> Result<Vec<u8>, Error> {
+    let file = vergence_types::open_regular(path).map_err(Error::Io)?;
+    ask(&[format!("--turn={}", quarter_turns % 4)], Feed::File(file), MAX_FILE + 64)
+}
+
+/// Straight RGBA pixels as a JPEG of `quality` (1 to 100). A JPEG holds no
+/// transparency: what shows through is laid over white.
+pub fn jpeg_from(width: u32, height: u32, rgba: &[u8], quality: u8) -> Result<Vec<u8>, Error> {
+    let p = Picture { width, height, frames: vec![Frame { delay_ms: 0, rgba: rgba.to_vec() }] };
+    ask(&[format!("--jpeg={}", quality.clamp(1, 100))], Feed::Bytes(encode(&p)), MAX_FILE)
+}
+
+/// Pixels as a JPEG (the helper's side of [`jpeg_from`]).
+fn jpeg_bytes(p: &Picture, quality: u8) -> Result<Vec<u8>, String> {
+    let rgba = &p.frames.first().ok_or("no picture")?.rgba;
+    let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
+    for px in rgba.chunks_exact(4) {
+        let a = px[3] as u32;
+        for c in &px[..3] {
+            rgb.push(((*c as u32 * a + 255 * (255 - a) + 127) / 255) as u8);
+        }
+    }
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+        .encode(&rgb, p.width, p.height, image::ExtendedColorType::Rgb8)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 /// An answer read back.
@@ -744,15 +856,34 @@ fn check_confined() -> std::process::ExitCode {
 /// standard error; 2 for bad arguments.
 pub fn helper_main() -> std::process::ExitCode {
     let mut size = Size::All;
+    // What else the helper does with what it reads: a JPEG turned by its
+    // tag, or pixels made a JPEG.
+    let (mut turn, mut jpeg) = (None, None);
     for a in std::env::args().skip(1) {
         if a == "--check-confined" {
             return check_confined();
+        }
+        if let Some(n) = a.strip_prefix("--turn=") {
+            match n.parse::<u8>() {
+                Ok(n) if n < 4 => turn = Some(n),
+                _ => return std::process::ExitCode::from(2),
+            }
+            continue;
+        }
+        if let Some(q) = a.strip_prefix("--jpeg=") {
+            match q.parse::<u8>() {
+                Ok(q) if (1..=100).contains(&q) => jpeg = Some(q),
+                _ => return std::process::ExitCode::from(2),
+            }
+            continue;
         }
         let (within, box_) = match (a.strip_prefix("--at-least="), a.strip_prefix("--within=")) {
             (Some(b), _) => (false, b),
             (_, Some(b)) => (true, b),
             _ => {
-                eprintln!("usage: vergence-decode [--at-least=WxH | --within=WxH] < picture | --check-confined");
+                eprintln!(
+                    "usage: vergence-decode [--at-least=WxH | --within=WxH] < picture | --turn=N < jpeg | --jpeg=QUALITY < pixels | --check-confined"
+                );
                 return std::process::ExitCode::from(2);
             }
         };
@@ -782,6 +913,32 @@ pub fn helper_main() -> std::process::ExitCode {
         Vec::new()
     };
     limit_self();
+    if turn.is_some() || jpeg.is_some() {
+        let made = match (turn, jpeg) {
+            (Some(n), _) if vergence_types::of_bytes(&data) != Some("image/jpeg") => {
+                let _ = n;
+                Err("not a JPEG".to_string())
+            }
+            (Some(n), _) => jpegturn::turned(&data, n),
+            (_, Some(q)) => parse(&data)
+                .ok_or_else(|| "not pixels as the helper sends them".to_string())
+                .and_then(|p| jpeg_bytes(&p, q)),
+            _ => unreachable!(),
+        };
+        return match made {
+            Ok(bytes) => {
+                let mut out = std::io::stdout().lock();
+                if out.write_all(&bytes).and_then(|_| out.flush()).is_err() {
+                    return std::process::ExitCode::from(1);
+                }
+                std::process::ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("{why}");
+                std::process::ExitCode::from(1)
+            }
+        };
+    }
     match decode_bytes_sized(&data, size, &fonts) {
         Ok(p) => {
             let mut out = std::io::stdout().lock();
@@ -1032,5 +1189,43 @@ mod tests {
         }
         #[cfg(target_os = "freebsd")]
         assert_eq!(out.status.code(), Some(4), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    /// Pixels made a JPEG, turned by its tag alone, and decoded: the picture
+    /// comes back turned, its left side at the top after one turn to the
+    /// right, and the file but 36 bytes longer (the tag's segment).
+    #[test]
+    fn a_jpeg_made_of_pixels_turns_by_its_tag() {
+        let (w, h) = (16u32, 8u32);
+        let mut rgba = Vec::new();
+        for _ in 0..h {
+            for x in 0..w {
+                rgba.extend(if x < w / 2 { [220, 30, 30, 255] } else { [30, 30, 220, 255] });
+            }
+        }
+        let p = Picture { width: w, height: h, frames: vec![Frame { delay_ms: 0, rgba }] };
+        let jpeg = jpeg_bytes(&p, 95).unwrap();
+        assert_eq!(vergence_types::of_bytes(&jpeg), Some("image/jpeg"));
+        let upright = decode_bytes(&jpeg, None).unwrap();
+        assert_eq!((upright.width, upright.height), (16, 8));
+        let turned = jpegturn::turned(&jpeg, 1).unwrap();
+        assert_eq!(turned.len(), jpeg.len() + 36);
+        let t = decode_bytes(&turned, None).unwrap();
+        assert_eq!((t.width, t.height), (8, 16));
+        let at = |pic: &Picture, x: u32, y: u32| {
+            let i = ((y * pic.width + x) * 4) as usize;
+            (pic.frames[0].rgba[i], pic.frames[0].rgba[i + 2])
+        };
+        let (top, foot) = (at(&t, 4, 2), at(&t, 4, 13));
+        assert!(top.0 > 150 && top.1 < 100, "the left side (red) is at the top: {top:?}");
+        assert!(foot.1 > 150 && foot.0 < 100, "the right side (blue) is at the foot: {foot:?}");
+        // Three more turns: upright again, the same size of file.
+        let back = jpegturn::turned(&turned, 3).unwrap();
+        assert_eq!(back.len(), turned.len());
+        let b = decode_bytes(&back, None).unwrap();
+        assert_eq!((b.width, b.height), (16, 8));
+        // What shows through is laid over white.
+        let clear = Picture { width: 8, height: 8, frames: vec![Frame { delay_ms: 0, rgba: vec![0; 8 * 8 * 4] }] };
+        let white = decode_bytes(&jpeg_bytes(&clear, 90).unwrap(), None).unwrap();
+        assert!(white.frames[0].rgba[..3].iter().all(|c| *c > 240));
     }
 }
