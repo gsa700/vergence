@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use vergence_scene::{Color, Image, Rect};
-use vergence_ui::{AppCommand as C, BarRow, BarStyle, Role};
+use vergence_ui::{AppCommand as C, BarRow, BarStyle, GesturePhase, Role};
 use vergence_widgets::motion::Reveal;
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::transport::{Mark, transport};
@@ -548,6 +548,8 @@ struct Viewer {
     pointer: Rc<Cell<(f32, f32)>>,
     /// A drag: where it started and the pan then.
     drag: Option<((f32, f32), (f32, f32))>,
+    /// A pinch begun over the picture: its spread at the last step.
+    pinch: Option<f32>,
     /// Cropping: what the press under way took hold of.
     grab: Option<Grab>,
     last_press: Option<std::time::Instant>,
@@ -688,6 +690,7 @@ impl Viewer {
             area: Rc::new(Cell::new(Rect::new(0.0, 0.0, 1.0, 1.0))),
             pointer: Rc::new(Cell::new((0.0, 0.0))),
             drag: None,
+            pinch: None,
             grab: None,
             last_press: None,
             prefs_open: Rc::new(Cell::new(false)),
@@ -1724,6 +1727,28 @@ impl Program for Viewer {
                     return true;
                 }
                 false
+            }
+            // Two fingers pinch free zoom, as the wheel: by the spread since
+            // the last step, about the fingers' middle. One begun off the
+            // picture's place (the bar, the strip) zooms nothing.
+            Input::Pinch { x, y, scale, phase, .. } => {
+                let r = self.area.get();
+                let inside = *x >= r.x && *x <= r.x + r.w && *y >= r.y && *y <= r.y + r.h;
+                match phase {
+                    GesturePhase::Begin if inside && self.zoom_now().is_some() => {
+                        self.pinch = Some(*scale);
+                        true
+                    }
+                    GesturePhase::Update => {
+                        let Some(last) = self.pinch.filter(|l| *l > 0.0 && *scale > 0.0) else { return false };
+                        self.pinch = Some(*scale);
+                        if let Some(z) = self.zoom_now() {
+                            self.zoom_to(z * scale / last, Some((*x, *y)));
+                        }
+                        true
+                    }
+                    _ => self.pinch.take().is_some(),
+                }
             }
             Input::Key { sym, pressed: true, modifiers: m, text, .. } => {
                 const LEFT: u32 = 0xff51;
