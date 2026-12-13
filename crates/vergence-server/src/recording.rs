@@ -1524,6 +1524,22 @@ mod tests {
     }
 
     #[test]
+    fn the_encoders_device_is_ours_only_by_the_same_node() {
+        let dir = std::env::temp_dir().join(format!("vergence-record-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, link) = (dir.join("renderD128"), dir.join("renderD129"), dir.join("by-path"));
+        std::fs::write(&a, b"").unwrap();
+        std::fs::write(&b, b"").unwrap();
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        assert!(same_node(Some(&a), &a));
+        assert!(same_node(Some(&link), &a), "a link to it is the same device");
+        assert!(!same_node(Some(&a), &b), "another chip: buffers linear");
+        assert!(!same_node(None, &a), "the server's own unknown: linear");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn behind_is_said_only_when_clearly_behind() {
         assert_eq!(kept_of(30, 0), None);
         assert_eq!(kept_of(30, 2), None, "now and then");
