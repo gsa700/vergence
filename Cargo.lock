@@ -2540,6 +2540,7 @@ dependencies = [
  "vergence-power",
  "vergence-profile",
  "vergence-protocol",
+ "vergence-record",
  "vergence-remote",
  "vergence-render",
  "vergence-scene",

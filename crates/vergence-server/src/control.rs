@@ -215,7 +215,7 @@ impl Server {
         // while idle (a test on an idle machine clicked into nothing).
         // Locked, the control socket takes nothing but a picture of the
         // screens (which show only the lock) and the lock's report (threat model T4).
-        if self.lock.on && !matches!(cmd, "shot" | "lock" | "remote" | "tiles") {
+        if self.lock.on && !matches!(cmd, "shot" | "lock" | "remote" | "record" | "tiles") {
             return "locked".into();
         }
         // The elevation prompt is answered by the person at the machine only
@@ -724,6 +724,34 @@ impl Server {
             // `remote stop ID`, and `remote check ID`: a pull, each rectangle
             // compared with the view's whole picture, which is saved as
             // remote-ID.png.
+            "record" => {
+                let usage = "record [status | start screen NAME [compatible] | start area X Y W H [compatible] | stop]";
+                let formats = if args.last() == Some(&"compatible") {
+                    vergence_record::proto::Formats::Compatible
+                } else {
+                    vergence_record::proto::Formats::Best
+                };
+                let num = |i: usize| args.get(i).and_then(|v| v.parse::<i32>().ok());
+                let what = match (args.first().copied(), args.get(1).copied()) {
+                    (None | Some("status"), _) => return self.record_status(),
+                    (Some("stop"), _) => {
+                        return if self.record_stop(None) { "stopping".into() } else { "not recording".into() };
+                    }
+                    (Some("start"), Some("screen")) => match args.get(2) {
+                        Some(name) => crate::recording::What::Screen(name.to_string()),
+                        None => return usage.into(),
+                    },
+                    (Some("start"), Some("area")) => match (num(2), num(3), num(4), num(5)) {
+                        (Some(x), Some(y), Some(w), Some(h)) if w > 0 && h > 0 => crate::recording::What::Area { x, y, w, h },
+                        _ => return usage.into(),
+                    },
+                    _ => return usage.into(),
+                };
+                match self.record_start(what, formats, vergence_record::proto::Sound::None) {
+                    Ok(line) => line,
+                    Err(e) => format!("record: {e}"),
+                }
+            }
             "remote" => {
                 if self.backend.is_none() {
                     return "remote: only with --drm".into();

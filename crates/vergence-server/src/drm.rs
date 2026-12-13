@@ -2709,6 +2709,10 @@ struct RemoteView {
     /// differs from it, so damage that changed no pixel (the dock's tiles
     /// redrawn every frame) costs nothing on the network.
     sent: Vec<u8>,
+    /// A screen recording's view (recording.rs), not a viewer's: at the
+    /// screen's own pixels, the password prompt left out, never drawn while
+    /// locked, and none of Remote's (its count, tile and End skip it).
+    record: bool,
 }
 
 static REMOTE_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -2732,7 +2736,9 @@ fn remote_frames(
     clear: [f32; 4],
 ) {
     use smithay::backend::renderer::{Bind, Offscreen};
-    for r in remotes.iter_mut().filter(|r| r.source == connector) {
+    // A recording takes nothing of the lock (it stops when the screen locks).
+    let locked = state.session_locked() || crate::greeter();
+    for r in remotes.iter_mut().filter(|r| r.source == connector && !(r.record && locked)) {
         let scale = remote_fit(geo.size, r.want);
         let px = smithay::utils::Size::<i32, smithay::utils::Physical>::from((
             (geo.size.w as f64 * scale).round() as i32,
@@ -2754,11 +2760,15 @@ fn remote_frames(
             r.pending.clear();
             r.sent = Vec::new();
         }
-        // Behind the curtain a remote view draws the session (decor.rs).
-        state.remote.drawing = true;
+        // Behind the curtain a remote view draws the session (decor.rs); a
+        // recording leaves the password prompt out, as a screenshot does.
+        state.remote.drawing = !r.record;
+        let was_capturing = state.capturing;
+        state.capturing = was_capturing || r.record;
         let elements: Vec<OutputElements> =
             screen_elements(state, renderer, output, geo, scale, pointer_at).into_iter().map(to_output).collect();
         state.remote.drawing = false;
+        state.capturing = was_capturing;
         let (Some(tex), Some(damage)) = (r.tex.as_mut(), r.damage.as_mut()) else { continue };
         let mut fb = match renderer.bind(tex) {
             Ok(fb) => fb,
@@ -2907,6 +2917,7 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         whole: true,
         frames: 0,
         sent: Vec::new(),
+        record: false,
     });
     tracing::info!("remote view {id}: {source} for a viewer of {}x{}", want.0, want.1);
     let first = b.remotes.len() == 1;
@@ -2916,6 +2927,53 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         remote_clock(state);
     }
     Ok(id)
+}
+
+/// A recording's view of the screen `source` at its own pixels (recording.rs);
+/// its id and its size in pixels.
+pub fn record_view_start(state: &mut Server, source: &str) -> Result<(u32, (u32, u32)), String> {
+    let Some(output) = state.space.outputs().find(|o| o.name() == source).cloned() else {
+        return Err(format!("no screen named {source}"));
+    };
+    let geo = state.space.output_geometry(&output).ok_or("the screen has no place")?;
+    let scale = output.current_scale().fractional_scale();
+    let want = ((geo.size.w as f64 * scale).round() as u32, (geo.size.h as f64 * scale).round() as u32);
+    let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
+    let Some((key, _)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
+        return Err(format!("no screen named {source}"));
+    };
+    let key = *key;
+    let id = REMOTE_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    b.remotes.push(RemoteView {
+        id,
+        who: "recording".into(),
+        since: std::time::Instant::now(),
+        source: source.to_string(),
+        want,
+        scale: 0.0,
+        px: (0, 0).into(),
+        tex: None,
+        damage: None,
+        pending: Vec::new(),
+        whole: true,
+        frames: 0,
+        sent: Vec::new(),
+        record: true,
+    });
+    tracing::info!("recording view {id}: {source} at {}x{}", want.0, want.1);
+    let first = b.remotes.len() == 1;
+    render(state, key);
+    if first {
+        remote_clock(state);
+    }
+    Ok((id, want))
+}
+
+/// A view's size in pixels now (0x0 before its first frame); None if gone.
+pub fn view_size(state: &Server, id: u32) -> Option<(u32, u32)> {
+    let b = state.backend.as_ref()?;
+    let r = b.remotes.iter().find(|r| r.id == id)?;
+    Some((r.px.w.max(0) as u32, r.px.h.max(0) as u32))
 }
 
 /// While there are remote views, every 16 ms: a view whose screen is not
@@ -2947,6 +3005,8 @@ fn remote_clock(state: &mut Server) {
             st.remote_follow_window();
             // Frames to the viewers that may take one (remote.rs).
             st.remote_service();
+            // And to a recording's helper, when it has a slot free (recording.rs).
+            st.recording_service();
         }
         TimeoutAction::ToDuration(Duration::from_millis(16))
     });
@@ -2997,11 +3057,11 @@ pub fn remote_stop(state: &mut Server, id: u32) -> bool {
 /// the desk).
 pub fn remote_end_all(state: &mut Server) {
     let Some(b) = state.backend.as_mut() else { return };
-    if b.remotes.is_empty() {
+    let n = b.remotes.iter().filter(|r| !r.record).count();
+    if n == 0 {
         return;
     }
-    let n = b.remotes.len();
-    b.remotes.clear();
+    b.remotes.retain(|r| r.record);
     tracing::info!("remote views: {n} ended from the desk");
     remote_tile(state);
     // Their viewers told now: the views' clock stops with the last view.
@@ -3017,7 +3077,13 @@ pub fn remote_tile(state: &mut Server) {
     let views: Vec<(String, String, u64)> = state
         .backend
         .as_ref()
-        .map(|b| b.remotes.iter().map(|r| (r.who.clone(), r.source.clone(), r.since.elapsed().as_secs())).collect())
+        .map(|b| {
+            b.remotes
+                .iter()
+                .filter(|r| !r.record)
+                .map(|r| (r.who.clone(), r.source.clone(), r.since.elapsed().as_secs()))
+                .collect()
+        })
         .unwrap_or_default();
     let Some((who, _, secs)) = views.first().cloned() else {
         state.tile_remove(crate::tiles::Owner::Desktop, "remote");
@@ -3080,12 +3146,12 @@ pub fn remote_to_logical(state: &Server, id: u32, x: f32, y: f32) -> Option<Poin
 
 /// The remote views' ids.
 pub fn remote_ids(state: &Server) -> Vec<u32> {
-    state.backend.as_ref().map(|b| b.remotes.iter().map(|r| r.id).collect()).unwrap_or_default()
+    state.backend.as_ref().map(|b| b.remotes.iter().filter(|r| !r.record).map(|r| r.id).collect()).unwrap_or_default()
 }
 
 /// How many remote views there are.
 pub fn remote_count(state: &Server) -> usize {
-    state.backend.as_ref().map_or(0, |b| b.remotes.len())
+    state.backend.as_ref().map_or(0, |b| b.remotes.iter().filter(|r| !r.record).count())
 }
 
 /// How many screens there are besides a laptop's own panel (energy.rs: with
@@ -3105,6 +3171,7 @@ pub fn remote_list(state: &Server) -> Vec<String> {
         .map(|b| {
             b.remotes
                 .iter()
+                .filter(|r| !r.record)
                 .map(|r| {
                     format!("{} {} {}x{} scale {:.3} frames {}", r.id, r.source, r.px.w, r.px.h, r.scale, r.frames)
                 })

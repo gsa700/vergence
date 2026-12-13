@@ -91,6 +91,7 @@ mod picker;
 mod place;
 mod pointer;
 mod portal;
+mod recording;
 mod remote;
 mod scene_worker;
 mod scenes;
