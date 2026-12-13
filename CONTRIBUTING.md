@@ -56,6 +56,7 @@ own machines have them:
   `cargo build --release` takes about ten minutes; the Pi's own
   Chromium is the web browser there (install.sh leaves Navigate out where no
   usable WebKit is found).
+
     cargo build --release
     cargo test --workspace
 
