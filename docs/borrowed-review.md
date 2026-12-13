@@ -264,6 +264,22 @@ default; Navigate leaves it as it is). Our own PDF reader (vergence-pdf:
 Reader, FileView's preview) does not use it. Review: keep;
 a later "Open in Reader" could hand a PDF to our own reader.
 
+### libpipewire (MIT), loaded from the system at run time
+
+Screen sharing for other programs: the desktop portal's ScreenCast hands
+a program a PipeWire video node, which is what browsers in calls and OBS
+read. Only the helper `vergence-screencast` (libexec) loads it, by dlopen
+through our own small FFI (crates/vergence-screencast/src/bin/
+vergence-screencast/pw.rs: fourteen functions; the stream's format,
+written in SPA pods, is built by our own code in src/pod.rs, since the
+library builds them with C macros). Nothing links it; the server never
+loads it. Not shipped: PipeWire's own package, already on any machine
+where a program wants to share the screen (the program reads the stream
+through it). The helper is confined as the playing helper is. Review:
+keep; our own PipeWire client (its socket protocol, pods and buffer
+passing) was weighed and set aside as the most work for a protocol that
+changes.
+
 ### ab_glyph, owned_ttf_parser, ab_glyph_rasterizer (Apache-2.0)
 
 Glyph outlines and rasterizing, in the server's title bars and in

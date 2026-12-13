@@ -34,6 +34,9 @@
 //   changes [since]      what changed in the meaning since a number
 //   agents               agents' grants, the question showing, requests waiting
 //   agent-answer deny|now|session|always|hour   answer it (tests)
+//   portal-answer [deny|once|always]   a program's portal question: what it
+//                                      asks, or its answer (tests)
+//   screencast [stop]    programs sharing a screen through the portal
 //   tile-action <tile> <control> [value]   a control on one of the desktop's own cards, as a press would
 //   restart              exit with status 75 (the launcher starts the new build)
 //   quit                 exit
@@ -276,7 +279,7 @@ impl Server {
             // Native windows' meaning (Contract 3, native.rs).
             "tree" => self.native_tree_report(),
             // An action on a widget by its meaning node (meaning milestone 1, step 1).
-            "act" | "agent-answer" if !agent_commands() => format!("{cmd}: only in a test session (VERGENCE_CONTROL=1 and no ~/.config/vergence/control-socket)"),
+            "act" | "agent-answer" | "portal-answer" if !agent_commands() => format!("{cmd}: only in a test session (VERGENCE_CONTROL=1 and no ~/.config/vergence/control-socket)"),
             "tile-action" if args.first() == Some(&"agent") && !agent_commands() => "tile-action agent: only in a test session".into(),
             "act" => {
                 use vergence_protocol::window::Action;
@@ -328,6 +331,7 @@ impl Server {
                 self.zoom_report()
             }
             "agent-answer" => self.agent_answer_by_word(args.first().copied().unwrap_or("")),
+            "portal-answer" => self.portal_answer_by_word(args.first().copied().unwrap_or("")),
             "changes" => self.meaning_changes_report(args.first().and_then(|a| a.parse().ok()).unwrap_or(0)),
             "acted" => {
                 let Some(serial) = args.first().and_then(|a| a.parse::<u32>().ok()) else { return "acted <serial>".into() };
@@ -724,6 +728,14 @@ impl Server {
             // `remote stop ID`, and `remote check ID`: a pull, each rectangle
             // compared with the view's whole picture, which is saved as
             // remote-ID.png.
+            // Programs sharing a screen (screencast.rs): `screencast [stop]`.
+            "screencast" => {
+                if args.first() == Some(&"stop") {
+                    self.screencast_end_all("stopped by vctl");
+                    return "stopped".into();
+                }
+                self.screencast_report()
+            }
             "record" => {
                 let usage = "record [status | start screen NAME | start area X Y W H (then: compatible, no-pointer, sound=computer|microphone|both) | stop]";
                 let formats = if args.contains(&"compatible") {

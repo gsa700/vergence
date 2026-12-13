@@ -3014,6 +3014,8 @@ fn remote_clock(state: &mut Server) {
             st.remote_service();
             // And to a recording's helper, when it has a slot free (recording.rs).
             st.recording_service();
+            // And to each program sharing a screen (screencast.rs).
+            st.screencast_service();
         }
         TimeoutAction::ToDuration(Duration::from_millis(16))
     });

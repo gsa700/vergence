@@ -66,6 +66,10 @@ pub enum Kind2 {
     /// sees the screen. `conn` is the remote connection's number. Never
     /// "Always".
     Remote,
+    /// The portal's ScreenCast (screencast.rs): a program that would share
+    /// a screen, the one the question is answered on. Its "Always" is kept
+    /// apart from screenshots'.
+    ScreenCast,
 }
 
 /// A request from a program, while it is asked about or carried out.
@@ -93,12 +97,19 @@ pub struct PortalShots {
     count: u64,
 }
 
-fn grants_path() -> Option<PathBuf> {
+/// Where the programs always allowed are kept: screenshots' list, or
+/// screen sharing's.
+fn grants_path(kind: Kind2) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("vergence/screenshot-programs"))
+    let file = if kind == Kind2::ScreenCast { "screencast-programs" } else { "screenshot-programs" };
+    Some(base.join("vergence").join(file))
+}
+
+fn read_grants(kind: Kind2) -> HashMap<String, String> {
+    grants_path(kind).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_grants(&t)).unwrap_or_default()
 }
 
 /// "`allow<TAB>program<TAB>name`" a line.
@@ -116,9 +127,9 @@ pub fn parse_grants(text: &str) -> HashMap<String, String> {
         .collect()
 }
 
-fn write_grants(g: &HashMap<String, String>) {
+fn write_grants(kind: Kind2, g: &HashMap<String, String>) {
     use std::os::unix::fs::OpenOptionsExt;
-    let Some(p) = grants_path() else { return };
+    let Some(p) = grants_path(kind) else { return };
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -172,14 +183,21 @@ impl Server {
             .and_then(crate::portal::process_name)
             .unwrap_or_else(|| program.rsplit('/').next().unwrap_or("A program").to_string());
         let asked = Asked { conn, handle: handle.clone(), program: program.clone(), name, kind };
+        self.portal_question(asked);
+        Ok(handle)
+    }
+
+    /// A program's request asked about (or carried out at once if it may
+    /// always, refused if locked or refused a minute ago); answered on its
+    /// Request `handle`.
+    pub fn portal_question(&mut self, asked: Asked) {
+        let (conn, handle, program, kind) = (asked.conn, asked.handle.clone(), asked.program.clone(), asked.kind);
         tracing::info!("portal: {} ({program}) asks for {kind:?}", asked.name);
         if self.session_locked() || crate::greeter() || program.is_empty() {
-            self.dbus_request_response(conn, &handle, 2, Value::Array("{sv}".into(), Vec::new()));
-            return Ok(handle);
+            return self.dbus_request_response(conn, &handle, 2, Value::Array("{sv}".into(), Vec::new()));
         }
-        // Read each time: Settings > Screenshots takes grants back in the file.
-        let always =
-            grants_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_grants(&t)).unwrap_or_default();
+        // Read each time: Settings takes grants back in the file.
+        let always = read_grants(kind);
         self.portal_shots.always = Some(always.clone());
         if always.contains_key(&program) {
             self.portal_shot_start(asked);
@@ -194,7 +212,6 @@ impl Server {
             self.portal_shots.asking.push_back(asked);
             self.redraw_all();
         }
-        Ok(handle)
     }
 
     /// A Vergence Remote connection to ask the person about (remote.rs):
@@ -253,6 +270,8 @@ impl Server {
             }
             // Answered in portal_shot_answer; never carried out here.
             Kind2::Remote => {}
+            // The screen the pointer is on (where the question was answered).
+            Kind2::ScreenCast => self.screencast_allowed(a),
             Kind2::Screenshot { interactive: true } | Kind2::Color => {
                 let color = a.kind == Kind2::Color;
                 // Opened first: opening the picker lets go of any older
@@ -342,12 +361,9 @@ impl Server {
         match choice {
             1 | 2 => {
                 if choice == 2 {
-                    let mut g = grants_path()
-                        .and_then(|p| std::fs::read_to_string(p).ok())
-                        .map(|t| parse_grants(&t))
-                        .unwrap_or_default();
+                    let mut g = read_grants(a.kind);
                     g.insert(a.program.clone(), a.name.clone());
-                    write_grants(&g);
+                    write_grants(a.kind, &g);
                     self.portal_shots.always = Some(g);
                 }
                 tracing::info!("portal: {} allowed ({})", a.name, if choice == 2 { "always" } else { "once" });
@@ -359,6 +375,24 @@ impl Server {
                 self.dbus_request_response(a.conn, &a.handle, 1, Value::Array("{sv}".into(), Vec::new()));
             }
         }
+    }
+
+    /// `vctl portal-answer` (test sessions only): the question showing, or
+    /// its answer by word, as a press on its button would.
+    pub fn portal_answer_by_word(&mut self, word: &str) -> String {
+        let Some(a) = self.portal_shots.asking.front() else { return "nothing asked".into() };
+        let choice = match word {
+            "" => return format!("{} ({}) asks for {:?}", a.name, a.program, a.kind),
+            "deny" => 0,
+            "once" => 1,
+            "always" => 2,
+            _ => return "portal-answer [deny|once|always]".into(),
+        };
+        if choice != 0 && self.portal_shots.armed.is_some_and(|t| t.elapsed() < ARMING) {
+            return "not yet: a question counts nothing in its first second".into();
+        }
+        self.portal_shot_answer(choice);
+        "answered".into()
     }
 
     /// Its keys: Enter and Escape mean Don't allow.
@@ -440,13 +474,21 @@ impl Server {
         let what = match a.kind {
             Kind2::Color => "pick a color from your screen",
             Kind2::Remote => "see and use this screen",
+            Kind2::ScreenCast => "share your screen",
             _ => "take a picture of your screen",
         };
+        // Screen sharing takes the screen the question is answered on.
+        let screen = self
+            .space
+            .outputs()
+            .find(|o| self.space.output_geometry(o) == Some(out))
+            .map(|o| o.name())
+            .unwrap_or_default();
         let title = format!("\u{201c}{}\u{201d} wants to {what}", a.name);
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (&title, &a.program, light, scale.to_bits(), (accent.r, accent.g, accent.b)).hash(&mut h);
+            (&title, &a.program, &screen, light, scale.to_bits(), (accent.r, accent.g, accent.b)).hash(&mut h);
             h.finish()
         };
         if self.portal_shots.picture.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -479,6 +521,8 @@ impl Server {
                 "It would see your screens, and could type and click as you."
             } else if a.kind == Kind2::Color {
                 "It gets the color of the pixel you click."
+            } else if a.kind == Kind2::ScreenCast {
+                &format!("It would see this screen ({screen}) until you stop it from the dock.")
             } else {
                 "It gets the picture you take (or of every screen)."
             };

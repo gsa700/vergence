@@ -95,6 +95,7 @@ mod recording;
 mod remote;
 mod scene_worker;
 mod scenes;
+mod screencast;
 mod session;
 mod session_dialog;
 mod settings;

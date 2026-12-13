@@ -2510,6 +2510,13 @@ name = "vergence-scene"
 version = "0.6.0"
 
 [[package]]
+name = "vergence-screencast"
+version = "0.6.0"
+dependencies = [
+ "vergence-record",
+]
+
+[[package]]
 name = "vergence-seat"
 version = "0.6.0"
 
@@ -2544,6 +2551,7 @@ dependencies = [
  "vergence-remote",
  "vergence-render",
  "vergence-scene",
+ "vergence-screencast",
  "vergence-seat",
  "vergence-shell",
  "vergence-sound",

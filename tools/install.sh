@@ -40,6 +40,7 @@
 #   libexec/vergence/vergence-hymie-aac      AAC sound files decoded apart (GPL, FAAD2's), confined the same way
 #   libexec/vergence/vergence-play           video, and sound Hymie lacks, decoded apart by the system GStreamer (loaded when a file is played)
 #   libexec/vergence/vergence-record         screen recordings encoded apart by the system GStreamer (loaded when a recording starts)
+#   libexec/vergence/vergence-screencast     a screen shared with another program, published by the system libpipewire (loaded when it starts)
 #   libexec/vergence/vergence-pdf            PDF documents read and drawn apart, confined the same way
 #   libexec/vergence/vergence-unpack         archives read apart for FileView, confined the same way
 #   libexec/vergence/vergence-tls            HTTPS through the system's OpenSSL, confined the same way
@@ -140,7 +141,7 @@ if [ -n "$uninstall" ]; then
     # acpid's handler as it was (the power key's guard taken out).
     [ -z "$destdir" ] && [ -f /etc/acpi/handler.sh.vergence-orig ] && mv -f /etc/acpi/handler.sh.vergence-orig /etc/acpi/handler.sh
     rm -f "$libexec/ups-tile" "$libexec/vtile-demo"
-    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-play" "$libexec/vergence-record" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vdm-bluetooth" "$libexec/vergence-web" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
+    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-play" "$libexec/vergence-record" "$libexec/vergence-screencast" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vdm-bluetooth" "$libexec/vergence-web" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
     # The service files and hooks it wrote, never a package's (the service's
     # link in /var/service, the person's choice, is left).
     if [ -z "$destdir" ]; then
@@ -353,6 +354,9 @@ install -m 755 "$release/vergence-hymie-aac" "$libexec/vergence-hymie-aac"
 install -m 755 "$release/vergence-play" "$libexec/vergence-play"
 [ -x "$release/vergence-record" ] || { echo "install.sh: $release/vergence-record is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-record" "$libexec/vergence-record"
+# Screen sharing for other programs (the portal's ScreenCast).
+[ -x "$release/vergence-screencast" ] || { echo "install.sh: $release/vergence-screencast is missing; run cargo build --release first" >&2; exit 1; }
+install -m 755 "$release/vergence-screencast" "$libexec/vergence-screencast"
 # PDF documents read and drawn apart, confined (PDF milestone 1, step 6).
 [ -x "$release/vergence-pdf" ] || { echo "install.sh: $release/vergence-pdf is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-pdf" "$libexec/vergence-pdf"

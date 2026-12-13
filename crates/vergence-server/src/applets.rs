@@ -158,6 +158,8 @@ impl Server {
             ("recording", "stop") => {
                 self.record_stop(None);
             }
+            // Screen sharing: Stop ends every program's share (screencast.rs).
+            ("screencast", "stop") => self.screencast_end_all("stopped from the dock"),
             _ => tracing::debug!("applets: {tile} has no control {control}"),
         }
     }

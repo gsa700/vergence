@@ -37,6 +37,8 @@ vergence-protocol.workspace = true
 vergence-remote.workspace = true
 # The recording helper's protocol alone (no GStreamer in the server).
 vergence-record.workspace = true
+# The screen sharing helper's protocol and pods alone (no PipeWire in the server).
+vergence-screencast.workspace = true
 vergence-net.workspace = true
 vergence-power.workspace = true
 vergence-sound.workspace = true
