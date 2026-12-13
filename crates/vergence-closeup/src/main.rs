@@ -799,20 +799,37 @@ impl Viewer {
 
     /// Crop mode on (or off, letting go of a part dragged out).
     fn crop_toggle(&mut self) {
+        // With a part dragged out, the tool (and C) is "crop it": the tool
+        // is what a hand reaches for after dragging, and letting go of the
+        // part is Escape's.
+        if self.shown.as_ref().is_some_and(|t| matches!(t.crop, Some(Some(_)))) {
+            return self.crop_apply();
+        }
         let Some(t) = self.shown.as_mut() else { return };
         let still = matches!(&t.content, Content::Picture { frames, .. } if frames.len() == 1);
         t.crop = if t.crop.is_some() || !still { None } else { Some(None) };
+    }
+
+    /// Crop mode left, a part dragged out let go of.
+    fn crop_cancel(&mut self) {
+        if let Some(t) = self.shown.as_mut() {
+            t.crop = None;
+        }
     }
 
     /// The part dragged out kept, the rest cut away (each level made again
     /// from the whole).
     fn crop_apply(&mut self) {
         let Some(t) = self.shown.as_mut() else { return };
-        let Some(Some((x0, y0, x1, y1))) = t.crop else { return };
+        let Some(Some((ax, ay, bx, by))) = t.crop else { return };
         let Content::Picture { width, height, frames } = &mut t.content else { return };
-        let (x0, y0) = (x0.max(0.0).round() as u32, y0.max(0.0).round() as u32);
-        let (x1, y1) = ((x1.round() as u32).min(*width), (y1.round() as u32).min(*height));
+        // The part is where the drag began and where it ended, whichever way
+        // it went (dragged up or to the left, it cropped nothing).
+        let (x0, y0) = (ax.min(bx).max(0.0).round() as u32, ay.min(by).max(0.0).round() as u32);
+        let (x1, y1) = ((ax.max(bx).round() as u32).min(*width), (ay.max(by).round() as u32).min(*height));
         if x1 <= x0 + 1 || y1 <= y0 + 1 {
+            // Too small to be a picture: crop mode stays, for another drag.
+            t.crop = Some(None);
             return;
         }
         let Some(full) = frames.first().and_then(|f| f.1.first()).cloned() else { return };
@@ -1557,7 +1574,7 @@ impl Program for Viewer {
                     if *sym == RETURN {
                         self.crop_apply();
                     } else {
-                        self.crop_toggle();
+                        self.crop_cancel();
                     }
                     window.redraw();
                     return true;

@@ -59,10 +59,29 @@ scenario() {
     check "$(yes_if "[ $1 -gt 0 ] && [ $1 -lt $h0 ] && has 'label \"photo (edited).jpg\"'")" "the copy is the part kept ($1 × $2), and is what the window shows"
     picture "photo (edited).jpg" closeup-saved >/dev/null
 
+    # A part dragged from its lower right corner up to the left, then the
+    # bar's Crop tool pressed (C is its key): cropped all the same.
+    set -- $(win_geo "photo (edited).jpg"); set -- "$@" $(dims "$d/photo (edited).jpg")
+    key c; sleep 0.5
+    vctl pointer $(($1 + $3 / 2 + 80)) $(($2 + $4 / 2 + 80)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; sleep 0.2
+    vctl pointer $(($1 + $3 / 2)) $(($2 + $4 / 2)) >/dev/null; sleep 0.2
+    vctl pointer $(($1 + $3 / 2 - 80)) $(($2 + $4 / 2 - 80)) >/dev/null; sleep 0.2
+    vctl release left >/dev/null; sleep 0.5
+    key c; sleep 0.8
+    check "$(yes_if "! tree | grep -q 'label \"$5 × $6\"' && [ -n \"\$(node 'Save a Copy')\" ] && [ -z \"\$(node Crop)\" ]")" "dragged up and to the left, then C: cropped (it was $5 × $6)"
+
     # A JPEG whose tag cannot be set: a turn is a copy too, and says so.
     sum2=$(sha256sum < "$d/other/tagless.jpg")
     vctl spawn "$run $TARGET/vergence-closeup $d/other/tagless.jpg" >/dev/null
-    has 'label "tagless.jpg"'; sleep 0.5
+    # The cropped copy was not saved: leaving it asks, in the button's words.
+    i=0; while ! vctl windows | grep -q '"Save changes?"' && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+    q=$(vctl windows | grep '"Save changes?"' | head -1 | cut -d' ' -f1)
+    check "$(yes_if "vctl tree | grep -q 'button \"Save a Copy\"' && vctl tree | grep -q 'Saved as a copy beside it'")" "leaving the unsaved crop asks, and says a copy would be made"
+    n=$(vctl find "* > button:Don't save" | head -1 | sed -E 's/.*#([0-9]+).*/\1/')
+    vctl act "$q" "$n" press >/dev/null
+    check "$(yes_if "has 'label \"tagless.jpg\"'")" "Don't save: the other picture is shown"
+    sleep 0.5
     key r; sleep 1
     check "$(yes_if "[ -n \"\$(node 'Save a Copy')\" ] && [ -z \"\$(node Save)\" ]")" "EXIF data without an orientation, turned: the button is Save a Copy"
     vctl act "$(cu)" "$(node 'Save a Copy')" press >/dev/null
