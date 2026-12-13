@@ -7,6 +7,9 @@
 //!   the window, or at any zoom (scroll or the keys, about the pointer), panned by dragging, a
 //!   double click between fitted and actual size; turned a quarter either way; GIF and WebP
 //!   animations played; transparency over a checkerboard.
+//! - **Edits saved** so that an original is replaced only where nothing is lost: a PNG in its
+//!   place; a JPEG only turned, in its place by its orientation tag (vergence-decode's helper
+//!   sets it); a JPEG cropped, or any other kind, as a copy beside it. The button says which.
 //! - **A set and a place in it** (set.rs): one picture opened stands for its folder, and Left
 //!   and Right go through the folder's pictures in File Viewer's order; several opened together
 //!   (or a folder) are the set themselves. The pictures either side of the one shown are
@@ -73,6 +76,9 @@ fn actual(zoom: Option<f32>) -> bool {
 
 /// The bar's height, in points at the Standard size: AlbumWall's.
 const BAR_POINTS: u8 = 44;
+/// A cropped JPEG's copy: high, since it is made from pixels that were a
+/// JPEG's once already.
+const JPEG_QUALITY: u8 = 92;
 /// A thumbnail of the strip: this tall.
 const THUMB: f32 = 64.0;
 /// An arrow over the picture: a round button this far across.
@@ -131,9 +137,46 @@ struct Shown {
     /// Turned or cropped since it was read or saved (step 6 of
     /// screenshots milestone 1: Close-Up's minor edits).
     edited: bool,
+    /// The quarter turns to the right since it was read or saved (0 to 3),
+    /// and whether it was cropped: a JPEG only turned is saved in place by
+    /// its orientation tag, with nothing lost; cropped, as a copy.
+    turns: u8,
+    cropped: bool,
+    /// Whether a JPEG's orientation tag can be set (asked of the helper when
+    /// the picture is first turned; None until then): where it cannot (EXIF
+    /// data without the tag), a turn too is saved as a copy, and the button
+    /// says so before it is pressed.
+    tag_settable: Option<bool>,
     /// Cropping: the part to keep, in the picture's pixels, while it is
     /// dragged out (None until it is).
     crop: Option<Option<(f32, f32, f32, f32)>>,
+}
+
+/// How a picture's edits are saved.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SaveWay {
+    /// A PNG written again in its place: nothing is lost by it.
+    Png,
+    /// A JPEG only turned: its orientation tag set, in its place, the
+    /// picture's data untouched.
+    JpegTag,
+    /// A JPEG cropped: a JPEG copy beside it (made again once, from the
+    /// pixels; the original kept).
+    JpegCopy,
+    /// Any other kind: a PNG copy beside it.
+    PngCopy,
+}
+
+impl SaveWay {
+    /// A new file is made and the original kept.
+    fn copy(self) -> bool {
+        matches!(self, SaveWay::JpegCopy | SaveWay::PngCopy)
+    }
+
+    /// The button's word: Save changes the file itself, with nothing lost.
+    fn word(self) -> &'static str {
+        if self.copy() { "Save a Copy" } else { "Save" }
+    }
 }
 
 enum Content {
@@ -153,7 +196,20 @@ impl Shown {
             pan: (0.0, 0.0),
             frame: 0,
             edited: false,
+            turns: 0,
+            cropped: false,
+            tag_settable: None,
             crop: None,
+        }
+    }
+
+    /// How its edits would be saved, by its kind and what was done to it.
+    fn save_way(&self) -> SaveWay {
+        match vergence_types::of_file(&self.path) {
+            "image/png" => SaveWay::Png,
+            "image/jpeg" if !self.cropped && self.tag_settable != Some(false) => SaveWay::JpegTag,
+            "image/jpeg" => SaveWay::JpegCopy,
+            _ => SaveWay::PngCopy,
         }
     }
 
@@ -416,8 +472,8 @@ impl Program for SaveQuestion {
         let b = |text: &str, a: Answer, look: ButtonLook| -> Element<Answer> {
             button(label(text).size(12.0)).look(look).padding(Padding::hv(4.0, 12.0)).on_press(a).name(text)
         };
-        let save = if self.copy { "Save as PNG" } else { "Save" };
-        let how = if self.copy { "Saved as a PNG beside it; the original is kept. " } else { "" };
+        let save = if self.copy { "Save a Copy" } else { "Save" };
+        let how = if self.copy { "Saved as a copy beside it; the original is kept. " } else { "" };
         panel(
             column(vec![
                 label(format!("Save the changes to “{}”?", self.name))
@@ -633,7 +689,7 @@ impl Viewer {
         let answer = Rc::new(Cell::new(None));
         let q = SaveQuestion {
             name: s.name(),
-            copy: !s.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")),
+            copy: s.save_way().copy(),
             answer: answer.clone(),
             waker: self.waker.clone(),
             theme: self.theme(),
@@ -707,7 +763,16 @@ impl Viewer {
         let Some(t) = self.shown.as_mut() else { return };
         if let Content::Picture { width, height, frames } = &mut t.content {
             // A still picture's turn can be saved; an animation's is for looking.
-            t.edited |= frames.len() == 1;
+            if frames.len() == 1 {
+                t.edited = true;
+                t.turns = (t.turns + if left { 3 } else { 1 }) % 4;
+                // Asked once a picture: a turn of none is the question
+                // "can its tag be set?" (the helper walks the file; a
+                // moment, on the first turn only).
+                if t.tag_settable.is_none() && vergence_types::of_file(&t.path) == "image/jpeg" {
+                    t.tag_settable = Some(vergence_decode::jpeg_turned(&t.path, 0).is_ok());
+                }
+            }
             t.crop = None;
             for (_, levels) in frames.iter_mut() {
                 for l in levels.iter_mut() {
@@ -756,24 +821,69 @@ impl Viewer {
         *height = cut.height;
         frames[0].1 = pictures::pyramid(cut);
         t.edited = true;
+        t.cropped = true;
         t.crop = None;
         t.zoom = None;
         t.pan = (0.0, 0.0);
     }
 
-    /// Saves the front picture's edits: a PNG back in its place; any other
-    /// kind as a PNG copy beside it (a JPEG is not made again, losing more),
-    /// which the window then shows. False (and why, in the log) if not.
+    /// Saves the front picture's edits, the original replaced only where
+    /// nothing is lost by it ([`SaveWay`]): a PNG written again in its place;
+    /// a JPEG only turned, turned in its place by its orientation tag; a JPEG
+    /// cropped, as a JPEG copy beside it; any other kind as a PNG copy beside
+    /// it. A copy is what the window then shows. False (and why, in the log)
+    /// if not.
     fn save(&mut self) -> bool {
         let Some(t) = self.shown.as_mut() else { return false };
         let Content::Picture { frames, .. } = &t.content else { return false };
         let Some(full) = frames.first().and_then(|f| f.1.first()).cloned() else { return false };
-        let png = t.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-        let to = if png { t.path.clone() } else { pictures::copy_name(&t.path) };
-        match pictures::save_png(&full, &to) {
+        let mut way = t.save_way();
+        if way == SaveWay::JpegTag {
+            // Turned all the way round: the file is as the picture is.
+            let done = if t.turns == 0 {
+                Ok(())
+            } else {
+                match vergence_decode::jpeg_turned(&t.path, t.turns) {
+                    Ok(bytes) => pictures::write_file(&bytes, &t.path).map_err(|e| e.to_string()),
+                    // A JPEG whose tag cannot be set (EXIF data without one):
+                    // a copy, as for a crop.
+                    Err(vergence_decode::Error::Refused(why)) => {
+                        eprintln!("vergence-closeup: {} is not turned in place ({why}): a copy", t.path.display());
+                        way = SaveWay::JpegCopy;
+                        t.tag_settable = Some(false);
+                        Ok(())
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            };
+            if let Err(e) = done {
+                eprintln!("vergence-closeup: not saved to {}: {e}", t.path.display());
+                return false;
+            }
+        }
+        let to = match way {
+            SaveWay::JpegTag => t.path.clone(),
+            SaveWay::Png => t.path.clone(),
+            SaveWay::JpegCopy => pictures::copy_name(&t.path, "jpg"),
+            SaveWay::PngCopy => pictures::copy_name(&t.path, "png"),
+        };
+        let wrote = match way {
+            SaveWay::JpegTag => Ok(()),
+            SaveWay::Png | SaveWay::PngCopy => pictures::save_png(&full, &to).map_err(|e| e.to_string()),
+            SaveWay::JpegCopy => vergence_decode::jpeg_from(full.width, full.height, &full.rgba, JPEG_QUALITY)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| pictures::write_file(&bytes, &to).map_err(|e| e.to_string())),
+        };
+        match wrote {
             Ok(()) => {
+                // Its thumbnail in the strip is of the file as it was.
+                self.thumb_stamps.borrow_mut().remove(&to);
+                t.stamp = time_of(&to);
                 t.path = to;
                 t.edited = false;
+                t.turns = 0;
+                t.cropped = false;
+                t.tag_settable = None;
                 true
             }
             Err(e) => {
@@ -1157,8 +1267,7 @@ impl Viewer {
                     None => {}
                 }
                 if t.edited {
-                    let png = t.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-                    let what = if png { "Save" } else { "Save as PNG" };
+                    let what = t.save_way().word();
                     items.push(
                         button(label(what).size(12.0))
                             .padding(Padding::hv(2.0, 10.0))
