@@ -1578,3 +1578,22 @@ fn a_part_chooser_gives_the_shape_for_what_is_under_the_pointer() {
     assert_eq!(Over::Edge(Edges::default()).cursor(false), Cursor::Default);
     assert_eq!(Over::Nothing.cursor(true), Cursor::Default);
 }
+
+#[test]
+fn a_fixed_width_never_cuts_a_choice_short() {
+    let long = "The screen under the pointer, and a good deal more besides".to_string();
+    let ui = laid(
+        row(vec![
+            choice(vec!["One".into(), long], Some(0), Msg::Pick).width(Length::Fixed(120.0)).name("Long"),
+            choice(vec!["A".into(), "B".into()], Some(0), Msg::Pick).width(Length::Fixed(120.0)).name("Short"),
+        ]),
+        1200.0,
+        200.0,
+    );
+    assert!(bounds(&ui, "Long").w > 200.0, "widened to its longest option: {:?}", bounds(&ui, "Long"));
+    assert_eq!(bounds(&ui, "Short").w, 120.0, "a short one keeps its fixed width");
+    // Within the room it has: never wider than the window.
+    let tight =
+        laid(choice(vec!["x".repeat(400)], Some(0), Msg::Pick).width(Length::Fixed(120.0)).name("Huge"), 300.0, 100.0);
+    assert!(bounds(&tight, "Huge").w <= 300.0, "{:?}", bounds(&tight, "Huge"));
+}

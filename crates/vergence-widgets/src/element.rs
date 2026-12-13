@@ -270,6 +270,10 @@ pub(crate) enum Kind<M> {
         selected: Option<usize>,
         placeholder: String,
         on_select: Option<Box<dyn Fn(usize) -> M>>,
+        /// The least width ([`Element::width`] with a fixed length): a
+        /// choice is never narrower than its longest option, so a fixed
+        /// width that would cut one short is only where it starts.
+        least: f32,
     },
     Scroll {
         child: Box<Element<M>>,
@@ -405,10 +409,11 @@ impl<M: 'static> Element<M> {
                 bare,
                 search,
             },
-            Kind::Choice { options, selected, placeholder, on_select } => Kind::Choice {
+            Kind::Choice { options, selected, placeholder, on_select, least } => Kind::Choice {
                 options,
                 selected,
                 placeholder,
+                least,
                 on_select: on_select.map(|g| {
                     let f = f.clone();
                     Box::new(move |i| f(g(i))) as Box<dyn Fn(usize) -> N>
@@ -486,7 +491,15 @@ impl<M> Element<M> {
         self
     }
 
+    /// A choice given a fixed width keeps it as its least and sizes itself
+    /// to its longest option past that (within the room it has): a choice
+    /// never shows one of its options cut short.
     pub fn width(mut self, width: Length) -> Self {
+        if let (Kind::Choice { least, .. }, Length::Fixed(w)) = (&mut self.kind, width) {
+            *least = w;
+            self.width = Length::Shrink;
+            return self;
+        }
         self.width = width;
         self
     }
@@ -1045,7 +1058,13 @@ pub fn choice<M>(
 ) -> Element<M> {
     let selected = selected.filter(|i| *i < options.len());
     Element::new(
-        Kind::Choice { options, selected, placeholder: String::new(), on_select: Some(Box::new(on_select)) },
+        Kind::Choice {
+            options,
+            selected,
+            placeholder: String::new(),
+            on_select: Some(Box::new(on_select)),
+            least: 0.0,
+        },
         Length::Shrink,
         Length::Shrink,
     )
