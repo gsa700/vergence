@@ -79,8 +79,8 @@ REVISIONS = {
     "vergence-calc": 8,
     "vergence-disks": 2,
     "vergence-remote-viewer": 2,
-    # Navigate 0.6.7 again with its new icon (the trail to the Earth), after
-    # pre8: built from a later commit than the core's, alone.
+    # Navigate 0.6.7 again with its new icon (the trail to the Earth), with
+    # core pre9 (whose Vergence icon theme holds the apps' icons too).
     "vergence-browser": 2,
 }
 

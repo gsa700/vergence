@@ -3,7 +3,7 @@
 pkgname=vergence-browser
 version=0.6.7
 revision=2
-# Built alone, from a later commit than vergence-core's (its new icon, after pre8).
+# Built from the same commit as vergence-core, alone.
 _commit=3f4a46e56c12bc0ecf034fc7e19332ecb68d90ea
 build_style=cargo
 make_build_args="-p vergence-browser"
