@@ -387,6 +387,11 @@ struct Navigate {
     /// and the socket they come in on, until its thread is started (handoff).
     handed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     listener: Option<std::os::unix::net::UnixListener>,
+    /// This Navigate took the socket (its listener started or to start).
+    holds_handoff: bool,
+    /// Its window closed: it takes no more (an address taken as it ends
+    /// would be lost), and a start after it opens a window of its own.
+    closing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The front page is fullscreen: the window is, showing the page alone.
     fullscreen: bool,
     /// The tab whose page is fullscreen, and when it went so (a notice naming
@@ -470,6 +475,8 @@ impl Navigate {
             picked: Default::default(),
             handed: Default::default(),
             listener: None,
+            holds_handoff: false,
+            closing: Default::default(),
             fullscreen: false,
             fullscreen_tab: 0,
             fullscreen_at: None,
@@ -3465,7 +3472,8 @@ impl Program for Navigate {
 
     fn waker(&mut self, waker: vergence_widgets::Waker) {
         if let Some(l) = self.listener.take() {
-            handoff::listen(l, self.handed.clone(), waker.clone());
+            let w = waker.clone();
+            handoff::listen(l, self.handed.clone(), move || w.wake(), self.closing.clone());
         }
         self.library.borrow_mut().browser = Some(waker.clone());
         self.link.borrow_mut().browser = Some(waker);
@@ -3478,6 +3486,10 @@ impl Program for Navigate {
 
     /// Closed by the person: the next start is a new tab, not these.
     fn closed(&mut self) {
+        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.holds_handoff {
+            handoff::give_up();
+        }
         if !vergence_widgets::session::ending(self.ending)
             && let Some(p) = session_path()
         {
@@ -4070,6 +4082,7 @@ fn main() -> std::io::Result<()> {
     }
     let mut navigate = Navigate::new(urls);
     navigate.listener = handoff::claim();
+    navigate.holds_handoff = navigate.listener.is_some();
     vergence_widgets::run(navigate, (1100, 800))
 }
 
@@ -4124,8 +4137,23 @@ mod handoff {
         Some(l)
     }
 
-    /// Each start's addresses, kept for the window and the window woken.
-    pub fn listen(l: UnixListener, handed: Arc<Mutex<Vec<String>>>, waker: vergence_widgets::Waker) {
+    /// The socket let go, as the window closes: a start after this one
+    /// claims it for its own window.
+    pub fn give_up() {
+        if let Some(p) = path() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Each start's addresses, kept for the window and the window woken;
+    /// none once `closing` (the window gone, the program ending): "no", so
+    /// that start opens them itself.
+    pub fn listen(
+        l: UnixListener,
+        handed: Arc<Mutex<Vec<String>>>,
+        wake: impl Fn() + Send + 'static,
+        closing: Arc<std::sync::atomic::AtomicBool>,
+    ) {
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
@@ -4138,14 +4166,43 @@ mod handoff {
                         urls.push(u.to_string());
                     }
                 }
-                let ok = !urls.is_empty();
+                let ok = !urls.is_empty() && !closing.load(std::sync::atomic::Ordering::SeqCst);
                 if ok {
                     handed.lock().unwrap_or_else(|e| e.into_inner()).extend(urls);
-                    waker.wake();
+                    wake();
                 }
                 let _ = (&s).write_all(if ok { b"ok\n" } else { b"no\n" });
             }
         });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        fn ask(p: &std::path::Path, url: &str) -> String {
+            let mut s = UnixStream::connect(p).unwrap();
+            s.write_all(format!("{url}\n").as_bytes()).unwrap();
+            s.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).unwrap();
+            answer.trim().to_string()
+        }
+
+        #[test]
+        fn a_navigate_whose_window_closed_takes_no_more_addresses() {
+            let p = std::env::temp_dir().join(format!("vergence-handoff-{}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&p);
+            let handed = Arc::new(Mutex::new(Vec::new()));
+            let closing = Arc::new(AtomicBool::new(false));
+            listen(UnixListener::bind(&p).unwrap(), handed.clone(), || {}, closing.clone());
+            assert_eq!(ask(&p, "https://example.org/"), "ok");
+            closing.store(true, Ordering::SeqCst);
+            assert_eq!(ask(&p, "https://example.org/later"), "no", "its window gone: that start opens it itself");
+            assert_eq!(*handed.lock().unwrap(), vec!["https://example.org/".to_string()]);
+            let _ = std::fs::remove_file(&p);
+        }
     }
 }
 
