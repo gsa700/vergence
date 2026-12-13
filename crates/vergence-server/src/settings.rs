@@ -236,6 +236,9 @@ pub fn build(desktop: Option<&str>, xsettings: Option<&str>, cursor_points: u32)
     put(TOUCHPAD, "two-finger-scrolling-enabled", SettingValue::Bool(!edge));
     put(TOUCHPAD, "edge-scrolling-enabled", SettingValue::Bool(edge));
     put(TOUCHPAD, "disable-while-typing", SettingValue::Bool(flag(&pad, "disable-while-typing", true)));
+    // The desktop's own swipes (gestures.rs): three fingers for the Overview
+    // and switching windows, four for the desktop. Vergence's own name.
+    put(TOUCHPAD, "desktop-swipes", SettingValue::Bool(flag(&pad, "desktop-swipes", true)));
     put(
         TOUCHPAD,
         "click-method",
