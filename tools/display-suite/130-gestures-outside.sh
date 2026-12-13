@@ -7,6 +7,8 @@
 # Pictures: before.png, after.png.
 scenario() {
     command -v firefox >/dev/null || { echo "  skip: no firefox here"; check 1 "skipped: no firefox"; return; }
+    # Firefox is a Wayland program: the layer on for it (lib.sh has it off).
+    WAYLAND=on
     mkdir -p "$OUT/profile"
     cat > "$OUT/profile/user.js" <<'PREFS'
 user_pref("browser.shell.checkDefaultBrowser", false);

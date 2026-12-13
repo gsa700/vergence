@@ -180,9 +180,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         crate::winit::init_winit(&mut event_loop, &mut state)?;
     }
 
-    // Set WAYLAND_DISPLAY to our socket name, so child processes connect to Server rather
-    // than the host compositor
-    unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
+    // WAYLAND_DISPLAY: our Wayland socket for the programs of other desktops
+    // we start, when the layer is on; else none (not the desktop a nested
+    // server runs in: nothing we start should reach that one).
+    if state.socket_name.is_empty() {
+        tracing::info!("Wayland: off ([wayland] enabled = false in desktop.toml)");
+        unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
+    } else {
+        unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
+    }
     // This session's id, for what the apps keep (session milestone 1): a
     // page the settings app kept at a close is used again only in the same
     // session. New for every server start, nested runs included.

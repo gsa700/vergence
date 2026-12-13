@@ -198,7 +198,9 @@ draws spend their time, for changes that should make drawing cheaper.
 - **No compatibility layers.** Vergence runs natively; no emulation of one
   system on another and no shims for other desktops' internals.
 - **X11 programs are off by default** (desktop.toml `[x11] enabled = true`
-  starts Xwayland).
+  starts Xwayland). **Our own programs never need Wayland**: they find the
+  session by `VERGENCE_BUS`; the Wayland layer (`[wayland] enabled`) is for
+  other desktops' programs, and the display suite runs with it off.
 - **Comments explain why**, in plain present-tense American English: the
   rule and its reason, standing on their own. They say why, not who decided
   or when (git keeps that); a piece of work may be named by its milestone

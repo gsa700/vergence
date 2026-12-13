@@ -261,6 +261,8 @@ enum Message {
     Layout(winbar::Layout),
     /// X11 applications (Xwayland) on or off: desktop.toml `[x11]` enabled.
     X11(bool),
+    /// The Wayland layer for programs of other desktops: `[wayland]` enabled.
+    Wayland(bool),
     /// desktop.toml `[windows]`: a word from one of the lists above, or a switch.
     WinWord(&'static str, &'static str),
     WinFlag(&'static str, bool),
@@ -1043,9 +1045,11 @@ impl App {
             | Message::Transparency(..)
             | Message::Size(..)
             | Message::SizeDone) => self.accessibility_message(m),
-            m @ (Message::Layout(..) | Message::X11(..) | Message::WinWord(..) | Message::WinFlag(..)) => {
-                self.windows_message(m)
-            }
+            m @ (Message::Layout(..)
+            | Message::X11(..)
+            | Message::Wayland(..)
+            | Message::WinWord(..)
+            | Message::WinFlag(..)) => self.windows_message(m),
             m @ (Message::DesktopIcons(..)
             | Message::DockEdge(..)
             | Message::DockScreen(..)

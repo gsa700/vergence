@@ -52,6 +52,11 @@ headless() {
     cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     mkdir -p "$(dirname "$cfg")"
     grep -q '^\[remote\]' "$cfg" 2>/dev/null || printf '\n[remote]\nenabled = true\n' >> "$cfg"
+    # The Wayland layer off, as our own apps need it: a scenario that starts a
+    # program of another desktop sets WAYLAND=on before this (130). The table
+    # is written anew each time, whatever an earlier scenario left.
+    sed -i '/^\[wayland\]/,/^enabled/d' "$cfg"
+    printf '\n[wayland]\nenabled = %s\n' "$([ "${WAYLAND:-off}" = on ] && echo true || echo false)" >> "$cfg"
     home=$HEADLESS_HOME
     # An empty ~/.zshrc, not none: zsh greets a home without one with its
     # setup menu, which takes what a scenario types into a Terminal. 34 and 85

@@ -110,7 +110,10 @@ road for comparison.
 
 Applications that are not ours speak Wayland to Smithay's front end, or X11
 to Xwayland (off by default; `[x11] enabled = true` in desktop.toml turns it
-on). The server wraps every kind of window in one type, `Win`, so placement,
+on). Our own need neither: they find the session by `VERGENCE_BUS` alone,
+and the Wayland socket (`[wayland] enabled`, on unless set false; Settings >
+Windows > Applications for other desktops) is there only for other
+desktops' programs. The server wraps every kind of window in one type, `Win`, so placement,
 focus, bars and memory treat them alike.
 
 Files to open:

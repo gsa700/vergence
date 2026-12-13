@@ -85,7 +85,7 @@ impl App {
                 ("Wallpaper".into(), Page::Wallpaper(self.primary_index()), Icon::Wallpaper, "wallpaper picture pictures background image photo fit color primary main screen"),
             ]),
             ("Desktop", vec![
-                ("Windows".into(), Page::Windows, Icon::Windows, "window title bar buttons controls minimize maximize close snap snapping alt tab keys x11"),
+                ("Windows".into(), Page::Windows, Icon::Windows, "window title bar buttons controls minimize maximize close snap snapping alt tab keys x11 wayland other desktops xwayland"),
                 ("Dock".into(), Page::Dock, Icon::Dock, "dock shelf pin hide opacity gap size bigger smaller edge desktop icons super d"),
                 ("Notifications".into(), Page::Notifications, Icon::Notifications, "notifications cards alerts do not disturb quiet corner banner"),
                 ("Screen Capture".into(), Page::Screenshots, Icon::Screenshot, "screenshot screenshots screen shot capture picture print screen folder thumbnail clipboard super shift 3 4 5 portal programs allowed recording record video movie hevc h.264 vp9 format"),
