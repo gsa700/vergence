@@ -14,3 +14,7 @@ description = "Screen recording: the server's pictures and the session's sound e
 
 [lib]
 path = "src/lib.rs"
+
+[[bin]]
+name = "vergence-record"
+path = "src/bin/vergence-record/main.rs"
