@@ -7,8 +7,13 @@ scenario() {
     cfg=$home/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     weight() { # weight <word>: desktop.toml's [appearance] says so, all else kept
-        printf '%s\n' "$kept" | awk '/^\[/ { skip = ($0 == "[appearance]") } !skip' > "$cfg"
-        printf '\n[appearance]\ncolor-scheme = "light"\ntext-weight = "%s"\n' "$1" >> "$cfg"
+        # Written whole and moved into place: the server reads it when it
+        # changes, and must never catch it half written (no [appearance]).
+        {
+            printf '%s\n' "$kept" | awk '/^\[/ { skip = ($0 == "[appearance]") } !skip'
+            printf '\n[appearance]\ncolor-scheme = "light"\ntext-weight = "%s"\n' "$1"
+        } > "$cfg.new"
+        mv "$cfg.new" "$cfg"
     }
     weight standard
     headless "1920x1080 531x299@60" || { check 0 headless; return; }
