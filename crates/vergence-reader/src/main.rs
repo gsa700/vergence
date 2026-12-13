@@ -393,6 +393,9 @@ impl Program for Viewer {
     fn opened(&mut self, id: u32) {
         self.me = Some(id);
         self.register();
+        // Kept from the start, documents or none: its token may have come
+        // before its id did, and a window with nothing open keeps its place.
+        self.keep();
     }
 
     /// Its token from the last run, so window memory puts it back; "new": ask for one.
