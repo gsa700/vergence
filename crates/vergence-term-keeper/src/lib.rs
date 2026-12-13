@@ -30,10 +30,10 @@
 //! **Shells after logging out** (a Terminal setting, off by default): the
 //! keeper is then started with [`OUTLIVE_ARG`] and listens on a socket of the
 //! user's, not the session's ([`user_socket_path`], in a private folder in
-//! /tmp: the runtime directory may be removed at logout, /tmp is emptied at
-//! a reboot). It outlives the logout; a shell with a process of root's on its
-//! terminal is hung up then all the same, and so is every shell if the
-//! setting was turned off. The next login's Terminal finds it there (it looks
+//! /tmp or [`TMPDIR_ENV`]: the runtime directory may be removed at logout,
+//! /tmp is emptied at a reboot). It outlives the logout; a shell with a
+//! process of root's on its terminal is hung up then all the same, and so is
+//! every shell if the setting was turned off. The next login's Terminal finds it there (it looks
 //! for the user's keeper first) and attaches as after a restart.
 //!
 //! This crate changes as rarely as possible: a new keeper means ending the
@@ -86,15 +86,27 @@ pub fn outlive() -> bool {
     OUTLIVE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Where the user keeper's folder is made instead of /tmp, as tmux takes
+/// TMUX_TMPDIR: the display suite gives each of its sessions its own, so a
+/// test's user keeper is never another test's, nor that of the person at
+/// the machine.
+pub const TMPDIR_ENV: &str = "VERGENCE_TERM_KEEPER_TMPDIR";
+
 /// The socket of the keeper that outlives sessions: one per user, in a
-/// folder of its own in /tmp (0700, the keeper refuses any other).
+/// folder of its own in /tmp, or in [`TMPDIR_ENV`] if that names a folder
+/// by its full path (0700, the keeper refuses any other).
 pub fn user_socket_path() -> PathBuf {
     unsafe extern "C" {
         fn geteuid() -> u32;
     }
     // SAFETY: geteuid takes nothing and cannot fail.
     let uid = unsafe { geteuid() };
-    PathBuf::from(format!("/tmp/vergence-term-keeper-{uid}/keeper.sock"))
+    user_socket_in(std::env::var_os(TMPDIR_ENV).map(PathBuf::from), uid)
+}
+
+fn user_socket_in(tmp: Option<PathBuf>, uid: u32) -> PathBuf {
+    let tmp = tmp.filter(|t| t.is_absolute()).unwrap_or_else(|| PathBuf::from("/tmp"));
+    tmp.join(format!("vergence-term-keeper-{uid}/keeper.sock"))
 }
 
 /// Whether `dir` is this user's alone: a folder (not a link to one), ours,
@@ -583,6 +595,16 @@ pub fn set_size(fd: i32, cols: u16, rows: u16, (xpixel, ypixel): (u16, u16)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_user_keepers_folder() {
+        let at = |t: Option<&str>| user_socket_in(t.map(PathBuf::from), 1000);
+        assert_eq!(at(None), PathBuf::from("/tmp/vergence-term-keeper-1000/keeper.sock"));
+        assert_eq!(at(Some("/w/3/tmp")), PathBuf::from("/w/3/tmp/vergence-term-keeper-1000/keeper.sock"));
+        // Not a full path: /tmp, as if unset.
+        assert_eq!(at(Some("tmp")), at(None));
+        assert_eq!(at(Some("")), at(None));
+    }
 
     #[test]
     fn requests_survive_the_wire() {

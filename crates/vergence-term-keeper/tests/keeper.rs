@@ -65,6 +65,9 @@ fn a_shell_outlives_its_terminal_and_ends_with_the_session() {
     unsafe {
         std::env::set_var("XDG_RUNTIME_DIR", &dir);
         std::env::set_var(keep::SESSION_ENV, session.id().to_string());
+        // A user keeper of the person at the machine (Keep shells running
+        // after logging out) would be asked first: this test's has its own.
+        std::env::set_var(keep::TMPDIR_ENV, &dir);
         // Only the installed Terminal may ask; this test asks instead (debug builds only).
         std::env::set_var("VERGENCE_TERM_KEEPER_CLIENT", std::env::current_exe().unwrap());
     }

@@ -100,13 +100,18 @@ impl Worker {
     }
 }
 
-/// A window's buffers, the next one to draw, its last scene and scale, and
-/// what each buffer is owed since it was last drawn (None: all of it).
+/// A window's buffers, the next one to draw, its last scene, scale and text
+/// weight, and what each buffer is owed since it was last drawn (None: all
+/// of it).
 struct Window {
     bufs: Vec<GpuBuffer>,
     next: usize,
     scene: Option<Arc<Scene>>,
     scale: f32,
+    /// The text weight it was drawn at: a new one changes every glyph, though
+    /// the scene may not change at all (its glyphs and places are the same in
+    /// a monospace font), so all of it is drawn again.
+    weight: vergence_text::weight::Weight,
     owed: [Option<Vec<Rect>>; BUFFERS],
     /// The buffer last given to show.
     shown: usize,
@@ -244,6 +249,7 @@ fn draw_gpu(
         next: 0,
         scene: None,
         scale,
+        weight: vergence_text::weight::now(),
         owed: [None, None, None],
         shown: 0,
     });
@@ -258,8 +264,9 @@ fn draw_gpu(
         w.bufs.push(gpu.buffer(pw, ph).map_err(|e| format!("{e:?}"))?);
     }
     // What changed since the last scene drawn.
+    let weight = vergence_text::weight::now();
     let change = match &w.scene {
-        Some(last) if w.scale == scale => changed(last, scene),
+        Some(last) if w.scale == scale && w.weight == weight => changed(last, scene),
         _ => Changed::All,
     };
     if change == Changed::Nothing {
@@ -279,6 +286,7 @@ fn draw_gpu(
     w.owed[next] = Some(Vec::new());
     w.scene = Some(scene.clone());
     w.scale = scale;
+    w.weight = weight;
     w.shown = next;
     w.next = (next + 1) % BUFFERS;
     let damage = match &change {

@@ -10,6 +10,13 @@ vctl() { sh "$ROOT/tools/vctl" "$@"; }
 HEADLESS=${VERGENCE_HEADLESS_DIR:-$HOME/.cache/vergence-headless}
 HEADLESS_HOME=$HEADLESS/home
 export VERGENCE_HEADLESS_DIR=$HEADLESS
+# Terminal's user keeper (Keep shells running after logging out) has its
+# folder in this session's folder, not /tmp: the one in /tmp serves every
+# session of the user on the machine, so a scenario's (92) would take the
+# Terminals of another worker's scenario (87), and the keeper of the person
+# at the machine would take every scenario's.
+export VERGENCE_TERM_KEEPER_TMPDIR=$HEADLESS/tmp
+mkdir -p "$VERGENCE_TERM_KEEPER_TMPDIR"
 
 # Processes of this scenario's session alone, found as pgrep finds them
 # (spgrep -x name, spgrep -f pattern): another worker's session runs the
