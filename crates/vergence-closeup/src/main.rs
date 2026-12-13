@@ -152,6 +152,26 @@ struct Shown {
     crop: Option<Option<(f32, f32, f32, f32)>>,
 }
 
+/// The frame of what a crop keeps: a line round `r` (white over a dark
+/// one, to read on any picture) and a heavier mark at each corner. Round
+/// the whole picture when crop mode begins, round the part once one is
+/// dragged out.
+fn crop_frame(scene: &mut vergence_scene::Scene, r: Rect) {
+    let (white, dark) = (Color::rgb(255, 255, 255), Color::rgba(0, 0, 0, 150));
+    scene.stroke(Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 0.0, 1.0, dark);
+    scene.stroke(r, 0.0, 1.0, white);
+    // Each corner: two short bars, inside the line.
+    let (long, thick) = (18.0f32.min(r.w / 2.0).min(r.h / 2.0), 3.0f32.min(r.w / 2.0).min(r.h / 2.0));
+    for (right, low) in [(false, false), (true, false), (false, true), (true, true)] {
+        let x = if right { r.x + r.w - long } else { r.x };
+        let y = if low { r.y + r.h - thick } else { r.y };
+        scene.fill(Rect::new(x, y, long, thick), white);
+        let x = if right { r.x + r.w - thick } else { r.x };
+        let y = if low { r.y + r.h - long } else { r.y };
+        scene.fill(Rect::new(x, y, thick, long), white);
+    }
+}
+
 /// How a picture's edits are saved.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SaveWay {
@@ -1025,6 +1045,9 @@ impl Viewer {
         let levels = frames.get(t.frame).or(frames.first()).map(|f| f.1.clone()).unwrap_or_default();
         let (zoom, pan, scale, small) = (t.zoom, t.pan, self.scale, self.small_actual());
         let crop = t.crop.flatten();
+        // Crop mode with nothing dragged out yet: the whole picture framed,
+        // so it is plain that a part of it is about to be chosen.
+        let about_to_crop = matches!(t.crop, Some(None));
         // In the whole screen the picture stands on black, whatever is chosen for a window.
         let ground = match self.setting("ground").as_deref() {
             _ if self.fullscreen => Some(Color::rgb(0, 0, 0)),
@@ -1087,7 +1110,9 @@ impl Viewer {
                 scene.fill(Rect::new(dest.x, by, dest.w, dest.y + dest.h - by), dim);
                 scene.fill(Rect::new(dest.x, ay, ax - dest.x, by - ay), dim);
                 scene.fill(Rect::new(bx, ay, dest.x + dest.w - bx, by - ay), dim);
-                scene.stroke(Rect::new(ax, ay, bx - ax, by - ay), 0.0, 1.0, Color::rgb(255, 255, 255));
+                crop_frame(scene, Rect::new(ax, ay, bx - ax, by - ay));
+            } else if about_to_crop {
+                crop_frame(scene, dest);
             }
             scene.pop_clip();
         })
@@ -1280,14 +1305,17 @@ impl Viewer {
                     items.push(label(format!("{} of {}", set.place() + 1, set.len())).size(12.0).dim());
                 }
                 match t.crop {
-                    Some(None) => items.push(label("Drag over the part to keep").size(12.0).dim()),
-                    Some(Some(_)) => items.push(
-                        button(label("Crop").size(12.0))
-                            .look(ButtonLook::Accent)
-                            .padding(Padding::hv(2.0, 10.0))
-                            .on_press(Msg::Crop)
-                            .name("Crop"),
-                    ),
+                    Some(None) => items.push(label("Drag over the part to keep  ·  Esc cancels").size(12.0).dim()),
+                    Some(Some(_)) => {
+                        items.push(label("Enter crops  ·  Esc cancels").size(12.0).dim());
+                        items.push(
+                            button(label("Crop").size(12.0))
+                                .look(ButtonLook::Accent)
+                                .padding(Padding::hv(2.0, 10.0))
+                                .on_press(Msg::Crop)
+                                .name("Crop"),
+                        );
+                    }
                     None => {}
                 }
                 if t.edited {

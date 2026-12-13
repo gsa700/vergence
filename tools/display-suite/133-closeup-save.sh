@@ -43,12 +43,15 @@ scenario() {
     # Cropped: Save a Copy, a JPEG beside it.
     set -- $(win_geo photo.jpg)
     key c; sleep 0.5
+    check "$(yes_if "has 'Drag over the part to keep'")" "crop mode: the status line says what to do"
+    picture photo.jpg closeup-crop-begun >/dev/null
     vctl pointer $(($1 + $3 / 2 - 120)) $(($2 + $4 / 2 - 120)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; sleep 0.2
     vctl pointer $(($1 + $3 / 2)) $(($2 + $4 / 2)) >/dev/null; sleep 0.2
     vctl pointer $(($1 + $3 / 2 + 120)) $(($2 + $4 / 2 + 120)) >/dev/null; sleep 0.2
     vctl release left >/dev/null; sleep 0.5
-    check "$(yes_if "[ -n \"\$(node Crop)\" ]")" "a part dragged out: Crop is offered"
+    picture photo.jpg closeup-crop-part >/dev/null
+    check "$(yes_if "[ -n \"\$(node Crop)\" ] && has 'Enter crops'")" "a part dragged out: Crop is offered, and how to keep or let go"
     vctl act "$(cu)" "$(node Crop)" press >/dev/null; sleep 0.8
     check "$(yes_if "[ -n \"\$(node 'Save a Copy')\" ]")" "cropped: the button is Save a Copy"
     vctl act "$(cu)" "$(node 'Save a Copy')" press >/dev/null
