@@ -36,8 +36,11 @@ makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel li
 # mesa-vaapi is the graphics chip's video encoding for AMD's and Nouveau's
 # (VA-API): recording in hardware, not openh264 in software. Intel's
 # (intel-media-driver) is left to Intel machines.
+# bubblewrap and xdg-dbus-proxy are the sandbox Navigate's web processes run
+# in (wpewebkit needs them too; named here so the core never runs a web
+# page outside it).
 depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh nano
- bluez libspa-bluetooth
+ bluez libspa-bluetooth bubblewrap xdg-dbus-proxy
  gstreamer1 gst-plugins-base1 gst-plugins-good1 gst-plugins-bad1 mesa-vaapi
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
  noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit"
