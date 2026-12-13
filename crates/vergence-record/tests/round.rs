@@ -157,3 +157,57 @@ fn both_sounds_are_mixed_into_the_file_beside_the_pictures() {
         "a sound track (AAC, or Opus where no AAC encoder is installed)"
     );
 }
+
+#[test]
+fn a_size_no_encoder_takes_is_said_so() {
+    // H.264 only, at 5K: openh264 stops at 4096 x 2304, and most graphics
+    // chips' H.264 too. Where one takes it (Ready), nothing to check.
+    let (w, h) = (5120u32, 2880u32);
+    // SAFETY: a name and no flags; the descriptor is checked and owned.
+    let mem = unsafe { memfd_create(c"frames".as_ptr(), 0) };
+    assert!(mem >= 0);
+    let shared = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(mem) });
+    shared.set_len((proto::slot_len(w, h) * proto::SLOTS as usize) as u64).unwrap();
+    let path = std::env::temp_dir().join(format!("vergence-record-why-{}.part", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    let (file_fd, mem_fd) = (file.as_raw_fd(), shared.as_raw_fd());
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_vergence-record"));
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // SAFETY: only dup2 and fcntl between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            for (from, to) in [(file_fd, 3), (mem_fd, 4)] {
+                if dup2(from, to) < 0 || fcntl(to, F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    proto::write(
+        &mut input,
+        &Ask::Start { width: w, height: h, formats: Formats::Compatible, sound: Sound::None }.encode(),
+    )
+    .unwrap();
+    let said = told(&mut out);
+    let _ = proto::write(&mut input, &Ask::Quit.encode());
+    drop(input);
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&path);
+    match said {
+        Some(Told::Failed(why)) => {
+            eprintln!("said: {why}");
+            assert!(
+                why.contains("5120 x 2880 pixels is more than this computer's encoders take")
+                    || why.starts_with("no video encoder is installed")
+                    || why.contains("would not start"),
+                "{why}"
+            )
+        }
+        Some(Told::Ready { .. }) | Some(Told::Missing(_)) | None => eprintln!("skipped: {said:?}"),
+        other => panic!("{other:?}"),
+    }
+}
