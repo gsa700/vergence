@@ -4,12 +4,12 @@
 # (tools/make-app-packages.py writes theirs, and `vergence`, which brings in
 # the core and the apps); _apps are the programs left to them.
 pkgname=vergence-core
-version=0.6.1pre14
+version=0.6.1pre15
 revision=1
 # A lab build after the 0.6.0 release, from a commit: xbps orders
 # 0.6.1pre1 after 0.6.0 and before 0.6.1. GitHub serves a commit's tarball
 # as it serves a tag's; the apps' templates take this one.
-_commit=9174a7afa9c723101912da673c914571b0040996
+_commit=dfdb808b325dd163c57cc80a66e6e091026c8a7e
 build_style=cargo
 hostmakedepends="pkg-config"
 makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
@@ -33,9 +33,12 @@ makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel li
 # loads it): base for the sound mixing and Opus, good for MP4, WebM, VP9
 # and the computer's sound, bad for H.264 (the graphics chip's va and
 # openh264 in software) and AAC; without bad nothing can be recorded.
+# mesa-vaapi is the graphics chip's video encoding for AMD's and Nouveau's
+# (VA-API): recording in hardware, not openh264 in software. Intel's
+# (intel-media-driver) is left to Intel machines.
 depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh nano
  bluez libspa-bluetooth
- gstreamer1 gst-plugins-base1 gst-plugins-good1 gst-plugins-bad1
+ gstreamer1 gst-plugins-base1 gst-plugins-good1 gst-plugins-bad1 mesa-vaapi
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
  noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit"
 short_desc="Vergence's core: its display server, login screen, settings and file manager"
@@ -47,7 +50,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later, GPL-2.0-or-later, OFL-1.1, custom:SCOWL, Unicode-3.0"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=3cd9395c47033d6858a47ab60d4ee331dc594a1713c0df292cd1edaeac5d4c6d
+checksum=39d42273ecf510421b258b843897a2765ecb790675c944f636597f1c20c96e54
 
 # The login screen's account: owns nothing, logs in nowhere, may use the seat.
 system_accounts="_vdm"
