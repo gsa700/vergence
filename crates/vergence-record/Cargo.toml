@@ -1,0 +1,16 @@
+[package]
+name = "vergence-record"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Screen recording: the server's pictures and the session's sound encoded apart by the system's GStreamer in a confined helper that writes the file the server opened"
+
+# GStreamer (LGPL) is loaded at run time (dlopen) by the helper alone, never
+# linked, as vergence-play's: the workspace builds and tests on every
+# machine, GStreamer or not. Vergence ships no encoders: what the system's
+# plugins and graphics driver encode is what records.
+[dependencies]
+
+[lib]
+path = "src/lib.rs"
