@@ -329,7 +329,7 @@ impl Server {
             })
             .map_err(|e| e.to_string())?;
         proto::write(&mut to, &Ask::Start { width: size.0, height: size.1 }.encode()).map_err(|e| e.to_string())?;
-        let (view, view_size) = crate::drm::record_view_start(self, source, pointer)?;
+        let (view, view_size) = crate::drm::record_view_start(self, source, pointer, false)?;
         tracing::info!("screencast {serial}: {source} {}x{} for {}", size.0, size.1, self.casts.list[i].name);
         self.casts.list[i].live = Some(Live {
             serial,

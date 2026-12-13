@@ -1492,6 +1492,12 @@ impl Server {
             choices.clip = true;
         }
         let Some(screen) = self.output_at_pointer() else { return };
+        // Whether a recording of this screen can go whole, asked now so the
+        // answer is there by the time Record is pressed.
+        let name = self.space.outputs().find(|o| self.space.output_geometry(o) == Some(screen)).map(|o| o.name());
+        if let Some(name) = name {
+            self.record_whole(&name, crate::recording::config().formats);
+        }
         self.capture_bar = Some(Bar {
             choices,
             screen,
