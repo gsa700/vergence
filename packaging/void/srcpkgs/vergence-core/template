@@ -69,9 +69,14 @@ do_install() {
 	mv "${DESTDIR}"/usr/sbin/* "${DESTDIR}/usr/bin/"
 	rmdir "${DESTDIR}/usr/sbin"
 	# The apps' programs, desktop entries and icons are their own packages'.
+	# Their copies in the Vergence icon theme go too: that theme is looked in
+	# first, so a copy here hid an app package's new icon until the core was
+	# rebuilt. Without one the theme falls through to the app's own in
+	# hicolor (index.theme: Inherits=Adwaita,hicolor).
 	for a in ${_apps}; do
 		rm -f "${DESTDIR}/usr/bin/${a}" "${DESTDIR}/usr/share/applications/${a}.desktop" \
-			"${DESTDIR}/usr/share/icons/hicolor/scalable/apps/${a}.svg"
+			"${DESTDIR}/usr/share/icons/hicolor/scalable/apps/${a}.svg" \
+			"${DESTDIR}/usr/share/icons/Vergence/scalable/apps/${a}.svg"
 	done
 
 	for f in vdm vdm-unlock vdm-elevate vdm-greeter vdm-autologin; do
