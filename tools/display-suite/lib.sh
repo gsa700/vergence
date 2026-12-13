@@ -7,7 +7,7 @@ vctl() { sh "$ROOT/tools/vctl" "$@"; }
 
 # This scenario's session's folder (run.sh gives each worker its own, so
 # scenarios run side by side), and the throwaway HOME in it.
-HEADLESS=${VERGENCE_HEADLESS_DIR:-$HEADLESS}
+HEADLESS=${VERGENCE_HEADLESS_DIR:-$HOME/.cache/vergence-headless}
 HEADLESS_HOME=$HEADLESS/home
 export VERGENCE_HEADLESS_DIR=$HEADLESS
 
