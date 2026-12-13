@@ -72,6 +72,16 @@ one() { # one <file> <session folder>
     OUT=$BASE/$name
     mkdir -p "$OUT"
     started=$(date +%s)
+    # Each app as at a first login: where each one left off in an earlier
+    # scenario of this worker is forgotten (its windows, tabs, documents and
+    # drafts). Kept, Terminal brought back an earlier scenario's window
+    # beside its own (31's measure then fell on the wrong one), and Edit an
+    # earlier scenario's unsaved typing. A scenario that checks coming back
+    # makes what it comes back to itself.
+    st="$2/home/.local/state/vergence"
+    rm -rf "$st/terminal-windows" "$st/edit" "$st/closeup-session" "$st/files-session" "$st/reader-session" \
+        "$st/reader-places" "$st/navigate-tabs" "$st/player-session" "$st/settings-windows.toml" \
+        "$st/settings-page" "$st"/navigate-zoom.*.part
     # Each in a subshell: its own variables, its own headless session.
     (
         export ROOT TARGET PATTERN HARNESS OUT
