@@ -255,7 +255,13 @@ const F_DUPFD: i32 = 0;
 
 impl Server {
     /// Starts recording `what`; a line saying so, or why not.
-    pub fn record_start(&mut self, what: What, formats: Formats, sound: Sound) -> Result<String, String> {
+    pub fn record_start(
+        &mut self,
+        what: What,
+        formats: Formats,
+        sound: Sound,
+        pointer: bool,
+    ) -> Result<String, String> {
         if self.recording.now.is_some() {
             return Err("already recording".into());
         }
@@ -380,7 +386,7 @@ impl Server {
             return Err(format!("the recording helper: {e}"));
         }
 
-        let (view, view_size) = match crate::drm::record_view_start(self, &source) {
+        let (view, view_size) = match crate::drm::record_view_start(self, &source, pointer) {
             Ok(v) => v,
             Err(e) => {
                 let _ = proto::write(&mut to, &Ask::Quit.encode());
@@ -558,6 +564,11 @@ impl Server {
                     Err(e) => format!("not saved: {e} ({})", rec.file.display()),
                 };
                 tracing::info!("recording {serial}: {line}");
+                // Stopped by itself: said, so it is not taken for still running.
+                if let Some(why) = rec.why.clone() {
+                    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.record_notice("Recording stopped", format!("Stopped because {why}. Saved as {name}."));
+                }
                 self.recording.last = line;
                 self.record_end();
             }
@@ -589,6 +600,11 @@ impl Server {
         if let Some(rec) = self.recording.now.as_mut() {
             let _ = proto::write(&mut rec.to, &Ask::Quit.encode());
             let _ = std::fs::remove_file(&rec.file);
+            // Given up on purpose (Stop before it began) is no failure.
+            if !(rec.stopping && rec.ready.is_none() && rec.why.is_none()) {
+                let why = line.strip_prefix("failed: ").unwrap_or(&line);
+                self.record_notice("Recording failed", format!("The screen could not be recorded: {why}."));
+            }
         }
         self.recording.last = line;
         self.record_end();
@@ -626,6 +642,25 @@ impl Server {
             return;
         }
         self.record_tile();
+    }
+
+    /// A notification of the desktop's own about the recording.
+    pub fn record_notice(&mut self, summary: &str, body: String) {
+        let req = crate::notify::Request {
+            app: String::new(),
+            replaces: 0,
+            summary: summary.into(),
+            body,
+            urgency: 1,
+            timeout_ms: -1,
+            actions: Vec::new(),
+        };
+        self.notify(crate::notify::Origin::Server, req);
+    }
+
+    /// Whether a recording runs (Super+Shift+5 then offers Stop).
+    pub fn recording_now(&self) -> bool {
+        self.recording.now.as_ref().is_some_and(|r| !r.stopping)
     }
 
     /// `vctl record status`: what runs, or how the last one ended.

@@ -2713,6 +2713,9 @@ struct RemoteView {
     /// screen's own pixels, the password prompt left out, never drawn while
     /// locked, and none of Remote's (its count, tile and End skip it).
     record: bool,
+    /// The pointer left out of it (a recording's choice; viewers' views
+    /// draw it).
+    no_pointer: bool,
 }
 
 static REMOTE_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -2765,8 +2768,10 @@ fn remote_frames(
         state.remote.drawing = !r.record;
         let was_capturing = state.capturing;
         state.capturing = was_capturing || r.record;
+        // Far away: no pointer drawn (as a screenshot leaves it out).
+        let p_at = if r.no_pointer { Point::from((-1.0e9, -1.0e9)) } else { pointer_at };
         let elements: Vec<OutputElements> =
-            screen_elements(state, renderer, output, geo, scale, pointer_at).into_iter().map(to_output).collect();
+            screen_elements(state, renderer, output, geo, scale, p_at).into_iter().map(to_output).collect();
         state.remote.drawing = false;
         state.capturing = was_capturing;
         let (Some(tex), Some(damage)) = (r.tex.as_mut(), r.damage.as_mut()) else { continue };
@@ -2918,6 +2923,7 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         frames: 0,
         sent: Vec::new(),
         record: false,
+        no_pointer: false,
     });
     tracing::info!("remote view {id}: {source} for a viewer of {}x{}", want.0, want.1);
     let first = b.remotes.len() == 1;
@@ -2931,7 +2937,7 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
 
 /// A recording's view of the screen `source` at its own pixels (recording.rs);
 /// its id and its size in pixels.
-pub fn record_view_start(state: &mut Server, source: &str) -> Result<(u32, (u32, u32)), String> {
+pub fn record_view_start(state: &mut Server, source: &str, pointer: bool) -> Result<(u32, (u32, u32)), String> {
     let Some(output) = state.space.outputs().find(|o| o.name() == source).cloned() else {
         return Err(format!("no screen named {source}"));
     };
@@ -2959,6 +2965,7 @@ pub fn record_view_start(state: &mut Server, source: &str) -> Result<(u32, (u32,
         frames: 0,
         sent: Vec::new(),
         record: true,
+        no_pointer: !pointer,
     });
     tracing::info!("recording view {id}: {source} at {}x{}", want.0, want.1);
     let first = b.remotes.len() == 1;
