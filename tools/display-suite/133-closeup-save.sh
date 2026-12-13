@@ -43,10 +43,28 @@ scenario() {
     # Cropped: Save a Copy, a JPEG beside it.
     set -- $(win_geo photo.jpg)
     key c; sleep 0.5
-    check "$(yes_if "has 'Drag to choose another part' && [ -n \"\$(node Crop)\" ]")" "crop mode begins with the middle half marked, and says what to do"
+    check "$(yes_if "has 'Drag its edges or the part itself' && [ -n \"\$(node Crop)\" ]")" "crop mode begins with the middle half marked, and says what to do"
     # The tool again, the part untouched: crop mode off, nothing cropped.
     key c; sleep 0.5
     check "$(yes_if "[ -z \"\$(node Crop)\" ] && has 'label \"$h0 × $w0\"' && [ -z \"\$(node 'Save a Copy')\" ]")" "C again with the part untouched: crop mode off, the picture whole"
+    key c; sleep 0.5
+    # A drag from inside the part moves it whole: kept with Enter, it is
+    # still half the picture each way (a new part from there would be a
+    # sliver). Then undone by reading the file again.
+    vctl pointer $(($1 + $3 / 2)) $(($2 + $4 / 2)) >/dev/null; sleep 0.2
+    vctl press left >/dev/null; sleep 0.2
+    vctl pointer $(($1 + $3 / 2 + 20)) $(($2 + $4 / 2 + 30)) >/dev/null; sleep 0.2
+    vctl release left >/dev/null; sleep 0.4
+    picture photo.jpg closeup-crop-moved >/dev/null
+    key Return; sleep 0.8
+    check "$(yes_if "has 'label \"$((h0 / 2)) × $((w0 / 2))\"'")" "the part dragged from inside moved whole: Enter keeps half the picture each way"
+    key ctrl+w; sleep 1
+    q=$(vctl windows | grep '"Save changes?"' | head -1 | cut -d' ' -f1)
+    n=$(vctl find "* > button:Don't save" | head -1 | sed -E 's/.*#([0-9]+).*/\\1/')
+    vctl act "$q" "$n" press >/dev/null; sleep 1
+    vctl spawn "$run $TARGET/vergence-closeup $d/photo.jpg" >/dev/null
+    has "label \"$h0 × $w0\""; sleep 0.5
+    set -- $(win_geo photo.jpg)
     key c; sleep 0.5
     picture photo.jpg closeup-crop-begun >/dev/null
     vctl pointer $(($1 + $3 / 2 - 120)) $(($2 + $4 / 2 - 120)) >/dev/null; sleep 0.2

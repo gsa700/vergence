@@ -157,12 +157,100 @@ struct Shown {
     crop_drawn: bool,
 }
 
+/// A part of a picture, in its pixels: left, top, right, bottom.
+type CropPart = (f32, f32, f32, f32);
+
+/// A part with its left and top the lesser, however it was dragged out.
+fn upright(p: CropPart) -> CropPart {
+    (p.0.min(p.2), p.1.min(p.3), p.0.max(p.2), p.1.max(p.3))
+}
+
+/// What a press in crop mode took hold of.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Grab {
+    /// Nothing of the part there is: a new one begins at the press.
+    New,
+    /// Edges of the part (a corner is two of them): each follows the pointer.
+    Edges { left: bool, right: bool, top: bool, bottom: bool },
+    /// The part whole, to move: where the press was, and the part then.
+    Whole { at: (f32, f32), part: CropPart },
+}
+
+/// What a press at `at` takes hold of, `reach` pixels being as near as
+/// counts for an edge: an edge or a corner of `part`, the part whole from
+/// inside it, or nothing (outside it: a new part).
+fn grab_at(part: CropPart, at: (f32, f32), reach: f32) -> Grab {
+    let p = upright(part);
+    let within = |v: f32, a: f32, b: f32| v >= a - reach && v <= b + reach;
+    let (across, down) = (within(at.0, p.0, p.2), within(at.1, p.1, p.3));
+    let near = |v: f32, edge: f32| (v - edge).abs() <= reach;
+    let (mut left, mut right) = (down && near(at.0, p.0), down && near(at.0, p.2));
+    let (mut top, mut bottom) = (across && near(at.1, p.1), across && near(at.1, p.3));
+    // A part narrower than two reaches: the nearer edge of the two.
+    if left && right {
+        left = (at.0 - p.0).abs() <= (at.0 - p.2).abs();
+        right = !left;
+    }
+    if top && bottom {
+        top = (at.1 - p.1).abs() <= (at.1 - p.3).abs();
+        bottom = !top;
+    }
+    if left || right || top || bottom {
+        Grab::Edges { left, right, top, bottom }
+    } else if at.0 > p.0 && at.0 < p.2 && at.1 > p.1 && at.1 < p.3 {
+        Grab::Whole { at, part: p }
+    } else {
+        Grab::New
+    }
+}
+
+/// The part after the pointer has come to `at` holding `grab`, in a
+/// picture `w` by `h`: an edge stops short of the one facing it, a part
+/// moved whole stays inside the picture. `part` is upright but for a new
+/// one, whose far corner is the pointer.
+fn dragged(grab: Grab, part: CropPart, at: (f32, f32), (w, h): (f32, f32)) -> CropPart {
+    /// The least a part keeps of width or height, in pixels.
+    const LEAST: f32 = 2.0;
+    match grab {
+        Grab::New => (part.0, part.1, at.0, at.1),
+        Grab::Edges { left, right, top, bottom } => {
+            let mut p = part;
+            if left {
+                p.0 = at.0.clamp(0.0, p.2 - LEAST);
+            }
+            if right {
+                p.2 = at.0.clamp(p.0 + LEAST, w);
+            }
+            if top {
+                p.1 = at.1.clamp(0.0, p.3 - LEAST);
+            }
+            if bottom {
+                p.3 = at.1.clamp(p.1 + LEAST, h);
+            }
+            p
+        }
+        Grab::Whole { at: from, part: was } => {
+            let dx = (at.0 - from.0).clamp(-was.0, (w - was.2).max(-was.0));
+            let dy = (at.1 - from.1).clamp(-was.1, (h - was.3).max(-was.1));
+            (was.0 + dx, was.1 + dy, was.2 + dx, was.3 + dy)
+        }
+    }
+}
+
 /// The frame of what a crop keeps: a line round `r` (white over a dark
 /// one, to read on any picture) and a heavier mark at each corner. Round
 /// the whole picture when crop mode begins, round the part once one is
 /// dragged out.
 fn crop_frame(scene: &mut vergence_scene::Scene, r: Rect) {
     let (white, dark) = (Color::rgb(255, 255, 255), Color::rgba(0, 0, 0, 150));
+    // Thirds, faint, where there is room for them: for placing what matters.
+    if r.w > 90.0 && r.h > 90.0 {
+        let faint = Color::rgba(255, 255, 255, 70);
+        for k in [1.0f32, 2.0] {
+            scene.fill(Rect::new(r.x + r.w * k / 3.0, r.y, 1.0, r.h), faint);
+            scene.fill(Rect::new(r.x, r.y + r.h * k / 3.0, r.w, 1.0), faint);
+        }
+    }
     scene.stroke(Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 0.0, 1.0, dark);
     scene.stroke(r, 0.0, 1.0, white);
     // Each corner: two short bars, inside the line.
@@ -174,6 +262,17 @@ fn crop_frame(scene: &mut vergence_scene::Scene, r: Rect) {
         let x = if right { r.x + r.w - thick } else { r.x };
         let y = if low { r.y + r.h - long } else { r.y };
         scene.fill(Rect::new(x, y, thick, long), white);
+    }
+    // And at the middle of each edge, where an edge is taken hold of.
+    if r.w > 3.0 * long && r.h > 3.0 * long {
+        for low in [false, true] {
+            let y = if low { r.y + r.h - thick } else { r.y };
+            scene.fill(Rect::new(r.x + (r.w - long) / 2.0, y, long, thick), white);
+        }
+        for right in [false, true] {
+            let x = if right { r.x + r.w - thick } else { r.x };
+            scene.fill(Rect::new(x, r.y + (r.h - long) / 2.0, thick, long), white);
+        }
     }
 }
 
@@ -449,6 +548,8 @@ struct Viewer {
     pointer: Rc<Cell<(f32, f32)>>,
     /// A drag: where it started and the pan then.
     drag: Option<((f32, f32), (f32, f32))>,
+    /// Cropping: what the press under way took hold of.
+    grab: Option<Grab>,
     last_press: Option<std::time::Instant>,
     prefs_open: Rc<Cell<bool>>,
     animating: bool,
@@ -587,6 +688,7 @@ impl Viewer {
             area: Rc::new(Cell::new(Rect::new(0.0, 0.0, 1.0, 1.0))),
             pointer: Rc::new(Cell::new((0.0, 0.0))),
             drag: None,
+            grab: None,
             last_press: None,
             prefs_open: Rc::new(Cell::new(false)),
             animating: false,
@@ -821,6 +923,16 @@ impl Viewer {
         let kx = *width as f32 / dw.max(1.0);
         let ky = *height as f32 / dh.max(1.0);
         Some((((r.x + x - px) * kx).clamp(0.0, *width as f32), ((r.y + y - py) * ky).clamp(0.0, *height as f32)))
+    }
+
+    /// How near a press must be to an edge of the part to take hold of it,
+    /// in the picture's pixels: ten points on the screen, at this zoom.
+    fn crop_reach(&self) -> f32 {
+        let Some(t) = self.shown.as_ref() else { return 0.0 };
+        let Content::Picture { width, height, .. } = &t.content else { return 0.0 };
+        let (_, _, _, dw, _) =
+            placed(self.area.get(), self.scale, (*width, *height), t.zoom, t.pan, self.small_actual());
+        10.0 * *width as f32 / dw.max(1.0)
     }
 
     /// Crop mode on (or off, letting go of a part dragged out).
@@ -1326,11 +1438,7 @@ impl Viewer {
                 match t.crop {
                     Some(None) => items.push(label("Drag over the part to keep  ·  Esc cancels").size(12.0).dim()),
                     Some(Some(_)) => {
-                        let hint = if t.crop_drawn {
-                            "Enter crops  ·  Esc cancels"
-                        } else {
-                            "Drag to choose another part  ·  Enter crops  ·  Esc cancels"
-                        };
+                        let hint = "Drag its edges or the part itself  ·  Enter crops  ·  Esc cancels";
                         items.push(label(hint).size(12.0).dim());
                         items.push(
                             button(label("Crop").size(12.0))
@@ -1539,9 +1647,22 @@ impl Program for Viewer {
                     }
                     self.last_press = None;
                 } else if let Some(at) = self.crop_point(x, y) {
+                    // An edge or corner of the part there is, the part whole
+                    // from inside it, or a new part from outside it.
+                    let reach = self.crop_reach();
                     if let Some(t) = self.shown.as_mut() {
-                        t.crop = Some(Some((at.0, at.1, at.0, at.1)));
-                        t.crop_drawn = true;
+                        let grab = match t.crop {
+                            Some(Some(part)) => grab_at(part, at, reach),
+                            _ => Grab::New,
+                        };
+                        match grab {
+                            Grab::New => {
+                                t.crop = Some(Some((at.0, at.1, at.0, at.1)));
+                                t.crop_drawn = true;
+                            }
+                            _ => t.crop = t.crop.map(|p| p.map(upright)),
+                        }
+                        self.grab = Some(grab);
                     }
                     self.last_press = None;
                 } else if let Some(t) = self.shown.as_ref() {
@@ -1552,12 +1673,15 @@ impl Program for Viewer {
                 let r = self.area.get();
                 self.pointer.set((r.x + x, r.y + y));
                 if pressed
+                    && let Some(grab) = self.grab
                     && let Some(at) = self.crop_point(x, y)
                     && let Some(t) = self.shown.as_mut()
+                    && let Content::Picture { width, height, .. } = &t.content
                     && let Some(Some(c)) = t.crop.as_mut()
                 {
-                    c.2 = at.0;
-                    c.3 = at.1;
+                    *c = dragged(grab, *c, at, (*width as f32, *height as f32));
+                    // A part the person has had a hand in: the tool crops it.
+                    t.crop_drawn = true;
                 } else if pressed && let Some(((sx, sy), start)) = self.drag {
                     let (scale, small) = (self.scale, self.small_actual());
                     if let Some(t) = self.shown.as_mut()
@@ -1570,8 +1694,12 @@ impl Program for Viewer {
             }
             Msg::Touch(Touch::Release { .. }) => {
                 self.drag = None;
+                self.grab = None;
             }
-            Msg::Touch(Touch::Leave) => self.drag = None,
+            Msg::Touch(Touch::Leave) => {
+                self.drag = None;
+                self.grab = None;
+            }
             Msg::Run(c) => return self.run(c, window),
             Msg::Go(to) => return self.leave(Then::Go(to), window),
             Msg::OpenWith => self.open_with(),
@@ -2046,5 +2174,47 @@ mod tests {
         // Panning: none on an axis it fits; no further than its edges.
         assert_eq!(clamp_pan(r, 400.0, 300.0, (50.0, -50.0)), (0.0, 0.0));
         assert_eq!(clamp_pan(r, 1000.0, 900.0, (500.0, -10.0)), (100.0, -10.0));
+    }
+    #[test]
+    fn a_press_takes_an_edge_a_corner_the_part_or_nothing() {
+        let part = (100.0, 200.0, 500.0, 800.0);
+        let edges = |left, right, top, bottom| Grab::Edges { left, right, top, bottom };
+        // On an edge, within reach of it either side.
+        assert_eq!(grab_at(part, (104.0, 500.0), 10.0), edges(true, false, false, false));
+        assert_eq!(grab_at(part, (492.0, 500.0), 10.0), edges(false, true, false, false));
+        assert_eq!(grab_at(part, (300.0, 208.0), 10.0), edges(false, false, true, false));
+        assert_eq!(grab_at(part, (300.0, 805.0), 10.0), edges(false, false, false, true));
+        // A corner is two edges.
+        assert_eq!(grab_at(part, (95.0, 195.0), 10.0), edges(true, false, true, false));
+        assert_eq!(grab_at(part, (505.0, 795.0), 10.0), edges(false, true, false, true));
+        // Inside, away from the edges: the part whole. Outside: nothing of it.
+        assert_eq!(grab_at(part, (300.0, 500.0), 10.0), Grab::Whole { at: (300.0, 500.0), part });
+        assert_eq!(grab_at(part, (50.0, 500.0), 10.0), Grab::New);
+        assert_eq!(grab_at(part, (104.0, 900.0), 10.0), Grab::New, "beside an edge's line, past its end");
+        // Dragged out up and to the left, it is the same part.
+        assert_eq!(grab_at((500.0, 800.0, 100.0, 200.0), (104.0, 500.0), 10.0), edges(true, false, false, false));
+        // A sliver: the nearer edge, not both.
+        assert_eq!(grab_at((100.0, 0.0, 108.0, 900.0), (107.0, 400.0), 10.0), edges(false, true, false, false));
+    }
+
+    #[test]
+    fn a_drag_moves_what_was_taken_and_stays_in_the_picture() {
+        let (part, size) = ((100.0, 200.0, 500.0, 800.0), (1000.0, 1000.0));
+        let edges = |left, right, top, bottom| Grab::Edges { left, right, top, bottom };
+        // An edge follows the pointer and stops short of the one facing it.
+        assert_eq!(dragged(edges(true, false, false, false), part, (250.0, 0.0), size), (250.0, 200.0, 500.0, 800.0));
+        assert_eq!(dragged(edges(true, false, false, false), part, (900.0, 0.0), size), (498.0, 200.0, 500.0, 800.0));
+        // A corner moves two; neither leaves the picture.
+        assert_eq!(
+            dragged(edges(false, true, false, true), part, (2000.0, 900.0), size),
+            (100.0, 200.0, 1000.0, 900.0)
+        );
+        // The part whole keeps its size and stays inside.
+        let whole = Grab::Whole { at: (300.0, 500.0), part };
+        assert_eq!(dragged(whole, part, (350.0, 450.0), size), (150.0, 150.0, 550.0, 750.0));
+        assert_eq!(dragged(whole, part, (0.0, 2000.0), size), (0.0, 400.0, 400.0, 1000.0));
+        // A new part runs from where it began to the pointer, any way.
+        assert_eq!(dragged(Grab::New, (300.0, 300.0, 300.0, 300.0), (100.0, 50.0), size), (300.0, 300.0, 100.0, 50.0));
+        assert_eq!(upright((300.0, 300.0, 100.0, 50.0)), (100.0, 50.0, 300.0, 300.0));
     }
 }
