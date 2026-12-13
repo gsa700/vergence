@@ -93,7 +93,7 @@ pub struct PortalShots {
     panel: Rectangle<i32, Logical>,
     buttons: Vec<(u8, Rectangle<i32, Logical>)>,
     dim: Option<(Id, CommitCounter)>,
-    picture: Option<(u64, MemoryRenderBuffer)>,
+    picture: Option<(u64, MemoryRenderBuffer, (i32, i32))>,
     count: u64,
 }
 
@@ -491,7 +491,7 @@ impl Server {
             (&title, &a.program, &screen, light, scale.to_bits(), (accent.r, accent.g, accent.b)).hash(&mut h);
             h.finish()
         };
-        if self.portal_shots.picture.as_ref().is_none_or(|(k, _)| *k != key) {
+        if self.portal_shots.picture.as_ref().is_none_or(|(k, _, _)| *k != key) {
             let mut scene = vergence_scene::Scene::new(W as f32, H as f32);
             let s = vergence_look::shelf_look(light);
             let ink = vergence_scene::Color::rgb(s.menu_ink.0, s.menu_ink.1, s.menu_ink.2);
@@ -590,16 +590,19 @@ impl Server {
                 smithay::utils::Transform::Normal,
                 None,
             );
-            self.portal_shots.picture = Some((key, buffer));
+            self.portal_shots.picture = Some((key, buffer, (pic.width as i32, pic.height as i32)));
         }
-        let (_, buffer) = self.portal_shots.picture.as_ref()?;
+        let (_, buffer, px) = self.portal_shots.picture.as_ref()?;
+        // The picture is drawn at the screen's scale: its whole, in its own
+        // pixels, is the source (none would read it as drawn at 1).
+        let whole = Rectangle::<f64, Logical>::from_size((px.0 as f64, px.1 as f64).into());
         let loc = (panel.loc - out.loc).to_f64().to_physical(scale).to_i32_round::<i32>();
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             loc.to_f64(),
             buffer,
             None,
-            None,
+            Some(whole),
             Some(panel.size),
             Kind::Unspecified,
         )
