@@ -330,7 +330,7 @@ fn fit(e: WebEvent) -> WebEvent {
         WebEvent::NewViewRequested { view, uri, user, behind } => {
             WebEvent::NewViewRequested { view, uri: cut(&uri, 8192), user, behind }
         }
-        WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title } => {
+        WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title, selected } => {
             WebEvent::ContextMenu {
                 view,
                 x,
@@ -342,6 +342,7 @@ fn fit(e: WebEvent) -> WebEvent {
                 selection,
                 frame: cut(&frame, 8192),
                 frame_title: cut(&frame_title, 300),
+                selected: cut(&selected, web::SELECTED_MAX),
             }
         }
         WebEvent::ScriptDialog { view, ask, kind, message, text } => {
@@ -2573,6 +2574,7 @@ impl Service {
                             selection: hit.selection,
                             frame: hit.frame,
                             frame_title: hit.frame_title,
+                            selected: hit.selected,
                         },
                     ));
                 }

@@ -35,12 +35,18 @@ pub struct Hit {
     /// empty for the page's own.
     pub frame: String,
     pub frame_title: String,
+    /// The text selected where the click was (its frame's), if any.
+    pub selected: String,
 }
 
 thread_local! {
     /// The frame each view's last right click was in, as its watcher told
     /// it just before WebKit's menu signal, and when.
     static FRAME_AT: std::cell::RefCell<std::collections::HashMap<usize, (String, String, std::time::Instant)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The text selected at each view's last right click, as its watcher
+    /// told it just before WebKit's menu signal, and when.
+    static SELECTED_AT: std::cell::RefCell<std::collections::HashMap<usize, (String, std::time::Instant)>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -291,6 +297,12 @@ unsafe extern "C" fn on_context_menu(web: GPointer, _menu: GPointer, hit: GPoint
         && at.elapsed() < std::time::Duration::from_secs(2)
     {
         (h.frame, h.frame_title) = (frame, title);
+    }
+    if let Some((text, at)) = SELECTED_AT.with(|s| s.borrow_mut().remove(&(web as usize)))
+        && at.elapsed() < std::time::Duration::from_secs(2)
+        && h.selection
+    {
+        h.selected = text;
     }
     push_change(Change::ContextMenu(web as usize, h));
     // WebKit's own menu never shows: the program draws its own.
@@ -621,6 +633,11 @@ unsafe extern "C" fn on_media_message(_manager: GPointer, value: GPointer, web: 
         (lib.g_free)(p as GPointer);
         t
     };
+    if let Some(rest) = text.strip_prefix("\u{1}selected\n") {
+        let keep: String = rest.chars().take(vergence_protocol::web::SELECTED_MAX).collect();
+        SELECTED_AT.with(|s| s.borrow_mut().insert(web as usize, (keep, std::time::Instant::now())));
+        return;
+    }
     if let Some(rest) = text.strip_prefix("\u{1}frame\n") {
         let (frame, title) = rest.split_once('\n').unwrap_or((rest, ""));
         let keep = |s: &str| s.chars().take(4096).collect::<String>();

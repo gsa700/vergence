@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 /// Where a search goes when the address field holds words, not an address.
 /// DuckDuckGo: Protection's design builds on it (web milestone 1).
 pub const SEARCH: &str = "https://duckduckgo.com/?q=";
+/// Its name, as menus say it.
+pub const SEARCH_NAME: &str = "DuckDuckGo";
 
 /// What the address field's text means: an address as it is (it names its
 /// scheme), a host to open over HTTPS (one word with a dot, `localhost`, an

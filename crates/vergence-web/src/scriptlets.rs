@@ -176,8 +176,10 @@ if(t instanceof HTMLMediaElement){if(t.error&&t.error.code===4&&!seen.has(t)){se
 if(t instanceof HTMLSourceElement){const m=t.parentElement;if(!(m instanceof HTMLMediaElement))return;
 setTimeout(()=>{if(m.networkState===3&&!seen.has(m)){seen.add(m);post(m,t.type,t.src)}},0)}},true);
 const top=window===window.top;
-document.addEventListener('contextmenu',()=>{try{window.webkit.messageHandlers.vergenceMedia.postMessage(
-'\u0001frame\n'+(top?'':String(location.href))+'\n'+(top?'':String(document.title||'')))}catch(e){}},true);
+document.addEventListener('contextmenu',()=>{try{const h=window.webkit.messageHandlers.vergenceMedia;
+let s='';try{s=String(window.getSelection()||'').slice(0,1000)}catch(e){}
+if(s)h.postMessage('\u0001selected\n'+s);
+h.postMessage('\u0001frame\n'+(top?'':String(location.href))+'\n'+(top?'':String(document.title||'')))}catch(e){}},true);
 })();"#;
 
 /// Debugging only (VERGENCE_WEB_DEBUG=1): every response not OK, and every

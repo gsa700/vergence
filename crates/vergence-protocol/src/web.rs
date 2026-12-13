@@ -99,6 +99,9 @@ use std::time::{Duration, Instant};
 use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
+/// The most characters of selected text a right click's menu is told.
+pub const SELECTED_MAX: usize = 1000;
+
 /// The newest version this side speaks, and the oldest it still accepts.
 pub const VERSION: u32 = 24;
 pub const OLDEST: u32 = 1;
@@ -893,6 +896,9 @@ pub enum WebEvent {
         /// the page's own, or an older service).
         frame: String,
         frame_title: String,
+        /// The text selected where the click was, cut to [`SELECTED_MAX`]
+        /// characters (version 24; empty: none, or an older service).
+        selected: String,
     },
     /// A select list opened at that rectangle of the view: the program shows
     /// its lines as its own menu and answers `Choose`.
@@ -1662,11 +1668,24 @@ impl WebEvent {
                 e
             }
             WebEvent::CloseRequested { view } => view_only(op::CLOSE_REQUESTED, *view),
-            WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title } => {
+            WebEvent::ContextMenu {
+                view,
+                x,
+                y,
+                link,
+                image,
+                media,
+                editable,
+                selection,
+                frame,
+                frame_title,
+                selected,
+            } => {
                 let mut e = Encoder::frame(op::CONTEXT_MENU);
                 e.u32(*view).f64(*x).f64(*y).str(link).str(image).str(media).bool(*editable).bool(*selection);
-                // Version 18's frame at the end (an older program stops before it).
-                e.str(frame).str(frame_title);
+                // Version 18's frame, then version 24's selected text, at the
+                // end (an older program stops before them).
+                e.str(frame).str(frame_title).str(selected);
                 e
             }
             WebEvent::SelectList { view, x, y, width, height, items } => {
@@ -1954,6 +1973,7 @@ impl WebEvent {
                 selection: d.bool()?,
                 frame: if d.at_end() { String::new() } else { d.str()? },
                 frame_title: if d.at_end() { String::new() } else { d.str()? },
+                selected: if d.at_end() { String::new() } else { d.str()? },
             },
             op::SELECT_LIST => {
                 let (view, x, y) = (d.u32()?, finite(d.f64()?, "x")?, finite(d.f64()?, "y")?);
@@ -2653,6 +2673,7 @@ mod tests {
                 selection: true,
                 frame: "https://mail.example/body".into(),
                 frame_title: "A message".into(),
+                selected: "example.org".into(),
             },
             WebEvent::SelectList {
                 view: 1,

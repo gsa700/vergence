@@ -578,6 +578,8 @@ impl Navigate {
             web.set_site_color(false);
         }
         web.offer_watch(true);
+        // Text selected: searched for, or the address it names gone to.
+        web.offer_search(vergence_browser::SEARCH_NAME);
         // A browser's lines in its right-click menu (bookmarks, Save As, the
         // source, a screenshot, a frame's).
         web.offer_page_choices(true);
@@ -642,43 +644,46 @@ impl Navigate {
             let tabs: Vec<(u32, Option<u32>)> = self.tabs.iter().map(|t| (t.id, t.opener)).collect();
             vergence_browser::place_opened(&tabs, o)
         });
-        self.tabs.insert(at, Tab {
-            id,
-            opener,
-            web,
-            inset: Cell::new(0.0),
-            asks: Vec::new(),
-            unplayable: None,
-            unplayable_closed: false,
-            note: None,
-            warning: None,
-            start: uri.is_none(),
-            zoomed: Cell::new((1.0, false)),
-            opened: Vec::new(),
-            dialog_times: Vec::new(),
-            dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
-            downloads: Vec::new(),
-            refused: None,
-            wanted: Vec::new(),
-            sources: Vec::new(),
-            page_host: String::new(),
-            shown: Cell::new(None),
-            back_since: Cell::new(None),
-            asking_unload: Cell::new(false),
-            kept_since: Cell::new(None),
-            seen: Cell::new(false),
-            over_memory: false,
-            known: (String::new(), String::new()),
-            saving: Vec::new(),
-            state: Vec::new(),
-            picturing: Vec::new(),
-            picture: Vec::new(),
-            showing: None,
-            unloaded: None,
-            from_start: false,
-            start_ahead: false,
-            arriving: None,
-        });
+        self.tabs.insert(
+            at,
+            Tab {
+                id,
+                opener,
+                web,
+                inset: Cell::new(0.0),
+                asks: Vec::new(),
+                unplayable: None,
+                unplayable_closed: false,
+                note: None,
+                warning: None,
+                start: uri.is_none(),
+                zoomed: Cell::new((1.0, false)),
+                opened: Vec::new(),
+                dialog_times: Vec::new(),
+                dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
+                downloads: Vec::new(),
+                refused: None,
+                wanted: Vec::new(),
+                sources: Vec::new(),
+                page_host: String::new(),
+                shown: Cell::new(None),
+                back_since: Cell::new(None),
+                asking_unload: Cell::new(false),
+                kept_since: Cell::new(None),
+                seen: Cell::new(false),
+                over_memory: false,
+                known: (String::new(), String::new()),
+                saving: Vec::new(),
+                state: Vec::new(),
+                picturing: Vec::new(),
+                picture: Vec::new(),
+                showing: None,
+                unloaded: None,
+                from_start: false,
+                start_ahead: false,
+                arriving: None,
+            },
+        );
         if front {
             self.front = id;
         }
@@ -2318,6 +2323,17 @@ impl Navigate {
             PageChoice::SaveLink(u) | PageChoice::SaveImage(u) => Some((Want::SaveAs, u)),
             PageChoice::OpenLinkWindow(u) => {
                 new_window(&u);
+                None
+            }
+            // Text selected, searched for or gone to: a new tab in front,
+            // beside the page's.
+            PageChoice::Search(words) => {
+                let uri = format!("{}{}", vergence_browser::SEARCH, vergence_browser::encode_query(&words));
+                self.open_tab_from(Some(&uri), true, Some(tab_id));
+                None
+            }
+            PageChoice::GoTo(address) => {
+                self.open_tab_from(Some(&to_uri(&address)), true, Some(tab_id));
                 None
             }
             PageChoice::BookmarkLink(u) => {

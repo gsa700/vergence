@@ -739,7 +739,9 @@ impl<M: Clone> Ui<M> {
             let Some(e) = pumped else { continue };
             any = true;
             match e {
-                WebEvent::ContextMenu { x, y, link, image, editable, selection, frame, frame_title, .. } => {
+                WebEvent::ContextMenu {
+                    x, y, link, image, editable, selection, frame, frame_title, selected, ..
+                } => {
                     use crate::web::{FrameChoice, PageChoice};
                     let facts = view.facts();
                     // A browser's own lines (bookmarks, Save As, the source, a
@@ -792,6 +794,24 @@ impl<M: Clone> Ui<M> {
                         lines.push(MenuLine::Separator);
                     } else if selection {
                         item("Copy", true, WebAct::Edit(EditCommand::Copy), &mut lines);
+                        // The text selected searched for, or the address it
+                        // names gone to (a browser's: where it offers them).
+                        let words = selected.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if let Some(engine) = view.offers_search().filter(|_| more && !words.is_empty()) {
+                            if let Some(a) = crate::web::selected_address(&words) {
+                                let shown = a.trim_start_matches("https://").trim_start_matches("http://");
+                                item(
+                                    &format!("Go to {}", short(shown, 26)),
+                                    true,
+                                    page(PageChoice::GoTo(a.clone())),
+                                    &mut lines,
+                                );
+                            }
+                            // Cut to fit the menu's width with the engine's name.
+                            let room = 18usize.saturating_sub(engine.chars().count()).max(6);
+                            let label = format!("Search {engine} for \u{201c}{}\u{201d}", short(&words, room));
+                            item(&label, true, page(PageChoice::Search(words.clone())), &mut lines);
+                        }
                         if view.offers_watch() {
                             item("Watch This Part", true, WebAct::WatchPart, &mut lines);
                         }
@@ -3748,4 +3768,14 @@ fn close_effect(scene: &mut Scene, e: Option<Effect>) {
         scene.pop_blur();
     }
     scene.fade_from(e.from, e.fade);
+}
+
+/// Text cut to `n` characters for a menu's line, ending in "…" when cut.
+fn short(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(n.saturating_sub(1)).collect();
+    t.push('…');
+    t
 }
