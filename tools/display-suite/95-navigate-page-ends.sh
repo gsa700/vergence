@@ -40,12 +40,15 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     page_procs() {
         s=$(service)
         [ -n "$s" ] || return
-        for c in $(pgrep -P "$s"); do
-            case "$(cat /proc/$c/comm 2>/dev/null)" in *WebProcess*) echo "$c" ;; esac
-            for g in $(pgrep -P "$c"); do
-                case "$(cat /proc/$g/comm 2>/dev/null)" in *WebProcess*) echo "$g" ;; esac
+        # At any depth: in WebKit's sandbox each sits under bubblewrap's
+        # processes, a level or two below the service.
+        under() {
+            for c in $(pgrep -P "$1"); do
+                case "$(cat /proc/$c/comm 2>/dev/null)" in *WebProcess*) echo "$c" ;; esac
+                under "$c"
             done
-        done
+        }
+        under "$s"
     }
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $srv 2>/dev/null; return; }

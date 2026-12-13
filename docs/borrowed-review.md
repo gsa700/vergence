@@ -251,11 +251,24 @@ Navigate's pages, and any program's page (ARCHITECTURE.md, the web
 service). Only the web service `vergence-web` loads it, through our own
 small FFI (crates/vergence-web/src/ffi.rs; no bindings crate), behind a
 WPE platform of our own; no program links it. Not shipped: the system's
-package (wpewebkit on Void). WebKit runs each site's pages in its own
-sandboxed web processes, and the service keeps what it is given (cookies,
-site data) under the person's own data folder. Review: keep; a web engine
-of our own is not planned. Watch: its releases for security fixes (the
-security watcher), and blank pages seen with 2.54.4.
+package (wpewebkit on Void, built with WebKit's sandbox). WebKit runs
+each site's pages in web processes of their own, each in that sandbox:
+bubblewrap gives it a view of the system with almost none of the
+person's files (their home folder is empty there), seccomp filters its
+system calls, and xdg-dbus-proxy lets it reach only the bus names WebKit
+allows. The service keeps what it is given (cookies, site data) under
+the person's own data folder. Review: keep; a web engine of our own is
+not planned. Watch: its releases for security fixes (the security
+watcher).
+
+### bubblewrap (LGPL-2.1-or-later) and xdg-dbus-proxy (GPL-3.0-or-later), run by WebKit
+
+The sandbox around Navigate's web processes (above): WebKit starts each
+web process through bubblewrap (`bwrap`, unprivileged, with user
+namespaces) and its bus connections through xdg-dbus-proxy, the same two
+programs Flatpak uses. Not shipped: the system's packages, which the
+core depends on, so no page runs outside the sandbox. Review: keep;
+a sandbox of our own is not planned while WebKit brings its own.
 
 It brings **PDF.js** (Mozilla's PDF viewer, Apache-2.0, the one Firefox
 uses) inside the library: a PDF opened in Navigate is shown by it, as a
