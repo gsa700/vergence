@@ -1,5 +1,5 @@
 # Navigate's run of 2026-12-12: text selected in a page, right-clicked,
-# offers "Search DuckDuckGo for" it, and "Go to" an address it names; each
+# offers "Search DuckDuckGo" for it, and "Go to" an address it names; each
 # opens a new tab beside the page's own, as a link opened in a new tab does
 # (a tab opened from a page goes after its opener and the tabs it opened
 # before, not at the end). Zoom goes in even 10% steps.
@@ -52,7 +52,7 @@ scenario() {
     vctl pointer $((x + 60)) $((y + 84 + 45)) >/dev/null; sleep 0.2
     vctl press right >/dev/null; vctl release right >/dev/null
     check "$(yes_if 'has "menuitem \"Go to news.example\""')" "selected, an address offers Go to it"
-    check "$(yes_if 'has "menuitem \"Search DuckDuckGo for .news.e"')" "and a search for it"
+    check "$(yes_if 'has "menuitem \"Search DuckDuckGo\""')" "and a search for it"
     shot MEM-1 selection-menu >/dev/null
     tree | grep -E 'menuitem' > "$OUT/selection-menu.txt"
 
@@ -78,7 +78,7 @@ scenario() {
     vctl press left >/dev/null; vctl release left >/dev/null; sleep 0.3
     vctl key b >/dev/null; sleep 0.3
     vctl press right >/dev/null; vctl release right >/dev/null
-    check "$(yes_if 'has "menuitem \"Search DuckDuckGo for .pinch"')" "words selected: a search for them"
+    check "$(yes_if 'has "menuitem \"Search DuckDuckGo\""')" "words selected: a search for them"
     check "$(yes_if '! tree | grep -q "menuitem \"Go to"')" "and no Go to"
     vctl key Escape >/dev/null
 

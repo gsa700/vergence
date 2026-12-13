@@ -1,7 +1,10 @@
 //! A page's color (navigate look milestone 1, step 6): what Navigate's
 //! toolbar takes, as AlbumWall's play bar takes a cover's.
 //!
-//! When a page first draws, and again once it has loaded, [`SCRIPT`] runs in our own world (it sees the
+//! As soon as a page's markup is in (its theme-color with it, before its
+//! pictures and the rest have loaded: Mood Lighting from the start), as one
+//! of the page's watchers (scriptlets.rs), and again once it has loaded,
+//! [`SCRIPT`] runs in our own world (it sees the
 //! page's elements, not its scripts) and posts what it found to our handler:
 //! the page's theme-color if it sets one (and its media query matches), and
 //! the background colors at points across the top of the page as laid out
@@ -83,6 +86,11 @@ addEventListener('scroll',()=>{clearTimeout(k);k=setTimeout(()=>post('r'),300)},
 /// color counts), else never, so the colors in view alone give its color.
 pub fn script(site: bool) -> String {
     SCRIPT.replacen("if(SITE)", if site { "if(1)" } else { "if(0)" }, 1)
+}
+
+/// What the script posted with its theme-color left out.
+pub fn without_theme(text: &str) -> String {
+    text.lines().filter(|l| !l.starts_with("t ")).collect::<Vec<_>>().join("\n")
 }
 
 /// Whether the script's text asks only for another look at the frame.
@@ -256,6 +264,14 @@ mod tests {
 
     fn band(rows: [&str; 3]) -> String {
         rows.iter().flat_map(|c| std::iter::repeat_n(format!("s {c}"), ACROSS)).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_theme_color_left_out_leaves_the_band() {
+        let text = "t 196 85 47\ns 255 255 255\ns 0 0 0";
+        assert_eq!(without_theme(text), "s 255 255 255\ns 0 0 0");
+        assert!(analysis(&without_theme(text)).is_some_and(|c| !c.theme));
+        assert!(analysis(text).is_some_and(|c| c.theme));
     }
 
     #[test]

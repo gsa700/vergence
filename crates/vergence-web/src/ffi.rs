@@ -87,6 +87,10 @@ pub const AUTOPLAY_ALLOW_WITHOUT_SOUND: c_uint = 1;
 /// AT_DOCUMENT_START.
 pub const USER_CONTENT_INJECT_ALL_FRAMES: c_uint = 0;
 pub const USER_SCRIPT_INJECT_AT_DOCUMENT_START: c_uint = 0;
+/// WebKitUserContentInjectedFrames' TOP_FRAME; WebKitUserScriptInjectionTime's
+/// AT_DOCUMENT_END.
+pub const USER_CONTENT_INJECT_TOP_FRAME: c_uint = 1;
+pub const USER_SCRIPT_INJECT_AT_DOCUMENT_END: c_uint = 1;
 
 /// WebKitPolicyDecisionType's NAVIGATION_ACTION.
 pub const POLICY_DECISION_NAVIGATION: c_uint = 0;

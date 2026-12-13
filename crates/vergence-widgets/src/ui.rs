@@ -794,7 +794,11 @@ impl<M: Clone> Ui<M> {
                         lines.push(MenuLine::Separator);
                     } else if selection {
                         item("Copy", true, WebAct::Edit(EditCommand::Copy), &mut lines);
-                        // The text selected searched for, or the address it
+                        if view.offers_watch() {
+                            item("Watch This Part", true, WebAct::WatchPart, &mut lines);
+                        }
+                        // After the lines that were there before (where hands know them),
+                        // the text selected searched for, or the address it
                         // names gone to (a browser's: where it offers them).
                         let words = selected.split_whitespace().collect::<Vec<_>>().join(" ");
                         if let Some(engine) = view.offers_search().filter(|_| more && !words.is_empty()) {
@@ -807,13 +811,13 @@ impl<M: Clone> Ui<M> {
                                     &mut lines,
                                 );
                             }
-                            // Cut to fit the menu's width with the engine's name.
-                            let room = 18usize.saturating_sub(engine.chars().count()).max(6);
-                            let label = format!("Search {engine} for \u{201c}{}\u{201d}", short(&words, room));
-                            item(&label, true, page(PageChoice::Search(words.clone())), &mut lines);
-                        }
-                        if view.offers_watch() {
-                            item("Watch This Part", true, WebAct::WatchPart, &mut lines);
+                            // The engine's name alone: the words would not fit the menu.
+                            item(
+                                &format!("Search {engine}"),
+                                true,
+                                page(PageChoice::Search(words.clone())),
+                                &mut lines,
+                            );
                         }
                         lines.push(MenuLine::Separator);
                     } else if link.is_empty() && image.is_empty() {

@@ -699,7 +699,7 @@ impl WebView {
         self.0.borrow().offer_watch
     }
 
-    /// The page's right-click menu offers "Search `engine` for" the text
+    /// The page's right-click menu offers "Search `engine`" for the text
     /// selected, and "Go to" an address selected (a browser's tabs): both
     /// told the program as a [`PageChoice`].
     pub fn offer_search(&self, engine: &str) {

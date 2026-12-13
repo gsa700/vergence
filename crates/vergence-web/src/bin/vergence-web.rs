@@ -2404,6 +2404,10 @@ impl Service {
                     // read (no frame to look at). A look again is the frame
                     // alone.
                     use vergence_web::color;
+                    // The early look (the page's own watcher, scriptlets.rs)
+                    // always reads the theme-color: left out where the
+                    // program asked for what is in view alone.
+                    let text = if v.site_color { text } else { color::without_theme(&text) };
                     let again = color::again(&text);
                     // A site's theme-color shown stays: a look again (a
                     // listener a look without it left) does not replace it.
@@ -2462,16 +2466,7 @@ impl Service {
                     v.asked = false;
                     v.reached = now_secs();
                 }
-                Change::Painted(_) => {
-                    out.push((program, WebEvent::Painted { view }));
-                    // Its color looked at as soon as it draws, not only once
-                    // it has loaded: Mood Lighting from the page's first frame
-                    // (its theme-color is in its head by then), looked at
-                    // again at its load.
-                    if self.programs.get(&program).is_some_and(|p| p.version >= 20) {
-                        v.web.run_isolated(&vergence_web::color::script(v.site_color));
-                    }
-                }
+                Change::Painted(_) => out.push((program, WebEvent::Painted { view })),
                 Change::LoadStarted(_) => {
                     v.mixed = false;
                     v.blocked_urls.clear();
