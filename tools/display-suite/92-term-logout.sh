@@ -10,8 +10,9 @@
 # turned off, the next logout ends the keeper and its shells, as without it,
 # and the window is kept with its tabs' folders but no shells to attach to.
 #
-# The user's keeper serves every session of this user on the machine, so the
-# scenario ends with that second logout whatever happened before it.
+# The user's keeper serves every session of this user that shares its folder
+# (lib.sh gives each worker's its own), so the scenario ends with that second
+# logout whatever happened before it.
 scenario() {
     screen="1920x1080 531x299@60"
     headless "$screen" || return 1
@@ -21,8 +22,7 @@ scenario() {
     rm -f "$state" "$OUT"/pid-*.txt "$OUT/tick.txt"
     cp "$cfg" "$OUT/desktop.toml.before"
     printf '\n[terminal]\nkeep-after-logout = true\n' >> "$cfg"
-    sock=/tmp/vergence-term-keeper-$(id -u)/keeper.sock
-    [ -S "$sock" ] && { check 0 "no keeper of this user's ran before the test ($sock)"; cp "$OUT/desktop.toml.before" "$cfg"; return; }
+    sock=$VERGENCE_TERM_KEEPER_TMPDIR/vergence-term-keeper-$(id -u)/keeper.sock
 
     # Stand-ins for the session launcher (tools/vergence-session), one a login.
     mkdir -p "$home/vg-logout"
@@ -43,13 +43,21 @@ scenario() {
     say() { vctl type "$1" >/dev/null; vctl key Return >/dev/null; sleep 0.8; }
     alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
     pid_of() { cat "$OUT/pid-$1.txt" 2>/dev/null; }
-    # The keeper this scenario started, by its program and its argument.
+    # The keeper this scenario started, by its program, its argument and its
+    # folder (another worker's runs the same program).
     keeper_pid() {
         for d in /proc/[0-9]*; do
             [ "$(readlink "$d/exe" 2>/dev/null)" = "$TARGET/vergence-term-keeper" ] || continue
-            tr '\0' '\n' < "$d/cmdline" 2>/dev/null | grep -qx -- "--outlive-session" && basename "$d"
+            tr '\0' '\n' < "$d/cmdline" 2>/dev/null | grep -qx -- "--outlive-session" || continue
+            tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -qx "VERGENCE_TERM_KEEPER_TMPDIR=$VERGENCE_TERM_KEEPER_TMPDIR" &&
+                basename "$d"
         done
     }
+    # One an earlier run of this worker's left (it failed before its last
+    # logout) ends here; a socket with no keeper behind it is removed.
+    kp=$(keeper_pid)
+    [ -n "$kp" ] && kill "$kp" && { i=0; while kill -0 "$kp" 2>/dev/null && [ $i -lt 25 ]; do sleep 0.2; i=$((i + 1)); done; }
+    rm -f "$sock"
     # A logout as Log Out does it: the dialog (Log Out is its default), each
     # window told the session is ending and asked to close, the server ending
     # once they are gone; then the launcher goes.
