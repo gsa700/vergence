@@ -42,13 +42,13 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use vergence_scene::{Color, Image, Rect};
-use vergence_ui::{AppCommand as C, BarRow, BarStyle, Role};
+use vergence_ui::{AppCommand as C, BarRow, BarStyle, GesturePhase, Role};
 use vergence_widgets::motion::Reveal;
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::transport::{Mark, transport};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Touch, Waker, Window, button, column, drawing,
-    label, panel, picture, row, rule, scroll, space, stack,
+    Align, ButtonLook, Element, Input, Length, Over, Padding, Program, Theme, Touch, Waker, Window, button, column,
+    drawing, label, panel, picture, row, rule, scroll, space, stack,
 };
 
 const APP_ID: &str = "vergence-closeup";
@@ -163,6 +163,25 @@ type CropPart = (f32, f32, f32, f32);
 /// A part with its left and top the lesser, however it was dragged out.
 fn upright(p: CropPart) -> CropPart {
     (p.0.min(p.2), p.1.min(p.3), p.0.max(p.2), p.1.max(p.3))
+}
+
+/// A point of the picture area `r` (`x`, `y` from its corner) as the
+/// picture's pixel, clamped to it, with the picture `size` drawn as
+/// [`placed`] puts it; and how many of its pixels ten points are (as near
+/// as counts for a crop part's edge).
+fn picture_pixel(
+    r: Rect,
+    scale: f32,
+    size: (u32, u32),
+    zoom: Option<f32>,
+    pan: (f32, f32),
+    small: bool,
+    (x, y): (f32, f32),
+) -> ((f32, f32), f32) {
+    let (_, px, py, dw, dh) = placed(r, scale, size, zoom, pan, small);
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let (kx, ky) = (w / dw.max(1.0), h / dh.max(1.0));
+    ((((r.x + x - px) * kx).clamp(0.0, w), ((r.y + y - py) * ky).clamp(0.0, h)), 10.0 * kx)
 }
 
 /// What a press in crop mode took hold of.
@@ -548,6 +567,8 @@ struct Viewer {
     pointer: Rc<Cell<(f32, f32)>>,
     /// A drag: where it started and the pan then.
     drag: Option<((f32, f32), (f32, f32))>,
+    /// A pinch begun over the picture: its spread at the last step.
+    pinch: Option<f32>,
     /// Cropping: what the press under way took hold of.
     grab: Option<Grab>,
     last_press: Option<std::time::Instant>,
@@ -688,6 +709,7 @@ impl Viewer {
             area: Rc::new(Cell::new(Rect::new(0.0, 0.0, 1.0, 1.0))),
             pointer: Rc::new(Cell::new((0.0, 0.0))),
             drag: None,
+            pinch: None,
             grab: None,
             last_press: None,
             prefs_open: Rc::new(Cell::new(false)),
@@ -918,11 +940,8 @@ impl Viewer {
         let t = self.shown.as_ref()?;
         t.crop?;
         let Content::Picture { width, height, .. } = &t.content else { return None };
-        let r = self.area.get();
-        let (_, px, py, dw, dh) = placed(r, self.scale, (*width, *height), t.zoom, t.pan, self.small_actual());
-        let kx = *width as f32 / dw.max(1.0);
-        let ky = *height as f32 / dh.max(1.0);
-        Some((((r.x + x - px) * kx).clamp(0.0, *width as f32), ((r.y + y - py) * ky).clamp(0.0, *height as f32)))
+        let size = (*width, *height);
+        Some(picture_pixel(self.area.get(), self.scale, size, t.zoom, t.pan, self.small_actual(), (x, y)).0)
     }
 
     /// How near a press must be to an edge of the part to take hold of it,
@@ -930,9 +949,8 @@ impl Viewer {
     fn crop_reach(&self) -> f32 {
         let Some(t) = self.shown.as_ref() else { return 0.0 };
         let Content::Picture { width, height, .. } = &t.content else { return 0.0 };
-        let (_, _, _, dw, _) =
-            placed(self.area.get(), self.scale, (*width, *height), t.zoom, t.pan, self.small_actual());
-        10.0 * *width as f32 / dw.max(1.0)
+        let size = (*width, *height);
+        picture_pixel(self.area.get(), self.scale, size, t.zoom, t.pan, self.small_actual(), (0.0, 0.0)).1
     }
 
     /// Crop mode on (or off, letting go of a part dragged out).
@@ -1187,8 +1205,9 @@ impl Viewer {
             _ => Some(Color::rgb(0x1c, 0x1c, 0x1e)),
         };
         let area = self.area.clone();
+        let chooser_area = self.area.clone();
         let waker = self.waker.clone();
-        drawing(move |scene, _, r, theme| {
+        let view = drawing(move |scene, _, r, theme| {
             // A new place (the first frame, a resize): the status line's zoom
             // is worked out from it, so the window looks again.
             if area.get() != r {
@@ -1249,7 +1268,21 @@ impl Viewer {
         })
         .on_touch(|t| Some(Msg::Touch(t)))
         .width(Length::FILL)
-        .height(Length::FILL)
+        .height(Length::FILL);
+        // In crop mode the pointer says what a press there takes hold of:
+        // the crosshair for a new part, the hand for the part whole, an
+        // edge's or corner's arrows. Outside it, the arrow.
+        let Some(part) = t.crop else { return view };
+        view.part_chooser(move |x, y| {
+            let (at, reach) = picture_pixel(chooser_area.get(), scale, (width, height), zoom, pan, small, (x, y));
+            match part.map(|p| grab_at(p, at, reach)) {
+                None | Some(Grab::New) => Over::Outside,
+                Some(Grab::Whole { .. }) => Over::Inside,
+                Some(Grab::Edges { left, right, top, bottom }) => {
+                    Over::Edge(vergence_ui::Edges { left, right, top, bottom })
+                }
+            }
+        })
     }
 
     /// The toolbar, where the server cannot draw the tools in the bar:
@@ -1724,6 +1757,28 @@ impl Program for Viewer {
                     return true;
                 }
                 false
+            }
+            // Two fingers pinch free zoom, as the wheel: by the spread since
+            // the last step, about the fingers' middle. One begun off the
+            // picture's place (the bar, the strip) zooms nothing.
+            Input::Pinch { x, y, scale, phase, .. } => {
+                let r = self.area.get();
+                let inside = *x >= r.x && *x <= r.x + r.w && *y >= r.y && *y <= r.y + r.h;
+                match phase {
+                    GesturePhase::Begin if inside && self.zoom_now().is_some() => {
+                        self.pinch = Some(*scale);
+                        true
+                    }
+                    GesturePhase::Update => {
+                        let Some(last) = self.pinch.filter(|l| *l > 0.0 && *scale > 0.0) else { return false };
+                        self.pinch = Some(*scale);
+                        if let Some(z) = self.zoom_now() {
+                            self.zoom_to(z * scale / last, Some((*x, *y)));
+                        }
+                        true
+                    }
+                    _ => self.pinch.take().is_some(),
+                }
             }
             Input::Key { sym, pressed: true, modifiers: m, text, .. } => {
                 const LEFT: u32 = 0xff51;
