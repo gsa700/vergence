@@ -19,11 +19,13 @@
 //! `--bar-hidden` too, drawn under its row as a viewer.
 //! `--bar-hidden-whole`: as `--bar-hidden`, but the row asked hidden only
 //! in the whole screen (in a window its bar shows): a viewer's way.
+//! `--gestures`: what the window was last told of a trackpad's pinch
+//! (bus v69) is written in it ("Pinch: …"), for the display suite to read.
 //! `--strip`: a strip of 30 thumbnails along the window's foot that scrolls
 //! sideways (Close-Up's, for several pictures), the one shown marked and
 //! kept in sight; "Last picture" marks the last.
 
-use vergence_ui::{BarButton, BarIcon, BarTab, TabEvent};
+use vergence_ui::{BarButton, BarIcon, BarTab, GesturePhase, Input, TabEvent};
 use vergence_widgets::toolbar::Icon;
 use vergence_widgets::{
     Align, Axis, BarRow, ButtonLook, Chip, Divide, Element, Length, Padding, Program, Pull, Pulled, Theme, Window, ask,
@@ -66,6 +68,10 @@ struct Parts {
     centered: bool,
     fit: bool,
     crop: bool,
+    /// What the last pinch told, with `--gestures`: its phase, its scale,
+    /// its center, and how many steps it had.
+    pinch: Option<String>,
+    pinch_steps: u32,
     /// The strip's picture shown, with a strip (`--strip`).
     strip: Option<usize>,
     /// The row's tab in front, and what was last pressed in it.
@@ -284,6 +290,27 @@ impl Program for Parts {
         self.pressed = format!("whole screen {}", if on { "on" } else { "off" });
     }
 
+    fn input(&mut self, input: &Input, _window: &mut Window) -> bool {
+        let Input::Pinch { x, y, scale, phase, .. } = input else { return false };
+        if self.pinch.is_none() {
+            return false;
+        }
+        let phase = match phase {
+            GesturePhase::Begin => {
+                self.pinch_steps = 0;
+                "begin"
+            }
+            GesturePhase::Update => {
+                self.pinch_steps += 1;
+                "update"
+            }
+            GesturePhase::End => "end",
+            GesturePhase::Cancel => "cancel",
+        };
+        self.pinch = Some(format!("{phase}, scale {scale:.2}, at {x:.0},{y:.0}, {} steps", self.pinch_steps));
+        true
+    }
+
     fn tab(&mut self, event: TabEvent, _window: &mut Window) {
         if let TabEvent::Chosen(id) = event {
             self.front = id;
@@ -297,10 +324,19 @@ impl Program for Parts {
         let right = column(vec![
             panel(self.details(t)).padding(16.0).width(Length::FILL).height(Length::Fixed(self.top)),
             divider(Axis::Stack, "Height of the details", Msg::Stack),
-            panel(label(format!("Pressed: {}", self.pressed)).dim())
-                .padding(16.0)
-                .width(Length::FILL)
-                .height(Length::FILL),
+            panel(
+                column(vec![
+                    label(format!("Pressed: {}", self.pressed)).dim(),
+                    match &self.pinch {
+                        Some(p) => label(format!("Pinch: {p}")).dim(),
+                        None => space(),
+                    },
+                ])
+                .spacing(8.0),
+            )
+            .padding(16.0)
+            .width(Length::FILL)
+            .height(Length::FILL),
         ])
         .width(Length::FILL)
         .height(Length::FILL);
@@ -349,6 +385,7 @@ fn main() {
     let strip = args.iter().any(|a| a == "--strip").then_some(0);
     let tools = args.iter().any(|a| a == "--bar-tools");
     let centered = args.iter().any(|a| a == "--bar-centered");
+    let pinch = args.iter().any(|a| a == "--gestures").then(|| "none yet".to_string());
     let parts = Parts {
         row,
         hidden,
@@ -358,6 +395,8 @@ fn main() {
         strip,
         tools,
         centered,
+        pinch,
+        pinch_steps: 0,
         fit: false,
         crop: false,
         front: 1,

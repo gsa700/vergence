@@ -53,6 +53,10 @@ pub struct Server {
     pub viewporter_state: smithay::wayland::viewporter::ViewporterState,
     pub fractional_scale_manager_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
     pub cursor_shape_manager_state: smithay::wayland::cursor_shape::CursorShapeManagerState,
+    /// A trackpad's pinch and hold for outside apps (zwp-pointer-gestures-v1; gestures.rs).
+    pub pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState,
+    /// The gesture under way (gestures.rs).
+    pub gestures: crate::gestures::Gestures,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     /// Xwayland's window manager, once Xwayland is ready.
     pub xwm: Option<smithay::xwayland::X11Wm>,
@@ -288,6 +292,8 @@ impl Server {
         // Apps name the pointer shape they want (wp-cursor-shape-v1); the server draws it
         // from the theme at each monitor's scale, so it is the same size everywhere.
         let cursor_shape_manager_state = smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
+        // A trackpad's pinch and hold for outside apps, as other desktops give them (gestures.rs).
+        let pointer_gestures_state = smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         // X11 apps: Xwayland ties its X windows to Wayland surfaces with xwayland-shell-v1.
         let xwayland_shell_state = smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(&dh);
         // Title bars by the server for apps that ask (decor.rs).
@@ -346,6 +352,8 @@ impl Server {
             viewporter_state,
             fractional_scale_manager_state,
             cursor_shape_manager_state,
+            pointer_gestures_state,
+            gestures: Default::default(),
             xwayland_shell_state,
             xwm: None,
             xdisplay: None,

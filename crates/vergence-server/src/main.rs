@@ -67,6 +67,7 @@ mod forcequit;
 mod fullscreen;
 #[cfg(test)]
 mod geometry_tests;
+mod gestures;
 mod gpus;
 mod greeter;
 mod grid;

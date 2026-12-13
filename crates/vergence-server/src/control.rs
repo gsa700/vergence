@@ -884,6 +884,52 @@ impl Server {
                 self.handle_button(button, state, t);
                 format!("{} {:#x}", if cmd == "press" { "pressed" } else { "released" }, button)
             }
+            // A trackpad's gesture played at the pointer, as libinput gives one
+            // (gestures.rs): `pinch <scale> [steps [dx dy]]` (dx, dy: the
+            // fingers' middle slid that far over the steps), `swipe <fingers> <dx> <dy>`,
+            // `hold <fingers> [cancel]`; alone, what the last one did.
+            "gesture" => {
+                use crate::gestures::Step;
+                use vergence_protocol::window::GestureKind;
+                let num = |i: usize| args.get(i).and_then(|a| a.parse::<f64>().ok()).filter(|v| v.is_finite());
+                let t = smithay::backend::input::InputTime::now;
+                match args.first().copied() {
+                    None => return self.gesture_report(),
+                    Some("pinch") => {
+                        let Some(to) = num(1).filter(|v| *v > 0.0) else {
+                            return "gesture pinch <scale> [steps [dx dy]]".into();
+                        };
+                        let steps = num(2).map_or(10, |n| (n as u32).clamp(1, 100));
+                        let (dx, dy) = (num(3).unwrap_or(0.0) / steps as f64, num(4).unwrap_or(0.0) / steps as f64);
+                        self.gesture(GestureKind::Pinch, Step::Begin { fingers: 2 }, t());
+                        for i in 1..=steps {
+                            let scale = 1.0 + (to - 1.0) * i as f64 / steps as f64;
+                            self.gesture(GestureKind::Pinch, Step::Update { dx, dy, scale, turn: 0.0 }, t());
+                        }
+                        self.gesture(GestureKind::Pinch, Step::End { cancelled: false }, t());
+                    }
+                    Some("swipe") => {
+                        let (Some(f), Some(dx), Some(dy)) = (num(1), num(2), num(3)) else {
+                            return "gesture swipe <fingers> <dx> <dy>".into();
+                        };
+                        let fingers = (f as u32).clamp(3, 5);
+                        self.gesture(GestureKind::Swipe, Step::Begin { fingers }, t());
+                        for _ in 0..10 {
+                            let step = Step::Update { dx: dx / 10.0, dy: dy / 10.0, scale: 1.0, turn: 0.0 };
+                            self.gesture(GestureKind::Swipe, step, t());
+                        }
+                        self.gesture(GestureKind::Swipe, Step::End { cancelled: false }, t());
+                    }
+                    Some("hold") => {
+                        let fingers = num(1).map_or(2, |f| (f as u32).clamp(1, 5));
+                        let cancelled = args.get(2) == Some(&"cancel");
+                        self.gesture(GestureKind::Hold, Step::Begin { fingers }, t());
+                        self.gesture(GestureKind::Hold, Step::End { cancelled }, t());
+                    }
+                    Some(other) => return format!("gesture: no {other} (pinch, swipe, hold)"),
+                }
+                self.gesture_report()
+            }
             "restart" => {
                 self.exit_code = RESTART;
                 self.loop_signal.stop();
@@ -893,7 +939,7 @@ impl Server {
                 self.loop_signal.stop();
                 "quitting".into()
             }
-            _ => "commands: shot, windows, gpus, renew-gpu, shelf, tiles, actions, action <id or name>, session, drives, apps, key <name> (chords: ctrl+v), type <text>, touch, dbus, notes, spawn <cmd>, move <i> <x> <y>, scale [<screen> <scale>|reset], screen [add|remove], focus <i>, pointer <x> <y>, press|release [left|right|middle], restart, quit".into(),
+            _ => "commands: shot, windows, gpus, renew-gpu, shelf, tiles, actions, action <id or name>, session, drives, apps, key <name> (chords: ctrl+v), type <text>, touch, dbus, notes, spawn <cmd>, move <i> <x> <y>, scale [<screen> <scale>|reset], screen [add|remove], focus <i>, pointer <x> <y>, press|release [left|right|middle], gesture [pinch <scale> [steps [dx dy]]|swipe <fingers> <dx> <dy>|hold <fingers> [cancel]], restart, quit".into(),
         }
     }
 

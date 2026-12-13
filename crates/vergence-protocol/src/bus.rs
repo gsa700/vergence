@@ -212,11 +212,16 @@
 //! `height`): a client sends an older server `Bar::v67`. In the whole screen
 //! the bar's Maximize gives way to Leave whole screen, for a v68 program: the
 //! server leaves and tells it (`WinEvent::Fullscreen`).
+//!
+//! Version 69 (gestures milestone 1): a trackpad's pinch and hold over a
+//! native window (`WinEvent::Gesture`), given to the window the pointer was
+//! on when it began, till it ends. Three- and four-finger swipes stay the
+//! desktop's.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 68;
+pub const VERSION: u32 = 69;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

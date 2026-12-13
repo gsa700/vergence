@@ -1596,6 +1596,26 @@ pub enum WinEvent {
         offset: u32,
         len: u32,
     },
+    /// A trackpad's gesture over the window (bus v69): given to the window the
+    /// pointer was on when it began, till it ends. `x`, `y`: its center in
+    /// the window's points, the pointer's place at the start moved as the
+    /// fingers' middle slides; `dx`, `dy`: this step's slide; `scale`: the
+    /// fingers' spread against the start (a pinch; 1 otherwise); `turn`:
+    /// this step's turn in degrees, clockwise. Swipes of three and four
+    /// fingers are the desktop's and not sent.
+    Gesture {
+        window: u32,
+        time_ms: u32,
+        kind: GestureKind,
+        phase: GesturePhase,
+        fingers: u8,
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+        scale: f64,
+        turn: f64,
+    },
     /// The window has the whole screen now, or has left it (bus v68), told
     /// when the server changes it, not the program: the bar's Leave whole
     /// screen button, so the program's own toggle follows.
@@ -1659,8 +1679,28 @@ impl WinEvent {
             WinEvent::PrimaryOffer { .. } | WinEvent::PrimarySend { .. } => 61,
             WinEvent::Wallpaper { .. } => 63,
             WinEvent::Fullscreen { .. } => 68,
+            WinEvent::Gesture { .. } => 69,
         }
     }
+}
+
+/// What a gesture is ([`WinEvent::Gesture`]): fingers drawn together or
+/// apart, slid together, or held still. A new kind goes at the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GestureKind {
+    Pinch,
+    Swipe,
+    Hold,
+}
+
+/// Where a gesture is: its start, a step, its end, or given up (the fingers
+/// became something else, or the window went).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GesturePhase {
+    Begin,
+    Update,
+    End,
+    Cancel,
 }
 
 /// The most characters a page of text carries ([`WinEvent::ReadText`]): with
@@ -1775,6 +1815,7 @@ pub(crate) mod op {
     pub const PRIMARY_SEND: u16 = 150;
     pub const WALLPAPER: u16 = 151;
     pub const FULLSCREEN_EVENT: u16 = 152;
+    pub const GESTURE: u16 = 153;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -2977,6 +3018,23 @@ impl WinEvent {
                 e.u32(*window).str(why);
                 e
             }
+            WinEvent::Gesture { window, time_ms, kind, phase, fingers, x, y, dx, dy, scale, turn } => {
+                let mut e = Encoder::frame(op::GESTURE);
+                let kind = match kind {
+                    GestureKind::Pinch => 0,
+                    GestureKind::Swipe => 1,
+                    GestureKind::Hold => 2,
+                };
+                let phase = match phase {
+                    GesturePhase::Begin => 0,
+                    GesturePhase::Update => 1,
+                    GesturePhase::End => 2,
+                    GesturePhase::Cancel => 3,
+                };
+                e.u32(*window).u32(*time_ms).u8(kind).u8(phase).u8(*fingers);
+                e.f64(*x).f64(*y).f64(*dx).f64(*dy).f64(*scale).f64(*turn);
+                e
+            }
             WinEvent::Fullscreen { window, on } => {
                 let mut e = Encoder::frame(op::FULLSCREEN_EVENT);
                 e.u32(*window).bool(*on);
@@ -3128,6 +3186,31 @@ impl WinEvent {
                 WinEvent::Wallpaper { window, rgb }
             }
             op::FULLSCREEN_EVENT => WinEvent::Fullscreen { window: d.u32()?, on: d.bool()? },
+            op::GESTURE => {
+                let (window, time_ms) = (d.u32()?, d.u32()?);
+                let kind = match d.u8()? {
+                    0 => GestureKind::Pinch,
+                    1 => GestureKind::Swipe,
+                    2 => GestureKind::Hold,
+                    _ => return Err(WireError::BadValue("gesture kind")),
+                };
+                let phase = match d.u8()? {
+                    0 => GesturePhase::Begin,
+                    1 => GesturePhase::Update,
+                    2 => GesturePhase::End,
+                    3 => GesturePhase::Cancel,
+                    _ => return Err(WireError::BadValue("gesture phase")),
+                };
+                let fingers = d.u8()?;
+                let (x, y) = (finite(d.f64()?, "x")?, finite(d.f64()?, "y")?);
+                let (dx, dy) = (finite(d.f64()?, "dx")?, finite(d.f64()?, "dy")?);
+                let scale = finite(d.f64()?, "scale")?;
+                if scale <= 0.0 {
+                    return Err(WireError::BadValue("scale"));
+                }
+                let turn = finite(d.f64()?, "turn")?;
+                WinEvent::Gesture { window, time_ms, kind, phase, fingers, x, y, dx, dy, scale, turn }
+            }
             op::COMMAND => WinEvent::Command { window: d.u32()?, id: d.u32()? },
             op::DRAG_OVER => {
                 let (window, x, y, mods) = (d.u32()?, finite(d.f64()?, "x")?, finite(d.f64()?, "y")?, d.u8()?);
@@ -3957,6 +4040,32 @@ mod tests {
             WinEvent::Wallpaper { window: 1, rgb: Some(0x203a5c) },
             WinEvent::Wallpaper { window: 1, rgb: None },
             WinEvent::Fullscreen { window: 1, on: false },
+            WinEvent::Gesture {
+                window: 1,
+                time_ms: 40,
+                kind: GestureKind::Pinch,
+                phase: GesturePhase::Update,
+                fingers: 2,
+                x: 120.5,
+                y: 80.0,
+                dx: -1.5,
+                dy: 0.25,
+                scale: 1.4,
+                turn: -3.0,
+            },
+            WinEvent::Gesture {
+                window: 1,
+                time_ms: 41,
+                kind: GestureKind::Hold,
+                phase: GesturePhase::Cancel,
+                fingers: 3,
+                x: 0.0,
+                y: 0.0,
+                dx: 0.0,
+                dy: 0.0,
+                scale: 1.0,
+                turn: 0.0,
+            },
             WinEvent::Command { window: 1, id: 7 },
             WinEvent::DragOver { window: 1, x: 10.5, y: 20.0, kinds: vec!["text/uri-list".into()], mods: DRAG_CTRL },
             WinEvent::DragLeave { window: 1 },
