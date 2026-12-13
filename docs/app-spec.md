@@ -162,7 +162,9 @@ uniformity work to bring back together (Marginal, Disks, AlbumWall,
 Navigate's settings).
 *How:* check (the source scan: a button look of the app's own, pointer
 handling or a cursor outside the toolkit, a search field without the
-search style); review.
+search style); review. A drawing a part of which is chosen (a crop) says
+what each point is over with `part_chooser`, and the toolkit gives the
+pointer's shape.
 
 **APP-18. The icon holds on a dark dock and a light one.** A tile with an
 edge of its own, drawn on the 64 grid, readable at 16 pixels; a dark tile

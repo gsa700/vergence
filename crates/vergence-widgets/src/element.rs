@@ -144,6 +144,38 @@ pub enum Touch {
     Leave,
 }
 
+/// What a point of a [drawing] is over, for a part of it being chosen (a
+/// crop): the toolkit gives the pointer's shape from it
+/// ([`Element::part_chooser`]), the same in every app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over {
+    /// Nothing that is there: a press marks out a new part (the crosshair).
+    Outside,
+    /// The part itself: a press takes hold of it to move it (the open hand,
+    /// closed while it is moved).
+    Inside,
+    /// The part's edges here, one or two (a corner): a press takes hold of
+    /// them to pull them (their arrows).
+    Edge(vergence_ui::Edges),
+    /// Nothing to choose here (the arrow).
+    Nothing,
+}
+
+impl Over {
+    /// The pointer's shape over it, and while it is held (pressed and moved).
+    pub fn cursor(self, held: bool) -> vergence_ui::Cursor {
+        use vergence_ui::Cursor;
+        match self {
+            Over::Outside => Cursor::Crosshair,
+            Over::Inside if held => Cursor::Grabbing,
+            Over::Inside => Cursor::Grab,
+            Over::Edge(e) if e == vergence_ui::Edges::default() => Cursor::Default,
+            Over::Edge(e) => Cursor::Resize(e),
+            Over::Nothing => Cursor::Default,
+        }
+    }
+}
+
 /// How a picture fills its place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Fit {
@@ -158,6 +190,7 @@ pub enum Fit {
 
 pub(crate) type Draw = Box<dyn Fn(&mut Scene, &mut Fonts, Rect, &Theme)>;
 pub(crate) type OnTouch<M> = Box<dyn Fn(Touch) -> Option<M>>;
+pub(crate) type Chooser = Box<dyn Fn(f32, f32) -> Over>;
 /// How a [grid] fills its width: for a width, its columns and each cell's
 /// width and height.
 pub(crate) type GridFit = Box<dyn Fn(f32) -> (usize, f32, f32)>;
@@ -262,6 +295,7 @@ pub(crate) enum Kind<M> {
         draw: Draw,
         on_touch: Option<OnTouch<M>>,
         cursor: Option<vergence_ui::Cursor>,
+        chooser: Option<Chooser>,
     },
     /// A web view (web milestone 2): a region of the window vergence-web fills.
     Web {
@@ -392,13 +426,14 @@ impl<M: 'static> Element<M> {
                 }
             }
             Kind::Picture { image, fit, radius, opacity } => Kind::Picture { image, fit, radius, opacity },
-            Kind::Drawing { draw, on_touch, cursor } => Kind::Drawing {
+            Kind::Drawing { draw, on_touch, cursor, chooser } => Kind::Drawing {
                 draw,
                 on_touch: on_touch.map(|g| {
                     let f = f.clone();
                     Box::new(move |t| g(t).map(|m| f(m))) as OnTouch<N>
                 }),
                 cursor,
+                chooser,
             },
             Kind::Web { view } => Kind::Web { view },
             Kind::Region { region } => Kind::Region { region },
@@ -1060,7 +1095,7 @@ pub fn grid<M>(
 /// any, is told of the pointer and fingers in the place's own coordinates.
 pub fn drawing<M>(draw: impl Fn(&mut Scene, &mut Fonts, Rect, &Theme) + 'static) -> Element<M> {
     Element::new(
-        Kind::Drawing { draw: Box::new(draw), on_touch: None, cursor: None },
+        Kind::Drawing { draw: Box::new(draw), on_touch: None, cursor: None, chooser: None },
         Length::FILL,
         Length::Fixed(100.0),
     )
@@ -1117,6 +1152,19 @@ impl<M> Element<M> {
     pub fn on_touch(mut self, f: impl Fn(Touch) -> Option<M> + 'static) -> Self {
         if let Kind::Drawing { on_touch, .. } = &mut self.kind {
             *on_touch = Some(Box::new(f));
+        }
+        self
+    }
+
+    /// A drawing a part of which is chosen (a picture's crop): `over` says,
+    /// for a point in the drawing's own coordinates (as [`Touch`]), what is
+    /// there, and the toolkit gives the pointer's shape: the crosshair
+    /// outside the part, the hand on it, arrows on its edges; while pressed,
+    /// the shape the press began with. The app says what is where, never a
+    /// shape (app-spec APP-28).
+    pub fn part_chooser(mut self, over: impl Fn(f32, f32) -> Over + 'static) -> Self {
+        if let Kind::Drawing { chooser, .. } = &mut self.kind {
+            *chooser = Some(Box::new(over));
         }
         self
     }

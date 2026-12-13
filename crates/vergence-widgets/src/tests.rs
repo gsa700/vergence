@@ -1526,3 +1526,55 @@ fn the_mark_moved_is_kept_in_view() {
     let r = bounds(&ui, "r30");
     assert!(r.y >= 0.0 && r.y + r.h <= 100.0, "in sight: {r:?}");
 }
+
+/// A part chooser: the app says what a point is over, the toolkit gives the
+/// shape (the crosshair outside, the hand inside, arrows on an edge), and a
+/// press keeps the shape it began with until it is let go.
+#[test]
+fn a_part_chooser_gives_the_shape_for_what_is_under_the_pointer() {
+    use vergence_ui::{Cursor, Edges};
+    // A part from 40 to 60 across, edges 2 points wide; the drawing at the top left.
+    let root = drawing(|_, _, _, _| {})
+        .part_chooser(|x, _| match x {
+            x if (38.0..42.0).contains(&x) => Over::Edge(Edges { left: true, ..Default::default() }),
+            x if (42.0..58.0).contains(&x) => Over::Inside,
+            _ => Over::Outside,
+        })
+        .width(Length::Fixed(100.0))
+        .height(Length::Fixed(100.0));
+    let mut ui = laid(root, 100.0, 100.0);
+    let shape = |ui: &mut Ui<Msg>, x: f32| ui.input(&Input::PointerMoved { x, y: 50.0 }).cursor;
+    assert_eq!(shape(&mut ui, 10.0), Some(Cursor::Crosshair), "outside: a new part");
+    assert_eq!(shape(&mut ui, 50.0), Some(Cursor::Grab), "inside: the open hand");
+    let left = Cursor::Resize(Edges { left: true, ..Default::default() });
+    assert_eq!(shape(&mut ui, 40.0), Some(left), "on the left edge: its arrows");
+    // Pressed inside: the closed hand, kept wherever the part is pulled to.
+    press(&mut ui, 50.0, 50.0, true);
+    assert_eq!(shape(&mut ui, 50.0), Some(Cursor::Grabbing));
+    assert_eq!(shape(&mut ui, 90.0), Some(Cursor::Grabbing), "kept past the part");
+    press(&mut ui, 90.0, 50.0, false);
+    assert_eq!(shape(&mut ui, 90.0), Some(Cursor::Crosshair), "let go: what is there again");
+    // Pressed on the edge: its arrows, kept past the other side.
+    press(&mut ui, 40.0, 50.0, true);
+    assert_eq!(shape(&mut ui, 70.0), Some(left));
+    press(&mut ui, 70.0, 50.0, false);
+    // A button in front of the part: its own arrow, over and pressed.
+    let root = stack(vec![
+        drawing(|_, _, _, _| {})
+            .part_chooser(|_, _| Over::Inside)
+            .width(Length::Fixed(100.0))
+            .height(Length::Fixed(100.0)),
+        button(label("In front")).on_press(Msg::A).name("In front").width(Length::Fixed(40.0)),
+    ]);
+    let mut ui = laid(root, 100.0, 100.0);
+    let b = bounds(&ui, "In front");
+    let (bx, by) = (b.x + 2.0, b.y + 2.0);
+    assert_eq!(ui.input(&Input::PointerMoved { x: bx, y: by }).cursor, Some(Cursor::Default), "the button's");
+    press(&mut ui, bx, by, true);
+    assert_eq!(ui.input(&Input::PointerMoved { x: bx, y: by }).cursor, Some(Cursor::Default), "pressed: still");
+    press(&mut ui, bx, by, false);
+    assert_eq!(ui.input(&Input::PointerMoved { x: 90.0, y: 90.0 }).cursor, Some(Cursor::Grab), "beside it: the part");
+    // No edges given is no edge: the arrow.
+    assert_eq!(Over::Edge(Edges::default()).cursor(false), Cursor::Default);
+    assert_eq!(Over::Nothing.cursor(true), Cursor::Default);
+}

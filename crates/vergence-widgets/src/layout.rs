@@ -16,7 +16,7 @@ const WIDE: f32 = 1.0e6;
 use vergence_scene::{Color, Image, Rect};
 
 use crate::element::{
-    Align, ButtonLook, Draw, Element, FIELD_PAD_H, FIELD_PAD_V, Fit, Kind, Label, Length, OnTouch, Weight,
+    Align, ButtonLook, Chooser, Draw, Element, FIELD_PAD_H, FIELD_PAD_V, Fit, Kind, Label, Length, OnTouch, Weight,
 };
 
 /// A widget's name between builds: its place in the tree, or the key its
@@ -117,6 +117,7 @@ pub(crate) enum What<M> {
         draw: Draw,
         on_touch: Option<OnTouch<M>>,
         cursor: Option<vergence_ui::Cursor>,
+        chooser: Option<Chooser>,
     },
     Web {
         view: crate::web::WebView,
@@ -714,7 +715,9 @@ impl Layout<'_> {
                 );
             }
             Kind::Picture { image, fit, radius, opacity } => push(out, What::Picture { image, fit, radius, opacity }),
-            Kind::Drawing { draw, on_touch, cursor } => push(out, What::Drawing { draw, on_touch, cursor }),
+            Kind::Drawing { draw, on_touch, cursor, chooser } => {
+                push(out, What::Drawing { draw, on_touch, cursor, chooser })
+            }
             Kind::Web { view } => push(out, What::Web { view }),
             Kind::Region { region } => push(out, What::Region { region }),
             Kind::Area { doc, on_change, autofocus } => push(out, What::Area { doc, on_change, autofocus }),
