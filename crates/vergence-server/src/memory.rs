@@ -156,7 +156,10 @@ impl Server {
         // A native window with a parent may be one of those until its style
         // arrives (the toolkit always sends one for such a window); a normal
         // window another opened (a terminal's torn-off tab) is remembered then.
-        if style.parent.is_some() && w.native().is_none_or(|n| n.style().1.is_none()) {
+        // One that keeps a token is not one of those (no dialog keeps one): it
+        // is remembered at once, so a window its program opens from another
+        // (Terminal's second and third, restored or new) goes back where it was.
+        if style.parent.is_some() && w.native().is_none_or(|n| n.style().1.is_none() && !n.keeps_token) {
             return None;
         }
         if let Some(id) = self.memory.ids.get(w) {
