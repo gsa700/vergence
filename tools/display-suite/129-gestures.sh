@@ -51,7 +51,9 @@ scenario() {
 
     # Three fingers slid: the desktop's, no window's.
     r=$(vctl gesture swipe 3 0 -200)
-    check "$(yes_if "[ '$r' = 'Swipe 3 to no one' ]")" "a three-finger swipe is kept from the window ($r)"
+    check "$(yes_if "echo '$r' | grep -q '^Swipe 3 to no one'")" "a three-finger swipe is kept from the window ($r)"
+    # (Up, it opened the Overview: the desktop's, 131. Closed again for what follows.)
+    vctl gesture swipe 3 0 200 >/dev/null
     r=$(vctl gesture swipe 4 300 0)
     check "$(yes_if "[ '$r' = 'Swipe 4 to no one' ]")" "and a four-finger one ($r)"
 

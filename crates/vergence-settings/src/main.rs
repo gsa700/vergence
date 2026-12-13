@@ -464,8 +464,11 @@ struct App {
     /// A scale slider on the Screens overview being dragged: which screen, the value.
     scale_drag: Option<(usize, f32)>,
     /// A `--page` named before its page was listed (the Screens pages wait
-    /// for the screens): opened when they come.
+    /// for the screens, Touchpad and Touchscreen for the inputs): opened
+    /// when they come.
     page_wanted: Option<String>,
+    /// The server has told the input devices (and the kinds seen before).
+    inputs_told: bool,
     arrange_drag: Option<ArrangeDrag>,
     arrange_click: Option<(usize, Instant)>,
     /// The size the arrangement was last drawn at (its drawing sets it).
@@ -603,6 +606,7 @@ impl App {
             scale: 1.0,
             scale_drag: None,
             page_wanted: None,
+            inputs_told: false,
             arrange_drag: None,
             arrange_click: None,
             arrange_size: Rc::new(Cell::new((1.0, 1.0))),
@@ -786,7 +790,7 @@ impl App {
                 Some(page) => self.open(page),
                 // The Screens pages are listed once the server has told the
                 // screens (until then, `--page screens` would open Appearance).
-                None if self.outputs.is_empty() => self.page_wanted = Some(name.clone()),
+                None if self.outputs.is_empty() || !self.inputs_told => self.page_wanted = Some(name.clone()),
                 None => {}
             }
         }
@@ -794,6 +798,18 @@ impl App {
             && let Some(id) = args.get(i + 1).filter(|id| !id.is_empty() && id.len() < 256)
         {
             self.apps_message(AppsMsg::Open(id.to_lowercase()));
+        }
+    }
+
+    /// A `--page` waiting for its page: opened once listed; given up once
+    /// the screens and the inputs have both been told and it is not.
+    fn open_page_wanted(&mut self) {
+        let Some(name) = self.page_wanted.clone() else { return };
+        if let Some(page) = self.page_named(&name) {
+            self.page_wanted = None;
+            self.open(page);
+        } else if !self.outputs.is_empty() && self.inputs_told {
+            self.page_wanted = None;
         }
     }
 
@@ -960,6 +976,8 @@ impl App {
             Message::Inputs(devices, seen) => {
                 self.inputs = devices;
                 self.inputs_seen = seen;
+                self.inputs_told = true;
+                self.open_page_wanted();
             }
             Message::Outputs(outputs, setup) => {
                 let current = self.wall_output().map(|o| o.id.clone());
@@ -980,11 +998,7 @@ impl App {
                 if self.page == Page::Overview && self.outputs.len() <= 1 {
                     self.page = Page::Screen(0);
                 }
-                if let Some(name) = self.page_wanted.take()
-                    && let Some(page) = self.page_named(&name)
-                {
-                    self.open(page);
-                }
+                self.open_page_wanted();
                 if let Some(o) = self.current_output() {
                     self.scale = o.base_scale as f32;
                 }

@@ -234,6 +234,14 @@ impl App {
                 })
                 .name("Off while typing"),
             ),
+            setting(
+                "Swipes for the desktop",
+                "Three fingers up for the Overview, sideways to switch windows; four down for the desktop.",
+                switch(self.pointer_flag("touchpad", "desktop-swipes", true), |on| {
+                    Message::PointerFlag("touchpad", "desktop-swipes", on)
+                })
+                .name("Swipes for the desktop"),
+            ),
         ];
         let mut items = vec![self.group(None, pad)];
         if !self.inputs.iter().any(|d| d.kind == InputKind::Touchpad) {

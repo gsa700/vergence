@@ -886,7 +886,9 @@ impl Server {
             }
             // A trackpad's gesture played at the pointer, as libinput gives one
             // (gestures.rs): `pinch <scale> [steps [dx dy]]` (dx, dy: the
-            // fingers' middle slid that far over the steps), `swipe <fingers> <dx> <dy>`,
+            // fingers' middle slid that far over the steps), `swipe <fingers> <dx> <dy>
+            // [open]` (open: the fingers stay down, for `vctl switching` to see
+            // the switcher), `end [cancel]` (the one left open lifted),
             // `hold <fingers> [cancel]`; alone, what the last one did.
             "gesture" => {
                 use crate::gestures::Step;
@@ -910,7 +912,7 @@ impl Server {
                     }
                     Some("swipe") => {
                         let (Some(f), Some(dx), Some(dy)) = (num(1), num(2), num(3)) else {
-                            return "gesture swipe <fingers> <dx> <dy>".into();
+                            return "gesture swipe <fingers> <dx> <dy> [open]".into();
                         };
                         let fingers = (f as u32).clamp(3, 5);
                         self.gesture(GestureKind::Swipe, Step::Begin { fingers }, t());
@@ -918,7 +920,13 @@ impl Server {
                             let step = Step::Update { dx: dx / 10.0, dy: dy / 10.0, scale: 1.0, turn: 0.0 };
                             self.gesture(GestureKind::Swipe, step, t());
                         }
-                        self.gesture(GestureKind::Swipe, Step::End { cancelled: false }, t());
+                        if args.get(4) != Some(&"open") {
+                            self.gesture(GestureKind::Swipe, Step::End { cancelled: false }, t());
+                        }
+                    }
+                    Some("end") => {
+                        let cancelled = args.get(1) == Some(&"cancel");
+                        self.gesture(GestureKind::Swipe, Step::End { cancelled }, t());
                     }
                     Some("hold") => {
                         let fingers = num(1).map_or(2, |f| (f as u32).clamp(1, 5));
@@ -926,7 +934,7 @@ impl Server {
                         self.gesture(GestureKind::Hold, Step::Begin { fingers }, t());
                         self.gesture(GestureKind::Hold, Step::End { cancelled }, t());
                     }
-                    Some(other) => return format!("gesture: no {other} (pinch, swipe, hold)"),
+                    Some(other) => return format!("gesture: no {other} (pinch, swipe, end, hold)"),
                 }
                 self.gesture_report()
             }

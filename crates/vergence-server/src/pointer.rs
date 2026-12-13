@@ -22,6 +22,7 @@
 //     disable-while-typing = true
 //     click = "areas"        # the pad's corners; or "fingers": two fingers right-click
 //     scroll-lines = 3
+//     desktop-swipes = true  # three fingers: the Overview, switching; four: the desktop
 //
 // Read by settings.rs into the session bus under GNOME's own names
 // (org.gnome.desktop.peripherals.mouse and .touchpad), so toolkits that ask
@@ -55,7 +56,7 @@ impl Server {
         self.settings.current.get(&(ns.to_string(), key.to_string()))
     }
 
-    fn pointer_flag(&self, ns: &str, key: &str, default: bool) -> bool {
+    pub(crate) fn pointer_flag(&self, ns: &str, key: &str, default: bool) -> bool {
         match self.pointer_setting(ns, key) {
             Some(SettingValue::Bool(b)) => *b,
             _ => default,
