@@ -211,6 +211,9 @@ struct Editing {
 
 struct Tab {
     id: u32,
+    /// The tab whose page opened it (a link in a new tab), if one did: it
+    /// went beside that tab, after the others that tab had opened.
+    opener: Option<u32>,
     web: WebView,
     /// The top inset its page was told (the glass's height).
     inset: Cell<f32>,
@@ -587,6 +590,12 @@ impl Navigate {
     }
 
     fn open_tab_at(&mut self, uri: Option<&str>, front: bool) {
+        self.open_tab_from(uri, front, None);
+    }
+
+    /// A new tab, in front or not, opened from tab `opener`'s page (a link
+    /// in a new tab): beside it, after the tabs it opened before.
+    fn open_tab_from(&mut self, uri: Option<&str>, front: bool, opener: Option<u32>) {
         // A full window says so (the server keeps a region for each tab, up
         // to 256 a window), rather than a tab that never shows its page.
         if self.tabs.len() >= MAX_TABS {
@@ -629,8 +638,13 @@ impl Navigate {
             self.site_panel = false;
             self.editing = None;
         }
-        self.tabs.push(Tab {
+        let at = opener.map_or(self.tabs.len(), |o| {
+            let tabs: Vec<(u32, Option<u32>)> = self.tabs.iter().map(|t| (t.id, t.opener)).collect();
+            vergence_browser::place_opened(&tabs, o)
+        });
+        self.tabs.insert(at, Tab {
             id,
+            opener,
             web,
             inset: Cell::new(0.0),
             asks: Vec::new(),
@@ -2320,7 +2334,7 @@ impl Navigate {
                     None
                 }
                 FrameChoice::NewTab => {
-                    self.open_tab(Some(&uri));
+                    self.open_tab_from(Some(&uri), true, Some(tab_id));
                     None
                 }
                 FrameChoice::NewWindow => {
@@ -3855,7 +3869,7 @@ impl Navigate {
                             continue;
                         }
                         tab.opened.push(now);
-                        open.push((uri, behind || tab.id != front));
+                        open.push((uri, behind || tab.id != front, tab.id));
                     }
                     // The mouse's back button where the page's history ends: its
                     // start page, if it was opened from there.
@@ -3997,8 +4011,8 @@ impl Navigate {
         if let Some(on) = fullscreen {
             self.set_fullscreen(on, window);
         }
-        for (uri, behind) in open {
-            self.open_tab_at(Some(&uri), !behind);
+        for (uri, behind, opener) in open {
+            self.open_tab_from(Some(&uri), !behind, Some(opener));
         }
         // Said where it is seen: on the tab in front (maybe one just opened).
         if flooded {

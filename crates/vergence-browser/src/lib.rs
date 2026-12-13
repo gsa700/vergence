@@ -397,6 +397,14 @@ pub fn zoom_step(level: f64, up: bool) -> f64 {
     next.unwrap_or(level)
 }
 
+/// Where a tab opened from tab `opener`'s page goes among `tabs` (each its
+/// id and the tab it was opened from): just after the opener and the tabs it
+/// opened before, as Firefox puts them; at the end when the opener is gone.
+pub fn place_opened(tabs: &[(u32, Option<u32>)], opener: u32) -> usize {
+    let Some(at) = tabs.iter().position(|(id, _)| *id == opener) else { return tabs.len() };
+    at + 1 + tabs[at + 1..].iter().take_while(|(_, from)| *from == Some(opener)).count()
+}
+
 /// How far the fingers of a pinch spread (or close) for the page to go a
 /// zoom step: the page is laid out again at each level, so a pinch goes by
 /// steps, not freely.
@@ -630,6 +638,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_tab_opened_from_a_page_goes_beside_it_after_its_others() {
+        let tabs = [(1, None), (2, None), (3, None)];
+        assert_eq!(place_opened(&tabs, 1), 1, "just after its opener");
+        let tabs = [(1, None), (4, Some(1)), (5, Some(1)), (2, None)];
+        assert_eq!(place_opened(&tabs, 1), 3, "after the ones it opened before");
+        assert_eq!(place_opened(&tabs, 2), 4, "the last tab: at the end");
+        assert_eq!(place_opened(&tabs, 9), 4, "an opener gone: at the end");
+    }
 
     #[test]
     fn a_pinch_goes_a_step_each_fifth_wider_or_narrower() {
