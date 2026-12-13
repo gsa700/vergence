@@ -1925,7 +1925,8 @@ impl Server {
 
     /// A recording started with the bar's choices; why not, in a notification.
     fn bar_record(&mut self, c: Choices, what: crate::recording::What) {
-        let formats = vergence_record::proto::Formats::Best;
+        // Settings > Screen Capture's format.
+        let formats = crate::recording::config().formats;
         if let Err(e) = self.record_start(what, formats, c.sound, c.pointer) {
             tracing::info!("recording: {e}");
             self.record_notice("Recording did not start", format!("The screen could not be recorded: {e}."));

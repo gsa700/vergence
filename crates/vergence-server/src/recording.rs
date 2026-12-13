@@ -125,10 +125,58 @@ fn helper_path() -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
-/// ~/Videos/Screen Recordings/<date>/ for the moment `l`.
+/// Settings > Screen Capture: desktop.toml [recording], read at
+/// each start (step 7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub formats: Formats,
+    /// Where recordings go, `~/` or absolute; a folder for each day inside.
+    pub folder: String,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config { formats: Formats::Best, folder: "~/Videos/Screen Recordings".into() }
+    }
+}
+
+pub fn config_from(text: &str) -> Config {
+    let mut c = Config::default();
+    let Some(t) = text.parse::<toml::Table>().ok().and_then(|t| t.get("recording").and_then(|s| s.as_table()).cloned())
+    else {
+        return c;
+    };
+    if t.get("formats").and_then(|v| v.as_str()) == Some("compatible") {
+        c.formats = Formats::Compatible;
+    }
+    if let Some(f) = t
+        .get("folder")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|f| !f.is_empty() && (f.starts_with('/') || f.starts_with("~/")))
+    {
+        c.folder = f.to_string();
+    }
+    c
+}
+
+pub fn config() -> Config {
+    config_from(&vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref()))
+}
+
+/// The setting's folder (~/Videos/Screen Recordings by default) and the
+/// day's inside it, for the moment `l`.
 pub fn folder(l: &vergence_shell::tiles::Local) -> PathBuf {
+    folder_in(&config().folder, l)
+}
+
+fn folder_in(setting: &str, l: &vergence_shell::tiles::Local) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Videos/Screen Recordings").join(format!("{:04}-{:02}-{:02}", l.year, l.month + 1, l.mday))
+    let base = match setting.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(setting),
+    };
+    base.join(format!("{:04}-{:02}-{:02}", l.year, l.month + 1, l.mday))
 }
 
 /// `Screen Recording <date> at <h.m.s>` for the moment `l`.
@@ -848,13 +896,29 @@ mod tests {
     fn names_count_up_and_the_folder_is_the_day() {
         let l = vergence_shell::tiles::Local { year: 2026, month: 11, mday: 13, wday: 0, hour: 9, min: 5, sec: 7 };
         assert_eq!(stem(&l), "Screen Recording 2026-12-13 at 09.05.07");
-        assert!(folder(&l).ends_with("Videos/Screen Recordings/2026-12-13"));
+        assert!(folder_in(&Config::default().folder, &l).ends_with("Videos/Screen Recordings/2026-12-13"));
         let dir = std::env::temp_dir().join(format!("vergence-record-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(free_name(&dir, "a", "mp4"), dir.join("a.mp4"));
         std::fs::write(dir.join("a.mp4"), b"").unwrap();
         assert_eq!(free_name(&dir, "a", "mp4"), dir.join("a (2).mp4"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_settings_choose_the_formats_and_the_folder() {
+        assert_eq!(config_from(""), Config::default());
+        assert_eq!(config_from("[recording]\nformats = \"compatible\"\n").formats, Formats::Compatible);
+        assert_eq!(config_from("[recording]\nformats = \"loud\"\n").formats, Formats::Best);
+        assert_eq!(config_from("[recording]\nfolder = \"~/Desktop\"\n").folder, "~/Desktop");
+        assert_eq!(
+            config_from("[recording]\nfolder = \"Desktop\"\n").folder,
+            "~/Videos/Screen Recordings",
+            "not ~/ or /: the default"
+        );
+        let l = vergence_shell::tiles::Local { year: 2026, month: 11, mday: 13, wday: 0, hour: 0, min: 0, sec: 0 };
+        assert_eq!(folder_in("/srv/rec", &l), PathBuf::from("/srv/rec/2026-12-13"));
+        assert!(folder_in("~/Desktop", &l).ends_with("Desktop/2026-12-13"));
     }
 
     #[test]
