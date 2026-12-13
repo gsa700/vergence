@@ -1,13 +1,13 @@
 //! A page's color (navigate look milestone 1, step 6): what Navigate's
 //! toolbar takes, as AlbumWall's play bar takes a cover's.
 //!
-//! Once a page has loaded, [`SCRIPT`] runs in our own world (it sees the
+//! When a page first draws, and again once it has loaded, [`SCRIPT`] runs in our own world (it sees the
 //! page's elements, not its scripts) and posts what it found to our handler:
 //! the page's theme-color if it sets one (and its media query matches), and
 //! the background colors at points across the top of the page as laid out
 //! (each element's own background, laid over those behind it, down to the
-//! page's ground). No pixels are read back and nothing runs per frame: one
-//! look per load (the battery).
+//! page's ground). No pixels are read back and nothing runs per frame: two
+//! looks per load (the battery).
 //!
 //! [`analysis`] turns what was posted into vergence-look's palette analysis
 //! (hue, saturation, highlight). The theme-color, when there is one, is the
