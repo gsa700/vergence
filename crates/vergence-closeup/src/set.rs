@@ -55,10 +55,17 @@ impl Set {
         }
         let mut seen = std::collections::HashSet::new();
         files.retain(|p| seen.insert(p.clone()));
+        // One folder given is a set of several that is still that folder:
+        // pictures that come and go in it are found, as for a folder stood
+        // in for by one of its pictures.
+        let folder = match given {
+            [dir] if dir.is_dir() => Some((dir.clone(), time_of(dir))),
+            _ => None,
+        };
         let set = match files.as_slice() {
             [] => None,
             [one] if !folders => Some(Set::of_file(one)),
-            _ => Some(Set { files, at: 0, several: true, folder: None }),
+            _ => Some(Set { files, at: 0, several: true, folder }),
         };
         (set, others)
     }
@@ -116,6 +123,22 @@ impl Set {
             }
         }
         out
+    }
+
+    /// An edited picture was saved as `copy` beside `original`: the copy
+    /// joins the set right after its original (wherever the set came from: a
+    /// selection does not list its folder again) and is the place, as it is
+    /// what the window shows.
+    pub fn saved_as(&mut self, original: &Path, copy: &Path) {
+        let at = match self.files.iter().position(|p| p == copy) {
+            Some(i) => i,
+            None => {
+                let i = self.files.iter().position(|p| p == original).unwrap_or(self.at) + 1;
+                self.files.insert(i.min(self.files.len()), copy.to_path_buf());
+                i.min(self.files.len() - 1)
+            }
+        };
+        self.at = at;
     }
 
     /// A folder stood in for, listed again if it changed since: the place
@@ -212,6 +235,31 @@ mod tests {
         set.folder = Some((d.clone(), Some(SystemTime::UNIX_EPOCH)));
         set.refresh();
         assert_eq!((set.len(), set.shown().to_path_buf()), (2, d.join("b.png")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn a_saved_copy_joins_the_set_after_its_original() {
+        let d = folder("copy", &["a.jpg", "b.jpg", "c.jpg"]);
+        // A selection: the copy goes in after its original and is the place.
+        let (set, _) = Set::sort(&[d.join("c.jpg"), d.join("a.jpg")]);
+        let mut set = set.unwrap();
+        assert!(set.go(1));
+        std::fs::write(d.join("a (edited).jpg"), b"x").unwrap();
+        set.saved_as(&d.join("a.jpg"), &d.join("a (edited).jpg"));
+        assert_eq!(set.files(), [d.join("c.jpg"), d.join("a.jpg"), d.join("a (edited).jpg")]);
+        assert_eq!((set.place(), set.shown()), (2, d.join("a (edited).jpg").as_path()));
+        // Saved to it again: not added twice.
+        set.saved_as(&d.join("a.jpg"), &d.join("a (edited).jpg"));
+        assert_eq!((set.len(), set.place()), (3, 2));
+        // One folder given: several, and still that folder when it changes.
+        let (set, _) = Set::sort(&[d.clone()]);
+        let mut set = set.unwrap();
+        assert!(set.several());
+        assert_eq!(set.len(), 4);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(d.join("d.jpg"), b"x").unwrap();
+        set.refresh();
+        assert_eq!(set.len(), 5, "a picture that came into the folder is found");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -893,6 +893,13 @@ impl Viewer {
         };
         match wrote {
             Ok(()) => {
+                // A copy joins the set after its original, so the arrows and
+                // the strip reach it.
+                if way.copy()
+                    && let Some(set) = self.set.as_mut()
+                {
+                    set.saved_as(&t.path, &to);
+                }
                 // Its thumbnail in the strip is of the file as it was.
                 self.thumb_stamps.borrow_mut().remove(&to);
                 t.stamp = time_of(&to);

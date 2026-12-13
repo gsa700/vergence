@@ -57,6 +57,7 @@ scenario() {
     check "$(yes_if "[ '$kind' = ffd8ff ] && [ \"\$(sha256sum < '$d/photo.jpg')\" = '$sum1' ]")" "a JPEG copy beside it, the original as it was"
     set -- $(dims "$d/photo (edited).jpg" 2>/dev/null) 0 0
     check "$(yes_if "[ $1 -gt 0 ] && [ $1 -lt $h0 ] && has 'label \"photo (edited).jpg\"'")" "the copy is the part kept ($1 × $2), and is what the window shows"
+    check "$(yes_if "has 'label \"[12] of 2\"'")" "the copy has joined the set: two pictures now"
     picture "photo (edited).jpg" closeup-saved >/dev/null
 
     # A part dragged from its lower right corner up to the left, then the
