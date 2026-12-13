@@ -20,6 +20,7 @@ scenario() {
     printf 'second text file\n' > "$d/second.txt"
     printf '%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R>>endobj\n4 0 obj<</Length 27>>stream\n0 0 1 rg 20 20 260 160 re f\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%%%EOF\n' > "$d/page.pdf"
     cp "$ROOT/crates/vergence-hymie/fixtures/tone16.flac" "$d/tone.flac"
+    cp "$ROOT/docs/Vergence-Whitepaper.pdf" "$d/paper.pdf"
     # Ten seconds of silence as a WAV (8 kHz mono 16-bit), its album's cover
     # beside it as Cover.png (any case, as AlbumWall finds it).
     { printf 'RIFF\044\161\002\000WAVEfmt \020\000\000\000\001\000\001\000\100\037\000\000\200\076\000\000\002\000\020\000data\000\161\002\000'; head -c 160000 /dev/zero; } > "$d/long.wav"
@@ -59,6 +60,16 @@ scenario() {
     check "$(yes_if "[ -n '$s' ] && [ \$(echo $s | awk '{ print (\$1 > 1.4 * \$2) }') = 1 ]")" "a PDF: its page beside the thumbnails, a wide window for a wide page ($s)"
     check "$(yes_if "vctl tree \$(vctl windows | grep 'kind=Dialog' | grep '\"vergence-files\"' | head -1 | cut -d' ' -f1) | grep -c 'button \"Page [0-9]*\"' | grep -qx 1")" "the page's one thumbnail in the strip"
     shot MEM-1 pdf >/dev/null
+    vctl key Escape >/dev/null; sleep 1
+    # Many pages: the strip scrolls, and its scroll bar (widened, 11 and
+    # an inset of 2 each side) covers no thumbnail.
+    pick paper.pdf
+    sleep 1.5
+    vctl tree "$(vctl windows | grep 'kind=Dialog' | grep '"vergence-files"' | head -1 | cut -d' ' -f1)" > "$OUT/tree-paper.txt"
+    strip_r=$(sed -nE 's/.*scroll area "Thumbnails".* at (-?[0-9.]+),-?[0-9.]+ ([0-9.]+)x[0-9.]+.*/\1 \2/p' "$OUT/tree-paper.txt" | awk '{ print $1 + $2 }' | head -1)
+    thumb_r=$(sed -nE 's/.*button "Page [0-9]+" at (-?[0-9.]+),-?[0-9.]+ ([0-9.]+)x[0-9.]+.*/\1 \2/p' "$OUT/tree-paper.txt" | awk '{ r = $1 + $2; if (r > m) m = r } END { print m }')
+    check "$(yes_if "[ -n '$strip_r' ] && [ -n '$thumb_r' ] && awk 'BEGIN { exit !($thumb_r <= $strip_r - 15) }'")" "many pages: every thumbnail ends clear of the strip's scroll bar (thumbnails to $thumb_r, strip to $strip_r)"
+    shot MEM-1 pdf-pages >/dev/null
     vctl key Escape >/dev/null; sleep 1
     pick tone.flac
     s=$(size tone.flac)
