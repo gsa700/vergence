@@ -2716,6 +2716,14 @@ struct RemoteView {
     /// The pointer left out of it (a recording's choice; viewers' views
     /// draw it).
     no_pointer: bool,
+    /// A recording's readbacks issued and not yet taken (record_issue,
+    /// record_take): the GPU copies into memory of its own while the next
+    /// frames draw, and nothing waits for it.
+    reads: Vec<(
+        Rectangle<i32, smithay::utils::Physical>,
+        smithay::backend::renderer::gles::GlesMapping,
+        std::time::Instant,
+    )>,
 }
 
 static REMOTE_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -2924,6 +2932,7 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         sent: Vec::new(),
         record: false,
         no_pointer: false,
+        reads: Vec::new(),
     });
     tracing::info!("remote view {id}: {source} for a viewer of {}x{}", want.0, want.1);
     let first = b.remotes.len() == 1;
@@ -2971,6 +2980,7 @@ pub fn record_view_start(
         sent: Vec::new(),
         record: true,
         no_pointer: !pointer,
+        reads: Vec::new(),
     });
     tracing::info!("recording view {id}: {source} at {}x{}", want.0, want.1);
     let first = b.remotes.len() == 1;
@@ -3017,6 +3027,111 @@ pub fn record_px_whole(geo: smithay::utils::Size<i32, Logical>, scale: f64, whol
     let (gw, gh) = (geo.w.max(1) as f64, geo.h.max(1) as f64);
     let fit = remote_fit(geo, ((gw * scale).round() as u32, (gh * scale).round() as u32));
     (((gw * fit).round() as u32, (gh * fit).round() as u32), fit)
+}
+
+/// A recorded picture's piece, read back from the GPU and mapped: `rect`
+/// in the view's pixels, its bytes XRGB8888 (BGRA in memory) row after
+/// row, and when it was drawn. It stays mapped while this lives; dropped
+/// (on any thread), the renderer lets it go at its next cleanup.
+pub struct RecordRead {
+    pub rect: (u32, u32, u32, u32),
+    pub at: std::time::Instant,
+    ptr: *const u8,
+    len: usize,
+    _mapping: smithay::backend::renderer::gles::GlesMapping,
+}
+
+// SAFETY: the bytes are the mapping's, which this value owns and nothing
+// unmaps while it lives (the renderer unmaps a mapping only once it is
+// dropped); they are only read.
+unsafe impl Send for RecordRead {}
+
+impl RecordRead {
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: see the Send impl: mapped, `len` long, for as long as self.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+/// A recording's readbacks issued at the last tick, mapped now (the GPU has
+/// had a tick to finish them, so this does not wait); `keep` false drops
+/// them and has the next read the whole view (before the helper is ready).
+pub fn record_take(state: &mut Server, id: u32, keep: bool) -> Vec<RecordRead> {
+    use smithay::backend::renderer::ExportMem;
+    let Some(b) = state.backend.as_mut() else { return Vec::new() };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return Vec::new() };
+    let reads = std::mem::take(&mut r.reads);
+    if !keep {
+        r.whole = true;
+        r.pending.clear();
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(reads.len());
+    for (rect, mapping, at) in reads {
+        match b.renderer.map_texture(&mapping) {
+            Ok(bytes) => {
+                let (ptr, len) = (bytes.as_ptr(), bytes.len());
+                let rect = (rect.loc.x as u32, rect.loc.y as u32, rect.size.w as u32, rect.size.h as u32);
+                out.push(RecordRead { rect, at, ptr, len, _mapping: mapping });
+            }
+            Err(e) => {
+                tracing::warn!("recording view {id}: a picture could not be read: {e}");
+                r.whole = true;
+            }
+        }
+    }
+    out
+}
+
+/// What a recording's view drew since the last issue, read back into memory
+/// of the GPU's own, asynchronously, in the helper's byte order (BGRA:
+/// XRGB8888); taken at the next tick. Whole where most of it changed. True
+/// if anything was issued.
+pub fn record_issue(state: &mut Server, id: u32) -> bool {
+    use smithay::backend::renderer::{Bind, ExportMem};
+    let Some(b) = state.backend.as_mut() else { return false };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return false };
+    let Some(tex) = r.tex.as_mut() else { return false };
+    let bounds = Rectangle::<i32, smithay::utils::Physical>::from_size(r.px);
+    let rects: Vec<_> = if r.whole { vec![bounds] } else { std::mem::take(&mut r.pending) };
+    r.whole = false;
+    r.pending.clear();
+    if rects.is_empty() {
+        return false;
+    }
+    let at = std::time::Instant::now();
+    let fb = match b.renderer.bind(tex) {
+        Ok(fb) => fb,
+        Err(e) => {
+            tracing::warn!("recording view {id}: {e}");
+            r.whole = true;
+            return false;
+        }
+    };
+    let mut issued = Vec::new();
+    for rect in rects {
+        let Some(rect) = rect.intersection(bounds) else { continue };
+        if rect.size.w <= 0 || rect.size.h <= 0 {
+            continue;
+        }
+        let region = Rectangle::<i32, smithay::utils::Buffer>::new(
+            (rect.loc.x, rect.loc.y).into(),
+            (rect.size.w, rect.size.h).into(),
+        );
+        match b.renderer.copy_framebuffer(&fb, region, Fourcc::Argb8888) {
+            Ok(m) => issued.push((rect, m, at)),
+            Err(e) => {
+                tracing::warn!("recording view {id}: {e}");
+                drop(fb);
+                r.whole = true;
+                return false;
+            }
+        }
+    }
+    drop(fb);
+    let any = !issued.is_empty();
+    r.reads.extend(issued);
+    any
 }
 
 /// A view's size in pixels now (0x0 before its first frame); None if gone.

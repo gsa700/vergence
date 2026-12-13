@@ -761,13 +761,15 @@ mod tests {
 
     #[test]
     fn a_slot_is_free_once_let_go_and_no_longer_the_newest() {
-        let mut s = Slots { released: [false, true], newest: Some(0), told: [false, false] };
+        // Slots 2 and 3 still held by the encoder.
+        let mut s = Slots { released: [false, true, false, false], newest: Some(0), told: [false; 4] };
         tell_free(&mut s);
-        assert_eq!(s.told, [false, true], "slot 1 was let go and is not the newest");
+        assert_eq!(s.told, [false, true, false, false], "slot 1 was let go and is not the newest");
         s.newest = Some(1);
         s.told[1] = false;
         s.released[1] = false;
+        s.released[3] = true;
         tell_free(&mut s);
-        assert_eq!(s.told, [false, false], "slot 0 is not let go yet; slot 1 is the newest");
+        assert_eq!(s.told, [false, false, false, true], "slot 3 let go; 0 not yet; 1 the newest");
     }
 }

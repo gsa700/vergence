@@ -25,6 +25,7 @@
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use smithay::reexports::calloop::channel;
@@ -111,15 +112,23 @@ pub struct Rec {
     /// The view's size in pixels, and the part of it recorded.
     view_size: (u32, u32),
     part: Part,
-    to: ChildStdin,
     pid: u32,
-    shm: ShmFile,
-    free: [bool; 2],
-    /// What changed since each picture was last written.
-    owed: [Vec<Part>; 2],
-    /// The part as it is now, XRGB8888 (as the helper takes it).
-    now: Vec<u8>,
+    /// The recording's own thread: the pictures copied, and all that is
+    /// said to the helper (in order: its frames, then Stop or Quit).
+    jobs: std::sync::mpsc::Sender<Job>,
+    /// The slots the helper has let go of.
+    free: [bool; proto::SLOTS as usize],
+    /// The part as it is now, XRGB8888 (as the helper takes it), kept by
+    /// the recording's thread; read at the end for the thumbnail.
+    now: Arc<Mutex<Vec<u8>>>,
+    /// Pictures came that no slot was free for: the next free slot gets them.
     changed: bool,
+    /// When the newest picture handed on was drawn, and its time in the file.
+    last_at: Option<Instant>,
+    last_ns: u64,
+    /// Pictures handed on in the last whole second, and the server's own
+    /// time for them (said by `vctl record`).
+    rate: Rate,
     /// What the helper uses, once ready: encoder, codec, hardware, extension.
     ready: Option<(String, String, bool, String)>,
     started: Instant,
@@ -283,6 +292,116 @@ pub fn take_into(now: &mut [u8], part: Part, rx: u32, ry: u32, rw: u32, rh: u32,
             // XRGB8888 in memory, little-endian: blue, green, red, unused.
             now[dst + i * 4..dst + i * 4 + 4].copy_from_slice(&[s[2], s[1], s[0], 255]);
         }
+    }
+    Some((x0 - px, y0 - py, x1 - x0, y1 - y0))
+}
+
+/// Pictures a second, counted.
+#[derive(Default)]
+struct Rate {
+    since: Option<Instant>,
+    frames: u32,
+    busy: std::time::Duration,
+    /// The last whole second's: pictures, and the main thread's time for
+    /// each, in milliseconds.
+    shown: Option<(u32, f64)>,
+}
+
+impl Rate {
+    fn add(&mut self, frames: u32, busy: std::time::Duration) {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        self.frames += frames;
+        self.busy += busy;
+        if since.elapsed().as_secs_f64() >= 1.0 {
+            let secs = since.elapsed().as_secs_f64();
+            let fps = (self.frames as f64 / secs).round() as u32;
+            let ms = if self.frames == 0 { 0.0 } else { self.busy.as_secs_f64() * 1000.0 / self.frames as f64 };
+            self.shown = Some((fps, ms));
+            *self = Rate { shown: self.shown, ..Rate::default() };
+        }
+    }
+}
+
+/// What the recording's thread is given.
+pub enum Job {
+    /// Pieces read back, copied into the picture; then, with a slot, the
+    /// picture written into it and handed to the helper at `ns`.
+    Pictures { reads: Vec<crate::drm::RecordRead>, send: Option<(u8, u64)> },
+    /// Said to the helper after everything before it (Stop, Quit).
+    Say(Ask),
+}
+
+/// The recording's own thread: it keeps the part's picture (`now`) and
+/// what each slot still lacks, writes the slots and speaks to the helper,
+/// so none of it waits on the server's main thread. It ends, and the
+/// helper's input with it, when the recording lets go of its sender.
+fn spawn_worker(
+    mut to: ChildStdin,
+    mut shm: ShmFile,
+    part: Part,
+    now: Arc<Mutex<Vec<u8>>>,
+) -> Result<std::sync::mpsc::Sender<Job>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Job>();
+    std::thread::Builder::new()
+        .name("record-pictures".into())
+        .spawn(move || {
+            let whole = vec![(0, 0, part.2, part.3)];
+            let mut owed: Vec<Vec<Part>> = vec![whole.clone(); proto::SLOTS as usize];
+            let len = proto::slot_len(part.2, part.3);
+            while let Ok(job) = rx.recv() {
+                match job {
+                    Job::Pictures { reads, send } => {
+                        let mut now = now.lock().unwrap_or_else(|e| e.into_inner());
+                        for read in &reads {
+                            let (x, y, w, h) = read.rect;
+                            if let Some(p) = copy_into(&mut now, part, x, y, w, h, read.bytes()) {
+                                for o in owed.iter_mut() {
+                                    if o.len() >= OWED_MAX {
+                                        *o = whole.clone();
+                                    } else {
+                                        o.push(p);
+                                    }
+                                }
+                            }
+                        }
+                        drop(reads);
+                        if let Some((slot, ns)) = send {
+                            let at = proto::slot_offset(part.2, part.3, slot);
+                            let o = std::mem::take(&mut owed[slot as usize]);
+                            copy_owed(&mut shm.bytes()[at..at + len], &now, part.2, &o);
+                            drop(now);
+                            if proto::write(&mut to, &Ask::Frame { slot, ns }.encode()).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    Job::Say(ask) => {
+                        let _ = proto::write(&mut to, &ask.encode());
+                    }
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(tx)
+}
+
+/// Pixels read back (XRGB8888 already, `rw` wide, at `rx, ry` in the view)
+/// copied into the part's picture `now`, row by row; the piece that fell
+/// inside the part, in its pixels.
+pub fn copy_into(now: &mut [u8], part: Part, rx: u32, ry: u32, rw: u32, rh: u32, xrgb: &[u8]) -> Option<Part> {
+    let (px, py, pw, ph) = part;
+    let x0 = rx.max(px);
+    let y0 = ry.max(py);
+    let x1 = (rx + rw).min(px + pw);
+    let y1 = (ry + rh).min(py + ph);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let n = (x1 - x0) as usize * 4;
+    for y in y0..y1 {
+        let src = ((y - ry) * rw + (x0 - rx)) as usize * 4;
+        let dst = ((y - py) * pw + (x0 - px)) as usize * 4;
+        now[dst..dst + n].copy_from_slice(&xrgb[src..src + n]);
     }
     Some((x0 - px, y0 - py, x1 - x0, y1 - y0))
 }
@@ -498,6 +617,15 @@ impl Server {
                 return Err(e);
             }
         };
+        let now = Arc::new(Mutex::new(vec![0; proto::slot_len(part.2, part.3)]));
+        let jobs = match spawn_worker(to, shm, part, now.clone()) {
+            Ok(j) => j,
+            Err(e) => {
+                crate::drm::remote_stop(self, view);
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+        };
         tracing::info!(
             "recording {serial}: {source}, {}x{} at {},{} of {}x{}, helper {pid}, into {}",
             part.2,
@@ -514,13 +642,14 @@ impl Server {
             source: source.clone(),
             view_size,
             part,
-            to,
             pid,
-            shm,
-            free: [true, true],
-            owed: [vec![(0, 0, part.2, part.3)], vec![(0, 0, part.2, part.3)]],
-            now: vec![0; proto::slot_len(part.2, part.3)],
+            jobs,
+            free: [true; proto::SLOTS as usize],
+            now,
             changed: false,
+            last_at: None,
+            last_ns: 0,
+            rate: Rate::default(),
             ready: None,
             started: Instant::now(),
             file: path,
@@ -559,7 +688,7 @@ impl Server {
         let view = rec.view;
         let ask =
             if rec.ready.is_some() { Ask::Stop { ns: rec.started.elapsed().as_nanos() as u64 } } else { Ask::Quit };
-        let _ = proto::write(&mut rec.to, &ask.encode());
+        let _ = rec.jobs.send(Job::Say(ask));
         tracing::info!("recording {}: stopping{}", rec.serial, why.map(|w| format!(" ({w})")).unwrap_or_default());
         crate::drm::remote_stop(self, view);
         self.record_tile();
@@ -571,6 +700,12 @@ impl Server {
     pub fn recording_service(&mut self) {
         let Some(rec) = self.recording.now.as_ref() else { return };
         if rec.stopping || rec.ready.is_none() {
+            // Nothing is taken before the helper is ready: the first picture
+            // after is read whole.
+            if rec.ready.is_none() && !rec.stopping {
+                let view = rec.view;
+                crate::drm::record_take(self, view, false);
+            }
             return;
         }
         if self.session_locked() || crate::greeter() {
@@ -589,42 +724,34 @@ impl Server {
             }
             _ => {}
         }
-        let Some(slot) = rec.free.iter().position(|f| *f) else { return };
-        let frame = match crate::drm::remote_pull(self, view) {
-            Some(Ok(f)) => f,
-            Some(Err(e)) => {
-                tracing::warn!("recording: {e}");
-                return;
-            }
-            None => return,
-        };
+        let began = Instant::now();
+        let reads = crate::drm::record_take(self, view, true);
         let Some(rec) = self.recording.now.as_mut() else { return };
-        for (x, y, w, h, px) in &frame.rects {
-            if let Some(p) = take_into(&mut rec.now, rec.part, *x, *y, *w, *h, px) {
-                rec.changed = true;
-                for o in rec.owed.iter_mut() {
-                    if o.len() >= OWED_MAX {
-                        *o = vec![(0, 0, rec.part.2, rec.part.3)];
-                    } else {
-                        o.push(p);
-                    }
-                }
-            }
+        if let Some(at) = reads.iter().map(|r| r.at).max() {
+            rec.changed = true;
+            rec.last_at = Some(at);
         }
-        if !rec.changed {
-            return;
-        }
-        let len = proto::slot_len(rec.part.2, rec.part.3);
-        let at = proto::slot_offset(rec.part.2, rec.part.3, slot as u8);
-        let owed = std::mem::take(&mut rec.owed[slot]);
-        copy_owed(&mut rec.shm.bytes()[at..at + len], &rec.now, rec.part.2, &owed);
-        let ns = rec.started.elapsed().as_nanos() as u64;
-        if proto::write(&mut rec.to, &Ask::Frame { slot: slot as u8, ns }.encode()).is_err() {
+        let slot = if rec.changed { rec.free.iter().position(|f| *f) } else { None };
+        let send = slot.map(|slot| {
+            // The picture's time in the file: when it was drawn, after the
+            // last one's.
+            let at = rec.last_at.unwrap_or_else(Instant::now);
+            let ns = (at.saturating_duration_since(rec.started).as_nanos() as u64).max(rec.last_ns + 1);
+            rec.last_ns = ns;
+            rec.free[slot] = false;
+            rec.changed = false;
+            (slot as u8, ns)
+        });
+        let sent = send.is_some();
+        if (!reads.is_empty() || send.is_some()) && rec.jobs.send(Job::Pictures { reads, send }).is_err() {
             self.record_stop(Some("the helper stopped listening"));
             return;
         }
-        rec.free[slot] = false;
-        rec.changed = false;
+        // What changed since, read back while the next frames draw.
+        crate::drm::record_issue(self, view);
+        if let Some(rec) = self.recording.now.as_mut() {
+            rec.rate.add(u32::from(sent), began.elapsed());
+        }
     }
 
     /// What the helper said, or that it went.
@@ -665,7 +792,10 @@ impl Server {
                 // Its last picture, made small for the thumbnail that floats
                 // as a screenshot's does (step 5): a click opens it in the
                 // Media Player.
-                let last = (rec.part.2 as usize, rec.part.3 as usize, xrgb_to_rgba(&rec.now));
+                let last = {
+                    let now = rec.now.lock().unwrap_or_else(|e| e.into_inner());
+                    (rec.part.2 as usize, rec.part.3 as usize, xrgb_to_rgba(&now))
+                };
                 let renamed = std::fs::rename(&rec.file, &to);
                 let saved = renamed.is_ok();
                 let line = match renamed {
@@ -774,7 +904,7 @@ impl Server {
     /// The recording failed: its file removed, its helper told to go.
     fn record_fail(&mut self, line: String) {
         if let Some(rec) = self.recording.now.as_mut() {
-            let _ = proto::write(&mut rec.to, &Ask::Quit.encode());
+            let _ = rec.jobs.send(Job::Say(Ask::Quit));
             let _ = std::fs::remove_file(&rec.file);
             // Given up on purpose (Stop before it began) is no failure.
             if !(rec.stopping && rec.ready.is_none() && rec.why.is_none()) {
@@ -852,7 +982,12 @@ impl Server {
                     r.ready.as_ref().map(|(e, c, _, x)| format!(" {c} by {e} (.{x})")).unwrap_or(" (starting)".into()),
                     r.started.elapsed().as_secs_f64(),
                     if r.stopping { ", stopping" } else { "" }
-                ) + &if r.missing.is_empty() { String::new() } else { format!(", without: {}", r.missing.join(", ")) }
+                ) + &r
+                    .rate
+                    .shown
+                    .map(|(fps, ms)| format!(", {fps} pictures a second ({ms:.1} ms each on the server's thread)"))
+                    .unwrap_or_default()
+                    + &if r.missing.is_empty() { String::new() } else { format!(", without: {}", r.missing.join(", ")) }
             }
             None if self.recording.last.is_empty() => "not recording".into(),
             None => format!("not recording; last: {}", self.recording.last),
@@ -927,6 +1062,22 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_read_back_piece_lands_in_the_part_as_it_is() {
+        // A part 4 x 2 at (2, 1) of the view; a piece 3 x 3 at (1, 0).
+        let part = (2, 1, 4, 2);
+        let mut now = vec![0u8; 4 * 2 * 4];
+        let px: Vec<u8> = (0..3 * 3).flat_map(|i| [i as u8, 10, 20, 30]).collect();
+        let got = copy_into(&mut now, part, 1, 0, 3, 3, &px);
+        // Rows 1-2 and columns 2-3 of the view fall inside: the piece's
+        // (1..3, 1..3), at the part's (0, 0).
+        assert_eq!(got, Some((0, 0, 2, 2)));
+        assert_eq!(&now[0..8], &[4, 10, 20, 30, 5, 10, 20, 30]);
+        assert_eq!(&now[16..24], &[7, 10, 20, 30, 8, 10, 20, 30]);
+        // Outside the part: nothing.
+        assert_eq!(copy_into(&mut now, part, 10, 10, 2, 2, &[0; 16]), None);
+    }
     use super::*;
 
     #[test]

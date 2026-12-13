@@ -33,9 +33,10 @@ use std::io::{Read, Write};
 /// The largest body either side takes: words, never pictures.
 pub const MAX_BODY: usize = 64 << 10;
 
-/// The pictures in the shared-memory file: one being written by the
-/// server while the helper takes the other.
-pub const SLOTS: u8 = 2;
+/// The pictures in the shared-memory file: the helper keeps the newest
+/// until a newer comes, and the encoder may hold another, so with four the
+/// server always has one to write while the helper works.
+pub const SLOTS: u8 = 4;
 
 /// Which formats may be used (decided 2026-12-13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
