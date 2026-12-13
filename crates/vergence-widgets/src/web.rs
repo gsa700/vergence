@@ -221,6 +221,11 @@ pub enum PageChoice {
     BookmarkLink(String),
     SaveLink(String),
     SaveImage(String),
+    /// Search for the text selected, with the engine the program named
+    /// ([`WebView::offer_search`]).
+    Search(String),
+    /// Go to the address the text selected names.
+    GoTo(String),
     /// What is done with the frame clicked in: its address and title.
     Frame(FrameChoice, String, String),
 }
@@ -322,6 +327,9 @@ struct Inner {
     memory: Option<Memory>,
     /// Its right-click menu offers Watch This Part.
     offer_watch: bool,
+    /// The search engine's name, if the program offers a search for the text
+    /// selected (a browser's tabs).
+    offer_search: Option<String>,
     /// Its right-click menu offers a browser's lines, and those chosen.
     offer_page: bool,
     page_choices: Vec<PageChoice>,
@@ -371,6 +379,7 @@ impl WebView {
             keys_in: false,
             memory: None,
             offer_watch: false,
+            offer_search: None,
             offer_page: false,
             page_choices: Vec::new(),
             wants_bookmarks: false,
@@ -688,6 +697,17 @@ impl WebView {
 
     pub(crate) fn offers_watch(&self) -> bool {
         self.0.borrow().offer_watch
+    }
+
+    /// The page's right-click menu offers "Search `engine`" for the text
+    /// selected, and "Go to" an address selected (a browser's tabs): both
+    /// told the program as a [`PageChoice`].
+    pub fn offer_search(&self, engine: &str) {
+        self.0.borrow_mut().offer_search = Some(engine.to_string());
+    }
+
+    pub(crate) fn offers_search(&self) -> Option<String> {
+        self.0.borrow().offer_search.clone()
     }
 
     /// Every watch, told as [`Facts::watches`] (and again whenever one changes).
@@ -1179,6 +1199,7 @@ mod tests {
                 selection: false,
                 frame: String::new(),
                 frame_title: String::new(),
+                selected: String::new(),
             },
             WebEvent::Found { view: 1, matches: 2 },
         ]);
@@ -1219,5 +1240,52 @@ mod tests {
                 checked: Some(true)
             }
         );
+    }
+}
+
+/// The address a selection names, as a person would type it, if it is one:
+/// a single word that names its web scheme, or a host with a dot and a
+/// lettered last part ("example.org/path", not "3.14" or "e.g."). None for
+/// anything else, which is searched for instead.
+pub fn selected_address(text: &str) -> Option<String> {
+    let t = text.trim().trim_end_matches(['.', ',', ';', ':', ')', '!', '?']).trim_start_matches('(');
+    if t.is_empty() || t.contains(char::is_whitespace) || t.chars().count() > 300 {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) {
+        return (!rest.is_empty()).then(|| t.to_string());
+    }
+    if lower.contains("://") || lower.contains('@') {
+        return None;
+    }
+    let host = t.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(host, |(h, _)| h);
+    let labels: Vec<&str> = host.split('.').collect();
+    let last = labels.last().copied().unwrap_or("");
+    let ok = labels.len() >= 2
+        && labels.iter().all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
+        && last.chars().count() >= 2
+        && last.chars().all(char::is_alphabetic);
+    ok.then(|| t.to_string())
+}
+
+#[cfg(test)]
+mod selected_tests {
+    use super::selected_address;
+
+    #[test]
+    fn an_address_selected_is_told_apart_from_words() {
+        assert_eq!(selected_address("example.org").as_deref(), Some("example.org"));
+        assert_eq!(selected_address(" store.ui.com/us/en, ").as_deref(), Some("store.ui.com/us/en"));
+        assert_eq!(selected_address("https://a.example/x?y=1").as_deref(), Some("https://a.example/x?y=1"));
+        assert_eq!(selected_address("(news.example:8080/today)").as_deref(), Some("news.example:8080/today"));
+        assert_eq!(selected_address("3.14"), None, "a number");
+        assert_eq!(selected_address("e.g."), None);
+        assert_eq!(selected_address("two words.com"), None);
+        assert_eq!(selected_address("me@example.org"), None, "a mail address");
+        assert_eq!(selected_address("javascript:alert(1)"), None);
+        assert_eq!(selected_address("ftp://files.example"), None);
+        assert_eq!(selected_address("hello"), None);
     }
 }

@@ -549,7 +549,20 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(48) {
+        match rng.below(50) {
+            49 => WebEvent::Painted { view },
+            48 => WebEvent::Pinch {
+                view,
+                x: rng.f64(),
+                y: rng.f64(),
+                scale: rng.f64(),
+                phase: [
+                    vergence_protocol::window::GesturePhase::Begin,
+                    vergence_protocol::window::GesturePhase::Update,
+                    vergence_protocol::window::GesturePhase::End,
+                    vergence_protocol::window::GesturePhase::Cancel,
+                ][rng.below(4) as usize],
+            },
             47 => WebEvent::Picture {
                 view,
                 part: (0..rng.below(64)).map(|_| rng.next() as u8).collect(),
@@ -747,6 +760,7 @@ mod web {
                 selection: rng.below(2) == 0,
                 frame: rng.string(60),
                 frame_title: rng.string(30),
+                selected: rng.string(30),
             },
             15 => {
                 let n = rng.below(30);

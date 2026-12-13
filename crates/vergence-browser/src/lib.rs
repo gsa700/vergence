@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 /// Where a search goes when the address field holds words, not an address.
 /// DuckDuckGo: Protection's design builds on it (web milestone 1).
 pub const SEARCH: &str = "https://duckduckgo.com/?q=";
+/// Its name, as menus say it.
+pub const SEARCH_NAME: &str = "DuckDuckGo";
 
 /// What the address field's text means: an address as it is (it names its
 /// scheme), a host to open over HTTPS (one word with a dot, `localhost`, an
@@ -380,8 +382,12 @@ impl Hints {
     }
 }
 
-/// Zoom levels, as Ctrl+plus and Ctrl+minus step through them.
-pub const ZOOM_STEPS: [f64; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+/// Zoom levels, as Ctrl+plus, Ctrl+minus and a pinch step through them:
+/// even tenths, so each step feels the same, from 30% to 300%.
+pub const ZOOM_STEPS: [f64; 28] = [
+    0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5,
+    2.6, 2.7, 2.8, 2.9, 3.0,
+];
 
 /// The zoom one step in (`up`) or out from `level`: the next level past it.
 pub fn zoom_step(level: f64, up: bool) -> f64 {
@@ -391,6 +397,33 @@ pub fn zoom_step(level: f64, up: bool) -> f64 {
         ZOOM_STEPS.iter().rev().copied().find(|z| *z < level - 0.001)
     };
     next.unwrap_or(level)
+}
+
+/// Where a tab opened from tab `opener`'s page goes among `tabs` (each its
+/// id and the tab it was opened from): just after the opener and the tabs it
+/// opened before, as Firefox puts them; at the end when the opener is gone.
+pub fn place_opened(tabs: &[(u32, Option<u32>)], opener: u32) -> usize {
+    let Some(at) = tabs.iter().position(|(id, _)| *id == opener) else { return tabs.len() };
+    at + 1 + tabs[at + 1..].iter().take_while(|(_, from)| *from == Some(opener)).count()
+}
+
+/// How far the fingers of a pinch spread (or close) for the page to go a
+/// zoom step: the page is laid out again at each level, so a pinch goes by
+/// steps, not freely.
+pub const PINCH_STEP: f32 = 1.2;
+
+/// A pinch's step: `scale` against its scale at the last step taken, in
+/// (`Some(true)`), out, or not yet.
+pub fn pinch_step(from: f32, scale: f32) -> Option<bool> {
+    if from <= 0.0 || scale <= 0.0 {
+        None
+    } else if scale / from >= PINCH_STEP {
+        Some(true)
+    } else if from / scale >= PINCH_STEP {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Each site's zoom, and whether zooming grows the text alone: kept for the
@@ -609,11 +642,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tab_opened_from_a_page_goes_beside_it_after_its_others() {
+        let tabs = [(1, None), (2, None), (3, None)];
+        assert_eq!(place_opened(&tabs, 1), 1, "just after its opener");
+        let tabs = [(1, None), (4, Some(1)), (5, Some(1)), (2, None)];
+        assert_eq!(place_opened(&tabs, 1), 3, "after the ones it opened before");
+        assert_eq!(place_opened(&tabs, 2), 4, "the last tab: at the end");
+        assert_eq!(place_opened(&tabs, 9), 4, "an opener gone: at the end");
+    }
+
+    #[test]
+    fn a_pinch_goes_a_step_each_fifth_wider_or_narrower() {
+        assert_eq!(pinch_step(1.0, 1.1), None, "too little yet");
+        assert_eq!(pinch_step(1.0, 1.2), Some(true));
+        assert_eq!(pinch_step(1.2, 1.3), None, "from the last step taken, not the start");
+        assert_eq!(pinch_step(1.0, 0.8), Some(false));
+        assert_eq!(pinch_step(1.0, 0.9), None);
+        assert_eq!(pinch_step(0.0, 1.0), None);
+    }
+
+    #[test]
     fn zoom_steps_and_sites_kept() {
         assert_eq!(zoom_step(1.0, true), 1.1);
         assert_eq!(zoom_step(1.0, false), 0.9);
         assert_eq!(zoom_step(3.0, true), 3.0);
-        assert_eq!(zoom_step(1.2, true), 1.25, "between steps: the next one past it");
+        assert_eq!(zoom_step(0.3, false), 0.3);
+        assert_eq!(zoom_step(1.25, true), 1.3, "between steps (a zoom kept from before): the next one past it");
+        assert_eq!(zoom_step(1.25, false), 1.2);
         let mut z = Zooms { text_only: true, ..Zooms::default() };
         z.set("news.example", 1.25);
         z.set("a.example", 1.0);

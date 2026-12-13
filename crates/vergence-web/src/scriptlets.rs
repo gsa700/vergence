@@ -143,8 +143,10 @@ struct Table {
     watcher: Option<Script>,
     /// The media watcher (every page of a view of ours), once made.
     media: Option<Script>,
+    /// The early look at a page's color (color.rs), once made.
+    color: Option<Script>,
     /// What each view's content manager holds now: group indices, and the
-    /// watchers (usize::MAX - 1, - 2).
+    /// watchers (usize::MAX - 1, - 2, - 3).
     added: HashMap<usize, std::collections::HashSet<usize>>,
 }
 
@@ -176,8 +178,10 @@ if(t instanceof HTMLMediaElement){if(t.error&&t.error.code===4&&!seen.has(t)){se
 if(t instanceof HTMLSourceElement){const m=t.parentElement;if(!(m instanceof HTMLMediaElement))return;
 setTimeout(()=>{if(m.networkState===3&&!seen.has(m)){seen.add(m);post(m,t.type,t.src)}},0)}},true);
 const top=window===window.top;
-document.addEventListener('contextmenu',()=>{try{window.webkit.messageHandlers.vergenceMedia.postMessage(
-'\u0001frame\n'+(top?'':String(location.href))+'\n'+(top?'':String(document.title||'')))}catch(e){}},true);
+document.addEventListener('contextmenu',()=>{try{const h=window.webkit.messageHandlers.vergenceMedia;
+let s='';try{s=String(window.getSelection()||'').slice(0,1000)}catch(e){}
+if(s)h.postMessage('\u0001selected\n'+s);
+h.postMessage('\u0001frame\n'+(top?'':String(location.href))+'\n'+(top?'':String(document.title||'')))}catch(e){}},true);
 })();"#;
 
 /// Debugging only (VERGENCE_WEB_DEBUG=1): every response not OK, and every
@@ -205,7 +209,7 @@ pub fn set_groups(groups: Vec<Group>) {
         // Indices into the old groups mean nothing now: every view's set is
         // taken as empty (its scripts made again as it next loads).
         for set in t.added.values_mut() {
-            set.retain(|&i| i >= usize::MAX - 2);
+            set.retain(|&i| i >= usize::MAX - 3);
         }
     });
 }
@@ -271,7 +275,7 @@ pub fn ahead_of(web: usize, uri: &str) {
         // run there otherwise), the watchers kept.
         let host = crate::protection::host_of(uri);
         let off = !t.on || t.sites_off.iter().any(|s| under(&host, s));
-        if off && t.added.get(&web).is_some_and(|a| a.iter().any(|&i| i < usize::MAX - 2)) {
+        if off && t.added.get(&web).is_some_and(|a| a.iter().any(|&i| i < usize::MAX - 3)) {
             let Some(&manager) = t.views.get(&web) else { return };
             // SAFETY: a manager a live view holds (manage(web, None) at its close).
             unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
@@ -316,6 +320,19 @@ fn add(t: &mut Table, web: usize, uri: &str) {
             put(m);
         }
         now.insert(usize::MAX - 1);
+    }
+    // The page's color looked at as soon as its markup is in, in its top
+    // frame (usize::MAX - 3): a script of the page's own, as the look at its
+    // load is not. One the service runs counts as the person's act, and
+    // would let a video start by itself with sound.
+    if !added.contains(&(usize::MAX - 3)) {
+        if t.color.is_none() {
+            t.color = Script::top_at_end(&crate::color::script(true), MEDIA_WORLD);
+        }
+        if let Some(c) = &t.color {
+            put(c);
+        }
+        now.insert(usize::MAX - 3);
     }
     if crate::debugging() && !added.contains(&(usize::MAX - 2)) {
         if t.watcher.is_none() {
@@ -369,6 +386,24 @@ impl Script {
                 src.as_ptr(),
                 ffi::USER_CONTENT_INJECT_ALL_FRAMES,
                 ffi::USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+                w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        (!s.is_null()).then_some(Script(s))
+    }
+
+    /// A script of this source in world `world`, once the top frame's markup
+    /// is in (document end), on every site.
+    fn top_at_end(source: &str, world: &str) -> Option<Script> {
+        let (src, w) = (CString::new(source).ok()?, CString::new(world).ok()?);
+        // SAFETY: C strings alive for the call (WebKit copies them); NULL lists.
+        let s = unsafe {
+            (lib().webkit_user_script_new_for_world)(
+                src.as_ptr(),
+                ffi::USER_CONTENT_INJECT_TOP_FRAME,
+                ffi::USER_SCRIPT_INJECT_AT_DOCUMENT_END,
                 w.as_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),

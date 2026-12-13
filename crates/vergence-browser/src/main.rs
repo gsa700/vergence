@@ -211,6 +211,9 @@ struct Editing {
 
 struct Tab {
     id: u32,
+    /// The tab whose page opened it (a link in a new tab), if one did: it
+    /// went beside that tab, after the others that tab had opened.
+    opener: Option<u32>,
     web: WebView,
     /// The top inset its page was told (the glass's height).
     inset: Cell<f32>,
@@ -420,6 +423,8 @@ struct Navigate {
     hints: Hints,
     /// Each site's zoom, and whether zooming grows the text alone.
     zooms: Zooms,
+    /// A trackpad's pinch: its scale when it last took the page a zoom step.
+    pinch: Option<f32>,
     /// The start page's list of every watch is open.
     /// The watched pages' pictures as last read from the service's files,
     /// each with its file's time (read again when the file is newer).
@@ -499,6 +504,7 @@ impl Navigate {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| Zooms::parse(&t))
                 .unwrap_or_default(),
+            pinch: None,
             renaming: None,
             to_rename: false,
             trail_query: String::new(),
@@ -572,6 +578,8 @@ impl Navigate {
             web.set_site_color(false);
         }
         web.offer_watch(true);
+        // Text selected: searched for, or the address it names gone to.
+        web.offer_search(vergence_browser::SEARCH_NAME);
         // A browser's lines in its right-click menu (bookmarks, Save As, the
         // source, a screenshot, a frame's).
         web.offer_page_choices(true);
@@ -584,6 +592,12 @@ impl Navigate {
     }
 
     fn open_tab_at(&mut self, uri: Option<&str>, front: bool) {
+        self.open_tab_from(uri, front, None);
+    }
+
+    /// A new tab, in front or not, opened from tab `opener`'s page (a link
+    /// in a new tab): beside it, after the tabs it opened before.
+    fn open_tab_from(&mut self, uri: Option<&str>, front: bool, opener: Option<u32>) {
         // A full window says so (the server keeps a region for each tab, up
         // to 256 a window), rather than a tab that never shows its page.
         if self.tabs.len() >= MAX_TABS {
@@ -626,42 +640,50 @@ impl Navigate {
             self.site_panel = false;
             self.editing = None;
         }
-        self.tabs.push(Tab {
-            id,
-            web,
-            inset: Cell::new(0.0),
-            asks: Vec::new(),
-            unplayable: None,
-            unplayable_closed: false,
-            note: None,
-            warning: None,
-            start: uri.is_none(),
-            zoomed: Cell::new((1.0, false)),
-            opened: Vec::new(),
-            dialog_times: Vec::new(),
-            dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
-            downloads: Vec::new(),
-            refused: None,
-            wanted: Vec::new(),
-            sources: Vec::new(),
-            page_host: String::new(),
-            shown: Cell::new(None),
-            back_since: Cell::new(None),
-            asking_unload: Cell::new(false),
-            kept_since: Cell::new(None),
-            seen: Cell::new(false),
-            over_memory: false,
-            known: (String::new(), String::new()),
-            saving: Vec::new(),
-            state: Vec::new(),
-            picturing: Vec::new(),
-            picture: Vec::new(),
-            showing: None,
-            unloaded: None,
-            from_start: false,
-            start_ahead: false,
-            arriving: None,
+        let at = opener.map_or(self.tabs.len(), |o| {
+            let tabs: Vec<(u32, Option<u32>)> = self.tabs.iter().map(|t| (t.id, t.opener)).collect();
+            vergence_browser::place_opened(&tabs, o)
         });
+        self.tabs.insert(
+            at,
+            Tab {
+                id,
+                opener,
+                web,
+                inset: Cell::new(0.0),
+                asks: Vec::new(),
+                unplayable: None,
+                unplayable_closed: false,
+                note: None,
+                warning: None,
+                start: uri.is_none(),
+                zoomed: Cell::new((1.0, false)),
+                opened: Vec::new(),
+                dialog_times: Vec::new(),
+                dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
+                downloads: Vec::new(),
+                refused: None,
+                wanted: Vec::new(),
+                sources: Vec::new(),
+                page_host: String::new(),
+                shown: Cell::new(None),
+                back_since: Cell::new(None),
+                asking_unload: Cell::new(false),
+                kept_since: Cell::new(None),
+                seen: Cell::new(false),
+                over_memory: false,
+                known: (String::new(), String::new()),
+                saving: Vec::new(),
+                state: Vec::new(),
+                picturing: Vec::new(),
+                picture: Vec::new(),
+                showing: None,
+                unloaded: None,
+                from_start: false,
+                start_ahead: false,
+                arriving: None,
+            },
+        );
         if front {
             self.front = id;
         }
@@ -934,6 +956,22 @@ impl Navigate {
         if let Some(w) = &l.settings {
             w.wake();
         }
+    }
+
+    /// A step of a trackpad's pinch: the front page goes a zoom step each
+    /// time the fingers have spread or closed far enough since the last.
+    fn pinch(&mut self, scale: f32, phase: vergence_ui::GesturePhase) -> bool {
+        match phase {
+            vergence_ui::GesturePhase::Begin => self.pinch = Some(scale),
+            vergence_ui::GesturePhase::Update => {
+                let Some(from) = self.pinch else { return false };
+                let Some(up) = vergence_browser::pinch_step(from, scale) else { return false };
+                self.pinch = Some(scale);
+                self.zoom_front(Some(up));
+            }
+            _ => self.pinch = None,
+        }
+        true
     }
 
     /// The front page zoomed a step in or out, or (None) back to its size;
@@ -2287,6 +2325,17 @@ impl Navigate {
                 new_window(&u);
                 None
             }
+            // Text selected, searched for or gone to: a new tab in front,
+            // beside the page's.
+            PageChoice::Search(words) => {
+                let uri = format!("{}{}", vergence_browser::SEARCH, vergence_browser::encode_query(&words));
+                self.open_tab_from(Some(&uri), true, Some(tab_id));
+                None
+            }
+            PageChoice::GoTo(address) => {
+                self.open_tab_from(Some(&to_uri(&address)), true, Some(tab_id));
+                None
+            }
             PageChoice::BookmarkLink(u) => {
                 web.add_bookmark(0, "", &u);
                 None
@@ -2301,7 +2350,7 @@ impl Navigate {
                     None
                 }
                 FrameChoice::NewTab => {
-                    self.open_tab(Some(&uri));
+                    self.open_tab_from(Some(&uri), true, Some(tab_id));
                     None
                 }
                 FrameChoice::NewWindow => {
@@ -3443,6 +3492,19 @@ impl Program for Navigate {
     }
 
     /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
+    /// A trackpad's pinch zooms the front page by Ctrl+plus's and
+    /// Ctrl+minus's steps, kept for its site as they are.
+    /// (Over the toolbar; over the page the web service passes it on, and
+    /// woken_pages does the same with it.)
+    fn input(&mut self, input: &Input, window: &mut Window) -> bool {
+        let Input::Pinch { scale, phase, .. } = input else { return false };
+        let changed = self.pinch(*scale, *phase);
+        if changed {
+            window.redraw();
+        }
+        changed
+    }
+
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
         if id == timer::DESKTOP {
             window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
@@ -3700,6 +3762,7 @@ impl Navigate {
         let mut flooded_downloads = false;
         let mut unload = Vec::new();
         let mut crashed = Vec::new();
+        let mut pinches = Vec::new();
         let mut to_start = Vec::new();
         let front = self.front;
         // The front tab's page refused for its certificate: its address shown.
@@ -3822,7 +3885,7 @@ impl Navigate {
                             continue;
                         }
                         tab.opened.push(now);
-                        open.push((uri, behind || tab.id != front));
+                        open.push((uri, behind || tab.id != front, tab.id));
                     }
                     // The mouse's back button where the page's history ends: its
                     // start page, if it was opened from there.
@@ -3831,6 +3894,9 @@ impl Navigate {
                     }
                     WebEvent::OverMemory { .. } => tab.over_memory = true,
                     WebEvent::Painted { .. } => tab.arriving = None,
+                    // A pinch on the page, which the service passes on (the
+                    // engine takes none): Navigate zooms the page in front.
+                    WebEvent::Pinch { scale, phase, .. } if tab.id == front => pinches.push((scale as f32, phase)),
                     WebEvent::Picture { part, more, .. } => {
                         tab.picturing.extend_from_slice(&part);
                         if !more {
@@ -3961,8 +4027,8 @@ impl Navigate {
         if let Some(on) = fullscreen {
             self.set_fullscreen(on, window);
         }
-        for (uri, behind) in open {
-            self.open_tab_at(Some(&uri), !behind);
+        for (uri, behind, opener) in open {
+            self.open_tab_from(Some(&uri), !behind, Some(opener));
         }
         // Said where it is seen: on the tab in front (maybe one just opened).
         if flooded {
@@ -4008,6 +4074,9 @@ impl Navigate {
             }
         }
         self.read_watch_pictures();
+        for (scale, phase) in pinches {
+            self.pinch(scale, phase);
+        }
         for (id, memory) in crashed {
             self.unload_tab(id);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.id == front && t.unloaded.is_some()) {

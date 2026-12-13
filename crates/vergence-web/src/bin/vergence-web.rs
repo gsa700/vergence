@@ -39,7 +39,7 @@ use vergence_protocol::{
     bus::{ClientMsg, OutputInfo, ServerMsg, Topic},
     sock,
     web::{self, Keep, ListStatus, ProtectionState, Remembered, Security, WebEvent, WebRequest},
-    window::{WinEvent, WinRequest},
+    window::{GestureKind, WinEvent, WinRequest},
     wire::FrameReader,
 };
 use vergence_web::{
@@ -330,7 +330,7 @@ fn fit(e: WebEvent) -> WebEvent {
         WebEvent::NewViewRequested { view, uri, user, behind } => {
             WebEvent::NewViewRequested { view, uri: cut(&uri, 8192), user, behind }
         }
-        WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title } => {
+        WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title, selected } => {
             WebEvent::ContextMenu {
                 view,
                 x,
@@ -342,6 +342,7 @@ fn fit(e: WebEvent) -> WebEvent {
                 selection,
                 frame: cut(&frame, 8192),
                 frame_title: cut(&frame_title, 300),
+                selected: cut(&selected, web::SELECTED_MAX),
             }
         }
         WebEvent::ScriptDialog { view, ask, kind, message, text } => {
@@ -2084,6 +2085,13 @@ impl Service {
                     _ => {}
                 }
                 let Some(v) = self.views.get_mut(&window) else { return };
+                // A pinch on the page: WebKit takes none from us, so its
+                // program has it, to zoom the page with.
+                if let WinEvent::Gesture { kind: GestureKind::Pinch, phase, x, y, scale, .. } = ev {
+                    let (program, view) = (v.program, v.number);
+                    self.send(program, &WebEvent::Pinch { view, x, y, scale, phase });
+                    return;
+                }
                 // The page has the keyboard: its program's own fields let go.
                 let keys_in = matches!(ev, WinEvent::KeyboardEnter { .. }).then_some((v.program, v.number));
                 if !handle_event(&self.server, window, &mut v.web, ev) {
@@ -2396,6 +2404,10 @@ impl Service {
                     // read (no frame to look at). A look again is the frame
                     // alone.
                     use vergence_web::color;
+                    // The early look (the page's own watcher, scriptlets.rs)
+                    // always reads the theme-color: left out where the
+                    // program asked for what is in view alone.
+                    let text = if v.site_color { text } else { color::without_theme(&text) };
                     let again = color::again(&text);
                     // A site's theme-color shown stays: a look again (a
                     // listener a look without it left) does not replace it.
@@ -2566,6 +2578,7 @@ impl Service {
                             selection: hit.selection,
                             frame: hit.frame,
                             frame_title: hit.frame_title,
+                            selected: hit.selected,
                         },
                     ));
                 }
@@ -2665,7 +2678,8 @@ fn window_of_event(ev: &WinEvent) -> Option<u32> {
         | WinEvent::PointerAxis { window, .. }
         | WinEvent::KeyboardEnter { window, .. }
         | WinEvent::KeyboardLeave { window, .. }
-        | WinEvent::Key { window, .. } => *window,
+        | WinEvent::Key { window, .. }
+        | WinEvent::Gesture { window, .. } => *window,
         _ => return None,
     })
 }
