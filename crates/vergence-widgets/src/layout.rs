@@ -364,9 +364,9 @@ impl Layout<'_> {
             Kind::Switch { .. } => Size { w: crate::element::SWITCH_W, h: crate::element::SWITCH_H },
             Kind::Slider { .. } => Size { w: 200.0, h: crate::element::SLIDER_H },
             Kind::Field { .. } => Size { w: 120.0, h: self.field_height() },
-            Kind::Choice { options, .. } => {
+            Kind::Choice { options, least, .. } => {
                 let widest = options.iter().map(|o| self.measure.width(self.text_size, 400, o)).fold(0.0, f32::max);
-                Size { w: (widest + 2.0 * FIELD_PAD_H + CHEVRON).ceil(), h: self.field_height() }
+                Size { w: (widest + 2.0 * FIELD_PAD_H + CHEVRON).ceil().max(*least), h: self.field_height() }
             }
             Kind::Scroll { child, across: false } => self.measure(child, avail),
             // As tall as its child, and the bar's gutter when it is wider than the room.
@@ -706,7 +706,7 @@ impl Layout<'_> {
                     },
                 );
             }
-            Kind::Choice { options, selected, placeholder, on_select } => {
+            Kind::Choice { options, selected, placeholder, on_select, .. } => {
                 let baseline = self.field_baseline(rect.h);
                 let step = self.measure.line(self.text_size, 400).1;
                 push(

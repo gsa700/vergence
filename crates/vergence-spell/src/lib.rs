@@ -534,7 +534,7 @@ mod tests {
         let s = Speller::from_list(&text, None);
         let read = t.elapsed();
         assert!(s.words.len() > 100_000);
-        for ok in ["color", "organize", "receive", "The", "don't", "Chicago", "dog's"] {
+        for ok in ["color", "organize", "receive", "The", "don't", "Chicago", "dog's", "Vergence", "Vergence's"] {
             assert!(s.check(ok), "{ok}");
         }
         for bad in ["colour", "recieve", "teh"] {

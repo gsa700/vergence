@@ -23,6 +23,9 @@ import sys
 
 SIZES = [10, 20, 35, 40, 50, 55, 60]
 KINDS = ["words", "upper", "contractions", "abbreviations", "proper-names"]
+# Words of our own, not in SCOWL, listed as the commonest: the desktop's
+# name is never a misspelling in its own apps.
+OURS = ["Vergence", "Vergence's"]
 
 
 def main():
@@ -45,6 +48,8 @@ def main():
                         continue
                     if w not in level:
                         level[w] = size
+    for w in OURS:
+        level[w] = SIZES[0]
     version = ""
     vpath = os.path.join(sys.argv[1], "VERSION")
     if os.path.exists(vpath):
