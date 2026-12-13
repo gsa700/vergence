@@ -360,7 +360,7 @@ impl Hardware {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map_or_else(HashMap::new, |t| parse_splits(&t)),
             win_h: 720.0,
-            win_w: 980.0,
+            win_w: 1048.0,
             pull: vergence_widgets::Pull::default(),
             fit_at: Rc::new(Cell::new(None)),
             graphs_scrolled: 0.0,
@@ -1662,7 +1662,9 @@ fn main() {
             None => eprintln!("vergence-hw: no process {n:?}"),
         }
     }
-    if let Err(e) = vergence_widgets::run(hw, (980, 720)) {
+    // Wide enough for eight two-thread cores in one row of tiles (eight
+    // tiles of 111 and their gaps, 958, and the page margins, 82).
+    if let Err(e) = vergence_widgets::run(hw, (1048, 720)) {
         eprintln!("vergence-hw: {e}");
         std::process::exit(1);
     }
