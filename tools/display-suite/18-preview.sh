@@ -35,6 +35,14 @@ scenario() {
     # treeof <title>: the part of `vctl tree` (every native window's tree,
     # one after another) for the window with that title.
     treeof() { vctl tree | awk -v t="\"$1\"" '/^window / { on = index($0, t) > 0 } on'; }
+    # unpeek: the preview given the keyboard and Escape, until it is gone
+    # (a step's own close; the keys go to the window with the keyboard).
+    unpeek() {
+        i=0
+        while q=$(vctl windows | grep 'kind=Dialog' | grep '"vergence-files"' | head -1 | cut -d' ' -f1) && [ -n "$q" ] && [ $i -lt 5 ]; do
+            vctl focus "$q" >/dev/null; vctl key Escape >/dev/null; sleep 1; i=$((i + 1))
+        done
+    }
     pick() { # pick <name>: a row clicked, FileView given the keyboard, Space
         n=$(vctl tree "$w" | grep -E "button \"$1\"" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
         vctl act "$w" "$n" press >/dev/null; sleep 0.4
@@ -54,13 +62,13 @@ scenario() {
     s=$(size screen.png)
     check "$(yes_if "[ -n '$s' ] && near \$(echo $s | awk '{ print \$1 / \$2 }') 1.778 0.08")" "a picture: the window at its proportions, 16:9 ($s)"
     shot MEM-1 picture >/dev/null
-    vctl key Escape >/dev/null; sleep 1
+    unpeek
     pick page.pdf
     s=$(size page.pdf)
     check "$(yes_if "[ -n '$s' ] && [ \$(echo $s | awk '{ print (\$1 > 1.4 * \$2) }') = 1 ]")" "a PDF: its page beside the thumbnails, a wide window for a wide page ($s)"
     check "$(yes_if "vctl tree \$(vctl windows | grep 'kind=Dialog' | grep '\"vergence-files\"' | head -1 | cut -d' ' -f1) | grep -c 'button \"Page [0-9]*\"' | grep -qx 1")" "the page's one thumbnail in the strip"
     shot MEM-1 pdf >/dev/null
-    vctl key Escape >/dev/null; sleep 1
+    unpeek
     # Many pages: the strip scrolls, and its scroll bar (widened, 11 and
     # an inset of 2 each side) covers no thumbnail.
     pick paper.pdf
@@ -70,7 +78,7 @@ scenario() {
     thumb_r=$(sed -nE 's/.*button "Page [0-9]+" at (-?[0-9.]+),-?[0-9.]+ ([0-9.]+)x[0-9.]+.*/\1 \2/p' "$OUT/tree-paper.txt" | awk '{ r = $1 + $2; if (r > m) m = r } END { print m }')
     check "$(yes_if "[ -n '$strip_r' ] && [ -n '$thumb_r' ] && awk 'BEGIN { exit !($thumb_r <= $strip_r - 15) }'")" "many pages: every thumbnail ends clear of the strip's scroll bar (thumbnails to $thumb_r, strip to $strip_r)"
     shot MEM-1 pdf-pages >/dev/null
-    vctl key Escape >/dev/null; sleep 1
+    unpeek
     pick tone.flac
     s=$(size tone.flac)
     p=$(vctl windows | grep 'kind=Dialog' | grep '"vergence-files"' | head -1 | cut -d' ' -f1)
@@ -80,8 +88,10 @@ scenario() {
     check "$(yes_if "grep -q '0:01 · 44.1 kHz · 16-bit · stereo' '$OUT/sound-tree.txt'")" "its length, rate, depth and channels"
     shot MEM-1 sound >/dev/null
     check "$(yes_if "grep -q 'Cover art' '$OUT/sound-tree.txt' && grep -q 'drawing \"Waveform\"' '$OUT/sound-tree.txt'")" "its cover from the file, its waveform whole"
-    vctl key Escape >/dev/null; sleep 1
+    unpeek
     cp "$d/screen.png" "$d/Cover.png"
+    # The folder changed: FileView lists it again (new rows); pick once it has.
+    i=0; while ! vctl tree "$w" | grep -q 'button "Cover.png"' && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; sleep 0.3
     pick long.wav
     p=$(vctl windows | grep 'kind=Dialog' | grep '"vergence-files"' | head -1 | cut -d' ' -f1)
     treeof long.wav > "$OUT/long-tree.txt"
@@ -89,5 +99,5 @@ scenario() {
     check "$(yes_if "grep -q 'drawing \"Waveform\"' '$OUT/long-tree.txt'")" "its waveform drawn whole while it plays"
     check "$(yes_if "grep -q 'Cover art' '$OUT/long-tree.txt'")" "the album's Cover.png beside it as its cover"
     shot MEM-1 playing >/dev/null
-    vctl key Escape >/dev/null; sleep 1
+    unpeek
 }
