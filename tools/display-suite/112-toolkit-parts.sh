@@ -5,7 +5,7 @@
 # goes; then Edit's "Save changes?", the dialog's three-answer form, asked
 # as a changed tab closes. The pictures are for the before and after.
 scenario() {
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     node() { vctl find "* > $1" | head -1 | sed -E 's/.*#([0-9]+).*/\1/'; }

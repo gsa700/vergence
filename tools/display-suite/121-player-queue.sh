@@ -6,7 +6,7 @@
 # others. Sound goes nowhere, at the real rate.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -f "$home/.local/state/vergence/player-session" "$home/.local/state/vergence/player-places"
     d=$OUT/album
     rm -rf "$d"

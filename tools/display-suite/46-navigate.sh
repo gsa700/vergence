@@ -16,7 +16,7 @@ scenario() {
 
     # Page color off: the strip's own gray is what the glass checks below
     # compare (93-navigate-page-color has the page's color).
-    state=$HOME/.cache/vergence-headless/home/.local/state/vergence
+    state=$HEADLESS_HOME/.local/state/vergence
     mkdir -p "$state"
     printf 'bookmarks-bar off\npage-color off\npage-color-level 100\n' >"$state/navigate-prefs"
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }

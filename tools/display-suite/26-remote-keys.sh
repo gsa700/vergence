@@ -32,5 +32,5 @@ scenario() {
     vctl key alt+Tab >/dev/null; sleep 0.8
     vctl used | head -3 | sed 's/^/  .. /'
     check "$(yes_if "focused | grep -q 'Other'")" "Alt+Tab is this machine's again"
-    pkill -f vergence-remote-viewer; sleep 0.5
+    spkill -f vergence-remote-viewer; sleep 0.5
 }

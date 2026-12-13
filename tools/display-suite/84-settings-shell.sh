@@ -4,7 +4,7 @@
 # a swatch. The page never writes ~/.zshrc or ~/.bashrc.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     conf=$home/.config/vergence/shell.conf
     themes=$home/.config/vergence/shell-themes
     # The profile is shared: whatever was there goes back at the end.
@@ -103,7 +103,7 @@ scenario() {
     shot MEM-1 login-shell-dialog >/dev/null
     d=$(vctl windows | grep '"Login shell changed"' | head -1 | cut -d' ' -f1)
     vctl act "$d" "$(node 'button:Log Out')" press >/dev/null; sleep 1.5
-    check "$(yes_if "grep -q 'the log out dialog, asked for by client' '$HOME/.cache/vergence-headless/server.log'")" "Log Out…: the desktop's Log Out dialog opens"
+    check "$(yes_if "grep -q 'the log out dialog, asked for by client' '$HEADLESS/server.log'")" "Log Out…: the desktop's Log Out dialog opens"
     check "$(yes_if "! vctl windows | grep -q '\"Login shell changed\"'")" "the login shell dialog closes"
     shot MEM-1 log-out-dialog >/dev/null
     vctl key Escape >/dev/null; sleep 0.5

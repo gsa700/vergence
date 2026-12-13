@@ -9,7 +9,7 @@ scenario() {
         return
     fi
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
-    state=$HOME/.cache/vergence-headless/home/.local/state/vergence
+    state=$HEADLESS_HOME/.local/state/vergence
     mkdir -p "$state"
     rm -f "$state/navigate-tabs"
     rm -f "$OUT/port"

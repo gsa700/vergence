@@ -15,7 +15,7 @@
 scenario() {
     screen="1920x1080 531x299@60"
     headless "$screen" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     state=$home/.local/state/vergence/terminal-windows
     rm -f "$state" "$OUT"/pid-*.txt "$OUT/tick.txt"
