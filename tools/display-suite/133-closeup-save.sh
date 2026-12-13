@@ -43,7 +43,11 @@ scenario() {
     # Cropped: Save a Copy, a JPEG beside it.
     set -- $(win_geo photo.jpg)
     key c; sleep 0.5
-    check "$(yes_if "has 'Drag over the part to keep'")" "crop mode: the status line says what to do"
+    check "$(yes_if "has 'Drag to choose another part' && [ -n \"\$(node Crop)\" ]")" "crop mode begins with the middle half marked, and says what to do"
+    # The tool again, the part untouched: crop mode off, nothing cropped.
+    key c; sleep 0.5
+    check "$(yes_if "[ -z \"\$(node Crop)\" ] && has 'label \"$h0 × $w0\"' && [ -z \"\$(node 'Save a Copy')\" ]")" "C again with the part untouched: crop mode off, the picture whole"
+    key c; sleep 0.5
     picture photo.jpg closeup-crop-begun >/dev/null
     vctl pointer $(($1 + $3 / 2 - 120)) $(($2 + $4 / 2 - 120)) >/dev/null; sleep 0.2
     vctl press left >/dev/null; sleep 0.2

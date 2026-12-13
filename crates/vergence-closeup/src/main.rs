@@ -150,6 +150,11 @@ struct Shown {
     /// Cropping: the part to keep, in the picture's pixels, while it is
     /// dragged out (None until it is).
     crop: Option<Option<(f32, f32, f32, f32)>>,
+    /// The part was dragged out by the person. Crop mode begins with a part
+    /// of its own (the middle half), which shows what a crop is and which
+    /// Enter keeps; the Crop tool pressed again there only leaves crop mode,
+    /// where with a part of the person's own it crops.
+    crop_drawn: bool,
 }
 
 /// The frame of what a crop keeps: a line round `r` (white over a dark
@@ -220,6 +225,7 @@ impl Shown {
             cropped: false,
             tag_settable: None,
             crop: None,
+            crop_drawn: false,
         }
     }
 
@@ -819,21 +825,32 @@ impl Viewer {
 
     /// Crop mode on (or off, letting go of a part dragged out).
     fn crop_toggle(&mut self) {
-        // With a part dragged out, the tool (and C) is "crop it": the tool
-        // is what a hand reaches for after dragging, and letting go of the
-        // part is Escape's.
-        if self.shown.as_ref().is_some_and(|t| matches!(t.crop, Some(Some(_)))) {
+        // With a part the person dragged out, the tool (and C) is "crop
+        // it": the tool is what a hand reaches for after dragging, and
+        // letting go of the part is Escape's. With the part crop mode began
+        // with, untouched, the tool is its switch: off again.
+        if self.shown.as_ref().is_some_and(|t| t.crop_drawn && matches!(t.crop, Some(Some(_)))) {
             return self.crop_apply();
         }
         let Some(t) = self.shown.as_mut() else { return };
-        let still = matches!(&t.content, Content::Picture { frames, .. } if frames.len() == 1);
-        t.crop = if t.crop.is_some() || !still { None } else { Some(None) };
+        t.crop_drawn = false;
+        t.crop = match &t.content {
+            // Crop mode begins with the middle half of the picture marked:
+            // what a crop looks like, there to keep with Enter or to draw
+            // over with a part of one's own.
+            Content::Picture { width, height, frames } if t.crop.is_none() && frames.len() == 1 => {
+                let (w, h) = (*width as f32, *height as f32);
+                Some(Some((w / 4.0, h / 4.0, w * 3.0 / 4.0, h * 3.0 / 4.0)))
+            }
+            _ => None,
+        };
     }
 
     /// Crop mode left, a part dragged out let go of.
     fn crop_cancel(&mut self) {
         if let Some(t) = self.shown.as_mut() {
             t.crop = None;
+            t.crop_drawn = false;
         }
     }
 
@@ -850,6 +867,7 @@ impl Viewer {
         if x1 <= x0 + 1 || y1 <= y0 + 1 {
             // Too small to be a picture: crop mode stays, for another drag.
             t.crop = Some(None);
+            t.crop_drawn = false;
             return;
         }
         let Some(full) = frames.first().and_then(|f| f.1.first()).cloned() else { return };
@@ -859,6 +877,7 @@ impl Viewer {
         frames[0].1 = pictures::pyramid(cut);
         t.edited = true;
         t.cropped = true;
+        t.crop_drawn = false;
         t.crop = None;
         t.zoom = None;
         t.pan = (0.0, 0.0);
@@ -1307,7 +1326,12 @@ impl Viewer {
                 match t.crop {
                     Some(None) => items.push(label("Drag over the part to keep  ·  Esc cancels").size(12.0).dim()),
                     Some(Some(_)) => {
-                        items.push(label("Enter crops  ·  Esc cancels").size(12.0).dim());
+                        let hint = if t.crop_drawn {
+                            "Enter crops  ·  Esc cancels"
+                        } else {
+                            "Drag to choose another part  ·  Enter crops  ·  Esc cancels"
+                        };
+                        items.push(label(hint).size(12.0).dim());
                         items.push(
                             button(label("Crop").size(12.0))
                                 .look(ButtonLook::Accent)
@@ -1517,6 +1541,7 @@ impl Program for Viewer {
                 } else if let Some(at) = self.crop_point(x, y) {
                     if let Some(t) = self.shown.as_mut() {
                         t.crop = Some(Some((at.0, at.1, at.0, at.1)));
+                        t.crop_drawn = true;
                     }
                     self.last_press = None;
                 } else if let Some(t) = self.shown.as_ref() {
