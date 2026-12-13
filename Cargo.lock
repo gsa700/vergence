@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-albumwall"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "vergence-config",
  "vergence-dbus",
@@ -2295,7 +2295,7 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-edit"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "vergence-config",
  "vergence-scene",
@@ -2345,7 +2345,7 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-hw"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "vergence-actions",
  "vergence-config",
@@ -2416,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-player"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "vergence-config",
  "vergence-dbus",
@@ -2462,7 +2462,7 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-reader"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "vergence-config",
  "vergence-pdf",
@@ -2610,7 +2610,7 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-term"
-version = "0.11.5"
+version = "0.11.6"
 dependencies = [
  "base64",
  "vergence-actions",
