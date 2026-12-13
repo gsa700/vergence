@@ -34,9 +34,11 @@ CORE_MIN = "0.5.1pre8"
 
 # An app that needs a newer core than CORE_MIN for something beside the bus.
 CORE_NEEDS = {
-    # The web service's protocol 23 (a page's first frame told; a trail
-    # resumed at a page) and the pictures of watched pages.
-    "vergence-browser": "0.5.1pre35",
+    # Navigate 0.6.7: the web service's protocol 24 (a pinch on the page
+    # passed back; the text selected told with the right-click menu).
+    "vergence-browser": "0.6.1pre8",
+    # Reader 0.5.4: a trackpad's pinch zooms (bus v69's gestures).
+    "vergence-reader": "0.6.1pre6",
     # The playing helper (vergence-play) is the core's: Preview starts it too.
     "vergence-player": "0.6.1pre3",
     # Close-Up 0.7.1: a JPEG turned saved in place by its EXIF tag, a crop
