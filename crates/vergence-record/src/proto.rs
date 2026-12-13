@@ -16,6 +16,22 @@
 //! - **4: the frames**, one shared-memory file of [`SLOTS`] pictures, each
 //!   `width * height * 4` bytes, XRGB8888 (as the bus's SHM_XRGB8888),
 //!   rows packed (stride = width * 4), slot n at `n * width * height * 4`.
+//!   It may be empty at the start: the helper maps it at the first picture
+//!   sent through it, so the server sizes it only when the pictures go
+//!   that way (not when they go as GPU buffers).
+//! - **5: the GPU buffers' socket** (recording milestone 2, step 3), a Unix
+//!   stream socket: the server sends one [`Buffers`] message on it, its
+//!   dmabufs attached (SCM_RIGHTS, with the message's first bytes), when
+//!   the helper's [`Told::Ready`] offers [`Gpu`] import and the server can
+//!   make buffers it takes. Framed as the pipes are. May be absent (an
+//!   older server): then everything goes through descriptor 4.
+//!
+//! Which way the pictures go is settled after Ready: either the server
+//! sends [`Buffers`] on descriptor 5 and the helper answers
+//! [`Told::Imported`] (`Ok`: from then [`Ask::Frame`]'s slot names a
+//! buffer of the ring; `Err`: shared memory, as before), or it sends no
+//! Buffers and the pictures go through descriptor 4. Taken frees a buffer
+//! as it frees a slot.
 //!
 //! A recording goes: [`Ask::Start`]; the helper builds its pipeline and
 //! answers [`Told::Ready`] (or [`Told::Failed`]); then [`Ask::Frame`] for
@@ -37,6 +53,47 @@ pub const MAX_BODY: usize = 64 << 10;
 /// until a newer comes, and the encoder may hold another, so with four the
 /// server always has one to write while the helper works.
 pub const SLOTS: u8 = 4;
+
+/// The most buffers in a [`Buffers`] ring, and planes in a buffer.
+pub const MAX_BUFFERS: usize = 8;
+pub const MAX_PLANES: usize = 4;
+
+/// DRM's fourcc for XRGB8888 ("XR24"), the ring's usual format.
+pub const DRM_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
+/// DRM's linear modifier: rows in order, as any device reads them.
+pub const MODIFIER_LINEAR: u64 = 0;
+
+/// What the helper's encoder can take straight from the graphics chip:
+/// its render node ("/dev/dri/renderD129": the server's buffers must be
+/// that device's, or linear and shareable) and the (fourcc, modifier)
+/// pairs it imports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gpu {
+    pub node: String,
+    pub formats: Vec<(u32, u64)>,
+}
+
+/// One plane of a buffer: where it starts in its dmabuf, its row length in
+/// bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plane {
+    pub offset: u32,
+    pub stride: u32,
+}
+
+/// The ring of GPU buffers, sent once on descriptor 5 (server to helper).
+/// Every buffer is `width` x `height`, `fourcc` with `modifier`; the
+/// dmabufs come with the message, one a plane, buffer by buffer
+/// ([`Buffers::fds`] of them), in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Buffers {
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+    pub modifier: u64,
+    /// Each buffer's planes.
+    pub buffers: Vec<Vec<Plane>>,
+}
 
 /// Which formats may be used (decided 2026-12-13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,8 +137,14 @@ pub enum Ask {
 pub enum Told {
     /// The pipeline is built: the encoder's GStreamer name
     /// ("vah265lpenc"), what it makes ("HEVC"), whether it runs on the
-    /// graphics chip, and the file's extension ("mp4", "webm").
-    Ready { encoder: String, codec: String, hardware: bool, extension: String },
+    /// graphics chip, and the file's extension ("mp4", "webm"). `gpu`:
+    /// buffers it would take straight from the graphics chip (None: shared
+    /// memory only; an older helper never says).
+    Ready { encoder: String, codec: String, hardware: bool, extension: String, gpu: Option<Gpu> },
+    /// The [`Buffers`] sent on descriptor 5: taken (the pictures come as
+    /// buffers of that ring from now), or why not (they come through
+    /// shared memory, descriptor 4, as before).
+    Imported(Result<(), String>),
     /// The slot may be written again.
     Taken { slot: u8 },
     /// The file is whole: its length in time and in bytes.
@@ -215,13 +278,33 @@ impl Told {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
-            Told::Ready { encoder, codec, hardware, extension } => {
+            Told::Ready { encoder, codec, hardware, extension, gpu } => {
                 let mut b = Vec::new();
                 text(&mut b, encoder);
                 text(&mut b, codec);
                 b.push(*hardware as u8);
                 text(&mut b, extension);
+                // The GPU part, trailing: an older reader stops before it.
+                match gpu {
+                    None => b.push(0),
+                    Some(g) => {
+                        b.push(1);
+                        text(&mut b, &g.node);
+                        b.extend_from_slice(&(g.formats.len() as u32).to_le_bytes());
+                        for (fourcc, modifier) in &g.formats {
+                            b.extend_from_slice(&fourcc.to_le_bytes());
+                            b.extend_from_slice(&modifier.to_le_bytes());
+                        }
+                    }
+                }
                 put(&mut out, b'R', &b);
+            }
+            Told::Imported(r) => {
+                let mut b = vec![r.is_ok() as u8];
+                if let Err(why) = r {
+                    b.extend_from_slice(why.as_bytes());
+                }
+                put(&mut out, b'I', &b);
             }
             Told::Taken { slot } => put(&mut out, b'T', &[*slot]),
             Told::Done { ns, bytes } => {
@@ -238,13 +321,88 @@ impl Told {
     pub fn decode(kind: u8, body: &[u8]) -> Option<Told> {
         let mut b = Body(body);
         Some(match kind {
-            b'R' => Told::Ready { encoder: b.text()?, codec: b.text()?, hardware: b.u8()? != 0, extension: b.text()? },
+            b'R' => {
+                let (encoder, codec, hardware, extension) = (b.text()?, b.text()?, b.u8()? != 0, b.text()?);
+                // An older helper's Ready ends here: shared memory only.
+                let gpu = match b.u8() {
+                    Some(1) => {
+                        let node = b.text()?;
+                        let n = b.u32()? as usize;
+                        if n > 256 {
+                            return None;
+                        }
+                        let mut formats = Vec::with_capacity(n);
+                        for _ in 0..n {
+                            formats.push((b.u32()?, b.u64()?));
+                        }
+                        Some(Gpu { node, formats })
+                    }
+                    _ => None,
+                };
+                Told::Ready { encoder, codec, hardware, extension, gpu }
+            }
+            b'I' => match b.u8()? {
+                1 => Told::Imported(Ok(())),
+                _ => Told::Imported(Err(String::from_utf8_lossy(&body[1..]).into_owned())),
+            },
             b'T' => Told::Taken { slot: b.u8()? },
             b'D' => Told::Done { ns: b.u64()?, bytes: b.u64()? },
             b'N' => Told::Missing(String::from_utf8_lossy(body).into_owned()),
             b'X' => Told::Failed(String::from_utf8_lossy(body).into_owned()),
             _ => return None,
         })
+    }
+}
+
+impl Buffers {
+    /// The dmabufs that come with the message: one a plane.
+    pub fn fds(&self) -> usize {
+        self.buffers.iter().map(Vec::len).sum()
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = Vec::new();
+        for v in [self.width, self.height, self.fourcc] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&self.modifier.to_le_bytes());
+        b.push(self.buffers.len() as u8);
+        for planes in &self.buffers {
+            b.push(planes.len() as u8);
+            for p in planes {
+                b.extend_from_slice(&p.offset.to_le_bytes());
+                b.extend_from_slice(&p.stride.to_le_bytes());
+            }
+        }
+        let mut out = Vec::new();
+        put(&mut out, b'B', &b);
+        out
+    }
+
+    /// None for anything but a well-formed ring within the limits.
+    pub fn decode(kind: u8, body: &[u8]) -> Option<Buffers> {
+        if kind != b'B' {
+            return None;
+        }
+        let mut b = Body(body);
+        let (width, height, fourcc, modifier) = (b.u32()?, b.u32()?, b.u32()?, b.u64()?);
+        let count = b.u8()? as usize;
+        if count == 0 || count > MAX_BUFFERS || width == 0 || height == 0 {
+            return None;
+        }
+        let mut buffers = Vec::with_capacity(count);
+        for _ in 0..count {
+            let n = b.u8()? as usize;
+            if n == 0 || n > MAX_PLANES {
+                return None;
+            }
+            let mut planes = Vec::with_capacity(n);
+            for _ in 0..n {
+                planes.push(Plane { offset: b.u32()?, stride: b.u32()? });
+            }
+            buffers.push(planes);
+        }
+        Some(Buffers { width, height, fourcc, modifier, buffers })
     }
 }
 
@@ -309,11 +467,65 @@ mod tests {
             codec: "HEVC".into(),
             hardware: true,
             extension: "mp4".into(),
+            gpu: None,
         });
         told_round(Told::Taken { slot: 0 });
         told_round(Told::Done { ns: 5_000_000_000, bytes: 44_879_498 });
         told_round(Told::Missing("pulsesrc".into()));
         told_round(Told::Failed("no encoder".into()));
+    }
+
+    #[test]
+    fn the_gpu_offer_and_its_answer_go_and_come_back() {
+        let gpu = Gpu {
+            node: "/dev/dri/renderD129".into(),
+            formats: vec![(DRM_XRGB8888, MODIFIER_LINEAR), (DRM_XRGB8888, 0x0100_0000_0000_0004)],
+        };
+        told_round(Told::Ready {
+            encoder: "vah265lpenc".into(),
+            codec: "HEVC".into(),
+            hardware: true,
+            extension: "mp4".into(),
+            gpu: Some(gpu),
+        });
+        told_round(Told::Imported(Ok(())));
+        told_round(Told::Imported(Err("vapostproc is not here".into())));
+        assert_eq!(&DRM_XRGB8888.to_le_bytes(), b"XR24");
+    }
+
+    #[test]
+    fn an_older_helpers_ready_offers_no_gpu() {
+        // Ready as step 1's helper wrote it: nothing after the extension.
+        let mut b = Vec::new();
+        text(&mut b, "openh264enc");
+        text(&mut b, "H.264");
+        b.push(0);
+        text(&mut b, "mp4");
+        let t = Told::decode(b'R', &b).unwrap();
+        assert!(matches!(t, Told::Ready { gpu: None, .. }), "{t:?}");
+    }
+
+    #[test]
+    fn a_ring_goes_and_comes_back_and_a_strange_one_is_refused() {
+        let ring = Buffers {
+            width: 5120,
+            height: 2880,
+            fourcc: DRM_XRGB8888,
+            modifier: MODIFIER_LINEAR,
+            buffers: (0..4).map(|_| vec![Plane { offset: 0, stride: 5120 * 4 }]).collect(),
+        };
+        assert_eq!(ring.fds(), 4);
+        let bytes = ring.encode();
+        let (k, body) = read_frame(&mut &bytes[..]).unwrap().unwrap();
+        assert_eq!(Buffers::decode(k, &body), Some(ring.clone()));
+        let none = Buffers { buffers: vec![], ..ring.clone() }.encode();
+        let (k, body) = read_frame(&mut &none[..]).unwrap().unwrap();
+        assert_eq!(Buffers::decode(k, &body), None, "no buffers");
+        let many =
+            Buffers { buffers: vec![vec![Plane { offset: 0, stride: 4 }]; MAX_BUFFERS + 1], ..ring.clone() }.encode();
+        let (k, body) = read_frame(&mut &many[..]).unwrap().unwrap();
+        assert_eq!(Buffers::decode(k, &body), None, "too many");
+        assert_eq!(Buffers::decode(b'R', &body), None, "not a ring");
     }
 
     #[test]

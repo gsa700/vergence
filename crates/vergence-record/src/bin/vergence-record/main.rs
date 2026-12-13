@@ -283,7 +283,10 @@ struct Recording {
     more: &'static More,
     pipeline: P,
     src: P,
-    frames: Frames,
+    /// The shared pictures (descriptor 4), mapped at the first one sent
+    /// through them: the server sizes the file only when they go that way.
+    frames: Option<Frames>,
+    size: (u32, u32),
     /// The newest picture's time.
     last: Option<u64>,
     /// The sound's sources (snd0, snd1), ended with the pictures.
@@ -467,7 +470,6 @@ impl Recording {
         let Some(way) = choose(gst, more, formats, width, height) else {
             return Err(why_none(gst, more, formats, width, height));
         };
-        let frames = Frames::map(width, height)?;
         // With sound if it can be had; else the pictures alone, and the
         // server told what was missing (it says so, and records on).
         let sources = sound_sources(sound, std::env::var_os("VERGENCE_RECORD_TEST_SOUND").is_some());
@@ -501,7 +503,7 @@ impl Recording {
                 }
             }
         }
-        Ok((Recording { gst, more, pipeline, src, frames, last: None, sound: snd }, way))
+        Ok((Recording { gst, more, pipeline, src, frames: None, size: (width, height), last: None, sound: snd }, way))
     }
 
     fn frame(&mut self, slot: u8, ns: u64) -> Result<(), String> {
@@ -519,7 +521,11 @@ impl Recording {
             tell_free(&mut s);
         }
         self.last = Some(ns);
-        if !push(self.more, self.src, self.frames.slot(slot), self.frames.slot_len, ns, Some(slot)) {
+        if self.frames.is_none() {
+            self.frames = Some(Frames::map(self.size.0, self.size.1)?);
+        }
+        let Some(frames) = self.frames.as_ref() else { return Err("no pictures".into()) };
+        if !push(self.more, self.src, frames.slot(slot), frames.slot_len, ns, Some(slot)) {
             return Err("the encoder took no more pictures".into());
         }
         Ok(())
@@ -537,7 +543,9 @@ impl Recording {
         {
             // The slot is still ours (the newest is never said taken).
             let at = ns - PICTURE_NS;
-            push(self.more, self.src, self.frames.slot(slot), self.frames.slot_len, at, None);
+            if let Some(frames) = self.frames.as_ref() {
+                push(self.more, self.src, frames.slot(slot), frames.slot_len, at, None);
+            }
         }
         // SAFETY: a live appsrc, then its pipeline.
         if unsafe { (self.more.gst_app_src_end_of_stream)(self.src) } != gst::FLOW_OK {
@@ -617,6 +625,9 @@ fn run(gst: &'static Gst, more: &'static More) -> Result<(), String> {
                     codec: way.codec.into(),
                     hardware: way.hardware,
                     extension: way.extension.into(),
+                    // GPU buffers: offered once the helper imports them
+                    // (recording milestone 2, step 3).
+                    gpu: None,
                 });
                 recording = Some(r);
             }
