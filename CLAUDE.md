@@ -37,7 +37,12 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
   draws. `-j N` runs N at a time, each worker's session in a folder of its
   own (`VERGENCE_HEADLESS_DIR`); scenarios find their session's processes
   with `spgrep`/`spkill` (lib.sh), never by name alone. Never run another
-  headless test in the same folder while it runs. Logs and shots go to
+  headless test in the same folder while it runs. Full runs use `-j 8`
+  (about 4.5 min on hawking, clean); `-j 16` is a stress run that finds a
+  scenario's waits too short: fix the scenario, never back off. A scenario
+  sets up what it needs (hints, ~/.zshrc, prefs) instead of counting on one
+  run before it: the order changes run to run. `tools/app-check.sh -j N`
+  likewise (folders -cK). Logs and shots go to
   `~/.cache/vergence-lab/display-suite/`: look at the shots.
 - **The display check** (`tools/lab/display-check.sh`) changes a live
   screen's scale for minutes: never on a screen someone is working at
