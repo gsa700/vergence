@@ -140,6 +140,14 @@ pub struct Rec {
     /// The helper reads the pictures from a ring of buffers in graphics
     /// memory (copied there on the GPU), not from the shared slots.
     ring: bool,
+    /// The ring was sent and the helper has not yet said whether it took
+    /// it: no picture goes either way meanwhile.
+    importing: bool,
+    /// The server's end of the helper's descriptor 5, the ring sent on it.
+    ring_socket: Option<std::os::unix::net::UnixStream>,
+    /// How the pictures reach the helper, for `vctl record`: "graphics
+    /// memory", or "shared memory" and why not the other.
+    way: String,
     /// What the helper uses, once ready: encoder, codec, hardware, extension.
     ready: Option<(String, String, bool, String)>,
     started: Instant,
@@ -296,6 +304,32 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
         .map(|n| if n == 1 { dir.join(format!("{stem}.{ext}")) } else { dir.join(format!("{stem} ({n}).{ext}")) })
         .find(|p| !p.exists())
         .expect("a free name")
+}
+
+/// Whether the helper's render node is the one the server draws on (the
+/// same device, so a tiled layout both know may be used), by the paths'
+/// real places.
+pub fn same_node(ours: Option<&Path>, theirs: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    ours.is_some_and(|o| real(o) == real(theirs))
+}
+
+/// The [`proto::Buffers`] message for a ring: each buffer's planes, its
+/// format and layout from the first (all were made alike).
+fn ring_message(ring: &[smithay::backend::allocator::dmabuf::Dmabuf]) -> proto::Buffers {
+    use smithay::backend::allocator::Buffer;
+    let first = ring.first();
+    let size = first.map(|d| d.size()).unwrap_or_default();
+    proto::Buffers {
+        width: size.w as u32,
+        height: size.h as u32,
+        fourcc: first.map_or(proto::DRM_XRGB8888, |d| d.format().code as u32),
+        modifier: first.map_or(proto::MODIFIER_LINEAR, |d| u64::from(d.format().modifier)),
+        buffers: ring
+            .iter()
+            .map(|d| d.offsets().zip(d.strides()).map(|(offset, stride)| proto::Plane { offset, stride }).collect())
+            .collect(),
+    }
 }
 
 /// The part of a view (`size` pixels) recorded for `what`: the screen's
@@ -643,14 +677,18 @@ impl Server {
         };
         shm.bytes().fill(0);
 
-        let (fd3, fd4) = (out.as_raw_fd(), shm.fd());
+        // Descriptor 5: the GPU buffers' socket (the ring is sent on it after
+        // Ready, if the helper can take one).
+        let (ring_socket, ring_end) =
+            std::os::unix::net::UnixStream::pair().map_err(|e| format!("the recording helper: {e}"))?;
+        let (fd3, fd4, fd5) = (out.as_raw_fd(), shm.fd(), ring_end.as_raw_fd());
         let mut command = Command::new(&program);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         // SAFETY: between fork and exec only fcntl, dup2 and close, all
         // async-signal-safe: the file becomes the helper's descriptor 3 and
-        // the pictures its 4, kept across the exec (dup2 clears close-on-exec).
-        // Each is first copied out of the way (10 or above), so neither
-        // lands on the other.
+        // the pictures its 4, the ring's socket its 5, kept across the exec
+        // (dup2 clears close-on-exec). Each is first copied out of the way
+        // (10 or above), so none lands on another.
         unsafe {
             use std::os::unix::process::CommandExt;
             command.pre_exec(move || {
@@ -658,8 +696,8 @@ impl Server {
                     let h = fcntl(fd, F_DUPFD, 10);
                     if h < 0 { Err(std::io::Error::last_os_error()) } else { Ok(h) }
                 };
-                let (a, b) = (high(fd3)?, high(fd4)?);
-                for (from, to) in [(a, 3), (b, 4)] {
+                let (a, b, c) = (high(fd3)?, high(fd4)?, high(fd5)?);
+                for (from, to) in [(a, 3), (b, 4), (c, 5)] {
                     if dup2(from, to) < 0 {
                         return Err(std::io::Error::last_os_error());
                     }
@@ -676,6 +714,7 @@ impl Server {
             }
         };
         drop(out);
+        drop(ring_end);
         let (Some(mut to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             let _ = std::fs::remove_file(&path);
@@ -753,6 +792,9 @@ impl Server {
             frame: std::time::Duration::from_nanos(1_000_000_000_000 / refresh_mhz.max(1000) as u64),
             due: None,
             ring: false,
+            importing: false,
+            ring_socket: Some(ring_socket),
+            way: "shared memory".into(),
             ready: None,
             started: Instant::now(),
             file: path,
@@ -849,7 +891,7 @@ impl Server {
     /// picture is due, it is taken.
     pub fn recording_drawn(&mut self, connector: &str) {
         let Some(rec) = self.recording.now.as_mut() else { return };
-        if rec.stopping || rec.ready.is_none() || rec.source != connector {
+        if rec.stopping || rec.ready.is_none() || rec.importing || rec.source != connector {
             return;
         }
         let now = Instant::now();
@@ -959,7 +1001,7 @@ impl Server {
             return;
         }
         match h {
-            Heard::Told(_, Told::Ready { encoder, codec, hardware, extension, .. }) => {
+            Heard::Told(_, Told::Ready { encoder, codec, hardware, extension, gpu }) => {
                 tracing::info!(
                     "recording {serial}: {codec} by {encoder}{}, .{extension}",
                     if hardware { " on the graphics chip" } else { " in software" }
@@ -967,6 +1009,11 @@ impl Server {
                 // Times count from here: the first picture is at the start.
                 rec.started = Instant::now();
                 rec.ready = Some((encoder, codec, hardware, extension));
+                match gpu {
+                    Some(gpu) => self.record_offer_ring(&gpu),
+                    None => self.record_shared("the encoder takes no buffers from the graphics chip"),
+                }
+                let Some(rec) = self.recording.now.as_mut() else { return };
                 if !rec.missing.is_empty() {
                     let what = rec.missing.join(" and no ");
                     self.record_notice("Recording without sound", format!("This system has no {what}."));
@@ -1026,8 +1073,20 @@ impl Server {
                     self.record_tile();
                 }
             }
-            // The answer to a Buffers ring (step 3): the server sends none yet.
-            Heard::Told(_, Told::Imported(_)) => {}
+            // The helper's answer to the ring: from now on the pictures go
+            // as its buffers, or through shared memory as before.
+            Heard::Told(_, Told::Imported(answer)) => {
+                rec.importing = false;
+                match answer {
+                    Ok(()) => {
+                        tracing::info!("recording {serial}: the pictures go in graphics memory");
+                        rec.ring = true;
+                        rec.way = "graphics memory".into();
+                        rec.free = [true; proto::SLOTS as usize];
+                    }
+                    Err(why) => self.record_shared(&format!("the encoder could not take the buffers: {why}")),
+                }
+            }
             Heard::Told(_, Told::Failed(why)) => {
                 let line = format!("failed: {why}");
                 tracing::warn!("recording {serial}: {line}");
@@ -1099,6 +1158,60 @@ impl Server {
     }
 
     /// The recording failed: its file removed, its helper told to go.
+    /// The helper's encoder takes buffers from the graphics chip: a ring of
+    /// them made to its liking (on the same device in a layout it lists,
+    /// else linear) and sent on descriptor 5; its answer ([`Told::Imported`])
+    /// settles the way. Buffers that cannot be made: shared memory, said.
+    fn record_offer_ring(&mut self, gpu: &proto::Gpu) {
+        let Some(rec) = self.recording.now.as_ref() else { return };
+        let (view, part) = (rec.view, rec.part);
+        let ours = std::env::var_os(vergence_protocol::RENDER_NODE_ENV).map(PathBuf::from);
+        let same = same_node(ours.as_deref(), Path::new(&gpu.node));
+        let ring =
+            match crate::drm::record_ring(self, view, proto::SLOTS as usize, (part.2, part.3), same, &gpu.formats) {
+                Ok(r) => r,
+                Err(e) => return self.record_shared(&format!("no buffers for it could be made: {e}")),
+            };
+        let buffers = ring_message(&ring);
+        let fds: Vec<std::os::fd::RawFd> = ring
+            .iter()
+            .flat_map(|d| d.handles().map(|h| std::os::fd::AsRawFd::as_raw_fd(&h)).collect::<Vec<_>>())
+            .collect();
+        let Some(rec) = self.recording.now.as_mut() else { return };
+        let sent = match rec.ring_socket.as_ref() {
+            Some(s) => vergence_protocol::sock::send_all(s, &buffers.encode(), &fds).map_err(|e| e.to_string()),
+            None => Err("the helper has no socket for it".into()),
+        };
+        match sent {
+            Ok(()) => {
+                tracing::info!(
+                    "recording {}: {} buffers of {}x{} offered to the encoder on {} ({})",
+                    rec.serial,
+                    ring.len(),
+                    part.2,
+                    part.3,
+                    gpu.node,
+                    if same { "the same graphics chip" } else { "another graphics chip: linear" }
+                );
+                rec.importing = true;
+            }
+            Err(e) => self.record_shared(&format!("the buffers could not be sent: {e}")),
+        }
+    }
+
+    /// The pictures go through shared memory, as before the ring: said once
+    /// in the log and by `vctl record`, and the ring's buffers let go.
+    fn record_shared(&mut self, why: &str) {
+        let Some(rec) = self.recording.now.as_mut() else { return };
+        tracing::info!("recording {}: the pictures go through shared memory ({why})", rec.serial);
+        rec.ring = false;
+        rec.importing = false;
+        rec.ring_socket = None;
+        rec.way = format!("shared memory ({why})");
+        let view = rec.view;
+        crate::drm::record_ring_clear(self, view);
+    }
+
     fn record_fail(&mut self, line: String) {
         if let Some(rec) = self.recording.now.as_mut() {
             let _ = rec.jobs.send(Job::Say(Ask::Quit));
@@ -1177,7 +1290,13 @@ impl Server {
                     r.part.2,
                     r.part.3,
                     r.per_second,
-                    r.ready.as_ref().map(|(e, c, _, x)| format!(" {c} by {e} (.{x})")).unwrap_or(" (starting)".into()),
+                    r.ready
+                        .as_ref()
+                        .map(|(e, c, _, x)| format!(
+                            " {c} by {e} (.{x}), the pictures through {}",
+                            if r.importing { "graphics memory (offered)" } else { r.way.as_str() }
+                        ))
+                        .unwrap_or(" (starting)".into()),
                     r.started.elapsed().as_secs_f64(),
                     if r.stopping { ", stopping" } else { "" }
                 ) + &r

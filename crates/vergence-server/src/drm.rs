@@ -3224,6 +3224,14 @@ fn ring_on<T: std::os::fd::AsFd + Clone + 'static>(
         .collect()
 }
 
+/// The recording's ring let go (the helper reads shared memory instead).
+pub fn record_ring_clear(state: &mut Server, id: u32) {
+    let Some(b) = state.backend.as_mut() else { return };
+    if let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) {
+        r.ring.clear();
+    }
+}
+
 /// Whether a recording's view drew anything since this was last asked.
 pub fn record_dirty(state: &mut Server, id: u32) -> bool {
     let Some(b) = state.backend.as_mut() else { return false };
