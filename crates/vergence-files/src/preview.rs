@@ -62,6 +62,11 @@ const PAGES_MAX: usize = 24;
 const PAGE_SHARP: f32 = 2.0;
 const PAGE_REDRAW: f32 = 1.25;
 const STRIP_W: f32 = 112.0;
+/// A thumbnail in the strip and its button's padding: the strip's width less
+/// the room its scroll bar takes when widened, so the bar never covers one.
+const THUMB_PAD: f32 = 3.0;
+const THUMB_W: f32 =
+    STRIP_W - 2.0 * THUMB_PAD - vergence_widgets::scrollbar::WIDE - 2.0 * vergence_widgets::scrollbar::INSET;
 const PAD: f32 = 12.0;
 /// The frost shown around the content card, below the bar too, and the
 /// card's corners: Quick Look's look, made with the toolkit's frost
@@ -419,9 +424,10 @@ impl Peek {
         for (i, img) in p.drawn.iter().enumerate() {
             let (w, h) = p.sizes.get(i).copied().unwrap_or((img.width as f32, img.height as f32));
             pages.push(page(img.clone(), page_w, page_w * h / w.max(1.0)));
-            let tw = STRIP_W - 16.0;
             thumbs.push(
-                button(page(img.clone(), tw, tw * h / w.max(1.0)))
+                button(page(img.clone(), THUMB_W, THUMB_W * h / w.max(1.0)))
+                    .padding(THUMB_PAD)
+                    .width(Length::Fixed(THUMB_W + 2.0 * THUMB_PAD))
                     .on_press(Msg::Page(i))
                     .name(format!("Page {}", i + 1)),
             );
@@ -433,7 +439,7 @@ impl Peek {
             );
         }
         row(vec![
-            scroll(column(thumbs).spacing(8.0).width(Length::FILL)).width(Length::Fixed(STRIP_W)),
+            scroll(column(thumbs).spacing(8.0).width(Length::FILL)).width(Length::Fixed(STRIP_W)).name("Thumbnails"),
             scroll(column(pages).spacing(PAD).width(Length::FILL)).name("Pages"),
         ])
         .spacing(PAD)
