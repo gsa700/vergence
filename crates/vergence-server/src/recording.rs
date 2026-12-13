@@ -32,6 +32,7 @@ use vergence_protocol::shm::ShmFile;
 use vergence_record::proto::{self, Ask, Formats, Sound, Told};
 
 use crate::Server;
+use crate::wake::InsertMarked;
 
 /// A recording stops, its file kept, when less than this would be left.
 pub const ROOM: u64 = 1 << 30;
@@ -41,6 +42,16 @@ const OWED_MAX: usize = 64;
 
 /// A rectangle in the recorded part's pixels: x, y, width, height.
 type Part = (u32, u32, u32, u32);
+
+/// The helper's pictures (XRGB8888: blue, green, red, unused in memory) as
+/// the thumbnail takes them (red, green, blue, opaque).
+pub fn xrgb_to_rgba(xrgb: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(xrgb.len());
+    for p in xrgb.chunks_exact(4) {
+        out.extend_from_slice(&[p[2], p[1], p[0], 255]);
+    }
+    out
+}
 
 /// What is recorded.
 #[derive(Debug, Clone, PartialEq)]
@@ -561,7 +572,13 @@ impl Server {
                 let stem = rec.file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let to = free_name(&dir, &stem, &ext);
                 let why = rec.why.clone();
-                let line = match std::fs::rename(&rec.file, &to) {
+                // Its last picture, made small for the thumbnail that floats
+                // as a screenshot's does (step 5): a click opens it in the
+                // Media Player.
+                let last = (rec.part.2 as usize, rec.part.3 as usize, xrgb_to_rgba(&rec.now));
+                let renamed = std::fs::rename(&rec.file, &to);
+                let saved = renamed.is_ok();
+                let line = match renamed {
                     Ok(()) => format!(
                         "saved {} ({:.1} s, {} bytes){}",
                         to.display(),
@@ -579,6 +596,9 @@ impl Server {
                 }
                 self.recording.last = line;
                 self.record_end();
+                if saved {
+                    self.record_thumbnail(to, last);
+                }
             }
             // Before Ready: it records without that part (the sound); with
             // no Ready after, the helper goes and the recording fails (Gone).
@@ -609,6 +629,24 @@ impl Server {
                 self.record_fail(line);
             }
         }
+    }
+
+    /// A saved recording's thumbnail: made small on a thread (as a
+    /// screenshot's), then floated by capture.rs's own.
+    fn record_thumbnail(&mut self, path: PathBuf, (w, h, rgba): (usize, usize, Vec<u8>)) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let s = self.shot_screen().map_or(1.0, |(_, s)| s);
+        let (tx, rx) = channel::channel::<(usize, usize, Vec<u8>)>();
+        let _ = self.loop_handle.insert_marked(rx, move |ev, _, st| {
+            if let channel::Event::Msg((tw, th, px)) = ev {
+                st.shot_show(Some(path.clone()), tw, th, px, s);
+            }
+        });
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::capture::thumb_pixels(w, h, &rgba, s));
+        });
     }
 
     /// The recording failed: its file removed, its helper told to go.
@@ -681,7 +719,7 @@ impl Server {
 
     /// `vctl record status`: what runs, or how the last one ended.
     pub fn record_status(&self) -> String {
-        match &self.recording.now {
+        let now = match &self.recording.now {
             Some(r) => {
                 format!(
                     "recording {}: {} {}x{}{}, {:.1} s{}",
@@ -696,6 +734,12 @@ impl Server {
             }
             None if self.recording.last.is_empty() => "not recording".into(),
             None => format!("not recording; last: {}", self.recording.last),
+        };
+        // The thumbnail floating now, if a file's (a recording's or a
+        // screenshot's): the suite sees the card come.
+        match self.capture_shot.as_ref().and_then(|s| s.path.as_ref()) {
+            Some(p) => format!("{now}\nthumbnail: {}", p.display()),
+            None => now,
         }
     }
 
@@ -811,6 +855,12 @@ mod tests {
         std::fs::write(dir.join("a.mp4"), b"").unwrap();
         assert_eq!(free_name(&dir, "a", "mp4"), dir.join("a (2).mp4"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_picture_is_turned_round_for_the_thumbnail() {
+        assert_eq!(xrgb_to_rgba(&[1, 2, 3, 0, 10, 20, 30, 99]), [3, 2, 1, 255, 30, 20, 10, 255]);
+        assert!(xrgb_to_rgba(&[]).is_empty());
     }
 
     #[test]

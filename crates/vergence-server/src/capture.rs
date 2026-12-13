@@ -424,6 +424,9 @@ mod tests {
         let r = parse_choices("mode = record-part\nsound = both\n");
         assert_eq!((r.mode, r.sound), (Mode::RecordPart, Sound::Both));
         assert_eq!(parse_choices("mode = record-screen\nsound = loud\n").sound, Sound::None);
+        assert_eq!(opener(std::path::Path::new("/v/Screen Recording.mp4")), "vergence-player");
+        assert_eq!(opener(std::path::Path::new("/v/a.WEBM")), "vergence-player");
+        assert_eq!(opener(std::path::Path::new("/p/Screenshot.png")), "vergence-closeup");
         assert!(r.mode.records() && !Mode::Area.records());
     }
 
@@ -945,6 +948,15 @@ fn drag_rect(
 // Disturb and the cards' settings don't touch it. The next capture's
 // thumbnail takes its place.
 
+/// What opens a capture's file from its thumbnail: a recording (MP4,
+/// WebM) the Media Player, a picture Close-Up.
+pub fn opener(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("mp4" | "webm") => "vergence-player",
+        _ => "vergence-closeup",
+    }
+}
+
 /// A path as a file:// link, every byte but the unreserved ones and '/'
 /// escaped (a screenshot's name has spaces).
 pub fn file_link(p: &std::path::Path) -> String {
@@ -1147,7 +1159,8 @@ impl Server {
         }
     }
 
-    /// Let go without a drag: a click opens it in Close-Up.
+    /// Let go without a drag: a click opens it, a picture in Close-Up, a
+    /// recording in the Media Player.
     pub fn shot_release(&mut self, pos: smithay::utils::Point<f64, Logical>) {
         let Some(s) = self.capture_shot.as_mut() else { return };
         let Some(from) = s.press.take() else { return };
@@ -1157,8 +1170,9 @@ impl Server {
         let Some(path) = s.path.clone() else { return };
         self.capture_shot = None;
         self.redraw_all();
-        if let Err(e) = crate::spawn(std::process::Command::new("vergence-closeup").arg(&path)) {
-            tracing::warn!("screenshot: Close-Up did not start: {e}");
+        let app = opener(&path);
+        if let Err(e) = crate::spawn(std::process::Command::new(app).arg(&path)) {
+            tracing::warn!("screenshot: {app} did not start: {e}");
         }
     }
 
