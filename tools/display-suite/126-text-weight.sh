@@ -36,12 +36,15 @@ px = region(read(sys.argv[2]), 0, 60, 560, 110)
 print(round(1000 * sum(255 - min(p[:3]) for p in px) / len(px)))
 PY
     }
-    # ink_after <name> <was>: the ink once the window is drawn again (it
-    # differs from <was>), or the last reading after 15 s. A fixed wait was
-    # too short for a busy worker under -j 8.
+    # ink_after <name> <was>: the ink once the window is drawn again (more
+    # than 1% from <was>: the caret blinking moves it about 0.3%), or the
+    # last reading after 15 s. A fixed wait was too short for a busy worker
+    # under -j 8.
     ink_after() {
         v=$(ink "$1"); j=0
-        while [ "$v" = "$2" ] && [ $j -lt 30 ]; do sleep 0.5; v=$(ink "$1"); j=$((j + 1)); done
+        while [ $(( (${v:-0} - ${2:-0}) * (${v:-0} - ${2:-0}) * 10000 )) -le $(( ${2:-0} * ${2:-0} )) ] && [ $j -lt 30 ]; do
+            sleep 0.5; v=$(ink "$1"); j=$((j + 1))
+        done
         echo "$v"
     }
     standard=$(ink standard)
@@ -54,7 +57,8 @@ PY
     check "$(yes_if "[ ${light:-0} -lt $(( ${standard:-0} * 97 / 100 )) ]")" "Light: lighter than Standard ($light against $standard)"
     weight standard
     back=$(ink_after back "$light")
-    check "$(yes_if "[ \"$back\" = \"$standard\" ]")" "Standard again: the text as it was ($back)"
+    # As it was, but for the caret's blink.
+    check "$(yes_if "[ $(( (${back:-0} - ${standard:-0}) * (${back:-0} - ${standard:-0}) * 10000 )) -le $(( ${standard:-0} * ${standard:-0} )) ]")" "Standard again: the text as it was ($back against $standard)"
     # Settings shows the choice on Theme and fonts.
     weight full; sleep 2
     vctl spawn "$TARGET/vergence-settings --page themeandfonts" >/dev/null
