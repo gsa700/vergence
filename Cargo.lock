@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "vergence-browser"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "png 0.18.1",
  "vergence-config",
