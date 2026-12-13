@@ -1,6 +1,7 @@
 //! `vergence-record` (libexec): the screen's pictures, handed over by the
 //! server, encoded by the system's GStreamer into the file the server
-//! opened (recording milestone 1, step 1).
+//! opened (recording milestone 1, steps 1 and 3), with the session's sound
+//! if asked.
 //!
 //! The server starts the helper with the file as descriptor 3 and the
 //! shared pictures as descriptor 4, asks on our standard input and is told
@@ -14,8 +15,14 @@
 //! The encoder: tried in the order the formats ask (proto::Formats), each
 //! made to encode two pictures of the recording's size before it is
 //! chosen, since a graphics chip's encoder can be listed and still refuse
-//! (a size it lacks, a driver that is not there). Sound comes in step 3:
-//! until then a recording is pictures alone, whatever is asked.
+//! (a size it lacks, a driver that is not there).
+//!
+//! The sound: the computer's (the default output's monitor), the
+//! microphone, or both mixed, through the session's sound server; AAC in
+//! MP4, Opus in WebM. Where it cannot be had the recording goes on with the
+//! pictures alone and the server is told what was missing. Its time and
+//! the pictures' meet at the start: the pipeline starts just before Ready
+//! is told, and the server counts its pictures' times from Ready.
 //!
 //! The helper is confined before GStreamer starts, as the playing helper
 //! is (its confine.rs, shared): it cannot open the person's files, reach
@@ -44,7 +51,7 @@ use std::sync::Mutex;
 
 use gst::{Gst, P, c};
 use more::More;
-use vergence_record::proto::{self, Ask, Formats, Told};
+use vergence_record::proto::{self, Ask, Formats, Sound, Told};
 
 /// The descriptors the server gives.
 const FILE_FD: c_int = 3;
@@ -136,9 +143,45 @@ fn ways(formats: Formats) -> Vec<Way> {
     out
 }
 
-/// The pipeline's description: pictures in from `src`, the file out on
-/// descriptor `out` (or nowhere, for a trial).
-fn description(way: &Way, width: u32, height: u32, out: Option<c_int>) -> String {
+/// A recording's sound: where it comes from (GStreamer's elements, one or
+/// two, mixed when two) and what encodes it.
+#[derive(Clone, Debug, PartialEq)]
+struct Audio {
+    sources: Vec<String>,
+    encoder: &'static str,
+}
+
+/// The sources for what is asked: the computer's sound is the default
+/// output's monitor, the microphone the default input, both through the
+/// session's sound server (PipeWire's PulseAudio side, which the server
+/// starts). With VERGENCE_RECORD_TEST_SOUND set, tones stand in for them
+/// (the helper's tests, and the display suite: never a person's
+/// microphone).
+fn sound_sources(sound: Sound, test: bool) -> Vec<String> {
+    let computer = if test {
+        "audiotestsrc is-live=true wave=sine freq=440 volume=0.2"
+    } else {
+        "pulsesrc device=@DEFAULT_MONITOR@"
+    };
+    let microphone = if test { "audiotestsrc is-live=true wave=sine freq=880 volume=0.2" } else { "pulsesrc" };
+    match sound {
+        Sound::None => vec![],
+        Sound::Computer => vec![computer.into()],
+        Sound::Microphone => vec![microphone.into()],
+        Sound::Both => vec![computer.into(), microphone.into()],
+    }
+}
+
+/// The sound encoders for a file kind, in order: AAC in MP4 (what every
+/// player takes), Opus in WebM; Opus in MP4 where no AAC encoder is
+/// installed.
+fn sound_encoders(extension: &str) -> &'static [&'static str] {
+    if extension == "webm" { &["opusenc"] } else { &["fdkaacenc", "faac", "voaacenc", "avenc_aac", "opusenc"] }
+}
+
+/// The pipeline's description: pictures in from `src`, sound from `audio`
+/// if any, the file out on descriptor `out` (or nowhere, for a trial).
+fn description(way: &Way, width: u32, height: u32, out: Option<c_int>, audio: Option<&Audio>) -> String {
     let src = format!(
         "appsrc name=src is-live=true format=time do-timestamp=false \
          caps=video/x-raw,format=BGRx,width={width},height={height},framerate=60/1"
@@ -148,7 +191,21 @@ fn description(way: &Way, width: u32, height: u32, out: Option<c_int>) -> String
         Some(fd) => format!("fdsink name=sink fd={fd}"),
         None => "fakesink name=sink".into(),
     };
-    format!("{src} ! queue ! {} ! {} {}{parse} ! {} ! {sink}", way.before, way.encoder, way.settings, way.mux)
+    let mut d = format!(
+        "{src} ! queue ! {} ! {} {}{parse} ! {} name=mux ! {sink}",
+        way.before, way.encoder, way.settings, way.mux
+    );
+    // Each source to the sound server's common shape, then (two) mixed.
+    const SHAPE: &str = "queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2";
+    match audio.map(|a| (&a.sources[..], a.encoder)) {
+        Some(([one], enc)) => d.push_str(&format!(" {one} name=snd0 ! {SHAPE} ! audioconvert ! {enc} ! mux.")),
+        Some(([a, b], enc)) => d.push_str(&format!(
+            " audiomixer name=mix ! audioconvert ! {enc} ! mux. \
+             {a} name=snd0 ! {SHAPE} ! mix. {b} name=snd1 ! {SHAPE} ! mix."
+        )),
+        _ => {}
+    }
+    d
 }
 
 /// The told messages, from any thread: one writer at a time.
@@ -229,11 +286,21 @@ struct Recording {
     frames: Frames,
     /// The newest picture's time.
     last: Option<u64>,
+    /// The sound's sources (snd0, snd1), ended with the pictures.
+    sound: Vec<P>,
 }
 
 /// Build a way's pipeline and set it going; None (and why) if it will not.
-fn build(gst: &Gst, more: &More, way: &Way, width: u32, height: u32, out: Option<c_int>) -> Result<(P, P), String> {
-    let desc = c(&description(way, width, height, out));
+fn build(
+    gst: &Gst,
+    more: &More,
+    way: &Way,
+    width: u32,
+    height: u32,
+    out: Option<c_int>,
+    audio: Option<&Audio>,
+) -> Result<(P, P), String> {
+    let desc = c(&description(way, width, height, out, audio));
     let mut err: *mut gst::GError = std::ptr::null_mut();
     // SAFETY: a C string and an error slot; the result is checked.
     let pipeline = unsafe { (more.gst_parse_launch)(desc.as_ptr(), &mut err) };
@@ -322,14 +389,11 @@ fn push(more: &More, src: P, data: *const u8, len: usize, ns: u64, slot: Option<
 
 /// Whether a way encodes two pictures of this size: listed is not enough.
 fn works(gst: &Gst, more: &More, way: &Way, width: u32, height: u32) -> bool {
-    // SAFETY: the factory's existence first (cheap), then a trial.
-    let name = c(&way.encoder);
-    let e = unsafe { (gst.core.gst_element_factory_make)(name.as_ptr(), std::ptr::null()) };
-    if e.is_null() {
+    // The factory's existence first (cheap), then a trial.
+    if !exists(gst, &way.encoder) {
         return false;
     }
-    unsafe { (gst.core.gst_object_unref)(e) };
-    let Ok((pipeline, src)) = build(gst, more, way, width, height, None) else { return false };
+    let Ok((pipeline, src)) = build(gst, more, way, width, height, None, None) else { return false };
     let black = vec![0u8; proto::slot_len(width, height)];
     let ok = push(more, src, black.as_ptr(), black.len(), 0, None)
         && push(more, src, black.as_ptr(), black.len(), 16_666_667, None)
@@ -345,6 +409,17 @@ fn works(gst: &Gst, more: &More, way: &Way, width: u32, height: u32) -> bool {
     ok
 }
 
+/// Whether GStreamer has an element by this name.
+fn exists(gst: &Gst, name: &str) -> bool {
+    let n = c(name);
+    // SAFETY: a C string; the element made is unreferenced at once.
+    let e = unsafe { (gst.core.gst_element_factory_make)(n.as_ptr(), std::ptr::null()) };
+    if !e.is_null() {
+        unsafe { (gst.core.gst_object_unref)(e) };
+    }
+    !e.is_null()
+}
+
 /// The first way that works for these formats and this size.
 fn choose(gst: &Gst, more: &More, formats: Formats, width: u32, height: u32) -> Option<Way> {
     ways(formats).into_iter().find(|w| works(gst, more, w, width, height))
@@ -357,6 +432,7 @@ impl Recording {
         width: u32,
         height: u32,
         formats: Formats,
+        sound: Sound,
     ) -> Result<(Recording, Way), String> {
         if width == 0 || height == 0 || width > 16384 || height > 16384 || width % 2 == 1 || height % 2 == 1 {
             return Err(format!("{width} x {height} pixels cannot be recorded"));
@@ -365,8 +441,40 @@ impl Recording {
             return Err("no H.264 encoder on this system (GStreamer's openh264 or x264, or a graphics chip's)".into());
         };
         let frames = Frames::map(width, height)?;
-        let (pipeline, src) = build(gst, more, &way, width, height, Some(FILE_FD))?;
-        Ok((Recording { gst, more, pipeline, src, frames, last: None }, way))
+        // With sound if it can be had; else the pictures alone, and the
+        // server told what was missing (it says so, and records on).
+        let sources = sound_sources(sound, std::env::var_os("VERGENCE_RECORD_TEST_SOUND").is_some());
+        let mut built = None;
+        if !sources.is_empty() {
+            let encoder = sound_encoders(way.extension).iter().copied().find(|e| exists(gst, e));
+            match encoder {
+                None => tell(Told::Missing("a sound encoder (GStreamer's fdk-aac, faac or Opus)".into())),
+                Some(encoder) => {
+                    let audio = Audio { sources: sources.clone(), encoder };
+                    match build(gst, more, &way, width, height, Some(FILE_FD), Some(&audio)) {
+                        Ok(b) => built = Some(b),
+                        Err(why) => tell(Told::Missing(format!("the sound ({why})"))),
+                    }
+                }
+            }
+        }
+        let with_sound = built.is_some();
+        let (pipeline, src) = match built {
+            Some(b) => b,
+            None => build(gst, more, &way, width, height, Some(FILE_FD), None)?,
+        };
+        let mut snd = Vec::new();
+        if with_sound {
+            for i in 0..sources.len() {
+                let name = c(&format!("snd{i}"));
+                // SAFETY: a live pipeline and a C string; kept until the end.
+                let e = unsafe { (gst.core.gst_bin_get_by_name)(pipeline, name.as_ptr()) };
+                if !e.is_null() {
+                    snd.push(e);
+                }
+            }
+        }
+        Ok((Recording { gst, more, pipeline, src, frames, last: None, sound: snd }, way))
     }
 
     fn frame(&mut self, slot: u8, ns: u64) -> Result<(), String> {
@@ -407,6 +515,11 @@ impl Recording {
         // SAFETY: a live appsrc, then its pipeline.
         if unsafe { (self.more.gst_app_src_end_of_stream)(self.src) } != gst::FLOW_OK {
             return Err("the stream could not be ended".into());
+        }
+        // The sound's sources end too (a live source runs until told).
+        for &s in &self.sound {
+            // SAFETY: a live element; send_event takes the event's reference.
+            unsafe { (self.more.gst_element_send_event)(s, (self.more.gst_event_new_eos)()) };
         }
         let r = wait_end(self.gst, self.more, self.pipeline, END_WAIT_NS);
         unsafe {
@@ -450,10 +563,7 @@ fn run(gst: &'static Gst, more: &'static More) -> Result<(), String> {
                 if recording.is_some() {
                     return Err("started twice".into());
                 }
-                if sound != proto::Sound::None {
-                    eprintln!("vergence-record: sound comes later; recording pictures alone");
-                }
-                let (r, way) = Recording::start(gst, more, width, height, formats)?;
+                let (r, way) = Recording::start(gst, more, width, height, formats, sound)?;
                 tell(Told::Ready {
                     encoder: way.encoder.clone(),
                     codec: way.codec.into(),
@@ -540,12 +650,34 @@ mod tests {
     #[test]
     fn the_pipeline_reads_the_servers_pictures_and_writes_the_given_file() {
         let w = &ways(Formats::Compatible)[0];
-        let d = description(w, 2560, 1600, Some(3));
+        let d = description(w, 2560, 1600, Some(3), None);
         assert!(d.starts_with("appsrc name=src"));
         assert!(d.contains("format=BGRx,width=2560,height=1600"), "XRGB8888 in memory is BGRx");
         assert!(d.contains("vah264lpenc qpi=24"));
-        assert!(d.ends_with("mp4mux ! fdsink name=sink fd=3"));
-        assert!(description(w, 64, 64, None).ends_with("fakesink name=sink"));
+        assert!(d.ends_with("mp4mux name=mux ! fdsink name=sink fd=3"));
+        assert!(description(w, 64, 64, None, None).ends_with("fakesink name=sink"));
+    }
+
+    #[test]
+    fn sound_comes_from_one_source_or_two_mixed_into_the_same_file() {
+        let w = &ways(Formats::Compatible)[0];
+        let one = Audio { sources: sound_sources(Sound::Computer, false), encoder: "fdkaacenc" };
+        let d = description(w, 640, 400, Some(3), Some(&one));
+        assert!(d.contains(" pulsesrc device=@DEFAULT_MONITOR@ name=snd0 ! queue ! audioconvert"));
+        assert!(d.ends_with("! fdkaacenc ! mux."));
+        assert!(!d.contains("audiomixer"));
+        let two = Audio { sources: sound_sources(Sound::Both, false), encoder: "opusenc" };
+        let d = description(w, 640, 400, Some(3), Some(&two));
+        assert!(d.contains("audiomixer name=mix ! audioconvert ! opusenc ! mux."));
+        assert!(d.contains("name=snd0 ! queue") && d.contains("pulsesrc name=snd1 ! queue"));
+        assert_eq!(d.matches("! mix.").count(), 2);
+        assert!(sound_sources(Sound::None, false).is_empty());
+        assert!(
+            sound_sources(Sound::Microphone, true)[0].starts_with("audiotestsrc"),
+            "tones, never a microphone, in tests"
+        );
+        assert_eq!(sound_encoders("webm"), ["opusenc"]);
+        assert_eq!(sound_encoders("mp4")[0], "fdkaacenc");
     }
 
     #[test]

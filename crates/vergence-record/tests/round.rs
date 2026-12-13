@@ -34,9 +34,9 @@ fn picture(w: u32, h: u32, at: u32) -> Vec<u8> {
     p
 }
 
-fn record(formats: Formats) -> Option<(Told, Told, Vec<u8>)> {
+fn record(formats: Formats, sound: Sound) -> Option<(Told, Told, Vec<u8>, Option<String>)> {
     let (w, h) = (640u32, 400u32);
-    let dir = std::env::temp_dir().join(format!("vergence-record-test-{}-{formats:?}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vergence-record-test-{}-{formats:?}-{sound:?}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("out.part");
@@ -50,6 +50,8 @@ fn record(formats: Formats) -> Option<(Told, Told, Vec<u8>)> {
     let (file_fd, mem_fd) = (file.as_raw_fd(), shared.as_raw_fd());
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_vergence-record"));
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+    // Tones for the sound, never this machine's microphone.
+    cmd.env("VERGENCE_RECORD_TEST_SOUND", "1");
     // SAFETY: only dup2 and fcntl between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
@@ -64,16 +66,21 @@ fn record(formats: Formats) -> Option<(Told, Told, Vec<u8>)> {
     let mut child = cmd.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut out = child.stdout.take().unwrap();
-    proto::write(&mut input, &Ask::Start { width: w, height: h, formats, sound: Sound::None }.encode()).unwrap();
-    let Some(ready) = told(&mut out) else {
-        let _ = child.wait();
-        panic!("the helper said nothing to Start");
+    proto::write(&mut input, &Ask::Start { width: w, height: h, formats, sound }.encode()).unwrap();
+    // Missing before Ready: a part the recording goes on without (the
+    // sound). Missing and the end: GStreamer itself is not here (skipped).
+    let mut missing = None;
+    let ready = loop {
+        match told(&mut out) {
+            Some(Told::Missing(why)) => missing = Some(why),
+            Some(t) => break t,
+            None => {
+                let _ = child.wait();
+                eprintln!("skipped: {missing:?}");
+                return None;
+            }
+        }
     };
-    if let Told::Missing(why) = &ready {
-        eprintln!("skipped: {why}");
-        let _ = child.wait();
-        return None;
-    }
     assert!(matches!(ready, Told::Ready { .. }), "{ready:?}");
     // Thirty pictures 1/60 s apart, a still second, ten more.
     let mut free = [true; proto::SLOTS as usize];
@@ -112,12 +119,12 @@ fn record(formats: Formats) -> Option<(Told, Told, Vec<u8>)> {
     } else {
         eprintln!("kept {}", path.display());
     }
-    Some((ready, done, bytes))
+    Some((ready, done, bytes, missing))
 }
 
 #[test]
 fn pictures_at_uneven_times_make_a_whole_file() {
-    let Some((ready, done, bytes)) = record(Formats::Compatible) else { return };
+    let Some((ready, done, bytes, _)) = record(Formats::Compatible, Sound::None) else { return };
     let Told::Ready { codec, extension, .. } = &ready else { unreachable!() };
     assert_eq!((codec.as_str(), extension.as_str()), ("H.264", "mp4"));
     assert_eq!(done, Told::Done { ns: 2_500_000_000, bytes: bytes.len() as u64 });
@@ -128,7 +135,7 @@ fn pictures_at_uneven_times_make_a_whole_file() {
 
 #[test]
 fn the_best_formats_make_a_file_of_what_they_chose() {
-    let Some((ready, done, bytes)) = record(Formats::Best) else { return };
+    let Some((ready, done, bytes, _)) = record(Formats::Best, Sound::None) else { return };
     let Told::Ready { extension, .. } = &ready else { unreachable!() };
     assert!(matches!(done, Told::Done { ns: 2_500_000_000, .. }));
     match extension.as_str() {
@@ -136,4 +143,17 @@ fn the_best_formats_make_a_file_of_what_they_chose() {
         "webm" => assert_eq!(&bytes[..4], [0x1a, 0x45, 0xdf, 0xa3], "Matroska's mark"),
         e => panic!("{e}"),
     }
+}
+
+#[test]
+fn both_sounds_are_mixed_into_the_file_beside_the_pictures() {
+    let Some((ready, done, bytes, missing)) = record(Formats::Compatible, Sound::Both) else { return };
+    assert_eq!(missing, None, "the sound was had");
+    assert!(matches!(ready, Told::Ready { .. }), "{ready:?}");
+    assert!(matches!(done, Told::Done { ns: 2_500_000_000, .. }));
+    assert!(bytes.windows(4).any(|w| w == b"avc1"), "the pictures' track");
+    assert!(
+        bytes.windows(4).any(|w| w == b"mp4a" || w == b"Opus"),
+        "a sound track (AAC, or Opus where no AAC encoder is installed)"
+    );
 }

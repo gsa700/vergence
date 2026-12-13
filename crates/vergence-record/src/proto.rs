@@ -3,7 +3,9 @@
 //! speaks). The server asks ([`Ask`], to the helper's standard input); the
 //! helper tells ([`Told`], on its standard output). Numbers in a body are
 //! little-endian; times are nanoseconds on the server's clock, counted from
-//! the recording's start.
+//! the moment the server reads [`Told::Ready`]: the helper's pipeline (and
+//! so its sound) starts just before it says Ready, which keeps the sound
+//! and the pictures in step.
 //!
 //! Descriptors given at the start:
 //!
@@ -80,8 +82,10 @@ pub enum Told {
     Taken { slot: u8 },
     /// The file is whole: its length in time and in bytes.
     Done { ns: u64, bytes: u64 },
-    /// Something the recording needed is not on this system: what, in
-    /// GStreamer's words ("pulsesrc").
+    /// Something is not on this system: what, in words. Before
+    /// [`Told::Ready`] it is a part the recording goes on without (the
+    /// sound: say so to the person); with no Ready after it, GStreamer
+    /// itself is missing and nothing can be recorded.
     Missing(String),
     /// It cannot record (or went wrong part way): why.
     Failed(String),

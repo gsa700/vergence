@@ -37,6 +37,8 @@ type PushBuffer = unsafe extern "C" fn(P, P) -> c_int;
 type EndOfStream = unsafe extern "C" fn(P) -> c_int;
 type TimedPopFiltered = unsafe extern "C" fn(P, u64, c_uint) -> P;
 type ParseLaunch = unsafe extern "C" fn(*const c_char, *mut *mut GError) -> P;
+type SendEvent = unsafe extern "C" fn(P, P) -> c_int;
+type NewEos = unsafe extern "C" fn() -> P;
 
 pub struct More {
     pub gst_buffer_new_wrapped_full: WrappedFull,
@@ -44,6 +46,8 @@ pub struct More {
     pub gst_app_src_end_of_stream: EndOfStream,
     pub gst_bus_timed_pop_filtered: TimedPopFiltered,
     pub gst_parse_launch: ParseLaunch,
+    pub gst_element_send_event: SendEvent,
+    pub gst_event_new_eos: NewEos,
 }
 
 // SAFETY: function pointers into libraries that stay loaded.
@@ -76,6 +80,8 @@ impl More {
             gst_app_src_end_of_stream: call!("gst_app_src_end_of_stream" as EndOfStream),
             gst_bus_timed_pop_filtered: call!("gst_bus_timed_pop_filtered" as TimedPopFiltered),
             gst_parse_launch: call!("gst_parse_launch" as ParseLaunch),
+            gst_element_send_event: call!("gst_element_send_event" as SendEvent),
+            gst_event_new_eos: call!("gst_event_new_eos" as NewEos),
         })
     }
 }
