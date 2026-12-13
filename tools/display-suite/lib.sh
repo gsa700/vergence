@@ -17,6 +17,9 @@ export VERGENCE_HEADLESS_DIR=$HEADLESS
 # at the machine would take every scenario's.
 export VERGENCE_TERM_KEEPER_TMPDIR=$HEADLESS/tmp
 mkdir -p "$VERGENCE_TERM_KEEPER_TMPDIR"
+# A recording's sound in a test session is the helper's tones, never a real
+# microphone or what the machine plays.
+export VERGENCE_RECORD_TEST_SOUND=1
 
 # Processes of this scenario's session alone, found as pgrep finds them
 # (spgrep -x name, spgrep -f pattern): another worker's session runs the

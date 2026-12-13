@@ -413,12 +413,21 @@ mod tests {
     #[test]
     fn the_bars_choices_are_read_back() {
         let c = parse_choices("mode = area\ntimer = 10\nto = clipboard\npointer = true\n");
-        assert_eq!(c, Choices { mode: Mode::Area, timer: 10, clip: true, pointer: true, shadow: true, place: None });
+        assert_eq!(c, Choices { mode: Mode::Area, timer: 10, clip: true, pointer: true, ..Choices::default() });
         assert_eq!(parse_choices("place = 120, 640\n").place, Some((120, 640)));
         assert_eq!(parse_choices("place = -5,x\n").place, None);
         assert_eq!(parse_choices("timer = 7\nmode = nonsense\n"), Choices::default());
         assert!(Choices::default().shadow, "a window with its shadow, as the Mac's");
         assert!(!parse_choices("shadow = false\n").shadow);
+        // A recording's mode and sound, read back as written.
+        use vergence_record::proto::Sound;
+        let r = parse_choices("mode = record-part\nsound = both\n");
+        assert_eq!((r.mode, r.sound), (Mode::RecordPart, Sound::Both));
+        assert_eq!(parse_choices("mode = record-screen\nsound = loud\n").sound, Sound::None);
+        assert_eq!(opener(std::path::Path::new("/v/Screen Recording.mp4")), "vergence-player");
+        assert_eq!(opener(std::path::Path::new("/v/a.WEBM")), "vergence-player");
+        assert_eq!(opener(std::path::Path::new("/p/Screenshot.png")), "vergence-closeup");
+        assert!(r.mode.records() && !Mode::Area.records());
     }
 
     #[test]
@@ -488,6 +497,9 @@ pub struct Pick {
     pub window: bool,
     /// Picking a color for a program (a click takes the pixel; portal_shot.rs).
     pub color: bool,
+    /// Choosing a part of the screen to record (Super+Shift+5's Record a
+    /// part): what it picks starts a recording, not a screenshot.
+    pub record: bool,
     /// Where the drag started, and where the pointer is.
     pub start: Option<smithay::utils::Point<f64, Logical>>,
     pub now: smithay::utils::Point<f64, Logical>,
@@ -520,7 +532,7 @@ impl Server {
         // this one: the person's own capture must not go to the program.
         self.portal_pick_cancelled();
         let now = self.pointer_location();
-        self.capture_pick = Some(Pick { clip, window, color, start: None, now, picture: None });
+        self.capture_pick = Some(Pick { clip, window, color, record: false, start: None, now, picture: None });
         self.redraw_all();
     }
 
@@ -624,8 +636,26 @@ impl Server {
             return;
         }
         let clip = p.clip;
+        let record = p.record;
         let alt = self.seat.get_keyboard().is_some_and(|k| k.modifier_state().alt);
         let w = self.capture_pick_window();
+        // Recording a window: the part of the screen where it is now, its
+        // title bar too (it is not followed as it moves).
+        if record {
+            let c = self.capture_bar.as_ref().map_or_else(saved_choices, |b| b.choices);
+            self.capture_pick = None;
+            self.bar_done();
+            self.redraw_all();
+            if let Some(w) = w
+                && let Some(g) = self.space.element_geometry(&w)
+            {
+                let bar = if w.native().is_some_and(|n| n.inset() > 0) { 0 } else { self.bar_h(&w) };
+                let r: Rectangle<i32, Logical> =
+                    Rectangle::new((g.loc.x, g.loc.y - bar).into(), (g.size.w, g.size.h + bar).into());
+                self.bar_record(c, crate::recording::What::Area { x: r.loc.x, y: r.loc.y, w: r.size.w, h: r.size.h });
+            }
+            return;
+        }
         // The bar's choice (else the one kept), Alt the other way.
         let shadow = self.capture_bar.as_ref().map_or_else(|| saved_choices().shadow, |b| b.choices.shadow) != alt;
         self.capture_pick = None;
@@ -651,10 +681,18 @@ impl Server {
         let Some(p) = self.capture_pick.as_ref() else { return };
         let Some(start) = p.start else { return };
         let clip = p.clip;
+        let record = p.record;
+        let c = self.capture_bar.as_ref().map_or_else(saved_choices, |b| b.choices);
         self.capture_pick = None;
         self.bar_done();
         self.redraw_all();
         let r = drag_rect(start, pos);
+        if record {
+            if r.size.w >= 3 && r.size.h >= 3 {
+                self.bar_record(c, crate::recording::What::Area { x: r.loc.x, y: r.loc.y, w: r.size.w, h: r.size.h });
+            }
+            return;
+        }
         // A click without a drag takes nothing (as the Mac); a program that
         // asked hears it was cancelled.
         if r.size.w >= 3 && r.size.h >= 3 {
@@ -910,6 +948,15 @@ fn drag_rect(
 // Disturb and the cards' settings don't touch it. The next capture's
 // thumbnail takes its place.
 
+/// What opens a capture's file from its thumbnail: a recording (MP4,
+/// WebM) the Media Player, a picture Close-Up.
+pub fn opener(path: &std::path::Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("mp4" | "webm") => "vergence-player",
+        _ => "vergence-closeup",
+    }
+}
+
 /// A path as a file:// link, every byte but the unreserved ones and '/'
 /// escaped (a screenshot's name has spaces).
 pub fn file_link(p: &std::path::Path) -> String {
@@ -1112,7 +1159,8 @@ impl Server {
         }
     }
 
-    /// Let go without a drag: a click opens it in Close-Up.
+    /// Let go without a drag: a click opens it, a picture in Close-Up, a
+    /// recording in the Media Player.
     pub fn shot_release(&mut self, pos: smithay::utils::Point<f64, Logical>) {
         let Some(s) = self.capture_shot.as_mut() else { return };
         let Some(from) = s.press.take() else { return };
@@ -1122,8 +1170,9 @@ impl Server {
         let Some(path) = s.path.clone() else { return };
         self.capture_shot = None;
         self.redraw_all();
-        if let Err(e) = crate::spawn(std::process::Command::new("vergence-closeup").arg(&path)) {
-            tracing::warn!("screenshot: Close-Up did not start: {e}");
+        let app = opener(&path);
+        if let Err(e) = crate::spawn(std::process::Command::new(app).arg(&path)) {
+            tracing::warn!("screenshot: {app} did not start: {e}");
         }
     }
 
@@ -1170,7 +1219,20 @@ pub enum Mode {
     Screens,
     Window,
     Area,
+    /// Recording (recording milestone 1): the bar's screen, or a part of
+    /// it chosen as Area's (Space: a window's place).
+    RecordScreen,
+    RecordPart,
 }
+
+impl Mode {
+    pub fn records(self) -> bool {
+        matches!(self, Mode::RecordScreen | Mode::RecordPart)
+    }
+}
+
+/// The modes in the bar's order (the arrows step through them).
+const MODES: [Mode; 6] = [Mode::Screen, Mode::Screens, Mode::Window, Mode::Area, Mode::RecordScreen, Mode::RecordPart];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Btn {
@@ -1179,8 +1241,12 @@ enum Btn {
     Dest,
     Pointer,
     Shadow,
+    /// The sound recorded with the pictures (in place of Dest).
+    Sound,
     Capture,
     Close,
+    /// While recording, the bar's one choice.
+    Stop,
 }
 
 /// The bar's choices, kept between uses.
@@ -1194,6 +1260,8 @@ pub struct Choices {
     /// A window taken with its soft shadow around it (Alt+click: the other
     /// way, for that one).
     pub shadow: bool,
+    /// What sound a recording takes (none by default).
+    pub sound: vergence_record::proto::Sound,
     /// Where the bar was dragged to, from its screen's corner (points);
     /// None: centered above the dock. The bar moves by dragging, like a
     /// window (screenshots milestone 1).
@@ -1202,7 +1270,15 @@ pub struct Choices {
 
 impl Default for Choices {
     fn default() -> Self {
-        Choices { mode: Mode::Screen, timer: 0, clip: false, pointer: false, shadow: true, place: None }
+        Choices {
+            mode: Mode::Screen,
+            timer: 0,
+            clip: false,
+            pointer: false,
+            shadow: true,
+            sound: vergence_record::proto::Sound::None,
+            place: None,
+        }
     }
 }
 
@@ -1228,6 +1304,17 @@ pub fn parse_choices(text: &str) -> Choices {
             ("mode", "screens") => c.mode = Mode::Screens,
             ("mode", "window") => c.mode = Mode::Window,
             ("mode", "area") => c.mode = Mode::Area,
+            ("mode", "record-screen") => c.mode = Mode::RecordScreen,
+            ("mode", "record-part") => c.mode = Mode::RecordPart,
+            ("sound", t) => {
+                use vergence_record::proto::Sound;
+                c.sound = match t {
+                    "computer" => Sound::Computer,
+                    "microphone" => Sound::Microphone,
+                    "both" => Sound::Both,
+                    _ => Sound::None,
+                }
+            }
             ("timer", t) => {
                 c.timer = match t.parse::<u8>() {
                     Ok(5) => 5,
@@ -1263,9 +1350,17 @@ fn write_choices(c: &Choices) {
         Mode::Screens => "screens",
         Mode::Window => "window",
         Mode::Area => "area",
+        Mode::RecordScreen => "record-screen",
+        Mode::RecordPart => "record-part",
+    };
+    let sound = match c.sound {
+        vergence_record::proto::Sound::None => "none",
+        vergence_record::proto::Sound::Computer => "computer",
+        vergence_record::proto::Sound::Microphone => "microphone",
+        vergence_record::proto::Sound::Both => "both",
     };
     let mut text = format!(
-        "mode = {mode}\ntimer = {}\nto = {}\npointer = {}\nshadow = {}\n",
+        "mode = {mode}\ntimer = {}\nto = {}\npointer = {}\nshadow = {}\nsound = {sound}\n",
         c.timer,
         if c.clip { "clipboard" } else { "file" },
         c.pointer,
@@ -1297,6 +1392,8 @@ pub struct Bar {
     /// whole, with no picking; the person's own mode, kept as theirs.
     pub window: Option<Win>,
     kept_mode: Option<Mode>,
+    /// Opened while recording: it offers Stop alone.
+    pub stop_only: bool,
 }
 
 /// The bar's choices as kept: an app's opening does not change the mode
@@ -1315,12 +1412,37 @@ const HINT: &str =
     "Super+Shift+3 the screen  \u{00b7}  Super+Shift+4 an area (Space: a window)  \u{00b7}  add Ctrl for the clipboard";
 const BAR_PAD: i32 = 6;
 
+/// The line of keys under the bar, for what it is doing.
+fn bar_hint(b: &Bar) -> &'static str {
+    if b.stop_only {
+        "Enter: Stop  \u{00b7}  Escape: go on"
+    } else if b.choices.mode == Mode::RecordPart {
+        "Drag out the part to record (Space: a window's place)  \u{00b7}  the dock's tile stops it"
+    } else if b.choices.mode.records() {
+        "Record starts it  \u{00b7}  the dock's tile or Super+Shift+5 stops it"
+    } else {
+        HINT
+    }
+}
+
 fn label(b: Btn, c: &Choices, secs_left: Option<u64>) -> String {
     match b {
         Btn::Mode(Mode::Screen) => "Screen".into(),
         Btn::Mode(Mode::Screens) => "All screens".into(),
         Btn::Mode(Mode::Window) => "Window".into(),
         Btn::Mode(Mode::Area) => "Area".into(),
+        Btn::Mode(Mode::RecordScreen) => "Record screen".into(),
+        Btn::Mode(Mode::RecordPart) => "Record part".into(),
+        Btn::Sound => {
+            use vergence_record::proto::Sound;
+            match c.sound {
+                Sound::None => "No sound".into(),
+                Sound::Computer => "Computer sound".into(),
+                Sound::Microphone => "Microphone".into(),
+                Sound::Both => "Computer + mic".into(),
+            }
+        }
+        Btn::Stop => "Stop recording".into(),
         Btn::Timer => match c.timer {
             0 => "No timer".into(),
             t => format!("{t} s timer"),
@@ -1348,6 +1470,7 @@ fn label(b: Btn, c: &Choices, secs_left: Option<u64>) -> String {
         }
         Btn::Capture => match secs_left {
             Some(s) => format!("{s}\u{2026}"),
+            None if c.mode.records() => "Record".into(),
             None => "Capture".into(),
         },
         Btn::Close => "\u{2715}".into(),
@@ -1380,6 +1503,7 @@ impl Server {
             picture: None,
             window: None,
             kept_mode: None,
+            stop_only: self.recording_now(),
         });
         self.bar_layout();
         self.bar_arm();
@@ -1391,6 +1515,9 @@ impl Server {
     /// a camera: a click takes it); Capture or Enter take the app's own
     /// window `w`; the other modes a click away.
     pub fn bar_open_for(&mut self, w: Win) {
+        if self.recording_now() {
+            return self.bar_open(false);
+        }
         self.bar_open(false);
         if let Some(b) = self.capture_bar.as_mut() {
             b.kept_mode = Some(b.choices.mode);
@@ -1409,16 +1536,21 @@ impl Server {
     fn bar_arm(&mut self) {
         let Some(b) = self.capture_bar.as_ref() else { return };
         let c = b.choices;
+        if b.stop_only {
+            self.capture_pick = None;
+            return;
+        }
         self.capture_pick = match c.mode {
-            Mode::Window | Mode::Area => Some(Pick {
+            Mode::Window | Mode::Area | Mode::RecordPart => Some(Pick {
                 clip: c.clip,
                 window: c.mode == Mode::Window,
                 color: false,
+                record: c.mode == Mode::RecordPart,
                 start: None,
                 now: self.pointer_location(),
                 picture: None,
             }),
-            Mode::Screen | Mode::Screens => None,
+            Mode::Screen | Mode::Screens | Mode::RecordScreen => None,
         };
     }
 
@@ -1456,6 +1588,14 @@ impl Server {
                 "Capture",
                 "10\u{2026}",
                 "\u{2715}",
+                "Record screen",
+                "Record part",
+                "No sound",
+                "Computer sound",
+                "Microphone",
+                "Computer + mic",
+                "Record",
+                "Stop recording",
             ];
             all.iter()
                 .map(|t| (t.to_string(), face.map_or(t.chars().count() as f32 * 7.5, |f| fonts.layout(f, 13.0, t).1)))
@@ -1464,18 +1604,22 @@ impl Server {
         let width = |s: &str| measured.get(s).copied().unwrap_or(s.chars().count() as f32 * 7.5);
         let Some(bar) = self.capture_bar.as_ref() else { return };
         let c = bar.choices;
-        let order = [
-            Btn::Close,
-            Btn::Mode(Mode::Screen),
-            Btn::Mode(Mode::Screens),
-            Btn::Mode(Mode::Window),
-            Btn::Mode(Mode::Area),
-            Btn::Timer,
-            Btn::Dest,
-            Btn::Pointer,
-            Btn::Shadow,
-            Btn::Capture,
-        ];
+        // The modes, then the options (a recording's in place of a
+        // screenshot's: sound for where it goes, no shadow), then Capture;
+        // while recording, Stop alone.
+        let order: Vec<Btn> = if bar.stop_only {
+            vec![Btn::Close, Btn::Stop]
+        } else {
+            let mut o = vec![Btn::Close];
+            o.extend(MODES.iter().map(|&m| Btn::Mode(m)));
+            if c.mode.records() {
+                o.extend([Btn::Timer, Btn::Sound, Btn::Pointer]);
+            } else {
+                o.extend([Btn::Timer, Btn::Dest, Btn::Pointer, Btn::Shadow]);
+            }
+            o.push(Btn::Capture);
+            o
+        };
         // The widest each button's labels get, so it doesn't jump as they change.
         let widest = |b: Btn| -> i32 {
             let all: Vec<Choices> = match b {
@@ -1483,13 +1627,32 @@ impl Server {
                 Btn::Dest => [false, true].iter().map(|&k| Choices { clip: k, ..c }).collect(),
                 Btn::Pointer => [false, true].iter().map(|&k| Choices { pointer: k, ..c }).collect(),
                 Btn::Shadow => [false, true].iter().map(|&k| Choices { shadow: k, ..c }).collect(),
+                Btn::Sound => {
+                    use vergence_record::proto::Sound;
+                    [Sound::None, Sound::Computer, Sound::Microphone, Sound::Both]
+                        .iter()
+                        .map(|&s| Choices { sound: s, ..c })
+                        .collect()
+                }
+                // Capture reads Record in a recording's modes.
+                Btn::Capture => vec![Choices { mode: Mode::Screen, ..c }, Choices { mode: Mode::RecordScreen, ..c }],
                 _ => vec![c],
             };
             all.iter().map(|x| width(&label(b, x, None)).ceil() as i32).max().unwrap_or(20) + 24
         };
         let ws: Vec<i32> = order.iter().map(|&b| widest(b)).collect();
-        // The buttons, the pads between and around them, the three gaps.
-        let total: i32 = GRIP_W + ws.iter().sum::<i32>() + BAR_PAD * (order.len() as i32 + 1) + 3 * 12;
+        // A gap before the screenshots' modes, a recording's, the options and Capture.
+        let gap_before = |i: usize, b: Btn| -> bool {
+            i > 0
+                && (b == Btn::Mode(Mode::Screen)
+                    || b == Btn::Mode(Mode::RecordScreen)
+                    || b == Btn::Timer
+                    || b == Btn::Capture
+                    || b == Btn::Stop)
+        };
+        let gaps = order.iter().enumerate().filter(|&(i, &b)| gap_before(i, b)).count() as i32;
+        // The buttons, the pads between and around them, the gaps.
+        let total: i32 = GRIP_W + ws.iter().sum::<i32>() + BAR_PAD * (order.len() as i32 + 1) + gaps * 12;
         let screen = bar.screen;
         let place = bar.choices.place;
         let area = self.work_area(screen);
@@ -1513,8 +1676,7 @@ impl Server {
         let mut bx = x + GRIP_W + BAR_PAD;
         let mut buttons = Vec::new();
         for (i, (&b, &w)) in order.iter().zip(&ws).enumerate() {
-            // A gap between the modes, the options and Capture.
-            if i == 1 || i == 5 || i == 8 {
+            if gap_before(i, b) {
                 bx += 12;
             }
             buttons.push((b, Rectangle::new((bx, y + BAR_PAD).into(), (w, BAR_H - 2 * BAR_PAD).into())));
@@ -1602,8 +1764,22 @@ impl Server {
             Btn::Dest => c.clip = !c.clip,
             Btn::Pointer => c.pointer = !c.pointer,
             Btn::Shadow => c.shadow = !c.shadow,
+            Btn::Sound => {
+                use vergence_record::proto::Sound;
+                c.sound = match c.sound {
+                    Sound::None => Sound::Computer,
+                    Sound::Computer => Sound::Microphone,
+                    Sound::Microphone => Sound::Both,
+                    Sound::Both => Sound::None,
+                }
+            }
             Btn::Capture => return self.bar_capture(),
             Btn::Close => return self.bar_close(),
+            Btn::Stop => {
+                self.bar_close();
+                self.record_stop(None);
+                return;
+            }
         }
         b.picture = None;
         self.bar_layout();
@@ -1624,16 +1800,29 @@ impl Server {
             }
             return;
         }
-        let modes = [Mode::Screen, Mode::Screens, Mode::Window, Mode::Area];
-        let i = modes.iter().position(|m| *m == b.choices.mode).unwrap_or(0);
+        if b.stop_only {
+            match sym {
+                k::KEY_Escape => self.bar_close(),
+                k::KEY_Return | k::KEY_KP_Enter => {
+                    self.bar_close();
+                    self.record_stop(None);
+                }
+                _ => {}
+            }
+            return;
+        }
+        let n = MODES.len();
+        let i = MODES.iter().position(|m| *m == b.choices.mode).unwrap_or(0);
         match sym {
             k::KEY_Escape => return self.bar_close(),
             k::KEY_Return | k::KEY_KP_Enter => return self.bar_capture(),
-            k::KEY_Left => b.choices.mode = modes[(i + 3) % 4],
-            k::KEY_Right => b.choices.mode = modes[(i + 1) % 4],
+            k::KEY_Left => b.choices.mode = MODES[(i + n - 1) % n],
+            k::KEY_Right => b.choices.mode = MODES[(i + 1) % n],
             _ => return,
         }
         b.picture = None;
+        // A recording's options differ: laid out again.
+        self.bar_layout();
         self.bar_arm();
         self.redraw_all();
     }
@@ -1642,6 +1831,7 @@ impl Server {
     fn bar_capture(&mut self) {
         let Some(b) = self.capture_bar.as_ref() else { return };
         let c = b.choices;
+        let screen = b.screen;
         write_choices(&kept(b));
         // An app's own window, chosen by the app: taken at once, whole.
         if c.mode == Mode::Window
@@ -1674,8 +1864,8 @@ impl Server {
                     }
                 }
             }
-            Mode::Area => self.bar_arm(),
-            Mode::Screen | Mode::Screens if c.timer > 0 => {
+            Mode::Area | Mode::RecordPart => self.bar_arm(),
+            Mode::Screen | Mode::Screens | Mode::RecordScreen if c.timer > 0 => {
                 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
                 let at = std::time::Instant::now() + std::time::Duration::from_secs(c.timer as u64);
                 if let Some(b) = self.capture_bar.as_mut() {
@@ -1692,7 +1882,7 @@ impl Server {
                         }
                         if std::time::Instant::now() >= at {
                             st.capture_bar = None;
-                            st.bar_shoot(c);
+                            st.bar_shoot(c, screen);
                             return TimeoutAction::Drop;
                         }
                         b.picture = None;
@@ -1703,12 +1893,23 @@ impl Server {
             }
             _ => {
                 self.capture_bar = None;
-                self.bar_shoot(c);
+                self.bar_shoot(c, screen);
             }
         }
     }
 
-    fn bar_shoot(&mut self, c: Choices) {
+    /// The bar's choice taken (after its timer): `screen` is the bar's.
+    fn bar_shoot(&mut self, c: Choices, screen: Rectangle<i32, Logical>) {
+        if c.mode == Mode::RecordScreen {
+            // The bar's screen, by its connector.
+            let name = self.space.outputs().find(|o| self.space.output_geometry(o) == Some(screen)).map(|o| o.name());
+            match name {
+                Some(n) => self.bar_record(c, crate::recording::What::Screen(n)),
+                None => tracing::info!("recording: the bar's screen went away"),
+            }
+            self.redraw_all();
+            return;
+        }
         let what = if c.mode == Mode::Screens { What::Screens } else { What::Screen(None) };
         let req = Request {
             what,
@@ -1718,6 +1919,17 @@ impl Server {
         };
         if let Err(e) = self.capture_ask(req) {
             tracing::info!("screenshot: {e}");
+        }
+        self.redraw_all();
+    }
+
+    /// A recording started with the bar's choices; why not, in a notification.
+    fn bar_record(&mut self, c: Choices, what: crate::recording::What) {
+        // Settings > Screen Capture's format.
+        let formats = crate::recording::config().formats;
+        if let Err(e) = self.record_start(what, formats, c.sound, c.pointer) {
+            tracing::info!("recording: {e}");
+            self.record_notice("Recording did not start", format!("The screen could not be recorded: {e}."));
         }
         self.redraw_all();
     }
@@ -1785,15 +1997,11 @@ impl Server {
                     r.size.h as f32,
                 );
                 let chosen = matches!(btn, Btn::Mode(m) if *m == b.choices.mode);
-                let (bg, fg) = if *btn == Btn::Capture || chosen {
+                let main = matches!(btn, Btn::Capture | Btn::Stop);
+                let (bg, fg) = if main || chosen {
                     (
-                        Some(vergence_scene::Color::rgba(
-                            accent.r,
-                            accent.g,
-                            accent.b,
-                            if *btn == Btn::Capture { 255 } else { 90 },
-                        )),
-                        if *btn == Btn::Capture { vergence_scene::Color::rgb(255, 255, 255) } else { ink },
+                        Some(vergence_scene::Color::rgba(accent.r, accent.g, accent.b, if main { 255 } else { 90 })),
+                        if main { vergence_scene::Color::rgb(255, 255, 255) } else { ink },
                     )
                 } else if b.hover == Some(*btn) {
                     (Some(vergence_scene::Color::rgba(128, 128, 128, 50)), ink)
@@ -1818,7 +2026,8 @@ impl Server {
             // The keys, so the bar teaches them, on a pill under it.
             if let Some(face) = face {
                 let size = 12.0;
-                let (_, tw) = fonts.layout(face, size, HINT);
+                let hint = bar_hint(b);
+                let (_, tw) = fonts.layout(face, size, hint);
                 let m = fonts.metrics(face, size);
                 let (pw, ph) = ((tw + 20.0).min(rw), m.ascent + m.descent + 8.0);
                 let pill = vergence_scene::Rect::new(((rw - pw) / 2.0).round(), rh + 6.0, pw, ph);
@@ -1830,7 +2039,7 @@ impl Server {
                     size,
                     vergence_scene::Color::rgba(s.menu_ink.0, s.menu_ink.1, s.menu_ink.2, 200),
                     vergence_scene::Point::new(pill.x + 10.0, (pill.y + 4.0 + m.ascent).round()),
-                    HINT,
+                    hint,
                 );
             }
             let pic = vergence_render::Cpu::new()

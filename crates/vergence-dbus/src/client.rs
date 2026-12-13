@@ -73,15 +73,22 @@ impl Client {
             .ok_or_else(|| other(format!("a session bus address not understood: {address}")))?
         {
             Address::Path(p) => Client::connect(&p),
-            Address::Abstract(name) => Client::over(connect_abstract(&name)?),
+            Address::Abstract(name) => Client::over(connect_abstract(&name)?, false),
         }
     }
 
     pub fn connect(path: &std::path::Path) -> io::Result<Client> {
-        Client::over(UnixStream::connect(path)?)
+        Client::over(UnixStream::connect(path)?, false)
     }
 
-    fn over(mut sock: UnixStream) -> io::Result<Client> {
+    /// As [`Client::connect`], agreeing to file descriptors (a reply may
+    /// say it carries one, as OpenPipeWireRemote's does). This client reads
+    /// none: one sent is closed by the kernel as it arrives.
+    pub fn connect_fds(path: &std::path::Path) -> io::Result<Client> {
+        Client::over(UnixStream::connect(path)?, true)
+    }
+
+    fn over(mut sock: UnixStream, fds: bool) -> io::Result<Client> {
         sock.set_read_timeout(Some(Duration::from_secs(5)))?;
         // SAFETY: getuid cannot fail and touches no memory of ours.
         let uid = unsafe { getuid() };
@@ -98,6 +105,19 @@ impl Client {
         }
         if !line.starts_with(b"OK ") {
             return Err(other(format!("the bus refused: {}", String::from_utf8_lossy(&line).trim())));
+        }
+        if fds {
+            sock.write_all(b"NEGOTIATE_UNIX_FD\r\n")?;
+            let mut line = Vec::new();
+            while !line.ends_with(b"\r\n") {
+                if sock.read(&mut byte)? == 0 || line.len() > 512 {
+                    return Err(other("the bus closed during authentication"));
+                }
+                line.push(byte[0]);
+            }
+            if !line.starts_with(b"AGREE_UNIX_FD") {
+                return Err(other("the bus does not pass file descriptors"));
+            }
         }
         sock.write_all(b"BEGIN\r\n")?;
         let mut c = Client {

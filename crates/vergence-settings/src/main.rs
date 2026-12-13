@@ -397,6 +397,9 @@ struct App {
     shell: shell::ShellState,
     /// The programs allowed to take screenshots (shots.rs), read when the page opens.
     shot_grants: Vec<(String, String)>,
+    /// What a recording's formats become here (shots.rs): None until the
+    /// helper has said; Some(None) if it found no encoder.
+    record_which: Option<Option<(String, String)>>,
     /// What vdm said about logging in (the Login page), or why it could not be asked.
     login: Result<lockscreen::LoginState, String>,
     /// Every applet the desktop has seen: tile id, name, who supplies it
@@ -567,6 +570,7 @@ impl App {
             notify_apps: Vec::new(),
             shell: shell::ShellState::default(),
             shot_grants: Vec::new(),
+            record_which: None,
             login: Err(String::new()),
             applets: Vec::new(),
             mode_pending: None,
@@ -900,6 +904,7 @@ impl App {
         }
         if p == Page::Screenshots {
             self.shot_grants = shots::read_grants();
+            shots::fetch_which(self.mail.clone());
         }
         if p == Page::Dock {
             self.applets = read_applets();
@@ -1148,7 +1153,7 @@ impl Program for App {
             Page::Energy => "Energy".into(),
             Page::Notifications => "Notifications".into(),
             Page::Shell => "Shell".into(),
-            Page::Screenshots => "Screenshots".into(),
+            Page::Screenshots => "Screen Capture".into(),
             Page::DateTime => "Date & Time".into(),
             Page::LockScreen => "Lock Screen".into(),
             Page::Session => "Session".into(),

@@ -170,6 +170,10 @@ pub struct Server {
     /// The session bus (bus.rs).
     pub bus: crate::bus::Bus,
     pub remote: crate::remote::Remotes,
+    /// A screen recording, while one runs (recording.rs).
+    pub recording: crate::recording::Recording,
+    /// Programs sharing a screen through the portal (screencast.rs).
+    pub casts: crate::screencast::Casts,
     /// The D-Bus edge (dbus.rs).
     pub dbus: crate::dbus::DBus,
     /// MPRIS players on the session bus, and the one Now Playing (nowplaying.rs).
@@ -408,6 +412,8 @@ impl Server {
             control_owned: false,
             bus: Default::default(),
             remote: Default::default(),
+            recording: Default::default(),
+            casts: Default::default(),
             dbus: Default::default(),
             nowplaying: Default::default(),
             brightness: Default::default(),

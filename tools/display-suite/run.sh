@@ -34,6 +34,10 @@ CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$R
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-widgets --example vparts || exit 2
 # The toolkit's part chooser by itself (134-part-chooser).
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-widgets --example vchooser || exit 2
+# A program sharing the screen through the portal, and a PipeWire video
+# reader (146-screencast).
+CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-dbus --example portal-cast || exit 2
+CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-screencast --example pw-watch || exit 2
 # Every program of the workspace, not a list: a headless session runs
 # programs from here first on its PATH, and one left out stays as old as its
 # last build (the terminal, two days and five bus versions behind, opened over

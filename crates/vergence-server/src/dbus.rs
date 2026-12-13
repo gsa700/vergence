@@ -62,6 +62,7 @@ const E_MATCH_INVALID: &str = "org.freedesktop.DBus.Error.MatchRuleInvalid";
 const E_MATCH_NOT_FOUND: &str = "org.freedesktop.DBus.Error.MatchRuleNotFound";
 const E_ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 const E_LIMITS: &str = "org.freedesktop.DBus.Error.LimitsExceeded";
+const E_FAILED: &str = "org.freedesktop.DBus.Error.Failed";
 
 /// The services the edge provides itself, as the pseudo-connection 0.
 const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
@@ -122,6 +123,11 @@ struct Conn {
     unix_fds: bool,
     /// Descriptors received, not yet taken by a message (in order).
     fds_in: VecDeque<std::os::fd::OwnedFd>,
+    /// Descriptors to send, each with the byte (counted from the
+    /// connection's first) its message starts at: sent with that byte.
+    fds_out: VecDeque<(u64, std::os::fd::OwnedFd)>,
+    /// Bytes written so far.
+    sent: u64,
 }
 
 /// The most descriptors one connection may have waiting, and one message
@@ -291,6 +297,8 @@ impl Server {
                 closing: false,
                 unix_fds: false,
                 fds_in: VecDeque::new(),
+                fds_out: VecDeque::new(),
+                sent: 0,
             },
         );
     }
@@ -618,6 +626,24 @@ impl Server {
         self.dbus_send_raw(to, &bytes);
     }
 
+    /// A reply that carries a descriptor (its one 'h' argument is index 0);
+    /// an error instead to a connection that did not agree to them.
+    pub(crate) fn dbus_reply_fd(&mut self, to: u32, call: &Message, args: &[Value], fd: std::os::fd::OwnedFd) {
+        let Some(c) = self.dbus.conns.get(&to) else { return };
+        if !c.unix_fds {
+            let e = Message::error(call, EDGE_UNIQUE, E_FAILED, "this connection does not take file descriptors");
+            return self.dbus_reply(to, e);
+        }
+        let mut m = Message::method_return(call, EDGE_UNIQUE, args);
+        m.unix_fds = 1;
+        m.serial = self.dbus_next_serial();
+        let bytes = m.serialize();
+        let Some(c) = self.dbus.conns.get_mut(&to) else { return };
+        let at = c.sent + c.outbox.len() as u64;
+        c.fds_out.push_back((at, fd));
+        self.dbus_send_raw(to, &bytes);
+    }
+
     fn dbus_deliver(&mut self, to: u32, m: &Message) {
         let bytes = m.serialize();
         self.dbus_send_raw(to, &bytes);
@@ -879,10 +905,21 @@ impl Server {
     fn dbus_flush(&mut self, id: u32) -> bool {
         let Some(c) = self.dbus.conns.get_mut(&id) else { return true };
         while !c.outbox.is_empty() {
-            match (&c.stream).write(&c.outbox) {
+            // Up to the next descriptor's message; from it, with it.
+            let next = c.fds_out.front().map(|(at, _)| *at);
+            let written = match next {
+                Some(at) if at == c.sent => send_with_fd(&c.stream, &c.outbox, &c.fds_out[0].1),
+                Some(at) => (&c.stream).write(&c.outbox[..((at - c.sent) as usize).min(c.outbox.len())]),
+                None => (&c.stream).write(&c.outbox),
+            };
+            match written {
                 Ok(0) => break,
                 Ok(n) => {
+                    if next == Some(c.sent) {
+                        c.fds_out.pop_front();
+                    }
                     c.outbox.drain(..n);
+                    c.sent += n as u64;
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
@@ -922,6 +959,7 @@ impl Server {
     /// The connection is gone: release its names, tell the others.
     fn dbus_forget(&mut self, id: u32) {
         self.portal_shots_forget(id);
+        self.screencast_forget(id);
         let Some(c) = self.dbus.conns.get(&id) else { return };
         let unique = c.unique.clone();
         let program = c.program.clone();
@@ -996,6 +1034,13 @@ impl Server {
                 self.portal_close(m.path.as_deref().unwrap_or_default());
                 ok(&[])
             }
+            // A screen sharing Session object (screencast.rs): the program ends it.
+            (crate::screencast::SESSION, "Close")
+                if m.path.as_deref().is_some_and(|p| p.starts_with(crate::screencast::SESSION_PREFIX)) =>
+            {
+                self.portal_cast_close(id, m.path.as_deref().unwrap_or_default());
+                ok(&[])
+            }
             (_, _) if !on_portal => err(E_UNKNOWN_METHOD, "no such object"),
             // Passed on to RealtimeKit, answered when it replies (portal_realtime.rs).
             (crate::portal_realtime::REALTIME, _) => return self.portal_realtime(id, m),
@@ -1018,6 +1063,23 @@ impl Server {
                     Err(e) => err("org.freedesktop.portal.Error.Failed", &e),
                 }
             }
+            (crate::screencast::SCREENCAST, "CreateSession" | "SelectSources" | "Start") => {
+                let unique = self.dbus.conns.get(&id).and_then(|c| c.unique.clone()).unwrap_or_default();
+                let r = match member {
+                    "CreateSession" => self.portal_cast_create(id, &unique, &args),
+                    "SelectSources" => self.portal_cast_select(id, &unique, &args),
+                    _ => self.portal_cast_start(id, &unique, &args),
+                };
+                match r {
+                    Ok(handle) => ok(&[Value::Path(handle)]),
+                    Err(e) => err("org.freedesktop.portal.Error.Failed", &e),
+                }
+            }
+            // The answer carries a descriptor: sent here, not below.
+            (crate::screencast::SCREENCAST, "OpenPipeWireRemote") => match self.portal_cast_remote(id, &args) {
+                Ok(fd) => return self.dbus_reply_fd(id, m, &[Value::Fd(0)], fd),
+                Err(e) => err("org.freedesktop.portal.Error.Failed", &e),
+            },
             (crate::portal::OPEN_URI, "OpenURI") => {
                 let unique = self.dbus.conns.get(&id).and_then(|c| c.unique.clone()).unwrap_or_default();
                 match self.portal_open_uri(id, &unique, &args) {
@@ -1074,6 +1136,12 @@ impl Server {
                 (Some(crate::portal_shot::SCREENSHOT), Some("version")) => {
                     ok(&[Value::Variant(Box::new(Value::U32(2)))])
                 }
+                (Some(crate::screencast::SCREENCAST), Some(name)) => {
+                    match crate::screencast::properties().into_iter().find(|(n, _)| *n == name) {
+                        Some((_, v)) => ok(&[Value::Variant(Box::new(v))]),
+                        None => err(E_INVALID_ARGS, "no such property"),
+                    }
+                }
                 _ => err(E_INVALID_ARGS, "no such interface or property"),
             },
             ("org.freedesktop.DBus.Properties", "GetAll") => match s(0).as_deref() {
@@ -1084,6 +1152,10 @@ impl Server {
                 Some(crate::portal_shot::SCREENSHOT) => {
                     ok(&[Value::Array("{sv}".into(), vec![entry("version", Value::U32(2))])])
                 }
+                Some(crate::screencast::SCREENCAST) => ok(&[Value::Array(
+                    "{sv}".into(),
+                    crate::screencast::properties().into_iter().map(|(n, v)| entry(n, v)).collect(),
+                )]),
                 _ => err(E_INVALID_ARGS, "no such interface"),
             },
             _ => err(E_UNKNOWN_METHOD, &format!("{iface}.{member} is not provided (yet) by Vergence")),
@@ -1172,6 +1244,17 @@ impl Server {
         let Some(dest) = self.dbus.conns.get(&conn).and_then(|c| c.unique.clone()) else { return };
         let mut sig =
             Message::signal(EDGE_UNIQUE, handle, crate::portal::REQUEST, "Response", &[Value::U32(response), results]);
+        sig.destination = Some(dest);
+        sig.serial = self.dbus_next_serial();
+        let bytes = sig.serialize();
+        self.dbus_send_raw(conn, &bytes);
+    }
+
+    /// A screen sharing session ended by us: its Closed signal, to its program.
+    pub fn dbus_session_closed(&mut self, conn: u32, path: &str) {
+        let Some(dest) = self.dbus.conns.get(&conn).and_then(|c| c.unique.clone()) else { return };
+        let empty = Value::Array("{sv}".into(), Vec::new());
+        let mut sig = Message::signal(EDGE_UNIQUE, path, crate::screencast::SESSION, "Closed", &[empty]);
         sig.destination = Some(dest);
         sig.serial = self.dbus_next_serial();
         let bytes = sig.serialize();
@@ -1319,6 +1402,15 @@ const PORTAL_INTROSPECTION: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD
     <method name="PickColor"><arg type="s" name="parent_window" direction="in"/><arg type="a{sv}" name="options" direction="in"/><arg type="o" name="handle" direction="out"/></method>
     <property name="version" type="u" access="read"/>
   </interface>
+  <interface name="org.freedesktop.portal.ScreenCast">
+    <method name="CreateSession"><arg type="a{sv}" name="options" direction="in"/><arg type="o" name="handle" direction="out"/></method>
+    <method name="SelectSources"><arg type="o" name="session_handle" direction="in"/><arg type="a{sv}" name="options" direction="in"/><arg type="o" name="handle" direction="out"/></method>
+    <method name="Start"><arg type="o" name="session_handle" direction="in"/><arg type="s" name="parent_window" direction="in"/><arg type="a{sv}" name="options" direction="in"/><arg type="o" name="handle" direction="out"/></method>
+    <method name="OpenPipeWireRemote"><arg type="o" name="session_handle" direction="in"/><arg type="a{sv}" name="options" direction="in"/><arg type="h" name="fd" direction="out"/></method>
+    <property name="AvailableSourceTypes" type="u" access="read"/>
+    <property name="AvailableCursorModes" type="u" access="read"/>
+    <property name="version" type="u" access="read"/>
+  </interface>
   <interface name="org.freedesktop.portal.Realtime">
     <method name="MakeThreadRealtimeWithPID"><arg type="t" name="process" direction="in"/><arg type="t" name="thread" direction="in"/><arg type="u" name="priority" direction="in"/></method>
     <method name="MakeThreadHighPriorityWithPID"><arg type="t" name="process" direction="in"/><arg type="t" name="thread" direction="in"/><arg type="i" name="priority" direction="in"/></method>
@@ -1374,6 +1466,20 @@ const INTROSPECTION: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS 
 
 /// One read from a client, with any file descriptors that came with it
 /// (SCM_RIGHTS; close-on-exec).
+/// `bytes` written with `fd` passed alongside (it arrives with the first).
+fn send_with_fd(stream: &UnixStream, bytes: &[u8], fd: &std::os::fd::OwnedFd) -> std::io::Result<usize> {
+    use smithay::reexports::rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use std::os::fd::AsFd;
+    let mut space = [std::mem::MaybeUninit::<u8>::uninit(); smithay::reexports::rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    let fds = [fd.as_fd()];
+    if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+        return Err(std::io::Error::other("no room for the descriptor"));
+    }
+    let iov = [std::io::IoSlice::new(bytes)];
+    sendmsg(stream, &iov, &mut control, SendFlags::NOSIGNAL).map_err(std::io::Error::from)
+}
+
 fn recv_with_fds(stream: &UnixStream, buf: &mut [u8]) -> std::io::Result<(usize, Vec<std::os::fd::OwnedFd>)> {
     use smithay::reexports::rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
     let mut space =
