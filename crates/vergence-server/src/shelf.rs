@@ -892,14 +892,32 @@ impl Server {
 
     /// True for a point on the dock: the windows behind it get nothing of the pointer.
     pub fn shelf_at(&self, at: Point<f64, Logical>) -> bool {
-        let covered = self.shelf_screen().is_some_and(|s| self.fullscreen_covers(s));
-        !covered && self.shelf.dock.is_some_and(|r| r.to_f64().contains(at))
+        !self.shelf_covered() && self.shelf.dock.is_some_and(|r| r.to_f64().contains(at))
+    }
+
+    /// A full-screen window in front covers the dock's screen (fullscreen.rs):
+    /// the dock is neither drawn nor pressed, and what rests on it opens nothing.
+    fn shelf_covered(&self) -> bool {
+        self.shelf_screen().is_some_and(|s| self.fullscreen_covers(s))
     }
 
     /// The pointer moved. Over an item of the dock, and resting there half a
     /// second, the application's name appears beside its icon (a dock that
     /// stands upright has no room for names).
     pub fn shelf_hover(&mut self, at: Point<f64, Logical>) {
+        // Under a full-screen window the dock is not there: the pointer resting
+        // where it would be opens no picker, name or card, and brings out no
+        // hidden dock. A drag already begun goes on.
+        if self.shelf_covered()
+            && self.shelf.held.is_none()
+            && !self.shelf.moving
+            && self.tiles.lift.is_none()
+            && self.tiles.pending.is_none()
+        {
+            self.tiles.hover = None;
+            self.shelf_unhover();
+            return;
+        }
         self.shelf_hide_follow(at);
         // A tile rested on opens its card (tiles.rs); not during a drag.
         let busy = self.shelf_busy() || self.shelf.held.is_some();
@@ -980,6 +998,10 @@ impl Server {
                     || state.shelf.lift.is_some()
                     || state.shelf.dragged.is_some()
                     || state.menu_is_open();
+                // Gone full screen meanwhile: the dock is not there to name.
+                if state.shelf_covered() {
+                    return smithay::reexports::calloop::timer::TimeoutAction::Drop;
+                }
                 if let Some(i) = over.filter(|_| state.shelf.hover == over && !busy)
                     && state.shelf_items().get(i).is_some_and(|(_, ws)| !ws.is_empty())
                 {
