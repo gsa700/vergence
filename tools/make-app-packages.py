@@ -39,9 +39,9 @@ CORE_NEEDS = {
     "vergence-browser": "0.5.1pre35",
     # The playing helper (vergence-play) is the core's: Preview starts it too.
     "vergence-player": "0.6.1pre3",
-    # Close-Up 0.7.0: its tools centered in a 44-pt bar row with no title,
-    # hidden in the whole screen (bus v68: BarRow centered, height, hidden).
-    "vergence-closeup": "0.6.1pre6",
+    # Close-Up 0.7.1: a JPEG turned saved in place by its EXIF tag, a crop
+    # saved as a JPEG copy (the core's picture helper: --turn, --jpeg).
+    "vergence-closeup": "0.6.1pre7",
 }
 
 # Package (= crate = program), what it is, extra run-time dependencies.
@@ -75,7 +75,6 @@ REVISIONS = {
     # pointer. (The apps that changed in their own code took new versions,
     # at revision 1.)
     "vergence-calc": 8,
-    "vergence-browser": 2,
     "vergence-disks": 2,
     "vergence-remote-viewer": 2,
 }
