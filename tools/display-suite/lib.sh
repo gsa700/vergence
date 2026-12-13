@@ -51,6 +51,10 @@ headless() {
     # left: a web view must never start fetching the real lists in a test.
     rm -rf "$home/.config/vergence/protection" "$home/.config/vergence/protection-filters" \
         "$home/.local/share/vergence/web/lists" "$home/.local/share/vergence/web/filters"
+    # Navigate's pages at 100%: a zoom is kept per site (file: pages all one
+    # site), and one an earlier scenario left (62, 136 zoom) moves every
+    # place a scenario clicks on a page.
+    rm -f "$home/.local/state/vergence/navigate-zoom"
     VERGENCE_SERVER="$TARGET/vergence-server" "$ROOT/tools/vergence-headless" start "$@" >/dev/null || return 1
     eval "$("$ROOT/tools/vergence-headless" env)"
     SHOTS=$HEADLESS_HOME/.cache/vergence-lab/shots
