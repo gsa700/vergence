@@ -3,7 +3,7 @@
 # offers to add one; choosing a computer opens its window.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     mkdir -p "$home/.config/vergence"
     printf 'localhost\n' > "$home/.config/vergence/remote-machines"
     vctl spawn "$TARGET/vergence-remote-viewer" >/dev/null
@@ -20,5 +20,5 @@ scenario() {
     sleep 2
     check "$(yes_if "vctl windows | grep '\"vergence-remote-viewer\"' | grep -q '— Vergence Remote'")" "choosing it opens its window"
     check "$(yes_if "vctl remote list | grep -qE 'frames [1-9]'")" "and its session draws"
-    pkill -f vergence-remote-viewer; sleep 1
+    spkill -f vergence-remote-viewer; sleep 1
 }

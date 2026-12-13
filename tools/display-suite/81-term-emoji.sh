@@ -6,7 +6,7 @@
 # terminal's unit tests'). The shot is kept to look at.
 scenario() {
     headless "1920x1080 531x299@60" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     sheet=$home/vg-emoji.sh
     {
         echo 'for s in "ab" "👍🏽" "👨‍👩‍👧‍👦" "❤️" "❤" "🇺🇸" "⌚︎" "漢" "😀"; do'

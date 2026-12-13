@@ -11,7 +11,7 @@ scenario() {
         echo "  .. skipped: no internet"
         return
     fi
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     # A first visit is a first visit: no cache or site data from earlier runs.
     rm -rf "$home/.local/share/vergence/web" "$home/.cache/vergence/web" "$home/.cache/wpe" "$home/.local/share/wpe"
     state=$home/.local/state/vergence

@@ -4,7 +4,7 @@
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     run=$(dirname "$VCTL_SOCKET")
-    cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
+    cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     sleep 1.5
     check "$(yes_if "ls '$run'/vergence-remote-* >/dev/null 2>&1")" "on: the session listens"
     env XDG_RUNTIME_DIR="$run" "$TARGET/vergence-remote-probe" --size 1280x720 --frames 100000 --seconds 15 --name Control \

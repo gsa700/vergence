@@ -10,7 +10,7 @@ scenario() {
         return
     fi
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -f "$home/.local/state/vergence/navigate-tabs"
     site=$OUT/site
     mkdir -p "$site"
@@ -36,7 +36,7 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     said() { i=0; while ! vctl tree | grep -qF "$1" && [ $i -lt "${2:-50}" ]; do sleep 0.2; i=$((i + 1)); done; vctl tree | grep -qF "$1"; }
     # This test's web service, and the page processes under it (WebKit's
     # web processes, its network process aside).
-    service() { pgrep -f "$TARGET/vergence-web\$" | head -1; }
+    service() { spgrep -f "$TARGET/vergence-web\$" | head -1; }
     page_procs() {
         s=$(service)
         [ -n "$s" ] || return

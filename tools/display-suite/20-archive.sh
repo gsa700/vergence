@@ -3,7 +3,7 @@
 # it; what was left out is said; one top folder in an archive is kept as it is.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -f "$home/.local/state/vergence/files-session"
     d=$OUT/box
     rm -rf "$d"

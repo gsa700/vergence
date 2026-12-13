@@ -7,7 +7,7 @@
 scenario() {
     screen="1920x1080 531x299@60"
     headless "$screen" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     state=$home/.local/state/vergence/terminal-windows
     rm -f "$state" "$OUT"/pid-*.txt "$OUT/tick.txt"
     # A stand-in for the session launcher (tools/vergence-session): its pid is

@@ -50,7 +50,7 @@ impl Shelf<'_> {
     pub fn count(&self) -> usize { self.items.iter().filter(|n| **n > 0x10).count() }
 }
 RS
-    cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
+    cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     for style in light dark; do
         headless "1920x1080 531x299@60" || { check 0 "headless session ($style)"; return; }
         kept=$(cat "$cfg")

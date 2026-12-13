@@ -11,7 +11,7 @@ scenario() {
     site=$OUT/site; mkdir -p "$site"
     printf '<!doctype html><title>B</title><p>b</p><script>document.title = "Page " + location.search.slice(1);</script>\n' > "$site/b.html"
     urls=""; n=1; while [ $n -le 40 ]; do urls="$urls file://$site/b.html?$n"; n=$((n + 1)); done
-    rm -f "$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-tabs"
+    rm -f "$HEADLESS_HOME/.local/state/vergence/navigate-tabs"
 
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }

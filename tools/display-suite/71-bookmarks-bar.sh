@@ -11,7 +11,7 @@ scenario() {
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     marks=$home/.local/share/vergence/web/bookmarks
     prefs=$home/.local/state/vergence/navigate-prefs
     rm -f "$home/.local/state/vergence/navigate-tabs" "$prefs"
@@ -83,7 +83,7 @@ scenario() {
     sleep 1
     shot MEM-1 bookmarks-folder-menu >/dev/null; sleep 2
     check "$(yes_if '[ -n "$(nav_line)" ]')" "a folder of 72 with a long name: its menu, Navigate still there"
-    check "$(yes_if 'grep -q "right-click menu: 72 lines" "$HOME/.cache/vergence-headless/server.log"')" "the whole folder in its menu (72 lines)"
+    check "$(yes_if 'grep -q "right-click menu: 72 lines" "$HEADLESS/server.log"')" "the whole folder in its menu (72 lines)"
     vctl key End >/dev/null
     sleep 1
     shot MEM-1 bookmarks-folder-end >/dev/null; sleep 2

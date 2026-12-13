@@ -9,7 +9,7 @@ scenario() {
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     marks=$home/.local/share/vergence/web/bookmarks
     rm -f "$home/.local/state/vergence/navigate-tabs" "$home/.local/share/vergence/web/trails" "$marks"
     page=$ROOT/tools/display-suite/web/page.html
@@ -31,8 +31,10 @@ scenario() {
     has() { i=0; while ! tree | grep -q "$1" && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done; tree | grep -q "$1"; }
     gone() { i=0; while tree | grep -q "$1" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; ! tree | grep -q "$1"; }
     node() { tree | grep -F "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
-    press() { vctl act "$(lw)" "$(node "$1")" press >/dev/null; }
-    set_to() { vctl act "$(lw)" "$(node "$1")" set "$2" >/dev/null; }
+    # A control acted on once it is there (under load the tree catches up a
+    # moment after the press before).
+    press() { has "$1" >/dev/null; vctl act "$(lw)" "$(node "$1")" press >/dev/null; }
+    set_to() { has "$1" >/dev/null; vctl act "$(lw)" "$(node "$1")" set "$2" >/dev/null; }
     kept() { i=0; while ! grep -q "$1" "$marks" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; grep -q "$1" "$marks"; }
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }

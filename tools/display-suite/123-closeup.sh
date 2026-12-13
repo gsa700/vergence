@@ -11,7 +11,7 @@
 # is started with nothing to show.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    state=$HOME/.cache/vergence-headless/home/.local/state/vergence/closeup-session
+    state=$HEADLESS_HOME/.local/state/vergence/closeup-session
     rm -f "$state"
     d=$OUT/pictures
     rm -rf "$d"
