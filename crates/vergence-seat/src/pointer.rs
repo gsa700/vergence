@@ -316,6 +316,18 @@ impl Seat {
         }
         out
     }
+
+    /// A trackpad's gesture begins (gestures milestone 1): who has it till
+    /// it ends. The window under the pointer, its content alone (a bar, a
+    /// frame's edge or anything of the desktop's takes none), and only while
+    /// nothing else has the pointer: no grab, no button held, no menu open,
+    /// not locked.
+    pub fn gesture_target(&self, under: Option<Target>) -> Option<Target> {
+        if self.locked || self.grab.is_some() || self.menu.is_some() || !self.pointer.held.is_empty() {
+            return None;
+        }
+        under.filter(|t| matches!(t, Target::Surface(..) | Target::Native(_)))
+    }
 }
 
 #[cfg(test)]
@@ -325,6 +337,30 @@ mod tests {
 
     fn alt() -> keyboard::Mods {
         keyboard::Mods { alt: true, ..Default::default() }
+    }
+
+    #[test]
+    fn a_gesture_goes_to_the_content_under_the_pointer_while_nothing_holds_it() {
+        let mut seat = Seat::new();
+        seat.motion(Some(s1()));
+        assert_eq!(seat.gesture_target(Some(s1())), Some(s1()));
+        assert_eq!(seat.gesture_target(Some(Target::Native(W2))), Some(Target::Native(W2)));
+        // A bar, the dock, nothing: no one.
+        assert_eq!(seat.gesture_target(Some(Target::Server(Part::Title(W1)))), None);
+        assert_eq!(seat.gesture_target(Some(Target::Server(Part::Dock))), None);
+        assert_eq!(seat.gesture_target(None), None);
+        // A button held: the press's, not a gesture's.
+        seat.button(BTN_LEFT, true, Some(s1()), Default::default(), 0);
+        assert_eq!(seat.gesture_target(Some(s1())), None);
+        seat.button(BTN_LEFT, false, Some(s1()), Default::default(), 10);
+        // A menu open, or the screen locked.
+        seat.menu_opened(Menu::Popup);
+        assert_eq!(seat.gesture_target(Some(s1())), None);
+        seat.menu_closed();
+        seat.lock();
+        assert_eq!(seat.gesture_target(Some(s1())), None);
+        seat.unlock();
+        assert_eq!(seat.gesture_target(Some(s1())), Some(s1()));
     }
 
     #[test]

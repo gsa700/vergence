@@ -8,7 +8,7 @@
 # the bar in them: tabs-left.png, tabs-right.png, title-left.png.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     st=$home/.config/vergence/settings.toml
     kept=$(cat "$st" 2>/dev/null)
     # side <layout>: the window's controls as GTK's decoration layout says,

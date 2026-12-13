@@ -51,8 +51,10 @@ fn cache_path(path: &Path) -> Option<PathBuf> {
 
 /// The preview if it is already in the cache (never drawn here).
 pub fn cached(path: &Path) -> Option<Thumb> {
+    let c = cache_path(path)?;
+    keep_private(&c);
     // Our own cache, but a file all the same: read by the helper too.
-    let p = vergence_decode::decode_file(&cache_path(path)?, None).ok()?;
+    let p = vergence_decode::decode_file(&c, None).ok()?;
     let rgba = p.frames.into_iter().next()?.rgba;
     Some(Thumb { w: p.width, h: p.height, rgba })
 }
@@ -64,11 +66,11 @@ pub fn get(path: &Path) -> Option<Thumb> {
     }
     let t = draw(path)?;
     if let Some(c) = cache_path(path) {
-        let _ = c.parent().map(std::fs::create_dir_all);
-        let tmp = c.with_extension("png.new");
-        // The format by name: the ".new" name says nothing.
-        if image::save_buffer_with_format(
-            &tmp,
+        // A preview of the person's own picture: theirs alone, like all they
+        // keep (APP-20), encoded here and written owner-only.
+        let mut png = Vec::new();
+        if image::write_buffer_with_format(
+            &mut std::io::Cursor::new(&mut png),
             &t.rgba,
             t.w,
             t.h,
@@ -77,10 +79,23 @@ pub fn get(path: &Path) -> Option<Thumb> {
         )
         .is_ok()
         {
-            let _ = std::fs::rename(&tmp, &c);
+            let _ = vergence_config::write_private(&c, &png);
         }
     }
     Some(t)
+}
+
+/// A preview cached before previews were written owner-only (0664), and
+/// its folder: made the person's alone when next read.
+fn keep_private(c: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for (p, mode) in [(c, 0o600), (c.parent().unwrap_or(c), 0o700)] {
+        if let Ok(m) = std::fs::metadata(p) {
+            if m.permissions().mode() & 0o077 != 0 {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
+            }
+        }
+    }
 }
 
 /// A W x H preview, filling (cropped), as the server draws "fill". The
@@ -99,4 +114,28 @@ fn draw(path: &Path) -> Option<Thumb> {
     let filled =
         image::DynamicImage::ImageRgba8(img).resize_to_fill(W, H, image::imageops::FilterType::Triangle).to_rgba8();
     Some(Thumb { w: W, h: H, rgba: filled.into_raw() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(p: &Path) -> u32 {
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn an_old_preview_others_could_read_becomes_the_persons_alone() {
+        let dir = std::env::temp_dir().join(format!("vergence-thumbs-{}", std::process::id()));
+        let c = dir.join("thumbnails/0123456789abcdef.png");
+        std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+        std::fs::write(&c, b"png").unwrap();
+        std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o664)).unwrap();
+        std::fs::set_permissions(c.parent().unwrap(), std::fs::Permissions::from_mode(0o775)).unwrap();
+        keep_private(&c);
+        assert_eq!(mode(&c), 0o600);
+        assert_eq!(mode(c.parent().unwrap()), 0o700);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

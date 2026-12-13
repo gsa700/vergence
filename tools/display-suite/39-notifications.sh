@@ -8,7 +8,7 @@
 scenario() {
     command -v gdbus >/dev/null || { echo "  ok   skipped: no gdbus on this machine"; return 0; }
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     send() { # send <app> <title> <body> <urgency 0-2> [actions]

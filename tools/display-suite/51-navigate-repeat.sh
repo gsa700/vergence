@@ -8,7 +8,7 @@ scenario() {
         return
     fi
     page=$ROOT/tools/display-suite/web/repeat.html
-    rm -f "$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-tabs"
+    rm -f "$HEADLESS_HOME/.local/state/vergence/navigate-tabs"
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
     len() { nav_title | sed -nE 's/^len=([0-9]+).*/\1/p'; }

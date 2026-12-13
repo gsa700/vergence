@@ -57,7 +57,7 @@ for artist, album, year, side, rgb in albums:
         png(os.path.join(folder, "cover.png"), side, rgb)
 PY
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     mkdir -p "$home/.config/vergence/albumwall"
     printf '# AlbumWall for Vergence: its libraries\ncurrent\t0\nfolder\tSuite Music\t%s\n' "$music" \

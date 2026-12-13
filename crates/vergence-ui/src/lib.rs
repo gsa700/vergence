@@ -190,7 +190,7 @@ pub use barrow::BarRow;
 /// What the bar's description is made of ([`App::bar`]): the native
 /// protocol's own types.
 pub use vergence_protocol::window::{
-    Bar, BarButton, BarIcon, BrandLook, DROP_COPY, DROP_MOVE, DROP_NONE, MenuEntry as BarMenuEntry,
+    Bar, BarButton, BarIcon, BrandLook, DROP_COPY, DROP_MOVE, DROP_NONE, GesturePhase, MenuEntry as BarMenuEntry,
     Middle as BarMiddle, Place as BarPlace, Tab as BarTab,
 };
 
@@ -283,6 +283,20 @@ pub enum Input {
         phase: touch::Phase,
         x: f32,
         y: f32,
+    },
+    /// A trackpad's pinch (bus v69, gestures milestone 1), told to the window
+    /// the pointer was on when it began, till it ends. `x`, `y`: its center,
+    /// the pointer's place at the start moved as the fingers' middle slides;
+    /// `scale`: the fingers' spread against the start (1 at the start, 2
+    /// twice as far apart); `turn`: this step's turn, in degrees clockwise.
+    /// A program zooms about the center by the scale's change from the last
+    /// step. Nothing takes it unless a program does ([`Program`]'s input).
+    Pinch {
+        x: f32,
+        y: f32,
+        scale: f32,
+        turn: f32,
+        phase: GesturePhase,
     },
     /// The window gained or lost the keyboard.
     Focus(bool),

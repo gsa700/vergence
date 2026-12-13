@@ -5,7 +5,7 @@
 # pictured; the sheet is for a person to look at
 # (tools/lab/uniformity-sheet.py makes it from $OUT).
 scenario() {
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     d=$OUT/files
     mkdir -p "$d/Documents" "$d/Music" "$d/Pictures"

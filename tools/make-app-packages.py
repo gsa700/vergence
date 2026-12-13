@@ -39,6 +39,9 @@ CORE_NEEDS = {
     "vergence-browser": "0.5.1pre35",
     # The playing helper (vergence-play) is the core's: Preview starts it too.
     "vergence-player": "0.6.1pre3",
+    # Close-Up 0.7.0: its tools centered in a 44-pt bar row with no title,
+    # hidden in the whole screen (bus v68: BarRow centered, height, hidden).
+    "vergence-closeup": "0.6.1pre6",
 }
 
 # Package (= crate = program), what it is, extra run-time dependencies.
@@ -67,10 +70,14 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Calculator _7 (core 0.6.1pre3): the toolkit's bar as one row, its one
-    # scroll bar part, rows that take padding. (The other apps changed in
-    # their own code too and took new versions, at revision 1.)
-    "vergence-calc": 7,
+    # Core 0.6.1pre6: the toolkit's idle (told of changes, no timers), the
+    # bar row's centered tools and height, controls that come with the
+    # pointer. (The apps that changed in their own code took new versions,
+    # at revision 1.)
+    "vergence-calc": 8,
+    "vergence-browser": 2,
+    "vergence-disks": 2,
+    "vergence-remote-viewer": 2,
 }
 
 

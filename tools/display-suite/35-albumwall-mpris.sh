@@ -44,7 +44,7 @@ for a in range(3):
 PY
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     check "$(yes_if "[ -n \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ]")" "the session's D-Bus address (${DBUS_SESSION_BUS_ADDRESS:-none})"
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     mkdir -p "$home/.config/vergence/albumwall"
     printf '# AlbumWall for Vergence: its libraries\ncurrent\t0\nfolder\tMpris\t%s\n' "$music" \

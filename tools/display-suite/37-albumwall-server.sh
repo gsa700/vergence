@@ -10,14 +10,14 @@
 scenario() {
     command -v python3 >/dev/null && command -v dbus-send >/dev/null \
         || { echo "  ok   skipped: no python3 or dbus-send on this machine"; return 0; }
-    port=47533
+    port=$(free_port)
     WAV_SECONDS=6 python3 "$ROOT/tools/display-suite/subsonic-standin.py" $port good > "$OUT/standin.log" 2>&1 &
     SRV=$!
     python3 "$ROOT/tools/display-suite/subsonic-standin.py" $((port + 1)) garbage > "$OUT/garbage.log" 2>&1 &
     BAD=$!
     sleep 0.5
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $SRV $BAD 2>/dev/null; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/albumwall" "$home/.cache/vergence/albumwall"
     vctl spawn "env VERGENCE_SOUND_OFF=pace $TARGET/vergence-albumwall" >/dev/null
     i=0; while ! vctl windows | grep -q '"AlbumWall" "vergence-albumwall"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done

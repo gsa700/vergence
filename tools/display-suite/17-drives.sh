@@ -8,7 +8,7 @@
 # helper's /mnt/<name>): matched without regard to case.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -f "$home/.local/state/vergence/files-session"
     mkdir -p "$home/.config/vergence"
     printf '[files]\n' > "$home/.config/vergence/desktop.toml"

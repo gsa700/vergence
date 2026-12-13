@@ -9,7 +9,7 @@ scenario() {
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     state=$home/.local/state/vergence
     rm -f "$state/navigate-tabs"
     site=$OUT/site

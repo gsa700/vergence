@@ -21,11 +21,11 @@ scenario() {
         return
     fi
     web=$ROOT/tools/display-suite/web
-    state=$HOME/.cache/vergence-headless/home/.local/state/vergence
+    state=$HEADLESS_HOME/.local/state/vergence
     prefs=$state/navigate-prefs
     mkdir -p "$state"
     rm -f "$state/navigate-tabs" "$prefs"
-    marks=$HOME/.cache/vergence-headless/home/.local/share/vergence/web/bookmarks
+    marks=$HEADLESS_HOME/.local/share/vergence/web/bookmarks
     mkdir -p "$(dirname "$marks")"
     printf 'vergence-bookmarks 1\nlast 3\nmark 3 1 0 file://%s/color-plain.html A bookmark\n' "$web" >"$marks"
     # Full strength, and the quickest transition (2 s) to wait for: a
@@ -211,7 +211,7 @@ raise SystemExit(0 if apart and warm and sum(h) < sum(m) - 20 else 1)\"")" "the 
 
     # Another accent chosen (Settings writes desktop.toml): the toolbar,
     # Mood Lighting off, follows it while open, as every window does.
-    cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
+    cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     printf '%s\n\n[appearance]\naccent = "#c01c28"\n' "$kept" >"$cfg"
     sleep 3.5

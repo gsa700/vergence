@@ -2311,6 +2311,20 @@ impl Server {
         self.bus_send(to.client, ServerMsg::Window(WinEvent::PointerMotion { window: to.id, time_ms, x, y }));
     }
 
+    /// Who in a native window has a gesture beginning at `pos` (gestures.rs):
+    /// the region window under it, else the window; its client, id and the
+    /// point in its units.
+    pub(crate) fn native_gesture_at(&self, w: &Win, pos: Point<f64, Logical>) -> Option<(u32, u32, f64, f64)> {
+        let Win::Native(n) = w else { return None };
+        Some(match self.region_at(n, pos) {
+            Some((_, e, (x, y))) => (e.client, e.id, x, y),
+            None => {
+                let (x, y) = self.native_local(n, pos);
+                (n.client, n.id, x, y)
+            }
+        })
+    }
+
     /// A point of the desktop in a native window's reference units.
     fn native_local(&self, n: &Arc<NativeWindow>, pos: Point<f64, Logical>) -> (f64, f64) {
         let loc = self.space.element_location(&Win::Native(n.clone())).unwrap_or_default();

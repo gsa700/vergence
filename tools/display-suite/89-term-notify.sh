@@ -5,7 +5,7 @@
 # them from a program shows one (at most one a tab every few seconds).
 scenario() {
     headless "1920x1080 531x299@60" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rc=$home/vg-notify-rc
     # vctl types small letters, digits and a few signs: the shell's own words
     # for the rest, read at its start (sh reads $ENV).

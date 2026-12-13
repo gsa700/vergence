@@ -39,7 +39,7 @@ scenario() {
     mem=$sb/sys/class/drm/card0-MEM-1/test_backlight
     mkdir -p "$mem"
     printf 'raw\n' > "$mem/type"; printf '1000\n' > "$mem/max_brightness"; printf '505\n' > "$mem/brightness"
-    kept=$HOME/.cache/vergence-headless/home/.local/state/vergence/brightness.toml
+    kept=$HEADLESS_HOME/.local/state/vergence/brightness.toml
     rm -f "$kept"
     headless "1920x1080 531x299@60" || { check 0 "headless session for keeping"; unset VERGENCE_BRIGHTNESS_ROOT; return; }
     vctl tile-action display MEM-1 80 >/dev/null
