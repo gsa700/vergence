@@ -1,78 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- Navigate: the North Star over the Earth's rim, seen from orbit at night.
-       Navigating by the stars, a nod to Netscape Navigator's mood (a star
-       over a dark-blue night), never its N or ship's wheel; the globe's lines
-       say it is the way onto the web. The air along the rim carries Mood
-       Lighting's warm colors. Kept simple to read at 16 px: the star, the
-       blue arc. Drawn by the project. -->
+  <!-- Navigate: a trail of stops through the night sky that arrives at the
+       Earth, which fills the tile's corner. The trail is the way taken from
+       page to page (Trails); the Earth says browser, as every browser's
+       globe does, without being anyone's mark: no letter, no compass. Flat,
+       as the set is; at 16 px the trail and the blue corner carry it. A lit
+       drawing of the same picture is kept for larger places. Drawn by the
+       project. -->
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1a2a7e"/>
-      <stop offset="0.65" stop-color="#3a34a0"/>
-      <stop offset="1" stop-color="#5a40b0"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#fff6d8" stop-opacity="0.95"/>
-      <stop offset="0.3" stop-color="#ffd98a" stop-opacity="0.4"/>
-      <stop offset="1" stop-color="#ffd98a" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="star" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#ffe3a0"/>
-    </linearGradient>
-    <linearGradient id="earth" x1="0.15" y1="0" x2="0.85" y2="1">
-      <stop offset="0" stop-color="#52dcd8"/>
-      <stop offset="0.35" stop-color="#3a78e6"/>
-      <stop offset="1" stop-color="#1a2a86"/>
-    </linearGradient>
-    <!-- Lit from the star above: bright at the top of the rim, the sides falling into night. -->
-    <radialGradient id="lit" cx="32" cy="44" r="16" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.1"/>
-      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="night" x1="2" y1="0" x2="62" y2="0" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#0a1034" stop-opacity="0.4"/>
-      <stop offset="0.35" stop-color="#0a1034" stop-opacity="0"/>
-      <stop offset="0.65" stop-color="#0a1034" stop-opacity="0"/>
-      <stop offset="1" stop-color="#0a1034" stop-opacity="0.4"/>
-    </linearGradient>
-    <radialGradient id="air" cx="32" cy="86" r="50" gradientUnits="userSpaceOnUse">
-      <stop offset="0.8" stop-color="#ff9a62" stop-opacity="0"/>
-      <stop offset="0.85" stop-color="#ffa86a" stop-opacity="0.9"/>
-      <stop offset="0.92" stop-color="#c060d8" stop-opacity="0.45"/>
-      <stop offset="1" stop-color="#c060d8" stop-opacity="0"/>
-    </radialGradient>
-    <clipPath id="tile"><rect x="2" y="2" width="60" height="60" rx="14"/></clipPath>
-    <clipPath id="ball"><circle cx="32" cy="86" r="42"/></clipPath>
+    <clipPath id="tile"><rect x="6.5" y="6.5" width="51" height="51" rx="10.5"/></clipPath>
+    <clipPath id="earth"><circle cx="55" cy="9" r="24"/></clipPath>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#sky)"/>
-  <!-- A few faint stars. -->
-  <g fill="#cfe2ff">
-    <circle cx="11" cy="12" r="0.9" fill-opacity="0.8"/>
-    <circle cx="52.5" cy="10" r="1.1" fill-opacity="0.85"/>
-    <circle cx="50" cy="29" r="0.7" fill-opacity="0.6"/>
-    <circle cx="12.5" cy="31" r="0.7" fill-opacity="0.55"/>
-  </g>
+  <rect x="4" y="4" width="56" height="56" rx="13" fill="#141a3a"/>
+  <rect x="5.25" y="5.25" width="53.5" height="53.5" rx="11.75" fill="none" stroke="#6f83d6" stroke-width="2.5"/>
   <g clip-path="url(#tile)">
-    <circle cx="32" cy="86" r="50" fill="url(#air)"/>
-    <circle cx="32" cy="86" r="42" fill="url(#earth)"/>
-    <!-- The globe's lines: meridians and two parallels, set a little thicker
-         toward the middle so they hold at small sizes. -->
-    <g clip-path="url(#ball)" fill="none" stroke="#ffffff" stroke-linecap="round">
-      <path d="M32 44 L32 64" stroke-opacity="0.6" stroke-width="1.5"/>
-      <ellipse cx="32" cy="86" rx="16" ry="42" stroke-opacity="0.55" stroke-width="1.4"/>
-      <ellipse cx="32" cy="86" rx="33" ry="42" stroke-opacity="0.4" stroke-width="1.2"/>
-      <path d="M-10 58.5 Q32 49 74 58.5" stroke-opacity="0.5" stroke-width="1.3"/>
+    <g fill="#dfe8ff" opacity="0.7"><circle cx="23.5" cy="15.2" r="0.5"/><circle cx="11.5" cy="33.7" r="0.7"/><circle cx="36.0" cy="51.7" r="0.5"/><circle cx="9.8" cy="28.8" r="0.5"/><circle cx="19.6" cy="34.5" r="0.5"/><circle cx="18.7" cy="38.1" r="0.5"/><circle cx="35.7" cy="27.0" r="0.5"/><circle cx="10.2" cy="49.2" r="0.7"/><circle cx="28.1" cy="34.0" r="0.7"/><circle cx="34.9" cy="40.7" r="0.5"/><circle cx="35.9" cy="38.7" r="0.7"/><circle cx="12.7" cy="42.2" r="0.5"/><circle cx="37.7" cy="31.8" r="0.7"/></g>
+    <circle cx="55" cy="9" r="24" fill="#2f7fe0"/>
+    <g clip-path="url(#earth)" fill="#58c070">
+      <path d="M38 12 C41 9 46 10 47 14 C48 17 45 18 46 21 C47 24 43 26 41 24 C39 22 40 19 37.5 18 C35.5 17 36 14 38 12 Z"/>
+      <path d="M50 20 C53 18 57 20 57.5 24 C58 28 54 31 51 30 C48 29 47.5 22 50 20 Z"/>
+      <path d="M49 7 C52 6 56 8 56 11 C56 14 52 15 50 13 C48.5 11.5 47.5 8 49 7 Z"/>
+      <path d="M36 25 C38 24.5 39.5 26.5 39 28.5 C38.5 30 36.5 30 36 28 Z"/>
     </g>
-    <circle cx="32" cy="86" r="42" fill="url(#lit)"/>
-    <circle cx="32" cy="86" r="42" fill="url(#night)"/>
-    <path d="M-10 86 A42 42 0 0 1 74 86" fill="none" stroke="#fff3d6" stroke-opacity="0.85" stroke-width="1.2"/>
+    <circle cx="55" cy="9" r="24" fill="none" stroke="#9cd0ff" stroke-width="1.6"/>
   </g>
-  <!-- The North Star, its glow, and its facets. -->
-  <circle cx="32" cy="22" r="17" fill="url(#glow)"/>
-  <path d="M32 5 L34.8 19.2 L46 22 L34.8 24.8 L32 39 L29.2 24.8 L18 22 L29.2 19.2 Z" fill="url(#star)"/>
-  <path d="M32 5 L34.8 19.2 L32 22 Z M46 22 L34.8 24.8 L32 22 Z M32 39 L29.2 24.8 L32 22 Z M18 22 L29.2 19.2 L32 22 Z" fill="#c98a2a" fill-opacity="0.35"/>
-  <!-- The tile's edge: a lit rim, so the night sky keeps its shape on a
-       dark dock (as Terminal's dark screen has its own). -->
-  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" fill="none" stroke="#9fb0f4" stroke-opacity="0.7" stroke-width="1.5"/>
+  <path d="M14 49 L26 37 L36 43 L43.3 30.0" fill="none" stroke="#dbe8ff" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#dbe8ff"><circle cx="14" cy="49" r="4.3"/><circle cx="26" cy="37" r="4.3"/><circle cx="36" cy="43" r="4.3"/></g>
+  <circle cx="43.3" cy="30.0" r="2.6" fill="#fbfbfc"/>
 </svg>
