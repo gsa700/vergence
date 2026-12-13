@@ -380,8 +380,12 @@ impl Hints {
     }
 }
 
-/// Zoom levels, as Ctrl+plus and Ctrl+minus step through them.
-pub const ZOOM_STEPS: [f64; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+/// Zoom levels, as Ctrl+plus, Ctrl+minus and a pinch step through them:
+/// even tenths, so each step feels the same, from 30% to 300%.
+pub const ZOOM_STEPS: [f64; 28] = [
+    0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5,
+    2.6, 2.7, 2.8, 2.9, 3.0,
+];
 
 /// The zoom one step in (`up`) or out from `level`: the next level past it.
 pub fn zoom_step(level: f64, up: bool) -> f64 {
@@ -642,7 +646,9 @@ mod tests {
         assert_eq!(zoom_step(1.0, true), 1.1);
         assert_eq!(zoom_step(1.0, false), 0.9);
         assert_eq!(zoom_step(3.0, true), 3.0);
-        assert_eq!(zoom_step(1.2, true), 1.25, "between steps: the next one past it");
+        assert_eq!(zoom_step(0.3, false), 0.3);
+        assert_eq!(zoom_step(1.25, true), 1.3, "between steps (a zoom kept from before): the next one past it");
+        assert_eq!(zoom_step(1.25, false), 1.2);
         let mut z = Zooms { text_only: true, ..Zooms::default() };
         z.set("news.example", 1.25);
         z.set("a.example", 1.0);
