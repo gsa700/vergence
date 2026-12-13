@@ -7,6 +7,9 @@
 //!   the window, or at any zoom (scroll or the keys, about the pointer), panned by dragging, a
 //!   double click between fitted and actual size; turned a quarter either way; GIF and WebP
 //!   animations played; transparency over a checkerboard.
+//! - **Edits saved** so that an original is replaced only where nothing is lost: a PNG in its
+//!   place; a JPEG only turned, in its place by its orientation tag (vergence-decode's helper
+//!   sets it); a JPEG cropped, or any other kind, as a copy beside it. The button says which.
 //! - **A set and a place in it** (set.rs): one picture opened stands for its folder, and Left
 //!   and Right go through the folder's pictures in File Viewer's order; several opened together
 //!   (or a folder) are the set themselves. The pictures either side of the one shown are
@@ -73,6 +76,9 @@ fn actual(zoom: Option<f32>) -> bool {
 
 /// The bar's height, in points at the Standard size: AlbumWall's.
 const BAR_POINTS: u8 = 44;
+/// A cropped JPEG's copy: high, since it is made from pixels that were a
+/// JPEG's once already.
+const JPEG_QUALITY: u8 = 92;
 /// A thumbnail of the strip: this tall.
 const THUMB: f32 = 64.0;
 /// An arrow over the picture: a round button this far across.
@@ -131,9 +137,170 @@ struct Shown {
     /// Turned or cropped since it was read or saved (step 6 of
     /// screenshots milestone 1: Close-Up's minor edits).
     edited: bool,
+    /// The quarter turns to the right since it was read or saved (0 to 3),
+    /// and whether it was cropped: a JPEG only turned is saved in place by
+    /// its orientation tag, with nothing lost; cropped, as a copy.
+    turns: u8,
+    cropped: bool,
+    /// Whether a JPEG's orientation tag can be set (asked of the helper when
+    /// the picture is first turned; None until then): where it cannot (EXIF
+    /// data without the tag), a turn too is saved as a copy, and the button
+    /// says so before it is pressed.
+    tag_settable: Option<bool>,
     /// Cropping: the part to keep, in the picture's pixels, while it is
     /// dragged out (None until it is).
     crop: Option<Option<(f32, f32, f32, f32)>>,
+    /// The part was dragged out by the person. Crop mode begins with a part
+    /// of its own (the middle half), which shows what a crop is and which
+    /// Enter keeps; the Crop tool pressed again there only leaves crop mode,
+    /// where with a part of the person's own it crops.
+    crop_drawn: bool,
+}
+
+/// A part of a picture, in its pixels: left, top, right, bottom.
+type CropPart = (f32, f32, f32, f32);
+
+/// A part with its left and top the lesser, however it was dragged out.
+fn upright(p: CropPart) -> CropPart {
+    (p.0.min(p.2), p.1.min(p.3), p.0.max(p.2), p.1.max(p.3))
+}
+
+/// What a press in crop mode took hold of.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Grab {
+    /// Nothing of the part there is: a new one begins at the press.
+    New,
+    /// Edges of the part (a corner is two of them): each follows the pointer.
+    Edges { left: bool, right: bool, top: bool, bottom: bool },
+    /// The part whole, to move: where the press was, and the part then.
+    Whole { at: (f32, f32), part: CropPart },
+}
+
+/// What a press at `at` takes hold of, `reach` pixels being as near as
+/// counts for an edge: an edge or a corner of `part`, the part whole from
+/// inside it, or nothing (outside it: a new part).
+fn grab_at(part: CropPart, at: (f32, f32), reach: f32) -> Grab {
+    let p = upright(part);
+    let within = |v: f32, a: f32, b: f32| v >= a - reach && v <= b + reach;
+    let (across, down) = (within(at.0, p.0, p.2), within(at.1, p.1, p.3));
+    let near = |v: f32, edge: f32| (v - edge).abs() <= reach;
+    let (mut left, mut right) = (down && near(at.0, p.0), down && near(at.0, p.2));
+    let (mut top, mut bottom) = (across && near(at.1, p.1), across && near(at.1, p.3));
+    // A part narrower than two reaches: the nearer edge of the two.
+    if left && right {
+        left = (at.0 - p.0).abs() <= (at.0 - p.2).abs();
+        right = !left;
+    }
+    if top && bottom {
+        top = (at.1 - p.1).abs() <= (at.1 - p.3).abs();
+        bottom = !top;
+    }
+    if left || right || top || bottom {
+        Grab::Edges { left, right, top, bottom }
+    } else if at.0 > p.0 && at.0 < p.2 && at.1 > p.1 && at.1 < p.3 {
+        Grab::Whole { at, part: p }
+    } else {
+        Grab::New
+    }
+}
+
+/// The part after the pointer has come to `at` holding `grab`, in a
+/// picture `w` by `h`: an edge stops short of the one facing it, a part
+/// moved whole stays inside the picture. `part` is upright but for a new
+/// one, whose far corner is the pointer.
+fn dragged(grab: Grab, part: CropPart, at: (f32, f32), (w, h): (f32, f32)) -> CropPart {
+    /// The least a part keeps of width or height, in pixels.
+    const LEAST: f32 = 2.0;
+    match grab {
+        Grab::New => (part.0, part.1, at.0, at.1),
+        Grab::Edges { left, right, top, bottom } => {
+            let mut p = part;
+            if left {
+                p.0 = at.0.clamp(0.0, p.2 - LEAST);
+            }
+            if right {
+                p.2 = at.0.clamp(p.0 + LEAST, w);
+            }
+            if top {
+                p.1 = at.1.clamp(0.0, p.3 - LEAST);
+            }
+            if bottom {
+                p.3 = at.1.clamp(p.1 + LEAST, h);
+            }
+            p
+        }
+        Grab::Whole { at: from, part: was } => {
+            let dx = (at.0 - from.0).clamp(-was.0, (w - was.2).max(-was.0));
+            let dy = (at.1 - from.1).clamp(-was.1, (h - was.3).max(-was.1));
+            (was.0 + dx, was.1 + dy, was.2 + dx, was.3 + dy)
+        }
+    }
+}
+
+/// The frame of what a crop keeps: a line round `r` (white over a dark
+/// one, to read on any picture) and a heavier mark at each corner. Round
+/// the whole picture when crop mode begins, round the part once one is
+/// dragged out.
+fn crop_frame(scene: &mut vergence_scene::Scene, r: Rect) {
+    let (white, dark) = (Color::rgb(255, 255, 255), Color::rgba(0, 0, 0, 150));
+    // Thirds, faint, where there is room for them: for placing what matters.
+    if r.w > 90.0 && r.h > 90.0 {
+        let faint = Color::rgba(255, 255, 255, 70);
+        for k in [1.0f32, 2.0] {
+            scene.fill(Rect::new(r.x + r.w * k / 3.0, r.y, 1.0, r.h), faint);
+            scene.fill(Rect::new(r.x, r.y + r.h * k / 3.0, r.w, 1.0), faint);
+        }
+    }
+    scene.stroke(Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 0.0, 1.0, dark);
+    scene.stroke(r, 0.0, 1.0, white);
+    // Each corner: two short bars, inside the line.
+    let (long, thick) = (18.0f32.min(r.w / 2.0).min(r.h / 2.0), 3.0f32.min(r.w / 2.0).min(r.h / 2.0));
+    for (right, low) in [(false, false), (true, false), (false, true), (true, true)] {
+        let x = if right { r.x + r.w - long } else { r.x };
+        let y = if low { r.y + r.h - thick } else { r.y };
+        scene.fill(Rect::new(x, y, long, thick), white);
+        let x = if right { r.x + r.w - thick } else { r.x };
+        let y = if low { r.y + r.h - long } else { r.y };
+        scene.fill(Rect::new(x, y, thick, long), white);
+    }
+    // And at the middle of each edge, where an edge is taken hold of.
+    if r.w > 3.0 * long && r.h > 3.0 * long {
+        for low in [false, true] {
+            let y = if low { r.y + r.h - thick } else { r.y };
+            scene.fill(Rect::new(r.x + (r.w - long) / 2.0, y, long, thick), white);
+        }
+        for right in [false, true] {
+            let x = if right { r.x + r.w - thick } else { r.x };
+            scene.fill(Rect::new(x, r.y + (r.h - long) / 2.0, thick, long), white);
+        }
+    }
+}
+
+/// How a picture's edits are saved.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SaveWay {
+    /// A PNG written again in its place: nothing is lost by it.
+    Png,
+    /// A JPEG only turned: its orientation tag set, in its place, the
+    /// picture's data untouched.
+    JpegTag,
+    /// A JPEG cropped: a JPEG copy beside it (made again once, from the
+    /// pixels; the original kept).
+    JpegCopy,
+    /// Any other kind: a PNG copy beside it.
+    PngCopy,
+}
+
+impl SaveWay {
+    /// A new file is made and the original kept.
+    fn copy(self) -> bool {
+        matches!(self, SaveWay::JpegCopy | SaveWay::PngCopy)
+    }
+
+    /// The button's word: Save changes the file itself, with nothing lost.
+    fn word(self) -> &'static str {
+        if self.copy() { "Save a Copy" } else { "Save" }
+    }
 }
 
 enum Content {
@@ -153,7 +320,21 @@ impl Shown {
             pan: (0.0, 0.0),
             frame: 0,
             edited: false,
+            turns: 0,
+            cropped: false,
+            tag_settable: None,
             crop: None,
+            crop_drawn: false,
+        }
+    }
+
+    /// How its edits would be saved, by its kind and what was done to it.
+    fn save_way(&self) -> SaveWay {
+        match vergence_types::of_file(&self.path) {
+            "image/png" => SaveWay::Png,
+            "image/jpeg" if !self.cropped && self.tag_settable != Some(false) => SaveWay::JpegTag,
+            "image/jpeg" => SaveWay::JpegCopy,
+            _ => SaveWay::PngCopy,
         }
     }
 
@@ -367,6 +548,8 @@ struct Viewer {
     pointer: Rc<Cell<(f32, f32)>>,
     /// A drag: where it started and the pan then.
     drag: Option<((f32, f32), (f32, f32))>,
+    /// Cropping: what the press under way took hold of.
+    grab: Option<Grab>,
     last_press: Option<std::time::Instant>,
     prefs_open: Rc<Cell<bool>>,
     animating: bool,
@@ -416,8 +599,8 @@ impl Program for SaveQuestion {
         let b = |text: &str, a: Answer, look: ButtonLook| -> Element<Answer> {
             button(label(text).size(12.0)).look(look).padding(Padding::hv(4.0, 12.0)).on_press(a).name(text)
         };
-        let save = if self.copy { "Save as PNG" } else { "Save" };
-        let how = if self.copy { "Saved as a PNG beside it; the original is kept. " } else { "" };
+        let save = if self.copy { "Save a Copy" } else { "Save" };
+        let how = if self.copy { "Saved as a copy beside it; the original is kept. " } else { "" };
         panel(
             column(vec![
                 label(format!("Save the changes to “{}”?", self.name))
@@ -505,6 +688,7 @@ impl Viewer {
             area: Rc::new(Cell::new(Rect::new(0.0, 0.0, 1.0, 1.0))),
             pointer: Rc::new(Cell::new((0.0, 0.0))),
             drag: None,
+            grab: None,
             last_press: None,
             prefs_open: Rc::new(Cell::new(false)),
             animating: false,
@@ -633,7 +817,7 @@ impl Viewer {
         let answer = Rc::new(Cell::new(None));
         let q = SaveQuestion {
             name: s.name(),
-            copy: !s.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")),
+            copy: s.save_way().copy(),
             answer: answer.clone(),
             waker: self.waker.clone(),
             theme: self.theme(),
@@ -707,7 +891,16 @@ impl Viewer {
         let Some(t) = self.shown.as_mut() else { return };
         if let Content::Picture { width, height, frames } = &mut t.content {
             // A still picture's turn can be saved; an animation's is for looking.
-            t.edited |= frames.len() == 1;
+            if frames.len() == 1 {
+                t.edited = true;
+                t.turns = (t.turns + if left { 3 } else { 1 }) % 4;
+                // Asked once a picture: a turn of none is the question
+                // "can its tag be set?" (the helper walks the file; a
+                // moment, on the first turn only).
+                if t.tag_settable.is_none() && vergence_types::of_file(&t.path) == "image/jpeg" {
+                    t.tag_settable = Some(vergence_decode::jpeg_turned(&t.path, 0).is_ok());
+                }
+            }
             t.crop = None;
             for (_, levels) in frames.iter_mut() {
                 for l in levels.iter_mut() {
@@ -732,22 +925,61 @@ impl Viewer {
         Some((((r.x + x - px) * kx).clamp(0.0, *width as f32), ((r.y + y - py) * ky).clamp(0.0, *height as f32)))
     }
 
+    /// How near a press must be to an edge of the part to take hold of it,
+    /// in the picture's pixels: ten points on the screen, at this zoom.
+    fn crop_reach(&self) -> f32 {
+        let Some(t) = self.shown.as_ref() else { return 0.0 };
+        let Content::Picture { width, height, .. } = &t.content else { return 0.0 };
+        let (_, _, _, dw, _) =
+            placed(self.area.get(), self.scale, (*width, *height), t.zoom, t.pan, self.small_actual());
+        10.0 * *width as f32 / dw.max(1.0)
+    }
+
     /// Crop mode on (or off, letting go of a part dragged out).
     fn crop_toggle(&mut self) {
+        // With a part the person dragged out, the tool (and C) is "crop
+        // it": the tool is what a hand reaches for after dragging, and
+        // letting go of the part is Escape's. With the part crop mode began
+        // with, untouched, the tool is its switch: off again.
+        if self.shown.as_ref().is_some_and(|t| t.crop_drawn && matches!(t.crop, Some(Some(_)))) {
+            return self.crop_apply();
+        }
         let Some(t) = self.shown.as_mut() else { return };
-        let still = matches!(&t.content, Content::Picture { frames, .. } if frames.len() == 1);
-        t.crop = if t.crop.is_some() || !still { None } else { Some(None) };
+        t.crop_drawn = false;
+        t.crop = match &t.content {
+            // Crop mode begins with the middle half of the picture marked:
+            // what a crop looks like, there to keep with Enter or to draw
+            // over with a part of one's own.
+            Content::Picture { width, height, frames } if t.crop.is_none() && frames.len() == 1 => {
+                let (w, h) = (*width as f32, *height as f32);
+                Some(Some((w / 4.0, h / 4.0, w * 3.0 / 4.0, h * 3.0 / 4.0)))
+            }
+            _ => None,
+        };
+    }
+
+    /// Crop mode left, a part dragged out let go of.
+    fn crop_cancel(&mut self) {
+        if let Some(t) = self.shown.as_mut() {
+            t.crop = None;
+            t.crop_drawn = false;
+        }
     }
 
     /// The part dragged out kept, the rest cut away (each level made again
     /// from the whole).
     fn crop_apply(&mut self) {
         let Some(t) = self.shown.as_mut() else { return };
-        let Some(Some((x0, y0, x1, y1))) = t.crop else { return };
+        let Some(Some((ax, ay, bx, by))) = t.crop else { return };
         let Content::Picture { width, height, frames } = &mut t.content else { return };
-        let (x0, y0) = (x0.max(0.0).round() as u32, y0.max(0.0).round() as u32);
-        let (x1, y1) = ((x1.round() as u32).min(*width), (y1.round() as u32).min(*height));
+        // The part is where the drag began and where it ended, whichever way
+        // it went (dragged up or to the left, it cropped nothing).
+        let (x0, y0) = (ax.min(bx).max(0.0).round() as u32, ay.min(by).max(0.0).round() as u32);
+        let (x1, y1) = ((ax.max(bx).round() as u32).min(*width), (ay.max(by).round() as u32).min(*height));
         if x1 <= x0 + 1 || y1 <= y0 + 1 {
+            // Too small to be a picture: crop mode stays, for another drag.
+            t.crop = Some(None);
+            t.crop_drawn = false;
             return;
         }
         let Some(full) = frames.first().and_then(|f| f.1.first()).cloned() else { return };
@@ -756,24 +988,77 @@ impl Viewer {
         *height = cut.height;
         frames[0].1 = pictures::pyramid(cut);
         t.edited = true;
+        t.cropped = true;
+        t.crop_drawn = false;
         t.crop = None;
         t.zoom = None;
         t.pan = (0.0, 0.0);
     }
 
-    /// Saves the front picture's edits: a PNG back in its place; any other
-    /// kind as a PNG copy beside it (a JPEG is not made again, losing more),
-    /// which the window then shows. False (and why, in the log) if not.
+    /// Saves the front picture's edits, the original replaced only where
+    /// nothing is lost by it ([`SaveWay`]): a PNG written again in its place;
+    /// a JPEG only turned, turned in its place by its orientation tag; a JPEG
+    /// cropped, as a JPEG copy beside it; any other kind as a PNG copy beside
+    /// it. A copy is what the window then shows. False (and why, in the log)
+    /// if not.
     fn save(&mut self) -> bool {
         let Some(t) = self.shown.as_mut() else { return false };
         let Content::Picture { frames, .. } = &t.content else { return false };
         let Some(full) = frames.first().and_then(|f| f.1.first()).cloned() else { return false };
-        let png = t.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-        let to = if png { t.path.clone() } else { pictures::copy_name(&t.path) };
-        match pictures::save_png(&full, &to) {
+        let mut way = t.save_way();
+        if way == SaveWay::JpegTag {
+            // Turned all the way round: the file is as the picture is.
+            let done = if t.turns == 0 {
+                Ok(())
+            } else {
+                match vergence_decode::jpeg_turned(&t.path, t.turns) {
+                    Ok(bytes) => pictures::write_file(&bytes, &t.path).map_err(|e| e.to_string()),
+                    // A JPEG whose tag cannot be set (EXIF data without one):
+                    // a copy, as for a crop.
+                    Err(vergence_decode::Error::Refused(why)) => {
+                        eprintln!("vergence-closeup: {} is not turned in place ({why}): a copy", t.path.display());
+                        way = SaveWay::JpegCopy;
+                        t.tag_settable = Some(false);
+                        Ok(())
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            };
+            if let Err(e) = done {
+                eprintln!("vergence-closeup: not saved to {}: {e}", t.path.display());
+                return false;
+            }
+        }
+        let to = match way {
+            SaveWay::JpegTag => t.path.clone(),
+            SaveWay::Png => t.path.clone(),
+            SaveWay::JpegCopy => pictures::copy_name(&t.path, "jpg"),
+            SaveWay::PngCopy => pictures::copy_name(&t.path, "png"),
+        };
+        let wrote = match way {
+            SaveWay::JpegTag => Ok(()),
+            SaveWay::Png | SaveWay::PngCopy => pictures::save_png(&full, &to).map_err(|e| e.to_string()),
+            SaveWay::JpegCopy => vergence_decode::jpeg_from(full.width, full.height, &full.rgba, JPEG_QUALITY)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| pictures::write_file(&bytes, &to).map_err(|e| e.to_string())),
+        };
+        match wrote {
             Ok(()) => {
+                // A copy joins the set after its original, so the arrows and
+                // the strip reach it.
+                if way.copy()
+                    && let Some(set) = self.set.as_mut()
+                {
+                    set.saved_as(&t.path, &to);
+                }
+                // Its thumbnail in the strip is of the file as it was.
+                self.thumb_stamps.borrow_mut().remove(&to);
+                t.stamp = time_of(&to);
                 t.path = to;
                 t.edited = false;
+                t.turns = 0;
+                t.cropped = false;
+                t.tag_settable = None;
                 true
             }
             Err(e) => {
@@ -891,6 +1176,9 @@ impl Viewer {
         let levels = frames.get(t.frame).or(frames.first()).map(|f| f.1.clone()).unwrap_or_default();
         let (zoom, pan, scale, small) = (t.zoom, t.pan, self.scale, self.small_actual());
         let crop = t.crop.flatten();
+        // Crop mode with nothing dragged out yet: the whole picture framed,
+        // so it is plain that a part of it is about to be chosen.
+        let about_to_crop = matches!(t.crop, Some(None));
         // In the whole screen the picture stands on black, whatever is chosen for a window.
         let ground = match self.setting("ground").as_deref() {
             _ if self.fullscreen => Some(Color::rgb(0, 0, 0)),
@@ -953,7 +1241,9 @@ impl Viewer {
                 scene.fill(Rect::new(dest.x, by, dest.w, dest.y + dest.h - by), dim);
                 scene.fill(Rect::new(dest.x, ay, ax - dest.x, by - ay), dim);
                 scene.fill(Rect::new(bx, ay, dest.x + dest.w - bx, by - ay), dim);
-                scene.stroke(Rect::new(ax, ay, bx - ax, by - ay), 0.0, 1.0, Color::rgb(255, 255, 255));
+                crop_frame(scene, Rect::new(ax, ay, bx - ax, by - ay));
+            } else if about_to_crop {
+                crop_frame(scene, dest);
             }
             scene.pop_clip();
         })
@@ -1146,19 +1436,22 @@ impl Viewer {
                     items.push(label(format!("{} of {}", set.place() + 1, set.len())).size(12.0).dim());
                 }
                 match t.crop {
-                    Some(None) => items.push(label("Drag over the part to keep").size(12.0).dim()),
-                    Some(Some(_)) => items.push(
-                        button(label("Crop").size(12.0))
-                            .look(ButtonLook::Accent)
-                            .padding(Padding::hv(2.0, 10.0))
-                            .on_press(Msg::Crop)
-                            .name("Crop"),
-                    ),
+                    Some(None) => items.push(label("Drag over the part to keep  ·  Esc cancels").size(12.0).dim()),
+                    Some(Some(_)) => {
+                        let hint = "Drag its edges or the part itself  ·  Enter crops  ·  Esc cancels";
+                        items.push(label(hint).size(12.0).dim());
+                        items.push(
+                            button(label("Crop").size(12.0))
+                                .look(ButtonLook::Accent)
+                                .padding(Padding::hv(2.0, 10.0))
+                                .on_press(Msg::Crop)
+                                .name("Crop"),
+                        );
+                    }
                     None => {}
                 }
                 if t.edited {
-                    let png = t.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-                    let what = if png { "Save" } else { "Save as PNG" };
+                    let what = t.save_way().word();
                     items.push(
                         button(label(what).size(12.0))
                             .padding(Padding::hv(2.0, 10.0))
@@ -1354,8 +1647,22 @@ impl Program for Viewer {
                     }
                     self.last_press = None;
                 } else if let Some(at) = self.crop_point(x, y) {
+                    // An edge or corner of the part there is, the part whole
+                    // from inside it, or a new part from outside it.
+                    let reach = self.crop_reach();
                     if let Some(t) = self.shown.as_mut() {
-                        t.crop = Some(Some((at.0, at.1, at.0, at.1)));
+                        let grab = match t.crop {
+                            Some(Some(part)) => grab_at(part, at, reach),
+                            _ => Grab::New,
+                        };
+                        match grab {
+                            Grab::New => {
+                                t.crop = Some(Some((at.0, at.1, at.0, at.1)));
+                                t.crop_drawn = true;
+                            }
+                            _ => t.crop = t.crop.map(|p| p.map(upright)),
+                        }
+                        self.grab = Some(grab);
                     }
                     self.last_press = None;
                 } else if let Some(t) = self.shown.as_ref() {
@@ -1366,12 +1673,15 @@ impl Program for Viewer {
                 let r = self.area.get();
                 self.pointer.set((r.x + x, r.y + y));
                 if pressed
+                    && let Some(grab) = self.grab
                     && let Some(at) = self.crop_point(x, y)
                     && let Some(t) = self.shown.as_mut()
+                    && let Content::Picture { width, height, .. } = &t.content
                     && let Some(Some(c)) = t.crop.as_mut()
                 {
-                    c.2 = at.0;
-                    c.3 = at.1;
+                    *c = dragged(grab, *c, at, (*width as f32, *height as f32));
+                    // A part the person has had a hand in: the tool crops it.
+                    t.crop_drawn = true;
                 } else if pressed && let Some(((sx, sy), start)) = self.drag {
                     let (scale, small) = (self.scale, self.small_actual());
                     if let Some(t) = self.shown.as_mut()
@@ -1384,8 +1694,12 @@ impl Program for Viewer {
             }
             Msg::Touch(Touch::Release { .. }) => {
                 self.drag = None;
+                self.grab = None;
             }
-            Msg::Touch(Touch::Leave) => self.drag = None,
+            Msg::Touch(Touch::Leave) => {
+                self.drag = None;
+                self.grab = None;
+            }
             Msg::Run(c) => return self.run(c, window),
             Msg::Go(to) => return self.leave(Then::Go(to), window),
             Msg::OpenWith => self.open_with(),
@@ -1448,7 +1762,7 @@ impl Program for Viewer {
                     if *sym == RETURN {
                         self.crop_apply();
                     } else {
-                        self.crop_toggle();
+                        self.crop_cancel();
                     }
                     window.redraw();
                     return true;
@@ -1860,5 +2174,47 @@ mod tests {
         // Panning: none on an axis it fits; no further than its edges.
         assert_eq!(clamp_pan(r, 400.0, 300.0, (50.0, -50.0)), (0.0, 0.0));
         assert_eq!(clamp_pan(r, 1000.0, 900.0, (500.0, -10.0)), (100.0, -10.0));
+    }
+    #[test]
+    fn a_press_takes_an_edge_a_corner_the_part_or_nothing() {
+        let part = (100.0, 200.0, 500.0, 800.0);
+        let edges = |left, right, top, bottom| Grab::Edges { left, right, top, bottom };
+        // On an edge, within reach of it either side.
+        assert_eq!(grab_at(part, (104.0, 500.0), 10.0), edges(true, false, false, false));
+        assert_eq!(grab_at(part, (492.0, 500.0), 10.0), edges(false, true, false, false));
+        assert_eq!(grab_at(part, (300.0, 208.0), 10.0), edges(false, false, true, false));
+        assert_eq!(grab_at(part, (300.0, 805.0), 10.0), edges(false, false, false, true));
+        // A corner is two edges.
+        assert_eq!(grab_at(part, (95.0, 195.0), 10.0), edges(true, false, true, false));
+        assert_eq!(grab_at(part, (505.0, 795.0), 10.0), edges(false, true, false, true));
+        // Inside, away from the edges: the part whole. Outside: nothing of it.
+        assert_eq!(grab_at(part, (300.0, 500.0), 10.0), Grab::Whole { at: (300.0, 500.0), part });
+        assert_eq!(grab_at(part, (50.0, 500.0), 10.0), Grab::New);
+        assert_eq!(grab_at(part, (104.0, 900.0), 10.0), Grab::New, "beside an edge's line, past its end");
+        // Dragged out up and to the left, it is the same part.
+        assert_eq!(grab_at((500.0, 800.0, 100.0, 200.0), (104.0, 500.0), 10.0), edges(true, false, false, false));
+        // A sliver: the nearer edge, not both.
+        assert_eq!(grab_at((100.0, 0.0, 108.0, 900.0), (107.0, 400.0), 10.0), edges(false, true, false, false));
+    }
+
+    #[test]
+    fn a_drag_moves_what_was_taken_and_stays_in_the_picture() {
+        let (part, size) = ((100.0, 200.0, 500.0, 800.0), (1000.0, 1000.0));
+        let edges = |left, right, top, bottom| Grab::Edges { left, right, top, bottom };
+        // An edge follows the pointer and stops short of the one facing it.
+        assert_eq!(dragged(edges(true, false, false, false), part, (250.0, 0.0), size), (250.0, 200.0, 500.0, 800.0));
+        assert_eq!(dragged(edges(true, false, false, false), part, (900.0, 0.0), size), (498.0, 200.0, 500.0, 800.0));
+        // A corner moves two; neither leaves the picture.
+        assert_eq!(
+            dragged(edges(false, true, false, true), part, (2000.0, 900.0), size),
+            (100.0, 200.0, 1000.0, 900.0)
+        );
+        // The part whole keeps its size and stays inside.
+        let whole = Grab::Whole { at: (300.0, 500.0), part };
+        assert_eq!(dragged(whole, part, (350.0, 450.0), size), (150.0, 150.0, 550.0, 750.0));
+        assert_eq!(dragged(whole, part, (0.0, 2000.0), size), (0.0, 400.0, 400.0, 1000.0));
+        // A new part runs from where it began to the pointer, any way.
+        assert_eq!(dragged(Grab::New, (300.0, 300.0, 300.0, 300.0), (100.0, 50.0), size), (300.0, 300.0, 100.0, 50.0));
+        assert_eq!(upright((300.0, 300.0, 100.0, 50.0)), (100.0, 50.0, 300.0, 300.0));
     }
 }
