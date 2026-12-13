@@ -354,8 +354,9 @@ impl Server {
         let output =
             self.space.outputs().find(|o| o.name() == source).cloned().ok_or(format!("no screen named {source}"))?;
         let geo = self.space.output_geometry(&output).ok_or("the screen has no place")?;
-        let scale = output.current_scale().fractional_scale();
-        let size = ((geo.size.w as f64 * scale).round() as u32, (geo.size.h as f64 * scale).round() as u32);
+        // The view's pixels: the screen's own, or fewer on a screen larger
+        // than H.264 takes (a 5K one); the area is taken at the same scale.
+        let (size, scale) = crate::drm::record_px(geo.size, output.current_scale().fractional_scale());
         let part = part_of(&what, size, (geo.loc.x, geo.loc.y, geo.size.w, geo.size.h), scale)?;
         let program =
             helper_path().ok_or("the recording helper (libexec/vergence/vergence-record) is not installed")?;

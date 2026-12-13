@@ -2943,7 +2943,7 @@ pub fn record_view_start(state: &mut Server, source: &str, pointer: bool) -> Res
     };
     let geo = state.space.output_geometry(&output).ok_or("the screen has no place")?;
     let scale = output.current_scale().fractional_scale();
-    let want = ((geo.size.w as f64 * scale).round() as u32, (geo.size.h as f64 * scale).round() as u32);
+    let (want, _) = record_px(geo.size, scale);
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
     let Some((key, _)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
         return Err(format!("no screen named {source}"));
@@ -2974,6 +2974,31 @@ pub fn record_view_start(state: &mut Server, source: &str, pointer: bool) -> Res
         remote_clock(state);
     }
     Ok((id, want))
+}
+
+/// H.264's largest picture, in 16 x 16 macroblocks (level 5.2: 4096 x
+/// 2304). openh264 refuses a larger one, and graphics chips' encoders
+/// mostly do too; a 5K screen is larger.
+const RECORD_MACROBLOCKS: u64 = 36_864;
+
+/// The size in pixels a recording or a share of a screen (`geo` logical, at
+/// `scale`) is drawn at, and the scale that gives it: the screen's own
+/// pixels, or fewer, its shape kept, where those pass
+/// [`RECORD_MACROBLOCKS`]. The size is the one its view draws (remote_fit,
+/// rounded as remote_frames rounds), so a recording never sees it change.
+pub fn record_px(geo: smithay::utils::Size<i32, Logical>, scale: f64) -> ((u32, u32), f64) {
+    let (gw, gh) = (geo.w.max(1) as f64, geo.h.max(1) as f64);
+    let blocks = |(w, h): (u32, u32)| u64::from(w.div_ceil(16)) * u64::from(h.div_ceil(16));
+    let mut want = ((gw * scale).round() as u32, (gh * scale).round() as u32);
+    loop {
+        let fit = remote_fit(geo, want);
+        let px = ((gw * fit).round() as u32, (gh * fit).round() as u32);
+        if blocks(px) <= RECORD_MACROBLOCKS || px.0 <= 64 || px.1 <= 64 {
+            return (px, fit);
+        }
+        let f = (RECORD_MACROBLOCKS as f64 * 256.0 / (px.0 as f64 * px.1 as f64)).sqrt().min(0.9999);
+        want = ((px.0 as f64 * f).floor() as u32, (px.1 as f64 * f).floor() as u32);
+    }
 }
 
 /// A view's size in pixels now (0x0 before its first frame); None if gone.
@@ -3262,4 +3287,29 @@ fn read_region(
 /// something else redrew the spot.
 fn scanout_flags() -> FrameFlags {
     FrameFlags::DEFAULT & !FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT
+}
+
+#[cfg(test)]
+mod record_px_tests {
+    use super::record_px;
+
+    #[test]
+    fn a_recording_is_the_screens_pixels_unless_h264_cannot_take_them() {
+        let size = |w, h, s| record_px((w, h).into(), s).0;
+        assert_eq!(size(1280, 800, 1.0), (1280, 800));
+        assert_eq!(size(1920, 1080, 2.0), (3840, 2160));
+        assert_eq!(size(2048, 1152, 2.0), (4096, 2304));
+        // A 5K screen at 2x and at 1x: 4096 x 2304, its shape kept.
+        assert_eq!(size(2560, 1440, 2.0), (4096, 2304));
+        assert_eq!(size(5120, 2880, 1.0), (4096, 2304));
+        // At a fractional scale too, and on screens of other shapes.
+        for (w, h, s) in
+            [(3413, 1920, 1.5), (2194, 1234, 2.333), (1440, 2560, 3.0), (3440, 1440, 2.0), (2256, 1504, 1.25)]
+        {
+            let (px, fit) = record_px((w, h).into(), s);
+            assert!(px.0.div_ceil(16) as u64 * px.1.div_ceil(16) as u64 <= 36_864, "{w}x{h}@{s} -> {px:?}");
+            assert_eq!(px, ((w as f64 * fit).round() as u32, (h as f64 * fit).round() as u32));
+            assert!(((px.0 as f64 / px.1 as f64) - (w as f64 / h as f64)).abs() < 0.01);
+        }
+    }
 }
