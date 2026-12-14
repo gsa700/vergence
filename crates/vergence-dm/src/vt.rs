@@ -49,10 +49,24 @@ pub fn open(n: u32) -> std::io::Result<std::fs::File> {
 }
 
 /// Make VT `n` the one on the screen and wait until it is; `fd` is any open VT.
+///
+/// The VT being left may be held by a seat manager that lets it go only when
+/// its session agrees (elogind): a session that is ending (the login screen,
+/// as the person's session starts) never agrees, and when it is gone the
+/// switch it held up is dropped, not made. So the switch is asked again
+/// until it is made, and only then waited on.
 pub fn activate(fd: c_int, n: u32) -> std::io::Result<()> {
-    // SAFETY: both take the number by value.
-    if unsafe { ioctl(fd, VT_ACTIVATE, n as c_int) } < 0 {
-        return Err(std::io::Error::last_os_error());
+    const TRIES: u32 = 100;
+    const BETWEEN: std::time::Duration = std::time::Duration::from_millis(100);
+    for _ in 0..TRIES {
+        // SAFETY: takes the number by value.
+        if unsafe { ioctl(fd, VT_ACTIVATE, n as c_int) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        std::thread::sleep(BETWEEN);
+        if active() == Some(n) {
+            break;
+        }
     }
     // SAFETY: as above.
     if unsafe { ioctl(fd, VT_WAITACTIVE, n as c_int) } < 0 {

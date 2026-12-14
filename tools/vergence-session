@@ -110,9 +110,15 @@ unset QT_SCREEN_SCALE_FACTORS QT_SCALE_FACTOR QT_AUTO_SCREEN_SCALE_FACTOR \
     AVALONIA_SCREEN_SCALE_FACTORS AVALONIA_GLOBAL_SCALE_FACTOR \
     GDK_SCALE GDK_DPI_SCALE _JAVA_OPTIONS VERGENCE_SCALE DISPLAY
 # Seat and device access: libseat finds logind by itself where systemd runs
-# (Fedora, say); everywhere else it is seatd.
+# (Fedora, say). Elsewhere it is seatd where seatd runs, and elogind where
+# that is the seat manager instead (OpenRC systems): its seats are under
+# /run/systemd/seats too.
 if [ -z "$LIBSEAT_BACKEND" ] && [ ! -d /run/systemd/system ]; then
-    export LIBSEAT_BACKEND=seatd
+    if [ -S /run/seatd.sock ] || [ ! -d /run/systemd/seats ]; then
+        export LIBSEAT_BACKEND=seatd
+    else
+        export LIBSEAT_BACKEND=logind
+    fi
 fi
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Vergence
 # The system's locale when nothing set one (started over ssh, or by a launcher
