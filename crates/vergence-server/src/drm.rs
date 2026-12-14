@@ -1977,6 +1977,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_ring_is_made_in_the_first_layout_of_the_offer_this_chip_draws() {
+        use smithay::backend::allocator::Modifier;
+        const Y: u64 = 0x0100_0000_0000_0002;
+        let (xr, ar, xb) = (Fourcc::Xrgb8888 as u32, Fourcc::Argb8888 as u32, Fourcc::Xbgr8888 as u32);
+        // hawking: the encoder offers no XR24 and nothing linear.
+        let hawking = [(ar, Y), (xb, Y), (Fourcc::Abgr8888 as u32, Y)];
+        let draws = [
+            (Fourcc::Xrgb8888, Modifier::Linear),
+            (Fourcc::Argb8888, Modifier::from(Y)),
+            (Fourcc::Xbgr8888, Modifier::from(Y)),
+        ];
+        assert_eq!(
+            ring_choices(&hawking, &draws, true),
+            vec![(Fourcc::Argb8888, Modifier::from(Y)), (Fourcc::Xbgr8888, Modifier::from(Y))]
+        );
+        // The offer's order wins over the chip's.
+        assert_eq!(ring_choices(&[(xb, Y), (ar, Y)], &draws, true)[0], (Fourcc::Xbgr8888, Modifier::from(Y)));
+        // Another chip: only linear; hawking's offer then has nothing.
+        assert!(ring_choices(&hawking, &draws, false).is_empty());
+        assert_eq!(ring_choices(&[(xr, 0), (ar, Y)], &draws, false), vec![(Fourcc::Xrgb8888, Modifier::Linear)]);
+        // Not drawable, unknown layouts, Invalid, other formats: skipped.
+        assert!(
+            ring_choices(&[(xr, Y), (u32::from_le_bytes(*b"NV12"), 0), (ar, 0x00ff_ffff_ffff_ffff)], &draws, true)
+                .is_empty()
+        );
+        assert!(ring_choices(&[], &draws, true).is_empty());
+        assert_eq!(offer_words(&hawking[..2]), "AR24:0x100000000000002, XB24:0x100000000000002");
+        assert_eq!(offer_words(&[]), "nothing");
+    }
+
+    #[test]
     fn screen_specs() {
         assert_eq!(parse_screen_spec("2560x1440 597x336"), Some(((2560, 1440), (597, 336), 60_000)));
         assert_eq!(parse_screen_spec("3840x2160@30 310x174"), Some(((3840, 2160), (310, 174), 30_000)));
@@ -3146,12 +3177,55 @@ pub fn record_issue(state: &mut Server, id: u32) -> bool {
     any
 }
 
-/// A recording's ring: `count` XRGB8888 buffers of the recorded part's
-/// size (`w`, `h`) in graphics memory, for the helper's encoder to read where it is. Made on
-/// the device the server draws with: with one of the modifiers the
-/// encoder takes (`takes`, fourcc and modifier) when the encoder is on the
-/// same device (`same`), else LINEAR, which an encoder on another chip can
-/// import (a laptop drawing on one GPU and encoding on the other).
+/// The 32-bit RGB layouts a recording's ring may be made in: the ones the
+/// helper offers (vergence-record sorts its offer in this order).
+const RING_FOURCCS: [Fourcc; 4] = [Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Xbgr8888, Fourcc::Abgr8888];
+
+/// What a recording's ring may be made in, best first: the encoder's offer
+/// (`takes`, fourcc and modifier, in its order) where this graphics chip can
+/// draw into it (`drawable`). An encoder on another chip (`same` false)
+/// reads only linear buffers, so only the offer's linear ones are kept.
+/// Nothing in common: empty (the pictures go through shared memory).
+fn ring_choices(
+    takes: &[(u32, u64)],
+    drawable: &[(Fourcc, smithay::backend::allocator::Modifier)],
+    same: bool,
+) -> Vec<(Fourcc, smithay::backend::allocator::Modifier)> {
+    use smithay::backend::allocator::Modifier;
+    let mut out = Vec::new();
+    for &(code, m) in takes {
+        let Ok(code) = Fourcc::try_from(code) else { continue };
+        let m = Modifier::from(m);
+        let ok = RING_FOURCCS.contains(&code)
+            && m != Modifier::Invalid
+            && (same || m == Modifier::Linear)
+            && drawable.contains(&(code, m))
+            && !out.contains(&(code, m));
+        if ok {
+            out.push((code, m));
+        }
+    }
+    out
+}
+
+/// The encoder's offer in words, for the log and `vctl record`
+/// ("AR24:0x0100000000000002, XB24:0x0").
+fn offer_words(takes: &[(u32, u64)]) -> String {
+    let words: Vec<String> = takes.iter().map(|&(code, m)| format!("{}:{m:#x}", fourcc_word(code))).collect();
+    if words.is_empty() { "nothing".into() } else { words.join(", ") }
+}
+
+/// A layout's four letters as DRM spells them ("XR24").
+fn fourcc_word(code: u32) -> String {
+    String::from_utf8_lossy(&code.to_le_bytes()).into_owned()
+}
+
+/// A recording's ring: `count` buffers of the recorded part's size (`w`,
+/// `h`) in graphics memory, for the helper's encoder to read where it is.
+/// Made on the device the server draws with, in the first layout of the
+/// encoder's offer (`takes`) this chip draws into and can make (see
+/// [`ring_choices`]; `same`: the encoder is on this device). None of the
+/// offer: an error, and the pictures go through shared memory.
 pub fn record_ring(
     state: &mut Server,
     id: u32,
@@ -3160,51 +3234,63 @@ pub fn record_ring(
     same: bool,
     takes: &[(u32, u64)],
 ) -> Result<Vec<smithay::backend::allocator::dmabuf::Dmabuf>, String> {
-    use smithay::backend::allocator::Modifier;
     let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
     let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return Err("no such view".into()) };
-    let drawable: Vec<Modifier> = b
-        .renderer
-        .egl_context()
-        .dmabuf_render_formats()
-        .iter()
-        .filter(|f| f.code == Fourcc::Xrgb8888)
-        .map(|f| f.modifier)
-        .collect();
-    let mut mods: Vec<Modifier> = if same {
-        takes
-            .iter()
-            .filter(|(code, _)| *code == Fourcc::Xrgb8888 as u32)
-            .map(|(_, m)| Modifier::from(*m))
-            .filter(|m| drawable.contains(m) && *m != Modifier::Invalid)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    if mods.is_empty() {
-        if !drawable.contains(&Modifier::Linear) {
-            return Err("this graphics chip cannot draw into a linear buffer".into());
-        }
-        mods.push(Modifier::Linear);
+    let drawable: Vec<_> =
+        b.renderer.egl_context().dmabuf_render_formats().iter().map(|f| (f.code, f.modifier)).collect();
+    let choices = ring_choices(takes, &drawable, same);
+    if choices.is_empty() {
+        return Err(if same {
+            format!(
+                "the encoder takes none of the layouts this graphics chip draws into (it takes {})",
+                offer_words(takes)
+            )
+        } else {
+            format!(
+                "the encoder is on another graphics chip and takes no linear buffer (it takes {})",
+                offer_words(takes)
+            )
+        });
     }
-    let ring = match b.gbm.as_ref() {
-        Some(gbm) => ring_on(gbm, count, w, h, &mods),
+    let made = match b.gbm.as_ref() {
+        Some(gbm) => ring_first(gbm, &choices, count, w, h),
         None => {
             // A headless session draws through EGL alone: its render node
             // opened for GBM here.
             let path = std::env::var_os(vergence_protocol::RENDER_NODE_ENV).ok_or("no render node")?;
             let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).map_err(|e| e.to_string())?;
             let gbm = GbmDevice::new(std::sync::Arc::new(file)).map_err(|e| e.to_string())?;
-            ring_on(&gbm, count, w, h, &mods)
+            ring_first(&gbm, &choices, count, w, h)
         }
-    }?;
+    };
+    let (ring, code, m) = made?;
     r.ring = ring.clone();
     r.whole = true;
     tracing::info!(
-        "recording view {id}: a ring of {count} {w}x{h} buffers in graphics memory ({:?})",
-        ring.first().map(|d| smithay::backend::allocator::Buffer::format(d).modifier)
+        "recording view {id}: a ring of {count} {w}x{h} buffers in graphics memory ({}:{:#x})",
+        fourcc_word(code as u32),
+        u64::from(m)
     );
     Ok(ring)
+}
+
+/// The ring made in the first of `choices` that this device makes.
+#[allow(clippy::type_complexity)]
+fn ring_first<T: std::os::fd::AsFd + Clone + 'static>(
+    gbm: &GbmDevice<T>,
+    choices: &[(Fourcc, smithay::backend::allocator::Modifier)],
+    count: usize,
+    w: u32,
+    h: u32,
+) -> Result<(Vec<smithay::backend::allocator::dmabuf::Dmabuf>, Fourcc, smithay::backend::allocator::Modifier), String> {
+    let mut failed = Vec::new();
+    for &(code, m) in choices {
+        match ring_on(gbm, count, w, h, code, m) {
+            Ok(ring) => return Ok((ring, code, m)),
+            Err(e) => failed.push(format!("{}:{:#x}: {e}", fourcc_word(code as u32), u64::from(m))),
+        }
+    }
+    Err(format!("none of the encoder's layouts could be made ({})", failed.join("; ")))
 }
 
 fn ring_on<T: std::os::fd::AsFd + Clone + 'static>(
@@ -3212,13 +3298,19 @@ fn ring_on<T: std::os::fd::AsFd + Clone + 'static>(
     count: usize,
     w: u32,
     h: u32,
-    mods: &[smithay::backend::allocator::Modifier],
+    code: Fourcc,
+    m: smithay::backend::allocator::Modifier,
 ) -> Result<Vec<smithay::backend::allocator::dmabuf::Dmabuf>, String> {
-    use smithay::backend::allocator::{Allocator, dmabuf::AsDmabuf};
+    use smithay::backend::allocator::{Allocator, Buffer, dmabuf::AsDmabuf};
     let mut alloc = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING);
     (0..count)
         .map(|_| {
-            let bo = alloc.create_buffer(w, h, Fourcc::Xrgb8888, mods).map_err(|e| format!("{e:?}"))?;
+            let bo = alloc.create_buffer(w, h, code, &[m]).map_err(|e| format!("{e:?}"))?;
+            // GBM may pick another modifier than asked when given one it
+            // cannot use: such a buffer is not what the encoder took.
+            if bo.format().modifier != m {
+                return Err(format!("made as {:#x}", u64::from(bo.format().modifier)));
+            }
             bo.export().map_err(|e| format!("{e:?}"))
         })
         .collect()

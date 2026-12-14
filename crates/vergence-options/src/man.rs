@@ -55,22 +55,23 @@ pub fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
             if plain.is_file() {
                 return Some(plain);
             }
-            // A section with a suffix: ls.1p, openssl.1ssl.
+            // A section with a suffix (ls.1p, openssl.1ssl), and pages kept
+            // compressed (ls.1.gz, ls.1.bz2): plain ones first, then by name.
             let prefix = format!("{name}.{section}");
             if let Ok(entries) = std::fs::read_dir(&sub) {
-                let mut found: Vec<PathBuf> = entries
+                let mut found: Vec<(bool, PathBuf)> = entries
                     .flatten()
                     .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name().and_then(|f| f.to_str()).is_some_and(|f| {
-                            f.starts_with(&prefix)
-                                && !f.ends_with(".gz")
-                                && f[prefix.len()..].bytes().all(|b| b.is_ascii_alphabetic())
-                        })
+                    .filter_map(|p| {
+                        let f = p.file_name()?.to_str()?;
+                        let (page, how) = compressed(f);
+                        let page_ok =
+                            page.starts_with(&prefix) && page[prefix.len()..].bytes().all(|b| b.is_ascii_alphabetic());
+                        page_ok.then(|| (how.is_some(), p.clone()))
                     })
                     .collect();
                 found.sort();
-                if let Some(p) = found.into_iter().next() {
+                if let Some((_, p)) = found.into_iter().next() {
                     return Some(p);
                 }
             }
@@ -79,12 +80,75 @@ pub fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+/// The largest page read, after decompressing: the biggest man pages are a
+/// few hundred kilobytes.
+const PAGE_MAX: u64 = 8 << 20;
+
+/// A file name without its compression suffix, and the program that
+/// decompresses it. Systems compress their man pages (Debian and Fedora with
+/// gzip, Gentoo with bzip2 by default, some with xz or zstd); the program is
+/// there wherever pages were compressed with it, as man itself counts on.
+fn compressed(file: &str) -> (&str, Option<&'static str>) {
+    for (ext, program) in [(".gz", "gzip"), (".bz2", "bzip2"), (".xz", "xz"), (".lzma", "xz"), (".zst", "zstd")] {
+        if let Some(page) = file.strip_suffix(ext) {
+            return (page, Some(program));
+        }
+    }
+    (file, None)
+}
+
+/// A page's text, decompressed when its name says it is compressed.
+fn load(page: &Path) -> Option<String> {
+    use std::io::Read;
+    let how = page.file_name().and_then(|f| f.to_str()).and_then(|f| compressed(f).1);
+    let mut bytes = Vec::new();
+    match how {
+        None => {
+            std::fs::File::open(page).ok()?.take(PAGE_MAX).read_to_end(&mut bytes).ok()?;
+        }
+        Some(program) => {
+            let mut child = std::process::Command::new(program)
+                .arg("-dc")
+                .arg(page)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok()?;
+            let read = child.stdout.take()?.take(PAGE_MAX).read_to_end(&mut bytes);
+            let full = bytes.len() as u64 >= PAGE_MAX;
+            if full {
+                // Past the limit the program is still writing: end it rather
+                // than wait for the rest.
+                let _ = child.kill();
+            }
+            let status = child.wait().ok()?;
+            read.ok()?;
+            if !status.success() && !full {
+                return None;
+            }
+        }
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// A `.so` target as written, or kept compressed beside where it was named.
+fn so_target(path: PathBuf) -> Option<PathBuf> {
+    if path.is_file() {
+        return Some(path);
+    }
+    let name = path.file_name()?.to_str()?.to_string();
+    [".gz", ".bz2", ".xz", ".lzma", ".zst"]
+        .iter()
+        .map(|ext| path.with_file_name(format!("{name}{ext}")))
+        .find(|p| p.is_file())
+}
+
 /// A page read and parsed; a page that is only `.so other/page.1` is
 /// followed (once): from its manpath folder, or its own folder when the
 /// name has no folder in it (`.so cryptsetup-open.8`).
 pub fn read(page: &Path) -> Option<Options> {
-    let text = std::fs::read(page).ok()?;
-    let text = String::from_utf8_lossy(&text).into_owned();
+    let text = load(page)?;
     if let Some(target) = text
         .lines()
         .map(str::trim)
@@ -96,9 +160,9 @@ pub fn read(page: &Path) -> Option<Options> {
         let other = [own.parent().map(|root| root.join(target)), Some(own.join(target))]
             .into_iter()
             .flatten()
-            .find(|p| p.is_file() && p.as_path() != page)?;
-        let text = String::from_utf8_lossy(&std::fs::read(other).ok()?).into_owned();
-        return Some(parse(&text));
+            .filter_map(so_target)
+            .find(|p| p.as_path() != page)?;
+        return Some(parse(&load(&other)?));
     }
     Some(parse(&text))
 }
@@ -688,6 +752,56 @@ Build a package.
         let followed = read(&root.join("man1/alias.1")).unwrap();
         assert_eq!(names(&followed), ["-a --all", "--block-size", "--color"]);
         assert_eq!(names(&read(&root.join("man1/near.1")).unwrap()), names(&followed));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Compresses `text` into `path` with `program`, or says it is not here.
+    fn compress(program: &str, text: &str, path: &Path) -> bool {
+        use std::io::Write;
+        let Ok(mut child) = std::process::Command::new(program)
+            .arg("-c")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+        else {
+            return false;
+        };
+        child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        std::fs::write(path, out.stdout).unwrap();
+        out.status.success()
+    }
+
+    #[test]
+    fn compressed_pages() {
+        let root = std::env::temp_dir().join(format!("vergence-options-manz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("man1")).unwrap();
+        let dirs = vec![root.clone()];
+        let want = ["-a --all", "--block-size", "--color"];
+        for (program, ext) in [("gzip", "gz"), ("bzip2", "bz2")] {
+            let page = root.join(format!("man1/ls.1.{ext}"));
+            if !compress(program, GNU, &page) {
+                eprintln!("no {program} here: skipped");
+                continue;
+            }
+            assert_eq!(find_in("ls", &dirs), Some(page.clone()));
+            assert_eq!(names(&read(&page).unwrap()), want);
+            // A .so naming the plain page, which is kept compressed.
+            let alias = root.join(format!("man1/dir.1.{ext}"));
+            assert!(compress(program, ".so man1/ls.1\n", &alias));
+            assert_eq!(names(&read(&alias).unwrap()), want);
+            std::fs::remove_file(&page).unwrap();
+            std::fs::remove_file(&alias).unwrap();
+        }
+        // A plain page beside a compressed one wins; the suffix rule holds.
+        std::fs::write(root.join("man1/ls.1p"), GNU).unwrap();
+        std::fs::write(root.join("man1/ls.1p.gz"), b"not gzip").unwrap();
+        std::fs::write(root.join("man1/ls.1.2"), GNU).unwrap();
+        assert_eq!(find_in("ls", &dirs), Some(root.join("man1/ls.1p")));
+        // A page that does not decompress is no page (nor is one whose
+        // program is missing).
+        assert!(read(&root.join("man1/ls.1p.gz")).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -2,14 +2,14 @@
 title: "Vergence"
 subtitle: "A display architecture for right-sized, right-placed, accessible applications on Linux and FreeBSD"
 author: "David Erickson (AB0R), with Claude"
-date: "December 5, 2026 — Draft 0.28"
+date: "December 14, 2026 — Draft 0.29"
 ---
 
 # Vergence
 
 **A display architecture for right-sized, right-placed, accessible applications on Linux and FreeBSD**
 
-David Erickson (AB0R), with Claude · Draft 0.28 · December 5, 2026
+David Erickson (AB0R), with Claude · Draft 0.29 · December 14, 2026
 
 ---
 
@@ -93,6 +93,7 @@ X11 had a Display PostScript extension (DPS/X) on Sun, DEC and SGI workstations,
 6. **One code base, more than one system:** developed and tested on Linux (Void on x86-64; Raspberry Pi OS, Debian-based with systemd, on 64-bit ARM; other Debian-family systems untested), and kept portable: it was built and tested on FreeBSD until December 2026, its FreeBSD code paths stay, and the dual license is there so the BSDs can carry it. A core that runs on a Linux without systemd and on a BSD cannot depend on one system's interfaces (systemd, logind, Linux-specific kernel interfaces); where the platforms must differ, the code says so.
 7. **Our own parts.** The core is written by the project. A part from another project is used only when it is truly necessary, and only by explicit decision (§8).
 8. **Vergence does display things; the system does system things.** What only a display server can do is Vergence's: drawing, input, windows, the lock and login screens (§7.5), and remote *graphical* access, since only the server has the frames and the input, and only it can show who is watching. What belongs to the operating system stays the system's, run and configured with its own tools: SSH, the network, the firewall, accounts, the time zone, how passwords are checked (PAM). Vergence may show a system service's state and, at most, drive the system's own tools behind an elevation prompt; it never runs its own copy of one or keeps its own settings for it. So Wi-Fi goes through wpa_supplicant, the time zone through the system's tool, passwords through PAM by way of vdm, sound through the system's PipeWire, and Vergence Remote through SSH.
+9. **Perception is the measure.** Vergence is judged by what the person sees and feels, not only by what a stopwatch says: if it seems better (faster), it is. Like a perceptual audio codec, which spends its bits where the ear will notice and lets masking hide the rest, Vergence spends its effort where the person is looking (the pointer, the text cursor, the focused window, the thing just clicked) and lets the rest wait. Every action answers at once, within about 100 ms, even when the work behind it takes longer: a pressed look, a cleared page, a window's frame, with the slow part arriving inside that answer. An answer may come before the work is done, never instead of it. Motion holds one frame at a time (about 16 ms), because a dropped frame is seen in a scroll or a drag and nowhere else. A clean wait is better than a busy one: flashes, half-drawn frames and layouts that jump are worse than the same delay shown plainly. Speed is measured the same way, from the person's input to the first thing they can see change.
 
 ---
 

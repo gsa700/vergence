@@ -1159,9 +1159,10 @@ impl Server {
 
     /// The recording failed: its file removed, its helper told to go.
     /// The helper's encoder takes buffers from the graphics chip: a ring of
-    /// them made to its liking (on the same device in a layout it lists,
-    /// else linear) and sent on descriptor 5; its answer ([`Told::Imported`])
-    /// settles the way. Buffers that cannot be made: shared memory, said.
+    /// them made in the first layout of its offer this chip can make (linear
+    /// only for an encoder on another chip) and sent on descriptor 5; its
+    /// answer ([`Told::Imported`]) settles the way. None of the offer can be
+    /// made: descriptor 5 closed without buffers, and shared memory, said.
     fn record_offer_ring(&mut self, gpu: &proto::Gpu) {
         let Some(rec) = self.recording.now.as_ref() else { return };
         let (view, part) = (rec.view, rec.part);

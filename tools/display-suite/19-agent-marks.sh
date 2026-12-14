@@ -25,6 +25,11 @@ scenario() {
     i=0; while ! vctl windows | grep -q '"vergence-term"'; do sleep 0.1; i=$((i + 1)); [ $i -gt 100 ] && break; done
     sleep 1.5
     vctl move "$(idx '"vergence-term"')" 80 120 >/dev/null
+    # The two terminals are told apart by their processes, not their titles:
+    # a shell's prompt may set the title (some systems' bashrc does).
+    person=$(vctl windows | grep '"vergence-term"' | head -1 | sed -nE 's/.* pid ([0-9]+) .*/\1/p')
+    byproc() { vctl windows | grep '"vergence-term"' | grep -E " pid $1 " | head -1 | cut -d' ' -f1; }
+    notproc() { vctl windows | grep '"vergence-term"' | grep -vE " pid $1 " | head -1 | cut -d' ' -f1; }
     answer hour & ANS=$!
     r=$(va terminal open /tmp)
     wait $ANS
@@ -32,7 +37,7 @@ scenario() {
     OC=${1:-0} OW=${2:-0}
     check "$(yes_if "[ $OC != 0 ]")" "the agent's own terminal ($r)"
     sleep 1.5
-    vctl move "$(idx "Claude's terminal")" 1000 120 >/dev/null
+    vctl move "$(notproc "$person")" 1000 120 >/dev/null
     set -- $(va windows | grep '(vergence-term)' | grep -v " $OC/$OW " | head -1 | sed -E 's/^..([0-9]+)\/([0-9]+) .*/\1 \2/')
     PC=${1:-0} PW=${2:-0}
     vctl agents > "$OUT/agents-before.txt"
@@ -56,7 +61,7 @@ scenario() {
     echo "  (look: the person's tab outlined, the agent's tab tinted with a band, the pill in its pane)"
 
     # Escape twice in the person's tab: the grant and its mark go.
-    vctl focus "$(idx '"Terminal" "vergence-term"')" >/dev/null; sleep 0.6
+    vctl focus "$(byproc "$person")" >/dev/null; sleep 0.6
     vctl key Escape >/dev/null; vctl key Escape >/dev/null; sleep 1.2
     vctl agents > "$OUT/agents-after.txt"
     check "$(yes_if "! grep -q 'mark: window $PC/$PW ' '$OUT/agents-after.txt' && grep -q 'mark: window $OC/$OW ' '$OUT/agents-after.txt'")" "Escape twice: the person's mark gone, the agent's own kept"
