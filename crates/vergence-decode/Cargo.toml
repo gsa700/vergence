@@ -13,3 +13,6 @@ resvg = "0.45"
 # The JPEG decoder `image` uses, called directly for the PDF reader's raw CMYK.
 zune-jpeg = "0.5"
 zune-core = "0.5"
+
+[dev-dependencies]
+vergence-fuzz.workspace = true

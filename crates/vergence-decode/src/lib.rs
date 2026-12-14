@@ -41,6 +41,8 @@
 //! that runs in the caller.
 
 pub mod bmp;
+#[cfg(test)]
+mod fuzz;
 pub mod jpegturn;
 
 use std::io::{Read, Write};
@@ -579,11 +581,22 @@ pub fn decode_bytes_sized(data: &[u8], size: Size, fonts: &[Vec<u8>]) -> Result<
             // A drawing has no pixels of its own: drawn at its size, or as large as asked.
             let s = match size {
                 Size::All => 1.0,
-                Size::AtLeast(mw, mh) => (mw as f32 / sw).max(mh as f32 / sh),
-                Size::Within(mw, mh) => (mw as f32 / sw).min(mh as f32 / sh),
+                Size::AtLeast(mw, mh) => (mw as f64 / sw as f64).max(mh as f64 / sh as f64),
+                Size::Within(mw, mh) => (mw as f64 / sw as f64).min(mh as f64 / sh as f64),
             }
-            .clamp(0.01, 64.0);
-            let (w, h) = (((sw * s).ceil() as u32).clamp(1, 16384), ((sh * s).ceil() as u32).clamp(1, 16384));
+            .min(64.0);
+            let (mut w, mut h) = (sw as f64 * s, sh as f64 * s);
+            // Its size is only what the file says, so the same caps as a
+            // photo's hold: no more than AT_LEAST_PIXELS (a drawing that says
+            // 1e9 x 1e9 came back 16384 x 16384, a gigabyte, even for a
+            // thumbnail), and inside the box when asked to fit one.
+            let fit = (AT_LEAST_PIXELS as f64 / (w * h)).sqrt().min(1.0);
+            (w, h) = (w * fit, h * fit);
+            let side = |v: f64, most: u32| (v.ceil() as u32).clamp(1, most.clamp(1, 16384));
+            let (w, h) = match size {
+                Size::Within(mw, mh) => (side(w, mw), side(h, mh)),
+                _ => (side(w, 16384), side(h, 16384)),
+            };
             let mut canvas = resvg::tiny_skia::Pixmap::new(w, h).ok_or("SVG: no canvas")?;
             resvg::render(
                 &tree,
