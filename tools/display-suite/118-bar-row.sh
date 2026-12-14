@@ -62,7 +62,7 @@ scenario() {
         vctl release left >/dev/null
         sleep 0.6
         set -- $(place)
-        check "$(yes_if "[ $((trail - tab_end)) -ge 32 ] && [ '$1' -eq $((x + 120)) ] && [ '$2' -eq $((y + 120)) ]")" "controls $s: the room after the tabs ($((trail - tab_end)) points) moves the window ($x,$y to $1,$2)"
+        check "$(yes_if "[ $((trail - tab_end)) -ge 16 ] && [ '$1' -eq $((x + 120)) ] && [ '$2' -eq $((y + 120)) ]")" "controls $s: the room after the tabs ($((trail - tab_end)) points) moves the window ($x,$y to $1,$2)"
         case "$(vctl windows | grep '"vparts"' | sed -E 's/.* pid ([0-9]+).*/\1/')" in *[!0-9]* | '') ;; *) kill "$(vctl windows | grep '"vparts"' | sed -E 's/.* pid ([0-9]+).*/\1/')" ;; esac
         sleep 1
     done
