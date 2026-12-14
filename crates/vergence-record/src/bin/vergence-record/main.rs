@@ -725,8 +725,17 @@ fn main() -> std::process::ExitCode {
     // The ring's socket set aside before anything opens a descriptor that
     // could be taken for it.
     gpu::claim_ring_fd();
-    // The person's files shut off first, while there is one thread: every
-    // thread GStreamer starts inherits it.
+    // GStreamer started, and the graphics chip's encoders found, before the
+    // person's files are shut off: still one thread (confine::files checks),
+    // so every thread GStreamer starts later inherits it.
+    let gst = match Gst::load() {
+        Ok(g) => &*Box::leak(Box::new(g)),
+        Err(why) => {
+            tell(Told::Missing(why));
+            return std::process::ExitCode::from(2);
+        }
+    };
+    gst.load_plugins(&["va"]);
     let files = match confine::files() {
         Ok(f) => f,
         Err(why) => {
@@ -737,13 +746,6 @@ fn main() -> std::process::ExitCode {
     if files == confine::Files::None && cfg!(target_os = "linux") {
         eprintln!("vergence-record: this kernel has no Landlock: the helper can still open files");
     }
-    let gst = match Gst::load() {
-        Ok(g) => &*Box::leak(Box::new(g)),
-        Err(why) => {
-            tell(Told::Missing(why));
-            return std::process::ExitCode::from(2);
-        }
-    };
     let more = match More::find() {
         Ok(m) => &*Box::leak(Box::new(m)),
         Err(why) => {
