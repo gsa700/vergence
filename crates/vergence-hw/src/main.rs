@@ -1564,7 +1564,7 @@ impl Program for Hardware {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        let mut all = vec![C::role(1, Role::About).labeled("About Vergence")];
+        let mut all = vec![C::role(1, Role::About)];
         for (i, (p, name)) in self.pages().into_iter().enumerate() {
             let keys = if i < 9 { format!("Ctrl+{}", i + 1) } else { String::new() };
             all.push(C::own(CMD_PAGE + i as u32, "View", name, &keys).checked(p == self.page));
@@ -1590,12 +1590,19 @@ impl Program for Hardware {
     }
 
     fn command(&mut self, id: u32, window: &mut Window) {
-        // A core app: its version is Vergence's, in Settings › About.
         if (ROW..ROW + vergence_actions::IDS).contains(&id) {
             self.row_command(id, window);
             window.redraw();
         } else if id == 1 {
-            vergence_widgets::about::open_vergence_about();
+            // System Monitor is packaged with a version of its own: its About says it.
+            let about = vergence_widgets::about::About::new(
+                APP_ID,
+                "System Monitor",
+                env!("CARGO_PKG_VERSION"),
+                "What the computer is doing and what is running on it.",
+                self.theme(),
+            );
+            window.open_window(vergence_widgets::window(about));
         } else if id == CMD_TREE {
             self.tree = !self.tree;
             window.redraw();

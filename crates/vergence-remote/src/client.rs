@@ -78,8 +78,11 @@ impl Session {
         let (tx, rx) = mpsc::channel::<ToHost>();
         let child: Arc<Mutex<Option<Child>>> = Arc::default();
         let (s, c, name, command) = (shared.clone(), child.clone(), name.to_string(), command.to_vec());
+        // The reader's Acks go in with the shell's messages: one channel the
+        // writer can wait on, rather than two it would have to poll.
+        let acks = tx.clone();
         std::thread::spawn(move || {
-            let why = run(&command, &name, size, scale, &s, &c, rx, &wake);
+            let why = run(&command, &name, size, scale, &s, &c, rx, acks, &wake);
             if let Ok(mut sh) = s.lock()
                 && !matches!(sh.state, State::Ended(_))
             {
@@ -124,6 +127,7 @@ fn run(
     shared: &Arc<Mutex<Shared>>,
     child_slot: &Arc<Mutex<Option<Child>>>,
     rx: mpsc::Receiver<ToHost>,
+    ack_tx: mpsc::Sender<ToHost>,
     wake: &impl Fn(),
 ) -> String {
     let Some((prog, args)) = command.split_first() else { return "no command".into() };
@@ -172,19 +176,10 @@ fn run(
     if hello.write(&mut w).and_then(|_| w.flush()).is_err() {
         return "the connection closed".into();
     }
-    // The writer: the shell's messages and the reader's Acks, in order.
-    let (ack_tx, ack_rx) = mpsc::channel::<ToHost>();
+    // The writer: the shell's messages and the reader's Acks, in the order they
+    // came. It sleeps until there is one: an idle session wakes nothing.
     std::thread::spawn(move || {
-        loop {
-            let m = match ack_rx.try_recv() {
-                Ok(m) => m,
-                Err(mpsc::TryRecvError::Disconnected) => break,
-                Err(mpsc::TryRecvError::Empty) => match rx.recv_timeout(std::time::Duration::from_millis(5)) {
-                    Ok(m) => m,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                },
-            };
+        while let Ok(m) = rx.recv() {
             let bye = m == ToHost::Bye;
             if m.write(&mut w).and_then(|_| w.flush()).is_err() || bye {
                 break;
