@@ -1,4 +1,4 @@
-# Room to take hold of a window with many tabs: one window button of bare
+# Room to take hold of a window with many tabs: half a window button of bare
 # bar at each end of the tab row (vergence-bar's grab space), which tabs
 # never take. Terminal with thirty tabs, the row scrolling: the bar pulled
 # by the space after the row moves the window, and no tab is opened, closed
@@ -34,8 +34,8 @@ scenario() {
     open=$(tabs)
     # The space after the row, at Standard: the window's right end less the
     # bar's margin (6), the app button (32 + 14) and its gap (2), then half
-    # the grab space (32). The bar is the 36 points above the content.
-    gx=$((x + w - 6 - 46 - 2 - 16)) gy=$((y - 18))
+    # the grab space (16). The bar is the 36 points above the content.
+    gx=$((x + w - 6 - 46 - 2 - 8)) gy=$((y - 18))
     vctl pointer "$gx" "$gy" >/dev/null; sleep 0.2
     vctl press left >/dev/null
     for d in 30 60 90 120; do vctl pointer $((gx + d)) $((gy + d)) >/dev/null; sleep 0.1; done

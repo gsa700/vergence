@@ -441,8 +441,8 @@ impl Layout {
     ) -> Layout {
         // The + and the gap before it, when the row has one.
         let plus_room = if plus { z.plus_w + z.gap } else { 0.0 };
-        // Room to take hold of the window at each end of the row, one window
-        // button wide, that tabs never take: with many tabs open, the bar
+        // Room to take hold of the window at each end of the row, half a
+        // window button wide, that tabs never take: with many tabs open, the bar
         // between them was all that was left to move the window by.
         // In a window too narrow for it, less: the least row (one tab at
         // its least width, the arrows and list past one tab, and the +) comes
@@ -550,9 +550,10 @@ impl Layout {
     }
 
     /// The width kept free at each end of a row of tabs ([`Layout::scrolled`]):
-    /// one window button's, so it follows the size of controls with them.
+    /// half a window button's, so it follows the size of controls with them,
+    /// enough to take hold of without reading as an empty place in the row.
     pub fn grab_width(z: &Sizes) -> f32 {
-        z.button_w
+        z.button_w / 2.0
     }
 
     /// The bar of a window without tabs: its buttons, and between them the
@@ -1878,7 +1879,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_button_of_bar_is_kept_at_each_end_of_the_tabs() {
+    fn half_a_window_button_of_bar_is_kept_at_each_end_of_the_tabs() {
         for z in [COMPACT, STANDARD, LARGE] {
             for layout in ["close,minimize,maximize:", ":minimize,maximize,close"] {
                 let (left, right) = with_app_menu(decoration_layout(layout));
@@ -1897,19 +1898,20 @@ mod tests {
                     let row_start = l.scroll_back.unwrap_or(l.tabs[l.first]).x;
                     let row_end = l.plus.x + l.plus.w;
                     assert!(
-                        row_start - inner(true) >= z.button_w,
+                        row_start - inner(true) >= Layout::grab_width(&z),
                         "{layout} {count}: {row_start} after {}",
                         inner(true)
                     );
                     assert!(
-                        inner(false) - row_end >= z.button_w,
+                        inner(false) - row_end >= Layout::grab_width(&z),
                         "{layout} {count}: {row_end} before {}",
                         inner(false)
                     );
                     // Bare bar there: it moves the window.
                     let y = l.plus.y + 2.0;
-                    assert_eq!(l.at(row_start - z.button_w / 2.0, y), Some(Part::Bar), "{layout} {count}");
-                    assert_eq!(l.at(row_end + z.button_w / 2.0, y), Some(Part::Bar), "{layout} {count}");
+                    let half = Layout::grab_width(&z) / 2.0;
+                    assert_eq!(l.at(row_start - half, y), Some(Part::Bar), "{layout} {count}");
+                    assert_eq!(l.at(row_end + half, y), Some(Part::Bar), "{layout} {count}");
                 }
             }
         }
