@@ -81,3 +81,12 @@ of ffmpeg -f f32le decodes> cargo test -p vergence-hymie-aac` compares them.
 FFmpeg decodes the three ALAC files to exactly the samples they were made
 from, and so do the tests (against tone16.flac and tone24.flac, whose own
 decode matches their MD5).
+
+## Found by fuzzing
+
+Inputs a fuzz run broke something with, kept so it stays fixed (src/fuzz.rs
+replays them):
+
+- fuzz-flac-claims-597gb.flac: tone16.flac damaged; its STREAMINFO claims
+  billions of samples, and the MD5 check reserved room for all of them
+  before decoding one (597 GB: an abort).

@@ -38,4 +38,6 @@ pub fn open(data: Vec<u8>) -> Result<Box<dyn Track>, Error> {
 }
 
 #[cfg(test)]
+mod fuzz;
+#[cfg(test)]
 mod tests;

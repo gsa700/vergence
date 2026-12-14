@@ -686,16 +686,28 @@ pub fn check(data: &[u8]) -> Result<Option<bool>, Error> {
         return Ok(None);
     }
     let width = info.bits.div_ceil(8) as usize;
-    let mut pcm = Vec::with_capacity(info.samples as usize * info.channels as usize * width);
+    // Hashed frame by frame, never held whole: STREAMINFO's count is only
+    // what the file says (a damaged one asked for 597 GB), and one frame of
+    // constant samples can stand for 65,535 of them in a few bytes.
+    let mut md5 = crate::md5::Md5::new();
+    let mut pcm = Vec::new();
+    let mut decoded = 0u64;
     let mut ch: Vec<Vec<i64>> = Vec::new();
     while at < data.len() && try_header(data, at, &info).is_some() {
         let (len, block) = decode_frame(data, at, data.len(), &info, &mut ch)?;
+        decoded += block as u64;
+        if info.samples > 0 && decoded > info.samples {
+            // More sound than the file says it holds: it cannot match.
+            return Ok(Some(false));
+        }
+        pcm.clear();
         for i in 0..block {
             for c in ch.iter().take(info.channels as usize) {
                 pcm.extend_from_slice(&c[i].to_le_bytes()[..width]);
             }
         }
+        md5.update(&pcm);
         at += len;
     }
-    Ok(Some(crate::md5::hex(&pcm) == info.md5.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    Ok(Some(md5.hex() == info.md5.iter().map(|b| format!("{b:02x}")).collect::<String>()))
 }
