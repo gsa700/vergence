@@ -195,6 +195,24 @@ pub fn drm_format(fourcc: u32, modifier: u64) -> String {
     if modifier == proto::MODIFIER_LINEAR { name } else { format!("{name}:0x{modifier:016x}") }
 }
 
+/// A ring in a format and layout the offer named, or why not, in words
+/// that say what would do (a chip that reads RGB only in its own tiled
+/// layout otherwise fails with GStreamer's "Internal data stream error").
+pub fn in_offer(ring: &Buffers, offered: &[(u32, u64)]) -> Result<(), String> {
+    if offered.contains(&(ring.fourcc, ring.modifier)) {
+        return Ok(());
+    }
+    let said = |f: u32, m: u64| {
+        if m == proto::MODIFIER_LINEAR { format!("{} linear", drm_format(f, m)) } else { drm_format(f, m) }
+    };
+    let takes: Vec<String> = offered.iter().map(|&(f, m)| said(f, m)).collect();
+    Err(format!(
+        "the ring is {}, which the graphics chip does not read; it takes {}",
+        said(ring.fourcc, ring.modifier),
+        takes.join(", ")
+    ))
+}
+
 /// What the encoder `encoder` (a va one) would take as GPU buffers: its
 /// device and the RGB formats its postproc imports. None if any part is
 /// missing (no postproc, no DMA input, no device path).
@@ -549,6 +567,26 @@ mod tests {
         assert!(rgb32_formats("video/x-raw, format=(string)BGRx").is_empty());
         let linear = rgb32_formats("drm-format=(string){ XR24, NV12 }");
         assert_eq!(linear, vec![(proto::DRM_XRGB8888, proto::MODIFIER_LINEAR)]);
+    }
+
+    #[test]
+    fn a_ring_outside_the_offer_is_refused_saying_what_would_do() {
+        let ar24 = u32::from_le_bytes(*b"AR24");
+        let tiled = 0x0100_0000_0000_0002;
+        let ring = |fourcc, modifier| Buffers {
+            width: 64,
+            height: 64,
+            fourcc,
+            modifier,
+            buffers: vec![vec![Plane { offset: 0, stride: 256 }]],
+        };
+        let offered = [(ar24, tiled)];
+        assert!(in_offer(&ring(ar24, tiled), &offered).is_ok());
+        let why = in_offer(&ring(proto::DRM_XRGB8888, proto::MODIFIER_LINEAR), &offered).unwrap_err();
+        assert_eq!(
+            why,
+            "the ring is XR24 linear, which the graphics chip does not read; it takes AR24:0x0100000000000002"
+        );
     }
 
     #[test]

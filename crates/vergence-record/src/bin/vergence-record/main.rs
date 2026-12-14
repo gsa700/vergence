@@ -649,7 +649,7 @@ fn fit_way(width: u32, height: u32, choose: impl Fn(u32, u32) -> Option<Way>) ->
 /// The ring, on a thread: received from descriptor 5, imported, the
 /// appsrc's caps turned to it, then Imported told. The server sends no
 /// picture before it hears, so the frames that follow find the ring.
-fn await_ring(gst: &'static Gst, more: &'static More, postproc: String, src: usize) {
+fn await_ring(gst: &'static Gst, more: &'static More, postproc: String, offered: Vec<(u32, u64)>, src: usize) {
     std::thread::spawn(move || {
         let Some(Some(calls)) = GPU_CALLS.get() else { return };
         let got = match gpu::receive() {
@@ -658,6 +658,9 @@ fn await_ring(gst: &'static Gst, more: &'static More, postproc: String, src: usi
             Err(why) => return tell(Told::Imported(Err(why))),
         };
         let (ring, fds) = got;
+        if let Err(why) = gpu::in_offer(&ring, &offered) {
+            return tell(Told::Imported(Err(why)));
+        }
         match gpu::Ring::import(gst, more, calls, &postproc, ring, fds) {
             Ok(r) => {
                 let caps_text = c(&r.caps);
@@ -701,8 +704,8 @@ fn run(gst: &'static Gst, more: &'static More) -> Result<(), String> {
                     extension: way.extension.into(),
                     gpu: offer.as_ref().map(|(g, _)| g.clone()),
                 });
-                if let Some((_, pp)) = offer {
-                    await_ring(gst, more, pp, r.src as usize);
+                if let Some((gpu, pp)) = offer {
+                    await_ring(gst, more, pp, gpu.formats, r.src as usize);
                 }
                 recording = Some(r);
             }
