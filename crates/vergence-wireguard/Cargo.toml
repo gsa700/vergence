@@ -10,3 +10,6 @@ publish.workspace = true
 # netlink interfaces. No wireguard-tools, no wg-quick (which runs a settings
 # file's shell commands as root), no library.
 [dependencies]
+
+[dev-dependencies]
+vergence-fuzz.workspace = true

@@ -9,3 +9,6 @@ description = "Archives read in a confined helper and written as .zip, through l
 [dependencies]
 vergence-decode.workspace = true
 vergence-types.workspace = true
+
+[dev-dependencies]
+vergence-fuzz.workspace = true
