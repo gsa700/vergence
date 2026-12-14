@@ -2308,6 +2308,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-faults"
+version = "0.6.0"
+
+[[package]]
 name = "vergence-files"
 version = "0.6.0"
 dependencies = [
