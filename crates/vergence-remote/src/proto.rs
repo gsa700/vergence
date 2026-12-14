@@ -29,6 +29,10 @@ pub const MAX_MESSAGE: usize = 128 << 20;
 pub const MAX_SIDE: u32 = 16_384;
 /// The most rectangles in one frame.
 pub const MAX_RECTS: usize = 4096;
+// A frame's rectangles together cover at most its view: the host merges
+// overlapping changes and sends the whole view once they pass half of it
+// (server drm.rs `remote_add`). Checked before anything is decoded, so a
+// frame of a few bytes that decompresses to terabytes is refused unread.
 
 #[derive(Debug)]
 pub enum Error {
@@ -113,7 +117,7 @@ impl Frame {
         if self.width == 0 || self.height == 0 || self.width > MAX_SIDE || self.height > MAX_SIDE {
             return Err(Error::Bad("a view of no size or too large"));
         }
-        let mut decoded = Vec::with_capacity(self.rects.len());
+        let mut area = 0usize;
         for r in &self.rects {
             if r.w == 0 || r.h == 0 {
                 return Err(Error::Bad("an empty rectangle"));
@@ -122,6 +126,13 @@ impl Frame {
             if right.is_none_or(|v| v > self.width) || bottom.is_none_or(|v| v > self.height) {
                 return Err(Error::Bad("a rectangle outside the view"));
             }
+            area = area.saturating_add(r.w as usize * r.h as usize);
+        }
+        if area > self.width as usize * self.height as usize {
+            return Err(Error::Bad("rectangles that together are larger than the view"));
+        }
+        let mut decoded = Vec::with_capacity(self.rects.len());
+        for r in &self.rects {
             let len = r.w as usize * r.h as usize * 4;
             let px = match r.encoding {
                 Encoding::Raw if r.data.len() == len => r.data.clone(),
@@ -285,8 +296,13 @@ fn frame_in(r: &mut impl Read) -> Result<(u8, Vec<u8>), Error> {
     if len > MAX_MESSAGE {
         return Err(Error::Bad("a message too long"));
     }
-    let mut body = vec![0; len];
-    r.read_exact(&mut body)?;
+    // Read as it comes rather than made whole first: a length that lies costs
+    // what was sent, not what was claimed.
+    let mut body = Vec::new();
+    r.take(len as u64).read_to_end(&mut body)?;
+    if body.len() != len {
+        return Err(Error::Io(io::ErrorKind::UnexpectedEof.into()));
+    }
     Ok((head[0], body))
 }
 
