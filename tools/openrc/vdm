@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+# vdm, VDM's root daemon: the lock screen's password check, and the login
+# screen (at boot after `install.sh --vdm`). tools/install.sh installs this
+# as /etc/init.d/vdm (@PREFIX@ replaced) and vergence-setup adds it to the
+# default runlevel. supervise-daemon restarts it if it ends; its output goes
+# to the system log (auth), as runit's vlogger does on Void. Before sleep,
+# elogind runs vdm's hook (system-sleep/vdm), which locks every session.
+
+description="VDM, the Vergence display manager"
+supervisor=supervise-daemon
+command="@PREFIX@/sbin/vdm"
+output_logger="logger -t vdm -p auth.info"
+error_logger="logger -t vdm -p auth.err"
+respawn_delay=1
+respawn_max=0
+
+depend() {
+	need localmount
+	after bootmisc elogind dbus seatd
+	use logger
+}

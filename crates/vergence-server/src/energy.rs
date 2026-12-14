@@ -7,7 +7,8 @@
 //   sleep-command = "..."     what puts it to sleep; empty: vdm does it as root (its power
 //                             socket, as the session dialog's Sleep; defaults milestone 1),
 //                             and only where vdm is not running `systemctl suspend` where
-//                             systemd runs the machine, else `sudo -n zzz` (which needs a
+//                             systemd runs the machine, `loginctl suspend` where elogind
+//                             keeps the seats (Gentoo), else `sudo -n zzz` (which needs a
 //                             sudoers line `user ALL=(root) NOPASSWD: /usr/bin/zzz`)
 //
 //   [energy.battery]          the same two times while the machine runs on its battery
@@ -261,7 +262,14 @@ fn follow_power(flag: Arc<AtomicBool>, percent: Arc<AtomicU8>, lid: Arc<AtomicBo
 
 /// The command that puts this machine to sleep when none is configured.
 pub fn default_sleep_command() -> &'static str {
-    if std::path::Path::new("/run/systemd/system").is_dir() { "systemctl suspend" } else { "sudo -n zzz" }
+    if std::path::Path::new("/run/systemd/system").is_dir() {
+        "systemctl suspend"
+    } else if std::path::Path::new("/run/systemd/seats").is_dir() {
+        // elogind without systemd: it lets the person at the machine sleep it.
+        "loginctl suspend"
+    } else {
+        "sudo -n zzz"
+    }
 }
 
 impl Server {

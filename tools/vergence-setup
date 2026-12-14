@@ -27,7 +27,7 @@
 # over; zsh as their login shell, in the plan, never with --yes
 # alone). Then hints for
 # what it cannot do (packages to install), and vdm last. Linux with runit
-# (Void) or systemd, and FreeBSD.
+# (Void), OpenRC (Gentoo, the seat through elogind) or systemd, and FreeBSD.
 #
 # --undo, before `xbps-remove vergence`: vdm disabled (the login screen ends,
 # and with it every Vergence session), automatic login and the login screen
@@ -58,10 +58,18 @@ case $login_screen in ''|on|off) ;; *) echo "vergence-setup: --login-screen on o
 [ -z "$user" ] || id -- "$user" >/dev/null 2>&1 || { echo "vergence-setup: no account $user" >&2; exit 1; }
 
 os=$(uname -s)
-runit=
-[ "$os" = Linux ] && [ -d /etc/sv ] && [ -d /var/service ] && runit=1
 systemd=
 [ -d /run/systemd/system ] && systemd=1
+# OpenRC first: Gentoo's OpenRC ships a runsvdir script of its own, but never
+# Void's /etc/sv and /var/service.
+openrc=
+[ "$os" = Linux ] && [ -z "$systemd" ] && [ -d /run/openrc ] && openrc=1
+runit=
+[ "$os" = Linux ] && [ -z "$openrc" ] && [ -d /etc/sv ] && [ -d /var/service ] && runit=1
+# The init system whose services the steps below enable (runit or OpenRC).
+init=
+[ -n "$runit" ] && init=runit
+[ -n "$openrc" ] && init=OpenRC
 if [ "$os" = FreeBSD ]; then state=/var/db/vdm; else state=/var/lib/vdm; fi
 
 # A change to make: noted in the plan on the first pass (and not made), made on
@@ -92,6 +100,23 @@ runit_enable() {
     [ -e "/var/service/$1" ] && return 0
     ln -s "/etc/sv/$1" "/var/service/$1"
 }
+# A service of the init system (runit or OpenRC): whether it is installed,
+# whether it starts at boot, and enabling it (started now too, as runit does
+# when it is linked). OpenRC's go in the default runlevel unless named.
+svc_exists() { if [ -n "$openrc" ]; then [ -x "/etc/init.d/$1" ]; else [ -d "/etc/sv/$1" ]; fi; }
+svc_enabled() {
+    if [ -n "$openrc" ]; then
+        for l in sysinit boot default; do [ -e "/etc/runlevels/$l/$1" ] && return 0; done
+        return 1
+    fi
+    [ -e "/var/service/$1" ]
+}
+svc_enable() {
+    [ -n "$openrc" ] || { runit_enable "$1"; return; }
+    svc_exists "$1" || { echo "  no /etc/init.d/$1 (its package is not installed)" >&2; return 1; }
+    svc_enabled "$1" || rc-update add "$1" "${2:-default}" >/dev/null || return 1
+    rc-service "$1" start >/dev/null 2>&1 || true
+}
 
 # ---- --undo: before removing Vergence ----
 if [ -n "$undo" ]; then
@@ -101,6 +126,9 @@ if [ -n "$undo" ]; then
     elif [ -n "$systemd" ] && systemctl is-enabled vdm >/dev/null 2>&1; then
         ask "vdm: disable and stop it? Every Vergence session ends now." \
             && systemctl disable --now vdm >/dev/null 2>&1 && echo "vdm: disabled"
+    elif [ -n "$openrc" ] && svc_enabled vdm; then
+        ask "vdm: disable and stop it? Every Vergence session ends now." \
+            && rc-update del vdm default >/dev/null 2>&1 && { rc-service vdm stop >/dev/null 2>&1 || true; } && echo "vdm: disabled"
     elif [ "$os" = FreeBSD ] && [ "$(sysrc -n vdm_enable 2>/dev/null)" = YES ]; then
         ask "vdm: disable it (rc.conf)? It stops at the next boot." \
             && sysrc vdm_enable=NO >/dev/null && echo "vdm: disabled"
@@ -119,7 +147,7 @@ if [ -n "$undo" ]; then
         done < "$state/alsa-links"
         rm -f "$state/alsa-links"
     fi
-    echo "undone: now sudo xbps-remove vergence (accounts, groups and other services are left as they are)"
+    echo "undone: now remove the vergence package (accounts, groups and other services are left as they are)"
     exit 0
 fi
 
@@ -136,6 +164,15 @@ steps() {
     fi
     if [ -n "$systemd" ]; then
         echo "seat: logind (systemd) manages the seat; nothing to do"
+    elif [ -n "$openrc" ] && svc_exists elogind; then
+        # elogind keeps the seat (Gentoo's way with OpenRC); libseat takes
+        # the screens and input through it, and no group is needed.
+        if svc_enabled elogind; then
+            echo "seat: elogind is enabled"
+        else
+            ask "seat: enable elogind (OpenRC, boot runlevel; Vergence takes the screens and input through it)?" \
+                && svc_enable elogind boot && echo "seat: elogind enabled"
+        fi
     elif [ "$os" = FreeBSD ]; then
         group=video
         if [ "$(sysrc -n seatd_enable 2>/dev/null)" = YES ]; then
@@ -172,15 +209,16 @@ steps() {
     # ---- removable drives (Linux; FreeBSD's automounter is install.sh's) ----
     if [ "$os" = Linux ]; then
         if command -v udisksctl >/dev/null 2>&1 || [ -x /usr/libexec/udisks2/udisksd ] || [ -x /usr/lib/udisks2/udisksd ]; then
-            if [ -n "$runit" ]; then
-                # udisks2 is reached on the system bus, which a base Void does not
-                # run; without logind, polkitd answers for the seat group's rule.
+            if [ -n "$init" ]; then
+                # udisks2 is reached on the system bus, which a base Void or
+                # Gentoo does not run; without logind, polkitd answers for the
+                # seat group's rule (Gentoo's polkit starts on the bus itself).
                 for s in dbus polkitd; do
-                    [ -d "/etc/sv/$s" ] || continue
-                    if [ -e "/var/service/$s" ]; then
+                    svc_exists "$s" || continue
+                    if svc_enabled "$s"; then
                         echo "drives: $s is enabled"
-                    elif ask "drives: enable $s (runit; drives plugged in are mounted through udisks2 on it)?"; then
-                        runit_enable "$s" && echo "drives: $s enabled"
+                    elif ask "drives: enable $s ($init; drives plugged in are mounted through udisks2 on it)?"; then
+                        svc_enable "$s" && echo "drives: $s enabled"
                     fi
                 done
             else
@@ -191,8 +229,8 @@ steps() {
         fi
     fi
 
-    # ---- Wi-Fi (Linux with runit; FreeBSD's is install.sh's) ----
-    if [ -n "$runit" ] && [ ! -d /run/NetworkManager ]; then
+    # ---- Wi-Fi (Linux with runit or OpenRC; FreeBSD's is install.sh's) ----
+    if [ -n "$init" ] && [ ! -d /run/NetworkManager ]; then
         cards=
         for d in /sys/class/net/*; do
             [ -d "$d/wireless" ] || [ -e "$d/phy80211" ] || continue
@@ -200,14 +238,14 @@ steps() {
         done
         if [ -z "$cards" ]; then
             echo "wifi: no Wi-Fi card; nothing to do"
-        elif [ -e /var/service/wpa_supplicant ]; then
+        elif svc_enabled wpa_supplicant; then
             echo "wifi: wpa_supplicant is enabled"
-        elif [ -d /etc/sv/wpa_supplicant ] && ask "wifi: enable wpa_supplicant for$cards (Settings joins networks through vdm)?"; then
+        elif svc_exists wpa_supplicant && ask "wifi: enable wpa_supplicant for$cards (Settings joins networks through vdm)?"; then
             conf=/etc/wpa_supplicant/wpa_supplicant.conf
             [ -e "$conf" ] || { mkdir -p /etc/wpa_supplicant; : > "$conf"; chmod 600 "$conf"; }
             grep -q '^ctrl_interface=' "$conf" || echo 'ctrl_interface=/run/wpa_supplicant' >> "$conf"
             grep -q '^update_config=' "$conf" || echo 'update_config=1' >> "$conf"
-            runit_enable wpa_supplicant && echo "wifi: wpa_supplicant enabled"
+            svc_enable wpa_supplicant && echo "wifi: wpa_supplicant enabled"
         fi
         # wpa_supplicant's own socket takes commands that load code as root
         # (SET pkcs11_module_path), so the wheel group had root without a
@@ -225,25 +263,28 @@ steps() {
         fi
     fi
 
-    # ---- Bluetooth devices (Linux with runit; BlueZ's daemon) ----
+    # ---- Bluetooth devices (Linux with runit or OpenRC; BlueZ's daemon) ----
     # Settings pairs and connects devices through bluetoothd on the system
     # bus (vergence-bluetooth; vdm's helper asks it for the people at the
     # machine, and Vergence's D-Bus policy leaves pairing to root). It is
     # enabled only where the machine has a Bluetooth radio; the radio's own
     # switch (Settings > Bluetooth) needs nothing of this.
-    if [ -n "$runit" ]; then
+    if [ -n "$init" ]; then
+        # Void names BlueZ's service bluetoothd, Gentoo bluetooth.
+        bt=bluetoothd
+        [ -n "$openrc" ] && bt=bluetooth
         radio=
         for d in /sys/class/rfkill/*; do
             [ "$(cat "$d/type" 2>/dev/null)" = bluetooth ] && radio=1
         done
         if [ -z "$radio" ]; then
             echo "bluetooth: no Bluetooth radio; nothing to do"
-        elif [ -e /var/service/bluetoothd ]; then
-            echo "bluetooth: bluetoothd is enabled"
-        elif [ ! -d /etc/sv/bluetoothd ]; then
-            echo "bluetooth: BlueZ is not installed, so devices cannot be paired from Settings (Void: xbps-install bluez)" >&2
-        elif ask "bluetooth: enable bluetoothd (runit; Settings pairs and connects devices through it)?"; then
-            runit_enable dbus && runit_enable bluetoothd && echo "bluetooth: bluetoothd enabled"
+        elif svc_enabled "$bt"; then
+            echo "bluetooth: $bt is enabled"
+        elif ! svc_exists "$bt"; then
+            echo "bluetooth: BlueZ is not installed, so devices cannot be paired from Settings (Void: xbps-install bluez; Gentoo: emerge net-wireless/bluez)" >&2
+        elif ask "bluetooth: enable $bt ($init; Settings pairs and connects devices through it)?"; then
+            svc_enable dbus && svc_enable "$bt" && echo "bluetooth: $bt enabled"
         fi
     fi
 
@@ -262,7 +303,19 @@ steps() {
         fi
     fi
 
-    # ---- a system log for vdm (Void runs none by itself) ----
+    # ---- a system log for vdm (Void and Gentoo run none by themselves) ----
+    if [ -n "$openrc" ]; then
+        logger_on=
+        for s in sysklogd syslog-ng rsyslog metalog busybox-syslogd socklog; do svc_enabled "$s" && logger_on=1; done
+        if [ -n "$logger_on" ]; then
+            :
+        elif svc_exists sysklogd; then
+            ask "log: enable sysklogd (OpenRC; vdm's log, and the system's, kept in /var/log)?" \
+                && svc_enable sysklogd && echo "log: sysklogd enabled"
+        else
+            echo "log: no system log runs, so vdm's log is lost (Gentoo: emerge app-admin/sysklogd, then run this again)" >&2
+        fi
+    fi
     if [ -n "$runit" ] && ! ls /var/service | grep -q -E '^(socklog|syslog|rsyslog|metalog)'; then
         if [ -d /etc/sv/socklog-unix ]; then
             if ask "log: enable socklog (vdm's log, and the system's, kept in /var/log/socklog)?"; then
@@ -295,7 +348,8 @@ steps() {
         echo "sound: ALSA programs will not go through PipeWire (Void: xbps-install alsa-pipewire, then run this again)" >&2
     fi
 
-    # ---- real-time priority for sound (Linux with runit) ----
+    # ---- real-time priority for sound (Linux with runit; Gentoo's rtkit
+    # starts on the system bus when asked) ----
     # The session bus's realtime portal asks RealtimeKit for PipeWire's
     # threads, on the system bus. The bus's rule for RealtimeKit names its
     # account, which the package makes after the bus has read its rules: the
@@ -386,7 +440,15 @@ steps() {
 # Last of all (above): it starts the login screen.
 vdm_step() {
     # ---- vdm, the login screen's service ----
-    if [ -n "$runit" ]; then
+    if [ -n "$openrc" ]; then
+        if [ ! -x /etc/init.d/vdm ]; then
+            echo "vdm: no /etc/init.d/vdm (the package or tools/install.sh writes it)" >&2
+        elif svc_enabled vdm; then
+            echo "vdm: enabled (OpenRC)"
+        elif ask "vdm: enable and start vdm (OpenRC; it runs the login screen and the lock screen's password checks)?"; then
+            svc_enable vdm && echo "vdm: enabled and started (OpenRC, default runlevel)"
+        fi
+    elif [ -n "$runit" ]; then
         if [ ! -d /etc/sv/vdm ]; then
             echo "vdm: no /etc/sv/vdm (the package or tools/install.sh writes it)" >&2
         elif [ -e /var/service/vdm ]; then
@@ -446,6 +508,7 @@ if [ "$os" = Linux ]; then
         if [ -z "$icd" ] || [ -z "$lib" ]; then
             case "$distro" in
                 void) pkgs="mesa-vulkan-nouveau vulkan-loader (xbps-install)" ;;
+                gentoo) pkgs="Mesa with VIDEO_CARDS=nouveau and USE=vulkan, and media-libs/vulkan-loader (emerge)" ;;
                 fedora) pkgs="mesa-vulkan-drivers vulkan-loader (dnf install)" ;;
                 *) pkgs="Mesa's NVK Vulkan driver and the Vulkan loader" ;;
             esac
@@ -453,7 +516,7 @@ if [ "$os" = Linux ]; then
         fi
     done
 fi
-command -v nc >/dev/null 2>&1 || echo "vctl: needs nc (Void: xbps-install openbsd-netcat)" >&2
+command -v nc >/dev/null 2>&1 || echo "vctl: needs nc (Void: xbps-install openbsd-netcat; Gentoo: emerge net-analyzer/openbsd-netcat)" >&2
 if [ -f "$state/login-screen" ]; then
     echo "start: choose Vergence at the login screen, or 'vergence' from a text console (Ctrl+Alt+F1)"
 else

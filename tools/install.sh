@@ -150,6 +150,8 @@ if [ -n "$uninstall" ]; then
             ours "$f" && rm -f "$f"
         done
         [ -f /etc/sv/vdm/run ] && grep -q "$prefix/sbin/vdm" /etc/sv/vdm/run && rm -rf /etc/sv/vdm/run /etc/sv/vdm/log
+        [ -f /etc/init.d/vdm ] && grep -q "$prefix/sbin/vdm" /etc/init.d/vdm && grep -q 'tools/install.sh' /etc/init.d/vdm && rm -f /etc/init.d/vdm
+        ours /usr/lib/elogind/system-sleep/vdm && rm -f /usr/lib/elogind/system-sleep/vdm
     fi
     rm -f "$fonts"/InterVariable*.ttf "$fonts"/JetBrainsMono-Variable*.ttf "$fonts"/Liberation*.ttf "$fonts"/Inter-OFL.txt "$fonts"/JetBrainsMono-OFL.txt "$fonts"/Liberation-OFL.txt
     rm -rf "$ownicons" "$cursortheme" "$backgrounds" "$previews" "$syntax"
@@ -403,6 +405,7 @@ echo "installed $("$bin/vergence-server" --version 2>/dev/null || echo vergence)
 group=
 if [ -d /run/systemd/system ]; then group=
 elif [ "$(uname -s)" = FreeBSD ]; then group=video
+elif [ -d /run/openrc ] && [ -x /etc/init.d/elogind ]; then group=
 elif [ -d /etc/sv/seatd ]; then group=_seatd
 fi
 # ---- system setup: _vdm, the greeter's account (VDM milestone 1, review I10) ----
@@ -554,6 +557,23 @@ elif [ "$(uname -s)" = FreeBSD ]; then
     if [ "$vdm_do" = restart ] && service vdm status >/dev/null 2>&1; then service vdm restart >/dev/null 2>&1 || true; fi
     if [ "$vdm_do" = defer ]; then vdm_deferred "service vdm restart"; fi
     echo "vdm: rc.d script written"
+elif [ -d /run/openrc ]; then
+    # OpenRC (Gentoo): a supervise-daemon service, its output to the system log.
+    sed "s|@PREFIX@|$prefix|g" "$here/openrc/vdm" > /etc/init.d/vdm
+    chmod 755 /etc/init.d/vdm
+    # Enabled by vergence-setup (below); a changed vdm restarted here.
+    if [ "$vdm_do" = restart ] && rc-service vdm status >/dev/null 2>&1; then rc-service vdm restart >/dev/null 2>&1 || true; fi
+    if [ "$vdm_do" = defer ]; then vdm_deferred "rc-service vdm restart"; fi
+    # Before any sleep, every session locks (VDM step 2): elogind runs its
+    # system-sleep hooks with "pre" before the machine sleeps, as systemd does.
+    if [ -x /etc/init.d/elogind ]; then
+        mkdir -p /usr/lib/elogind/system-sleep
+        printf '%s\n' "#!/bin/sh" "# vdm: lock every Vergence session before sleeping (tools/install.sh)" \
+            'case "$1" in pre) exec '"$prefix"'/sbin/vdm before-sleep ;; esac' > /usr/lib/elogind/system-sleep/vdm
+        chmod 755 /usr/lib/elogind/system-sleep/vdm
+        echo "vdm: sessions lock before sleep (elogind's system-sleep hook)"
+    fi
+    echo "vdm: service written (OpenRC, /etc/init.d/vdm)"
 elif [ -d /etc/sv ] && [ -d /var/service ]; then
     mkdir -p /etc/sv/vdm/log
     printf '%s\n' "#!/bin/sh" "exec 2>&1" "exec $prefix/sbin/vdm" > /etc/sv/vdm/run

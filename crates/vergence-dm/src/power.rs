@@ -38,13 +38,18 @@ impl Power {
     }
 
     /// The system's own command for it: systemd's where it runs (Fedora);
-    /// Void's zzz, reboot and poweroff; FreeBSD's zzz and shutdown.
+    /// elogind's sleep where it keeps the seats without systemd (Gentoo:
+    /// its sleep hooks lock the sessions first), with the init system's
+    /// reboot and poweroff; Void's zzz, reboot and poweroff; FreeBSD's zzz
+    /// and shutdown.
     pub fn command(self) -> (&'static str, &'static [&'static str]) {
         let systemd = std::path::Path::new("/run/systemd/system").is_dir();
+        let elogind = !systemd && cfg!(target_os = "linux") && logind_runs();
         match (self, systemd, cfg!(target_os = "linux")) {
             (Power::Sleep, true, _) => ("systemctl", &["suspend"]),
             (Power::Restart, true, _) => ("systemctl", &["reboot"]),
             (Power::ShutDown, true, _) => ("systemctl", &["poweroff"]),
+            (Power::Sleep, false, _) if elogind => ("loginctl", &["suspend"]),
             (Power::Sleep, false, _) => ("zzz", &[]),
             (Power::Restart, false, true) => ("reboot", &[]),
             (Power::ShutDown, false, true) => ("poweroff", &[]),
@@ -52,6 +57,12 @@ impl Power {
             (Power::ShutDown, false, false) => ("shutdown", &["-p", "now"]),
         }
     }
+}
+
+/// Whether a logind keeps the seats: systemd's, or elogind without systemd
+/// (both keep their seats under /run/systemd/seats).
+pub fn logind_runs() -> bool {
+    std::path::Path::new("/run/systemd/seats").is_dir()
 }
 
 /// Shut down because the battery is almost empty (vergence-server's low_battery.rs). Unlike
