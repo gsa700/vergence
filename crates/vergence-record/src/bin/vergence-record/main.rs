@@ -38,6 +38,7 @@
 // rules for both helpers, one binding to keep up.
 #[path = "../../../../vergence-play/src/bin/vergence-play/confine.rs"]
 mod confine;
+mod gpu;
 #[path = "../../../../vergence-play/src/bin/vergence-play/gst.rs"]
 #[allow(dead_code)]
 mod gst;
@@ -47,11 +48,14 @@ use std::ffi::{c_int, c_void};
 use std::io::Write;
 use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use gst::{Gst, P, c};
 use more::More;
 use vergence_record::proto::{self, Ask, Formats, Sound, Told};
+
+/// What Start offers of the GPU path: the Ready part and the postproc used.
+type Offer = Option<(proto::Gpu, String)>;
 
 /// The descriptors the server gives.
 const FILE_FD: c_int = 3;
@@ -222,19 +226,25 @@ fn tell(t: Told) {
 /// What GStreamer's threads and ours share about the slots.
 struct Slots {
     /// GStreamer has let go of the slot's last picture.
-    released: [bool; proto::SLOTS as usize],
+    released: [bool; proto::MAX_BUFFERS],
     /// The slot of the newest picture: kept until a newer comes.
     newest: Option<u8>,
     /// Said taken since it was last given.
-    told: [bool; proto::SLOTS as usize],
+    told: [bool; proto::MAX_BUFFERS],
 }
 
 static SLOTS: Mutex<Slots> =
-    Mutex::new(Slots { released: [true; proto::SLOTS as usize], newest: None, told: [true; proto::SLOTS as usize] });
+    Mutex::new(Slots { released: [true; proto::MAX_BUFFERS], newest: None, told: [true; proto::MAX_BUFFERS] });
+
+/// The GPU ring, once imported (recording milestone 2, step 3): pictures
+/// then come as its buffers, not through shared memory.
+static RING: Mutex<Option<gpu::Ring>> = Mutex::new(None);
+/// GStreamer's allocators and video calls, where installed.
+static GPU_CALLS: OnceLock<Option<gpu::Calls>> = OnceLock::new();
 
 /// Tell the server of every slot it may write again.
 fn tell_free(s: &mut Slots) {
-    for slot in 0..proto::SLOTS {
+    for slot in 0..proto::MAX_BUFFERS as u8 {
         let i = slot as usize;
         if s.released[i] && !s.told[i] && s.newest != Some(slot) {
             s.told[i] = true;
@@ -247,10 +257,17 @@ fn tell_free(s: &mut Slots) {
 unsafe extern "C" fn released(data: *mut c_void) {
     let slot = data as usize;
     let mut s = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
-    if slot < proto::SLOTS as usize {
+    if slot < proto::MAX_BUFFERS {
         s.released[slot] = true;
     }
     tell_free(&mut s);
+}
+
+/// A ring buffer's GStreamer buffer let go of (a weak reference's notify:
+/// its data, then the object).
+unsafe extern "C" fn released_ring(data: *mut c_void, _buffer: P) {
+    // SAFETY: the same bookkeeping as a slot's.
+    unsafe { released(data) };
 }
 
 /// The shared pictures, mapped.
@@ -463,13 +480,22 @@ impl Recording {
         height: u32,
         formats: Formats,
         sound: Sound,
-    ) -> Result<(Recording, Way), String> {
+    ) -> Result<(Recording, Way, Offer), String> {
         if width == 0 || height == 0 || width > 16384 || height > 16384 || width % 2 == 1 || height % 2 == 1 {
             return Err(format!("{width} x {height} pixels cannot be recorded"));
         }
-        let Some(way) = choose(gst, more, formats, width, height) else {
+        let Some(mut way) = choose(gst, more, formats, width, height) else {
             return Err(why_none(gst, more, formats, width, height));
         };
+        // On the graphics chip with a postproc: the conversion is the
+        // chip's too, and GPU buffers can be offered (step 3).
+        let offer = match GPU_CALLS.get() {
+            Some(Some(calls)) if way.hardware => gpu::offer(gst, calls, &way.encoder),
+            _ => None,
+        };
+        if let Some((_, pp)) = &offer {
+            way.before = Box::leak(format!("{pp} ! video/x-raw(memory:VAMemory),format=NV12").into_boxed_str());
+        }
         // With sound if it can be had; else the pictures alone, and the
         // server told what was missing (it says so, and records on).
         let sources = sound_sources(sound, std::env::var_os("VERGENCE_RECORD_TEST_SOUND").is_some());
@@ -503,11 +529,15 @@ impl Recording {
                 }
             }
         }
-        Ok((Recording { gst, more, pipeline, src, frames: None, size: (width, height), last: None, sound: snd }, way))
+        Ok((
+            Recording { gst, more, pipeline, src, frames: None, size: (width, height), last: None, sound: snd },
+            way,
+            offer,
+        ))
     }
 
     fn frame(&mut self, slot: u8, ns: u64) -> Result<(), String> {
-        if slot >= proto::SLOTS {
+        if slot as usize >= proto::MAX_BUFFERS {
             return Err(format!("no slot {slot}"));
         }
         if self.last.is_some_and(|l| ns <= l) {
@@ -521,6 +551,12 @@ impl Recording {
             tell_free(&mut s);
         }
         self.last = Some(ns);
+        if let Some(ring) = RING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let pushed = ring
+                .buffer(slot as usize, ns, Some(released_ring))
+                .is_some_and(|b| unsafe { (self.more.gst_app_src_push_buffer)(self.src, b) } == gst::FLOW_OK);
+            return if pushed { Ok(()) } else { Err("the encoder took no more pictures".into()) };
+        }
         if self.frames.is_none() {
             self.frames = Some(Frames::map(self.size.0, self.size.1)?);
         }
@@ -543,7 +579,12 @@ impl Recording {
         {
             // The slot is still ours (the newest is never said taken).
             let at = ns - PICTURE_NS;
-            if let Some(frames) = self.frames.as_ref() {
+            if let Some(ring) = RING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                if let Some(b) = ring.buffer(slot as usize, at, None) {
+                    // SAFETY: a live appsrc; push takes the buffer.
+                    unsafe { (self.more.gst_app_src_push_buffer)(self.src, b) };
+                }
+            } else if let Some(frames) = self.frames.as_ref() {
                 push(self.more, self.src, frames.slot(slot), frames.slot_len, at, None);
             }
         }
@@ -605,6 +646,37 @@ fn fit_way(width: u32, height: u32, choose: impl Fn(u32, u32) -> Option<Way>) ->
     choose(width, height).filter(|w| w.hardware)
 }
 
+/// The ring, on a thread: received from descriptor 5, imported, the
+/// appsrc's caps turned to it, then Imported told. The server sends no
+/// picture before it hears, so the frames that follow find the ring.
+fn await_ring(gst: &'static Gst, more: &'static More, postproc: String, src: usize) {
+    std::thread::spawn(move || {
+        let Some(Some(calls)) = GPU_CALLS.get() else { return };
+        let got = match gpu::receive() {
+            Ok(None) => return,
+            Ok(Some(r)) => r,
+            Err(why) => return tell(Told::Imported(Err(why))),
+        };
+        let (ring, fds) = got;
+        match gpu::Ring::import(gst, more, calls, &postproc, ring, fds) {
+            Ok(r) => {
+                let caps_text = c(&r.caps);
+                let key = c("caps");
+                // SAFETY: the live appsrc; the caps made here, unreferenced
+                // once set (the element keeps its own).
+                unsafe {
+                    let caps = (gst.core.gst_caps_from_string)(caps_text.as_ptr());
+                    (gst.core.g_object_set)(src as P, key.as_ptr(), caps, std::ptr::null::<std::ffi::c_char>());
+                    (gst.core.gst_mini_object_unref)(caps);
+                }
+                *RING.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                tell(Told::Imported(Ok(())));
+            }
+            Err(why) => tell(Told::Imported(Err(why))),
+        }
+    });
+}
+
 fn run(gst: &'static Gst, more: &'static More) -> Result<(), String> {
     let mut input = std::io::stdin().lock();
     let mut recording: Option<Recording> = None;
@@ -619,16 +691,19 @@ fn run(gst: &'static Gst, more: &'static More) -> Result<(), String> {
                 if recording.is_some() {
                     return Err("started twice".into());
                 }
-                let (r, way) = Recording::start(gst, more, width, height, formats, sound)?;
+                let (r, way, offer) = Recording::start(gst, more, width, height, formats, sound)?;
+                // Offered only where the server gave the ring's socket.
+                let offer = offer.filter(|_| gpu::ring_fd_open());
                 tell(Told::Ready {
                     encoder: way.encoder.clone(),
                     codec: way.codec.into(),
                     hardware: way.hardware,
                     extension: way.extension.into(),
-                    // GPU buffers: offered once the helper imports them
-                    // (recording milestone 2, step 3).
-                    gpu: None,
+                    gpu: offer.as_ref().map(|(g, _)| g.clone()),
                 });
+                if let Some((_, pp)) = offer {
+                    await_ring(gst, more, pp, r.src as usize);
+                }
                 recording = Some(r);
             }
             Ask::Frame { slot, ns } => recording.as_mut().ok_or("a picture before the start")?.frame(slot, ns)?,
@@ -644,6 +719,9 @@ fn run(gst: &'static Gst, more: &'static More) -> Result<(), String> {
 }
 
 fn main() -> std::process::ExitCode {
+    // The ring's socket set aside before anything opens a descriptor that
+    // could be taken for it.
+    gpu::claim_ring_fd();
     // The person's files shut off first, while there is one thread: every
     // thread GStreamer starts inherits it.
     let files = match confine::files() {
@@ -670,6 +748,9 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    // The allocators and video libraries, for GPU buffers (none: shared
+    // memory only).
+    let _ = GPU_CALLS.set(gpu::Calls::find().ok());
     // GStreamer has started: from here no network and no other program.
     if let Err(why) = confine::calls() {
         tell(Told::Failed(why));
@@ -773,14 +854,19 @@ mod tests {
     #[test]
     fn a_slot_is_free_once_let_go_and_no_longer_the_newest() {
         // Slots 2 and 3 still held by the encoder.
-        let mut s = Slots { released: [false, true, false, false], newest: Some(0), told: [false; 4] };
+        // The slots past four (a ring of up to eight) are told already.
+        let mut s = Slots {
+            released: [false, true, false, false, true, true, true, true],
+            newest: Some(0),
+            told: [false, false, false, false, true, true, true, true],
+        };
         tell_free(&mut s);
-        assert_eq!(s.told, [false, true, false, false], "slot 1 was let go and is not the newest");
+        assert_eq!(s.told[..4], [false, true, false, false], "slot 1 was let go and is not the newest");
         s.newest = Some(1);
         s.told[1] = false;
         s.released[1] = false;
         s.released[3] = true;
         tell_free(&mut s);
-        assert_eq!(s.told, [false, false, false, true], "slot 3 let go; 0 not yet; 1 the newest");
+        assert_eq!(s.told[..4], [false, false, false, true], "slot 3 let go; 0 not yet; 1 the newest");
     }
 }
