@@ -2329,6 +2329,10 @@ name = "vergence-filter"
 version = "0.6.0"
 
 [[package]]
+name = "vergence-fuzz"
+version = "0.6.0"
+
+[[package]]
 name = "vergence-harness"
 version = "0.6.0"
 dependencies = [
@@ -2482,6 +2486,7 @@ version = "0.6.0"
 dependencies = [
  "toml",
  "vergence-config",
+ "vergence-fuzz",
 ]
 
 [[package]]

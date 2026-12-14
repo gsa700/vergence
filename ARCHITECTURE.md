@@ -499,6 +499,7 @@ of its entry file saying what it is for and where to start.
 | Crate | What it is | Start at |
 |---|---|---|
 | vergence-harness | Test tool: EDID sweeps, fake monitors, picture checks for the display suite | `src/main.rs` |
+| vergence-fuzz | Test-only (a dev-dependency, never a program's): the fuzz tests' shared generator and the mutators that damage a valid sample; `FUZZ_ITERS` for the long run | `src/lib.rs` |
 
 ## What is not ours
 
