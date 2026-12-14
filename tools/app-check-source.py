@@ -8,12 +8,15 @@ Reads each app's crates/<app>/src (tests left out) for what a rule forbids
 and a person would otherwise have to notice in review:
 
   APP-13  a scroll bar of the app's own: scroll bar code in an app that
-          never uses the toolkit's part (vergence_widgets::scrollbar)
+          never uses the toolkit's part (vergence_widgets::scrollbar); and a
+          view the app scrolls itself: a wheel or touchpad step
+          (Input::Scroll) moved by the app's code gets no fling and no glide
   APP-15  a settings window that isn't the toolkit's (prefs)
   APP-17  colors written into the app (NOTE: a count per app; most are a
           picture's own or a terminal's palette, until their own pass)
   APP-20  files written (NOTE, as APP-17)
-  APP-27  a version written into the code
+  APP-27  a version written into the code; and "About Vergence" (a core
+          app's About) in an app with a package and version of its own
   APP-28  a shared part the app styles or draws itself: a custom button
           look, its own pointer handling or cursor, a search field without
           the toolkit's search style
@@ -34,7 +37,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOW = os.path.join(ROOT, "tools", "app-check-allow.txt")
 APPS = (
     "vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks "
-    "vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-quit"
+    "vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-quit "
+    "vergence-player"
 ).split()
 RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28"]
 
@@ -50,6 +54,12 @@ NOTE_CHECKS = [
     ("APP-17", re.compile(r"\bColor::rgba?\(|\bColor \{ r\b"), "a color written into the app"),
     ("APP-20", re.compile(r"\bfs::write\(|\bFile::create\(|\bOpenOptions::new\("), "a file written"),
 ]
+# A scroll step the app reads the distance of: it moves a view itself.
+# (An arm that only notes that a scroll came, `Input::Scroll { .. }`, is not.)
+OWN_SCROLL = re.compile(r"\bInput::Scroll\s*\{[^}]*\bd[xy]\b")
+# A core app's About; wrong in an app packaged with a version of its own.
+ABOUT_VERGENCE = re.compile(r'\.labeled\("About Vergence"\)')
+PACKAGES = os.path.join(ROOT, "packaging", "void", "srcpkgs")
 # An app that draws its bars through the toolkit's part names them too.
 USES_SCROLLBAR = re.compile(r"\bvergence_widgets::scrollbar\b")
 VERSION = re.compile(r'env!\("CARGO_PKG_VERSION"\)')
@@ -177,6 +187,9 @@ def self_test():
     assert ".search()" in list(chains(styled, "field"))[0][1]
     assert not LINE_CHECKS[3][1].search("png::Decoder::new(std::io::Cursor::new(b))")
     assert LINE_CHECKS[3][1].search("_ => vergence_ui::Cursor::Text,")
+    assert OWN_SCROLL.search("Input::Scroll { x, y, dx, dy } => {")
+    assert not OWN_SCROLL.search("Input::Button { .. } | Input::Scroll { .. } => true,")
+    assert ABOUT_VERGENCE.search('vec![C::role(1, Role::About).labeled("About Vergence")]')
     assert not VERSION_PLACES.search('format!("AlbumWall for Vergence {}", env!("CARGO_PKG_VERSION"))')
     print("self test: ok")
 
@@ -213,6 +226,8 @@ def main(argv):
             for f in fs
             if f.endswith(".rs")
         )
+        # Packaged on its own (its own template, its own version)?
+        own_package = os.path.exists(os.path.join(PACKAGES, app, "template"))
         for dirpath, _, files in os.walk(src):
             for f in sorted(files):
                 if not f.endswith(".rs") or f == "tests.rs" or f.endswith("_tests.rs"):
@@ -224,6 +239,10 @@ def main(argv):
                     for rule, pat, what in LINE_CHECKS:
                         if pat.search(c) and not (rule == "APP-13" and uses_part):
                             hits.append((rule, n, c, what))
+                    if OWN_SCROLL.search(c):
+                        hits.append(("APP-13", n, c, "a view it scrolls itself (no fling, no glide)"))
+                    if own_package and ABOUT_VERGENCE.search(c):
+                        hits.append(("APP-27", n, c, "About Vergence, though it has a version of its own"))
                     for rule, pat, what in NOTE_CHECKS:
                         if pat.search(c):
                             counts[rule].append(f"{path}:{n}")
