@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use vergence_fuzz::{Rng, iters, mutate};
+use vergence_fuzz::{Rng, iters, mutate, trying};
 
 use crate::tags::{self, Tags};
 use crate::{Track, flac_check, format_of, open, tags as file_tags};
@@ -170,6 +170,7 @@ fn damaged_id3_tags_read_what_they_can() {
     for i in 0..iters(20_000) {
         let k = rng.below(samples.len());
         let data = mutate(&mut rng, &samples[k]);
+        trying("hymie-id3", &data);
         let mut t = Tags::default();
         let took = tags::read_id3(&data, 0, &mut t);
         // What it says the tags take: whole tags as their headers count them
@@ -186,10 +187,12 @@ fn damaged_vorbis_comments_and_pictures_read_what_they_can() {
     for i in 0..iters(20_000) {
         let mut t = Tags::default();
         let a = mutate(&mut rng, &vc);
+        trying("hymie-vorbis", &a);
         tags::vorbis_comments(&a, &mut t);
         sound(&t, a.len(), i);
         let mut t = Tags::default();
         let b = mutate(&mut rng, &pic);
+        trying("hymie-flac-picture", &b);
         tags::flac_picture(&b, &mut t);
         sound(&t, b.len(), i);
     }
@@ -226,6 +229,7 @@ fn damaged_sound_files_open_or_are_refused() {
     for i in 0..iters(300) {
         let k = rng.below(FIXTURES.len());
         let data = mutate(&mut rng, FIXTURES[k]);
+        trying("hymie-file", &data);
         let started = Instant::now();
         let _ = format_of(&data);
         let _ = flac_check(&data);

@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use vergence_fuzz::{Rng, iters, mutate};
+use vergence_fuzz::{Rng, iters, mutate, trying};
 use vergence_remote::lz;
 use vergence_remote::proto::{self, Encoding, Frame, MAX_RECTS, MAX_SIDE, Rect, ToHost, ToViewer};
 
@@ -101,6 +101,7 @@ fn damaged_messages_to_the_viewer_fail_cleanly() {
     for i in 0..iters(20_000) {
         let k = rng.below(samples.len());
         let data = mutate(&mut rng, &samples[k]);
+        trying("remote-to-viewer", &data);
         let t = Instant::now();
         if let Ok(m) = ToViewer::read(&mut data.as_slice()) {
             // What was read writes and reads back the same.
@@ -120,6 +121,7 @@ fn damaged_messages_to_the_host_fail_cleanly() {
     for i in 0..iters(20_000) {
         let k = rng.below(samples.len());
         let data = mutate(&mut rng, &samples[k]);
+        trying("remote-to-host", &data);
         if let Ok(m) = ToHost::read(&mut data.as_slice()) {
             assert_eq!(ToHost::read(&mut bytes_of_host(&m).as_slice()).unwrap(), m, "iteration {i}");
             // What the host acts on is in range.
@@ -153,6 +155,8 @@ fn a_damaged_stream_ends_and_never_reads_past_itself() {
             h.extend(&host[b]);
         }
         let (v, h) = (mutate(&mut rng, &v), mutate(&mut rng, &h));
+        trying("remote-stream-viewer", &v);
+        trying("remote-stream-host", &h);
         let mut r = v.as_slice();
         if proto::read_opening(&mut r).is_ok() {
             let mut n = 0;
@@ -181,6 +185,7 @@ fn damaged_lz_blocks_fail_or_fill_exactly() {
         let good = lz::compress(&px);
         assert_eq!(lz::decompress(&good, px.len()).unwrap(), px, "iteration {i}: round trip");
         let bad = mutate(&mut rng, &good);
+        trying("remote-lz", &bad);
         // The size asked is the rectangle's, sometimes not the one compressed.
         let size = if rng.one_in(4) { rng.below(px.len() * 2 + 1) } else { px.len() };
         if let Ok(out) = lz::decompress(&bad, size) {
@@ -189,6 +194,7 @@ fn damaged_lz_blocks_fail_or_fill_exactly() {
         // And blocks of nothing but noise.
         let k = rng.below(64);
         let noise = rng.bytes(k);
+        trying("remote-lz-noise", &noise);
         if let Ok(out) = lz::decompress(&noise, size) {
             assert_eq!(out.len(), size);
         }

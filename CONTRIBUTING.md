@@ -131,8 +131,16 @@ which sound needs (`50-vergence-realtime.rules` beside it).
 ## Test
 
 - `cargo test --workspace`: unit tests, geometry tests at every clean scale
-  (crates/vergence-server/src/geometry_tests.rs), and fuzz tests of the
-  protocols (`FUZZ_ITERS=<n>` for a long run).
+  (crates/vergence-server/src/geometry_tests.rs), and fuzz tests of
+  everything read from outside: the protocols, pictures, sound files,
+  archives, tunnel files (`FUZZ_ITERS=<n>` for a long run). New fuzz tests
+  use the test-only crate vergence-fuzz (its generator, its mutators, and
+  `trying()` before each input).
+- **The fuzz tests' long run**, `sh tools/fuzz-long.sh`: every fuzz test in
+  release with millions of tries, before each release (overnight on a dev
+  box). A crate that fails is run again keeping its inputs, so the one it
+  ended on is on disk; it goes into the crate's test data with a test that
+  replays it.
 - `cargo fmt --all -- --check` and `cargo clippy --workspace`: the tree is
   formatted with rustfmt (rustfmt.toml: width 120); new code adds no clippy
   warnings.

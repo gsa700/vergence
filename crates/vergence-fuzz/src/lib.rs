@@ -65,6 +65,24 @@ pub fn iters(default: usize) -> usize {
     std::env::var("FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
+/// The folder FUZZ_KEEP names, read once: where [`trying`] writes.
+fn keep_dir() -> Option<&'static std::path::Path> {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| std::env::var_os("FUZZ_KEEP").filter(|v| !v.is_empty()).map(Into::into)).as_deref()
+}
+
+/// Called with each input before it is tried. Nothing, unless FUZZ_KEEP
+/// names a folder: then the input is written there as `<test>.bin`, over the
+/// last one, so whatever was being tried when the run ended is on disk, an
+/// abort (memory refused) or a loop stopped from outside as much as a panic.
+/// A run is the same for its seed, so tools/fuzz-long.sh runs a failed
+/// crate again with FUZZ_KEEP set to find the input (slow: a file a try).
+pub fn trying(test: &str, data: &[u8]) {
+    if let Some(dir) = keep_dir() {
+        let _ = std::fs::write(dir.join(format!("{test}.bin")), data);
+    }
+}
+
 /// One damage to `data`, picked at random: the sample changed the way a
 /// crafted or broken file would be.
 pub fn mutate_once(rng: &mut Rng, data: &mut Vec<u8>) {

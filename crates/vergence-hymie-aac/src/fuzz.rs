@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use vergence_fuzz::{Rng, iters, mutate};
+use vergence_fuzz::{Rng, iters, mutate, trying};
 
 use super::*;
 
@@ -23,6 +23,7 @@ fn damaged_aac_opens_or_is_refused() {
     for i in 0..iters(300) {
         let k = rng.below(FIXTURES.len());
         let data = mutate(&mut rng, FIXTURES[k]);
+        trying("aac-file", &data);
         let started = Instant::now();
         if let Ok(mut t) = open(data) {
             let ch = t.channels().clamp(1, 64) as usize;

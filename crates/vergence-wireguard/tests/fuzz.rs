@@ -9,7 +9,7 @@
 //! Deterministic; FUZZ_ITERS lengthens it:
 //! `FUZZ_ITERS=2000000 cargo test --release -p vergence-wireguard --test fuzz`.
 
-use vergence_fuzz::{Rng, iters, mutate};
+use vergence_fuzz::{Rng, iters, mutate, trying};
 use vergence_wireguard::conf::{self, ADDRESSES_MOST, ALLOWED_MOST, FILE_MOST, PEERS_MOST};
 
 const PRIVATE: &str = "YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
@@ -110,6 +110,7 @@ fn damaged_files_are_read_strictly_or_refused() {
         } else {
             String::from_utf8_lossy(&mutate(&mut rng, base.as_bytes())).into_owned()
         };
+        trying("wireguard-file", text.as_bytes());
         check(&text, i);
     }
 }
@@ -122,6 +123,7 @@ fn a_key_reads_back_as_written_or_not_at_all() {
         let text = conf::encode(&key);
         assert_eq!(conf::decode(&text), Some(key), "iteration {i}");
         let damaged = String::from_utf8_lossy(&mutate(&mut rng, text.as_bytes())).into_owned();
+        trying("wireguard-key", damaged.as_bytes());
         if let Some(k) = conf::decode(&damaged) {
             assert_eq!(conf::encode(&k), damaged, "iteration {i}: two spellings of one key");
         }
