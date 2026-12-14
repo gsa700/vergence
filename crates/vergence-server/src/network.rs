@@ -450,7 +450,7 @@ impl Server {
 
     /// A notification of the server's own was clicked (notify.rs).
     pub fn server_note_action(&mut self, id: u32, key: &str) {
-        if self.low_battery_note_action(id, key) {
+        if self.low_battery_note_action(id, key) || self.wayland_off_note_action(id) {
             return;
         }
         if self.network_note == Some(id) {

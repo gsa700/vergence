@@ -2465,6 +2465,15 @@ impl Server {
         if commands.is_empty() {
             return Err(format!("{} has no command to start", entry.name));
         }
+        // A program of another desktop has nowhere to show a window while the
+        // Wayland layer is off (Settings > Windows; no X11 either, which
+        // runs on it): not started, and the person told why, not left
+        // wondering why nothing opened.
+        if self.socket_name.is_empty() && commands.iter().any(|argv| !ours(argv)) {
+            tracing::info!("shelf: {} not started: Wayland applications are off", entry.name);
+            self.wayland_off_notice(&entry.name);
+            return Err(format!("{} is a program for other desktops, and Wayland applications are off", entry.name));
+        }
         let key = entry.id.clone();
         for argv in commands {
             let Some((program, rest)) = argv.split_first() else { continue };
@@ -2482,6 +2491,40 @@ impl Server {
         self.shelf.launched.push((key.clone(), std::time::Instant::now()));
         self.shelf.starting.push((key, std::time::Instant::now(), had));
         Ok(())
+    }
+
+    /// Says a program of another desktop was not started because the Wayland
+    /// layer is off, with the way to turn it on. One card: asking again
+    /// replaces it.
+    fn wayland_off_notice(&mut self, name: &str) {
+        let id = self.notify(
+            crate::notify::Origin::Server,
+            crate::notify::Request {
+                app: "Settings".into(),
+                replaces: self.wayland_off_note.unwrap_or(0),
+                summary: format!("{name} needs Wayland applications"),
+                body: format!(
+                    "{name} is a program for other desktops, and Wayland applications are off, so it was not started. Turn them on in Settings > Windows."
+                ),
+                urgency: 1,
+                timeout_ms: -1,
+                actions: vec![("default".into(), String::new()), ("windows".into(), "Open Settings".into())],
+            },
+        );
+        self.wayland_off_note = Some(id);
+    }
+
+    /// The wayland-off notification's click or button: Settings > Windows.
+    /// True if `id` was that notification.
+    pub fn wayland_off_note_action(&mut self, id: u32) -> bool {
+        if self.wayland_off_note != Some(id) {
+            return false;
+        }
+        self.wayland_off_note = None;
+        if let Err(e) = crate::spawn(std::process::Command::new("vergence-settings").args(["--page", "windows"])) {
+            tracing::warn!("shelf: can't open the settings app: {e}");
+        }
+        true
     }
 
     /// Opens files (absolute paths) and links with the applications chosen
@@ -2542,6 +2585,15 @@ fn fit_line(text: &str, max: f32, mut width: impl FnMut(&str) -> f32) -> String 
 /// first, then the minimized ones'; with more than three, as many minimized
 /// as fit after the open ones, at least one if any is. Each is (minimized,
 /// another desktop's), as given.
+/// A command that is one of Vergence's own programs (vergence-term, a
+/// terminal program's included): it needs no Wayland layer.
+fn ours(argv: &[String]) -> bool {
+    argv.first()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("vergence-") || n == "vergence")
+}
+
 pub fn dock_marks(windows: &[(bool, bool)]) -> Vec<(bool, bool)> {
     let open: Vec<(bool, bool)> = windows.iter().copied().filter(|w| !w.0).collect();
     let gone: Vec<(bool, bool)> = windows.iter().copied().filter(|w| w.0).collect();
@@ -2549,8 +2601,22 @@ pub fn dock_marks(windows: &[(bool, bool)]) -> Vec<(bool, bool)> {
     let hollow = if gone.is_empty() { 0 } else { gone.len().min(shown).max(1) };
     open.into_iter().take(shown - hollow).chain(gone.into_iter().take(hollow)).collect()
 }
+
 #[cfg(test)]
 mod tests {
+    use super::ours;
+
+    #[test]
+    fn ours_is_by_the_program_name() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(ours(&v(&["vergence-term"])));
+        assert!(ours(&v(&["/usr/bin/vergence-edit", "/tmp/a.txt"])));
+        // A terminal program's entry runs in our Terminal.
+        assert!(ours(&v(&["vergence-term", "-e", "htop"])));
+        assert!(!ours(&v(&["/usr/lib/firefox/firefox", "https://example.org"])));
+        assert!(!ours(&v(&["vergencefake"])));
+        assert!(!ours(&[]));
+    }
     use super::fit_line;
 
     #[test]

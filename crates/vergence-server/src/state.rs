@@ -239,6 +239,9 @@ pub struct Server {
     pub drives: crate::drives::Drives,
     /// The "no network cable" notification while it is shown (network.rs).
     pub network_note: Option<u32>,
+    /// The "Wayland applications are off" notification while it is shown
+    /// (shelf.rs `start_entry`): a program of another desktop asked for.
+    pub wayland_off_note: Option<u32>,
     /// Every GPU on the seat as probed at start (gpus.rs; `vctl gpus`).
     pub gpus: Vec<crate::gpus::GpuInfo>,
     /// The idle clock, screens off and sleep (energy.rs).
@@ -449,6 +452,7 @@ impl Server {
             inputs: Default::default(),
             drives: Default::default(),
             network_note: None,
+            wayland_off_note: None,
             gpus: Vec::new(),
             touch: Default::default(),
             energy: crate::energy::Energy::new(),
@@ -570,6 +574,10 @@ impl Server {
             unsafe { std::env::set_var("WAYLAND_DISPLAY", &name) };
             tracing::info!("Wayland: turned on in the settings");
             self.socket_name = name;
+            // Its "turn them on" card has been answered.
+            if let Some(id) = self.wayland_off_note.take() {
+                self.notify_close(crate::notify::Origin::Server, id);
+            }
         }
     }
 
