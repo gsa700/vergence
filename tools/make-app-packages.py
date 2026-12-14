@@ -72,16 +72,22 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.6.1pre6: the toolkit's idle (told of changes, no timers), the
-    # bar row's centered tools and height, controls that come with the
-    # pointer. (The apps that changed in their own code took new versions,
-    # at revision 1.)
-    "vergence-calc": 8,
-    "vergence-disks": 2,
-    "vergence-remote-viewer": 2,
-    # Navigate 0.6.7 again with its new icon (the trail to the Earth), with
-    # core pre9 (whose Vergence icon theme holds the apps' icons too).
-    "vergence-browser": 2,
+    # Core 0.6.1pre20: every app again, the toolkit's Wayland road gone (a
+    # window on the native protocol only) and the session named by its bus.
+    # Terminal and Navigate changed with it alone (Terminal's Wayland
+    # check, Navigate's one-window socket named by the session), so a
+    # revision, as the rest.
+    "vergence-term": 2,
+    "vergence-browser": 3,
+    "vergence-edit": 2,
+    "vergence-calc": 9,
+    "vergence-closeup": 2,
+    "vergence-reader": 2,
+    "vergence-disks": 3,
+    "vergence-hw": 2,
+    "vergence-albumwall": 2,
+    "vergence-remote-viewer": 3,
+    "vergence-player": 2,
 }
 
 
