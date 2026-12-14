@@ -76,18 +76,19 @@ REVISIONS = {
     # window on the native protocol only) and the session named by its bus.
     # Terminal and Navigate changed with it alone (Terminal's Wayland
     # check, Navigate's one-window socket named by the session), so a
-    # revision, as the rest.
-    "vergence-term": 2,
-    "vergence-browser": 3,
-    "vergence-edit": 2,
-    "vergence-calc": 9,
-    "vergence-closeup": 2,
-    "vergence-reader": 2,
-    "vergence-disks": 3,
-    "vergence-hw": 2,
-    "vergence-albumwall": 2,
-    "vergence-remote-viewer": 3,
-    "vergence-player": 2,
+    # revision, as the rest. Again for 0.6.1pre21, built from its commit
+    # (the server alone changed: the notice for another desktop's program).
+    "vergence-term": 3,
+    "vergence-browser": 4,
+    "vergence-edit": 3,
+    "vergence-calc": 10,
+    "vergence-closeup": 3,
+    "vergence-reader": 3,
+    "vergence-disks": 4,
+    "vergence-hw": 3,
+    "vergence-albumwall": 3,
+    "vergence-remote-viewer": 4,
+    "vergence-player": 3,
 }
 
 
