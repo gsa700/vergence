@@ -1,0 +1,16 @@
+[package]
+name = "vergence-faults"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Test-only: a library loaded into a program under test (LD_PRELOAD) that makes chosen file calls fail or wait, by path: a full disk, a read error, a drive pulled, a mount that hangs, a slow disk (hostile input milestone 1, B2); never installed"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# The library replaces C library calls: it is never linked into a test
+# binary of its own. tests/faults.rs loads it into a probe instead.
+test = false
+doctest = false
+
+[dependencies]

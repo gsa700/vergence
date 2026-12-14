@@ -136,6 +136,12 @@ which sound needs (`50-vergence-realtime.rules` beside it).
   archives, tunnel files (`FUZZ_ITERS=<n>` for a long run). New fuzz tests
   use the test-only crate vergence-fuzz (its generator, its mutators, and
   `trying()` before each input).
+- **The machine going wrong under an app**: `sh tools/fault-place.sh DIR --
+  command` runs a command (a headless session and its app, a scenario) where
+  DIR/full is a full disk, DIR/readonly read-only and DIR/gone a drive that
+  can be pulled, without root; crates/vergence-faults, loaded with
+  LD_PRELOAD, adds read errors, hung mounts and slow disks by path. An app
+  under them keeps answering, says what failed in words, and loses nothing.
 - **The fuzz tests' long run**, `sh tools/fuzz-long.sh`: every fuzz test in
   release with millions of tries, before each release (overnight on a dev
   box). A crate that fails is run again keeping its inputs, so the one it

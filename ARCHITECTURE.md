@@ -500,6 +500,7 @@ of its entry file saying what it is for and where to start.
 |---|---|---|
 | vergence-harness | Test tool: EDID sweeps, fake monitors, picture checks for the display suite | `src/main.rs` |
 | vergence-fuzz | Test-only (a dev-dependency, never a program's): the fuzz tests' shared generator and the mutators that damage a valid sample; `FUZZ_ITERS` for the long run | `src/lib.rs` |
+| vergence-faults | Test-only (never installed): a library loaded into a program under test with LD_PRELOAD that makes chosen file calls fail or wait by path: a read error mid-file, a drive pulled, a hung mount, a slow disk, a full disk; with tools/fault-place.sh (a real full disk and read-only folder in a user namespace) | `src/lib.rs` |
 
 ## What is not ours
 
