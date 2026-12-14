@@ -292,8 +292,7 @@ pub unsafe extern "C" fn openat64(dirfd: c_int, path: *const c_char, flags: c_in
     if let Some(r) = before_open(rule) {
         return r;
     }
-    let fd =
-        {
+    let fd = {
         let f = next!("openat64", unsafe extern "C" fn(c_int, *const c_char, c_int, c_uint) -> c_int);
         // SAFETY: the C library's own call, with the caller's arguments.
         unsafe { f(dirfd, path, flags, mode) }
