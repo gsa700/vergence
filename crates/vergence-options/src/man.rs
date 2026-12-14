@@ -65,8 +65,8 @@ pub fn find_in(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
                     .filter_map(|p| {
                         let f = p.file_name()?.to_str()?;
                         let (page, how) = compressed(f);
-                        let page_ok = page.starts_with(&prefix)
-                            && page[prefix.len()..].bytes().all(|b| b.is_ascii_alphabetic());
+                        let page_ok =
+                            page.starts_with(&prefix) && page[prefix.len()..].bytes().all(|b| b.is_ascii_alphabetic());
                         page_ok.then(|| (how.is_some(), p.clone()))
                     })
                     .collect();
@@ -138,7 +138,10 @@ fn so_target(path: PathBuf) -> Option<PathBuf> {
         return Some(path);
     }
     let name = path.file_name()?.to_str()?.to_string();
-    [".gz", ".bz2", ".xz", ".lzma", ".zst"].iter().map(|ext| path.with_file_name(format!("{name}{ext}"))).find(|p| p.is_file())
+    [".gz", ".bz2", ".xz", ".lzma", ".zst"]
+        .iter()
+        .map(|ext| path.with_file_name(format!("{name}{ext}")))
+        .find(|p| p.is_file())
 }
 
 /// A page read and parsed; a page that is only `.so other/page.1` is
