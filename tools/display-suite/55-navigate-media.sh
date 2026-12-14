@@ -18,7 +18,7 @@ scenario() {
     mkdir -p "$site"
     cp "$ROOT/tools/display-suite/web/media.html" "$site/"
     gst-launch-1.0 -q webmmux name=m ! filesink location="$site/clip.webm" \
-        videotestsrc num-buffers=150 pattern=ball ! video/x-raw,width=320,height=180,framerate=30/1 ! vp9enc deadline=1 ! m. \
+        videotestsrc num-buffers=150 pattern=ball ! video/x-raw,format=I420,width=320,height=180,framerate=30/1 ! vp9enc deadline=1 ! m. \
         audiotestsrc num-buffers=235 ! audioconvert ! opusenc ! m. >/dev/null 2>&1
     [ -s "$site/clip.webm" ] || { check 0 "the clip made"; return; }
     rm -f "$OUT/port"
