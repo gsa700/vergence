@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use vergence_archive::make::{self, Format, Raw};
 use vergence_archive::stream::{self, Message};
 use vergence_archive::unpack::{self, Progress};
-use vergence_fuzz::{Rng, iters, mutate};
+use vergence_fuzz::{Rng, iters, mutate, trying};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_vergence-unpack");
 
@@ -107,6 +107,7 @@ fn damaged_archives_through_the_helper_stay_inside() {
         fs::create_dir_all(&d).unwrap();
         let k = rng.below(samples.len());
         let data = mutate(&mut rng, &samples[k]);
+        trying("archive-through-helper", &data);
         let a = d.join(if k == 0 { "a.tar.gz" } else { "a.zip" });
         fs::write(&a, &data).unwrap();
         let t = Instant::now();
@@ -177,6 +178,7 @@ fn a_damaged_answer_from_the_helper_is_refused() {
     let mut rng = Rng::new(42);
     for i in 0..iters(100_000) {
         let data = mutate(&mut rng, &sample);
+        trying("archive-answer", &data);
         let mut r = data.as_slice();
         let mut n = 0;
         while let Ok(m) = stream::read_message(&mut r) {

@@ -19,7 +19,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use vergence_fuzz::{Rng, iters, mutate};
+use vergence_fuzz::{Rng, iters, mutate, trying};
 
 use super::*;
 
@@ -125,6 +125,7 @@ fn damaged_bmps_fail_or_decode_soundly() {
     for i in 0..iters(20_000) {
         let k = rng.below(samples.len());
         let data = mutate(&mut rng, &samples[k]);
+        trying("decode-bmp", &data);
         let t = Instant::now();
         if let Ok((w, h, rgba)) = bmp::decode(&data) {
             assert_eq!(rgba.len(), w as usize * h as usize * 4, "iteration {i}");
@@ -143,6 +144,7 @@ fn damaged_jpegs_turn_or_are_refused() {
     for i in 0..iters(20_000) {
         let k = rng.below(samples.len());
         let data = mutate(&mut rng, &samples[k]);
+        trying("decode-jpeg-turn", &data);
         let o = jpegturn::orientation(&data);
         if let Ok(o) = o {
             assert!((1..=8).contains(&o), "iteration {i}: {o}");
@@ -169,6 +171,7 @@ fn damaged_answers_are_refused_or_sound() {
     for i in 0..iters(20_000) {
         let k = rng.below(samples.len());
         let data = mutate(&mut rng, &samples[k]);
+        trying("decode-answer", &data);
         if let Some(p) = parse(&data) {
             let size = p.width as usize * p.height as usize * 4;
             assert!(!p.frames.is_empty() && p.frames.len() <= MAX_FRAMES, "iteration {i}");
@@ -266,7 +269,7 @@ fn damaged_files_through_the_helper_end_cleanly() {
     let Some(helper) = helper() else { return };
     let mut rng = Rng::new(13);
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><g><rect width="20" height="10" fill="#ff0000"/><circle cx="5" cy="5" r="3"/></g></svg>"##.to_vec();
-    let samples = vec![
+    let samples = [
         encoded(image::ImageFormat::Png, 16, 8),
         encoded(image::ImageFormat::Jpeg, 16, 8),
         encoded(image::ImageFormat::WebP, 16, 8),
@@ -278,6 +281,7 @@ fn damaged_files_through_the_helper_end_cleanly() {
     for i in 0..n {
         let k = rng.below(samples.len());
         let data = mutate(&mut rng, &samples[k]);
+        trying("decode-through-helper", &data);
         let args: &[&str] = match rng.below(3) {
             0 => &[],
             1 => &["--at-least=6x3"],
