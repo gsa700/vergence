@@ -590,6 +590,9 @@ mod tests {
             "noeval",
             "remove-attr",
             "remove-class",
+            "trusted-replace-node-text",
+            "trusted-edit-inbound-object",
+            "json-edit-fetch-response",
         ] {
             assert!(has(name), "scriptlets.js lacks {name}");
             assert_eq!(vergence_filter::scriptlet::canonical(name), Some(name), "{name} is not carried");

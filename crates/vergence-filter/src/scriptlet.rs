@@ -86,6 +86,13 @@ const NAMES: &[(&str, &str)] = &[
     ("ra", "remove-attr"),
     ("remove-class", "remove-class"),
     ("rc", "remove-class"),
+    // Rewrites a page's own scripts: trusted lists only, whatever the name.
+    ("trusted-replace-node-text", "trusted-replace-node-text"),
+    ("trusted-rpnt", "trusted-replace-node-text"),
+    ("replace-node-text", "trusted-replace-node-text"),
+    ("rpnt", "trusted-replace-node-text"),
+    ("trusted-edit-inbound-object", "trusted-edit-inbound-object"),
+    ("json-edit-fetch-response", "json-edit-fetch-response"),
 ];
 
 /// A scriptlet's full name, if the engine has it (`.js` taken off).
@@ -367,9 +374,19 @@ mod tests {
 
     #[test]
     fn scriptlets_we_lack_are_counted_by_name() {
-        let l = parse_with("example.org##+js(trusted-edit-inbound-object, JSON.stringify, 0, x)\n", true);
+        let l = parse_with("example.org##+js(trusted-set-attr, a, b, c)\n", true);
         assert!(l.scriptlets.is_empty());
-        assert_eq!(l.missing_scriptlets.get("trusted-edit-inbound-object"), Some(&1));
+        assert_eq!(l.missing_scriptlets.get("trusted-set-attr"), Some(&1));
+    }
+
+    #[test]
+    fn replacing_a_scripts_text_is_trusted_by_any_name() {
+        for name in ["rpnt", "replace-node-text", "trusted-rpnt"] {
+            let text = format!("example.org##+js({name}, script, a, b)\n");
+            assert!(parse_with(&text, false).scriptlets.is_empty(), "{name}");
+            let t = parse_with(&text, true);
+            assert_eq!(t.scriptlets[0].name, "trusted-replace-node-text", "{name}");
+        }
     }
 
     #[test]

@@ -204,6 +204,163 @@ const editFetch = (matches, edit) => {
     };
 };
 
+// A JSON query (uBlock's documented "jsonq"): a path from the value's top,
+// then what to do at what it reaches. Steps: `.name`, `..name` (at any
+// depth), `.*` (every member), `[?test]` (only the nodes where the test
+// holds: `.a.b` or `..a` there, optionally after `!`, alone or with
+// `==`, `!=`, `*=`, `^=`, `$=` a JSON value, or `=/re/flags`). After
+// the path: nothing (what it reaches is removed), `=<JSON>` (set),
+// `+=<JSON object>` (its members merged in) or `=repl({"regex":…,
+// "replacement":…})` (a string's text replaced). Returns null for a query
+// it cannot read.
+const jsonq = (q) => {
+    q = String(q || '').trim();
+    let i = 0;
+    const name = () => { const m = /^[A-Za-z0-9_$-]+/.exec(q.slice(i)); if (!m) return null; i += m[0].length; return m[0]; };
+    // A JSON value written in the query, read to its end.
+    const value = () => {
+        const s = q.slice(i);
+        for (let end = s.length; end > 0; end--) {
+            try { const v = JSON.parse(s.slice(0, end)); i += end; return { v }; } catch (e) {}
+        }
+        return null;
+    };
+    // A relative path inside a test: steps of .name, ..name, .*
+    const relPath = () => {
+        const steps = [];
+        while (q[i] === '.') {
+            if (q.startsWith('..', i)) { i += 2; const n = name(); if (n === null) return null; steps.push({ deep: n }); }
+            else { i += 1; if (q[i] === '*') { i += 1; steps.push({ all: true }); } else { const n = name(); if (n === null) return null; steps.push({ name: n }); } }
+        }
+        return steps;
+    };
+    const test = () => {
+        let not = false;
+        if (q[i] === '!') { not = true; i += 1; }
+        const path = relPath();
+        if (path === null || path.length === 0) return null;
+        let op = null, want;
+        const ops = ['==', '!=', '*=', '^=', '$='];
+        const o = ops.find((x) => q.startsWith(x, i));
+        if (o) { i += 2; op = o; const v = value(); if (v === null) return null; want = v.v; }
+        else if (q[i] === '=' && q[i + 1] === '/') {
+            const m = /^=\/((?:\\.|[^/\\])+)\/([a-z]*)/.exec(q.slice(i));
+            if (!m) return null;
+            i += m[0].length; op = 're';
+            try { want = new RegExp(m[1], m[2].replace(/[gy]/g, '')); } catch (e) { return null; }
+        }
+        if (q[i] !== ']') return null;
+        i += 1;
+        return { not, path, op, want };
+    };
+    const steps = [];
+    while (i < q.length) {
+        if (q.startsWith('[?', i)) { i += 2; const t = test(); if (t === null) return null; steps.push({ test: t }); continue; }
+        if (q.startsWith('..', i)) { i += 2; const n = name(); if (n === null) return null; steps.push({ deep: n }); continue; }
+        if (q[i] === '.' || (steps.length === 0 && /[A-Za-z_$]/.test(q[i]))) {
+            if (q[i] === '.') i += 1;
+            if (q[i] === '*') { i += 1; steps.push({ all: true }); continue; }
+            const n = name(); if (n === null) return null; steps.push({ name: n }); continue;
+        }
+        if (q[i] === '*') { i += 1; steps.push({ all: true }); continue; }
+        break;
+    }
+    let act = { remove: true };
+    const rest = q.slice(i);
+    if (rest.startsWith('+=')) { i += 2; const v = value(); if (v === null || v.v === null || typeof v.v !== 'object') return null; act = { merge: v.v }; }
+    else if (rest.startsWith('=repl(')) {
+        // Read as written: a regex's backslashes are its own, not JSON's.
+        const body = rest.slice(6).replace(/\)\s*$/, '');
+        const field = (k) => { const m = new RegExp('"' + k + '"\\s*:\\s*"((?:\\\\"|[^"])*)"').exec(body); return m ? m[1].replace(/\\"/g, '"') : null; };
+        const re = field('regex'), rep = field('replacement');
+        if (re === null) return null;
+        const m = /^\/(.+)\/([dgimsuvy]*)$/s.exec(re);
+        let rx;
+        try { rx = m ? new RegExp(m[1], m[2]) : new RegExp(re); } catch (e) { return null; }
+        act = { repl: rx, with: rep || '' }; i = q.length;
+    } else if (rest.startsWith('=')) { i += 1; const v = value(); if (v === null) return null; act = { set: v.v }; }
+    else if (rest.trim() !== '') return null;
+    return { steps, act };
+};
+// Where a relative path leads from `v`: the values found.
+const reach = (v, path) => {
+    let nodes = [v];
+    for (const s of path) {
+        const next = [];
+        for (const n of nodes) {
+            if (n === null || typeof n !== 'object') continue;
+            if (s.all) next.push(...Object.values(n));
+            else if (s.name !== undefined) { if (Object.prototype.hasOwnProperty.call(n, s.name)) next.push(n[s.name]); }
+            else if (s.deep !== undefined) deep(n, s.deep, (p, k) => next.push(p[k]));
+        }
+        nodes = next;
+    }
+    return nodes;
+};
+// Every member named `key` at any depth under `o`, as (owner, key).
+const deep = (o, key, found, seen = new Set()) => {
+    if (o === null || typeof o !== 'object' || seen.has(o)) return;
+    seen.add(o);
+    for (const k of Object.keys(o)) {
+        if (k === key) found(o, k);
+        deep(o[k], key, found, seen);
+    }
+};
+const holds = (t, v) => {
+    const found = reach(v, t.path);
+    const ok = found.some((x) => {
+        switch (t.op) {
+            case null: return true;
+            case '==': return JSON.stringify(x) === JSON.stringify(t.want);
+            case '!=': return JSON.stringify(x) !== JSON.stringify(t.want);
+            case '*=': return typeof x === 'string' && x.includes(String(t.want));
+            case '^=': return typeof x === 'string' && x.startsWith(String(t.want));
+            case '$=': return typeof x === 'string' && x.endsWith(String(t.want));
+            case 're': return typeof x === 'string' && t.want.test(x);
+        }
+        return false;
+    });
+    return t.not ? !ok : ok;
+};
+// What a query reaches in `root`, as (owner, key) pairs (owner null: the top).
+const jsonqFind = (query, root) => {
+    let refs = [{ owner: null, key: null, v: root }];
+    for (const s of query.steps) {
+        const next = [];
+        for (const r of refs) {
+            const n = r.v;
+            if (s.test) { if (holds(s.test, n)) next.push(r); continue; }
+            if (n === null || typeof n !== 'object') continue;
+            if (s.all) for (const k of Object.keys(n)) next.push({ owner: n, key: k, v: n[k] });
+            else if (s.name !== undefined) { if (Object.prototype.hasOwnProperty.call(n, s.name)) next.push({ owner: n, key: s.name, v: n[s.name] }); }
+            else if (s.deep !== undefined) deep(n, s.deep, (p, k) => next.push({ owner: p, key: k, v: p[k] }));
+        }
+        refs = next;
+    }
+    return refs;
+};
+// Does what the query says at what it reaches in `root`. Whether it changed anything.
+const jsonqApply = (query, root) => {
+    const refs = jsonqFind(query, root);
+    let changed = false;
+    // Removed from the last: an array's later members first.
+    for (const r of refs.slice().reverse()) {
+        const a = query.act;
+        if (a.remove) {
+            if (r.owner === null) continue;
+            if (Array.isArray(r.owner)) r.owner.splice(Number(r.key), 1); else delete r.owner[r.key];
+            changed = true;
+        } else if (a.merge) {
+            if (r.v !== null && typeof r.v === 'object' && !Array.isArray(r.v)) { Object.assign(r.v, JSON.parse(JSON.stringify(a.merge))); changed = true; }
+        } else if (a.repl) {
+            if (r.owner !== null && typeof r.v === 'string') { const t = r.v.replace(a.repl, a.with); if (t !== r.v) { r.owner[r.key] = t; changed = true; } }
+        } else if (Object.prototype.hasOwnProperty.call(a, 'set')) {
+            if (r.owner !== null) { r.owner[r.key] = JSON.parse(JSON.stringify(a.set)); changed = true; }
+        }
+    }
+    return changed;
+};
+
 // @scriptlet set-constant
 S['set-constant'] = (chain, value) => {
     if (!chain) return;
@@ -463,6 +620,75 @@ S['remove-node-text'] = (nodeName, find) => {
     new MutationObserver((records) => {
         for (const r of records) for (const n of r.addedNodes) scrub(n);
     }).observe(document, { childList: true, subtree: true });
+};
+
+// @scriptlet trusted-replace-node-text
+// The text of nodes named `nodeName` (a script, say) as they are added,
+// before they run: `find` replaced by `replacement`. After them, pairs:
+// `condition` (only nodes whose text matches), `excludes` (never nodes
+// whose text matches: one already rewritten), `sedCount` (how many
+// replacements at most, then it stops).
+S['trusted-replace-node-text'] = (nodeName, find, replacement, ...rest) => {
+    if (!nodeName || !find) return;
+    const name = pattern(nodeName.toLowerCase());
+    const re = replacer(find);
+    if (re === null) return;
+    const x = extra(rest);
+    const when = pattern(x.condition || '');
+    const unless = x.excludes ? pattern(x.excludes) : () => false;
+    let left = x.sedCount ? Number(x.sedCount) || 0 : Infinity;
+    const observer = new MutationObserver((records) => {
+        for (const r of records) for (const n of r.addedNodes) {
+            if (left <= 0) { observer.disconnect(); return; }
+            if (n.nodeType !== 1 || !name(n.nodeName.toLowerCase())) continue;
+            const text = n.textContent;
+            if (!text || !when(text) || unless(text)) continue;
+            re.lastIndex = 0;
+            const out = text.replace(re, replacement === undefined ? '' : replacement);
+            if (out !== text) { n.textContent = out; left -= 1; note('node text replaced', nodeName); }
+        }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+};
+
+// @scriptlet trusted-edit-inbound-object
+// What a call (`propChain`, as JSON.stringify) is given at `argPos` edited
+// by the query `jsonq` first: a copy, so the page's own object is left as
+// it was.
+S['trusted-edit-inbound-object'] = (propChain, argPos, query) => {
+    if (!propChain || query === undefined) return;
+    const q = jsonq(query);
+    if (q === null) { note('query not read', query); return; }
+    const at = Number(argPos) || 0;
+    const stringify = JSON.stringify;
+    const parse = JSON.parse;
+    onChain(propChain, (owner, prop) => {
+        const original = owner[prop];
+        if (typeof original !== 'function') return;
+        owner[prop] = function (...args) {
+            const a = args[at];
+            try {
+                if (a !== null && typeof a === 'object' && jsonqFind(q, a).length > 0) {
+                    const copy = parse(stringify(a));
+                    if (jsonqApply(q, copy)) { args[at] = copy; note('inbound object edited', propChain); }
+                }
+            } catch (e) {}
+            return original.apply(this, args);
+        };
+    });
+};
+
+// @scriptlet json-edit-fetch-response
+// JSON fetched from addresses that match `propsToMatch`: what the query
+// reaches removed (a list not trusted may only remove).
+S['json-edit-fetch-response'] = (query, ...rest) => {
+    const q = jsonq(query);
+    if (q === null || !q.act.remove) return;
+    const props = extra(rest).propsToMatch || '';
+    editFetch((d) => propsMatch(props, d), (text) => {
+        const o = JSON.parse(text);
+        return jsonqApply(q, o) ? JSON.stringify(o) : text;
+    });
 };
 
 // @scriptlet set-local-storage-item

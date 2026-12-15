@@ -843,7 +843,7 @@ mod tests {
 
     #[test]
     fn what_is_not_carried_is_counted() {
-        let text = "example.com##+js(json-edit-fetch-response, x, 1)\n\
+        let text = "example.com##+js(trusted-set-attr, x, 1)\n\
                     example.com##.x:has-text(Ad)\n\
                     ||a.example^$redirect=noop.js\n\
                     ||b.example^$removeparam=utm\n\
