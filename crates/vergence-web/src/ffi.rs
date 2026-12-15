@@ -86,6 +86,8 @@ pub const AUTOPLAY_ALLOW_WITHOUT_SOUND: c_uint = 1;
 /// WebKitUserContentInjectedFrames' ALL_FRAMES; WebKitUserScriptInjectionTime's
 /// AT_DOCUMENT_START.
 pub const USER_CONTENT_INJECT_ALL_FRAMES: c_uint = 0;
+/// WebKitUserStyleLevel's USER: the person's own sheet, over the page's.
+pub const USER_STYLE_LEVEL_USER: c_uint = 0;
 pub const USER_SCRIPT_INJECT_AT_DOCUMENT_START: c_uint = 0;
 /// WebKitUserContentInjectedFrames' TOP_FRAME; WebKitUserScriptInjectionTime's
 /// AT_DOCUMENT_END.
@@ -487,6 +489,17 @@ calls! {
     webkit_user_script_unref: unsafe extern "C" fn(GPointer);
     webkit_user_content_manager_add_script: unsafe extern "C" fn(GPointer, GPointer);
     webkit_user_content_manager_remove_all_scripts: unsafe extern "C" fn(GPointer);
+    // Protection's element hiding for named sites (vergence_filter::styles).
+    webkit_user_style_sheet_new: unsafe extern "C" fn(
+        *const c_char,
+        c_uint,
+        c_uint,
+        *const *const c_char,
+        *const *const c_char,
+    ) -> GPointer;
+    webkit_user_style_sheet_unref: unsafe extern "C" fn(GPointer);
+    webkit_user_content_manager_add_style_sheet: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_user_content_manager_remove_all_style_sheets: unsafe extern "C" fn(GPointer);
     // Media that cannot play (media milestone 1, step 6): our watcher, in a
     // world of its own, posts to a handler there.
     webkit_user_script_new_for_world: unsafe extern "C" fn(

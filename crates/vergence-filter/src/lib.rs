@@ -24,6 +24,7 @@ mod json;
 pub mod parse;
 mod pattern;
 pub mod scriptlet;
+pub mod styles;
 pub mod table;
 
 pub use compile::{Compiled, compile, compile_except};
