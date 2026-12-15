@@ -159,6 +159,13 @@ fn host_of(uri: &str) -> String {
     h.trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// A line on stderr with VERGENCE_WEB_DEBUG=1 (as vergence-web's own).
+fn debug(what: &str) {
+    if std::env::var_os("VERGENCE_WEB_DEBUG").is_some_and(|v| v == "1") {
+        eprintln!("vergence-web-extension {}: {what}", std::process::id());
+    }
+}
+
 struct State {
     calls: Calls,
     policy: Policy,
@@ -185,6 +192,13 @@ impl State {
         } else if self.map.as_ref().map(|m| m.id) != now {
             self.map = Map::open(&self.policy.table);
         }
+        debug(&format!(
+            "policy on={} sites off {}, table {} {}",
+            self.policy.on,
+            self.policy.sites_off.len(),
+            self.policy.table,
+            self.map.as_ref().map_or("not readable".to_string(), |m| format!("{} bytes", m.len))
+        ));
     }
 }
 
@@ -224,6 +238,7 @@ unsafe extern "C" fn on_send_request(page: GPointer, request: GPointer, _redirec
         if !view.blocks(url, page_uri) {
             return 0;
         }
+        debug(&format!("blocked {url}"));
         if let Ok(u) = CString::new(url) {
             let name = CString::new(BLOCKED).expect("name");
             // SAFETY: a new message (its floating parameter taken by it, it

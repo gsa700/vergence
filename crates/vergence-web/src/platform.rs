@@ -589,9 +589,9 @@ pub struct Platform {
     /// The context of views without Protection (a program's choice): like
     /// `context` but without our extension; null when `context` has none.
     plain: GPointer,
-    /// Our extension is in `context`'s page processes: Protection's address
-    /// table is theirs to look up.
-    table: bool,
+    /// Our extension is in `context`'s page processes, looking up
+    /// Protection's address table at this path.
+    table: Option<std::path::PathBuf>,
 }
 
 /// Where our web process extension is: beside vergence-web as installed
@@ -614,17 +614,27 @@ fn extension_dir() -> Option<std::path::PathBuf> {
         return None;
     }
     let run = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = run.join(format!("vergence-web-extension-{}", std::process::id()));
+    let dir = run.join("vergence-web-extension");
     std::fs::create_dir_all(&dir).ok()?;
-    let link = dir.join(LIB);
-    let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink(&built, &link).ok()?;
+    // A copy, not a link: the page processes' sandbox has this folder, not
+    // the build's.
+    let copy = dir.join(LIB);
+    let _ = std::fs::remove_file(&copy);
+    std::fs::copy(&built, &copy).ok()?;
     Some(dir)
 }
 
-/// Our extension given to `context`, with the folder of Protection's table
-/// let through the page processes' sandbox. Whether it was.
-fn with_extension(context: GPointer) -> bool {
+/// The folder the page processes read Protection's table from: the
+/// session's runtime folder (made at start, so the sandbox has it whatever
+/// Protection does later; the kept table is copied in).
+fn table_dir() -> std::path::PathBuf {
+    let run = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    run.join("vergence-web-table")
+}
+
+/// Our extension given to `context`, with the table's folder let through
+/// the page processes' sandbox. The table's path, if it was.
+fn with_extension(context: GPointer) -> Option<std::path::PathBuf> {
     let o = &lib().optional;
     let (Some(dir_set), Some(sandbox), Some(_), Some(_)) = (
         o.webkit_web_context_set_web_process_extensions_directory,
@@ -632,22 +642,23 @@ fn with_extension(context: GPointer) -> bool {
         o.webkit_web_context_send_message_to_all_extensions,
         o.webkit_web_context_set_web_process_extensions_initialization_user_data,
     ) else {
-        return false;
+        return None;
     };
-    let (Some(dir), Some(paths)) = (extension_dir(), crate::protection::Paths::home()) else { return false };
-    let _ = std::fs::create_dir_all(&paths.lists);
-    let (Ok(d), Ok(l)) =
-        (CString::new(dir.as_os_str().as_encoded_bytes()), CString::new(paths.lists.as_os_str().as_encoded_bytes()))
+    let dir = extension_dir()?;
+    let tables = table_dir();
+    std::fs::create_dir_all(&tables).ok()?;
+    let (Ok(d), Ok(t)) =
+        (CString::new(dir.as_os_str().as_encoded_bytes()), CString::new(tables.as_os_str().as_encoded_bytes()))
     else {
-        return false;
+        return None;
     };
     debug(&format!("Protection's table looked up by the extension in {}", dir.display()));
     // SAFETY: our context, before any page process is started; C strings.
     unsafe {
         dir_set(context, d.as_ptr());
-        sandbox(context, l.as_ptr(), 1);
+        sandbox(context, t.as_ptr(), 1);
     }
-    true
+    Some(tables.join("table"))
 }
 
 /// A web context whose page processes keep to memory.rs's page_limits:
@@ -754,17 +765,18 @@ impl Platform {
         crate::page::watch_downloads();
         let context = memory_context();
         browser_cache(context);
-        let table =
-            !context.is_null() && std::env::var_os("VERGENCE_WEB_NO_TABLE").is_none() && with_extension(context);
-        let plain = if table { memory_context() } else { std::ptr::null_mut() };
+        let table = (!context.is_null() && std::env::var_os("VERGENCE_WEB_NO_TABLE").is_none())
+            .then(|| with_extension(context))
+            .flatten();
+        let plain = if table.is_some() { memory_context() } else { std::ptr::null_mut() };
         browser_cache(plain);
         Ok(Platform { display, context, plain, table })
     }
 
-    /// Whether Protection's address table is looked up in the page
-    /// processes (else its addresses are WebKit's content rules too).
-    pub fn table(&self) -> bool {
-        self.table
+    /// Where the page processes read Protection's address table (None: they
+    /// do not, and its addresses are WebKit's content rules too).
+    pub fn table(&self) -> Option<&std::path::Path> {
+        self.table.as_deref()
     }
 
     /// Protection's policy (vergence_web_extension::Policy's text) to every
@@ -772,7 +784,7 @@ impl Platform {
     pub fn set_protection_policy(&self, policy: &str) {
         let o = &lib().optional;
         let (true, Some(init), Some(send), Some(message), Some(string), Some(sink), Some(unref)) = (
-            self.table,
+            self.table.is_some(),
             o.webkit_web_context_set_web_process_extensions_initialization_user_data,
             o.webkit_web_context_send_message_to_all_extensions,
             o.webkit_user_message_new,
