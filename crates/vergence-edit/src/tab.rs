@@ -41,7 +41,8 @@ pub(crate) struct DocTab {
     /// "Untitled", "Untitled 2", … for a document never saved.
     pub(crate) untitled: u32,
     pub(crate) read_only: Option<String>,
-    pub(crate) bom: bool,
+    /// What its file is written in (encoding.rs).
+    pub(crate) encoding: crate::encoding::Encoding,
     /// Tab inserts spaces (from the file's own indenting, or the status line).
     pub(crate) spaces: Option<bool>,
     /// The file as last read or written (step 8: changes on disk are noticed).
@@ -92,7 +93,7 @@ impl EditWindow {
             path: None,
             untitled: n,
             read_only: None,
-            bom: false,
+            encoding: Default::default(),
             spaces: None,
             disk: None,
             changed_on_disk: false,
@@ -105,6 +106,9 @@ impl EditWindow {
     pub(crate) fn file_tab(&mut self, path: &Path) -> Option<DocTab> {
         match files::load(path) {
             Ok(l) => {
+                if l.notice.is_some() {
+                    self.notice = l.notice.clone();
+                }
                 let doc = TextDoc::new(&l.text);
                 doc.borrow_mut().mark_saved();
                 let spaces = doc.borrow().buffer().uses_tabs().map(|tabs| !tabs);
@@ -115,7 +119,7 @@ impl EditWindow {
                     path: Some(path.to_path_buf()),
                     untitled: 0,
                     read_only: l.read_only,
-                    bom: l.bom,
+                    encoding: l.encoding,
                     spaces,
                     disk: stamp(path),
                     changed_on_disk: false,
@@ -187,8 +191,16 @@ impl EditWindow {
 
     /// Reads tab `i`'s file again, the caret kept on its line.
     pub(crate) fn reload(&mut self, i: usize) {
+        // An encoding other than UTF-8 was found or chosen: kept. UTF-8 is
+        // looked at again (the file may no longer be).
+        let e = self.tabs[i].encoding;
+        self.reload_as(i, (e != crate::encoding::Encoding::Utf8).then_some(e));
+    }
+
+    /// Reads tab `i`'s file again in `encoding` (None: the one its bytes say).
+    pub(crate) fn reload_as(&mut self, i: usize, encoding: Option<crate::encoding::Encoding>) {
         let Some(p) = self.tabs[i].path.clone() else { return };
-        match files::load(&p) {
+        match files::load_as(&p, encoding) {
             Ok(l) => {
                 let t = &mut self.tabs[i];
                 let mut d = t.doc.borrow_mut();
@@ -197,7 +209,7 @@ impl EditWindow {
                 d.mark_saved();
                 d.set_selection(c, c);
                 drop(d);
-                t.bom = l.bom;
+                t.encoding = l.encoding;
                 t.read_only = l.read_only;
                 t.disk = stamp(&p);
                 t.changed_on_disk = false;

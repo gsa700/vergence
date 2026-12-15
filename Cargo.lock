@@ -2297,9 +2297,10 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-edit"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "vergence-config",
+ "vergence-fuzz",
  "vergence-regex",
  "vergence-scene",
  "vergence-syntax",
