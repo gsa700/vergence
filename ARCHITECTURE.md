@@ -172,7 +172,11 @@ Files to open:
    display's cursor plane where it fits, so moving it draws nothing.
    `VERGENCE_FRAME_TIMES` (or a `vergence-frame-times` file in a running
    session's runtime folder) logs where each screen's and each scene's time
-   goes, for measuring.
+   goes, for measuring. What the person waits for is measured always
+   (`latency.rs`): each input a native window is given, timed to the VBlank
+   of the frame that showed its answer (the toolkit says which inputs a
+   picture answers, `WinRequest::Answers`; other windows are guessed), and
+   frames a moving window missed; `vctl latency` reports them.
 
 Scenes are untrusted input. A scene over the cost budget, or too slow to
 draw, switches that window off scenes: the server sends `WinEvent::ScenesOff`

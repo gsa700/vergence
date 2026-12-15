@@ -217,11 +217,17 @@
 //! native window (`WinEvent::Gesture`), given to the window the pointer was
 //! on when it began, till it ends. Three- and four-finger swipes stay the
 //! desktop's.
+//!
+//! Version 70 (perception milestone 1): a native window says which of its
+//! input events the picture it sends next answers (`WinRequest::Answers`),
+//! so the server can time each from its input to the VBlank that showed it
+//! (`vctl latency`). A client sends none to an older server, which then
+//! guesses: the window's first new picture after an input.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 69;
+pub const VERSION: u32 = 70;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

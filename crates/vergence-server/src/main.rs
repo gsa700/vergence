@@ -74,6 +74,7 @@ mod grid;
 mod input;
 mod inputs;
 mod keys;
+mod latency;
 mod launcher;
 mod lock;
 mod low_battery;

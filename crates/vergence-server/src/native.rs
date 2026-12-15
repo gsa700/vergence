@@ -1221,6 +1221,7 @@ impl Server {
                 }
             }
             // The dock asks for attention for it (bus v58), unless it has the keyboard.
+            WinRequest::Answers { window, from, through } => self.latency.answers(client, window, from, through),
             WinRequest::Attention { window } => {
                 if let Some(w) = self.natives.get(&(client, window)).cloned()
                     && self.keyboard_window().as_ref() != Some(&w)
@@ -1832,6 +1833,8 @@ impl Server {
     /// A new picture came (attached, or drawn from a scene): the next frame
     /// is wanted, and the first one puts the window on the screen.
     pub(crate) fn native_picture_came(&mut self, w: &Win, n: &Arc<NativeWindow>, window: u32) {
+        // Its answers go with it to the screen (latency.rs).
+        self.latency.picture(n.client, window, &n.app_id);
         let show = {
             let mut s = n.state.lock().unwrap();
             s.frame_wanted = true;
@@ -2141,6 +2144,21 @@ impl Server {
             .map(|(_, s)| s)
             .or_else(|| self.space.outputs().next().map(of))
             .unwrap_or((1.0, 1.0))
+    }
+
+    /// The native windows on `output`, and those drawn in their regions, by
+    /// (client, window): what a frame of it shows (latency.rs).
+    pub(crate) fn natives_on(&self, output: &Output) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for w in self.space.elements() {
+            let Win::Native(n) = w else { continue };
+            if !self.space.outputs_for_element(w).contains(output) {
+                continue;
+            }
+            out.push((n.client, n.id));
+            out.extend(n.region_windows().iter().map(|e| (e.client, e.id)));
+        }
+        out
     }
 
     /// `output` has been drawn: windows on it that wait for a frame hear so,
