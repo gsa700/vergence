@@ -586,6 +586,79 @@ pub struct Platform {
     /// The web context every view is made in: ours, with each page
     /// process's memory limits, or null (an older WebKit: its default).
     context: GPointer,
+    /// The context of views without Protection (a program's choice): like
+    /// `context` but without our extension; null when `context` has none.
+    plain: GPointer,
+    /// Our extension is in `context`'s page processes, looking up
+    /// Protection's address table at this path.
+    table: Option<std::path::PathBuf>,
+}
+
+/// Where our web process extension is: beside vergence-web as installed
+/// (`web-extension/`), or (a build's target directory) its library beside
+/// it, given a directory of its own in the session's runtime folder (WebKit
+/// loads every library in the directory it is told).
+fn extension_dir() -> Option<std::path::PathBuf> {
+    const LIB: &str = "libvergence_web_extension.so";
+    if let Some(d) = std::env::var_os("VERGENCE_WEB_EXTENSION_DIR") {
+        return Some(d.into());
+    }
+    let exe = std::env::current_exe().ok()?;
+    let here = exe.parent()?;
+    let installed = here.join("web-extension");
+    if installed.join(LIB).is_file() {
+        return Some(installed);
+    }
+    let built = here.join(LIB);
+    if !built.is_file() {
+        return None;
+    }
+    let run = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = run.join("vergence-web-extension");
+    std::fs::create_dir_all(&dir).ok()?;
+    // A copy, not a link: the page processes' sandbox has this folder, not
+    // the build's.
+    let copy = dir.join(LIB);
+    let _ = std::fs::remove_file(&copy);
+    std::fs::copy(&built, &copy).ok()?;
+    Some(dir)
+}
+
+/// The folder the page processes read Protection's table from: the
+/// session's runtime folder (made at start, so the sandbox has it whatever
+/// Protection does later; the kept table is copied in).
+fn table_dir() -> std::path::PathBuf {
+    let run = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    run.join("vergence-web-table")
+}
+
+/// Our extension given to `context`, with the table's folder let through
+/// the page processes' sandbox. The table's path, if it was.
+fn with_extension(context: GPointer) -> Option<std::path::PathBuf> {
+    let o = &lib().optional;
+    let (Some(dir_set), Some(sandbox), Some(_), Some(_)) = (
+        o.webkit_web_context_set_web_process_extensions_directory,
+        o.webkit_web_context_add_path_to_sandbox,
+        o.webkit_web_context_send_message_to_all_extensions,
+        o.webkit_web_context_set_web_process_extensions_initialization_user_data,
+    ) else {
+        return None;
+    };
+    let dir = extension_dir()?;
+    let tables = table_dir();
+    std::fs::create_dir_all(&tables).ok()?;
+    let (Ok(d), Ok(t)) =
+        (CString::new(dir.as_os_str().as_encoded_bytes()), CString::new(tables.as_os_str().as_encoded_bytes()))
+    else {
+        return None;
+    };
+    debug(&format!("Protection's table looked up by the extension in {}", dir.display()));
+    // SAFETY: our context, before any page process is started; C strings.
+    unsafe {
+        dir_set(context, d.as_ptr());
+        sandbox(context, t.as_ptr(), 1);
+    }
+    Some(tables.join("table"))
 }
 
 /// A web context whose page processes keep to memory.rs's page_limits:
@@ -692,7 +765,45 @@ impl Platform {
         crate::page::watch_downloads();
         let context = memory_context();
         browser_cache(context);
-        Ok(Platform { display, context })
+        let table = (!context.is_null() && std::env::var_os("VERGENCE_WEB_NO_TABLE").is_none())
+            .then(|| with_extension(context))
+            .flatten();
+        let plain = if table.is_some() { memory_context() } else { std::ptr::null_mut() };
+        browser_cache(plain);
+        Ok(Platform { display, context, plain, table })
+    }
+
+    /// Where the page processes read Protection's address table (None: they
+    /// do not, and its addresses are WebKit's content rules too).
+    pub fn table(&self) -> Option<&std::path::Path> {
+        self.table.as_deref()
+    }
+
+    /// Protection's policy (vergence_web_extension::Policy's text) to every
+    /// page process, and to those started from now on.
+    pub fn set_protection_policy(&self, policy: &str) {
+        let o = &lib().optional;
+        let (true, Some(init), Some(send), Some(message), Some(string), Some(sink), Some(unref)) = (
+            self.table.is_some(),
+            o.webkit_web_context_set_web_process_extensions_initialization_user_data,
+            o.webkit_web_context_send_message_to_all_extensions,
+            o.webkit_user_message_new,
+            o.g_variant_new_string,
+            o.g_variant_ref_sink,
+            o.g_variant_unref,
+        ) else {
+            return;
+        };
+        let (Ok(text), name) = (CString::new(policy), cstr(vergence_web_extension::POLICY)) else { return };
+        // SAFETY: our context; a GVariant we hold (sunk) while the context
+        // takes its own reference, then a floating one the message takes, and
+        // the floating message the send takes.
+        unsafe {
+            let v = sink(string(text.as_ptr()));
+            init(self.context, v);
+            unref(v);
+            send(self.context, message(name.as_ptr(), string(text.as_ptr())));
+        }
     }
 
     /// A web view on our display, smooth scrolling off,
@@ -706,11 +817,9 @@ impl Platform {
         // kept to their memory limits); the property list ends at the first
         // null name, so without one the context is left out.
         let ckey = cstr("web-context");
-        let (ckey, context) = if self.context.is_null() {
-            (std::ptr::null(), std::ptr::null_mut())
-        } else {
-            (ckey.as_ptr(), self.context)
-        };
+        let context = if manager.is_none() && !self.plain.is_null() { self.plain } else { self.context };
+        let (ckey, context) =
+            if context.is_null() { (std::ptr::null(), std::ptr::null_mut()) } else { (ckey.as_ptr(), context) };
         // SAFETY: WebKitWebView with its construct-only display, content
         // manager (the view keeps its own reference to it) and web context,
         // NULL-terminated.

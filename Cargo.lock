@@ -2719,6 +2719,14 @@ dependencies = [
  "vergence-sysinfo",
  "vergence-tls",
  "vergence-types",
+ "vergence-web-extension",
+]
+
+[[package]]
+name = "vergence-web-extension"
+version = "0.6.0"
+dependencies = [
+ "vergence-filter",
 ]
 
 [[package]]

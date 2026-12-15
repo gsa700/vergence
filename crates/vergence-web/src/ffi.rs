@@ -86,6 +86,8 @@ pub const AUTOPLAY_ALLOW_WITHOUT_SOUND: c_uint = 1;
 /// WebKitUserContentInjectedFrames' ALL_FRAMES; WebKitUserScriptInjectionTime's
 /// AT_DOCUMENT_START.
 pub const USER_CONTENT_INJECT_ALL_FRAMES: c_uint = 0;
+/// WebKitUserStyleLevel's USER: the person's own sheet, over the page's.
+pub const USER_STYLE_LEVEL_USER: c_uint = 0;
 pub const USER_SCRIPT_INJECT_AT_DOCUMENT_START: c_uint = 0;
 /// WebKitUserContentInjectedFrames' TOP_FRAME; WebKitUserScriptInjectionTime's
 /// AT_DOCUMENT_END.
@@ -214,6 +216,20 @@ optional_calls! {
     webkit_memory_pressure_settings_set_strict_threshold: unsafe extern "C" fn(GPointer, f64);
     webkit_memory_pressure_settings_set_kill_threshold: unsafe extern "C" fn(GPointer, f64);
     webkit_memory_pressure_settings_set_poll_interval: unsafe extern "C" fn(GPointer, f64);
+    // Protection's address table, looked up in each page process by our
+    // extension (vergence-web-extension), told the policy by message.
+    webkit_web_context_set_web_process_extensions_directory: unsafe extern "C" fn(GPointer, *const c_char);
+    webkit_web_context_set_web_process_extensions_initialization_user_data: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_web_context_send_message_to_all_extensions: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_web_context_add_path_to_sandbox: unsafe extern "C" fn(GPointer, *const c_char, Gboolean);
+    webkit_user_message_new: unsafe extern "C" fn(*const c_char, GPointer) -> GPointer;
+    webkit_user_message_get_name: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_user_message_get_parameters: unsafe extern "C" fn(GPointer) -> GPointer;
+    g_variant_new_string: unsafe extern "C" fn(*const c_char) -> GPointer;
+    g_variant_get_string: unsafe extern "C" fn(GPointer, *mut usize) -> *const c_char;
+    g_variant_is_of_type: unsafe extern "C" fn(GPointer, *const c_char) -> Gboolean;
+    g_variant_ref_sink: unsafe extern "C" fn(GPointer) -> GPointer;
+    g_variant_unref: unsafe extern "C" fn(GPointer);
     // What a person can point and type with (WPE 2.46 and later): told to
     // pages through (pointer: fine), (hover: hover) and the like.
     wpe_display_set_available_input_devices: unsafe extern "C" fn(GPointer, c_uint);
@@ -473,6 +489,17 @@ calls! {
     webkit_user_script_unref: unsafe extern "C" fn(GPointer);
     webkit_user_content_manager_add_script: unsafe extern "C" fn(GPointer, GPointer);
     webkit_user_content_manager_remove_all_scripts: unsafe extern "C" fn(GPointer);
+    // Protection's element hiding for named sites (vergence_filter::styles).
+    webkit_user_style_sheet_new: unsafe extern "C" fn(
+        *const c_char,
+        c_uint,
+        c_uint,
+        *const *const c_char,
+        *const *const c_char,
+    ) -> GPointer;
+    webkit_user_style_sheet_unref: unsafe extern "C" fn(GPointer);
+    webkit_user_content_manager_add_style_sheet: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_user_content_manager_remove_all_style_sheets: unsafe extern "C" fn(GPointer);
     // Media that cannot play (media milestone 1, step 6): our watcher, in a
     // world of its own, posts to a handler there.
     webkit_user_script_new_for_world: unsafe extern "C" fn(

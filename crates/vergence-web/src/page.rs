@@ -551,6 +551,33 @@ unsafe extern "C" fn on_blocked(web: GPointer, uri: *const c_char, _: GPointer) 
     push_change(Change::Blocked(web as usize, uri));
 }
 
+/// A message from our extension in the page's process: what the address
+/// table blocked, counted and collapsed as WebKit's own blocks are.
+unsafe extern "C" fn on_user_message(web: GPointer, message: GPointer, _: GPointer) -> Gboolean {
+    let o = &lib().optional;
+    let (Some(name), Some(params), Some(is), Some(get)) = (
+        o.webkit_user_message_get_name,
+        o.webkit_user_message_get_parameters,
+        o.g_variant_is_of_type,
+        o.g_variant_get_string,
+    ) else {
+        return 0;
+    };
+    // SAFETY: WebKit's message, alive for this call; its parameters a
+    // GVariant (or null) it holds.
+    unsafe {
+        if c_string(name(message)) != vergence_web_extension::BLOCKED {
+            return 0;
+        }
+        let p = params(message);
+        if p.is_null() || is(p, c"s".as_ptr()) == 0 {
+            return 1;
+        }
+        on_blocked(web, get(p, std::ptr::null_mut()), std::ptr::null_mut());
+    }
+    1
+}
+
 thread_local! {
     /// The sites allowed to play sound by themselves, as the service's
     /// settings say (a copy: WebKit asks while the service may be busy
@@ -803,6 +830,12 @@ pub(crate) unsafe fn connect_page(web: GPointer) {
             null,
         );
         connect(web, "close", std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer), C>(on_close), null);
+        connect(
+            web,
+            "user-message-received",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer) -> Gboolean, C>(on_user_message),
+            null,
+        );
         connect(
             web,
             "context-menu",

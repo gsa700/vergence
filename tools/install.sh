@@ -50,6 +50,7 @@
 #                                            devices for the people with a session at the machine
 #   /etc/dbus-1/system.d/vergence-bluetooth.conf  Linux only: pairing and the like are root's on the system bus
 #   libexec/vergence/vergence-web            the web service: web views in programs' windows (WebKit, the wpewebkit package, loaded when a page is shown)
+#   libexec/vergence/web-extension/          its extension in each page process (Protection's address table)
 #   libexec/vergence/media-eject             FreeBSD only: the root helper that unmounts a drive
 #                                            under /media (setuid root, group vergence, mode 4750)
 #   /etc/autofs/special_vergence_media       FreeBSD only: the automounter's /media map (FAT
@@ -141,7 +142,7 @@ if [ -n "$uninstall" ]; then
     # acpid's handler as it was (the power key's guard taken out).
     [ -z "$destdir" ] && [ -f /etc/acpi/handler.sh.vergence-orig ] && mv -f /etc/acpi/handler.sh.vergence-orig /etc/acpi/handler.sh
     rm -f "$libexec/ups-tile" "$libexec/vtile-demo"
-    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-play" "$libexec/vergence-record" "$libexec/vergence-screencast" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vdm-bluetooth" "$libexec/vergence-web" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
+    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-play" "$libexec/vergence-record" "$libexec/vergence-screencast" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vdm-bluetooth" "$libexec/vergence-web" "$libexec/web-extension/libvergence_web_extension.so" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
     # The service files and hooks it wrote, never a package's (the service's
     # link in /var/service, the person's choice, is left).
     if [ -z "$destdir" ]; then
@@ -156,7 +157,7 @@ if [ -n "$uninstall" ]; then
     rm -f "$defaults/desktop.toml"; rmdir "$defaults" 2>/dev/null || true
     rm -f "$destdir$prefix/share/vergence/zshrc" "$destdir$prefix/share/vergence/bashrc" "$destdir$prefix/share/vergence/version"
     rmdir "$words" "$fonts" "$destdir$prefix/share/vergence" 2>/dev/null || true
-    rmdir "$libexec" 2>/dev/null || true
+    rmdir "$libexec/web-extension" "$libexec" 2>/dev/null || true
     rmdir "$docs" 2>/dev/null || true
     echo "removed Vergence from $destdir$prefix (user settings and logs kept)"
     exit 0
@@ -377,6 +378,9 @@ fi
 # The web service (web milestone 2): started by the first program that shows a page.
 [ -x "$release/vergence-web" ] || { echo "install.sh: $release/vergence-web is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-web" "$libexec/vergence-web"
+[ -f "$release/libvergence_web_extension.so" ] || { echo "install.sh: $release/libvergence_web_extension.so is missing; run cargo build --release first" >&2; exit 1; }
+install -d -m 755 "$libexec/web-extension"
+install -m 644 "$release/libvergence_web_extension.so" "$libexec/web-extension/libvergence_web_extension.so"
 install -m 755 "$here/vergence-session" "$bin/vergence-session"
 # The system setup, run once as root after installing (packaging milestone 1):
 # a package enables nothing, this does, asking first; install.sh runs it with
