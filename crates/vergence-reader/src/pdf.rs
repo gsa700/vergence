@@ -231,6 +231,22 @@ pub enum Mode {
     Zoom(f32),
 }
 
+/// Pages drawn ahead of the view the way it moves.
+const AHEAD: usize = 3;
+
+/// Measuring (times.rs): a page in sight without its picture is timed from
+/// the first frame it showed blank until its picture is drawn.
+fn blank_for(page: usize, drawn: bool) {
+    static BLANK: Mutex<Option<HashMap<usize, std::time::Instant>>> = Mutex::new(None);
+    let mut b = BLANK.lock().unwrap_or_else(|e| e.into_inner());
+    let b = b.get_or_insert_with(HashMap::new);
+    if !drawn {
+        b.entry(page).or_insert_with(std::time::Instant::now);
+    } else if let Some(t) = b.remove(&page) {
+        crate::times::mark(&format!("page {} blank in sight {:.1} ms", page + 1, t.elapsed().as_secs_f64() * 1000.0));
+    }
+}
+
 /// What the view and the worker share.
 pub struct Shared {
     /// What to draw, most wanted first.
@@ -252,6 +268,9 @@ pub struct Shared {
     pub search: Mutex<Search>,
     /// Pages the helper could not draw, and why.
     failed: Mutex<HashMap<usize, String>>,
+    /// The view's top at its last drawing, and which way it last moved
+    /// (1 down, -1 up): the pages ahead of the motion are asked for first.
+    motion: Mutex<(f32, i8)>,
     closed: AtomicBool,
     waker: Mutex<Option<Waker>>,
 }
@@ -268,6 +287,7 @@ impl Shared {
             links: Mutex::new(HashMap::new()),
             outline: Mutex::new(None),
             meta: Mutex::new(None),
+            motion: Mutex::new((f32::NAN, 1)),
             texts: Mutex::new(HashMap::new()),
             search: Mutex::new(Search::default()),
             failed: Mutex::new(HashMap::new()),
@@ -986,6 +1006,9 @@ impl Layout {
             let dest = self.dest(r, z, &spots, p);
             scene.fill(Rect::new(dest.x + 1.0, dest.y + 2.0, dest.w, dest.h), Color::rgba(0, 0, 0, 0x50));
             scene.fill(dest, paper);
+            if crate::times::on() {
+                blank_for(p, done.get(&p).is_some_and(|d| d.1 == look));
+            }
             if let Some((_, l, img)) = done.get(&p)
                 && *l == look
             {
@@ -1069,10 +1092,28 @@ impl Layout {
                 }
             }
         }
-        // The page below, ahead of being scrolled to.
-        if last + 1 < self.pages.len() && !done.get(&(last + 1)).is_some_and(|d| d.1 == look) {
-            let (pw, ph) = self.pages[last + 1];
-            wanted.push(Job::Page(last + 1, page_scale(pw, ph, z * scale), look));
+        // The pages ahead of the motion, before they come into sight: AHEAD
+        // the way the view last moved, one the other way (a page that did not
+        // was blank for 2-3 frames in a fast scroll, and every page above when
+        // scrolling up). Read before any is in sight, after those that are.
+        let way = {
+            let mut m = self.shared.motion.lock().unwrap_or_else(|e| e.into_inner());
+            if self.top > m.0 {
+                m.1 = 1;
+            } else if self.top < m.0 {
+                m.1 = -1;
+            }
+            m.0 = self.top;
+            m.1
+        };
+        let (before, after) = if way < 0 { (AHEAD, 1) } else { (1, AHEAD) };
+        let ahead = (first.saturating_sub(before)..first).chain(last + 1..(last + 1 + after).min(self.pages.len()));
+        for p in ahead {
+            let (pw, ph) = self.pages[p];
+            let s = page_scale(pw, ph, z * scale);
+            if !done.get(&p).is_some_and(|d| close_enough(d.0, s) && d.1 == look) && !failed.contains(&p) {
+                wanted.push(Job::Page(p, s, look));
+            }
         }
         let page_of = |j: &Job| match j {
             Job::Page(p, ..)
@@ -1101,8 +1142,8 @@ impl Layout {
                 self.shared.ready.notify_all();
             }
         }
-        // Pages far from sight are forgotten.
-        let keep = first.saturating_sub(3)..=last + 3;
+        // Pages far from sight are forgotten (those ahead kept).
+        let keep = first.saturating_sub(AHEAD)..=last + AHEAD;
         self.shared
             .texts
             .lock()
