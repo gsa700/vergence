@@ -33,52 +33,6 @@ pub(crate) struct Find {
     pub(crate) replaced: Option<usize>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use vergence_widgets::TextDoc;
-
-    fn find(needle: &str, with: &str, case: bool) -> Find {
-        Find { needle: needle.into(), with: with.into(), case, pattern: true, ..Find::default() }
-    }
-
-    #[test]
-    fn patterns_find_within_lines_and_replace_with_groups() {
-        let doc = TextDoc::new("Dave Erickson\nada lovelace\n");
-        let mut f = find(r"(\w)(\w+) (\w+)", "$3, $1.", true);
-        let m = f.find_pattern(&doc.borrow());
-        assert_eq!(m, [(Pos::new(0, 0), Pos::new(0, 13)), (Pos::new(1, 0), Pos::new(1, 12))]);
-        let withs: Vec<String> = m.iter().map(|p| f.replacement(&doc.borrow(), *p)).collect();
-        assert_eq!(withs, ["Erickson, D.", "lovelace, a."]);
-        assert_eq!(doc.borrow_mut().replace_each(&m, &withs), 2);
-        assert_eq!(doc.borrow().text(), "Erickson, D.\nlovelace, a.\n");
-        doc.borrow_mut().undo();
-        assert_eq!(doc.borrow().text(), "Dave Erickson\nada lovelace\n", "one step to undo");
-
-        // Match case off: the pattern ignores case; empty matches light nothing.
-        let mut f = find("D[a-z]+", "", false);
-        assert_eq!(f.find_pattern(&doc.borrow()).len(), 2);
-        let mut f = find("x*", "", true);
-        assert!(f.find_pattern(&doc.borrow()).is_empty());
-        assert_eq!(f.error, None);
-    }
-
-    #[test]
-    fn a_pattern_that_cannot_be_says_why() {
-        let doc = TextDoc::new("a(b\nc");
-        let mut f = find("a(b", "", true);
-        assert!(f.find_pattern(&doc.borrow()).is_empty());
-        assert!(f.error.as_deref().is_some_and(|e| e.contains("not closed")), "{:?}", f.error);
-        let mut f = find(r"b\nc", "", true);
-        assert!(f.find_pattern(&doc.borrow()).is_empty());
-        assert!(f.error.as_deref().is_some_and(|e| e.contains("within one line")));
-        // Corrected, the message goes.
-        f.needle = r"a\(b".into();
-        assert_eq!(f.find_pattern(&doc.borrow()).len(), 1);
-        assert_eq!(f.error, None);
-    }
-}
-
 impl Find {
     /// The pattern compiled (again only when it or the case changed), or
     /// why it cannot be.
@@ -344,5 +298,51 @@ impl EditWindow {
             .radius(0.0)
             .padding(Padding::hv(6.0, 10.0))
             .width(Length::FILL)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vergence_widgets::TextDoc;
+
+    fn find(needle: &str, with: &str, case: bool) -> Find {
+        Find { needle: needle.into(), with: with.into(), case, pattern: true, ..Find::default() }
+    }
+
+    #[test]
+    fn patterns_find_within_lines_and_replace_with_groups() {
+        let doc = TextDoc::new("Dave Erickson\nada lovelace\n");
+        let mut f = find(r"(\w)(\w+) (\w+)", "$3, $1.", true);
+        let m = f.find_pattern(&doc.borrow());
+        assert_eq!(m, [(Pos::new(0, 0), Pos::new(0, 13)), (Pos::new(1, 0), Pos::new(1, 12))]);
+        let withs: Vec<String> = m.iter().map(|p| f.replacement(&doc.borrow(), *p)).collect();
+        assert_eq!(withs, ["Erickson, D.", "lovelace, a."]);
+        assert_eq!(doc.borrow_mut().replace_each(&m, &withs), 2);
+        assert_eq!(doc.borrow().text(), "Erickson, D.\nlovelace, a.\n");
+        doc.borrow_mut().undo();
+        assert_eq!(doc.borrow().text(), "Dave Erickson\nada lovelace\n", "one step to undo");
+
+        // Match case off: the pattern ignores case; empty matches light nothing.
+        let mut f = find("D[a-z]+", "", false);
+        assert_eq!(f.find_pattern(&doc.borrow()).len(), 2);
+        let mut f = find("x*", "", true);
+        assert!(f.find_pattern(&doc.borrow()).is_empty());
+        assert_eq!(f.error, None);
+    }
+
+    #[test]
+    fn a_pattern_that_cannot_be_says_why() {
+        let doc = TextDoc::new("a(b\nc");
+        let mut f = find("a(b", "", true);
+        assert!(f.find_pattern(&doc.borrow()).is_empty());
+        assert!(f.error.as_deref().is_some_and(|e| e.contains("not closed")), "{:?}", f.error);
+        let mut f = find(r"b\nc", "", true);
+        assert!(f.find_pattern(&doc.borrow()).is_empty());
+        assert!(f.error.as_deref().is_some_and(|e| e.contains("within one line")));
+        // Corrected, the message goes.
+        f.needle = r"a\(b".into();
+        assert_eq!(f.find_pattern(&doc.borrow()).len(), 1);
+        assert_eq!(f.error, None);
     }
 }

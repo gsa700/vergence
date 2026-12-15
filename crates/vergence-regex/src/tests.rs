@@ -240,7 +240,11 @@ impl Reference<'_> {
         if count < min {
             return again(self, caps, k);
         }
-        if greedy { again(self, caps, k) || k(self, pos, caps) } else { k(self, pos, caps) || again(self, caps, k) }
+        // Greedy tries one more turn first; lazy, the rest of the pattern.
+        if greedy {
+            return again(self, caps, k) || k(self, pos, caps);
+        }
+        k(self, pos, caps) || again(self, caps, k)
     }
 
     /// The first match at or after each place, as the machine finds it; None
