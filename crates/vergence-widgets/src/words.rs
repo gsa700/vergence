@@ -27,6 +27,19 @@ pub fn io_problem(e: &std::io::Error) -> String {
     }
 }
 
+/// The words for an error met writing a file (saving, copying), in a
+/// person's terms; as [`io_problem`] where reading and writing say the same.
+pub fn io_write_problem(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::PermissionDenied => "You may not change files there.".into(),
+        K::StorageFull => "The disk is full.".into(),
+        K::ReadOnlyFilesystem => "The disk it is on can only be read.".into(),
+        K::NotFound => "The folder it goes in is not there any more.".into(),
+        _ => io_problem(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -38,6 +51,10 @@ mod tests {
         assert_eq!(io_problem(&missing), "It is not there any more.");
         assert_eq!(io_problem(&Error::from_raw_os_error(5)), "Input/output error.");
         assert!(!io_problem(&Error::other("odd thing")).contains("os error"));
+        assert_eq!(io_write_problem(&Error::from_raw_os_error(30)), "The disk it is on can only be read.");
+        assert_eq!(io_write_problem(&Error::from_raw_os_error(28)), "The disk is full.");
+        assert_eq!(io_write_problem(&Error::from_raw_os_error(13)), "You may not change files there.");
+        assert_eq!(io_write_problem(&Error::from_raw_os_error(5)), "Input/output error.");
         assert_eq!(io_problem(&Error::from(ErrorKind::PermissionDenied)), "You may not read it.");
     }
 }

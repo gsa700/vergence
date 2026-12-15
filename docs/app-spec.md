@@ -24,10 +24,9 @@ writes and APP-30's `eprintln!` and dropped results it counts, to be looked
 at); an exception it allows is in `tools/app-check-allow.txt` with its
 reason. APP-29 and APP-30 are checked by the faults-* scenarios (`sh
 tools/display-suite/run.sh faults-`: each app with a disk that fills, a
-folder read-only, a drive pulled, a mount that never answers), kept out of
-the full run until they pass. The other rules marked **check** are a
-person's to look at until the checker learns them, and those that wait on a
-part not built yet say so.
+folder read-only, a drive pulled, a mount that never answers), part of the
+full run. The other rules marked **check** are a person's to look at until
+the checker learns them, and those that wait on a part not built yet say so.
 
 ## The window and the session
 

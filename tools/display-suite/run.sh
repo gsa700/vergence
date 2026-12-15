@@ -60,7 +60,8 @@ if [ $# -gt 0 ]; then
 else
     # Every numbered scenario, in the order of their numbers (two digits or
     # more: with only two looked for, the hundredth was never run).
-    list=$(ls "$ROOT"/tools/display-suite/[0-9][0-9]*-*.sh | sort -V)
+    # The numbered scenarios, then the machine going wrong (faults-*).
+    list=$(ls "$ROOT"/tools/display-suite/[0-9][0-9]*-*.sh | sort -V; ls "$ROOT"/tools/display-suite/faults-*.sh)
 fi
 # The longest first, by the last run's times, so the workers end together.
 last=$(ls -dt "$BASE"/../*/times.txt 2>/dev/null | head -1)
@@ -96,8 +97,8 @@ one() { # one <file> <session folder>
         # place (tools/fault-place.sh): $FAULTS/full a full disk,
         # $FAULTS/readonly read-only, $FAULTS/gone a drive the scenario can
         # pull. Its prepare(), if it has one, runs first, outside, to put
-        # files where the scenario will find them read-only. Kept out of a
-        # full run (the list is NN-*.sh) until they pass: `run.sh faults-`.
+        # files where the scenario will find them read-only. In the full run
+        # since all passed (2026-12-14); alone: `run.sh faults-`.
         FAULTS=$OUT/place
         rm -rf "$FAULTS"
         mkdir -p "$FAULTS/full" "$FAULTS/readonly" "$FAULTS/gone"

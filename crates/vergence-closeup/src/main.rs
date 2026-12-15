@@ -536,6 +536,9 @@ fn clamp_pan(r: Rect, dw: f32, dh: f32, pan: (f32, f32)) -> (f32, f32) {
 }
 
 struct Viewer {
+    /// Why the last save did not happen, in words, shown under the picture
+    /// until the next save or another picture (APP-30: never only stderr).
+    not_saved: Option<String>,
     inbox: Inbox,
     loaded: Results,
     /// Readings asked for and not back yet: each one's number and file.
@@ -690,6 +693,7 @@ impl Viewer {
     fn new(inbox: Inbox) -> Viewer {
         let (desktop, stamp) = desktop_text();
         Viewer {
+            not_saved: None,
             inbox,
             loaded: Arc::default(),
             asked: Vec::new(),
@@ -774,6 +778,8 @@ impl Viewer {
             self.ask(&path);
         }
         self.shown = Some(shown);
+        // Another picture: what was said of the last one's save goes.
+        self.not_saved = None;
         self.drag = None;
         self.read_ahead();
     }
@@ -808,6 +814,8 @@ impl Viewer {
         self.set = None;
         self.kept.clear();
         self.shown = Some(shown);
+        // Another picture: what was said of the last one's save goes.
+        self.not_saved = None;
     }
 
     /// Files to show (handed over, chosen in Open…, dropped): the pictures
@@ -1017,12 +1025,17 @@ impl Viewer {
     /// nothing is lost by it ([`SaveWay`]): a PNG written again in its place;
     /// a JPEG only turned, turned in its place by its orientation tag; a JPEG
     /// cropped, as a JPEG copy beside it; any other kind as a PNG copy beside
-    /// it. A copy is what the window then shows. False (and why, in the log)
-    /// if not.
-    fn save(&mut self) -> bool {
-        let Some(t) = self.shown.as_mut() else { return false };
-        let Content::Picture { frames, .. } = &t.content else { return false };
-        let Some(full) = frames.first().and_then(|f| f.1.first()).cloned() else { return false };
+    /// it. A copy is what the window then shows. Err: why not, in words that
+    /// say what was left as it was (shown in the window, APP-30).
+    fn save(&mut self) -> Result<(), String> {
+        let Some(t) = self.shown.as_mut() else { return Ok(()) };
+        let Content::Picture { frames, .. } = &t.content else { return Ok(()) };
+        let Some(full) = frames.first().and_then(|f| f.1.first()).cloned() else { return Ok(()) };
+        // A decoder's or the disk's error, in a person's words.
+        let words = |e: vergence_decode::Error| match e {
+            vergence_decode::Error::Io(io) => vergence_widgets::words::io_write_problem(&io),
+            other => other.to_string(),
+        };
         let mut way = t.save_way();
         if way == SaveWay::JpegTag {
             // Turned all the way round: the file is as the picture is.
@@ -1030,7 +1043,9 @@ impl Viewer {
                 Ok(())
             } else {
                 match vergence_decode::jpeg_turned(&t.path, t.turns) {
-                    Ok(bytes) => pictures::write_file(&bytes, &t.path).map_err(|e| e.to_string()),
+                    Ok(bytes) => {
+                        pictures::write_file(&bytes, &t.path).map_err(|e| vergence_widgets::words::io_write_problem(&e))
+                    }
                     // A JPEG whose tag cannot be set (EXIF data without one):
                     // a copy, as for a crop.
                     Err(vergence_decode::Error::Refused(why)) => {
@@ -1039,12 +1054,12 @@ impl Viewer {
                         t.tag_settable = Some(false);
                         Ok(())
                     }
-                    Err(e) => Err(e.to_string()),
+                    Err(e) => Err(words(e)),
                 }
             };
             if let Err(e) = done {
                 eprintln!("vergence-closeup: not saved to {}: {e}", t.path.display());
-                return false;
+                return Err(format!("{} was not saved: {e} The file is as it was.", t.name()));
             }
         }
         let to = match way {
@@ -1055,10 +1070,14 @@ impl Viewer {
         };
         let wrote = match way {
             SaveWay::JpegTag => Ok(()),
-            SaveWay::Png | SaveWay::PngCopy => pictures::save_png(&full, &to).map_err(|e| e.to_string()),
+            SaveWay::Png | SaveWay::PngCopy => {
+                pictures::save_png(&full, &to).map_err(|e| vergence_widgets::words::io_write_problem(&e))
+            }
             SaveWay::JpegCopy => vergence_decode::jpeg_from(full.width, full.height, &full.rgba, JPEG_QUALITY)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| pictures::write_file(&bytes, &to).map_err(|e| e.to_string())),
+                .map_err(words)
+                .and_then(|bytes| {
+                    pictures::write_file(&bytes, &to).map_err(|e| vergence_widgets::words::io_write_problem(&e))
+                }),
         };
         match wrote {
             Ok(()) => {
@@ -1077,10 +1096,25 @@ impl Viewer {
                 t.turns = 0;
                 t.cropped = false;
                 t.tag_settable = None;
-                true
+                Ok(())
             }
             Err(e) => {
                 eprintln!("vergence-closeup: not saved to {}: {e}", to.display());
+                let what = if way.copy() { "A copy" } else { "The picture" };
+                Err(format!("{what} could not be saved: {e} {} is as it was; the edits are still here.", t.name()))
+            }
+        }
+    }
+
+    /// Saves, and keeps what to say if it did not (shown in the status line).
+    fn save_said(&mut self) -> bool {
+        match self.save() {
+            Ok(()) => {
+                self.not_saved = None;
+                true
+            }
+            Err(why) => {
+                self.not_saved = Some(why);
                 false
             }
         }
@@ -1168,7 +1202,7 @@ impl Viewer {
             cmd::CROP => self.crop_toggle(),
             cmd::FULLSCREEN => self.set_fullscreen(!self.fullscreen, window),
             cmd::SAVE => {
-                self.save();
+                self.save_said();
             }
             cmd::NEXT => self.step(1, window),
             cmd::PREVIOUS => self.step(-1, window),
@@ -1495,11 +1529,23 @@ impl Viewer {
             }
             _ => {}
         }
-        let _ = th;
-        panel(row(items).spacing(14.0).align(Align::Center).width(Length::FILL))
-            .radius(0.0)
-            .padding(Padding { top: 3.0, bottom: 3.0, left: 12.0, right: 12.0 })
-            .width(Length::FILL)
+        let line = row(items).spacing(14.0).align(Align::Center).width(Length::FILL);
+        let body = match &self.not_saved {
+            Some(why) => column(vec![
+                line,
+                row(vec![
+                    vergence_widgets::marks::chip(th, "Not saved", vergence_widgets::marks::Chip::Bad),
+                    label(why.clone()).size(12.0).wrap().width(Length::FILL),
+                ])
+                .spacing(10.0)
+                .align(Align::Center)
+                .width(Length::FILL),
+            ])
+            .spacing(4.0)
+            .width(Length::FILL),
+            None => line,
+        };
+        panel(body).radius(0.0).padding(Padding { top: 3.0, bottom: 3.0, left: 12.0, right: 12.0 }).width(Length::FILL)
     }
 }
 
@@ -1887,7 +1933,8 @@ impl Program for Viewer {
             let Some((answer, then)) = self.asking.take() else { return true };
             match answer.take().unwrap_or(Answer::Cancel) {
                 Answer::Save => {
-                    if self.save() {
+                    // Not saved: the window stays, saying why.
+                    if self.save_said() {
                         self.act(then, window);
                     }
                 }
