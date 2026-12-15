@@ -645,6 +645,13 @@ impl Server {
         {
             return tracing::debug!("bus: not sent to client {id} (bus version {}): {m:?}", c.version);
         }
+        // A window's input, counted and timed (latency.rs).
+        if let ServerMsg::Window(ev) = &m
+            && ev.input_window().is_some()
+        {
+            let app = self.bus_app_id(id);
+            self.latency.sent(id, ev, || app);
+        }
         let (bytes, raw) = match m.encode_with_fds() {
             Ok(b) => b,
             Err(e) => return tracing::warn!("bus: can't encode {m:?}: {e}"),
@@ -797,6 +804,7 @@ impl Server {
         }
         // Its native windows go with it (native.rs), and its tiles (tiles.rs).
         self.native_forget(id);
+        self.latency.client_gone(id);
         self.tiles_forget(id);
         self.agents_forget(id);
     }

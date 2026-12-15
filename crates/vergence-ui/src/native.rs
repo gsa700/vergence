@@ -122,6 +122,14 @@ struct Win<'a> {
     text: f64,
     configured: bool,
     dirty: bool,
+    /// Its input events so far (WinEvent::input_window, counted as the
+    /// server counts them), and the first whose handling asked for a picture
+    /// not yet sent: what the next picture answers (WinRequest::Answers).
+    inputs: u32,
+    owed: Option<u32>,
+    /// `owed` was set for the input being handled only in case it draws
+    /// while it is handled: dropped after, if it asked for nothing.
+    tentative: bool,
     /// A picture is out and its frame event has not come yet.
     frame_pending: bool,
     frames: u64,
@@ -366,6 +374,9 @@ impl<'a> Win<'a> {
             text: 1.0,
             configured: false,
             dirty: false,
+            inputs: 0,
+            owed: None,
+            tentative: false,
             frame_pending: false,
             frames: 0,
             closing: false,
@@ -692,6 +703,44 @@ impl<'a> Native<'a> {
             }
             _ => return Ok(()),
         };
+        // An input counted, and if its handling asks for a picture, owed
+        // an answer (perception milestone 1: the server times it to the
+        // VBlank that shows that picture).
+        let counted = ev.input_window().filter(|id| self.index(*id).is_some());
+        if let Some(i) = counted.and_then(|id| self.index(id)) {
+            let w = &mut self.windows[i];
+            w.inputs = w.inputs.wrapping_add(1);
+            // Owed from here in case the window draws while handling it (a
+            // key answered at once draws before this returns).
+            if w.owed.is_none() {
+                (w.owed, w.tentative) = (Some(w.inputs), true);
+            }
+        }
+        let done = self.window_event(ev);
+        if let Some(i) = counted.and_then(|id| self.index(id)) {
+            let w = &mut self.windows[i];
+            // Not drawn while handled: owed only if it asked for a picture.
+            if std::mem::take(&mut w.tentative) && !w.dirty {
+                w.owed = None;
+            }
+        }
+        done
+    }
+
+    /// A window's picture is about to be sent: which inputs it answers, said
+    /// first (bus version 70; an older server is told nothing and guesses).
+    fn answers(&mut self, i: usize) -> io::Result<()> {
+        let w = &mut self.windows[i];
+        w.tentative = false;
+        let Some(from) = w.owed.take() else { return Ok(()) };
+        let (window, through) = (w.id, w.inputs);
+        if self.client.version >= 70 {
+            self.send(WinRequest::Answers { window, from, through })?;
+        }
+        Ok(())
+    }
+
+    fn window_event(&mut self, ev: WinEvent) -> io::Result<()> {
         match ev {
             WinEvent::Created { serial, window, token } => {
                 if let Some(pos) = self.creating.iter().position(|c| c.0 == serial && c.1 == window) {
@@ -1209,6 +1258,8 @@ impl<'a> Native<'a> {
         let id = w.id;
         w.slots[index].busy = true;
         w.showing = Some(index);
+        // What this picture answers, said first (bus 70).
+        self.answers(i)?;
         self.send(WinRequest::Attach { window: id, buffer, damage: Vec::new() })?;
         Ok(true)
     }
@@ -1261,6 +1312,8 @@ impl<'a> Native<'a> {
         // SAFETY: the ShmFile's descriptor is open for this call.
         let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(file.fd()) }.try_clone_to_owned()?;
         let id = w.id;
+        // What this picture answers, said first (bus 70).
+        self.answers(i)?;
         self.send(WinRequest::Scene { window: id, fd: Fd(Arc::new(fd)), len: bytes.len() as u32, forget })
     }
 
@@ -1309,6 +1362,8 @@ impl<'a> Native<'a> {
             let format = if alpha { SHM_ARGB8888 } else { SHM_XRGB8888 };
             let buffer = Buffer::Shm { fd: Fd(Arc::new(fd)), width: pw, height: ph, stride: stride as u32, format };
             w.showing = None;
+            // What this picture answers, said first (bus 70).
+            self.answers(i)?;
             self.send(WinRequest::Attach { window: id, buffer, damage: Vec::new() })?;
         }
         let w = &mut self.windows[i];

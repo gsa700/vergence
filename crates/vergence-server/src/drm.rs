@@ -673,11 +673,14 @@ fn watch_vblanks(
                 && let Some(s) = b.surfaces.get_mut(&key)
             {
                 s.frame_submitted();
-                shown = Some((s.connector.clone(), b.surfaces.len()));
+                let frame = s.frame_interval();
+                shown = Some((s.connector.clone(), b.surfaces.len(), frame));
             }
             // The lock's frame is on this screen now (lock.rs, before sleep).
-            if let Some((name, screens)) = shown {
+            if let Some((name, screens, frame)) = shown {
                 state.lock_frame_shown(&name, screens);
+                // The answers drawn into it are on the screen (latency.rs).
+                state.latency.shown(&name, frame);
             }
             render(state, key);
         }
@@ -1646,6 +1649,10 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             let screens = b.surfaces.len();
             state.lock_frame_queued(name.clone());
             state.lock_frame_shown(&name, screens);
+            // Drawn is shown, in memory: the answers in it are timed now (latency.rs).
+            let on = state.natives_on(&output);
+            state.latency.drawn(&name, &on);
+            state.latency.shown(&name, interval);
             let _ = state.loop_handle.insert_source(Timer::from_duration(interval), move |_, _, st| {
                 render(st, crtc);
                 TimeoutAction::Drop
@@ -1655,6 +1662,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             let queued = s.drm().map_or(Ok(()), |out| out.queue_frame(()).map_err(|e| format!("{e:?}")));
             if queued.is_ok() {
                 let name = s.connector.clone();
+                // The answers in it are timed at its VBlank (latency.rs).
+                let on = state.natives_on(&output);
+                state.latency.drawn(&name, &on);
                 state.lock_frame_queued(name);
                 b.refused = 0;
             }

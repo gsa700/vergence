@@ -380,6 +380,17 @@ impl Server {
                 }
             }
             "apps" => self.launcher_report(),
+            // What the person waits for (latency.rs): per app and kind of
+            // input, the time to the VBlank that showed the answer;
+            // `latency reset` starts afresh.
+            "latency" => match args.first().copied() {
+                Some("reset") => {
+                    self.latency.reset();
+                    "latency: reset".into()
+                }
+                None => self.latency.report(),
+                Some(_) => "usage: latency [reset]".into(),
+            },
             // The running apps as Force Quit sees them, one a line: key,
             // "responding" or "not responding", pids. A window whose thread
             // is blocked shows as not responding only once it has left the

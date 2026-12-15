@@ -22,6 +22,7 @@ Commands (the main ones; the server's control.rs has the rest):
   windows              list the windows, in stacking order
   tree                 print every native window's meaning tree
   screen               the screens, and whether the session is locked
+  latency [reset]      the time from each input to the frame that showed its answer
   spawn <command>      start a program in the session
   focus <i>            focus window i
   bar <i>              where each part of window i's bar is, on the screen ("hidden": left out of the picture)

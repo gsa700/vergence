@@ -246,6 +246,8 @@ pub struct Server {
     pub gpus: Vec<crate::gpus::GpuInfo>,
     /// The idle clock, screens off and sleep (energy.rs).
     pub energy: crate::energy::Energy,
+    /// What the person waits for: input to the VBlank that showed its answer (latency.rs).
+    pub latency: crate::latency::Latency,
     /// The battery running out: its cards and what is done (low_battery.rs).
     pub low_battery: crate::low_battery::LowBattery,
     pub popups: PopupManager,
@@ -456,6 +458,7 @@ impl Server {
             gpus: Vec::new(),
             touch: Default::default(),
             energy: crate::energy::Energy::new(),
+            latency: Default::default(),
             low_battery: Default::default(),
             popups,
             seat,
