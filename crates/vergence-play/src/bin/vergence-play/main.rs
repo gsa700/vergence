@@ -434,13 +434,16 @@ impl Player {
                 gst::MESSAGE_ERROR => {
                     let (mut err, mut debug) = (std::ptr::null_mut(), std::ptr::null_mut());
                     unsafe { (core.gst_message_parse_error)(m, &mut err, &mut debug) };
-                    let why = self.gst.take_error(err);
-                    if let Some(d) = self.gst.take_string(debug) {
-                        eprintln!("vergence-play: {why} ({d})");
+                    let (why, logged) = self.gst.take_error_words(err);
+                    let d = self.gst.take_string(debug).unwrap_or_default();
+                    eprintln!("vergence-play: {logged} ({d})");
+                    // The first error is the cause; what follows it (a stream
+                    // stopped: "Internal data stream error.") only echoes it.
+                    if !self.failed {
+                        out.push(Told::Failed(why));
                     }
                     self.failed = true;
                     self.playing = false;
-                    out.push(Told::Failed(why));
                 }
                 gst::MESSAGE_TAG => {
                     let mut list: P = std::ptr::null_mut();
