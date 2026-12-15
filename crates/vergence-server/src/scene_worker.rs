@@ -149,6 +149,9 @@ impl Drawer {
     }
 
     fn run(mut self, jobs: std::sync::mpsc::Receiver<Job>, done: channel::Sender<Done>) {
+        // The GPU context made as the thread starts (with the server), not at
+        // the first window's first scene, which waited for it.
+        self.warm();
         while let Ok(job) = jobs.recv() {
             let answer = match job {
                 Job::Draw { key, scene, scale } => self.draw(key, scene, scale),
@@ -184,12 +187,9 @@ impl Drawer {
         self.gpu = None;
     }
 
-    fn draw(&mut self, key: Key, scene: Arc<Scene>, scale: f32) -> Done {
-        let now = Instant::now();
-        let (pw, ph) = match vergence_render::pixel_size(&scene, scale) {
-            Ok(s) => s,
-            Err(e) => return Done::Failed { key, why: e.to_string() },
-        };
+    /// The GPU context, made if there is none and the GPU is to be used (a
+    /// context let go at Renew is made again at the next draw).
+    fn warm(&mut self) {
         if !self.no_gpu && self.gpu.is_none() {
             match Gpu::new() {
                 Ok(g) => self.gpu = Some(g),
@@ -199,6 +199,15 @@ impl Drawer {
                 }
             }
         }
+    }
+
+    fn draw(&mut self, key: Key, scene: Arc<Scene>, scale: f32) -> Done {
+        let now = Instant::now();
+        let (pw, ph) = match vergence_render::pixel_size(&scene, scale) {
+            Ok(s) => s,
+            Err(e) => return Done::Failed { key, why: e.to_string() },
+        };
+        self.warm();
         if let Some(gpu) = self.gpu.as_mut() {
             match draw_gpu(gpu, &mut self.fonts, &mut self.windows, key, &scene, scale, (pw, ph), now) {
                 Ok(done) => return done,
