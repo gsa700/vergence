@@ -92,9 +92,16 @@ fn ways(formats: Formats) -> Vec<Way> {
                 names.push(format!("varenderD{n}{short}{lp}enc"));
             }
         }
+        // Constant quality, named: an encoder's own default is often a
+        // constant bitrate it picks for the size (about 520 Mbit/s at 5120 x
+        // 2880 and 60 a second), and in it qpi and qpp count for nothing. An
+        // encoder with no rate-control, or none called cqp, refuses the
+        // setting when the pipeline is parsed, and the same encoder is tried
+        // without it (Hubble's low-power one has constant quality alone).
         names
             .into_iter()
-            .map(|encoder| Way {
+            .flat_map(|encoder| ["rate-control=cqp ", ""].map(|mode| (encoder.clone(), mode)))
+            .map(|(encoder, mode)| Way {
                 encoder,
                 codec,
                 hardware: true,
@@ -102,9 +109,7 @@ fn ways(formats: Formats) -> Vec<Way> {
                 // on every core (about 200 pictures a second at 2560 x 1600
                 // there).
                 before: "videoconvert n-threads=0 ! video/x-raw,format=NV12",
-                // Constant quality: the only control every chip's low-power
-                // encoder has (Hubble's offers no other).
-                settings: "qpi=24 qpp=26 key-int-max=240".into(),
+                settings: format!("{mode}qpi=24 qpp=26 key-int-max=240"),
                 parse,
                 mux,
                 extension: ext,
@@ -802,12 +807,24 @@ mod tests {
     }
 
     #[test]
+    fn each_chip_encoder_is_asked_for_constant_quality_then_tried_without() {
+        let best = ways(Formats::Best);
+        for (i, w) in best.iter().enumerate().filter(|(_, w)| w.hardware && w.codec != "VP9") {
+            let other = if w.settings.starts_with("rate-control=cqp ") { &best[i + 1] } else { &best[i - 1] };
+            assert_eq!(other.encoder, w.encoder, "the two tries of one encoder side by side");
+            assert_ne!(other.settings.starts_with("rate-control=cqp "), w.settings.starts_with("rate-control=cqp "));
+            assert!(w.settings.contains("qpi=24 qpp=26"));
+        }
+        assert!(best[0].settings.starts_with("rate-control=cqp "), "constant quality first");
+    }
+
+    #[test]
     fn the_pipeline_reads_the_servers_pictures_and_writes_the_given_file() {
         let w = &ways(Formats::Compatible)[0];
         let d = description(w, 2560, 1600, Some(3), None);
         assert!(d.starts_with("appsrc name=src"));
         assert!(d.contains("format=BGRx,width=2560,height=1600"), "XRGB8888 in memory is BGRx");
-        assert!(d.contains("vah264lpenc qpi=24"));
+        assert!(d.contains("vah264lpenc rate-control=cqp qpi=24"));
         assert!(d.ends_with("mp4mux name=mux ! fdsink name=sink fd=3"));
         assert!(description(w, 64, 64, None, None).ends_with("fakesink name=sink"));
     }
