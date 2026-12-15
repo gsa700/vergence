@@ -130,6 +130,9 @@ struct Win<'a> {
     /// `owed` was set for the input being handled only in case it draws
     /// while it is handled: dropped after, if it asked for nothing.
     tentative: bool,
+    /// The next picture is drawn because something moves (a Frame came
+    /// while the app was animating): said with it (WinRequest::Answers).
+    moving: bool,
     /// A picture is out and its frame event has not come yet.
     frame_pending: bool,
     frames: u64,
@@ -377,6 +380,7 @@ impl<'a> Win<'a> {
             inputs: 0,
             owed: None,
             tentative: false,
+            moving: false,
             frame_pending: false,
             frames: 0,
             closing: false,
@@ -727,15 +731,20 @@ impl<'a> Native<'a> {
         done
     }
 
-    /// A window's picture is about to be sent: which inputs it answers, said
-    /// first (bus version 70; an older server is told nothing and guesses).
+    /// A window's picture is about to be sent: which inputs it answers, and
+    /// whether it is drawn because something moves, said first (bus version
+    /// 70; an older server is told nothing and guesses).
     fn answers(&mut self, i: usize) -> io::Result<()> {
         let w = &mut self.windows[i];
         w.tentative = false;
-        let Some(from) = w.owed.take() else { return Ok(()) };
-        let (window, through) = (w.id, w.inputs);
+        let moving = std::mem::take(&mut w.moving);
+        let (from, through) = match w.owed.take() {
+            Some(from) => (from, w.inputs),
+            None => (0, 0),
+        };
+        let window = w.id;
         if self.client.version >= 70 {
-            self.send(WinRequest::Answers { window, from, through })?;
+            self.send(WinRequest::Answers { window, from, through, moving })?;
         }
         Ok(())
     }
@@ -817,6 +826,7 @@ impl<'a> Native<'a> {
                 }
                 if w.app.get().animating() {
                     w.dirty = true;
+                    w.moving = true;
                 }
             }
             WinEvent::PointerEnter { window, x, y, .. } => {

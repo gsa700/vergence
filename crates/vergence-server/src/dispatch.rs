@@ -489,6 +489,25 @@ impl Server {
         self.apply(out, pos, time, &Came::Axis { frame, source, dx, dy, v120x, v120y });
     }
 
+    /// A mouse wheel turned `dy` notches down (negative: up) and `dx` right,
+    /// as a real wheel's notches arrive (input.rs: libinput's 15 a notch and
+    /// its v120's 120, through the same scroll factor): `vctl wheel`, for
+    /// the suite to scroll as a person does (perception milestone 1).
+    pub fn wheel_notches(&mut self, dx: f64, dy: f64) {
+        use smithay::backend::input::{Axis, AxisSource};
+        let k = self.scroll_factor(AxisSource::Wheel);
+        let (ax, ay) = (dx * 15.0 * k, dy * 15.0 * k);
+        let (vx, vy) = ((dx * 120.0 * k) as i32, (dy * 120.0 * k) as i32);
+        let mut frame = AxisFrame::new(InputTime::now()).source(AxisSource::Wheel);
+        if ax != 0.0 {
+            frame = frame.value(Axis::Horizontal, ax).v120(Axis::Horizontal, vx);
+        }
+        if ay != 0.0 {
+            frame = frame.value(Axis::Vertical, ay).v120(Axis::Vertical, vy);
+        }
+        self.pointer_axis(frame, 0, ax, ay, vx, vy, InputTime::now());
+    }
+
     /// A program asked to be moved (`edges` None) or resized with the press
     /// it was given: granted by the seat only while a button is held on it.
     pub fn grab_request(&mut self, window: &Win, edges: Option<ResizeEdge>) -> bool {

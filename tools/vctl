@@ -23,6 +23,8 @@ Commands (the main ones; the server's control.rs has the rest):
   tree                 print every native window's meaning tree
   screen               the screens, and whether the session is locked
   latency [reset]      the time from each input to the frame that showed its answer
+  wheel <down> [right] a mouse wheel's notches at the pointer (negative: up, left)
+  wait-shown <i> [s]   until window i's next picture reaches a screen; prints the ms it took
   spawn <command>      start a program in the session
   focus <i>            focus window i
   bar <i>              where each part of window i's bar is, on the screen ("hidden": left out of the picture)
@@ -47,6 +49,24 @@ fi
     [ -n "$d" ] && [ -S "$d/vergence-control" ] && { sock=$d/vergence-control; break; }
 done
 [ -n "$sock" ] || { echo "no vergence-server control socket found" >&2; exit 1; }
+# wait-shown <i> [seconds]: until window i's next picture is on a screen
+# (the server counts them: `shown <i>`), polled here so the server never
+# waits; prints the milliseconds it took, or fails after the seconds (5).
+if [ "$1" = wait-shown ]; then
+    i=${2:?wait-shown <i> [seconds]}
+    limit=$(( ${3:-5} * 1000 ))
+    me=$0
+    start=$(date +%s%3N)
+    was=$(sh "$me" shown "$i")
+    case $was in *[!0-9]*) echo "$was" >&2; exit 1 ;; esac
+    while :; do
+        now=$(sh "$me" shown "$i")
+        took=$(( $(date +%s%3N) - start ))
+        [ "$now" -gt "$was" ] 2>/dev/null && { echo "$took"; exit 0; }
+        [ "$took" -ge "$limit" ] && { echo "wait-shown: window $i showed nothing new in $((limit / 1000)) s" >&2; exit 1; }
+        sleep 0.005
+    done
+fi
 # BSD netcat needs -N to send EOF after the command; Fedora's nc is Nmap's
 # ncat, which has no -N and does that by itself (the server closes after replying).
 if nc -h 2>&1 | grep -q -- '^[[:space:]]*-N'; then

@@ -193,3 +193,23 @@ unplug() { : > "$FAULTS/pulled"; echo unplug > "$FAULTS/control"; sleep 0.5; }
 win_up() { vctl windows | grep -q "\"$1\""; }
 # not <command...>: the command's answer turned round (for wait_for).
 not() { ! "$@"; }
+
+# For the budget scenarios (perception milestone 1, step 2): vctl latency's
+# figures. latency_of <app> <kind> <count|p50|p95|worst|guessed>, from the
+# report in $OUT/latency.txt (`vctl latency > "$OUT/latency.txt"` first);
+# empty if that app and kind were not timed.
+latency_of() {
+    awk -v a="$1" -v k="$2" -v f="$3" '$1 == a && $2 == k {
+        i = (f == "count") ? 3 : (f == "p50") ? 4 : (f == "p95") ? 5 : (f == "worst") ? 6 : 7
+        print $i; exit }' "$OUT/latency.txt"
+}
+# missed_of <app>: frames it missed while moving (0 if none were).
+missed_of() { sed -n "s/^frames missed while moving: $1 //p" "$OUT/latency.txt" | grep . || echo 0; }
+# below <value> <limit>: whether a number is at most the limit.
+below() { awk -v v="$1" -v l="$2" 'BEGIN { exit !(v != "" && v + 0 <= l + 0) }'; }
+# app_geo <app>: x y w h of its first window, by its app name.
+app_geo() {
+    vctl windows | grep "\"$1\"" | head -1 |
+        sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/'
+}
+app_index() { vctl windows | grep "\"$1\"" | head -1 | cut -d' ' -f1; }

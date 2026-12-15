@@ -226,7 +226,7 @@ impl Server {
         if self.elevating() && matches!(cmd, "pointer" | "press" | "release" | "key" | "type" | "touch") {
             return "an elevation prompt is up".into();
         }
-        if matches!(cmd, "pointer" | "press" | "release" | "key" | "type" | "touch") {
+        if matches!(cmd, "pointer" | "press" | "release" | "key" | "type" | "touch" | "wheel") {
             self.energy_activity();
         }
         match cmd {
@@ -380,6 +380,16 @@ impl Server {
                 }
             }
             "apps" => self.launcher_report(),
+            // How many of window i's pictures have reached a screen (latency.rs):
+            // `vctl wait-shown` waits for it to grow.
+            "shown" => {
+                let Some(i) = args.first().and_then(|a| a.parse::<usize>().ok()) else { return "shown <i>".into() };
+                match self.space.elements().nth(i) {
+                    Some(crate::win::Win::Native(n)) => self.latency.shown_count(n.client, n.id).to_string(),
+                    Some(_) => "shown: not a native window".into(),
+                    None => format!("no window {i}"),
+                }
+            }
             // What the person waits for (latency.rs): per app and kind of
             // input, the time to the VBlank that showed the answer;
             // `latency reset` starts afresh.
@@ -941,6 +951,15 @@ impl Server {
                 self.touch_mouse_back();
                 self.pointer_to((x, y).into(), t);
                 format!("pointer at {x},{y}")
+            }
+            // A mouse wheel at the pointer: `wheel <notches down> [notches right]`
+            // (negative: up, left), as a real wheel's notches arrive.
+            "wheel" => {
+                let num = |i: usize| args.get(i).and_then(|a| a.parse::<f64>().ok()).filter(|v| v.is_finite());
+                let Some(dy) = num(0) else { return "wheel <notches down> [notches right]".into() };
+                let dx = num(1).unwrap_or(0.0);
+                self.wheel_notches(dx.clamp(-100.0, 100.0), dy.clamp(-100.0, 100.0));
+                format!("wheel {dy} down, {dx} right")
             }
             "press" | "release" => {
                 let button = match args.first().copied().unwrap_or("left") {

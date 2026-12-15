@@ -13,11 +13,11 @@
 //   and wheel steps answered by its next picture, marked so in the report.
 // - A picture's answers wait for a frame of a screen it is on to be drawn,
 //   then for that screen's VBlank (a screen in memory: drawn is shown).
-// - A frame missed while moving: a window's pictures reaching the screen
-//   further apart than its own last two did, in frames of its screen (a
-//   60 fps scroll that skips one; a 30 fps video's steady two frames is its
-//   pace, not a miss). Apart by more than MOTION_ENDS frames, it had
-//   stopped: not a miss, and its pace is learned again.
+// - A frame missed while moving: two pictures the window drew because
+//   something moved (Answers' `moving`: an animation's next frame) reaching
+//   the screen more than a frame of it apart. Pictures between notches of
+//   a wheel, or after a pause, are not moving ones: nothing was owed. A
+//   window that does not say is never counted.
 //
 // Kept always (lean 4 of the plan): counts and a bounded list of times per
 // app and kind, never which key or where. `vctl latency` prints them,
@@ -74,8 +74,8 @@ impl Kind {
 const MOST_WAITING: usize = 512;
 /// The most times kept per app and kind (the newest).
 const MOST_TIMES: usize = 4096;
-/// Pictures further apart than this many frames: the window had stopped
-/// moving, not missed frames.
+/// Moving pictures further apart than this many frames: the motion had
+/// stopped and begun again, not missed frames.
 const MOTION_ENDS: f64 = 4.5;
 
 struct Sent {
@@ -104,12 +104,14 @@ struct Window {
     ready: Vec<Answer>,
     /// In the picture it sent last, not yet drawn.
     pictured: Vec<Answer>,
-    /// A picture came since its screen was last drawn.
-    fresh: bool,
-    /// When its last picture was shown, and how many frames apart from the
-    /// one before (its pace while moving).
-    last_shown: Option<Instant>,
-    pace: Option<u32>,
+    /// The picture it sends next is drawn because something moves.
+    next_moving: bool,
+    /// A picture came since its screen was last drawn, and whether it moves.
+    fresh: Option<bool>,
+    /// When its last moving picture was shown (None: its last was not one).
+    last_moving: Option<Instant>,
+    /// Its pictures that reached a screen (`vctl shown`).
+    shown: u64,
 }
 
 #[derive(Default)]
@@ -119,13 +121,16 @@ struct Times {
     guessed: u64,
 }
 
+/// A window by its client and its number.
+type Key = (u32, u32);
+
 #[derive(Default)]
 pub struct Latency {
     windows: HashMap<(u32, u32), Window>,
     /// Answers drawn into a screen's frame, waiting for its VBlank, and the
     /// windows with a new picture in it, by screen.
     drawn: HashMap<String, Vec<(String, Answer)>>,
-    drawn_windows: HashMap<String, Vec<(u32, u32)>>,
+    drawn_windows: HashMap<String, Vec<(Key, bool)>>,
     times: HashMap<(String, Kind), Times>,
     missed: HashMap<String, u64>,
     since: Option<Instant>,
@@ -146,10 +151,12 @@ impl Latency {
         }
     }
 
-    /// WinRequest::Answers: inputs `from` to `through` answered by the next picture.
-    pub fn answers(&mut self, client: u32, window: u32, from: u32, through: u32) {
+    /// WinRequest::Answers: inputs `from` to `through` answered by the next
+    /// picture (0, 0: none), and whether it is drawn because something moves.
+    pub fn answers(&mut self, client: u32, window: u32, from: u32, through: u32, moving: bool) {
         let w = self.windows.entry((client, window)).or_default();
         w.told = true;
+        w.next_moving = moving;
         while let Some(s) = w.sent.front() {
             if s.n > through {
                 break;
@@ -169,7 +176,7 @@ impl Latency {
         if w.app.is_empty() {
             w.app = app.to_string();
         }
-        w.fresh = true;
+        w.fresh = Some(std::mem::take(&mut w.next_moving));
         if w.told {
             let ready = std::mem::take(&mut w.ready);
             w.pictured.extend(ready);
@@ -187,8 +194,8 @@ impl Latency {
     pub fn drawn(&mut self, screen: &str, windows: &[(u32, u32)]) {
         for key in windows {
             let Some(w) = self.windows.get_mut(key) else { continue };
-            if std::mem::take(&mut w.fresh) {
-                self.drawn_windows.entry(screen.to_string()).or_default().push(*key);
+            if let Some(moving) = w.fresh.take() {
+                self.drawn_windows.entry(screen.to_string()).or_default().push((*key, moving));
             }
             if w.pictured.is_empty() {
                 continue;
@@ -203,23 +210,17 @@ impl Latency {
     /// memory); `frame` is one frame of that screen.
     pub fn shown(&mut self, screen: &str, frame: std::time::Duration) {
         let now = Instant::now();
-        for key in self.drawn_windows.remove(screen).unwrap_or_default() {
+        for (key, moving) in self.drawn_windows.remove(screen).unwrap_or_default() {
             let Some(w) = self.windows.get_mut(&key) else { continue };
-            let apart = w.last_shown.map(|t| now.duration_since(t).as_secs_f64() / frame.as_secs_f64().max(1e-4));
-            w.last_shown = Some(now);
-            match apart {
-                Some(f) if f <= MOTION_ENDS => {
-                    let frames = f.round().max(1.0) as u32;
-                    if let Some(pace) = w.pace
-                        && frames > pace
-                    {
-                        *self.missed.entry(w.app.clone()).or_default() += u64::from(frames - pace);
-                    }
-                    w.pace = Some(w.pace.map_or(frames, |p| p.min(frames)));
+            w.shown += 1;
+            // Moving after moving: each frame between them was missed.
+            if moving && let Some(prev) = w.last_moving {
+                let frames = now.duration_since(prev).as_secs_f64() / frame.as_secs_f64().max(1e-4);
+                if frames > 1.5 && frames <= MOTION_ENDS {
+                    *self.missed.entry(w.app.clone()).or_default() += frames.round() as u64 - 1;
                 }
-                // Stopped, or the first: its pace is learned again.
-                _ => w.pace = None,
             }
+            w.last_moving = moving.then_some(now);
         }
         let Some(list) = self.drawn.remove(screen) else { return };
         self.since.get_or_insert(now);
@@ -241,6 +242,12 @@ impl Latency {
                 t.ms.pop_front();
             }
         }
+    }
+
+    /// How many of a window's pictures have reached a screen (`vctl shown`,
+    /// which `vctl wait-shown` waits on).
+    pub fn shown_count(&self, client: u32, window: u32) -> u64 {
+        self.windows.get(&(client, window)).map_or(0, |w| w.shown)
     }
 
     /// A client gone: its windows forgotten.
@@ -310,7 +317,7 @@ mod tests {
         l.sent(1, &key(7, false), app); // 2: its release, counted, not timed
         l.sent(1, &WinEvent::PointerMotion { window: 7, time_ms: 0, x: 1.0, y: 1.0 }, app); // 3
         // The toolkit: 1 to 2 answered (3, the move, changed nothing).
-        l.answers(1, 7, 1, 2);
+        l.answers(1, 7, 1, 2, false);
         l.picture(1, 7, "vergence-edit");
         l.drawn("A", &[(1, 7)]);
         assert!(l.report().contains("nothing timed yet"), "not shown yet");
@@ -320,7 +327,7 @@ mod tests {
         assert!(!r.contains("move"), "the move was answered by nothing: {r}");
         // The move still waits; a later Answers from 4 drops it as unseen.
         l.sent(1, &key(7, true), app); // 4
-        l.answers(1, 7, 4, 4);
+        l.answers(1, 7, 4, 4, false);
         l.picture(1, 7, "vergence-edit");
         l.drawn("A", &[(1, 7)]);
         l.shown("A", F);
@@ -343,37 +350,44 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_skipped_while_moving_is_missed_and_a_steady_pace_is_not() {
+    fn a_frame_skipped_while_moving_is_missed_and_a_pause_is_not() {
         let mut l = Latency::default();
-        // Frames long enough that a loaded machine's timer slop stays
-        // well under half of one.
+        // Frames long enough that a loaded machine's timer slop stays well
+        // under half of one.
         let frame = std::time::Duration::from_millis(40);
-        let draw = |l: &mut Latency, k: (u32, u32)| {
+        let k = (3, 1);
+        l.sent(3, &key(1, true), || "vergence-reader".into());
+        let draw = |l: &mut Latency, moving: bool| {
+            l.answers(k.0, k.1, 0, 0, moving);
             l.picture(k.0, k.1, "x");
             l.drawn("A", &[k]);
             l.shown("A", frame);
         };
-        // A window drawn every frame, then a frame skipped: one missed.
-        let k = (3, 1);
-        l.sent(3, &key(1, true), || "vergence-reader".into());
-        for _ in 0..4 {
-            draw(&mut l, k);
+        // Moving every frame, then one frame skipped: one missed.
+        for _ in 0..3 {
+            draw(&mut l, true);
             std::thread::sleep(frame);
         }
         std::thread::sleep(frame);
-        draw(&mut l, k);
+        draw(&mut l, true);
         assert!(l.report().contains("frames missed while moving: vergence-reader 1"), "{}", l.report());
-        // A window drawn every other frame all along (a video at half the
-        // screen's rate) misses nothing; a long pause is not a miss either.
-        let v = (5, 1);
-        l.sent(5, &key(1, true), || "vergence-player".into());
-        for _ in 0..4 {
-            draw(&mut l, v);
-            std::thread::sleep(frame * 2);
-        }
-        std::thread::sleep(frame * 10);
-        draw(&mut l, v);
-        assert!(!l.report().contains("missed while moving: vergence-player"), "{}", l.report());
+        // A gap before a picture that is not moving (a wheel notch's glide
+        // ended, the next not begun) misses nothing; nor a moving one after it.
+        std::thread::sleep(frame * 2);
+        draw(&mut l, false);
+        std::thread::sleep(frame * 2);
+        draw(&mut l, true);
+        assert!(l.report().contains("frames missed while moving: vergence-reader 1"), "{}", l.report());
+        // A window that does not say is never counted.
+        let u = (5, 1);
+        l.picture(u.0, u.1, "xterm");
+        l.drawn("A", &[u]);
+        l.shown("A", frame);
+        std::thread::sleep(frame * 3);
+        l.picture(u.0, u.1, "xterm");
+        l.drawn("A", &[u]);
+        l.shown("A", frame);
+        assert!(!l.report().contains("missed while moving: xterm"), "{}", l.report());
         l.reset();
         assert!(l.report().contains("nothing timed yet"));
     }
@@ -383,7 +397,7 @@ mod tests {
         let mut l = Latency::default();
         let app = || "a".to_string();
         l.sent(4, &key(1, true), app);
-        l.answers(4, 1, 1, 1);
+        l.answers(4, 1, 1, 1, false);
         l.picture(4, 1, "a");
         l.drawn("A", &[(4, 1)]);
         l.shown("B", F);

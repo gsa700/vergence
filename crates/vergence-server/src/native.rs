@@ -1221,7 +1221,9 @@ impl Server {
                 }
             }
             // The dock asks for attention for it (bus v58), unless it has the keyboard.
-            WinRequest::Answers { window, from, through } => self.latency.answers(client, window, from, through),
+            WinRequest::Answers { window, from, through, moving } => {
+                self.latency.answers(client, window, from, through, moving)
+            }
             WinRequest::Attention { window } => {
                 if let Some(w) = self.natives.get(&(client, window)).cloned()
                     && self.keyboard_window().as_ref() != Some(&w)
