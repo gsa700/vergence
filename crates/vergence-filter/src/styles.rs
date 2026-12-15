@@ -36,8 +36,8 @@ pub fn fits(selector: &str) -> bool {
         && !selector.contains(['{', '}', ';', '@', '<', '\\', '\n', '\r'])
         && !selector.contains("/*")
         && !selector.contains("*/")
-        && selector.matches('"').count() % 2 == 0
-        && selector.matches('\'').count() % 2 == 0
+        && selector.matches('"').count().is_multiple_of(2)
+        && selector.matches('\'').count().is_multiple_of(2)
 }
 
 /// Whether `a` is `b` or under it.
