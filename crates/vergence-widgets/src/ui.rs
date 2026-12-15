@@ -259,8 +259,10 @@ const BLINK: Duration = Duration::from_millis(530);
 const SLIDE: Duration = Duration::from_millis(120);
 /// A finger moves this far before a press becomes a scroll.
 const SLOP: f32 = 8.0;
-/// Points scrolled for each unit of the wheel's value (15 a notch).
-const WHEEL: f32 = 2.0;
+/// Points scrolled for each unit of the wheel's value (15 a notch): the
+/// same in every scroll area, and in a view an app scrolls itself (Reader's
+/// pages), so one notch goes as far everywhere.
+pub const WHEEL: f32 = 2.0;
 use crate::scrollbar::Press;
 
 /// The scroll bar's widths and timing are the part's ([`crate::scrollbar`]).

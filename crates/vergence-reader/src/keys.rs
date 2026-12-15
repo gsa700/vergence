@@ -28,7 +28,8 @@ impl Viewer {
                     && *y <= tr.y + tr.h
                 {
                     let Some(d) = self.pdf_mut() else { return false };
-                    d.thumb_top += dy;
+                    // As far a notch as every scroll area (the toolkit's WHEEL).
+                    d.thumb_top += dy * vergence_widgets::WHEEL;
                     d.clamp_thumbs(tr);
                     window.redraw();
                     return true;
@@ -42,7 +43,10 @@ impl Viewer {
                     let k = 1.0015f32.powf(-dy.clamp(-200.0, 200.0) * 10.0);
                     d.set_mode(pdf::Mode::Zoom(z * k), Some(*y), r);
                 } else {
-                    d.scroll(*dy, *dx, r);
+                    // As far a notch as every other app's scroll areas: the
+                    // pages moved half as far (dy, not dy × WHEEL), and Reader
+                    // read as slow to scroll on any PDF.
+                    d.scroll(*dy * vergence_widgets::WHEEL, *dx * vergence_widgets::WHEEL, r);
                 }
             }
             // Free, as Ctrl and the wheel: by the fingers' spread since the
