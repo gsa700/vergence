@@ -233,7 +233,8 @@ impl Pages {
     fn write(&mut self, s: Settings) {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return };
         if let Err(e) = vergence_config::change_text(&path, |text| Some(s.write_into(text))) {
-            eprintln!("albumwall settings: {e}");
+            // Said in this settings window (APP-30).
+            vergence_widgets::prefs::tell(vergence_widgets::words::not_kept(&e));
             return;
         }
         self.settings = s;

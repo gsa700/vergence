@@ -114,7 +114,8 @@ impl Rows for TermRows {
                 .args(["--page", "windows", "--forget", "vergence-term"])
                 .spawn()
         {
-            eprintln!("vergence-term: vergence-settings: {e}");
+            // Said in the settings window (APP-30).
+            vergence_widgets::prefs::tell(vergence_widgets::words::not_started("Settings", &e));
         }
     }
 }

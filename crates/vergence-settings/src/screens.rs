@@ -422,9 +422,11 @@ impl App {
                     // An external screen's first move this time.
                     None => self.brightness.push((connector.clone(), level)),
                 }
+                let mail = self.mail.clone();
                 let jobs = self.brightness_jobs.get_or_insert_with(|| {
                     let (tx, rx) = std::sync::mpsc::channel::<(String, u32)>();
-                    let _ = std::thread::Builder::new().name("brightness".into()).spawn(move || brightness_work(rx));
+                    let _ =
+                        std::thread::Builder::new().name("brightness".into()).spawn(move || brightness_work(rx, mail));
                     tx
                 });
                 let _ = jobs.send((connector, level));
@@ -603,7 +605,7 @@ pub(crate) fn brightness_now() -> Vec<(String, u32)> {
 
 /// Sets what the sliders asked, through vdm: of a drag only the latest for
 /// each screen (vdm answers one at a time).
-fn brightness_work(jobs: std::sync::mpsc::Receiver<(String, u32)>) {
+fn brightness_work(jobs: std::sync::mpsc::Receiver<(String, u32)>, mail: crate::Mail) {
     while let Ok(first) = jobs.recv() {
         let mut wanted = std::collections::HashMap::new();
         for (c, l) in std::iter::once(first).chain(std::iter::from_fn(|| jobs.try_recv().ok())) {
@@ -611,7 +613,8 @@ fn brightness_work(jobs: std::sync::mpsc::Receiver<(String, u32)>) {
         }
         for (c, l) in wanted {
             if let Err(e) = vergence_dm::brightness::ask(&c, l) {
-                eprintln!("settings: brightness of {c}: {e}");
+                // Said on the page (APP-30).
+                mail.send(crate::Message::Said(format!("The brightness of {c} could not be changed: {e}")));
             }
         }
     }

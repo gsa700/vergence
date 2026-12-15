@@ -1253,7 +1253,8 @@ impl AlbumWall {
     fn write_settings(&mut self, s: Settings) {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return };
         if let Err(e) = vergence_config::change_text(&path, |text| Some(s.write_into(text))) {
-            eprintln!("albumwall: {e}");
+            // No place in the wall for it: the session's card (APP-30).
+            vergence_widgets::words::card(APP_ID, "AlbumWall", &vergence_widgets::words::not_kept(&e));
         }
         self.settings = s;
         self.reread();
@@ -2395,8 +2396,16 @@ impl Program for AlbumWall {
             Msg::Library(i) => {
                 if i < self.libraries.list.len() && i != self.libraries.current {
                     self.libraries.current = i;
-                    if let Some(p) = &self.list_path {
-                        let _ = self.libraries.save(p);
+                    if let Some(p) = &self.list_path
+                        && let Err(e) = self.libraries.save(p)
+                    {
+                        // Chosen for now; not kept for next time: said (APP-30).
+                        let why = vergence_widgets::words::io_write_problem(&e);
+                        vergence_widgets::words::card(
+                            APP_ID,
+                            "AlbumWall",
+                            &format!("The library chosen is not kept for next time: {why}"),
+                        );
                     }
                     self.read(false);
                 }

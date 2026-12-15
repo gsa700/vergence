@@ -121,7 +121,8 @@ impl EditWindow {
                 self.reread();
             }
             Ok(None) => {}
-            Err(e) => eprintln!("edit: {e}"),
+            // Said in the window (APP-30): the toggle holds for now, not next time.
+            Err(e) => self.notice = Some(vergence_widgets::words::not_kept(&e)),
         }
     }
 

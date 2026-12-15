@@ -221,7 +221,13 @@ impl Terminal {
         match Session::start(cols, rows, waker, self.run.take(), cwd.as_deref(), attach) {
             Ok(session) => Some((NEXT_PANE.fetch_add(1, Ordering::SeqCst), session)),
             Err(e) => {
-                eprintln!("vergence-term: could not start the program: {e}");
+                // No tab to say it in: the session's card (APP-30).
+                let why = vergence_widgets::words::io_problem(&e);
+                vergence_widgets::words::card(
+                    "vergence-term",
+                    "Terminal",
+                    &format!("The new terminal's program could not start: {why}"),
+                );
                 None
             }
         }

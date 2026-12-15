@@ -484,8 +484,12 @@ impl App {
                                 // it is left; nothing of it changed by being chosen.
                                 let chosen_only =
                                     c.networks().is_ok_and(|all| all.iter().any(|k| k.current && k.manual));
-                                if !chosen_only {
-                                    let _ = c.save();
+                                // Kept for next time: or said that it was not (APP-30).
+                                if !chosen_only && let Err(e) = c.save() {
+                                    self.status = format!(
+                                        "{} is joined, but not kept for next time: {e}",
+                                        String::from_utf8_lossy(&name)
+                                    );
                                 }
                             }
                             self.wifi.said = format!("Joined {}.", wpa::ssid_text(&name));
@@ -851,6 +855,7 @@ impl App {
             }
         }
         items.push(self.advanced("wifi", adv));
+        items.push(self.status_line());
         self.page_layout("Wi-Fi", about, items)
     }
 }
