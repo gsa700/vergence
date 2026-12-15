@@ -6,6 +6,12 @@
 # there".
 
 # APP-13, a scroll bar of the app's own.
+
+# APP-13, a view the app scrolls itself.
+APP-13 crates/vergence-closeup/src/main.rs "Input::Scroll { x, y, dy, .. } if *dy != 0.0"  # the wheel zooms the picture about the pointer; nothing scrolls
+APP-13 crates/vergence-remote-viewer/src/session.rs "ToHost::Scroll"  # the step goes to the other machine, whose own programs scroll
+APP-13 crates/vergence-reader/src/keys.rs "Input::Scroll { x, y, dx, dy }"  # to fix: the toolkit's shared scroll motion (perception milestone 1, step 4)
+APP-13 crates/vergence-term/src/input.rs "Input::Scroll { x, y, dy, .. }"  # to fix: the toolkit's shared scroll motion, keeping the remainder of a step
 APP-28 crates/vergence-reader/src/view.rs "self.over_bar"  # the arrow over the scroll bar (the toolkit's part) drawn in the page view, as over every bar
 
 # APP-27, versions: what a protocol asks the program to say about itself.

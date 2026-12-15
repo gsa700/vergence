@@ -1,0 +1,9 @@
+[package]
+name = "vergence-fuzz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Test-only: the deterministic generator and the mutators the fuzz tests share (hostile input milestone 1); never a dependency of a program"
+
+[dependencies]

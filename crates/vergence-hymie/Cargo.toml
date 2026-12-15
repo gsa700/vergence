@@ -9,3 +9,6 @@ description = "Hymie, AlbumWall's audio engine ported to Rust: WAV, FLAC, MP3, A
 [dependencies]
 # Its confinement (Capsicum, seccomp, limits), shared with the picture and PDF helpers.
 vergence-decode.workspace = true
+
+[dev-dependencies]
+vergence-fuzz.workspace = true

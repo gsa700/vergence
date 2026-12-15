@@ -580,13 +580,20 @@ impl Program for Disks {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        Some((false, vec![C::role(1, Role::About).labeled("About Vergence")]))
+        Some((false, vec![C::role(1, Role::About)]))
     }
 
-    fn command(&mut self, id: u32, _window: &mut Window) {
-        // A core app: its version is Vergence's, in Settings › About.
+    fn command(&mut self, id: u32, window: &mut Window) {
+        // Disks is packaged with a version of its own: its About says it.
         if id == 1 {
-            vergence_widgets::about::open_vergence_about();
+            let about = vergence_widgets::about::About::new(
+                APP_ID,
+                "Disks",
+                env!("CARGO_PKG_VERSION"),
+                "The disks, their partitions, file systems and pools.",
+                self.theme(),
+            );
+            window.open_window(vergence_widgets::window(about));
         }
     }
 
@@ -599,7 +606,7 @@ impl Program for Disks {
     }
 
     fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
-        Some(vergence_widgets::BarRow::title().from(SIDEBAR as f32))
+        Some(vergence_widgets::BarRow::title().from(SIDEBAR))
     }
 }
 

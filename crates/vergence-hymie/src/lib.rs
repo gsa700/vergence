@@ -241,4 +241,6 @@ pub fn peaks(track: &mut dyn Track, slices: usize, mut told: impl FnMut(&[Peak])
 }
 
 #[cfg(test)]
+mod fuzz;
+#[cfg(test)]
 mod tests;

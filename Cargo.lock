@@ -2185,6 +2185,7 @@ name = "vergence-archive"
 version = "0.6.0"
 dependencies = [
  "vergence-decode",
+ "vergence-fuzz",
  "vergence-types",
 ]
 
@@ -2264,6 +2265,7 @@ version = "0.6.0"
 dependencies = [
  "image",
  "resvg",
+ "vergence-fuzz",
  "vergence-types",
  "zune-core 0.5.3",
  "zune-jpeg 0.5.15",
@@ -2306,6 +2308,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vergence-faults"
+version = "0.6.0"
+
+[[package]]
 name = "vergence-files"
 version = "0.6.0"
 dependencies = [
@@ -2326,6 +2332,10 @@ dependencies = [
 
 [[package]]
 name = "vergence-filter"
+version = "0.6.0"
+
+[[package]]
+name = "vergence-fuzz"
 version = "0.6.0"
 
 [[package]]
@@ -2364,12 +2374,14 @@ name = "vergence-hymie"
 version = "0.6.0"
 dependencies = [
  "vergence-decode",
+ "vergence-fuzz",
 ]
 
 [[package]]
 name = "vergence-hymie-aac"
 version = "0.6.0"
 dependencies = [
+ "vergence-fuzz",
  "vergence-hymie",
 ]
 
@@ -2482,6 +2494,7 @@ version = "0.6.0"
 dependencies = [
  "toml",
  "vergence-config",
+ "vergence-fuzz",
 ]
 
 [[package]]
@@ -2731,6 +2744,9 @@ dependencies = [
 [[package]]
 name = "vergence-wireguard"
 version = "0.6.0"
+dependencies = [
+ "vergence-fuzz",
+]
 
 [[package]]
 name = "vergence-xsettings"
