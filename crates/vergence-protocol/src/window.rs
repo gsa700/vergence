@@ -949,16 +949,18 @@ pub enum WinRequest {
         len: u32,
         forget: Vec<u64>,
     },
-    /// The picture sent next (Attach or Scene) answers this window's input
-    /// events `from` to `through` (version 70, perception milestone 1): each
-    /// side counts the window's input events ([`WinEvent::is_input`]) from
-    /// 1, in the order they were sent; one before `from` changed nothing to
-    /// be seen. The server times each answered one to the VBlank that shows
-    /// the picture (`vctl latency`).
+    /// Said before each picture (Attach or Scene; version 70, perception
+    /// milestone 1): the window's input events it answers, `from` to
+    /// `through` (0, 0: none), each side counting them from 1 in the order
+    /// sent ([`WinEvent::input_window`]); one before `from` changed nothing
+    /// to be seen. `moving`: drawn because something moves (an animation's
+    /// next frame), so a frame without one was missed. The server times each
+    /// answered input to the VBlank that shows the picture (`vctl latency`).
     Answers {
         window: u32,
         from: u32,
         through: u32,
+        moving: bool,
     },
 }
 
@@ -2477,9 +2479,9 @@ impl WinRequest {
                 e.u32(*window);
                 e
             }
-            WinRequest::Answers { window, from, through } => {
+            WinRequest::Answers { window, from, through, moving } => {
                 let mut e = Encoder::frame(op::ANSWERS);
-                e.u32(*window).u32(*from).u32(*through);
+                e.u32(*window).u32(*from).u32(*through).bool(*moving);
                 e
             }
             WinRequest::CaptureBar { window } => {
@@ -2751,7 +2753,9 @@ impl WinRequest {
             op::ACTIVATE => WinRequest::Activate { window: d.u32()? },
             op::CAPTURE_BAR => WinRequest::CaptureBar { window: d.u32()? },
             op::ATTENTION => WinRequest::Attention { window: d.u32()? },
-            op::ANSWERS => WinRequest::Answers { window: d.u32()?, from: d.u32()?, through: d.u32()? },
+            op::ANSWERS => {
+                WinRequest::Answers { window: d.u32()?, from: d.u32()?, through: d.u32()?, moving: d.bool()? }
+            }
             op::CONTEXT_MENU => {
                 WinRequest::ContextMenu { window: d.u32()?, x: finite(d.f64()?, "x")?, y: finite(d.f64()?, "y")? }
             }
@@ -3721,7 +3725,8 @@ mod tests {
             WinRequest::Paste { serial: 8, kind: "text/plain".into() },
             WinRequest::Select { kinds: vec!["text/plain;charset=utf-8".into()] },
             WinRequest::PastePrimary { serial: 9, kind: "text/plain".into() },
-            WinRequest::Answers { window: 1, from: 3, through: 7 },
+            WinRequest::Answers { window: 1, from: 3, through: 7, moving: false },
+            WinRequest::Answers { window: 1, from: 0, through: 0, moving: true },
             WinRequest::Bar { window: 1, bar: Bar::Plain },
             WinRequest::Bar { window: 1, bar: Bar::Brand { buttons: vec![], look: None } },
             WinRequest::Bar {
