@@ -23,7 +23,8 @@ and a person would otherwise have to notice in review:
   APP-30  a failure perhaps said only on stderr (NOTE, as APP-17): each
           eprintln!, and each fallible save, write, rename or sync whose
           result is dropped (`let _ =`, `.ok();`), to be looked at once:
-          allowed with its reason, or the failure said in the window
+          allowed with its reason (then not counted), or "to fix:" until
+          the failure is said in the window; what is left counted is new
 
 A hit fails unless tools/app-check-allow.txt lists it with its reason; an
 entry marked "to fix:" is shown as a NOTE (known, not yet fixed), and an
@@ -258,7 +259,14 @@ def main(argv):
                         hits.append(("APP-27", n, c, "About Vergence, though it has a version of its own"))
                     for rule, pat, what in NOTE_CHECKS:
                         if pat.search(c):
-                            counts[rule].append(f"{path}:{n}")
+                            # APP-30's are looked at once: allowed with a
+                            # reason, they count no more; "to fix:" ones
+                            # are said with it.
+                            e = allowed(entries, rule, path, c) if rule == "APP-30" else None
+                            if e is None:
+                                counts[rule].append(f"{path}:{n}")
+                            elif e["why"].startswith("to fix:"):
+                                got[rule].append(("NOTE", f"{what}, {e['why']}: {path}:{n}"))
                 # APP-27: the crate's version anywhere but About and --version.
                 for k, (n, c) in enumerate(code):
                     if VERSION.search(c):
