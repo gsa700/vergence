@@ -31,6 +31,15 @@ pub(crate) mod cmd {
     pub const NEXT_TAB: u32 = 30;
     pub const PREV_TAB: u32 = 31;
     pub const GO_TO_LINE: u32 = 32;
+    /// The Lines section (editor milestone 2).
+    pub const LINE_UP: u32 = 50;
+    pub const LINE_DOWN: u32 = 51;
+    pub const LINE_DUPLICATE: u32 = 52;
+    pub const LINE_DELETE: u32 = 53;
+    pub const LINE_JOIN: u32 = 54;
+    pub const LINE_SORT: u32 = 55;
+    pub const LINE_DEDUPE: u32 = 56;
+    pub const LINE_TRIM: u32 = 57;
     pub const SETTINGS: u32 = 40;
     pub const ABOUT: u32 = 41;
     /// View > Language: Plain Text, then each language in the registry's
@@ -100,6 +109,22 @@ impl EditWindow {
                 }
                 self.find_step(id == cmd::FIND_PREV);
             }
+            cmd::LINE_UP..=cmd::LINE_TRIM => {
+                use vergence_widgets::LineCommand as L;
+                let c = match id {
+                    cmd::LINE_UP => L::MoveUp,
+                    cmd::LINE_DOWN => L::MoveDown,
+                    cmd::LINE_DUPLICATE => L::Duplicate,
+                    cmd::LINE_DELETE => L::Delete,
+                    cmd::LINE_JOIN => L::Join,
+                    cmd::LINE_SORT => L::Sort,
+                    cmd::LINE_DEDUPE => L::RemoveDuplicates,
+                    _ => L::TrimTrailing,
+                };
+                if let Some(d) = doc {
+                    d.borrow_mut().line_command(c);
+                }
+            }
             cmd::NEXT_TAB => self.step_tab(1),
             cmd::PREV_TAB => self.step_tab(-1),
             cmd::SETTINGS => self.open_settings(window),
@@ -161,6 +186,14 @@ impl EditWindow {
             C::own(cmd::LINE_NUMBERS, "View", "Line numbers", "").checked(self.flag("line-numbers", true)).featured(),
             C::own(cmd::WRAP, "View", "Wrap lines", "").checked(self.flag("wrap", true)),
             C::own(cmd::LANGUAGE, "Language", "Plain Text", "").checked(lang.is_none()),
+            C::own(cmd::LINE_UP, "Lines", "Move line up", "Alt+Up").enabled(editable),
+            C::own(cmd::LINE_DOWN, "Lines", "Move line down", "Alt+Down").enabled(editable),
+            C::own(cmd::LINE_DUPLICATE, "Lines", "Duplicate line", "Ctrl+Shift+D").enabled(editable),
+            C::own(cmd::LINE_DELETE, "Lines", "Delete line", "Ctrl+Shift+K").enabled(editable),
+            C::own(cmd::LINE_JOIN, "Lines", "Join lines", "Ctrl+J").enabled(editable),
+            C::own(cmd::LINE_SORT, "Lines", "Sort lines", "").enabled(editable),
+            C::own(cmd::LINE_DEDUPE, "Lines", "Remove duplicate lines", "").enabled(editable),
+            C::own(cmd::LINE_TRIM, "Lines", "Trim trailing spaces", "").enabled(editable),
             C::role(cmd::NEXT_TAB, Role::NextTab),
             C::role(cmd::PREV_TAB, Role::PreviousTab),
             C::role(cmd::SETTINGS, Role::Settings),
@@ -198,12 +231,23 @@ impl EditWindow {
             self.close_find();
             return true;
         }
+        const UP: u32 = 0xff52;
+        const DOWN: u32 = 0xff54;
+        // Alt+Up/Down move lines (the text area leaves them to us).
+        if m.alt && !(m.ctrl || m.logo) && matches!(*sym, UP | DOWN) {
+            self.run(if *sym == UP { cmd::LINE_UP } else { cmd::LINE_DOWN }, window);
+            self.keep_soon(window);
+            return true;
+        }
         if !(m.ctrl || m.logo) || m.alt {
             return false;
         }
         let letter = char::from_u32(*sym).map(|c| c.to_ascii_lowercase());
         let id = match (letter, *sym) {
             (Some('s'), _) if m.shift => cmd::SAVE_AS,
+            (Some('d'), _) if m.shift => cmd::LINE_DUPLICATE,
+            (Some('k'), _) if m.shift => cmd::LINE_DELETE,
+            (Some('j'), _) if !m.shift => cmd::LINE_JOIN,
             (Some('s'), _) => cmd::SAVE,
             (Some('n'), _) => cmd::NEW_WINDOW,
             (Some('o'), _) => cmd::OPEN,

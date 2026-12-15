@@ -68,7 +68,7 @@ pub use element::{
 pub use layout::{Id, Line, Measure};
 pub use marks::{Chip, chip, key_cap};
 pub use region::Region;
-pub use textarea::{AreaOptions, CODE_SPACING, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
+pub use textarea::{AreaOptions, CODE_SPACING, LineCommand, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
 pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui, WHEEL};
 pub use vergence_ui::BarRow;

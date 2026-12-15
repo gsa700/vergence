@@ -429,6 +429,58 @@ struct Hl {
     end: syntax::State,
 }
 
+/// A command on whole lines ([`Doc::line_command`]; editor milestone 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCommand {
+    MoveUp,
+    MoveDown,
+    /// A copy of the lines goes below them, and the selection with it.
+    Duplicate,
+    Delete,
+    /// The lines become one, a space between and the next one's indent dropped;
+    /// the caret's line alone joins the line below.
+    Join,
+    /// A to Z in natural order: "file2" before "file10", case ignored first.
+    Sort,
+    /// The first of each line kept, the order kept.
+    RemoveDuplicates,
+    /// Spaces and tabs at the lines' ends taken off.
+    TrimTrailing,
+}
+
+/// The order Sort lines uses: runs of digits by their number ("file2" before
+/// "file10"), letters without case first, then with it, so the order is the
+/// same whatever order the lines came in.
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    natural(a, b, true).then_with(|| natural(a, b, false)).then_with(|| a.cmp(b))
+}
+
+fn natural(a: &str, b: &str, fold: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a, b);
+    loop {
+        let (Some(c), Some(d)) = (x.chars().next(), y.chars().next()) else {
+            return x.is_empty().cmp(&y.is_empty()).reverse();
+        };
+        if c.is_ascii_digit() && d.is_ascii_digit() {
+            let run = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+            let (m, k) = (run(x), run(y));
+            let (p, q) = (x[..m].trim_start_matches('0'), y[..k].trim_start_matches('0'));
+            let o = p.len().cmp(&q.len()).then_with(|| p.cmp(q));
+            if o != Ordering::Equal {
+                return o;
+            }
+            (x, y) = (&x[m..], &y[k..]);
+            continue;
+        }
+        let o = if fold { c.to_lowercase().cmp(d.to_lowercase()) } else { c.cmp(&d) };
+        if o != Ordering::Equal {
+            return o;
+        }
+        (x, y) = (&x[c.len_utf8()..], &y[d.len_utf8()..]);
+    }
+}
+
 /// A document: its text, its history, its caret, its view.
 pub struct Doc {
     /// The program's own menu line chosen, until it asks (take_command).
@@ -801,6 +853,159 @@ impl Doc {
         self.anchor = self.buffer.clamp(self.anchor);
         self.history.break_group();
         places.len()
+    }
+
+    /// Does a line command (editor milestone 2) as one step to undo: on
+    /// every line the selection touches, or the caret's line; Sort, Remove
+    /// duplicates and Trim take the whole document when nothing is
+    /// selected. How many lines it changed (moved, copied, removed, sorted
+    /// into a new place, trimmed); 0 when nothing changed, read-only too.
+    pub fn line_command(&mut self, c: LineCommand) -> usize {
+        if !self.options.editable {
+            return 0;
+        }
+        let n = self.buffer.line_count();
+        // The empty line after a final line ending is no line of the text's:
+        // nothing moves below it, and the whole document stops before it.
+        let content = if n > 1 && self.buffer.line(n - 1).is_empty() { n - 1 } else { n };
+        let whole = matches!(c, LineCommand::Sort | LineCommand::RemoveDuplicates | LineCommand::TrimTrailing)
+            && self.caret == self.anchor;
+        let (first, last) = if whole { (0, content - 1) } else { self.selected_lines() };
+        let lines =
+            |d: &Doc, a: usize, b: usize| -> Vec<String> { (a..=b).map(|l| d.buffer.line(l).to_string()).collect() };
+        let (caret, anchor) = (self.caret, self.anchor);
+        let shift = |p: Pos, by: isize| Pos::new((p.line as isize + by) as usize, p.col);
+        match c {
+            LineCommand::MoveUp | LineCommand::MoveDown => {
+                let up = c == LineCommand::MoveUp;
+                if (up && first == 0) || (!up && last + 1 >= content) || last >= content {
+                    return 0;
+                }
+                let (a, b) = if up { (first - 1, last) } else { (first, last + 1) };
+                let mut block = lines(self, a, b);
+                if up {
+                    block.rotate_left(1);
+                } else {
+                    block.rotate_right(1);
+                }
+                self.replace_lines(a, b, &block);
+                let by = if up { -1 } else { 1 };
+                self.set_selection(shift(anchor, by), shift(caret, by));
+                last - first + 1
+            }
+            LineCommand::Duplicate => {
+                let block = lines(self, first, last);
+                let at = Pos::new(last, self.buffer.line(last).len());
+                self.edit(at, at, &format!("\n{}", block.join("\n")), Kind::Other);
+                let by = (last - first + 1) as isize;
+                self.set_selection(shift(anchor, by), shift(caret, by));
+                block.len()
+            }
+            LineCommand::Delete => {
+                let (from, to) = if last + 1 < n {
+                    (Pos::new(first, 0), Pos::new(last + 1, 0))
+                } else if first > 0 {
+                    (
+                        Pos::new(first - 1, self.buffer.line(first - 1).len()),
+                        Pos::new(last, self.buffer.line(last).len()),
+                    )
+                } else {
+                    (Pos::new(0, 0), Pos::new(last, self.buffer.line(last).len()))
+                };
+                if from == to {
+                    return 0;
+                }
+                self.edit(from, to, "", Kind::Other);
+                let line = first.min(self.buffer.line_count() - 1);
+                let p = self.buffer.clamp(Pos::new(line, caret.col.min(self.buffer.line(line).len())));
+                let p = self.char_boundary(p);
+                self.set_selection(p, p);
+                last - first + 1
+            }
+            LineCommand::Join => {
+                // Never with the empty line after a final line ending: that
+                // would only take the ending away.
+                let last = if first == last { last + 1 } else { last.min(content - 1) };
+                if last >= content || last <= first {
+                    return 0;
+                }
+                let mut joined = self.buffer.line(first).to_string();
+                let mut at = joined.len();
+                for l in first + 1..=last {
+                    let left = joined.trim_end_matches([' ', '\t']).len();
+                    joined.truncate(left);
+                    let right = self.buffer.line(l).trim_start_matches([' ', '\t']);
+                    at = joined.len();
+                    if !joined.is_empty() && !right.is_empty() {
+                        joined.push(' ');
+                    }
+                    joined.push_str(right);
+                }
+                self.replace_lines(first, last, &[joined]);
+                // Joining two lines leaves the caret where they met (before
+                // the space between them); more leaves it at the end.
+                let p = if last == first + 1 {
+                    Pos::new(first, at)
+                } else {
+                    Pos::new(first, self.buffer.line(first).len())
+                };
+                let p = self.char_boundary(p);
+                self.set_selection(p, p);
+                last - first
+            }
+            LineCommand::Sort | LineCommand::RemoveDuplicates => {
+                let block = lines(self, first, last);
+                let out: Vec<String> = if c == LineCommand::Sort {
+                    let mut s = block.clone();
+                    s.sort_by(|a, b| natural_cmp(a, b));
+                    s
+                } else {
+                    let mut seen = HashSet::new();
+                    block.iter().filter(|l| seen.insert(l.as_str())).cloned().collect()
+                };
+                let changed = if c == LineCommand::Sort {
+                    block.iter().zip(&out).filter(|(a, b)| a != b).count()
+                } else {
+                    block.len() - out.len()
+                };
+                if changed == 0 {
+                    return 0;
+                }
+                self.replace_lines(first, last, &out);
+                let end = first + out.len() - 1;
+                self.set_selection(Pos::new(first, 0), Pos::new(end, self.buffer.line(end).len()));
+                changed
+            }
+            LineCommand::TrimTrailing => {
+                let block = lines(self, first, last);
+                let out: Vec<String> = block.iter().map(|l| l.trim_end_matches([' ', '\t']).to_string()).collect();
+                let changed = block.iter().zip(&out).filter(|(a, b)| a != b).count();
+                if changed == 0 {
+                    return 0;
+                }
+                self.replace_lines(first, last, &out);
+                let (a, c) =
+                    (self.char_boundary(self.buffer.clamp(anchor)), self.char_boundary(self.buffer.clamp(caret)));
+                self.set_selection(a, c);
+                changed
+            }
+        }
+    }
+
+    /// Lines `first..=last` made `with` (one or more lines), as one edit.
+    fn replace_lines(&mut self, first: usize, last: usize, with: &[String]) {
+        let to = Pos::new(last, self.buffer.line(last).len());
+        self.edit(Pos::new(first, 0), to, &with.join("\n"), Kind::Other);
+    }
+
+    /// `p`, or the nearest character boundary before it on its line.
+    fn char_boundary(&self, p: Pos) -> Pos {
+        let line = self.buffer.line(p.line);
+        let mut col = p.col.min(line.len());
+        while !line.is_char_boundary(col) {
+            col -= 1;
+        }
+        Pos::new(p.line, col)
     }
 
     /// Writes the lines back with these endings (a change to save).
@@ -1322,6 +1527,8 @@ impl Doc {
         match key {
             // Ctrl+Page Up/Down are the program's (the tab before, the tab after).
             sym::PAGE_UP | sym::PAGE_DOWN if m.ctrl => e.used = false,
+            // Alt+Up/Down are the program's (Edit moves lines with them).
+            sym::UP | sym::DOWN if m.alt && !command => e.used = false,
             sym::LEFT | sym::RIGHT | sym::UP | sym::DOWN | sym::HOME | sym::END | sym::PAGE_UP | sym::PAGE_DOWN => {
                 // Ctrl+Up/Down scroll by a line, the caret staying.
                 if m.ctrl && !m.shift && matches!(key, sym::UP | sym::DOWN) {
@@ -2606,6 +2813,107 @@ pub fn text_area<M>(doc: &TextDoc) -> Element<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(d: &mut Doc, line: usize, col: usize) {
+        d.set_selection(Pos::new(line, col), Pos::new(line, col));
+    }
+
+    /// Each line command is one step to undo and takes the selection with it.
+    #[test]
+    fn line_commands_move_copy_delete_join() {
+        let mut d = doc("a\nb\nc\n");
+        at(&mut d, 1, 1);
+        assert_eq!(d.line_command(LineCommand::MoveUp), 1);
+        assert_eq!(d.text(), "b\na\nc\n");
+        assert_eq!(d.caret(), Pos::new(0, 1), "the caret goes with its line");
+        assert_eq!(d.line_command(LineCommand::MoveUp), 0, "the first line goes no higher");
+        d.undo();
+        assert_eq!(d.text(), "a\nb\nc\n");
+        at(&mut d, 2, 0);
+        assert_eq!(d.line_command(LineCommand::MoveDown), 0, "not below the final line ending");
+        // Two lines selected move together.
+        d.set_selection(Pos::new(0, 0), Pos::new(1, 1));
+        d.line_command(LineCommand::MoveDown);
+        assert_eq!(d.text(), "c\na\nb\n");
+        assert_eq!(d.selection(), (Pos::new(1, 0), Pos::new(2, 1)));
+
+        let mut d = doc("one\ntwo");
+        at(&mut d, 0, 2);
+        d.line_command(LineCommand::Duplicate);
+        assert_eq!(d.text(), "one\none\ntwo");
+        assert_eq!(d.caret(), Pos::new(1, 2), "on the copy");
+        at(&mut d, 0, 0);
+        d.line_command(LineCommand::Delete);
+        d.line_command(LineCommand::Delete);
+        assert_eq!(d.text(), "two");
+        d.line_command(LineCommand::Delete);
+        assert_eq!(d.text(), "", "the last line empties the text");
+        d.undo();
+        assert_eq!(d.text(), "two");
+        // The last line of several goes with the ending before it.
+        let mut d = doc("x\ny");
+        at(&mut d, 1, 0);
+        d.line_command(LineCommand::Delete);
+        assert_eq!(d.text(), "x");
+
+        let mut d = doc("  let a =  \n      1 +\n  2;");
+        at(&mut d, 0, 0);
+        assert_eq!(d.line_command(LineCommand::Join), 1);
+        assert_eq!(d.text(), "  let a = 1 +\n  2;");
+        assert_eq!(d.caret(), Pos::new(0, 9), "where they met");
+        d.select_all();
+        d.line_command(LineCommand::Join);
+        assert_eq!(d.text(), "  let a = 1 + 2;");
+        let mut d = doc("end");
+        assert_eq!(d.line_command(LineCommand::Join), 0, "nothing below to join");
+        let mut d = doc("a\nb\n");
+        at(&mut d, 1, 0);
+        assert_eq!(d.line_command(LineCommand::Join), 0, "the final line ending stays");
+        assert_eq!(d.text(), "a\nb\n");
+    }
+
+    /// Sort, Remove duplicates and Trim take the whole document with nothing
+    /// selected, never the empty line after the final ending.
+    #[test]
+    fn line_commands_sort_dedupe_trim() {
+        let mut d = doc("file10\nFile2\nfile2\nb\n");
+        assert_eq!(d.line_command(LineCommand::Sort), 2, "two lines in new places");
+        assert_eq!(d.text(), "b\nFile2\nfile2\nfile10\n");
+        assert_eq!(d.line_command(LineCommand::Sort), 0, "sorted already");
+        d.undo();
+        assert_eq!(d.text(), "file10\nFile2\nfile2\nb\n");
+
+        let mut d = doc("a\nb\na\nc\nb\n");
+        assert_eq!(d.line_command(LineCommand::RemoveDuplicates), 2);
+        assert_eq!(d.text(), "a\nb\nc\n");
+        // A selection: only its lines.
+        let mut d = doc("b\na\nz\ny");
+        d.set_selection(Pos::new(2, 0), Pos::new(3, 1));
+        d.line_command(LineCommand::Sort);
+        assert_eq!(d.text(), "b\na\ny\nz");
+
+        let mut d = doc("a  \nb\t\n c \n");
+        at(&mut d, 0, 3);
+        assert_eq!(d.line_command(LineCommand::TrimTrailing), 3, "the whole document: no selection");
+        assert_eq!(d.text(), "a\nb\n c\n");
+        assert_eq!(d.caret(), Pos::new(0, 1), "the caret kept within its line");
+
+        let mut ro = Doc::new(Buffer::from_text("b\na"), AreaOptions { editable: false, ..AreaOptions::default() });
+        assert_eq!(ro.line_command(LineCommand::Sort), 0, "read-only");
+        assert_eq!(ro.text(), "b\na");
+    }
+
+    #[test]
+    fn natural_order() {
+        let mut v = vec!["img12", "img2", "Img2", "img02", "a", "", "img1b", "zz"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["", "a", "img1b", "Img2", "img02", "img2", "img12", "zz"]);
+        // Every order of the same lines sorts the same.
+        let mut w = v.clone();
+        w.reverse();
+        w.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, w);
+    }
 
     /// Brackets pair past those in strings; Return indents after a
     /// block's opening and puts a closing brace on its own line.
