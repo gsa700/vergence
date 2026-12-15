@@ -2875,6 +2875,35 @@ fn fail(e: String) -> ! {
 
 /// A fingerprint of the scriptlet groups (FNV-1a over their sites and calls):
 /// whether they changed, not a guard against anyone.
+/// This program's file as it was at start, to tell when an install puts
+/// another in its place.
+struct OwnFile {
+    path: Option<std::path::PathBuf>,
+    id: Option<(u64, u64, i64)>,
+}
+
+impl OwnFile {
+    fn now() -> OwnFile {
+        let path = std::env::current_exe().ok();
+        let id = path.as_deref().and_then(OwnFile::id_of);
+        OwnFile { path, id }
+    }
+
+    fn id_of(p: &std::path::Path) -> Option<(u64, u64, i64)> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino(), m.mtime()))
+    }
+
+    /// Whether another file is at our path now (one removed and not put back
+    /// is not: nothing new to hand over to).
+    fn replaced(&self) -> bool {
+        match (&self.path, self.id) {
+            (Some(p), Some(id)) => OwnFile::id_of(p).is_some_and(|now| now != id),
+            _ => false,
+        }
+    }
+}
+
 fn scriptlets_digest(groups: &[vergence_filter::scriptlet::Group]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |s: &str| {
@@ -3289,22 +3318,35 @@ fn main() {
     // Gone a while after the last view and program.
     {
         let service = service.clone();
+        let program = OwnFile::now();
+        let (mut outdated, mut ticks, mut last_held) = (false, 0u32, (0, 0, 0, false, 0, 0));
         vergence_web::every(
             1000,
             Box::new(move || {
                 let mut s = service.borrow_mut();
-                if !s.programs.is_empty()
-                    || !s.views.is_empty()
-                    || !s.downloads.is_empty()
-                    || s.guard.busy
-                    || !s.leaving.is_empty()
-                    || !s.checks.is_empty()
-                {
+                // An install replaced our program: once nothing is open the
+                // next program starts the new one, without the linger.
+                if !outdated && ticks.is_multiple_of(5) && program.replaced() {
+                    outdated = true;
+                    vergence_web::debug("this program was replaced (an install): ending once nothing is open");
+                }
+                ticks = ticks.wrapping_add(1);
+                let held =
+                    (s.programs.len(), s.views.len(), s.downloads.len(), s.guard.busy, s.leaving.len(), s.checks.len());
+                if held != (0, 0, 0, false, 0, 0) {
+                    if held != last_held {
+                        vergence_web::debug(&format!(
+                            "held by {} programs, {} views, {} downloads, refresh {}, {} leaving, {} checks",
+                            held.0, held.1, held.2, held.3, held.4, held.5
+                        ));
+                        last_held = held;
+                    }
                     s.idle_since = None;
                     return true;
                 }
+                last_held = held;
                 let since = *s.idle_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= linger {
+                if outdated || since.elapsed() >= linger {
                     vergence_web::quit();
                     return false;
                 }
