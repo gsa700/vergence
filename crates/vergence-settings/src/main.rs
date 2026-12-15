@@ -95,7 +95,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use vergence_protocol::bus::{ClientMsg, InputInfo, InputKind, OutputInfo, ServerMsg, Topic};
+use vergence_protocol::bus::{ClientMsg, HoldInfo, InputInfo, InputKind, OutputInfo, ServerMsg, Topic};
 use vergence_render::text;
 use vergence_scene::{Color, Image, Point, Rect, Scene};
 use vergence_text::Fonts;
@@ -319,6 +319,8 @@ enum Message {
     Outputs(Vec<OutputInfo>, String),
     /// The input devices present and the kinds seen (bus `inputs`).
     Inputs(Vec<InputInfo>, Vec<InputKind>),
+    /// What keeps the screens on or the machine awake now (bus `holds`).
+    Holds(Vec<HoldInfo>),
     /// A touch panel (by its name) put on a screen (by id; None: the primary).
     PanelScreen(String, Option<String>),
     Size(f32),
@@ -466,6 +468,8 @@ struct App {
     /// The input devices present, and the kinds the machine has had (bus `inputs`).
     inputs: Vec<InputInfo>,
     inputs_seen: Vec<InputKind>,
+    /// What keeps the screens on or the machine awake (bus `holds`).
+    holds: Vec<HoldInfo>,
     setup: String,
     size: f32,
     scale: f32,
@@ -611,6 +615,7 @@ impl App {
             about_copied: false,
             inputs: Vec::new(),
             inputs_seen: Vec::new(),
+            holds: Vec::new(),
             setup: String::new(),
             scale: 1.0,
             scale_drag: None,
@@ -985,6 +990,7 @@ impl App {
                     self.open(p);
                 }
             }
+            Message::Holds(holds) => self.holds = holds,
             Message::Inputs(devices, seen) => {
                 self.inputs = devices;
                 self.inputs_seen = seen;
@@ -1466,11 +1472,16 @@ fn bus_outputs(mail: Mail) {
         }
         // The input devices (protocol v7): which input pages to show.
         let _ = bus.request(|serial| ClientMsg::Subscribe { serial, topic: Topic::Inputs });
+        // What keeps the screens on (bus v71), for the Energy page.
+        if bus.speaks(vergence_protocol::window::HOLDS) {
+            let _ = bus.request(|serial| ClientMsg::Subscribe { serial, topic: Topic::Holds });
+        }
         // The bus going away ends this; nothing reconnects in a loop.
         while let Ok(m) = bus.next_event() {
             let sent = match m {
                 ServerMsg::Outputs { outputs, setup, .. } => mail.send(Message::Outputs(outputs, setup)),
                 ServerMsg::Inputs { devices, seen, .. } => mail.send(Message::Inputs(devices, seen)),
+                ServerMsg::Holds { holds, .. } => mail.send(Message::Holds(holds)),
                 _ => true,
             };
             if !sent {

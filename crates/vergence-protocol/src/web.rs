@@ -87,6 +87,9 @@
 //! Version 23: a program is told when a view's new page has drawn its first
 //! frame (till then the view shows the page before it); and a trail is
 //! resumed at any of its pages, the pages that led there behind it for Back.
+//! Version 25 (screen hold milestone 1): a program is told when a view's
+//! page starts or stops playing a video that is watched, or sound that is
+//! heard (`WebEvent::Media`), to keep the screens or the machine awake.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -103,7 +106,7 @@ use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 pub const SELECTED_MAX: usize = 1000;
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 24;
+pub const VERSION: u32 = 25;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -1070,6 +1073,12 @@ pub enum WebEvent {
     /// to zoom with. `x`, `y`: its center in the view's points; `scale`: the
     /// fingers' spread against the start (as [`crate::window::WinEvent::Gesture`]).
     Pinch { view: u32, x: f64, y: f64, scale: f64, phase: crate::window::GesturePhase },
+    /// What the page plays changed (version 25), in any of its frames: a
+    /// video that is watched (playing with its sound on, big enough to be
+    /// the thing looked at: a muted loop behind a page's heading is not), and
+    /// sound that is heard (playing and not muted; [`WebEvent::Playing`]'s
+    /// `audio` counts a muted video too).
+    Media { view: u32, video: bool, sound: bool },
 }
 
 impl WebEvent {
@@ -1090,6 +1099,7 @@ impl WebEvent {
             | WebEvent::Picture { .. } => 22,
             WebEvent::Painted { .. } => 23,
             WebEvent::Pinch { .. } => 24,
+            WebEvent::Media { .. } => 25,
             _ => OLDEST,
         }
     }
@@ -1254,6 +1264,7 @@ mod op {
     pub const PICTURE: u16 = 148;
     pub const PAINTED: u16 = 149;
     pub const PINCH: u16 = 150;
+    pub const MEDIA: u16 = 151;
 }
 
 impl WebRequest {
@@ -1830,6 +1841,11 @@ impl WebEvent {
             }
             WebEvent::KeysIn { view } => view_only(op::KEYS_IN, *view),
             WebEvent::Painted { view } => view_only(op::PAINTED, *view),
+            WebEvent::Media { view, video, sound } => {
+                let mut e = Encoder::frame(op::MEDIA);
+                e.u32(*view).bool(*video).bool(*sound);
+                e
+            }
             WebEvent::Pinch { view, x, y, scale, phase } => {
                 use crate::window::GesturePhase as P;
                 let phase = match phase {
@@ -2240,6 +2256,7 @@ impl WebEvent {
                 WebEvent::Pinch { view, x, y, scale, phase }
             }
             op::OVER_MEMORY => WebEvent::OverMemory { view: d.u32()? },
+            op::MEDIA => WebEvent::Media { view: d.u32()?, video: d.bool()?, sound: d.bool()? },
             op::SAVED_STATE => WebEvent::SavedState { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
             op::PICTURE => WebEvent::Picture { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
             op::MEMORY => WebEvent::Memory { used: d.u64()?, budget: d.u64()?, short: d.bool()?, pages: d.u32()? },
@@ -2328,7 +2345,8 @@ impl WebEvent {
             | WebEvent::SavedState { view, .. }
             | WebEvent::Picture { view, .. }
             | WebEvent::Painted { view }
-            | WebEvent::Pinch { view, .. } => Some(*view),
+            | WebEvent::Pinch { view, .. }
+            | WebEvent::Media { view, .. } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -2846,6 +2864,8 @@ mod tests {
             WebEvent::HistoryCleared,
             WebEvent::KeysIn { view: 1 },
             WebEvent::Pinch { view: 1, x: 300.5, y: 200.0, scale: 1.25, phase: crate::window::GesturePhase::Update },
+            WebEvent::Media { view: 1, video: true, sound: true },
+            WebEvent::Media { view: 1, video: false, sound: true },
             WebEvent::OverMemory { view: 1 },
             WebEvent::SavedState { view: 1, part: vec![9; 70], more: true },
             WebEvent::Picture { view: 1, part: vec![0x89, b'P', b'N', b'G'], more: false },

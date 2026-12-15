@@ -71,6 +71,7 @@ mod gestures;
 mod gpus;
 mod greeter;
 mod grid;
+mod inhibit;
 mod input;
 mod inputs;
 mod keys;

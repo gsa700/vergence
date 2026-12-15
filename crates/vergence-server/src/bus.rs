@@ -484,6 +484,10 @@ impl Server {
                         let m = self.bus_drives();
                         self.bus_send(id, m);
                     }
+                    Topic::Holds => {
+                        let m = self.bus_holds();
+                        self.bus_send(id, m);
+                    }
                 }
             }
             ClientMsg::Unsubscribe { serial, topic } => {
@@ -804,6 +808,7 @@ impl Server {
         }
         // Its native windows go with it (native.rs), and its tiles (tiles.rs).
         self.native_forget(id);
+        self.holds_changed();
         self.latency.client_gone(id);
         self.tiles_forget(id);
         self.agents_forget(id);

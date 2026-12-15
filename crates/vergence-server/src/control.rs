@@ -741,7 +741,8 @@ impl Server {
                 }
             }
             // The monitors off now, as after the idle time (energy.rs), or woken
-            // as by input: `energy screens-off`, `energy wake` (the tests).
+            // as by input: `energy screens-off`, `energy wake` (the tests);
+            // `energy holds`: what keeps the screens on or the machine awake.
             "energy" => match args.first().copied() {
                 Some("screens-off") => {
                     if !self.energy.screens_off {
@@ -754,6 +755,10 @@ impl Server {
                 Some("wake") => {
                     self.energy_activity();
                     "awake".into()
+                }
+                Some("holds") => {
+                    let lines = self.energy.holds.describe();
+                    if lines.is_empty() { "no holds".into() } else { lines.join("\n") }
                 }
                 _ => format!("energy: screens {}", if self.energy.screens_off { "off" } else { "on" }),
             },

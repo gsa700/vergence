@@ -156,6 +156,8 @@ struct Win<'a> {
     /// the window is open is sent again (the terminal's frosted glass
     /// follows its opacity; frost milestone 1).
     style: Option<crate::Style>,
+    /// The hold last told the server (WinRequest::Hold).
+    held: (crate::Hold, String),
 }
 
 /// The connection and what a program's windows share.
@@ -386,6 +388,7 @@ impl<'a> Win<'a> {
             tint: None,
             wallpaper: None,
             style: None,
+            held: (crate::Hold::None, String::new()),
         }
     }
 }
@@ -536,6 +539,20 @@ impl<'a> Native<'a> {
                 Command::GroundClicked => self.send(WinRequest::GroundClicked { window: id })?,
                 Command::Minimize => self.send(WinRequest::Minimize { window: id })?,
                 Command::Fullscreen(on) => self.send(WinRequest::Fullscreen { window: id, on })?,
+                Command::Hold(hold, why) => {
+                    let why = if hold == crate::Hold::None { String::new() } else { why };
+                    if self.windows[i].held != (hold, why.clone())
+                        && self.client.speaks(vergence_protocol::window::HOLDS)
+                    {
+                        self.windows[i].held = (hold, why.clone());
+                        let kind = match hold {
+                            crate::Hold::None => vergence_protocol::window::HOLD_NONE,
+                            crate::Hold::Machine => vergence_protocol::window::HOLD_MACHINE,
+                            crate::Hold::Screens => vergence_protocol::window::HOLD_SCREENS,
+                        };
+                        self.send(WinRequest::Hold { window: id, kind, why })?;
+                    }
+                }
                 Command::Copy(text) => {
                     self.send(WinRequest::Copy {
                         input_serial: self.input_serial,

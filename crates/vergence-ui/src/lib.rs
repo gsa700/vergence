@@ -561,6 +561,21 @@ enum Command {
     RevokeAgent(u64, String),
     CaptureKeys(bool),
     Fullscreen(bool),
+    /// Keep the screens on or the machine awake (bus v71).
+    Hold(Hold, String),
+}
+
+/// What a window keeps from going idle while it plays ([`Window::hold`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Hold {
+    /// Nothing: the idle clock counts input only.
+    #[default]
+    None,
+    /// The machine awake (sound playing); the screens may still go off and lock.
+    Machine,
+    /// The screens on and unlocked, and the machine awake (a video playing
+    /// where it can be seen).
+    Screens,
 }
 /// Whether the server tells this program when the settings files are written
 /// ([`App::desktop_changed`], bus v64): true once the native road is taken
@@ -625,6 +640,15 @@ impl Window {
     /// person gives the keyboard back (Ctrl+Alt). The native road only.
     pub fn capture_keys(&mut self, on: bool) {
         self.commands.push(Command::CaptureKeys(on));
+    }
+
+    /// Keeps the screens on, or only the machine awake, while this window
+    /// plays something watched or listened to without touching anything;
+    /// `Hold::None` lets go. `why` in words ("playing a video") for Settings >
+    /// Energy. Sent only when it changes; it ends with the window. The native
+    /// road with a server that has holds (bus v71) only: elsewhere nothing.
+    pub fn hold(&mut self, hold: Hold, why: &str) {
+        self.commands.push(Command::Hold(hold, why.to_string()));
     }
 
     /// The picture has changed: draw a frame.

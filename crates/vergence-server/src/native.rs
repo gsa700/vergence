@@ -1059,6 +1059,7 @@ impl Server {
                     self.native_drop(&w);
                     self.forget_window(&w);
                 }
+                self.holds_changed();
                 self.acts_fail(client, Some(window));
             }
             WinRequest::Title { window, title } => {
@@ -1223,6 +1224,20 @@ impl Server {
             // The dock asks for attention for it (bus v58), unless it has the keyboard.
             WinRequest::Answers { window, from, through, moving } => {
                 self.latency.answers(client, window, from, through, moving)
+            }
+            // Keep the screens on or the machine awake (bus v71, energy.rs).
+            WinRequest::Hold { window, kind, why } => {
+                if !self.natives.contains_key(&(client, window)) {
+                    return;
+                }
+                let who = crate::energy::Holder::Window { client, window };
+                let hold = (kind != vergence_protocol::window::HOLD_NONE).then(|| crate::energy::Hold {
+                    screens: kind == vergence_protocol::window::HOLD_SCREENS,
+                    app: self.app_shown_name(&self.bus_app_id(client)),
+                    why,
+                });
+                self.energy.holds.set(who, hold);
+                self.holds_changed();
             }
             WinRequest::Attention { window } => {
                 if let Some(w) = self.natives.get(&(client, window)).cloned()

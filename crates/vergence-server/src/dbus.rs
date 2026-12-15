@@ -470,6 +470,19 @@ impl Server {
                     if m.kind == METHOD_CALL {
                         if m.path.as_deref() == Some(NOTIFY_PATH) {
                             self.dbus_notifications(id, &m);
+                        } else if m.path.as_deref().is_some_and(|p| crate::inhibit::SCREENSAVER_PATHS.contains(&p))
+                            && dest != PORTAL_NAME
+                        {
+                            let (unique, program) = self
+                                .dbus
+                                .conns
+                                .get(&id)
+                                .map(|c| (c.unique.clone().unwrap_or_default(), c.program.clone()))
+                                .unwrap_or_default();
+                            let reply = self.dbus_screensaver(&unique, &program, &m);
+                            if m.flags & NO_REPLY_EXPECTED == 0 {
+                                self.dbus_reply(id, reply);
+                            }
                         } else if m.path.as_deref() == Some(NOWPLAYING_PATH) {
                             self.dbus_nowplaying(id, &m);
                         } else {
@@ -555,7 +568,12 @@ impl Server {
     /// The connection that owns `name` (unique or well-known); EDGE for the
     /// services the edge provides itself.
     fn dbus_owner(&self, name: &str) -> Option<u32> {
-        if name == PORTAL_NAME || name == NOTIFY_NAME || name == NOWPLAYING_NAME || name == EDGE_UNIQUE {
+        if name == PORTAL_NAME
+            || name == NOTIFY_NAME
+            || name == NOWPLAYING_NAME
+            || name == crate::inhibit::SCREENSAVER_NAME
+            || name == EDGE_UNIQUE
+        {
             return Some(EDGE);
         }
         if let Some(n) = name.strip_prefix(":1.") {
@@ -575,7 +593,13 @@ impl Server {
     /// Every name connection `id` owns, its unique name first.
     fn dbus_names_of(&self, id: u32) -> Vec<String> {
         if id == EDGE {
-            return vec![EDGE_UNIQUE.into(), PORTAL_NAME.into(), NOTIFY_NAME.into(), NOWPLAYING_NAME.into()];
+            return vec![
+                EDGE_UNIQUE.into(),
+                PORTAL_NAME.into(),
+                NOTIFY_NAME.into(),
+                NOWPLAYING_NAME.into(),
+                crate::inhibit::SCREENSAVER_NAME.into(),
+            ];
         }
         let mut out = vec![self.dbus_unique(id)];
         out.extend(
@@ -737,6 +761,7 @@ impl Server {
                     PORTAL_NAME.to_string(),
                     NOTIFY_NAME.to_string(),
                     NOWPLAYING_NAME.to_string(),
+                    crate::inhibit::SCREENSAVER_NAME.to_string(),
                 ];
                 names.extend(self.dbus.conns.values().filter_map(|c| c.unique.clone()));
                 names.extend(self.dbus.names.keys().cloned());
@@ -838,6 +863,7 @@ impl Server {
             || name == PORTAL_NAME
             || name == NOTIFY_NAME
             || name == NOWPLAYING_NAME
+            || name == crate::inhibit::SCREENSAVER_NAME
             || !vergence_dbus::valid_bus_name(name)
         {
             return Err(format!("{name} can't be requested"));
@@ -974,6 +1000,7 @@ impl Server {
             self.loop_handle.remove(t);
         }
         if let Some(u) = unique {
+            self.inhibit_forget(&u);
             self.dbus_owner_changed(&u, &u, "");
             tracing::info!("dbus: {program} {u} left");
         }
@@ -1031,7 +1058,10 @@ impl Server {
             (crate::portal::REQUEST, "Close")
                 if m.path.as_deref().is_some_and(|p| p.starts_with(crate::portal::REQUEST_PREFIX)) =>
             {
-                self.portal_close(m.path.as_deref().unwrap_or_default());
+                let handle = m.path.as_deref().unwrap_or_default();
+                if !self.inhibit_close(handle) {
+                    self.portal_close(handle);
+                }
                 ok(&[])
             }
             // A screen sharing Session object (screencast.rs): the program ends it.
@@ -1048,6 +1078,18 @@ impl Server {
                 if s(0).as_deref() == Some(crate::portal_realtime::REALTIME) =>
             {
                 return self.portal_realtime(id, m);
+            }
+            (crate::inhibit::PORTAL_INHIBIT, "Inhibit") => {
+                let (unique, program) = self
+                    .dbus
+                    .conns
+                    .get(&id)
+                    .map(|c| (c.unique.clone().unwrap_or_default(), c.program.clone()))
+                    .unwrap_or_default();
+                match self.portal_inhibit(&unique, &program, &args) {
+                    Ok(handle) => ok(&[Value::Path(handle)]),
+                    Err(e) => err(E_INVALID_ARGS, &e),
+                }
             }
             (crate::portal::FILE_CHOOSER, "OpenFile" | "SaveFile" | "SaveFiles") => {
                 let unique = self.dbus.conns.get(&id).and_then(|c| c.unique.clone()).unwrap_or_default();
@@ -1133,6 +1175,9 @@ impl Server {
                 (Some(PORTAL_SETTINGS), Some("version")) => ok(&[Value::Variant(Box::new(Value::U32(2)))]),
                 (Some(crate::portal::FILE_CHOOSER), Some("version")) => ok(&[Value::Variant(Box::new(Value::U32(3)))]),
                 (Some(crate::portal::OPEN_URI), Some("version")) => ok(&[Value::Variant(Box::new(Value::U32(3)))]),
+                (Some(crate::inhibit::PORTAL_INHIBIT), Some("version")) => {
+                    ok(&[Value::Variant(Box::new(Value::U32(3)))])
+                }
                 (Some(crate::portal_shot::SCREENSHOT), Some("version")) => {
                     ok(&[Value::Variant(Box::new(Value::U32(2)))])
                 }
@@ -1146,7 +1191,9 @@ impl Server {
             },
             ("org.freedesktop.DBus.Properties", "GetAll") => match s(0).as_deref() {
                 Some(PORTAL_SETTINGS) => ok(&[Value::Array("{sv}".into(), vec![entry("version", Value::U32(2))])]),
-                Some(crate::portal::FILE_CHOOSER) | Some(crate::portal::OPEN_URI) => {
+                Some(crate::portal::FILE_CHOOSER)
+                | Some(crate::portal::OPEN_URI)
+                | Some(crate::inhibit::PORTAL_INHIBIT) => {
                     ok(&[Value::Array("{sv}".into(), vec![entry("version", Value::U32(3))])])
                 }
                 Some(crate::portal_shot::SCREENSHOT) => {
@@ -1384,6 +1431,10 @@ const EMPTY_INTROSPECTION: &str = "<node/>";
 
 const PORTAL_INTROSPECTION: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
 <node>
+  <interface name="org.freedesktop.portal.Inhibit">
+    <method name="Inhibit"><arg type="s" name="window" direction="in"/><arg type="u" name="flags" direction="in"/><arg type="a{sv}" name="options" direction="in"/><arg type="o" name="handle" direction="out"/></method>
+    <property name="version" type="u" access="read"/>
+  </interface>
   <interface name="org.freedesktop.portal.Settings">
     <method name="ReadAll"><arg type="as" name="namespaces" direction="in"/><arg type="a{sa{sv}}" name="value" direction="out"/></method>
     <method name="Read"><arg type="s" name="namespace" direction="in"/><arg type="s" name="key" direction="in"/><arg type="v" name="value" direction="out"/></method>

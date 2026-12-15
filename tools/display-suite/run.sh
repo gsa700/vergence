@@ -37,6 +37,8 @@ CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$R
 # A program sharing the screen through the portal, and a PipeWire video
 # reader (146-screencast).
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-dbus --example portal-cast || exit 2
+# Holds over D-Bus, as other desktops' programs ask (199-screen-hold).
+CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-dbus --example hold || exit 2
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-screencast --example pw-watch || exit 2
 # Every program of the workspace, not a list: a headless session runs
 # programs from here first on its PATH, and one left out stays as old as its
