@@ -193,7 +193,15 @@ fn wait(r: usize) {
     }
 }
 
-fn hang_forever() -> ! {
+/// Never returns. Says first, on standard error, which call it holds and
+/// where the program made it (a backtrace): which of an app's calls reach a
+/// silent mount is what a scenario wants to know.
+fn hang_forever(call: &str) -> ! {
+    eprintln!(
+        "vergence-faults: holding {call} on thread {:?}, from:\n{}",
+        std::thread::current().name().unwrap_or("(unnamed)"),
+        std::backtrace::Backtrace::force_capture()
+    );
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
@@ -232,7 +240,7 @@ fn before_open(rule: Option<usize>) -> Option<c_int> {
     let r = rule?;
     let e = &rules()[r].effects;
     if e.hang {
-        hang_forever();
+        hang_forever("open");
     }
     wait(r);
     if gone(r) {
@@ -322,7 +330,7 @@ pub unsafe extern "C" fn opendir(path: *const c_char) -> *mut c_void {
     if let Some(r) = rule_of_path(path) {
         let e = &rules()[r].effects;
         if e.hang {
-            hang_forever();
+            hang_forever("opendir");
         }
         wait(r);
         if gone(r) {
@@ -485,7 +493,7 @@ pub unsafe extern "C" fn fdatasync(fd: c_int) -> c_int {
 fn before_space(path: *const c_char) -> Option<c_int> {
     let r = rule_of_path(path)?;
     if rules()[r].effects.hang {
-        hang_forever();
+        hang_forever("statfs or statvfs");
     }
     wait(r);
     gone(r).then(|| fail(ENOENT))

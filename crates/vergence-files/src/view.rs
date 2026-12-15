@@ -394,10 +394,23 @@ impl Viewer {
             }),
         };
         let mut body: Vec<Element<Msg>> = Vec::new();
+        // A folder still being read (APP-29): said, and after a while said to
+        // be not answering, never shown as empty meanwhile.
+        if let Some(waited) = tab.reading() {
+            let words = if waited >= crate::tab::SLOW_NOTE {
+                format!(
+                    "{} is not answering. The disk or network it is on may be slow or gone; still waiting.",
+                    tab.name()
+                )
+            } else {
+                format!("Reading {}…", tab.name())
+            };
+            body.push(panel(label(words).size(12.0).dim().wrap().width(Length::FILL)).padding(12.0));
+        }
         if let Some(p) = &tab.problem {
             body.push(label(p.clone()).size(12.0).wrap().width(Length::FILL));
         }
-        if visible.is_empty() && tab.problem.is_none() {
+        if visible.is_empty() && tab.problem.is_none() && tab.reading().is_none() {
             let why = if self.search.is_some() && !self.search_done {
                 "Searching…"
             } else if self.search.is_some() {
