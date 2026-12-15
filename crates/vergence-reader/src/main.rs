@@ -33,6 +33,7 @@ mod pdf;
 mod settings;
 mod sidebar;
 mod tab;
+mod times;
 mod tool;
 mod update;
 mod view;
@@ -540,6 +541,7 @@ impl Program for Viewer {
 }
 
 fn main() {
+    times::start();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("vergence-reader {}", env!("CARGO_PKG_VERSION"));
