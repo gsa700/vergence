@@ -26,6 +26,11 @@ pub(crate) const KEEP_AFTER: std::time::Duration = std::time::Duration::from_sec
 impl Viewer {
     pub(crate) fn on_woken(&mut self, window: &mut Window) -> bool {
         let mut changed = false;
+        // A folder read apart has answered, or has been waited for long
+        // enough to say so (tab.rs: Tab::read).
+        for t in &mut self.tabs {
+            changed |= t.collect() || t.reading().is_some_and(|d| d >= crate::tab::SLOW_NOTE);
+        }
         // The preview's keys (the arrows, Enter) as if pressed here; closed, let go of.
         if let Some(l) = self.peek.clone() {
             let keys = std::mem::take(&mut l.borrow_mut().keys);
@@ -184,7 +189,17 @@ impl Viewer {
             return;
         }
         self.watch = None;
-        self.watch = self.waker.clone().and_then(|w| vergence_ui::watch::Watch::start(&dirs, move || w.wake()));
+        // Started apart, within READ_WAIT (APP-29): starting asks each folder's
+        // disk what it is (statfs), and a mount that never answers would hold
+        // the window. Not started in time: the folders are looked at on the
+        // timer instead, as on a network mount.
+        self.watch = self.waker.clone().and_then(|w| {
+            let wanted = dirs.clone();
+            crate::tab::within(crate::tab::READ_WAIT, move || {
+                vergence_ui::watch::Watch::start(&wanted, move || w.wake())
+            })
+            .flatten()
+        });
         self.watched = dirs;
         if self.watch.is_none() && !self.watched.is_empty() {
             window.wake_after(WATCH_TIMER, WATCH_EVERY);
@@ -252,8 +267,12 @@ impl Viewer {
             if t.dir().is_none_or(off) {
                 continue;
             }
-            let now = t.dir().and_then(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok());
-            if now != t.stamp {
+            // Asked within READ_WAIT: a disk that does not answer is taken as
+            // unchanged, and one whose read has not come back is not asked
+            // again (each ask that hangs would hold a thread).
+            if t.reading().is_none()
+                && t.dir().map(crate::tab::stamp_within).is_some_and(|n| n.is_some_and(|n| n != t.stamp))
+            {
                 t.read();
                 changed = true;
             }
