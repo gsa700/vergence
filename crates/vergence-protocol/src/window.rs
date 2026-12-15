@@ -1120,19 +1120,7 @@ pub fn fit_menu(lines: Vec<MenuLine>) -> Vec<MenuLine> {
 }
 
 fn fit_menu_at(lines: Vec<MenuLine>, nested: bool) -> Vec<MenuLine> {
-    fn text(t: &str) -> String {
-        use crate::commands::MAX_LABEL;
-        let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        let t = t.trim();
-        if t.len() <= MAX_LABEL {
-            return t.to_string();
-        }
-        let mut end = MAX_LABEL - '…'.len_utf8();
-        while !t.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}…", t[..end].trim_end())
-    }
+    use crate::commands::fit_text as text;
     let mut out = Vec::with_capacity(lines.len().min(MAX_MENU_LINES));
     for l in lines {
         if out.len() == MAX_MENU_LINES {
@@ -3494,6 +3482,37 @@ mod tests {
         assert_eq!(sub.len(), MAX_MENU_LINES);
         assert_eq!(lines[3], MenuLine::Sub { label: "Out".into(), lines: vec![MenuLine::item(4, "kept", "")] });
         assert_eq!(decode(many).len(), MAX_MENU_LINES);
+    }
+
+    #[test]
+    fn any_commands_fitted_are_accepted() {
+        use crate::commands::{Command, MAX_COMMANDS, MAX_LABEL, Role, fit_commands};
+        let decode = |commands: Vec<Command>| {
+            let req = WinRequest::Commands { window: 1, terminal: false, commands: fit_commands(commands) };
+            let (bytes, _) = req.encode().unwrap();
+            match WinRequest::decode(op::COMMANDS, &bytes[6..], &mut NoFds) {
+                Ok(WinRequest::Commands { commands, .. }) => commands,
+                other => panic!("refused: {other:?}"),
+            }
+        };
+        let long = format!("{}é tail", "x".repeat(MAX_LABEL - 2));
+        let path = format!("/home/someone/{}/notes.txt", "deep/".repeat(30));
+        let got = decode(vec![
+            Command::own(0, "File", "no id", ""),
+            Command::own(1, "File", "", ""),
+            Command::own(2, "File", "two\nlines\tand\u{7f}", ""),
+            Command::own(3, &long, &path, &long),
+            Command::own(3, "File", "the same id again", ""),
+            Command::role(4, Role::Copy),
+        ]);
+        assert_eq!(got.len(), 3, "no id, no label and the repeated id left out: {got:?}");
+        assert_eq!(got[0].label, "two lines and");
+        for t in [&got[1].menu, &got[1].label, &got[1].keys] {
+            assert!(t.len() <= MAX_LABEL && t.ends_with('…'), "cut: {t}");
+        }
+        assert_eq!(got[2].role, Role::Copy);
+        let many: Vec<Command> = (1..=MAX_COMMANDS as u32 + 9).map(|i| Command::own(i, "M", "x", "")).collect();
+        assert_eq!(decode(many).len(), MAX_COMMANDS);
     }
 
     #[test]
