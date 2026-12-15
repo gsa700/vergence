@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ready</title>
+<style>body{margin:0;background:#222}video{display:block;width:640px;height:360px}
+#loop{width:160px;height:90px}</style>
+<video id="v" src="clip.webm" loop playsinline></video>
+<video id="loop" src="clip.webm" loop muted autoplay playsinline></video>
+<script>
+// A click anywhere plays the big video with its sound, or pauses it; the
+// small one is a muted loop, as behind a page's heading.
+const v = document.getElementById('v');
+document.addEventListener('click', () => {
+  if (v.paused) { v.muted = false; v.play().then(() => document.title = 'playing', e => document.title = 'refused:' + e.name); }
+  else { v.pause(); document.title = 'paused'; }
+});
+</script>
