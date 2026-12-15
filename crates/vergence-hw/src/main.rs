@@ -241,6 +241,10 @@ struct Hardware {
     mem: Memory,
     mem_hist: VecDeque<f64>,
     fs: Vec<FileSystem>,
+    /// `df`'s answers, asked on a thread of their own (APP-29: a mount that
+    /// never answers holds `df`), and whether one is being asked.
+    fs_fresh: std::sync::Arc<std::sync::Mutex<Option<Vec<FileSystem>>>>,
+    fs_asking: std::sync::Arc<std::sync::atomic::AtomicBool>,
     io: Vec<DiskIo>,
     io_hist: (VecDeque<f64>, VecDeque<f64>),
     /// Interfaces: name, kind word, addresses, speed; their rates' history.
@@ -325,6 +329,8 @@ impl Hardware {
             mem: Memory::default(),
             mem_hist: VecDeque::new(),
             fs: Vec::new(),
+            fs_fresh: Default::default(),
+            fs_asking: Default::default(),
             io: Vec::new(),
             io_hist: (VecDeque::new(), VecDeque::new()),
             ifaces: Vec::new(),
@@ -419,9 +425,29 @@ impl Hardware {
         if self.page == Page::Graphics {
             self.gpu_info = self.gpus.iter().map(|g| vergence_sysinfo::gpu_details(&g.slot)).collect();
         }
-        // The slower ones every five seconds.
+        // The slower ones every five seconds; `df` on a thread of its own,
+        // one at a time, its answer taken at the next sample (a mount not
+        // answering: the last list kept). The first is waited for a moment,
+        // so the window opens with the disks' figures in it.
+        if self.tick.is_multiple_of(5) && !self.fs_asking.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let (fresh, asking) = (self.fs_fresh.clone(), self.fs_asking.clone());
+            std::thread::spawn(move || {
+                if let Some(fs) = vergence_sysinfo::file_systems() {
+                    *fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some(fs);
+                }
+                asking.store(false, std::sync::atomic::Ordering::SeqCst);
+            });
+            if self.tick == 0 {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+                while self.fs_asking.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+        if let Some(fs) = self.fs_fresh.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.fs = fs;
+        }
         if self.tick.is_multiple_of(5) {
-            self.fs = vergence_sysinfo::file_systems();
             self.gpus = vergence_power::gpus();
             self.power = vergence_power::power();
         }
