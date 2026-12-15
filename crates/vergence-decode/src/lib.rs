@@ -44,6 +44,7 @@ pub mod bmp;
 #[cfg(test)]
 mod fuzz;
 pub mod jpegturn;
+mod preview;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -156,19 +157,44 @@ impl Size {
     }
 }
 
+/// A JPEG's own smaller picture (its EXIF thumbnail or a camera's
+/// preview), shown while the whole one is decoded.
+pub struct Preview {
+    /// The whole picture's size, upright: where the preview is drawn.
+    pub width: u32,
+    pub height: u32,
+    /// The preview, upright, the whole picture's shape.
+    pub picture: Picture,
+}
+
+/// The largest of a JPEG's own smaller pictures of its shape, decoded in the
+/// helper (a few milliseconds where the whole may take half a second).
+/// Refused where the file has none, or is no JPEG.
+pub fn decode_preview(path: &Path) -> Result<Preview, Error> {
+    let out = run_on_file(path, &["--preview".to_string()])?;
+    let size = |at: usize| out.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+    match (size(0), size(4), out.get(8..).and_then(parse)) {
+        (Some(width), Some(height), Some(picture)) => Ok(Preview { width, height, picture }),
+        _ => Err(Error::Crashed("a garbled answer".into())),
+    }
+}
+
 fn decode_file_sized(path: &Path, size: Size) -> Result<Picture, Error> {
+    let args = match size {
+        Size::All => vec![],
+        Size::AtLeast(w, h) => vec![format!("--at-least={w}x{h}")],
+        Size::Within(w, h) => vec![format!("--within={w}x{h}")],
+    };
+    let out = run_on_file(path, &args)?;
+    parse(&out).ok_or_else(|| Error::Crashed("a garbled answer".into()))
+}
+
+/// The helper run with `args` over the file at `path`: its answer's bytes.
+fn run_on_file(path: &Path, args: &[String]) -> Result<Vec<u8>, Error> {
     let file = vergence_types::open_regular(path).map_err(Error::Io)?;
     let helper = helper().ok_or(Error::NoHelper)?;
     let mut cmd = std::process::Command::new(helper);
-    match size {
-        Size::All => {}
-        Size::AtLeast(w, h) => {
-            cmd.arg(format!("--at-least={w}x{h}"));
-        }
-        Size::Within(w, h) => {
-            cmd.arg(format!("--within={w}x{h}"));
-        }
-    }
+    cmd.args(args);
     let mut child = cmd
         .stdin(file)
         .stdout(std::process::Stdio::piped())
@@ -205,7 +231,7 @@ fn decode_file_sized(path: &Path, size: Size) -> Result<Picture, Error> {
         return Err(Error::Io(e));
     }
     match status.code() {
-        Some(0) => parse(&out).ok_or_else(|| Error::Crashed("a garbled answer".into())),
+        Some(0) => Ok(out),
         Some(1) => Err(Error::Refused(why.trim().to_string())),
         Some(c) => Err(Error::Crashed(format!("exit {c}: {}", why.trim()))),
         None => Err(Error::Crashed("killed (a limit, or a fault in the file)".into())),
@@ -493,6 +519,57 @@ pub fn own_fonts() -> Vec<Vec<u8>> {
 /// database being empty).
 pub fn decode_bytes_with(data: &[u8], at_least: Option<(u32, u32)>, fonts: &[Vec<u8>]) -> Result<Picture, String> {
     decode_bytes_sized(data, at_least.map_or(Size::All, |(w, h)| Size::AtLeast(w, h)), fonts)
+}
+
+/// What `--preview` answers: the whole picture's size, upright (two
+/// little-endian u32), then its largest own smaller picture of its shape,
+/// decoded as any picture is (the same limits) and turned as the whole is.
+fn preview_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
+    use image::ImageDecoder;
+    if vergence_types::of_bytes(data) != Some("image/jpeg") {
+        return Err("not a JPEG".into());
+    }
+    let decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 {
+        return Err("a JPEG of no size".into());
+    }
+    let shape = w as f64 / h as f64;
+    // A thumbnail of another shape (a 4:3 one with bars, for a 3:2 picture)
+    // is not the picture: drawn in its place it would show the bars.
+    // Sizes read from each one's header first: only the largest of the
+    // picture's shape, and no larger than it, is decoded (a made-up
+    // thumbnail may claim any size).
+    let fits = |pw: u32, ph: u32| {
+        pw > 0 && ph > 0 && pw <= w && ph <= h && ((pw as f64 / ph as f64) / shape - 1.0).abs() <= 0.03
+    };
+    let mut found: Vec<(&[u8], u32, u32)> = preview::embedded(data)
+        .into_iter()
+        .filter_map(|j| {
+            let (pw, ph) = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(j)).ok()?.dimensions();
+            fits(pw, ph).then_some((j, pw, ph))
+        })
+        .collect();
+    found.sort_by_key(|f| std::cmp::Reverse(f.1 as u64 * f.2 as u64));
+    let best = found
+        .into_iter()
+        .find_map(|(j, ..)| decode_bytes_sized(j, Size::All, &[]).ok().filter(|p| fits(p.width, p.height)))
+        .ok_or("no preview in the file")?;
+    let orientation = image::metadata::Orientation::from_exif(jpegturn::orientation(data).unwrap_or(1))
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let rgba = best.frames.into_iter().next().map(|f| f.rgba).ok_or("no preview in the file")?;
+    let img = image::RgbaImage::from_raw(best.width, best.height, rgba).ok_or("a damaged preview")?;
+    let mut img = image::DynamicImage::ImageRgba8(img);
+    img.apply_orientation(orientation);
+    let img = img.to_rgba8();
+    let (pw, ph) = img.dimensions();
+    // Turned a quarter (orientations 5-8), the whole is too.
+    let upright = if (pw >= ph) == (w >= h) { (w, h) } else { (h, w) };
+    let mut out = Vec::new();
+    out.extend(upright.0.to_le_bytes());
+    out.extend(upright.1.to_le_bytes());
+    out.extend(encode(&Picture { width: pw, height: ph, frames: vec![Frame { delay_ms: 0, rgba: img.into_raw() }] }));
+    Ok(out)
 }
 
 /// As [`decode_bytes_with`], sized as `size` says.
@@ -871,10 +948,14 @@ pub fn helper_main() -> std::process::ExitCode {
     let mut size = Size::All;
     // What else the helper does with what it reads: a JPEG turned by its
     // tag, or pixels made a JPEG.
-    let (mut turn, mut jpeg) = (None, None);
+    let (mut turn, mut jpeg, mut quick) = (None, None, false);
     for a in std::env::args().skip(1) {
         if a == "--check-confined" {
             return check_confined();
+        }
+        if a == "--preview" {
+            quick = true;
+            continue;
         }
         if let Some(n) = a.strip_prefix("--turn=") {
             match n.parse::<u8>() {
@@ -895,7 +976,7 @@ pub fn helper_main() -> std::process::ExitCode {
             (_, Some(b)) => (true, b),
             _ => {
                 eprintln!(
-                    "usage: vergence-decode [--at-least=WxH | --within=WxH] < picture | --turn=N < jpeg | --jpeg=QUALITY < pixels | --check-confined"
+                    "usage: vergence-decode [--at-least=WxH | --within=WxH] < picture | --preview < jpeg | --turn=N < jpeg | --jpeg=QUALITY < pixels | --check-confined"
                 );
                 return std::process::ExitCode::from(2);
             }
@@ -926,8 +1007,9 @@ pub fn helper_main() -> std::process::ExitCode {
         Vec::new()
     };
     limit_self();
-    if turn.is_some() || jpeg.is_some() {
+    if turn.is_some() || jpeg.is_some() || quick {
         let made = match (turn, jpeg) {
+            _ if quick => preview_bytes(&data),
             (Some(n), _) if vergence_types::of_bytes(&data) != Some("image/jpeg") => {
                 let _ = n;
                 Err("not a JPEG".to_string())
