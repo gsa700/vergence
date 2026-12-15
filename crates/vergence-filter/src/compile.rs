@@ -149,12 +149,18 @@ fn webkit_types(t: Types) -> Vec<(Vec<&'static str>, Option<&'static str>)> {
 /// Compiles lists into WebKit's content blockers, at most `max_rules` a
 /// filter ([`MAX_RULES`] is the usual).
 pub fn compile(lists: &[&List], max_rules: usize) -> Compiled {
+    compile_except(lists, max_rules, &HashSet::new())
+}
+
+/// [`compile`], less the filters (by their text) that `taken` names: those
+/// the address table holds ([`crate::table`]).
+pub fn compile_except(lists: &[&List], max_rules: usize, taken: &HashSet<String>) -> Compiled {
     let mut out = Compiled::default();
     let mut s = Sections::default();
     let bad: HashSet<&str> = lists.iter().flat_map(|l| l.badfilters.iter().map(String::as_str)).collect();
 
     for n in lists.iter().flat_map(|l| l.network.iter()) {
-        if bad.contains(n.text.as_str()) {
+        if bad.contains(n.text.as_str()) || taken.contains(&n.text) {
             continue;
         }
         if let Err(why) = network(&mut s, n) {

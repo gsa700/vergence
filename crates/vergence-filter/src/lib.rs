@@ -24,6 +24,7 @@ mod json;
 pub mod parse;
 mod pattern;
 pub mod scriptlet;
+pub mod table;
 
-pub use compile::{Compiled, compile};
+pub use compile::{Compiled, compile, compile_except};
 pub use parse::{Cosmetic, Domains, List, Network, PageException, PageKind, Party, Pattern, Types, parse, parse_with};
