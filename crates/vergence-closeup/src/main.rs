@@ -111,6 +111,9 @@ type Frames = Vec<(u32, Vec<Arc<Image>>)>;
 enum Loaded {
     /// Its size, its frames, and the file's time when it was read.
     Picture { width: u32, height: u32, frames: Frames, stamp: Option<SystemTime> },
+    /// The file's own smaller picture (a JPEG's), the whole one's size:
+    /// shown until the whole one comes.
+    Preview { width: u32, height: u32, frames: Frames },
     /// Why it cannot be shown here, and whether another app might.
     Problem { why: String, elsewhere: bool },
 }
@@ -324,8 +327,30 @@ impl SaveWay {
 
 enum Content {
     Loading,
-    Picture { width: u32, height: u32, frames: Frames },
-    Problem { why: String, elsewhere: bool },
+    /// The file's own smaller picture, drawn where the whole one will be and
+    /// at its size, until it comes: sharper then, never moved. The tools wait
+    /// for the whole one.
+    Preview {
+        width: u32,
+        height: u32,
+        frames: Frames,
+    },
+    Picture {
+        width: u32,
+        height: u32,
+        frames: Frames,
+    },
+    Problem {
+        why: String,
+        elsewhere: bool,
+    },
+}
+
+impl Content {
+    /// The whole picture not in yet.
+    fn waiting(&self) -> bool {
+        matches!(self, Content::Loading | Content::Preview { .. })
+    }
 }
 
 impl Shown {
@@ -393,9 +418,36 @@ enum Then {
     Open(set::Set),
 }
 
+/// How long a picture may take before its file's own smaller picture is
+/// shown in its place: one that comes within it needs none (a preview a
+/// frame before it would only flicker), and within it a change still feels
+/// at once (the perception budget).
+const PREVIEW_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Reads a picture in a worker, through the helper (its pyramid made
-/// here, off the window's thread), or says why not.
-fn load(path: PathBuf, id: u32, out: Results, waker: Waker) {
+/// here, off the window's thread), or says why not. `quick`: the picture
+/// to show now; a JPEG's own smaller picture is read beside it, and shown
+/// if the whole one has not come within PREVIEW_AFTER.
+fn load(path: PathBuf, id: u32, out: Results, waker: Waker, quick: bool) {
+    let whole_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if quick && vergence_types::of_file(&path) == "image/jpeg" {
+        let (path, out, waker, whole_in) = (path.clone(), out.clone(), waker.clone(), whole_in.clone());
+        let started = std::time::Instant::now();
+        std::thread::spawn(move || {
+            let Ok(p) = vergence_decode::decode_preview(&path) else { return };
+            let Some(f) = p.picture.frames.into_iter().next() else { return };
+            let img = Image { width: p.picture.width, height: p.picture.height, rgba: f.rgba };
+            let frames = vec![(0, pictures::pyramid(img))];
+            std::thread::sleep(PREVIEW_AFTER.saturating_sub(started.elapsed()));
+            // Under the results' lock, as the whole one is put in: never after it.
+            let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+            if !whole_in.load(std::sync::atomic::Ordering::Relaxed) {
+                out.push((id, Loaded::Preview { width: p.width, height: p.height, frames }));
+                drop(out);
+                waker.wake();
+            }
+        });
+    }
     std::thread::spawn(move || {
         let stamp = time_of(&path);
         let loaded = match vergence_decode::decode_file(&path, None) {
@@ -425,7 +477,11 @@ fn load(path: PathBuf, id: u32, out: Results, waker: Waker) {
                 elsewhere: !matches!(e, vergence_decode::Error::Io(_)),
             },
         };
-        out.lock().unwrap_or_else(|e| e.into_inner()).push((id, loaded));
+        {
+            let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+            whole_in.store(true, std::sync::atomic::Ordering::Relaxed);
+            out.push((id, loaded));
+        }
         waker.wake();
     });
 }
@@ -745,13 +801,22 @@ impl Viewer {
     /// A reading asked of a worker, unless one of the file is on its way.
     /// Before the window can be woken nothing is asked: `waker` asks then.
     fn ask(&mut self, path: &Path) {
+        self.ask_as(path, false);
+    }
+
+    /// As `ask`, for the picture to be shown now: its preview too (`load`).
+    fn ask_shown(&mut self, path: &Path) {
+        self.ask_as(path, true);
+    }
+
+    fn ask_as(&mut self, path: &Path, quick: bool) {
         if self.asked.iter().any(|(_, p)| p == path) {
             return;
         }
         let Some(waker) = self.waker.clone() else { return };
         self.next_ask += 1;
         self.asked.push((self.next_ask, path.to_path_buf()));
-        load(path.to_path_buf(), self.next_ask, self.loaded.clone(), waker);
+        load(path.to_path_buf(), self.next_ask, self.loaded.clone(), waker, quick);
     }
 
     /// The set's place shown: from the pictures kept if it is among them
@@ -775,7 +840,7 @@ impl Viewer {
             }
         }
         if matches!(shown.content, Content::Loading) {
-            self.ask(&path);
+            self.ask_shown(&path);
         }
         self.shown = Some(shown);
         // Another picture: what was said of the last one's save goes.
@@ -790,7 +855,7 @@ impl Viewer {
     fn read_ahead(&mut self) {
         let near = self.set.as_ref().map(|s| s.near()).unwrap_or_default();
         self.kept.retain(|k| near.contains(&k.path));
-        if self.shown.as_ref().is_none_or(|s| matches!(s.content, Content::Loading)) {
+        if self.shown.as_ref().is_none_or(|s| s.content.waiting()) {
             return;
         }
         for p in near {
@@ -1527,6 +1592,8 @@ impl Viewer {
                     );
                 }
             }
+            // The whole picture still to come: the one shown is its preview.
+            Content::Preview { .. } => items.push(label("Opening…").size(12.0).dim()),
             _ => {}
         }
         let line = row(items).spacing(14.0).align(Align::Center).width(Length::FILL);
@@ -1655,7 +1722,9 @@ impl Program for Viewer {
             Content::Loading => {
                 panel(label("Opening…").size(13.0).dim()).padding(24.0).width(Length::FILL).height(Length::FILL)
             }
-            Content::Picture { width, height, frames } => self.picture_view(tab, *width, *height, frames),
+            Content::Preview { width, height, frames } | Content::Picture { width, height, frames } => {
+                self.picture_view(tab, *width, *height, frames)
+            }
             Content::Problem { why, elsewhere } => {
                 let mut items: Vec<Element<Msg>> = vec![label(why.clone()).size(13.0).wrap().width(Length::FILL)];
                 if *elsewhere {
@@ -1917,10 +1986,8 @@ impl Program for Viewer {
         }
         self.waker = Some(waker);
         // The picture asked for before the window could wake (the command line's).
-        if let Some(path) =
-            self.shown.as_ref().filter(|s| matches!(s.content, Content::Loading)).map(|s| s.path.clone())
-        {
-            self.ask(&path);
+        if let Some(path) = self.shown.as_ref().filter(|s| s.content.waiting()).map(|s| s.path.clone()) {
+            self.ask_shown(&path);
         }
     }
 
@@ -1971,15 +2038,29 @@ impl Program for Viewer {
         }
         let done: Vec<(u32, Loaded)> = std::mem::take(&mut *self.loaded.lock().unwrap_or_else(|e| e.into_inner()));
         for (id, loaded) in done {
+            // A preview: the reading goes on (its whole picture to come).
+            if let Loaded::Preview { width, height, frames } = loaded {
+                let path = self.asked.iter().find(|(n, _)| *n == id).map(|(_, p)| p.clone());
+                if let Some(s) = self
+                    .shown
+                    .as_mut()
+                    .filter(|s| Some(&s.path) == path.as_ref() && matches!(s.content, Content::Loading))
+                {
+                    s.content = Content::Preview { width, height, frames };
+                    changed = true;
+                }
+                continue;
+            }
             let Some(i) = self.asked.iter().position(|(n, _)| *n == id) else { continue };
             let (_, path) = self.asked.swap_remove(i);
-            if let Some(s) = self.shown.as_mut().filter(|s| s.path == path && matches!(s.content, Content::Loading)) {
+            if let Some(s) = self.shown.as_mut().filter(|s| s.path == path && s.content.waiting()) {
                 match loaded {
                     Loaded::Picture { width, height, frames, stamp } => {
                         s.content = Content::Picture { width, height, frames };
                         s.stamp = stamp;
                     }
                     Loaded::Problem { why, elsewhere } => s.content = Content::Problem { why, elsewhere },
+                    Loaded::Preview { .. } => {}
                 }
                 s.frame = 0;
                 changed = true;

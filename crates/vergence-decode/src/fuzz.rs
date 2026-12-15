@@ -1,7 +1,8 @@
 //! Damaged and crafted pictures (hostile input milestone 1, step 2).
 //!
 //! In this process: our own readers under damage, BMP (bmp.rs), the JPEG
-//! orientation walker (jpegturn.rs) and the helper's answer as the asking
+//! orientation walker (jpegturn.rs), the embedded previews' walk (preview.rs)
+//! and the helper's answer as the asking
 //! program reads it ([`super::parse`]): an error or a sound result, never a
 //! panic or a loop. Through the real helper, confined as it runs for every
 //! program: damaged files of each format, and crafted bombs (sizes that lie,
@@ -134,6 +135,30 @@ fn damaged_bmps_fail_or_decode_soundly() {
             assert!((w as u64 * h as u64) <= data.len() as u64 * 8, "iteration {i}: {w} x {h} from {}", data.len());
         }
         assert!(t.elapsed() < Duration::from_secs(1), "iteration {i}: {:?}", t.elapsed());
+    }
+}
+
+#[test]
+fn damaged_previews_are_found_or_refused_soundly() {
+    // Camera-shaped files: an EXIF thumbnail, an MPF preview after the
+    // picture, both; the walk and the whole of `--preview` under damage.
+    let main = jpeg_bytes(&small_picture(64, 32), 80).unwrap();
+    let thumb = jpeg_bytes(&small_picture(16, 8), 80).unwrap();
+    let mid = jpeg_bytes(&small_picture(32, 16), 80).unwrap();
+    let thumbed = preview::made::with_thumbnail(&main, &thumb);
+    let samples = [thumbed.clone(), preview::made::with_mpf(&main, &mid), preview::made::with_mpf(&thumbed, &mid)];
+    let mut rng = Rng::new(17);
+    for i in 0..iters(5_000) {
+        let k = rng.below(samples.len());
+        let data = mutate(&mut rng, &samples[k]);
+        trying("decode-preview", &data);
+        for j in preview::embedded(&data) {
+            assert!(j.len() <= data.len(), "iteration {i}");
+        }
+        if let Ok(out) = preview_bytes(&data) {
+            let p = parse(&out[8..]).unwrap_or_else(|| panic!("iteration {i}: a garbled answer"));
+            assert!(p.width > 0 && p.height > 0, "iteration {i}");
+        }
     }
 }
 
