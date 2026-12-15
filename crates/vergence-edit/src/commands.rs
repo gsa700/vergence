@@ -48,9 +48,59 @@ pub(crate) mod cmd {
     pub const CASE_TITLE: u32 = 62;
     pub const SETTINGS: u32 = 40;
     pub const ABOUT: u32 = 41;
+    /// Open Recent (editor milestone 3): Clear, then each file (RECENT + its place).
+    pub const RECENT_CLEAR: u32 = 290;
+    pub const RECENT: u32 = 300;
     /// View > Language: Plain Text, then each language in the registry's
     /// order (LANGUAGE + 1 + its index).
     pub const LANGUAGE: u32 = 100;
+}
+
+/// The most files Open Recent lists.
+const RECENT_MOST: usize = 10;
+
+/// The desktop's recent files Edit opens (text by name, else by its first
+/// bytes), that are still there, newest first.
+fn recent_texts() -> Vec<std::path::PathBuf> {
+    vergence_widgets::files::recent_files()
+        .into_iter()
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mime = vergence_types::of_name(&name).unwrap_or_else(|| vergence_types::of_file(p));
+            vergence_types::is_a(mime, "text/plain")
+        })
+        .take(RECENT_MOST)
+        .collect()
+}
+
+/// The longest menu line the bus takes, in bytes (vergence-protocol
+/// commands.rs MAX_LABEL): a longer one ends the connection.
+const LABEL_MOST: usize = 80;
+
+/// "notes.txt — ~/Documents", its folder cut from the left ("…/deep/folder")
+/// and then its name from the right so the line fits [`LABEL_MOST`].
+fn recent_label(name: &str, dir: &str) -> String {
+    let sep = " \u{2014} ";
+    let fits = |s: &str| s.len() <= LABEL_MOST;
+    let whole = format!("{name}{sep}{dir}");
+    if fits(&whole) {
+        return whole;
+    }
+    // The end of the folder says the most: keep it, cut before.
+    let room = LABEL_MOST.saturating_sub(name.len() + sep.len() + '\u{2026}'.len_utf8());
+    if room >= 8 {
+        let mut k = dir.len() - room.min(dir.len());
+        while !dir.is_char_boundary(k) {
+            k += 1;
+        }
+        return format!("{name}{sep}\u{2026}{}", &dir[k..]);
+    }
+    let mut k = LABEL_MOST - '\u{2026}'.len_utf8();
+    while !name.is_char_boundary(k) {
+        k -= 1;
+    }
+    format!("{}\u{2026}", &name[..k])
 }
 
 impl EditWindow {
@@ -148,6 +198,12 @@ impl EditWindow {
                     d.borrow_mut().change_case(to);
                 }
             }
+            cmd::RECENT_CLEAR => vergence_widgets::files::clear_recent(),
+            n if (cmd::RECENT..cmd::RECENT + RECENT_MOST as u32).contains(&n) => {
+                if let Some(p) = recent_texts().get((n - cmd::RECENT) as usize) {
+                    self.open_files(std::slice::from_ref(p));
+                }
+            }
             cmd::NEXT_TAB => self.step_tab(1),
             cmd::PREV_TAB => self.step_tab(-1),
             cmd::SETTINGS => self.open_settings(window),
@@ -160,7 +216,7 @@ impl EditWindow {
                     APP_ID,
                     "Edit",
                     env!("CARGO_PKG_VERSION"),
-                    "A plain-text editor: tabs, line numbers, wrapping, undo; patterns in Find, line commands, UTF-8, UTF-16 and Western encodings; files saved whole or not at all.",
+                    "A plain-text editor: tabs, line numbers, wrapping, undo; patterns in Find, line commands, change case, invisible characters, Open Recent; UTF-8, UTF-16 and Western encodings; files saved whole or not at all.",
                     self.theme(),
                 );
                 window.open_window(vergence_widgets::window(about));
@@ -227,6 +283,25 @@ impl EditWindow {
             C::role(cmd::SETTINGS, Role::Settings),
             C::role(cmd::ABOUT, Role::About),
         ];
+        // Open Recent: the desktop's recent text files, or why there are none.
+        let recent = if vergence_widgets::files::recent_on() { recent_texts() } else { Vec::new() };
+        if !vergence_widgets::files::recent_on() {
+            list.push(C::own(cmd::RECENT, "Open Recent", vergence_widgets::files::RECENT_OFF, "").enabled(false));
+        } else if recent.is_empty() {
+            list.push(C::own(cmd::RECENT, "Open Recent", "Nothing opened or saved yet", "").enabled(false));
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        for (i, p) in recent.iter().enumerate() {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let dir = p.parent().map(|d| match home.as_deref().and_then(|h| d.strip_prefix(h).ok()) {
+                Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+                Some(rest) => format!("~/{}", rest.display()),
+                None => d.display().to_string(),
+            });
+            let label = recent_label(&name, &dir.unwrap_or_default());
+            list.push(C::own(cmd::RECENT + i as u32, "Open Recent", &label, ""));
+        }
+        list.push(C::own(cmd::RECENT_CLEAR, "Open Recent", "Clear recent files", "").enabled(!recent.is_empty()));
         // View > Language: every language the registry has (built in or added).
         for (i, l) in vergence_syntax::languages().iter().enumerate() {
             let id = vergence_syntax::LangId(i as u16);
@@ -323,5 +398,22 @@ impl EditWindow {
         self.run(id, window);
         self.keep_soon(window);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A menu line longer than the bus takes would end the connection.
+    #[test]
+    fn recent_lines_fit_the_bus() {
+        assert_eq!(recent_label("a.txt", "~/Documents"), "a.txt \u{2014} ~/Documents");
+        let deep = "~/".to_string() + &"folder/".repeat(30) + "last";
+        let l = recent_label("notes.txt", &deep);
+        assert!(l.len() <= LABEL_MOST && l.ends_with("folder/last") && l.contains('\u{2026}'), "{l}");
+        let long = "\u{e9}".repeat(100);
+        let l = recent_label(&long, "~");
+        assert!(l.len() <= LABEL_MOST && l.ends_with('\u{2026}'), "{l}");
     }
 }

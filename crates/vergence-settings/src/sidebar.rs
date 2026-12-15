@@ -106,6 +106,7 @@ impl App {
             ("Privacy", vec![
                 ("Agents".into(), Page::Agents, Icon::Lock, "agents agent assistant ai claude automation permission allow take back grants privacy mcp"),
                 ("Remote".into(), Page::Remote, Icon::Network, "remote vergence remote ssh viewer kvm desktop sharing access another computer"),
+                ("Recent Files".into(), Page::RecentFiles, Icon::Lock, "recent files history remember opened saved clear privacy shared computer"),
             ]),
             ("System", vec![
                 ("Energy".into(), Page::Energy, Icon::Energy, "energy power sleep screens off idle"),

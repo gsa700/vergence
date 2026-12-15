@@ -146,6 +146,8 @@ enum Page {
     /// Privacy > Remote: whether Vergence Remote may reach this computer
     /// (privacy.rs; remote milestone 1).
     Remote,
+    /// Privacy > Recent Files: whether the desktop keeps recent files (privacy.rs).
+    RecentFiles,
     /// The battery and the GPUs (battery.rs); only where there is a battery.
     Battery,
     Sound,
@@ -419,6 +421,8 @@ struct App {
     places: Option<Vec<(String, u32)>>,
     /// The agents' grants (Privacy > Agents; privacy.rs), once read.
     grants: Option<Vec<vergence_protocol::bus::Grant>>,
+    /// Privacy > Recent Files: Clear was pressed (its line says so).
+    recent_cleared: bool,
     /// Forget pressed: the dialog to open ("" for every app).
     places_ask: Option<String>,
     /// `--forget <app>` from the dock: asked once the list has come.
@@ -586,6 +590,7 @@ impl App {
             mode_ask: false,
             places: None,
             grants: None,
+            recent_cleared: false,
             places_ask: None,
             places_from_dock: None,
             app_open: None,
@@ -1174,6 +1179,7 @@ impl Program for App {
             Page::Session => "Session".into(),
             Page::Agents => "Agents".into(),
             Page::Remote => "Remote".into(),
+            Page::RecentFiles => "Recent Files".into(),
             Page::Login => "Login".into(),
             Page::Apps => "Apps".into(),
             Page::DefaultApps => "Default apps".into(),
@@ -1259,6 +1265,7 @@ impl Program for App {
             Page::Session => self.session_page(),
             Page::Agents => self.agents_page(),
             Page::Remote => self.remote_page(),
+            Page::RecentFiles => self.recent_page(),
             Page::Login => self.login_page(),
             Page::Apps => self.apps_page(),
             Page::DefaultApps => self.defaults_page(),
