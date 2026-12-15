@@ -20,13 +20,17 @@ and a person would otherwise have to notice in review:
   APP-28  a shared part the app styles or draws itself: a custom button
           look, its own pointer handling or cursor, a search field without
           the toolkit's search style
+  APP-30  a failure perhaps said only on stderr (NOTE, as APP-17): each
+          eprintln!, and each fallible save, write, rename or sync whose
+          result is dropped (`let _ =`, `.ok();`), to be looked at once:
+          allowed with its reason, or the failure said in the window
 
 A hit fails unless tools/app-check-allow.txt lists it with its reason; an
 entry marked "to fix:" is shown as a NOTE (known, not yet fixed), and an
 entry that matches nothing any more is shown too, so the list holds no
 stale excuses. Prints a line a hit and a table; exits 1 if any rule failed.
 --cells appends "app rule PASS|FAIL|NOTE" lines for app-check.sh's table;
---all lists each APP-17 and APP-20 hit, not only their count.
+--all lists each APP-17, APP-20 and APP-30 hit, not only their count.
 """
 
 import os
@@ -40,7 +44,7 @@ APPS = (
     "vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-quit "
     "vergence-player"
 ).split()
-RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28"]
+RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28", "APP-30"]
 
 # Line checks: rule, pattern, what it is. Each hit fails unless allowed.
 LINE_CHECKS = [
@@ -53,6 +57,15 @@ LINE_CHECKS = [
 NOTE_CHECKS = [
     ("APP-17", re.compile(r"\bColor::rgba?\(|\bColor \{ r\b"), "a color written into the app"),
     ("APP-20", re.compile(r"\bfs::write\(|\bFile::create\(|\bOpenOptions::new\("), "a file written"),
+    ("APP-30", re.compile(r"\beprintln!\("), "a failure perhaps said only on stderr"),
+    (
+        "APP-30",
+        re.compile(
+            r"let _ = .*\b(save|write|write_all|rename|sync_all|sync_data|copy|remove_file|create_dir_all)\b"
+            r"|\b(save|write|write_all|rename|sync_all|sync_data|copy|remove_file|create_dir_all)\b.*\)\.ok\(\);"
+        ),
+        "a save, write or rename whose result is dropped",
+    ),
 ]
 # A scroll step the app reads the distance of: it moves a view itself.
 # (An arm that only notes that a scroll came, `Input::Scroll { .. }`, is not.)
@@ -218,7 +231,7 @@ def main(argv):
             continue
         print(f"== {app}")
         got = {r: [] for r in RULES}  # rule: [(status, words)]
-        counts = {"APP-17": [], "APP-20": []}
+        counts = {"APP-17": [], "APP-20": [], "APP-30": []}
         # Its scroll bars named in code that draws them through the part.
         uses_part = any(
             USES_SCROLLBAR.search(open(os.path.join(d, f), encoding="utf-8").read())
@@ -271,9 +284,13 @@ def main(argv):
                         got[rule].append(("NOTE", f"{what}, {e['why']}: {where}"))
                     else:
                         got[rule].append(("PASS", f"allowed ({e['why']}): {where}"))
-        for rule in ("APP-17", "APP-20"):
+        for rule in ("APP-17", "APP-20", "APP-30"):
             if counts[rule]:
-                what = "colors written into it" if rule == "APP-17" else "files written"
+                what = {
+                    "APP-17": "colors written into it",
+                    "APP-20": "files written",
+                    "APP-30": "failures perhaps said only on stderr or dropped",
+                }[rule]
                 got[rule].append(("NOTE", f"{len(counts[rule])} {what} (look at them in their own pass)"))
                 if show_all:
                     got[rule] += [("NOTE", w) for w in counts[rule]]
