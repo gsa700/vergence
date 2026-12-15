@@ -193,6 +193,14 @@ impl Server {
         Ok(())
     }
 
+    /// The scenes thread started, if it is not running (at the server's
+    /// start; again at a scene if it ever went).
+    pub(crate) fn scenes_start(&mut self) {
+        if self.scenes.worker.is_none() {
+            self.scenes_start_worker();
+        }
+    }
+
     /// The scenes thread, and where its answers come (the event loop).
     fn scenes_start_worker(&mut self) {
         let (tx, rx) = smithay::reexports::calloop::channel::channel::<Done>();

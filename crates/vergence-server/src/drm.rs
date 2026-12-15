@@ -1731,8 +1731,12 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             Some(output.clone())
         });
     }
-    // Native windows on this monitor that wait for a frame, and scale changes (native.rs).
+    // Native windows on this monitor that wait for a frame, and scale changes
+    // (native.rs). Which windows are on it brought up to date first: a window
+    // placed since the last refresh was drawn in this frame but not yet
+    // counted on the monitor, and heard of its first frame one frame late.
     if paced {
+        state.space.refresh();
         state.native_frames(&output);
     }
     state.space.refresh();

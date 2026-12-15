@@ -164,6 +164,8 @@ pub fn init_winit(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Res
             }
             // Native windows that wait for a frame, and scale changes (native.rs).
             let drawn: Vec<smithay::output::Output> = virtuals.iter().map(|v| v.output.clone()).collect();
+            // Which windows are on each brought up to date first (drm.rs says why).
+            state.space.refresh();
             for o in &drawn {
                 state.native_frames(o);
             }

@@ -198,6 +198,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Our file dialog for apps not ours, if asked for (portal.rs): the
     // environment that makes GTK and Qt ask the portal.
     crate::portal::export_env();
+    // The scenes thread and its GPU context made now, not when the first
+    // app's first scene comes: that app's window waited 20-25 ms for them.
+    state.scenes_start();
     // The development control socket (owner-only; control.rs).
     crate::control::listen(&mut state);
     if !greeter() {
