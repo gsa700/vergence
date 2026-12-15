@@ -1786,6 +1786,15 @@ impl Service {
     fn scriptlets_policy(&self) {
         let s = &self.guard.settings;
         vergence_web::scriptlets::set_policy(s.on, s.sites_off.iter().cloned().collect());
+        self.table_policy();
+    }
+
+    /// Where the address table is used, told the page processes (again
+    /// after a refresh: they look at the table file anew).
+    fn table_policy(&self) {
+        if let Some(paths) = &self.guard.paths {
+            self.platform.set_protection_policy(&protection::table_policy(paths, &self.guard.settings));
+        }
     }
 
     /// Protection's filters put in or taken out of a view's manager, as its
@@ -1957,6 +1966,7 @@ impl Service {
 
     /// The refresh is over: new filters (if any) in every view, told.
     fn finish_refresh(&mut self, made: Option<Vec<Rc<Filter>>>) {
+        self.table_policy();
         if let Some(m) = made {
             self.guard.filters = m;
             for v in self.views.values_mut() {
@@ -3072,6 +3082,7 @@ fn main() {
         unloading: Vec::new(),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
+    protection::use_table(service.borrow().platform.table());
     // The pages' players' pictures for the desktop's Now Playing.
     vergence_web::nowplaying::start();
     service.borrow().scriptlets_policy();

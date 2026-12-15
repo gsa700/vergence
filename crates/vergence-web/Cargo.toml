@@ -15,6 +15,7 @@ vergence-protocol.workspace = true
 vergence-look.workspace = true
 vergence-render.workspace = true
 vergence-filter.workspace = true
+vergence-web-extension.workspace = true
 vergence-http.workspace = true
 vergence-dbus.workspace = true
 vergence-tls.workspace = true

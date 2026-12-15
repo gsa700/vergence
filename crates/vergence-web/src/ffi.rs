@@ -214,6 +214,20 @@ optional_calls! {
     webkit_memory_pressure_settings_set_strict_threshold: unsafe extern "C" fn(GPointer, f64);
     webkit_memory_pressure_settings_set_kill_threshold: unsafe extern "C" fn(GPointer, f64);
     webkit_memory_pressure_settings_set_poll_interval: unsafe extern "C" fn(GPointer, f64);
+    // Protection's address table, looked up in each page process by our
+    // extension (vergence-web-extension), told the policy by message.
+    webkit_web_context_set_web_process_extensions_directory: unsafe extern "C" fn(GPointer, *const c_char);
+    webkit_web_context_set_web_process_extensions_initialization_user_data: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_web_context_send_message_to_all_extensions: unsafe extern "C" fn(GPointer, GPointer);
+    webkit_web_context_add_path_to_sandbox: unsafe extern "C" fn(GPointer, *const c_char, Gboolean);
+    webkit_user_message_new: unsafe extern "C" fn(*const c_char, GPointer) -> GPointer;
+    webkit_user_message_get_name: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_user_message_get_parameters: unsafe extern "C" fn(GPointer) -> GPointer;
+    g_variant_new_string: unsafe extern "C" fn(*const c_char) -> GPointer;
+    g_variant_get_string: unsafe extern "C" fn(GPointer, *mut usize) -> *const c_char;
+    g_variant_is_of_type: unsafe extern "C" fn(GPointer, *const c_char) -> Gboolean;
+    g_variant_ref_sink: unsafe extern "C" fn(GPointer) -> GPointer;
+    g_variant_unref: unsafe extern "C" fn(GPointer);
     // What a person can point and type with (WPE 2.46 and later): told to
     // pages through (pointer: fine), (hover: hover) and the like.
     wpe_display_set_available_input_devices: unsafe extern "C" fn(GPointer, c_uint);

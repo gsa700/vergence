@@ -15,6 +15,11 @@ fn main() {
     let rest = vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &table.taken);
     let t2 = Instant::now();
     let bytes = table.to_bytes();
+    if let Some(d) = std::env::var_os("TABLE_JSON_DIR") {
+        for (i, f) in rest.filters.iter().enumerate() {
+            let _ = std::fs::write(std::path::Path::new(&d).join(format!("rest-{i}.json")), f);
+        }
+    }
     println!(
         "content rules before: {} in {} filters ({} MB of JSON), {:?}",
         all.rules,

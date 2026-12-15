@@ -157,7 +157,7 @@ fn separator(c: u8) -> bool {
 fn glob(p: &[u8], t: &[u8]) -> bool {
     match p.split_first() {
         None => true,
-        Some((b'|', rest)) if rest.is_empty() => t.is_empty(),
+        Some((b'|', [])) => t.is_empty(),
         Some((b'*', rest)) => (0..=t.len()).any(|i| glob(rest, &t[i..])),
         Some((b'^', rest)) => match t.split_first() {
             None => glob(rest, t),
