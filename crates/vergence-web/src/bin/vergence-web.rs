@@ -168,6 +168,9 @@ struct Guard {
     /// A fingerprint of the scriptlet groups last handed over (handed again
     /// only when they change).
     scripts_from: u64,
+    /// The text of the element hiding for named sites in place (as
+    /// vergence_filter::styles::to_text writes it): made again only when it changes.
+    styles_from: String,
     /// A refresh is running (on its thread, or WebKit compiling).
     busy: bool,
     /// Another was asked for meanwhile (forced, if any asked so).
@@ -1920,6 +1923,15 @@ impl Service {
             vergence_web::scriptlets::set_groups(r.scriptlets);
             s.guard.scripts_from = from;
         }
+        // The element hiding for named sites, likewise.
+        let text = vergence_filter::styles::to_text(&r.styles);
+        if text != s.guard.styles_from {
+            if let Some(paths) = &s.guard.paths {
+                let _ = protection::write_whole(&paths.lists.join("styles"), text.as_bytes());
+            }
+            vergence_web::scriptlets::set_styles(r.styles);
+            s.guard.styles_from = text;
+        }
         if r.unchanged && !s.guard.filters.is_empty() {
             s.finish_refresh(None);
             return;
@@ -3063,6 +3075,7 @@ fn main() {
                 store,
                 filters: Vec::new(),
                 scripts_from: 0,
+                styles_from: String::new(),
                 busy: false,
                 again: None,
                 report,
@@ -3110,6 +3123,12 @@ fn main() {
             let groups = vergence_filter::scriptlet::from_text(&text);
             s.guard.scripts_from = scriptlets_digest(&groups);
             vergence_web::scriptlets::set_groups(groups);
+        }
+        let kept = s.guard.paths.as_ref().and_then(|p| std::fs::read_to_string(p.lists.join("styles")).ok());
+        if let Some(text) = kept {
+            let styles = vergence_filter::styles::from_text(&text);
+            s.guard.styles_from = vergence_filter::styles::to_text(&styles);
+            vergence_web::scriptlets::set_styles(styles);
         }
     }
     // Cookies: tracking prevention with Protection; with no pages open yet,

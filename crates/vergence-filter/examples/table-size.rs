@@ -12,7 +12,13 @@ fn main() {
     let all = vergence_filter::compile(&refs, vergence_filter::compile::MAX_RULES);
     let t1 = Instant::now();
     let table = vergence_filter::table::Table::build(&refs);
-    let rest = vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &table.taken);
+    let rest = vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &table.taken, true);
+    let styles = vergence_filter::styles::styles(&refs);
+    println!(
+        "site styles: {} sites, {} selectors",
+        styles.len(),
+        styles.iter().map(|s| s.selectors.len()).sum::<usize>()
+    );
     let t2 = Instant::now();
     let bytes = table.to_bytes();
     if let Some(d) = std::env::var_os("TABLE_JSON_DIR") {

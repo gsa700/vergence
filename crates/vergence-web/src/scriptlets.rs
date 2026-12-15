@@ -10,12 +10,17 @@
 //! when WebKit asks whether it may go there ([`ahead_of`], for the page and
 //! each frame), and trimmed to the page's own site once it has loaded
 //! ([`loaded`]).
+//!
+//! Protection's element hiding for named sites (vergence_filter::styles)
+//! goes the same way, as user style sheets: a view holds the sheets of the
+//! sites it is going to, then of the page's own once it has loaded.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 
 use vergence_filter::scriptlet::Group;
+use vergence_filter::styles::Style;
 
 use crate::ffi::{self, GPointer};
 use crate::platform::lib;
@@ -148,6 +153,42 @@ struct Table {
     /// What each view's content manager holds now: group indices, and the
     /// watchers (usize::MAX - 1, - 2, - 3).
     added: HashMap<usize, std::collections::HashSet<usize>>,
+    /// The element hiding for named sites, by site.
+    styles: Vec<Style>,
+    /// Indices into `styles` by site.
+    by_site: HashMap<String, Vec<usize>>,
+    /// The sheets made of them so far.
+    sheets: HashMap<usize, Sheet>,
+    /// The style indices each view's content manager holds now.
+    styled: HashMap<usize, std::collections::HashSet<usize>>,
+}
+
+/// Every style sheet of view `web` taken out (its manager `manager`).
+fn unstyle(t: &mut Table, web: usize, manager: GPointer) {
+    if t.styled.get(&web).is_some_and(|s| !s.is_empty()) {
+        // SAFETY: a manager a live view holds (manage(web, None) at its close).
+        unsafe { (lib().webkit_user_content_manager_remove_all_style_sheets)(manager) };
+    }
+    t.styled.insert(web, Default::default());
+}
+
+/// The element hiding for named sites, from now on (pages get it as they
+/// next load).
+pub fn set_styles(styles: Vec<Style>) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        let mut by_site: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, s) in styles.iter().enumerate() {
+            by_site.entry(s.site.clone()).or_default().push(i);
+        }
+        t.styles = styles;
+        t.by_site = by_site;
+        t.sheets.clear();
+        let views: Vec<(usize, GPointer)> = t.views.iter().map(|(w, m)| (*w, *m)).collect();
+        for (web, manager) in views {
+            unstyle(&mut t, web, manager);
+        }
+    });
 }
 
 /// The world our media watcher runs in: it sees the page's elements, the
@@ -230,6 +271,7 @@ pub fn set_policy(on: bool, sites_off: Vec<String>) {
             // SAFETY: a manager a live view holds.
             unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
             t.added.insert(web, Default::default());
+            unstyle(&mut t, web, manager);
             // The watchers back, and no groups (an empty address names no site).
             add(&mut t, web, "");
         }
@@ -251,6 +293,7 @@ pub fn manage(web: usize, manager: Option<GPointer>) {
             Some(m) => t.views.insert(web, m),
             None => {
                 t.added.remove(&web);
+                t.styled.remove(&web);
                 t.views.remove(&web)
             }
         };
@@ -281,6 +324,9 @@ pub fn ahead_of(web: usize, uri: &str) {
             unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
             t.added.insert(web, Default::default());
         }
+        if off && let Some(&manager) = t.views.get(&web) {
+            unstyle(&mut t, web, manager);
+        }
         add(&mut t, web, uri);
     });
 }
@@ -295,6 +341,7 @@ pub fn loaded(web: usize, uri: &str) {
         // SAFETY: a manager a live view holds (manage(web, None) at its close).
         unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
         t.added.insert(web, Default::default());
+        unstyle(&mut t, web, manager);
         add(&mut t, web, uri);
     });
 }
@@ -363,8 +410,68 @@ fn add(t: &mut Table, web: usize, uri: &str) {
                 now.insert(i);
             }
         }
+        // The hiding for this site and each above it.
+        let mut styled = t.styled.get(&web).cloned().unwrap_or_default();
+        let mut d = host.as_str();
+        loop {
+            let picked: Vec<usize> = t.by_site.get(d).into_iter().flatten().copied().collect();
+            for i in picked {
+                if styled.contains(&i) || t.styles[i].block.iter().any(|b| under(&host, b)) {
+                    continue;
+                }
+                if !t.sheets.contains_key(&i) {
+                    let Some(s) = Sheet::new(&t.styles[i]) else { continue };
+                    t.sheets.insert(i, s);
+                }
+                if let Some(s) = t.sheets.get(&i) {
+                    // SAFETY: both alive; WebKit keeps its own reference.
+                    unsafe { (lib().webkit_user_content_manager_add_style_sheet)(manager, s.0) };
+                    styled.insert(i);
+                }
+            }
+            match d.find('.') {
+                Some(i) => d = &d[i + 1..],
+                None => break,
+            }
+        }
+        t.styled.insert(web, styled);
     }
     t.added.insert(web, now);
+}
+
+/// A WebKit user style sheet (a reference of ours).
+struct Sheet(GPointer);
+
+impl Sheet {
+    /// The style's sheet, in every frame on its site but its blocked ones.
+    fn new(style: &Style) -> Option<Sheet> {
+        let src = CString::new(style.sheet()).ok()?;
+        let allow = patterns(std::slice::from_ref(&style.site));
+        let block = patterns(&style.block);
+        let list = |v: &[CString]| -> Vec<*const c_char> {
+            v.iter().map(|c| c.as_ptr()).chain(std::iter::once(std::ptr::null())).collect()
+        };
+        let (allow_ptrs, block_ptrs) = (list(&allow), list(&block));
+        // SAFETY: C strings and NULL-terminated arrays alive for the call
+        // (WebKit copies them); a NULL block list blocks nothing.
+        let s = unsafe {
+            (lib().webkit_user_style_sheet_new)(
+                src.as_ptr(),
+                ffi::USER_CONTENT_INJECT_ALL_FRAMES,
+                ffi::USER_STYLE_LEVEL_USER,
+                allow_ptrs.as_ptr(),
+                if block.is_empty() { std::ptr::null() } else { block_ptrs.as_ptr() },
+            )
+        };
+        (!s.is_null()).then_some(Sheet(s))
+    }
+}
+
+impl Drop for Sheet {
+    fn drop(&mut self) {
+        // SAFETY: the reference user_style_sheet_new gave.
+        unsafe { (lib().webkit_user_style_sheet_unref)(self.0) }
+    }
 }
 
 /// A WebKit user script (a reference of ours).

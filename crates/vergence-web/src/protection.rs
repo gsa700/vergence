@@ -607,6 +607,9 @@ pub struct Refreshed {
     pub mine: u32,
     /// The scriptlet rules of every list, by the sites they run on.
     pub scriptlets: Vec<vergence_filter::scriptlet::Group>,
+    /// The element hiding for named sites, by site (style sheets, not
+    /// WebKit's filters).
+    pub styles: Vec<vergence_filter::styles::Style>,
     /// Scriptlets the lists call that are not ours yet, by name, with how
     /// many rules call each.
     pub missing: std::collections::BTreeMap<String, u32>,
@@ -734,10 +737,11 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
         {
             out.error = format!("The address table could not be kept: {e}");
         }
-        vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &table.taken)
+        vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &table.taken, true)
     } else {
-        vergence_filter::compile(&refs, vergence_filter::compile::MAX_RULES)
+        vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &Default::default(), true)
     };
+    out.styles = vergence_filter::styles::styles(&refs);
     let digest = digest(&compiled.filters);
     let digest_path = paths.lists.join("compiled");
     out.unchanged = std::fs::read_to_string(&digest_path).is_ok_and(|d| d.trim() == digest);
