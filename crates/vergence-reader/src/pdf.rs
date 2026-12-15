@@ -296,11 +296,31 @@ impl Shared {
 /// document closes (the helper goes with it).
 fn work(mut viewer: vergence_pdf::helper::Viewer, shared: Arc<Shared>) {
     let pages_n = viewer.info.pages.len();
+    crate::times::mark(&format!("worker started, {pages_n} pages"));
+    // The first page first, at the size the view will ask it, before the
+    // outline and before the view gets round to asking (it asks once the
+    // window has drawn the document: ~80 ms later on a cold start).
+    let area = *VIEW_AREA.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((r, scale)) = area
+        && shared.wanted.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    {
+        let pages: Vec<(f32, f32)> = viewer.info.pages.iter().map(|&(w, h)| (w.max(1.0), h.max(1.0))).collect();
+        let s = first_scale(&pages, r, scale);
+        if let Ok(t) = viewer.render(0, s, None) {
+            crate::times::mark(&format!("first page drawn ahead, by the helper ({}x{})", t.width, t.height));
+            let img = Image { width: t.width, height: t.height, rgba: t.rgba };
+            shared.done.lock().unwrap_or_else(|e| e.into_inner()).insert(0, (s, Look::default(), Arc::new(img)));
+            shared.wake();
+        }
+    }
     let outline = viewer.outline().unwrap_or_default();
+    crate::times::mark(&format!("outline read ({} entries)", outline.len()));
     *shared.outline.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(outline));
     let meta = viewer.metadata().unwrap_or_default();
+    crate::times::mark("metadata read");
     *shared.meta.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(meta));
     shared.wake();
+    let mut first = true;
     loop {
         let job = {
             let mut w = shared.wanted.lock().unwrap_or_else(|e| e.into_inner());
@@ -338,9 +358,15 @@ fn work(mut viewer: vergence_pdf::helper::Viewer, shared: Arc<Shared>) {
                 if have.is_some_and(|(s, l)| close_enough(s, scale) && l == look) {
                     continue;
                 }
+                if first {
+                    crate::times::mark(&format!("first page asked for (page {})", page + 1));
+                }
                 (
                     page,
                     viewer.render(page, scale, None).map(|t| {
+                        if std::mem::take(&mut first) {
+                            crate::times::mark(&format!("first page drawn by the helper ({}x{})", t.width, t.height));
+                        }
                         let img = apply_look(Image { width: t.width, height: t.height, rgba: t.rgba }, look);
                         shared
                             .done
@@ -424,6 +450,21 @@ fn work(mut viewer: vergence_pdf::helper::Viewer, shared: Arc<Shared>) {
 
 fn close_enough(a: f32, b: f32) -> bool {
     (a - b).abs() <= b * 0.02
+}
+
+/// Where the pages are shown, as the window last drew that place (its
+/// rectangle and pixel scale), set by the view and by "Opening…" in its
+/// place: the worker draws a document's first page at that size as soon as
+/// it opens, before the view asks (perception milestone 1, step 4).
+pub(crate) static VIEW_AREA: Mutex<Option<(Rect, f32)>> = Mutex::new(None);
+
+/// The scale the view will ask the first page at, in its first look
+/// (Mode::Width, Reader's start: the widest page fills the room).
+fn first_scale(pages: &[(f32, f32)], area: Rect, scale: f32) -> f32 {
+    let widest = pages.iter().map(|p| p.0).fold(1.0, f32::max);
+    let z = (area.w - 2.0 * MARGIN).max(40.0) / widest;
+    let (pw, ph) = pages[0];
+    page_scale(pw, ph, z * scale)
 }
 
 /// Where an open PDF is shown: cheap to copy into a drawing.
@@ -950,6 +991,10 @@ impl Layout {
             {
                 let id = scene.image(img.clone());
                 scene.draw_image(id, dest, 1.0);
+                static SHOWN: AtomicBool = AtomicBool::new(false);
+                if !SHOWN.swap(true, Ordering::Relaxed) {
+                    crate::times::mark(&format!("a page drawn into the window (page {})", p + 1));
+                }
             }
             if failed.contains(&p) {
                 scene.fill(dest, Color::rgba(0xd0, 0x30, 0x30, 0x30));

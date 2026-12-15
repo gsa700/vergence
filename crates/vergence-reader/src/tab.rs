@@ -111,10 +111,13 @@ pub(crate) fn title_is_real(t: &str) -> bool {
 pub(crate) fn load(path: PathBuf, id: u32, shared: &Shared, waker: Option<Waker>) {
     let out = shared.loaded.clone();
     std::thread::spawn(move || {
+        crate::times::mark("load begun");
         let mime = vergence_types::of_file(&path);
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let loaded = if mime == "application/pdf" {
-            match pdf::open(&path, waker.clone()) {
+            let opened = pdf::open(&path, waker.clone());
+            crate::times::mark("opened in its helper (the file read, every page measured)");
+            match opened {
                 Ok(pdf::Opened::Ready(d)) => Loaded::Pdf(d),
                 Ok(pdf::Opened::Locked(v)) => Loaded::Locked(v),
                 Err(why) => {
