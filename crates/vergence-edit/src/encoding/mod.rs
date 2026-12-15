@@ -77,6 +77,19 @@ impl Encoding {
         }
     }
 
+    /// The name in the status line's narrow list (the standard's own).
+    pub fn short(self) -> &'static str {
+        match self {
+            Encoding::Utf8 => "UTF-8",
+            Encoding::Utf8Bom => "UTF-8 BOM",
+            Encoding::Utf16Le => "UTF-16 LE",
+            Encoding::Utf16Be => "UTF-16 BE",
+            Encoding::Windows1252 => "Windows-1252",
+            Encoding::Latin1 => "ISO-8859-1",
+            Encoding::Latin9 => "ISO-8859-15",
+        }
+    }
+
     /// A short name for what is kept across restarts (keep.rs).
     pub fn key(self) -> &'static str {
         match self {

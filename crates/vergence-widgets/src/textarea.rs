@@ -134,6 +134,21 @@ pub struct AreaOptions {
     /// The text's language, colored by it (Edit syntax milestone 1); None:
     /// plain text, one color.
     pub syntax: Option<syntax::LangId>,
+    /// Spaces, tabs, line ends and no-break spaces shown as faint marks
+    /// (editor milestone 3); marks on the screen only, never in the text.
+    pub invisibles: bool,
+}
+
+/// Characters that take no room and change how text reads (zero-width
+/// spaces and joiners, direction marks and overrides): always given room
+/// and a framed mark, so text never reads one way and is another.
+pub fn is_hidden(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Where the next tab or hidden character is in `s`: its byte and length.
+fn next_gap(s: &str) -> Option<(usize, usize)> {
+    s.char_indices().find(|(_, c)| *c == '\t' || is_hidden(*c)).map(|(k, c)| (k, c.len_utf8()))
 }
 
 /// Line spacing for code and for prose (text milestone 1, step 6): code
@@ -158,6 +173,7 @@ impl Default for AreaOptions {
             commands: Vec::new(),
             line_spacing: None,
             syntax: None,
+            invisibles: false,
         }
     }
 }
@@ -316,7 +332,8 @@ fn shape_line(
     let mut pen = 0.0f32;
     let mut start = 0;
     loop {
-        let end = s[start..].find('\t').map_or(s.len(), |k| start + k);
+        let gap = next_gap(&s[start..]).map(|(k, n)| (start + k, n));
+        let end = gap.map_or(s.len(), |g| g.0);
         let mut a = start;
         while a < end {
             let (b, face) = face_run(spans, faces, a, end);
@@ -331,16 +348,19 @@ fn shape_line(
             pen += w;
             a = b;
         }
-        if end == s.len() {
-            break;
-        }
+        let Some((_, n)) = gap else { break };
         stops.push((end, pen));
-        pen = ((pen / tab_w).floor() + 1.0) * tab_w;
-        start = end + 1;
+        pen = if n == 1 { ((pen / tab_w).floor() + 1.0) * tab_w } else { pen + hidden_w(size) };
+        start = end + n;
     }
     stops.push((s.len(), pen));
     let rows = wrap_rows(s, &stops, wrap_w);
     Shaped { stops, rows, width: pen }
+}
+
+/// The room a hidden character's mark takes.
+fn hidden_w(size: f32) -> f32 {
+    (size * 0.55).round().max(4.0)
 }
 
 /// A line's guessed shape where it has not been laid out: every character
@@ -350,7 +370,13 @@ fn guess_line(char_w: f32, tab_w: f32, wrap_w: f32, s: &str) -> Shaped {
     let mut pen = 0.0f32;
     for (b, c) in s.char_indices() {
         stops.push((b, pen));
-        pen = if c == '\t' { ((pen / tab_w).floor() + 1.0) * tab_w } else { pen + char_w };
+        pen = if c == '\t' {
+            ((pen / tab_w).floor() + 1.0) * tab_w
+        } else if is_hidden(c) {
+            pen + (char_w * 0.9).round().max(4.0)
+        } else {
+            pen + char_w
+        };
     }
     stops.push((s.len(), pen));
     let rows = wrap_rows(s, &stops, wrap_w);
@@ -1100,6 +1126,77 @@ impl Doc {
         self.anchor = self.buffer.clamp(keep(anchor));
         self.caret = self.buffer.clamp(keep(caret));
         moved.len()
+    }
+
+    /// The marks on a row: hidden characters always, and with invisibles on,
+    /// spaces, tabs, no-break spaces and the line's end (those at its end
+    /// stronger, so what Trim takes off is seen).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_marks(
+        &self,
+        scene: &mut Scene,
+        s: &Shaped,
+        (i, line): (usize, &str),
+        (rs, re, last): (usize, usize, bool),
+        x0: f32,
+        ry: f32,
+        line_h: f32,
+        base: f32,
+        ascent: f32,
+        theme: &Theme,
+    ) {
+        let show = self.options.invisibles;
+        let trail = line.trim_end_matches([' ', '\t', '\u{a0}']).len();
+        let faint = alpha(theme.dim, if theme.dark { 120 } else { 100 });
+        let strong = alpha(theme.dim, 230);
+        let mid = (base - ascent * 0.35).round();
+        for (b, c) in line[rs..re].char_indices().map(|(k, c)| (rs + k, c)) {
+            let (xa, xb) = (x0 + s.x_of(b), x0 + s.x_of(b + c.len_utf8()));
+            if is_hidden(c) {
+                let h = (line_h * 0.62).round();
+                let top = ry + ((line_h - h) / 2.0).round();
+                let frame = Rect::new(xa + 1.0, top, (xb - xa - 2.0).max(2.0), h);
+                scene.fill(frame, alpha(theme.accent, 50));
+                let w = theme.accent;
+                let (l, r, t, bm) = (frame.x, frame.x + frame.w, frame.y, frame.y + frame.h);
+                for (p, q) in [((l, t), (r, t)), ((r, t), (r, bm)), ((r, bm), (l, bm)), ((l, bm), (l, t))] {
+                    scene.line(Point::new(p.0, p.1), Point::new(q.0, q.1), 1.0, w);
+                }
+                continue;
+            }
+            if !show {
+                continue;
+            }
+            let ink = if b >= trail { strong } else { faint };
+            match c {
+                ' ' => {
+                    scene.fill(Rect::new(((xa + xb) / 2.0 - 1.0).round(), mid - 1.0, 2.0, 2.0), ink);
+                }
+                '\u{a0}' => {
+                    let (cx, d) = (((xa + xb) / 2.0).round(), 2.0);
+                    for (p, q) in [((-d, -d), (d, -d)), ((d, -d), (d, d)), ((d, d), (-d, d)), ((-d, d), (-d, -d))] {
+                        scene.line(Point::new(cx + p.0, mid + p.1), Point::new(cx + q.0, mid + q.1), 1.0, ink);
+                    }
+                }
+                '\t' => {
+                    let (a, z) = (xa + 2.0, (xb - 3.0).max(xa + 4.0));
+                    scene.line(Point::new(a, mid), Point::new(z, mid), 1.0, ink);
+                    scene.line(Point::new(z - 3.0, mid - 3.0), Point::new(z, mid), 1.0, ink);
+                    scene.line(Point::new(z - 3.0, mid + 3.0), Point::new(z, mid), 1.0, ink);
+                }
+                _ => {}
+            }
+        }
+        // The line's end: a small return mark after its last character
+        // (not after the very last line, which ends nothing).
+        if show && last && i + 1 < self.buffer.line_count() {
+            let x = x0 + s.x_of(line.len()) + 3.0;
+            let (top, bot) = (mid - 4.0, mid + 2.0);
+            scene.line(Point::new(x + 6.0, top), Point::new(x + 6.0, bot), 1.0, faint);
+            scene.line(Point::new(x + 6.0, bot), Point::new(x, bot), 1.0, faint);
+            scene.line(Point::new(x + 2.0, bot - 2.0), Point::new(x, bot), 1.0, faint);
+            scene.line(Point::new(x + 2.0, bot + 2.0), Point::new(x, bot), 1.0, faint);
+        }
     }
 
     /// Lines `first..=last` made `with` (one or more lines), as one edit.
@@ -2641,11 +2738,12 @@ impl Doc {
                             up = !up;
                         }
                     }
+                    self.draw_marks(scene, &s, (i, line), (rs, re, last), x0, ry, line_h, base, m.ascent, theme);
                     let mut p = rs;
                     let spans: &[syntax::Span] = hl.as_ref().map_or(&[], |h| &h.spans);
                     let mut k = spans.partition_point(|sp| sp.end <= rs);
                     while p < re {
-                        let q = line[p..re].find('\t').map_or(re, |k| p + k);
+                        let (q, gap) = next_gap(&line[p..re]).map_or((re, 1), |(k, n)| (p + k, n));
                         // This piece between tabs, cut where its colors change.
                         let mut a = p;
                         while a < q {
@@ -2668,7 +2766,7 @@ impl Doc {
                             }
                             a = b;
                         }
-                        p = q + 1;
+                        p = q + gap;
                     }
                 }
                 scene.pop_clip();
@@ -3049,6 +3147,22 @@ mod tests {
         assert_eq!(d.convert_indentation(false), 2, "the first is a tab already");
         assert_eq!(d.text(), "\tif x:\n\t  y = 1  \n\t  z\nplain\n", "spaces left over stay spaces");
         assert_eq!(d.convert_indentation(false), 0, "nothing more to change");
+    }
+
+    /// Characters that take no room are given some (and a mark), so the caret
+    /// can be put on either side and the text is seen for what it is; the
+    /// text itself is unchanged.
+    #[test]
+    fn hidden_characters_take_room() {
+        let s = "ab\u{202e}cd\u{200b}";
+        assert_eq!(next_gap(s), Some((2, 3)));
+        assert_eq!(next_gap("a\tb"), Some((1, 1)));
+        let g = guess_line(8.0, 32.0, 0.0, s);
+        let x = |b: usize| g.x_of(b);
+        assert!(x(5) - x(2) >= 4.0, "the override has room: {}", x(5) - x(2));
+        assert!(is_hidden('\u{feff}') && is_hidden('\u{2066}') && !is_hidden('é') && !is_hidden('\u{a0}'));
+        let d = doc(s);
+        assert_eq!(d.text(), s);
     }
 
     #[test]

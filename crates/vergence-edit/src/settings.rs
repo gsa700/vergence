@@ -43,6 +43,7 @@ impl EditWindow {
             size: Some((base * self.zoom).clamp(6.0, 96.0)),
             line_numbers: self.flag("line-numbers", true),
             wrap: self.flag("wrap", true),
+            invisibles: self.flag("invisibles", false),
             // This document's own (the status line's), else the setting.
             tab_width: t
                 .tab_width
@@ -261,6 +262,12 @@ impl Rows for EditRows {
                         Control::Switch { default: true },
                     ),
                     Row::new("current-line", "Shade the current line", "", Control::Switch { default: true }),
+                    Row::new(
+                        "invisibles",
+                        "Show invisible characters",
+                        "Spaces, tabs and line ends as faint marks; those at a line's end stronger. Characters that take no room or turn text around are marked always.",
+                        Control::Switch { default: false },
+                    ),
                     Row::new(
                         "syntax-colors",
                         "Syntax colors",

@@ -199,7 +199,7 @@ impl EditWindow {
         let at = tab.lang.map_or(0, |l| l.0 as usize + 1);
         status.push(choice(names, Some(at), Msg::Language).name("Language"));
         // The encoding: a list to reopen or save in another.
-        let names: Vec<String> = crate::encoding::ALL.iter().map(|e| e.name().to_string()).collect();
+        let names: Vec<String> = crate::encoding::ALL.iter().map(|e| e.short().to_string()).collect();
         let at = crate::encoding::ALL.iter().position(|e| *e == tab.encoding);
         status.push(choice(names, at, Msg::Encoding).name("Encoding"));
         all.push(rule());
@@ -217,11 +217,11 @@ impl EditWindow {
 pub(crate) const INDENT_CHOICES: [&str; 7] = [
     "Indent with spaces",
     "Indent with tabs",
-    "Tab width: 2",
-    "Tab width: 4",
-    "Tab width: 8",
-    "Convert indentation to spaces",
-    "Convert indentation to tabs",
+    "Tab width 2",
+    "Tab width 4",
+    "Tab width 8",
+    "Convert to spaces",
+    "Convert to tabs",
 ];
 
 /// 1234567 as "1,234,567".
