@@ -7,6 +7,7 @@
 //!   vergence-faults-probe list DIR
 //!   vergence-faults-probe space PATH            (statvfs, as df asks)
 //!   vergence-faults-probe pull PATH TRIGGER     (open, read, make TRIGGER, read, open again)
+//!   vergence-faults-probe givenfd FD TRIGGER    (read a descriptor given open, make TRIGGER, read)
 
 use std::io::{Read, Write};
 
@@ -69,6 +70,16 @@ fn pull(path: &str, trigger: &str) {
     said(std::fs::File::open(path).map(|_| 0), 0);
 }
 
+fn givenfd(fd: i32, trigger: &str) {
+    use std::os::fd::FromRawFd;
+    // SAFETY: the descriptor the shell gave this process open, used once.
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut buf = [0u8; 8];
+    said(f.read(&mut buf).map(|n| n as u64), 0);
+    std::fs::write(trigger, b"").unwrap();
+    said(f.read(&mut buf).map(|n| n as u64), 8);
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
@@ -77,6 +88,7 @@ fn main() {
         Some("list") => said(std::fs::read_dir(&a[2]).map(|d| d.count() as u64), 0),
         Some("space") => space(&a[2]),
         Some("pull") => pull(&a[2], &a[3]),
+        Some("givenfd") => givenfd(a[2].parse().unwrap(), &a[3]),
         _ => {
             eprintln!("usage: vergence-faults-probe write|read|list|space|pull ...");
             std::process::exit(2);

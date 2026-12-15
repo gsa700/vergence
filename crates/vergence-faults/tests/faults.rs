@@ -12,7 +12,8 @@ const PROBE: &str = env!("CARGO_BIN_EXE_vergence-faults-probe");
 /// build leaves it; a `cargo build` puts it beside the programs).
 fn library() -> PathBuf {
     let dir = Path::new(PROBE).parent().unwrap();
-    let found = [dir.join("libvergence_faults.so"), dir.join("deps/libvergence_faults.so")].into_iter().find(|p| p.is_file());
+    let found =
+        [dir.join("libvergence_faults.so"), dir.join("deps/libvergence_faults.so")].into_iter().find(|p| p.is_file());
     found.unwrap_or_else(|| panic!("libvergence_faults.so not built beside {dir:?}"))
 }
 
@@ -24,12 +25,8 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn probe(rules: &str, args: &[&str]) -> String {
-    let out = Command::new(PROBE)
-        .args(args)
-        .env("LD_PRELOAD", library())
-        .env("VERGENCE_FAULTS", rules)
-        .output()
-        .unwrap();
+    let out =
+        Command::new(PROBE).args(args).env("LD_PRELOAD", library()).env("VERGENCE_FAULTS", rules).output().unwrap();
     assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
@@ -72,6 +69,28 @@ fn a_drive_pulled_with_a_file_open() {
     let said = probe(&rule, &["pull", &f.to_string_lossy(), &trigger.to_string_lossy()]);
     // Read before, EIO after on the open file, and the file no longer there.
     assert_eq!(said.lines().collect::<Vec<_>>(), ["ok 8", "err 5 after 8", "err 2 after 0"]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_descriptor_given_open_is_known_by_its_path() {
+    // A helper is handed its file open (Player's vergence-play reads its
+    // descriptor 3): the rule still finds it.
+    let d = scratch("given");
+    let usb = d.join("usb");
+    std::fs::create_dir_all(&usb).unwrap();
+    let f = usb.join("clip.webm");
+    std::fs::write(&f, vec![4u8; 100]).unwrap();
+    let trigger = d.join("pulled");
+    let out = Command::new("sh")
+        .args(["-c", "exec 3<\"$1\"; exec \"$2\" givenfd 3 \"$3\"", "sh"])
+        .args([f.as_os_str(), PROBE.as_ref(), trigger.as_os_str()])
+        .env("LD_PRELOAD", library())
+        .env("VERGENCE_FAULTS", format!("{}=gone:{}", usb.display(), trigger.display()))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(said.trim().lines().collect::<Vec<_>>(), ["ok 8", "err 5 after 8"]);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
