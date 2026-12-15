@@ -623,6 +623,16 @@ S['remove-node-text'] = (nodeName, find) => {
 };
 
 // @scriptlet trusted-replace-node-text
+// A page that requires Trusted Types for scripts takes a script's new text
+// only through a policy: one of ours, made the first time it is needed.
+let scriptPolicy;
+const trustedScript = (s) => {
+    if (typeof W.trustedTypes === 'undefined' || !W.trustedTypes.createPolicy) return s;
+    if (scriptPolicy === undefined) {
+        try { scriptPolicy = W.trustedTypes.createPolicy('vergence-scriptlets', { createScript: (t) => t }); } catch (e) { scriptPolicy = null; }
+    }
+    return scriptPolicy ? scriptPolicy.createScript(s) : s;
+};
 // The text of nodes named `nodeName` (a script, say) as they are added,
 // before they run: `find` replaced by `replacement`. After them, pairs:
 // `condition` (only nodes whose text matches), `excludes` (never nodes
@@ -638,14 +648,18 @@ S['trusted-replace-node-text'] = (nodeName, find, replacement, ...rest) => {
     const unless = x.excludes ? pattern(x.excludes) : () => false;
     let left = x.sedCount ? Number(x.sedCount) || 0 : Infinity;
     const observer = new MutationObserver((records) => {
-        for (const r of records) for (const n of r.addedNodes) {
+        for (const r of records) for (const added of r.addedNodes) {
             if (left <= 0) { observer.disconnect(); return; }
-            if (n.nodeType !== 1 || !name(n.nodeName.toLowerCase())) continue;
+            // A script the parser adds can be seen before its text arrives:
+            // its text then comes as a text node of its own, before it runs.
+            const n = added.nodeType === 3 ? added.parentNode : added;
+            if (!n || n.nodeType !== 1 || !name(n.nodeName.toLowerCase())) continue;
             const text = n.textContent;
             if (!text || !when(text) || unless(text)) continue;
             re.lastIndex = 0;
             const out = text.replace(re, replacement === undefined ? '' : replacement);
-            if (out !== text) { n.textContent = out; left -= 1; note('node text replaced', nodeName); }
+            if (out === text) continue;
+            try { n.textContent = trustedScript(out); left -= 1; note('node text replaced', nodeName); } catch (e) { note('node text not replaced', String(e)); }
         }
     });
     observer.observe(document, { childList: true, subtree: true });
