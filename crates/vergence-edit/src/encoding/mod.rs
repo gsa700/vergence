@@ -118,10 +118,9 @@ impl Encoding {
                 let le = self == Encoding::Utf16Le;
                 let mark: &[u8] = if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] };
                 let b = bytes.strip_prefix(mark).unwrap_or(bytes);
-                let units = b
-                    .chunks_exact(2)
-                    .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) });
-                let mut damaged = b.len() % 2 == 1;
+                let (pairs, rest) = b.as_chunks::<2>();
+                let units = pairs.iter().map(|c| if le { u16::from_le_bytes(*c) } else { u16::from_be_bytes(*c) });
+                let mut damaged = !rest.is_empty();
                 let text = char::decode_utf16(units)
                     .map(|r| {
                         r.unwrap_or_else(|_| {
@@ -255,7 +254,7 @@ mod tests {
         assert!(Encoding::Utf8.decode(b"a\xffb").1);
     }
 
-    /// Random bytes in every encoding: reading never panics; what reads
+    /// Random bytes in every encoding (FUZZ_ITERS for the long run): reading never panics; what reads
     /// whole writes back to the same bytes (the single-byte encodings and
     /// valid UTF-8/16 without a mark of their own).
     #[test]
