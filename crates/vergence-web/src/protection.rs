@@ -757,11 +757,24 @@ pub fn use_table(on: bool) {
     TABLE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The kept table put where the page processes read it (`to`), if it is
+/// another: written beside it and renamed over it, so a process still
+/// reading the one there reads it whole.
+pub fn publish_table(paths: &Paths, to: &Path) {
+    let Ok(kept) = std::fs::read(paths.lists.join(TABLE_FILE)) else {
+        let _ = std::fs::remove_file(to);
+        return;
+    };
+    if std::fs::read(to).ok().as_deref() != Some(&kept[..]) {
+        let _ = write_whole(to, &kept);
+    }
+}
+
 /// The policy our page process extension is told: the table's path, whether
 /// Protection is on, the sites it is off for.
-pub fn table_policy(paths: &Paths, settings: &Settings) -> String {
+pub fn table_policy(table: &Path, settings: &Settings) -> String {
     vergence_web_extension::Policy {
-        table: paths.lists.join(TABLE_FILE).to_string_lossy().into_owned(),
+        table: table.to_string_lossy().into_owned(),
         on: settings.on,
         sites_off: settings.sites_off.iter().cloned().collect(),
     }

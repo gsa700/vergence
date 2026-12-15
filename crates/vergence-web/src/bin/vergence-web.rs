@@ -1792,9 +1792,17 @@ impl Service {
     /// Where the address table is used, told the page processes (again
     /// after a refresh: they look at the table file anew).
     fn table_policy(&self) {
-        if let Some(paths) = &self.guard.paths {
-            self.platform.set_protection_policy(&protection::table_policy(paths, &self.guard.settings));
+        if let Some(table) = self.platform.table() {
+            self.platform.set_protection_policy(&protection::table_policy(table, &self.guard.settings));
         }
+    }
+
+    /// The kept table where the page processes read it, then the policy.
+    fn publish_table(&self) {
+        if let (Some(paths), Some(table)) = (&self.guard.paths, self.platform.table()) {
+            protection::publish_table(paths, table);
+        }
+        self.table_policy();
     }
 
     /// Protection's filters put in or taken out of a view's manager, as its
@@ -1966,7 +1974,7 @@ impl Service {
 
     /// The refresh is over: new filters (if any) in every view, told.
     fn finish_refresh(&mut self, made: Option<Vec<Rc<Filter>>>) {
-        self.table_policy();
+        self.publish_table();
         if let Some(m) = made {
             self.guard.filters = m;
             for v in self.views.values_mut() {
@@ -3082,7 +3090,9 @@ fn main() {
         unloading: Vec::new(),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
-    protection::use_table(service.borrow().platform.table());
+    protection::use_table(service.borrow().platform.table().is_some());
+    // The table as last made, in place before the first page loads.
+    service.borrow().publish_table();
     // The pages' players' pictures for the desktop's Now Playing.
     vergence_web::nowplaying::start();
     service.borrow().scriptlets_policy();
