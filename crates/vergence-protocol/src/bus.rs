@@ -223,11 +223,16 @@
 //! so the server can time each from its input to the VBlank that showed it
 //! (`vctl latency`). A client sends none to an older server, which then
 //! guesses: the window's first new picture after an input.
+//!
+//! Version 71 (screen hold milestone 1): a native window may keep the
+//! screens on, or only the machine awake, while it plays something
+//! (`WinRequest::Hold`); the hold ends with the window or the connection. A
+//! client sends none to an older server, whose idle clock counts input only.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 70;
+pub const VERSION: u32 = 71;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its

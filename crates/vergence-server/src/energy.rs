@@ -28,7 +28,20 @@
 // frame; the key or button that woke them is swallowed, pointer motion is not.
 // Before the machine sleeps the screens are turned off the same way, so waking
 // draws everything afresh. Apps cannot ask to keep the screens on yet: that
-// arrives with the session bus's inhibit (whitepaper §6.8).
+// arrives with the session bus's inhibit (whitepaper §6.8): see Holds below.
+//
+// Holds (screen hold milestone 1): a program playing something the person
+// watches or listens to without touching anything keeps the screens on
+// (a video where it can be seen) or only the machine awake (sound). A native
+// window asks (WinRequest::Hold, bus v71); a D-Bus program through
+// org.freedesktop.ScreenSaver or the portal's Inhibit (dbus.rs). While the
+// screens are held the idle clock stands still for screens off, the idle
+// lock and sleep; while only the machine is, for sleep. It starts again
+// from the moment the last hold ends, so a film's end gives the whole idle
+// time before the screens go. A hold never stops what the person asks for
+// (Lock, Sleep, the lid), and at the lock screen only the machine hold
+// counts: nothing there is being watched. They work on battery too. A hold
+// ends with its window or its connection.
 //
 // While the lock screen shows, the screens go off after LOCKED_SCREENS_OFF
 // without input (or the setting's time, if shorter): woken to the lock and
@@ -158,6 +171,114 @@ pub struct Energy {
     /// When sleep was last asked for the lid, on both clocks: the machine
     /// slept if the wall clock has since gone further than the other.
     pub lid_asked_at: Option<(Instant, SystemTime)>,
+    /// What keeps the screens on or the machine awake now, and when each
+    /// kind was last held (the idle clocks restart from there).
+    pub holds: Holds,
+}
+
+/// Who holds: a native window, or a D-Bus connection's cookie.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Holder {
+    Window { client: u32, window: u32 },
+    Dbus { connection: String, cookie: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    /// Screens (and machine), or the machine only.
+    pub screens: bool,
+    /// The program, as the person knows it.
+    pub app: String,
+    pub why: String,
+}
+
+#[derive(Default)]
+pub struct Holds {
+    pub now: std::collections::BTreeMap<Holder, Hold>,
+    /// D-Bus holds' cookies, and the portal's Request paths (inhibit.rs).
+    pub dbus_next: u32,
+    pub handles: std::collections::BTreeMap<String, Holder>,
+    pub screens_last: Option<Instant>,
+    pub machine_last: Option<Instant>,
+}
+
+impl Holds {
+    /// Sets or (None) ends a hold; the clocks note the moment either way.
+    pub fn set(&mut self, who: Holder, hold: Option<Hold>) {
+        self.touch();
+        match hold {
+            Some(h) => {
+                if self.now.get(&who) != Some(&h) {
+                    tracing::info!(
+                        "energy: {} keeps the {} on: {}",
+                        h.app,
+                        if h.screens { "screens" } else { "machine" },
+                        h.why
+                    );
+                }
+                self.now.insert(who, h);
+            }
+            None => {
+                if let Some(h) = self.now.remove(&who) {
+                    tracing::info!("energy: {} lets the {} go", h.app, if h.screens { "screens" } else { "machine" });
+                }
+            }
+        }
+    }
+
+    /// Ends every hold `gone` says is no longer there.
+    pub fn retain(&mut self, mut keep: impl FnMut(&Holder) -> bool) {
+        let gone: Vec<Holder> = self.now.keys().filter(|k| !keep(k)).cloned().collect();
+        for k in gone {
+            self.set(k, None);
+        }
+    }
+
+    pub fn screens(&self) -> bool {
+        self.now.values().any(|h| h.screens)
+    }
+
+    pub fn machine(&self) -> bool {
+        !self.now.is_empty()
+    }
+
+    /// Notes that the holds standing now held until this moment.
+    pub fn touch(&mut self) {
+        let now = Instant::now();
+        if self.screens() {
+            self.screens_last = Some(now);
+        }
+        if self.machine() {
+            self.machine_last = Some(now);
+        }
+    }
+
+    /// How long idle counts as, from the last input, for the screens (and
+    /// the idle lock) and for sleep: no longer than since the last hold of
+    /// that kind.
+    pub fn idle(&self, last_input: Instant, locked: bool) -> (Duration, Duration) {
+        let since = |held: Option<Instant>| {
+            let input = last_input.elapsed();
+            held.map_or(input, |t| input.min(t.elapsed()))
+        };
+        let screens = if locked {
+            last_input.elapsed()
+        } else if self.screens() {
+            Duration::ZERO
+        } else {
+            since(self.screens_last)
+        };
+        let sleep = if self.machine() { Duration::ZERO } else { since(self.machine_last) };
+        (screens, sleep)
+    }
+
+    /// Lines for `vctl energy` and Settings: "screens Navigate: playing a video".
+    pub fn describe(&self) -> Vec<String> {
+        self.now
+            .values()
+            .map(|h| format!("{} {}: {}", if h.screens { "screens" } else { "machine" }, h.app, h.why))
+            .collect()
+    }
 }
 
 impl Energy {
@@ -173,6 +294,7 @@ impl Energy {
             lid_closed: Arc::new(AtomicBool::new(false)),
             lid_since: None,
             lid_asked: 0,
+            holds: Holds::default(),
             lid_asked_at: None,
         }
     }
@@ -430,7 +552,14 @@ impl Server {
         if !std::env::args().any(|a| a == "--drm") {
             return;
         }
-        let idle = self.energy.last_input.elapsed();
+        // Holds of windows that are gone end (D-Bus ones end in dbus.rs).
+        let natives = &self.natives;
+        self.energy.holds.retain(|h| match h {
+            Holder::Window { client, window } => natives.contains_key(&(*client, *window)),
+            Holder::Dbus { .. } => true,
+        });
+        self.energy.holds.touch();
+        let (idle, idle_sleep) = self.energy.holds.idle(self.energy.last_input, self.lock.on);
         let c = self.energy.config.clone();
         let battery = self.energy.on_battery.load(Ordering::Relaxed);
         if battery != self.energy.was_on_battery {
@@ -484,12 +613,12 @@ impl Server {
         // cut them off mid-session; the screens may still go off.
         if !sleep.is_zero()
             && !self.energy.slept
-            && idle >= sleep
+            && idle_sleep >= sleep
             && !crate::greeter()
             && crate::drm::remote_count(self) == 0
         {
             self.energy.slept = true;
-            tracing::info!("energy: no input for {}", minutes(idle));
+            tracing::info!("energy: no input for {}", minutes(idle_sleep));
             self.energy_sleep(&c, false);
         }
         self.energy_lid_tick(&c);
@@ -606,5 +735,76 @@ mod tests {
         assert!((Power { on_mains: None, batteries: vec![bat(State::Discharging)] }).on_battery());
         assert!(!(Power { on_mains: None, batteries: vec![bat(State::Charging)] }).on_battery());
         assert!(!(Power::default()).on_battery());
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    fn video() -> Hold {
+        Hold { screens: true, app: "Navigate".into(), why: "playing a video".into() }
+    }
+
+    fn sound() -> Hold {
+        Hold { screens: false, app: "AlbumWall".into(), why: "playing".into() }
+    }
+
+    fn ago(s: u64) -> Instant {
+        Instant::now() - Duration::from_secs(s)
+    }
+
+    #[test]
+    fn no_hold_counts_input_only() {
+        let h = Holds::default();
+        let (screens, sleep) = h.idle(ago(600), false);
+        assert!(screens >= Duration::from_secs(600) && sleep >= Duration::from_secs(600));
+    }
+
+    #[test]
+    fn a_screens_hold_stops_both_clocks() {
+        let mut h = Holds::default();
+        h.set(Holder::Window { client: 1, window: 1 }, Some(video()));
+        let (screens, sleep) = h.idle(ago(600), false);
+        assert!(screens < Duration::from_secs(1) && sleep < Duration::from_secs(1));
+        assert_eq!(h.describe(), vec!["screens Navigate: playing a video".to_string()]);
+    }
+
+    #[test]
+    fn a_machine_hold_stops_only_sleep() {
+        let mut h = Holds::default();
+        h.set(Holder::Dbus { connection: ":1.4".into(), cookie: 7 }, Some(sound()));
+        let (screens, sleep) = h.idle(ago(600), false);
+        assert!(screens >= Duration::from_secs(600));
+        assert!(sleep < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn at_the_lock_screen_only_the_machine_counts() {
+        let mut h = Holds::default();
+        h.set(Holder::Window { client: 1, window: 1 }, Some(video()));
+        let (screens, sleep) = h.idle(ago(600), true);
+        assert!(screens >= Duration::from_secs(600));
+        assert!(sleep < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_clock_restarts_when_the_last_hold_ends() {
+        let mut h = Holds::default();
+        let w = Holder::Window { client: 1, window: 1 };
+        h.set(w.clone(), Some(video()));
+        h.set(w, None);
+        assert!(h.now.is_empty());
+        let (screens, _) = h.idle(ago(600), false);
+        assert!(screens < Duration::from_secs(1), "counted from the hold's end, not the last input");
+    }
+
+    #[test]
+    fn retain_ends_holds_of_windows_gone() {
+        let mut h = Holds::default();
+        h.set(Holder::Window { client: 1, window: 1 }, Some(video()));
+        h.set(Holder::Window { client: 2, window: 1 }, Some(sound()));
+        h.retain(|k| matches!(k, Holder::Window { client: 2, .. }));
+        assert!(!h.screens() && h.machine());
     }
 }

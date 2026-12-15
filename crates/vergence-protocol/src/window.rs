@@ -962,7 +962,29 @@ pub enum WinRequest {
         through: u32,
         moving: bool,
     },
+    /// Keep the screens on, or the machine awake, while this window does
+    /// something the person watches or listens to without touching anything
+    /// (version 71, screen hold milestone 1). `kind`: [`HOLD_NONE`] lets go,
+    /// [`HOLD_MACHINE`] keeps the machine from sleeping when idle (sound
+    /// playing), [`HOLD_SCREENS`] keeps the screens on and unlocked as well
+    /// (a video playing where it can be seen). `why` in words, for Settings >
+    /// Energy ("playing a video"). A hold ends with its window or its
+    /// connection; it never stops a lock or sleep the person asks for.
+    Hold {
+        window: u32,
+        kind: u8,
+        why: String,
+    },
 }
+
+/// [`WinRequest::Hold`]'s kinds.
+pub const HOLD_NONE: u8 = 0;
+pub const HOLD_MACHINE: u8 = 1;
+pub const HOLD_SCREENS: u8 = 2;
+/// The bus version that brought holds.
+pub const HOLDS: u32 = 71;
+/// The longest reason a hold keeps.
+pub const MAX_HOLD_WHY: usize = 200;
 
 impl WinRequest {
     /// The bus version that brought this window request (version 59's window: a client
@@ -1010,6 +1032,7 @@ impl WinRequest {
             | WinRequest::Scene { .. } => 58,
             WinRequest::Select { .. } | WinRequest::PastePrimary { .. } => 61,
             WinRequest::Answers { .. } => 70,
+            WinRequest::Hold { .. } => HOLDS,
             WinRequest::Bar { bar: Bar::Row { middle: Middle::Tools(_), .. }, .. } => 68,
             WinRequest::Bar { bar: Bar::Row { height, .. }, .. } if *height != 0 => 68,
             WinRequest::Bar { bar: Bar::Row { lead, trail, .. }, .. }
@@ -1870,6 +1893,7 @@ pub(crate) mod op {
     pub const FULLSCREEN_EVENT: u16 = 152;
     pub const GESTURE: u16 = 153;
     pub const ANSWERS: u16 = 154;
+    pub const HOLD: u16 = 155;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -2484,6 +2508,11 @@ impl WinRequest {
                 e.u32(*window).u32(*from).u32(*through).bool(*moving);
                 e
             }
+            WinRequest::Hold { window, kind, why } => {
+                let mut e = Encoder::frame(op::HOLD);
+                e.u32(*window).u8(*kind).str(why);
+                e
+            }
             WinRequest::CaptureBar { window } => {
                 let mut e = Encoder::frame(op::CAPTURE_BAR);
                 e.u32(*window);
@@ -2755,6 +2784,15 @@ impl WinRequest {
             op::ATTENTION => WinRequest::Attention { window: d.u32()? },
             op::ANSWERS => {
                 WinRequest::Answers { window: d.u32()?, from: d.u32()?, through: d.u32()?, moving: d.bool()? }
+            }
+            op::HOLD => {
+                let window = d.u32()?;
+                let kind = d.u8()?;
+                if kind > HOLD_SCREENS {
+                    return Err(WireError::BadValue("hold kind"));
+                }
+                let why: String = d.str()?.chars().take(MAX_HOLD_WHY).collect();
+                WinRequest::Hold { window, kind, why }
             }
             op::CONTEXT_MENU => {
                 WinRequest::ContextMenu { window: d.u32()?, x: finite(d.f64()?, "x")?, y: finite(d.f64()?, "y")? }
@@ -3727,6 +3765,8 @@ mod tests {
             WinRequest::PastePrimary { serial: 9, kind: "text/plain".into() },
             WinRequest::Answers { window: 1, from: 3, through: 7, moving: false },
             WinRequest::Answers { window: 1, from: 0, through: 0, moving: true },
+            WinRequest::Hold { window: 1, kind: HOLD_SCREENS, why: "playing a video".into() },
+            WinRequest::Hold { window: 1, kind: HOLD_NONE, why: String::new() },
             WinRequest::Bar { window: 1, bar: Bar::Plain },
             WinRequest::Bar { window: 1, bar: Bar::Brand { buttons: vec![], look: None } },
             WinRequest::Bar {

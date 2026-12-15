@@ -1224,6 +1224,19 @@ impl Server {
             WinRequest::Answers { window, from, through, moving } => {
                 self.latency.answers(client, window, from, through, moving)
             }
+            // Keep the screens on or the machine awake (bus v71, energy.rs).
+            WinRequest::Hold { window, kind, why } => {
+                if !self.natives.contains_key(&(client, window)) {
+                    return;
+                }
+                let who = crate::energy::Holder::Window { client, window };
+                let hold = (kind != vergence_protocol::window::HOLD_NONE).then(|| crate::energy::Hold {
+                    screens: kind == vergence_protocol::window::HOLD_SCREENS,
+                    app: self.app_shown_name(&self.bus_app_id(client)),
+                    why,
+                });
+                self.energy.holds.set(who, hold);
+            }
             WinRequest::Attention { window } => {
                 if let Some(w) = self.natives.get(&(client, window)).cloned()
                     && self.keyboard_window().as_ref() != Some(&w)
