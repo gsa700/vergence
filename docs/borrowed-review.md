@@ -86,6 +86,19 @@ The decoding and encoding, the detection and Edit's questions are ours
 Review: none needed for the code. The tables are the standard's
 definitions; a newer index is the generator run again.
 
+### The CommonMark and GitHub Flavored Markdown specs' examples (CC BY-SA 4.0), as test data
+
+Where: `data/commonmark/spec-0.31.2.json` (CommonMark 0.31.2's 652
+examples) and `gfm-spec-0.29.txt` (the GitHub spec, of which only the 24
+extension examples are read), unchanged; the notice in
+`data/commonmark/LICENSE.txt`. Read only by crates/vergence-markdown's
+tests (tests.rs), to check the reader against the specs; never built into
+a program, so they are not in THIRD-PARTY-NOTICES.md. The reader, its HTML
+writer for the tests and the JSON reading are ours.
+
+Review: none needed. A newer spec is the file replaced and the tests run
+again.
+
 ### The Unicode Character Database (Unicode License v3), as data
 
 Where: `crates/vergence-text/src/unicode/tables.rs` (each code point's

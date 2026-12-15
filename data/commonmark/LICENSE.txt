@@ -1,0 +1,16 @@
+The files in this folder are the specifications' examples, used as test
+data by crates/vergence-markdown (its tests.rs); they are never built into
+a program.
+
+spec-0.31.2.json: the examples of the CommonMark Spec, version 0.31.2
+(2024-01-28), https://spec.commonmark.org/0.31.2/spec.json, unchanged
+(downloaded 2026-12-15). Copyright (C) 2014-2024 John MacFarlane.
+
+gfm-spec-0.29.txt: the GitHub Flavored Markdown Spec, version 0.29-gfm
+(2019-04-06), https://github.com/github/cmark-gfm/blob/master/test/spec.txt,
+unchanged (downloaded 2026-12-15); only its extension examples (tables,
+task lists, strikethrough, autolinks, the tag filter) are used. Copyright
+(C) 2014-2019 John MacFarlane and GitHub, Inc.
+
+Both are licensed under the Creative Commons Attribution-ShareAlike 4.0
+International License: https://creativecommons.org/licenses/by-sa/4.0/
