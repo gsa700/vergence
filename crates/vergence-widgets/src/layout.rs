@@ -493,6 +493,13 @@ impl Layout<'_> {
                 let after = after.as_ref().map(|a| (a.0 / cols.max(1), a.1));
                 Size { w: avail, h: grid_rows(*count, cols, cell_h, gap.1, after).1 }
             }
+            // A picture left to size itself (both lengths Shrink, where a
+            // picture's are its pixels unless said): its own shape, as wide as
+            // it is or its place (whichever is less), as tall as that makes it.
+            Kind::Picture { image, .. } if e.width == Length::Shrink && e.height == Length::Shrink => {
+                let w = (image.width as f32).min(avail).max(0.0);
+                Size { w: w.round(), h: (image.height as f32 * w / image.width.max(1) as f32).round() }
+            }
             Kind::Picture { .. }
             | Kind::Drawing { .. }
             | Kind::Web { .. }
@@ -828,7 +835,19 @@ impl Layout<'_> {
             Kind::Region { region } => push(out, What::Region { region }),
             Kind::Area { doc, on_change, autofocus } => push(out, What::Area { doc, on_change, autofocus }),
             Kind::Rich { rich, on_link, on_hover, on_double } => {
-                let (lines, _) = self.rich_lines(&rich, Some(rect.w));
+                let (mut lines, _) = self.rich_lines(&rich, Some(rect.w));
+                if rich.align != Align::Start {
+                    for l in &mut lines {
+                        let off = match rich.align {
+                            Align::Center => ((rect.w - l.width) / 2.0).round(),
+                            _ => (rect.w - l.width).round(),
+                        }
+                        .max(0.0);
+                        for p in &mut l.pieces {
+                            p.x += off;
+                        }
+                    }
+                }
                 let size = self.rich_size(&rich);
                 let (ascent, step) = self.measure.line(size, 400);
                 push(

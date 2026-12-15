@@ -1654,9 +1654,49 @@ fn a_markdown_documents_links_match_their_numbers() {
     let doc = vergence_markdown::parse("# Title with [one](https://a.example)\n\nText and [two](https://b.example).\n");
     let links = crate::markdown::links(&doc);
     assert_eq!(links, vec!["https://a.example".to_string(), "https://b.example".to_string()]);
-    let handlers = crate::markdown::Handlers { on_link: std::rc::Rc::new(Msg::Pick), on_hover: None, on_line: None };
+    let handlers = crate::markdown::Handlers {
+        on_link: std::rc::Rc::new(Msg::Pick),
+        on_hover: None,
+        on_line: None,
+        picture: None,
+    };
     let mut ui = laid(crate::markdown::view(&doc, crate::markdown::Look::default(), handlers), 600.0, 400.0);
     assert_eq!(act(&mut ui, "Text and two.", Action::Choose("two".into())), Ok(vec![Msg::Pick(1)]));
     assert_eq!(act(&mut ui, "Title with one", Action::Choose("one".into())), Ok(vec![Msg::Pick(0)]));
     assert!(ui.meaning().iter().any(|m| m.role == "heading" && m.name == "Title with one"));
+}
+
+/// A picture left to size itself (editor milestone 4: a Markdown preview's)
+/// takes its own shape, no wider than its place.
+#[test]
+fn a_picture_sizes_itself_to_its_place() {
+    let img = std::sync::Arc::new(vergence_scene::Image { width: 1000, height: 500, rgba: vec![0; 1000 * 500 * 4] });
+    let page = |w: f32| {
+        laid(
+            crate::scroll(
+                crate::panel(column(vec![
+                    crate::row(vec![
+                        crate::picture(img.clone())
+                            .width(Length::Shrink)
+                            .height(Length::Shrink)
+                            .max_width(640.0)
+                            .name("pic"),
+                    ])
+                    .wrap(),
+                ]))
+                .padding(10.0)
+                .width(Length::FILL),
+            )
+            .width(Length::Fixed(w))
+            .height(Length::FILL),
+            w,
+            900.0,
+        )
+    };
+    let small = page(300.0);
+    let b = bounds(&small, "pic");
+    assert!(b.w <= 280.0 && (b.h - b.w / 2.0).abs() < 1.0, "in 300: {b:?}");
+    let wide = page(1200.0);
+    let b = bounds(&wide, "pic");
+    assert_eq!((b.w, b.h), (640.0, 320.0), "capped at its most");
 }

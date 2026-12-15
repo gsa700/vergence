@@ -44,6 +44,14 @@ fn main() {
 
 <div class="raw">Raw HTML, shown as text</div>
 
+| Left | Center | Right |
+|:-----|:------:|------:|
+| a | **b** | 3 |
+| longer cell | `code` | 42 |
+
+- [x] ticked
+- [ ] not yet
+
 ---
 
 The end.
