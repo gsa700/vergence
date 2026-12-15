@@ -2988,7 +2988,7 @@ fn alpha(c: Color, a: u8) -> Color {
 /// the room it is given.
 /// A kind of piece's color in the style's syntax palette; the text's own
 /// for kinds that differ only in weight or slant (emphasis, strong).
-fn syntax_color(kind: syntax::Kind, p: &vergence_look::SyntaxPalette, text: Color) -> Color {
+pub(crate) fn syntax_color(kind: syntax::Kind, p: &vergence_look::SyntaxPalette, text: Color) -> Color {
     use syntax::Kind as K;
     let rgb = match kind {
         K::Keyword => p.keyword,
