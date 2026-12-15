@@ -741,15 +741,9 @@ fn main() -> std::process::ExitCode {
         tell(Told::Failed(why));
         std::process::ExitCode::from(3)
     };
-    // The person's files shut off first, while there is one thread: every
-    // thread GStreamer starts inherits it.
-    let files = match confine::files() {
-        Ok(f) => f,
-        Err(why) => return refuse(why),
-    };
-    if files == confine::Files::None && cfg!(target_os = "linux") {
-        eprintln!("vergence-play: this kernel has no Landlock: the helper can still open files");
-    }
+    // GStreamer started, and the graphics chip's decoders found, before the
+    // person's files are shut off: still one thread (confine::files checks),
+    // so every thread GStreamer starts later inherits it.
     let gst = match Gst::load() {
         Ok(g) => &*Box::leak(Box::new(g)),
         Err(why) => {
@@ -757,6 +751,14 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    gst.load_plugins(&["va"]);
+    let files = match confine::files() {
+        Ok(f) => f,
+        Err(why) => return refuse(why),
+    };
+    if files == confine::Files::None && cfg!(target_os = "linux") {
+        eprintln!("vergence-play: this kernel has no Landlock: the helper can still open files");
+    }
     // GStreamer has started (and scanned its plugins, if it had to): from
     // here no network and no other program, on every thread.
     if let Err(why) = confine::calls() {

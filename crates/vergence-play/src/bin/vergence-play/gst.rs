@@ -158,6 +158,7 @@ macro_rules! calls {
 calls! { Core from "GStreamer" {
     gst_init_check: unsafe extern "C" fn(*mut c_int, *mut *mut *mut c_char, *mut *mut GError) -> Gboolean;
     gst_element_factory_make: unsafe extern "C" fn(*const c_char, *const c_char) -> P;
+    gst_plugin_load_by_name: unsafe extern "C" fn(*const c_char) -> P;
     gst_parse_bin_from_description: unsafe extern "C" fn(*const c_char, Gboolean, *mut *mut GError) -> P;
     gst_bin_get_by_name: unsafe extern "C" fn(P, *const c_char) -> P;
     gst_element_set_state: unsafe extern "C" fn(P, c_int) -> c_int;
@@ -228,6 +229,22 @@ impl Gst {
             return Err(format!("GStreamer could not start: {why}"));
         }
         Ok(Gst { core, app, pbutils })
+    }
+
+    /// Loads these plugins now, those installed. Some find their devices as
+    /// they load, and a device search can reach past the helper's file rules
+    /// (GStreamer's va plugin asks udev, whose library opens the root folder
+    /// to read): without them the plugin finds no device and offers nothing.
+    /// So before [`crate::confine::files`].
+    pub fn load_plugins(&self, names: &[&str]) {
+        for name in names {
+            let Ok(n) = CString::new(*name) else { continue };
+            // SAFETY: a C string; the plugin given back, if any, is unreferenced at once.
+            let p = unsafe { (self.core.gst_plugin_load_by_name)(n.as_ptr()) };
+            if !p.is_null() {
+                unsafe { (self.core.gst_object_unref)(p) };
+            }
+        }
     }
 
     /// A string GLib allocated, copied and freed.

@@ -9,8 +9,10 @@
 //!   like), use devices and its runtime directory, and write GStreamer's
 //!   registry cache; nothing else under the home, /tmp, or any mounted
 //!   drive can be opened. The file it plays was opened by the program and
-//!   handed over as a descriptor, so it needs no path. [`files`], before
-//!   GStreamer starts: every thread started after inherits it.
+//!   handed over as a descriptor, so it needs no path. [`files`], once
+//!   GStreamer has started and the plugins that look for devices have
+//!   loaded, while there is still one thread: Landlock binds the thread that
+//!   enters it and those started after, so it refuses if there are more.
 //! - **The network and other programs** (Linux: a seccomp filter): no
 //!   internet, netlink or packet socket, no program started, no other
 //!   process traced. [`calls`], once GStreamer has started (it may run its
@@ -128,6 +130,10 @@ mod linux {
         };
         if version < 1 {
             return Ok(super::Files::None);
+        }
+        // A thread started before would be left free.
+        if std::fs::read_dir("/proc/self/task").is_ok_and(|d| d.count() > 1) {
+            return Err("the files were to be shut off with one thread running, and more were".into());
         }
         let mut handled = ALL_V1;
         if version >= 2 {
@@ -330,8 +336,9 @@ mod linux {
     }
 }
 
-/// Shuts the person's files off (see the top of this file). Before
-/// GStreamer is loaded, while the helper has one thread.
+/// Shuts the person's files off (see the top of this file). Once GStreamer
+/// and the plugins that look for devices have loaded, while the helper has
+/// one thread.
 pub fn files() -> Result<Files, String> {
     #[cfg(target_os = "linux")]
     return linux::files();
