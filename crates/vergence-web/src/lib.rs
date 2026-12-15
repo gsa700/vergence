@@ -196,6 +196,10 @@ pub enum Change {
     /// for it, its address, and whether the engine plays that type (so the
     /// file is at fault).
     MediaUnsupported(usize, String, String, bool),
+    /// What one of the page's frames plays changed: a video that is
+    /// watched, and sound that is heard (the frame's own mark, said by our
+    /// media watcher).
+    Media(usize, String, bool, bool),
     /// Our watcher's words from a page (watches.rs): a selection's path and
     /// text, or a watched page's text.
     WatchText(usize, String),

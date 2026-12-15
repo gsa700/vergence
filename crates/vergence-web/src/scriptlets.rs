@@ -165,6 +165,12 @@ pub const WATCH_HANDLER: &str = "vergenceWatch";
 /// the element's own error (MEDIA_ERR_SRC_NOT_SUPPORTED), or its last
 /// <source> failing with nothing left to try. `playable` (1 or 0): whether
 /// the engine says it plays that type, or the one the file's ending suggests.
+/// And `\u{1}media\n<frame>\n<video><sound>` (each 1 or 0) when what this
+/// frame plays changes: a video that is watched (playing with its sound on,
+/// at least 200 by 112 points or the whole screen), and any sound heard (a
+/// video or sound playing, not muted): the screens, or the machine alone,
+/// are kept awake while they play. WebKit's own "playing audio" counts a
+/// muted loop too.
 const MEDIA_WATCHER: &str = r#"(function(){
 const guess=(type,src)=>{if(type)return type;const p=String(src||'').split(/[?#]/)[0].toLowerCase();
 if(/\.(mp4|m4v|mov)$/.test(p))return 'video/mp4; codecs="avc1.42E01E"';
@@ -178,6 +184,19 @@ if(t instanceof HTMLMediaElement){if(t.error&&t.error.code===4&&!seen.has(t)){se
 if(t instanceof HTMLSourceElement){const m=t.parentElement;if(!(m instanceof HTMLMediaElement))return;
 setTimeout(()=>{if(m.networkState===3&&!seen.has(m)){seen.add(m);post(m,t.type,t.src)}},0)}},true);
 const top=window===window.top;
+const frame=Math.random().toString(36).slice(2);let said='00';const playing=new Set();
+const heard=m=>!m.paused&&!m.ended&&!m.muted&&m.volume>0;
+const watched=v=>{if(!(v instanceof HTMLVideoElement)||!heard(v))return false;
+if(document.fullscreenElement&&document.fullscreenElement.contains(v))return true;
+const r=v.getBoundingClientRect();return r.width>=200&&r.height>=112};
+const tell=now=>{if(now===said)return;said=now;try{window.webkit.messageHandlers.vergenceMedia.postMessage('\x01media\n'+frame+'\n'+now)}catch(e){}};
+const look=e=>{const m=e.target;if(!(m instanceof HTMLMediaElement))return;
+if(heard(m))playing.add(m);else playing.delete(m);
+for(const p of playing)if(!p.isConnected||!heard(p))playing.delete(p);
+let video=false;for(const p of playing)if(watched(p))video=true;
+tell((video?'1':'0')+(playing.size>0?'1':'0'))};
+for(const k of['playing','play','pause','ended','emptied','volumechange','resize'])document.addEventListener(k,look,true);
+window.addEventListener('pagehide',()=>tell('00'));
 document.addEventListener('contextmenu',()=>{try{const h=window.webkit.messageHandlers.vergenceMedia;
 let s='';try{s=String(window.getSelection()||'').slice(0,1000)}catch(e){}
 if(s)h.postMessage('\u0001selected\n'+s);

@@ -1191,7 +1191,9 @@ impl Server {
             },
             ("org.freedesktop.DBus.Properties", "GetAll") => match s(0).as_deref() {
                 Some(PORTAL_SETTINGS) => ok(&[Value::Array("{sv}".into(), vec![entry("version", Value::U32(2))])]),
-                Some(crate::portal::FILE_CHOOSER) | Some(crate::portal::OPEN_URI) | Some(crate::inhibit::PORTAL_INHIBIT) => {
+                Some(crate::portal::FILE_CHOOSER)
+                | Some(crate::portal::OPEN_URI)
+                | Some(crate::inhibit::PORTAL_INHIBIT) => {
                     ok(&[Value::Array("{sv}".into(), vec![entry("version", Value::U32(3))])])
                 }
                 Some(crate::portal_shot::SCREENSHOT) => {

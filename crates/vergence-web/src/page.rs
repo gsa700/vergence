@@ -638,6 +638,14 @@ unsafe extern "C" fn on_media_message(_manager: GPointer, value: GPointer, web: 
         SELECTED_AT.with(|s| s.borrow_mut().insert(web as usize, (keep, std::time::Instant::now())));
         return;
     }
+    if let Some(rest) = text.strip_prefix("\u{1}media\n") {
+        let (frame, now) = rest.split_once('\n').unwrap_or((rest, "00"));
+        let frame: String = frame.chars().take(32).collect();
+        let mut bits = now.chars();
+        let (video, sound) = (bits.next() == Some('1'), bits.next() == Some('1'));
+        push_change(Change::Media(web as usize, frame, video, sound));
+        return;
+    }
     if let Some(rest) = text.strip_prefix("\u{1}frame\n") {
         let (frame, title) = rest.split_once('\n').unwrap_or((rest, ""));
         let keep = |s: &str| s.chars().take(4096).collect::<String>();

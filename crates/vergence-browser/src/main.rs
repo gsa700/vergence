@@ -329,6 +329,8 @@ impl Tab {
 struct Navigate {
     tabs: Vec<Tab>,
     front: u32,
+    /// The window cannot be seen (minimized, or the session locked).
+    unseen: bool,
     next_id: u32,
     /// The address field's text, and whether it is being typed into (the
     /// front page's address waits until it is used).
@@ -463,6 +465,7 @@ impl Navigate {
             top: Cell::new(0.0),
             desktop: RefCell::new(desktop_text()),
             desktop_armed: false,
+            unseen: false,
             let_go: false,
             to_address: false,
             kept: String::new(),
@@ -2923,6 +2926,27 @@ impl Navigate {
     }
 }
 
+impl Navigate {
+    /// What the window keeps from going idle (screen hold milestone 1): the
+    /// screens, while the front tab plays a video that is watched and the
+    /// window can be seen; the machine alone, while any tab plays sound.
+    /// The toolkit tells the server only when this changes.
+    fn keep_awake(&self, window: &mut Window) {
+        let front = self.tabs.iter().find(|t| t.id == self.front);
+        let (hold, why) = if !self.unseen && front.is_some_and(|t| t.web.facts().video) {
+            (vergence_ui::Hold::Screens, "playing a video")
+        } else if self.tabs.iter().any(|t| {
+            let f = t.web.facts();
+            f.sound && !f.muted
+        }) {
+            (vergence_ui::Hold::Machine, "playing sound")
+        } else {
+            (vergence_ui::Hold::None, "")
+        };
+        window.hold(hold, why);
+    }
+}
+
 impl Program for Navigate {
     fn focus_moved(&mut self, name: Option<String>) {
         self.address_focus = name.as_deref() == Some("Address");
@@ -3421,6 +3445,12 @@ impl Program for Navigate {
     fn update(&mut self, message: Msg, window: &mut Window) {
         self.update_for(message, window);
         self.show_front();
+        self.keep_awake(window);
+    }
+
+    fn seen(&mut self, seen: bool, window: &mut Window) {
+        self.unseen = !seen;
+        self.keep_awake(window);
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
@@ -3439,7 +3469,9 @@ impl Program for Navigate {
             self.desktop_armed = true;
             window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
         }
-        self.woken_pages(window) || !handed.is_empty() || resized
+        let changed = self.woken_pages(window) || !handed.is_empty() || resized;
+        self.keep_awake(window);
+        changed
     }
 
     /// Protection's panel closes when the window lets go of the keyboard

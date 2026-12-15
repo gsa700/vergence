@@ -257,6 +257,13 @@ fn main() {
                     WebEvent::MediaUnsupported { src, kind, playable, .. } => {
                         format!("unsupported {} {kind} {src}", if playable { "damaged" } else { "codec" })
                     }
+                    WebEvent::Media { video, sound, .. } => {
+                        format!(
+                            "media video {} sound {}",
+                            if video { "on" } else { "off" },
+                            if sound { "on" } else { "off" }
+                        )
+                    }
                     WebEvent::Playing { audio, muted, .. } => format!(
                         "playing {}{}",
                         if audio { "sound" } else { "quiet" },

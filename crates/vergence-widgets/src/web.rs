@@ -137,6 +137,10 @@ pub struct Facts {
     /// The page plays sound now, and whether the view is muted.
     pub playing: bool,
     pub muted: bool,
+    /// The page plays a video that is watched now, and sound that is heard
+    /// (web protocol 25; `playing` counts a muted video too).
+    pub video: bool,
+    pub sound: bool,
     /// What Protection blocked over the last days, as last told (none yet:
     /// not asked).
     pub report: Option<BlockedReport>,
@@ -1079,6 +1083,7 @@ impl WebView {
                 }
                 WebEvent::Fullscreen { on, .. } => f.fullscreen = *on,
                 WebEvent::Playing { audio, muted, .. } => (f.playing, f.muted) = (*audio, *muted),
+                WebEvent::Media { video, sound, .. } => (f.video, f.sound) = (*video, *sound),
                 WebEvent::Blocked { count, .. } => f.blocked = *count,
                 WebEvent::Watches { watches } => f.watches = Some(watches.clone()),
                 WebEvent::Trails { query, trails, closed } => {

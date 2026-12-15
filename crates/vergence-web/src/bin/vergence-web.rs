@@ -86,6 +86,8 @@ struct Told {
     site: Option<SiteTold>,
     /// Whether the page plays sound, and whether the view is muted.
     playing: Option<(bool, bool)>,
+    /// Whether it plays a video that is watched, and sound that is heard.
+    media: (bool, bool),
 }
 
 /// The site shown, whether Protection applies to it, what is kept of its
@@ -124,6 +126,9 @@ struct View {
     /// they were for; and whether that was done again once the page loaded.
     blocked_urls: Vec<String>,
     collapsed_at_load: bool,
+    /// What the page's frames play (each frame's mark): a video that is
+    /// watched, sound that is heard.
+    media: std::collections::HashMap<String, (bool, bool)>,
     /// The page-color script run since its page loaded (color.rs: once a load).
     colored_at_load: bool,
     /// Its site's own theme-color may be its page's color (SiteColor; yes
@@ -525,6 +530,7 @@ impl Service {
                     blocked: 0,
                     blocked_urls: Vec::new(),
                     collapsed_at_load: false,
+                    media: Default::default(),
                     colored_at_load: false,
                     site_color: true,
                     theme_told: false,
@@ -2318,6 +2324,7 @@ impl Service {
                 | Change::Blocked(id, _)
                 | Change::Fullscreen(id, _)
                 | Change::MediaUnsupported(id, ..)
+                | Change::Media(id, ..)
                 | Change::NoHistory(id, _)
                 | Change::WatchText(id, _)
                 | Change::PageColor(id, _)
@@ -2440,6 +2447,19 @@ impl Service {
                 Change::MediaUnsupported(_, kind, src, playable) => {
                     out.push((program, WebEvent::MediaUnsupported { view, src, kind, playable }))
                 }
+                Change::Media(_, frame, video, sound) => {
+                    // Bounded: a page that makes frames without end holds no more.
+                    if !(video || sound) {
+                        v.media.remove(&frame);
+                    } else if v.media.len() < 64 || v.media.contains_key(&frame) {
+                        v.media.insert(frame, (video, sound));
+                    }
+                    let now = (v.media.values().any(|m| m.0), v.media.values().any(|m| m.1));
+                    if now != v.told.media {
+                        v.told.media = now;
+                        out.push((program, WebEvent::Media { view, video: now.0, sound: now.1 }));
+                    }
+                }
                 // The frame kept is the last page's until this one draws.
                 Change::Committed(id) => {
                     {
@@ -2468,6 +2488,12 @@ impl Service {
                 }
                 Change::Painted(_) => out.push((program, WebEvent::Painted { view })),
                 Change::LoadStarted(_) => {
+                    // A new page: what the last one played is gone with it.
+                    v.media.clear();
+                    if v.told.media != (false, false) {
+                        v.told.media = (false, false);
+                        out.push((program, WebEvent::Media { view, video: false, sound: false }));
+                    }
                     v.mixed = false;
                     v.blocked_urls.clear();
                     v.collapsed_at_load = false;
