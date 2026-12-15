@@ -448,6 +448,36 @@ pub enum LineCommand {
     TrimTrailing,
 }
 
+/// A case for [`Doc::change_case`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Case {
+    Upper,
+    Lower,
+    /// Each word's first letter upper, the rest lower; a letter after an
+    /// apostrophe inside a word stays lower ("Don't").
+    Title,
+}
+
+pub fn title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_word = false;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            if in_word {
+                out.extend(c.to_lowercase());
+            } else {
+                out.extend(c.to_uppercase());
+            }
+            in_word = true;
+        } else {
+            out.push(c);
+            // An apostrophe inside a word keeps it one word.
+            in_word = in_word && matches!(c, '\'' | '\u{2019}');
+        }
+    }
+    out
+}
+
 /// The order Sort lines uses: runs of digits by their number ("file2" before
 /// "file10"), letters without case first, then with it, so the order is the
 /// same whatever order the lines came in.
@@ -997,6 +1027,32 @@ impl Doc {
                 changed
             }
         }
+    }
+
+    /// Changes the case of the selection, or of the word at the caret when
+    /// nothing is selected (editor milestone 3), as one step to undo; the
+    /// changed text is selected after. Unicode's full rules: "straße" in
+    /// capitals is "STRASSE", so the text may grow. False if nothing changed.
+    pub fn change_case(&mut self, to: Case) -> bool {
+        if !self.options.editable {
+            return false;
+        }
+        let (mut a, mut b) = self.selection();
+        if a == b {
+            (a, b) = self.buffer.word_at(self.caret);
+        }
+        let old = self.buffer.slice(a, b);
+        let new = match to {
+            Case::Upper => old.to_uppercase(),
+            Case::Lower => old.to_lowercase(),
+            Case::Title => title_case(&old),
+        };
+        if new == old {
+            return false;
+        }
+        let end = self.edit(a, b, &new, Kind::Other);
+        self.set_selection(a, end);
+        true
     }
 
     /// Lines `first..=last` made `with` (one or more lines), as one edit.
@@ -2908,6 +2964,26 @@ mod tests {
         let mut ro = Doc::new(Buffer::from_text("b\na"), AreaOptions { editable: false, ..AreaOptions::default() });
         assert_eq!(ro.line_command(LineCommand::Sort), 0, "read-only");
         assert_eq!(ro.text(), "b\na");
+    }
+
+    #[test]
+    fn change_case_of_a_selection_or_the_word() {
+        let mut d = doc("hello wide world\n");
+        at(&mut d, 0, 7);
+        assert!(d.change_case(Case::Upper), "the word at the caret");
+        assert_eq!(d.text(), "hello WIDE world\n");
+        assert_eq!(d.selection(), (Pos::new(0, 6), Pos::new(0, 10)));
+        d.select_all();
+        d.change_case(Case::Title);
+        assert_eq!(d.text(), "Hello Wide World\n");
+        d.undo();
+        assert_eq!(d.text(), "hello WIDE world\n", "one step");
+        let mut d = doc("straße");
+        d.select_all();
+        d.change_case(Case::Upper);
+        assert_eq!(d.text(), "STRASSE", "the text grows");
+        assert!(!d.change_case(Case::Upper), "nothing to change");
+        assert_eq!(title_case("don't 'quote' o\u{2019}neil x-ray"), "Don't 'Quote' O\u{2019}neil X-Ray");
     }
 
     #[test]

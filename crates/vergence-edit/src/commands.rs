@@ -40,6 +40,10 @@ pub(crate) mod cmd {
     pub const LINE_SORT: u32 = 55;
     pub const LINE_DEDUPE: u32 = 56;
     pub const LINE_TRIM: u32 = 57;
+    /// Change case (editor milestone 3).
+    pub const CASE_UPPER: u32 = 60;
+    pub const CASE_LOWER: u32 = 61;
+    pub const CASE_TITLE: u32 = 62;
     pub const SETTINGS: u32 = 40;
     pub const ABOUT: u32 = 41;
     /// View > Language: Plain Text, then each language in the registry's
@@ -125,6 +129,17 @@ impl EditWindow {
                     d.borrow_mut().line_command(c);
                 }
             }
+            cmd::CASE_UPPER..=cmd::CASE_TITLE => {
+                use vergence_widgets::Case;
+                let to = match id {
+                    cmd::CASE_UPPER => Case::Upper,
+                    cmd::CASE_LOWER => Case::Lower,
+                    _ => Case::Title,
+                };
+                if let Some(d) = doc {
+                    d.borrow_mut().change_case(to);
+                }
+            }
             cmd::NEXT_TAB => self.step_tab(1),
             cmd::PREV_TAB => self.step_tab(-1),
             cmd::SETTINGS => self.open_settings(window),
@@ -194,6 +209,9 @@ impl EditWindow {
             C::own(cmd::LINE_SORT, "Lines", "Sort lines", "").enabled(editable),
             C::own(cmd::LINE_DEDUPE, "Lines", "Remove duplicate lines", "").enabled(editable),
             C::own(cmd::LINE_TRIM, "Lines", "Trim trailing spaces", "").enabled(editable),
+            C::own(cmd::CASE_UPPER, "Change case", "UPPERCASE", "").enabled(editable),
+            C::own(cmd::CASE_LOWER, "Change case", "lowercase", "").enabled(editable),
+            C::own(cmd::CASE_TITLE, "Change case", "Title Case", "").enabled(editable),
             C::role(cmd::NEXT_TAB, Role::NextTab),
             C::role(cmd::PREV_TAB, Role::PreviousTab),
             C::role(cmd::SETTINGS, Role::Settings),
