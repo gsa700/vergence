@@ -1641,7 +1641,9 @@ impl Program for Hardware {
             window.redraw();
         } else if id == CMD_HTOP {
             if let Err(e) = std::process::Command::new("vergence-term").args(["-e", "htop"]).spawn() {
-                eprintln!("vergence-hw: vergence-term: {e}");
+                // No place in the window for it: the session's card (APP-30).
+                let said = vergence_widgets::words::not_started("Terminal", &e);
+                vergence_widgets::words::card(APP_ID, "System Monitor", &said);
             }
         } else if id == CMD_DETAILS {
             self.show_details = !self.show_details;

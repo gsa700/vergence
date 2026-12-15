@@ -348,6 +348,21 @@ impl std::fmt::Debug for AppMsg {
 }
 
 /// The window.
+thread_local! {
+    /// What the settings window says went wrong (APP-30): set by the
+    /// window's own writes, or by an app's row through [`tell`]; shown until
+    /// the next thing done in the window.
+    static SAID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Words for the settings window to show, under a "Not done" chip, until the
+/// next thing done in it: for a row's action that failed (a button that
+/// starts a program, a list that could not be kept). APP-30: the person is
+/// told in the window, not only on stderr.
+pub fn tell(words: impl Into<String>) {
+    SAID.with(|s| *s.borrow_mut() = Some(words.into()));
+}
+
 pub struct Prefs {
     /// The app's name ("Terminal") and id, its table ("`[terminal]`"), and
     /// whether its look is dark under "App default".
@@ -450,6 +465,7 @@ impl Prefs {
             Ok(None) => return,
             Err(e) => {
                 eprintln!("{} settings: {e}", self.app_id);
+                tell(crate::words::not_kept(&e));
                 return;
             }
         }
@@ -671,6 +687,17 @@ impl Program for Prefs {
         let current = self.current(&pages);
         let parts = current.map(|i| pages[i].parts.clone()).unwrap_or_default();
         let mut all: Vec<Element<PrefsMsg>> = Vec::new();
+        if let Some(said) = SAID.with(|s| s.borrow().clone()) {
+            all.push(
+                row(vec![
+                    crate::marks::chip(theme, "Not done", crate::marks::Chip::Bad),
+                    label(said).size(12.0).wrap().width(Length::FILL),
+                ])
+                .spacing(10.0)
+                .align(Align::Center)
+                .width(Length::FILL),
+            );
+        }
         if pages.len() > 1
             && let Some(i) = current
         {
@@ -709,6 +736,8 @@ impl Program for Prefs {
     }
 
     fn update(&mut self, m: PrefsMsg, window: &mut Window) {
+        // What was said is for the last thing done; this one may say anew.
+        SAID.with(|s| s.borrow_mut().take());
         match m {
             PrefsMsg::Page(title) => {
                 self.page = title;
