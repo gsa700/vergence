@@ -24,7 +24,7 @@ scenario() {
     mkdir -p "$d"
     # Twenty seconds of a moving ball and a tone.
     gst-launch-1.0 -q webmmux name=m ! filesink location="$d/ball.webm" \
-        videotestsrc num-buffers=600 pattern=ball ! video/x-raw,width=320,height=180,framerate=30/1 ! vp8enc deadline=1 ! m. \
+        videotestsrc num-buffers=600 pattern=ball ! video/x-raw,format=I420,width=320,height=180,framerate=30/1 ! vp8enc deadline=1 ! m. \
         audiotestsrc num-buffers=870 ! audio/x-raw,rate=44100 ! vorbisenc ! m. >/dev/null 2>&1
     [ -s "$d/ball.webm" ] || { check 0 "the clip made"; return; }
     # Words under the picture for the whole of it, in a file beside it.

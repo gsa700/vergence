@@ -6,7 +6,7 @@
 # turned off; a click on the page, or Escape, closes the panel. Skipped
 # where WebKit is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
@@ -85,7 +85,7 @@ print(84)")
     vctl key ctrl+r >/dev/null
     check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes"')" "reloaded: the ad blocked and hidden ($(nav_title))"
     # The count beside the shield, where WebKit has our patch for it.
-    lib=${VERGENCE_WEBKIT_LIB:-/usr/lib/libWPEWebKit-2.0.so.1}
+    lib=$WEBKIT_LIB
     if grep -q webkit_web_view_set_content_blocked_callback "$lib" 2>/dev/null; then
         check "$(yes_if 'has "button \"Protection\" = \"1 blocked\""')" "the shield counts the one load blocked"
         check "$(yes_if 'has "1 ad or tracker blocked on this page"')" "and its panel says so"

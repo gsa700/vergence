@@ -6,7 +6,7 @@
 # the last one with no blank between. Read from the service's trace
 # (VERGENCE_WEB_DEBUG=1); the shots are for the eye.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
