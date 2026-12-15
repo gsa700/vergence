@@ -1055,6 +1055,53 @@ impl Doc {
         true
     }
 
+    /// Every line's indentation (its leading spaces and tabs) as spaces, or as
+    /// tabs where spaces fill whole tab stops (spaces left over stay), by the
+    /// tab width (editor milestone 3); the text after it is never touched.
+    /// One step to undo; how many lines changed.
+    pub fn convert_indentation(&mut self, to_spaces: bool) -> usize {
+        if !self.options.editable {
+            return 0;
+        }
+        let tw = self.options.tab_width.max(1);
+        let sel = (self.caret, self.anchor);
+        let (caret, anchor) = (self.caret, self.anchor);
+        let now = Instant::now();
+        let mut moved: Vec<(usize, usize, usize)> = Vec::new();
+        let buffer = &mut self.buffer;
+        let n = buffer.line_count();
+        self.history.group(|h| {
+            for l in 0..n {
+                let line = buffer.line(l);
+                let len = line.len() - line.trim_start_matches([' ', '\t']).len();
+                let mut cols = 0;
+                for c in line[..len].chars() {
+                    cols = if c == '\t' { (cols / tw + 1) * tw } else { cols + 1 };
+                }
+                let new = if to_spaces { " ".repeat(cols) } else { "\t".repeat(cols / tw) + &" ".repeat(cols % tw) };
+                if new != line[..len] {
+                    moved.push((l, len, new.len()));
+                    h.edit(buffer, Pos::new(l, 0), Pos::new(l, len), &new, sel, Kind::Other, now);
+                }
+            }
+        });
+        if moved.is_empty() {
+            return 0;
+        }
+        self.reshape_all();
+        self.revision += 1;
+        self.history.break_group();
+        // A caret inside or after the indentation keeps its place in the text.
+        let keep = |p: Pos| match moved.iter().find(|(l, ..)| *l == p.line) {
+            Some(&(_, old, new)) if p.col >= old => Pos::new(p.line, p.col - old + new),
+            Some(&(_, _, new)) => Pos::new(p.line, p.col.min(new)),
+            None => p,
+        };
+        self.anchor = self.buffer.clamp(keep(anchor));
+        self.caret = self.buffer.clamp(keep(caret));
+        moved.len()
+    }
+
     /// Lines `first..=last` made `with` (one or more lines), as one edit.
     fn replace_lines(&mut self, first: usize, last: usize, with: &[String]) {
         let to = Pos::new(last, self.buffer.line(last).len());
@@ -2984,6 +3031,24 @@ mod tests {
         assert_eq!(d.text(), "STRASSE", "the text grows");
         assert!(!d.change_case(Case::Upper), "nothing to change");
         assert_eq!(title_case("don't 'quote' o\u{2019}neil x-ray"), "Don't 'Quote' O\u{2019}neil X-Ray");
+    }
+
+    #[test]
+    fn indentation_converted_by_tab_stops() {
+        let mut d = doc("\tif x:\n  \t  y = 1  \n      z\nplain\n");
+        at(&mut d, 1, 6);
+        assert_eq!(d.convert_indentation(true), 2, "the third is spaces already");
+        assert_eq!(
+            d.text(),
+            "    if x:\n      y = 1  \n      z\nplain\n",
+            "only the indentation; trailing spaces kept"
+        );
+        assert_eq!(d.caret(), Pos::new(1, 7), "the caret still after the y");
+        d.undo();
+        assert_eq!(d.text(), "\tif x:\n  \t  y = 1  \n      z\nplain\n", "one step");
+        assert_eq!(d.convert_indentation(false), 2, "the first is a tab already");
+        assert_eq!(d.text(), "\tif x:\n\t  y = 1  \n\t  z\nplain\n", "spaces left over stay spaces");
+        assert_eq!(d.convert_indentation(false), 0, "nothing more to change");
     }
 
     #[test]

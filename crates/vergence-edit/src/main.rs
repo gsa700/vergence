@@ -89,7 +89,8 @@ type SharedRef = Rc<RefCell<Shared>>;
 enum Msg {
     Changed,
     DismissNotice,
-    ToggleSpaces,
+    /// The status line's indentation menu (view.rs INDENT_CHOICES's order).
+    Indent(usize),
     ToggleEnding,
     FindTyped(String),
     WithTyped(String),
@@ -405,14 +406,7 @@ impl Program for EditWindow {
                 self.refind();
             }
             Msg::DismissNotice => self.notice = None,
-            Msg::ToggleSpaces => {
-                let i = self.front_index();
-                if let Some(t) = self.tabs.get_mut(i) {
-                    let now = t.doc.borrow().options().spaces;
-                    t.spaces = Some(!now);
-                }
-                self.apply_options();
-            }
+            Msg::Indent(k) => self.indent_choice(k),
             Msg::Language(i) => self.set_language(i.checked_sub(1).map(|k| vergence_syntax::LangId(k as u16))),
             Msg::Encoding(i) => {
                 if let (Some(t), Some(e)) = (self.front_tab(), encoding::ALL.get(i)) {

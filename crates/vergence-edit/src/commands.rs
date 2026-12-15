@@ -40,6 +40,7 @@ pub(crate) mod cmd {
     pub const LINE_SORT: u32 = 55;
     pub const LINE_DEDUPE: u32 = 56;
     pub const LINE_TRIM: u32 = 57;
+    pub const LINE_INDENT: u32 = 58;
     /// Change case (editor milestone 3).
     pub const CASE_UPPER: u32 = 60;
     pub const CASE_LOWER: u32 = 61;
@@ -129,6 +130,11 @@ impl EditWindow {
                     d.borrow_mut().line_command(c);
                 }
             }
+            cmd::LINE_INDENT => {
+                // To whatever the document now uses (the status line says which).
+                let spaces = doc.as_ref().is_some_and(|d| d.borrow().options().spaces);
+                self.indent_choice(if spaces { 5 } else { 6 });
+            }
             cmd::CASE_UPPER..=cmd::CASE_TITLE => {
                 use vergence_widgets::Case;
                 let to = match id {
@@ -209,6 +215,7 @@ impl EditWindow {
             C::own(cmd::LINE_SORT, "Lines", "Sort lines", "").enabled(editable),
             C::own(cmd::LINE_DEDUPE, "Lines", "Remove duplicate lines", "").enabled(editable),
             C::own(cmd::LINE_TRIM, "Lines", "Trim trailing spaces", "").enabled(editable),
+            C::own(cmd::LINE_INDENT, "Lines", "Convert indentation", "").enabled(editable),
             C::own(cmd::CASE_UPPER, "Change case", "UPPERCASE", "").enabled(editable),
             C::own(cmd::CASE_LOWER, "Change case", "lowercase", "").enabled(editable),
             C::own(cmd::CASE_TITLE, "Change case", "Title Case", "").enabled(editable),
@@ -223,6 +230,23 @@ impl EditWindow {
             list.push(C::own(cmd::LANGUAGE + 1 + i as u32, "Language", &l.name, "").checked(lang == Some(id)));
         }
         Some((false, list))
+    }
+
+    /// The status line's indentation menu: what Tab inserts, the tab width,
+    /// or the document's indentation converted (and Tab then inserts the same).
+    pub(crate) fn indent_choice(&mut self, k: usize) {
+        let i = self.front_index();
+        let Some(t) = self.tabs.get_mut(i) else { return };
+        match k {
+            0 | 1 => t.spaces = Some(k == 0),
+            2..=4 => t.tab_width = Some([2, 4, 8][k - 2]),
+            5 | 6 => {
+                t.doc.borrow_mut().convert_indentation(k == 5);
+                t.spaces = Some(k == 5);
+            }
+            _ => {}
+        }
+        self.apply_options();
     }
 
     /// The front document's language, chosen by hand (View > Language, or
