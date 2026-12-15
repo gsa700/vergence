@@ -161,7 +161,11 @@ struct Win<'a> {
 /// The connection and what a program's windows share.
 struct Native<'a> {
     client: Client,
+    /// The app's own GPU renderer, made the first time a window draws its
+    /// own pixels (`gpu_ready`): the server draws its scenes, so most apps
+    /// never need one, and making it (28-59 ms) held every app's first frame.
     gpu: Option<Gpu>,
+    gpu_tried: bool,
     cpu: Cpu,
     fonts: Fonts,
     windows: Vec<Win<'a>>,
@@ -219,6 +223,7 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
         Ok(c) => c,
         Err(e) => return Err(io::Error::other(format!("the Vergence session could not be reached ({e})"))),
     };
+    crate::times::mark("the session reached");
     crate::DESKTOP_TOLD.store(client.speaks(64), std::sync::atomic::Ordering::Relaxed);
     crate::BAR_HIDES.store(client.speaks(66), std::sync::atomic::Ordering::Relaxed);
     crate::BAR_TOOLS.store(client.speaks(67), std::sync::atomic::Ordering::Relaxed);
@@ -241,28 +246,10 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
             return Err(io::Error::other(format!("the Vergence session would not open the window ({why})")));
         }
     };
+    crate::times::mark("the window made by the server");
     app.token_given(&token);
     app.opened(1);
-    // Software when asked, or when the GPU can't be used: said once, on the
-    // error output (the server's log for apps it starts), so a session that
-    // draws in software says why.
-    let gpu = if std::env::var("VERGENCE_RENDER").as_deref() == Ok("cpu") {
-        None
-    } else {
-        match Gpu::new() {
-            Ok(g) if g.shares_buffers() => Some(g),
-            Ok(_) => {
-                eprintln!(
-                    "vergence-ui: drawing in software: the GPU can't make buffers to share with the display server"
-                );
-                None
-            }
-            Err(e) => {
-                eprintln!("vergence-ui: drawing in software: no GPU renderer ({e:?})");
-                None
-            }
-        }
-    };
+    crate::times::mark("the GPU left for when it is needed (the server draws the scenes)");
     let (wake_read, wake_write) = sock::pipe()?;
     let wake_pending = Arc::new(AtomicBool::new(false));
     let waker = Waker { pipe: Arc::new(wake_write.into()), pending: wake_pending.clone() };
@@ -290,9 +277,14 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
     }
     let mut n = Native {
         client,
-        gpu,
+        gpu: None,
+        gpu_tried: false,
         cpu: Cpu::new(),
-        fonts: Fonts::system(),
+        fonts: {
+            let f = Fonts::system();
+            crate::times::mark("the fonts found");
+            f
+        },
         windows: vec![first],
         next_window: 2,
         creating: Vec::new(),
@@ -784,6 +776,8 @@ impl<'a> Native<'a> {
                 }
             }
             WinEvent::Configure { window, serial, width, height, scale, inset, text, .. } => {
+                static FIRST: AtomicBool = AtomicBool::new(false);
+                crate::times::once(&FIRST, "the first configure (the window's size)");
                 self.send(WinRequest::AckConfigure { window, serial })?;
                 let Some(i) = self.index(window) else { return Ok(()) };
                 let w = &mut self.windows[i];
@@ -815,6 +809,8 @@ impl<'a> Native<'a> {
                 }
             }
             WinEvent::Frame { window, .. } => {
+                static FIRST: AtomicBool = AtomicBool::new(false);
+                crate::times::once(&FIRST, "the first frame shown (the server drew the first picture)");
                 let Some(i) = self.index(window) else { return Ok(()) };
                 let w = &mut self.windows[i];
                 w.frame_pending = false;
@@ -1176,6 +1172,35 @@ impl<'a> Native<'a> {
         Ok(())
     }
 
+    /// The app's GPU renderer, made now if it was not tried yet (a window
+    /// draws its own pixels: VERGENCE_UI_PIXELS, or the server stopped
+    /// drawing its scenes). Software when asked, or when the GPU can't be
+    /// used: said once, on the error output (the server's log for apps it
+    /// starts), so a session that draws in software says why.
+    fn gpu_ready(&mut self) -> bool {
+        if !std::mem::replace(&mut self.gpu_tried, true) {
+            self.gpu = if std::env::var("VERGENCE_RENDER").as_deref() == Ok("cpu") {
+                None
+            } else {
+                match Gpu::new() {
+                    Ok(g) if g.shares_buffers() => Some(g),
+                    Ok(_) => {
+                        eprintln!(
+                            "vergence-ui: drawing in software: the GPU can't make buffers to share with the display server"
+                        );
+                        None
+                    }
+                    Err(e) => {
+                        eprintln!("vergence-ui: drawing in software: no GPU renderer ({e:?})");
+                        None
+                    }
+                }
+            };
+            crate::times::mark(if self.gpu.is_some() { "the GPU ready" } else { "drawing in software" });
+        }
+        self.gpu.is_some()
+    }
+
     /// Lets go of the GPU renderer and every window's buffers, for good: software from here on.
     fn give_up_gpu(&mut self) {
         if let Some(mut gpu) = self.gpu.take() {
@@ -1200,6 +1225,9 @@ impl<'a> Native<'a> {
         pw: u32,
         ph: u32,
     ) -> io::Result<bool> {
+        if !self.gpu_ready() {
+            return Ok(false);
+        }
         let Some(gpu) = self.gpu.as_mut() else { return Ok(false) };
         let w = &mut self.windows[i];
         // Buffers of another size the server is done with are let go.
@@ -1328,6 +1356,8 @@ impl<'a> Native<'a> {
     }
 
     fn draw(&mut self, i: usize) -> io::Result<()> {
+        static FIRST: AtomicBool = AtomicBool::new(false);
+        crate::times::once(&FIRST, "the first picture begun (the app's view built and drawn)");
         let t = Instant::now();
         let w = &mut self.windows[i];
         let frame = Frame {
@@ -1352,6 +1382,8 @@ impl<'a> Native<'a> {
         // speak the same version), unless pixels are asked for.
         if scenes_wanted() && !self.windows[i].pixels {
             self.send_scene(i, scene, background)?;
+            static SENT: AtomicBool = AtomicBool::new(false);
+            crate::times::once(&SENT, "the first picture sent (its scene, for the server to draw)");
             self.windows[i].drawn_by = "server";
         } else if self.draw_on_gpu(i, &scene, frame.scale, background, pw, ph)? {
             self.windows[i].drawn_by = "GPU";

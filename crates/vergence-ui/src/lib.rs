@@ -44,6 +44,7 @@ pub mod barrow;
 pub mod keyboard;
 mod native;
 mod seen;
+mod times;
 pub use seen::Seen;
 pub mod touch;
 pub mod watch;
@@ -1148,6 +1149,7 @@ pub(crate) fn read_text_weight() -> bool {
 /// it, an error that says which (and nothing else is tried). Windows the program opens later ([`Window::open_window`]) run
 /// on the same connection.
 pub fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
+    times::begin();
     // Text measured at the weight the server draws it (vergence_text::weight).
     read_text_weight();
     native::run(app, size)
