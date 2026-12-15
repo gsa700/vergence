@@ -96,6 +96,7 @@ enum Msg {
     FindPrev,
     FindCase,
     FindWhole,
+    FindPattern,
     FindReplace,
     FindClose,
     ReplaceOne,
@@ -323,12 +324,12 @@ impl Program for EditWindow {
                 }
                 self.find_step(matches!(m, Msg::FindPrev));
             }
-            Msg::FindCase | Msg::FindWhole => {
+            Msg::FindCase | Msg::FindWhole | Msg::FindPattern => {
                 if let Some(f) = self.find.as_mut() {
-                    if matches!(m, Msg::FindCase) {
-                        f.case = !f.case;
-                    } else {
-                        f.whole = !f.whole;
+                    match m {
+                        Msg::FindCase => f.case = !f.case,
+                        Msg::FindWhole => f.whole = !f.whole,
+                        _ => f.pattern = !f.pattern,
                     }
                     f.found_in = (0, u64::MAX);
                 }
@@ -366,9 +367,10 @@ impl Program for EditWindow {
             Msg::ReplaceOne => {
                 // The match chosen is replaced; then on to the next.
                 if self.chosen_match()
-                    && let (Some(doc), Some(f)) = (self.doc(), self.find.as_ref())
+                    && let (Some(doc), Some(f)) = (self.doc(), self.find.as_mut())
                 {
-                    let with = f.with.clone();
+                    let chosen = doc.borrow().selection();
+                    let with = f.replacement(&doc.borrow(), chosen);
                     doc.borrow_mut().insert(&with);
                 }
                 self.find_step(false);
@@ -376,7 +378,11 @@ impl Program for EditWindow {
             Msg::ReplaceAll => {
                 self.refind();
                 if let (Some(doc), Some(f)) = (self.doc(), self.find.as_mut()) {
-                    let n = doc.borrow_mut().replace_all(&f.matches, &f.with.clone());
+                    let withs: Vec<String> = {
+                        let d = doc.borrow();
+                        f.matches.clone().into_iter().map(|m| f.replacement(&d, m)).collect()
+                    };
+                    let n = doc.borrow_mut().replace_each(&f.matches, &withs);
                     f.replaced = Some(n);
                     f.found_in = (0, u64::MAX);
                 }

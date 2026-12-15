@@ -2300,6 +2300,7 @@ name = "vergence-edit"
 version = "0.6.2"
 dependencies = [
  "vergence-config",
+ "vergence-regex",
  "vergence-scene",
  "vergence-syntax",
  "vergence-types",
@@ -2487,6 +2488,13 @@ dependencies = [
 [[package]]
 name = "vergence-record"
 version = "0.6.0"
+
+[[package]]
+name = "vergence-regex"
+version = "0.6.0"
+dependencies = [
+ "vergence-fuzz",
+]
 
 [[package]]
 name = "vergence-remote"

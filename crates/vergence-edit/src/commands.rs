@@ -239,6 +239,15 @@ impl EditWindow {
             self.keep_soon(window);
             return true;
         }
+        // Alt+R: Pattern on or off in the find bar (as in VS Code).
+        if m.alt
+            && !(m.ctrl || m.logo)
+            && self.find.is_some()
+            && char::from_u32(*sym).is_some_and(|c| c.eq_ignore_ascii_case(&'r'))
+        {
+            self.update_find_pattern();
+            return true;
+        }
         if !(m.ctrl || m.logo) || m.alt {
             return false;
         }
