@@ -723,12 +723,49 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
             *out.missing.entry(name.clone()).or_default() += n;
         }
     }
-    let compiled = vergence_filter::compile(&refs, vergence_filter::compile::MAX_RULES);
+    // The addresses to the table (when the page processes look it up), the
+    // rest to WebKit's content rules.
+    let compiled = if TABLE.load(std::sync::atomic::Ordering::Relaxed) {
+        let table = vergence_filter::table::Table::build(&refs);
+        let bytes = table.to_bytes();
+        let path = paths.lists.join(TABLE_FILE);
+        if std::fs::read(&path).ok().as_deref() != Some(&bytes[..])
+            && let Err(e) = write_whole(&path, &bytes)
+        {
+            out.error = format!("The address table could not be kept: {e}");
+        }
+        vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &table.taken)
+    } else {
+        vergence_filter::compile(&refs, vergence_filter::compile::MAX_RULES)
+    };
     let digest = digest(&compiled.filters);
     let digest_path = paths.lists.join("compiled");
     out.unchanged = std::fs::read_to_string(&digest_path).is_ok_and(|d| d.trim() == digest);
     out.compiled = Some(compiled);
     out
+}
+
+/// Whether the addresses go to the table (vergence_filter::table) rather
+/// than WebKit's content rules: set when the page processes look it up.
+static TABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The table's file, in the lists' folder.
+pub const TABLE_FILE: &str = "table";
+
+/// From now on, the addresses to the table (`true`) or WebKit's rules.
+pub fn use_table(on: bool) {
+    TABLE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The policy our page process extension is told: the table's path, whether
+/// Protection is on, the sites it is off for.
+pub fn table_policy(paths: &Paths, settings: &Settings) -> String {
+    vergence_web_extension::Policy {
+        table: paths.lists.join(TABLE_FILE).to_string_lossy().into_owned(),
+        on: settings.on,
+        sites_off: settings.sites_off.iter().cloned().collect(),
+    }
+    .to_text()
 }
 
 /// Marks the filters as in WebKit's store (after it compiled them), so an
