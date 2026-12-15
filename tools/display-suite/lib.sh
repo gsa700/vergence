@@ -143,3 +143,40 @@ inside() {
     set -- $(win_geo "$1") $(screen_geo "$2")
     [ "$1" -ge "$5" ] && [ "$2" -ge "$6" ] && [ $(($1 + $3)) -le $(($5 + $7)) ] && [ $(($2 + $4)) -le $(($6 + $8)) ]
 }
+
+# For the faults-* scenarios (hostile input milestone 1, B3), run inside a
+# fault place ($FAULTS: full/, readonly/, gone/, control; tools/fault-place.sh).
+# FAULTLIB: vergence-faults, loaded into an app as `env LD_PRELOAD=$FAULTLIB
+# VERGENCE_FAULTS='<prefix>=<effect>' program` (crates/vergence-faults).
+FAULTLIB=${TARGET:-}/libvergence_faults.so
+# responds <app>: whether the app answers the server's "are you alive?"
+# (Force Quit's "not responding"): asked, then asked again past the server's
+# three seconds, so a window whose thread is held shows as it is.
+responds() {
+    vctl running >/dev/null
+    sleep 3.5
+    vctl running > "$OUT/running.txt" 2>&1
+    grep "$1" "$OUT/running.txt" | grep -q "$(printf '\t')responding"
+}
+# app_tree <app>: the meaning tree of that app's windows alone.
+app_tree() { vctl tree | awk -v a="$1" '/^window / { on = index($0, a) > 0 } on'; }
+# says <app> <pattern>: whether one of its windows shows words matching the
+# pattern (grep -E, any case): a failure said where the person is (APP-30).
+says() { app_tree "$1" | grep -qiE "$2"; }
+# wait_for <seconds> <command...>: until the command is true, or the time is up.
+wait_for() {
+    t=$(($1 * 10))
+    shift
+    i=0
+    while ! "$@" && [ $i -lt $t ]; do sleep 0.1; i=$((i + 1)); done
+    "$@"
+}
+# unplug: the drive at $FAULTS/gone pulled, now: its folder empties (the
+# fault place unmounts it), and a file already open there fails with EIO in
+# an app started with `env LD_PRELOAD=$FAULTLIB VERGENCE_FAULTS=$FAULTS/gone=gone:$FAULTS/pulled`
+# (an unmount alone leaves open files readable; a pulled stick does not).
+unplug() { : > "$FAULTS/pulled"; echo unplug > "$FAULTS/control"; sleep 0.5; }
+# win_up <app>: whether one of the app's windows is shown.
+win_up() { vctl windows | grep -q "\"$1\""; }
+# not <command...>: the command's answer turned round (for wait_for).
+not() { ! "$@"; }

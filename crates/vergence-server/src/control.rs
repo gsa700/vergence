@@ -380,6 +380,19 @@ impl Server {
                 }
             }
             "apps" => self.launcher_report(),
+            // The running apps as Force Quit sees them, one a line: key,
+            // "responding" or "not responding", pids. A window whose thread
+            // is blocked shows as not responding only once it has left the
+            // question NOT_RESPONDING (3 s) unanswered: ask, wait, ask again.
+            "running" => self
+                .running_apps()
+                .iter()
+                .map(|a| {
+                    let pids = a.pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+                    format!("{}\t{}\t{pids}", a.key, if a.responding { "responding" } else { "not responding" })
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             // A finger: `touch down|move <x> <y> [finger]`, `touch up [finger]`; alone, a report.
             "touch" => {
                 let number = |i: usize| args.get(i).and_then(|a| a.parse::<f64>().ok());

@@ -43,6 +43,9 @@ CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$R
 # last build (the terminal, two days and five bus versions behind, opened over
 # Wayland in headless sessions).
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" --workspace --bins || exit 2
+# The fault library the faults-* scenarios load into an app (vergence-faults:
+# a library, which --bins leaves out).
+CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-faults --lib || exit 2
 PATTERN=$TARGET/examples/testpattern
 HARNESS=$TARGET/vergence-harness
 BASE=${XDG_CACHE_HOME:-$HOME/.cache}/vergence-lab/display-suite/$(date +%Y%m%d-%H%M%S)
@@ -86,21 +89,53 @@ one() { # one <file> <session folder>
     rm -rf "$st/terminal-windows" "$st/edit" "$st/closeup-session" "$st/files-session" "$st/reader-session" \
         "$st/reader-places" "$st/navigate-tabs" "$st/player-session" "$st/settings-windows.toml" \
         "$st/settings-page" "$st"/navigate-zoom.*.part
-    # Each in a subshell: its own variables, its own headless session.
-    (
-        export ROOT TARGET PATTERN HARNESS OUT
-        export VERGENCE_HEADLESS_DIR="$2"
-        # The session's own place for sessions with no monitors (as
-        # vergence-headless gives its programs): vergence-remote run here
-        # must find this session alone, not another worker's or a real
-        # monitorless session the person left running.
-        export VERGENCE_MONITORLESS_DIR="$2/monitorless"
-        . "$ROOT/tools/display-suite/lib.sh"
-        . "$f"
-        scenario
-        [ "$FAILS" -eq 0 ]
-    ) >"$OUT/log.txt" 2>&1
-    status=$?
+    case $name in
+    faults-*)
+        # The machine going wrong under an app (hostile input milestone 1,
+        # B3): the whole scenario, its session and the app, inside a fault
+        # place (tools/fault-place.sh): $FAULTS/full a full disk,
+        # $FAULTS/readonly read-only, $FAULTS/gone a drive the scenario can
+        # pull. Its prepare(), if it has one, runs first, outside, to put
+        # files where the scenario will find them read-only. Kept out of a
+        # full run (the list is NN-*.sh) until they pass: `run.sh faults-`.
+        FAULTS=$OUT/place
+        rm -rf "$FAULTS"
+        mkdir -p "$FAULTS/full" "$FAULTS/readonly" "$FAULTS/gone"
+        (
+            export ROOT TARGET PATTERN HARNESS OUT FAULTS
+            export VERGENCE_HEADLESS_DIR="$2"
+            export VERGENCE_MONITORLESS_DIR="$2/monitorless"
+            . "$ROOT/tools/display-suite/lib.sh"
+            . "$f"
+            if command -v prepare >/dev/null; then prepare; fi
+            # shellcheck disable=SC2016 # expanded by the inner shell
+            sh "$ROOT/tools/fault-place.sh" "$FAULTS" -- sh -c '
+                . "$ROOT/tools/display-suite/lib.sh"
+                . "$1"
+                scenario
+                [ "$FAILS" -eq 0 ]
+            ' faults "$f"
+        ) >"$OUT/log.txt" 2>&1
+        status=$?
+        ;;
+    *)
+        # Each in a subshell: its own variables, its own headless session.
+        (
+            export ROOT TARGET PATTERN HARNESS OUT
+            export VERGENCE_HEADLESS_DIR="$2"
+            # The session's own place for sessions with no monitors (as
+            # vergence-headless gives its programs): vergence-remote run here
+            # must find this session alone, not another worker's or a real
+            # monitorless session the person left running.
+            export VERGENCE_MONITORLESS_DIR="$2/monitorless"
+            . "$ROOT/tools/display-suite/lib.sh"
+            . "$f"
+            scenario
+            [ "$FAILS" -eq 0 ]
+        ) >"$OUT/log.txt" 2>&1
+        status=$?
+        ;;
+    esac
     VERGENCE_HEADLESS_DIR="$2" "$ROOT/tools/vergence-headless" stop >/dev/null 2>&1
     cp "$2/server.log" "$OUT/server.log" 2>/dev/null
     took=$(($(date +%s) - started))

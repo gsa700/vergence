@@ -32,7 +32,9 @@
 //! Calls taken: open, open64, openat, openat64, opendir, read, pread64,
 //! write, pwrite64, fsync, fdatasync, close, statfs, statfs64, statvfs,
 //! statvfs64. A file is known by its path when it is opened (absolute, or
-//! relative to the working folder); later calls follow its descriptor.
+//! relative to the working folder); later calls follow its descriptor. A
+//! descriptor the process was given open (a helper's) is looked up in
+//! /proc/self/fd the first time it is used.
 //! Linux with glibc (x86_64 and arm64); FreeBSD's libc has other names for
 //! some of these and is not tested now.
 
@@ -132,6 +134,10 @@ fn rules() -> &'static [Rule] {
 
 /// Each descriptor's rule (its index + 1; 0: none) and bytes read from it.
 static FD_RULE: [AtomicU8; MOST_FDS] = [const { AtomicU8::new(0) }; MOST_FDS];
+/// Whether a descriptor's path is known: set when this process opens or
+/// closes it, or when one it was given (a helper's descriptor 3, passed
+/// open by the program that started it) is first used and looked up.
+static FD_KNOWN: [AtomicU8; MOST_FDS] = [const { AtomicU8::new(0) }; MOST_FDS];
 static FD_READ: [AtomicU64; MOST_FDS] = [const { AtomicU64::new(0) }; MOST_FDS];
 /// Bytes written under each rule's prefix.
 static WRITTEN: [AtomicU64; MOST_RULES] = [const { AtomicU64::new(0) }; MOST_RULES];
@@ -153,6 +159,15 @@ fn rule_of_path(path: *const c_char) -> Option<usize> {
 
 fn rule_of_fd(fd: c_int) -> Option<usize> {
     let i = usize::try_from(fd).ok().filter(|&i| i < MOST_FDS)?;
+    if FD_KNOWN[i].swap(1, Ordering::Relaxed) == 0 && !rules().is_empty() {
+        // Not opened here: its path from the kernel, once.
+        if let Ok(path) = std::fs::read_link(format!("/proc/self/fd/{fd}")) {
+            let path = path.to_string_lossy();
+            if let Some(r) = rules().iter().position(|r| under(&path, &r.prefix)) {
+                FD_RULE[i].store(r as u8 + 1, Ordering::Relaxed);
+            }
+        }
+    }
     match FD_RULE[i].load(Ordering::Relaxed) {
         0 => None,
         n => Some(n as usize - 1),
@@ -163,6 +178,7 @@ fn remember(fd: c_int, rule: Option<usize>) {
     if let Some(i) = usize::try_from(fd).ok().filter(|&i| i < MOST_FDS) {
         FD_RULE[i].store(rule.map_or(0, |r| r as u8 + 1), Ordering::Relaxed);
         FD_READ[i].store(0, Ordering::Relaxed);
+        FD_KNOWN[i].store(1, Ordering::Relaxed);
     }
 }
 
