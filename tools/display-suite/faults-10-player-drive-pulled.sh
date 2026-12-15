@@ -21,5 +21,5 @@ scenario() {
     sleep 3
     check "$(yes_if "responds vergence-player")" "Player keeps answering"
     app_tree vergence-player > "$OUT/player.tree.txt"
-    check "$(yes_if "says vergence-player 'cannot be played|gone|could not|couldn.t|no longer|not found|removed'")" "it says the clip is gone"
+    check "$(yes_if "says vergence-player 'removed|not there any more'")" "it says the clip is gone"
 }
