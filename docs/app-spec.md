@@ -30,12 +30,23 @@ the checker learns them, and those that wait on a part not built yet say so.
 
 ## The window and the session
 
-**APP-1. The window comes back where it was.** `token()` returns the token
-kept from the last run ("new" the first time) and `token_given` keeps what the
-server gives; a second kind of window has its own `role()`.
-*Why:* window memory is the server's, by token; an app that keeps none opens
-in the middle of the screen every time.
-*How:* check (open, move, close, open again: the same place).
+**APP-1. The window comes back where it was.** The server does it: a
+program's new window opens where its last one was closed, so an app with one
+main window needs nothing of its own. An app that has several windows of one
+kind open at once (Terminal's, Edit's, File Viewer's) keeps each one's place
+by its token: `token()` gives the one kept from the last run, `token_given`
+keeps what the server gives (empty, the default: the app keeps none, and its
+windows go by order; "new": it keeps tokens and wants a fresh one, as a
+torn-off tab's window, whose drop point then wins). A second kind of window
+(Properties, Settings) has a `role()` of its own, so it never takes the main
+window's place.
+*Why:* window memory is the server's (Contract 2). The 2026-12-07 audit
+read "keeps no token" as "opens in the middle every time"; run, every app
+came back where it was put, token or not. What a token adds is several
+windows of one app, each to its own place.
+*How:* check (one window: moved, ended, started again: where it was put);
+review for an app with several windows at once (two opened, moved apart,
+closed, opened again: each in its own place).
 
 **APP-2. A session's end is not the person closing the window.**
 `session_ending()` is handled: what the app keeps of its window and its
