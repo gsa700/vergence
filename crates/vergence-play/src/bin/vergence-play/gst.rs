@@ -187,6 +187,7 @@ calls! { Core from "GStreamer" {
     g_type_name_from_instance: unsafe extern "C" fn(P) -> *const c_char;
     g_free: unsafe extern "C" fn(P);
     g_error_free: unsafe extern "C" fn(*mut GError);
+    gst_resource_error_quark: unsafe extern "C" fn() -> u32;
 }}
 
 calls! { App from "GStreamer's app library" {
@@ -259,6 +260,31 @@ impl Gst {
 
     pub fn take_error(&self, e: *mut GError) -> String {
         take_error(&self.core, e)
+    }
+
+    /// An error a playing pipeline met, in a person's words where GStreamer's
+    /// own say nothing to one ("Could not read from resource." for a file
+    /// whose disk was pulled), and its domain and code for the log.
+    pub fn take_error_words(&self, e: *mut GError) -> (String, String) {
+        if e.is_null() {
+            return ("no reason given".into(), String::new());
+        }
+        // SAFETY: a GError GLib gave us; read before take_error frees it.
+        let (domain, code) = unsafe { ((*e).domain, (*e).code) };
+        // SAFETY: a GStreamer call with no arguments.
+        let resource = domain == unsafe { (self.core.gst_resource_error_quark)() };
+        let theirs = take_error(&self.core, e);
+        let words = match (resource, code) {
+            // GstResourceError (gsterror.h): NOT_FOUND 3, OPEN_READ 5, READ 9,
+            // SEEK 11, NOT_AUTHORIZED 15.
+            (true, 3) => "It is not there any more.".to_string(),
+            (true, 5 | 9 | 11) => {
+                "It could not be read: the disk it is on may have been removed, or be failing.".to_string()
+            }
+            (true, 15) => "You may not read it.".to_string(),
+            _ => theirs.clone(),
+        };
+        (words, format!("{theirs} [resource: {resource}, code {code}]"))
     }
 }
 

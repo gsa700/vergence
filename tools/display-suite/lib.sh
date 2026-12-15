@@ -20,6 +20,19 @@ mkdir -p "$VERGENCE_TERM_KEEPER_TMPDIR"
 # A recording's sound in a test session is the helper's tones, never a real
 # microphone or what the machine plays.
 export VERGENCE_RECORD_TEST_SOUND=1
+# WebKit's library, for the scenarios that need it: a lab build named by
+# VERGENCE_WEBKIT_LIB, else where the system keeps it (/usr/lib on some
+# systems, /usr/lib64 or a multiarch folder on others); empty where it is not
+# installed.
+WEBKIT_LIB=${VERGENCE_WEBKIT_LIB:-}
+if [ -z "$WEBKIT_LIB" ]; then
+    for d in /usr/lib /usr/lib64 /usr/lib/*-linux-gnu /usr/local/lib /usr/local/lib64; do
+        if [ -e "$d/libWPEWebKit-2.0.so.1" ]; then
+            WEBKIT_LIB=$d/libWPEWebKit-2.0.so.1
+            break
+        fi
+    done
+fi
 
 # Processes of this scenario's session alone, found as pgrep finds them
 # (spgrep -x name, spgrep -f pattern): another worker's session runs the

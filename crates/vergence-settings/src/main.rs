@@ -356,6 +356,9 @@ enum Message {
     Collection(u32, bool),
     CollectionAsked(u32, Result<String, String>),
     CollectionEnded(u32, bool, String),
+    /// Words from a worker for the page's status line (APP-30: a failure
+    /// of something the person did, said where they are).
+    Said(String),
 }
 
 /// How other threads (the bus, the preview drawers) reach the window.
@@ -940,9 +943,11 @@ impl App {
             }
             // Copied in update, which has the window.
             Message::CopySummary => {}
+            Message::Said(words) => self.status = words,
             Message::OpenHardware => {
                 if let Err(e) = std::process::Command::new("vergence-hw").spawn() {
-                    eprintln!("vergence-settings: vergence-hw: {e}");
+                    // Said on the page (APP-30).
+                    self.status = vergence_widgets::words::not_started("System Monitor", &e);
                 }
             }
             Message::Wifi(m) => self.wifi_handle(m),
@@ -1556,7 +1561,8 @@ impl vergence_widgets::prefs::Rows for OwnRows {
                 .args(["--page", "windows", "--forget", "vergence-settings"])
                 .spawn()
         {
-            eprintln!("vergence-settings: {e}");
+            // Said in the settings window (APP-30).
+            vergence_widgets::prefs::tell(vergence_widgets::words::not_started("Settings", &e));
         }
     }
 }

@@ -614,7 +614,8 @@ impl Calc {
                 self.reread();
             }
             Ok(None) => {}
-            Err(e) => eprintln!("calculator: {e}"),
+            // No place in the window for it: the session's card (APP-30).
+            Err(e) => vergence_widgets::words::card(APP_ID, "Calculator", &vergence_widgets::words::not_kept(&e)),
         }
     }
 }

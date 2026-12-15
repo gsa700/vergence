@@ -67,7 +67,7 @@ scenario() {
         headless "1920x1080 531x299@60" || { check 0 "headless session ($style)"; continue; }
         settings vergence-albumwall "env VERGENCE_SOUND_OFF=pace $TARGET/vergence-albumwall" "AlbumWall Settings" albumwall \
             Playback Appearance "Keys and search"
-        if [ -n "${VERGENCE_WEBKIT_LIB:-}" ] || [ -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+        if [ -n "$WEBKIT_LIB" ]; then
             settings vergence-browser "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" "Navigate Settings" navigate \
                 Sites Pages "Bookmarks & History"
         fi
