@@ -2484,6 +2484,9 @@ impl Program for AlbumWall {
         // Music playing: the needles move (the tick keeps itself going while
         // they do).
         let playing = self.player.as_ref().and_then(|p| p.state().now).is_some_and(|n| !n.paused);
+        // Music keeps the machine awake while it plays, never the screens
+        // (screen hold milestone 1); the toolkit tells the server only a change.
+        window.hold(if playing { vergence_ui::Hold::Machine } else { vergence_ui::Hold::None }, "playing music");
         if playing && self.seen && self.needles.iter().all(|n| n.resting()) {
             self.meters_wanted = true;
         }

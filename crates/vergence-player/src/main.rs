@@ -172,6 +172,8 @@ struct Player {
     /// rests. And the window's height, to know the band they are in.
     reveal: vergence_widgets::motion::Reveal,
     height: f32,
+    /// The window cannot be seen (minimized, or the session locked).
+    unseen: bool,
 }
 
 /// A time as a clock shows it: 1:05, 1:02:05.
@@ -182,6 +184,22 @@ fn clock(ns: u64) -> String {
 }
 
 impl Player {
+    /// What the window keeps from going idle (screen hold milestone 1):
+    /// the screens, while a video plays where it can be seen; the machine
+    /// alone, while it plays sound that is heard (a video minimized too).
+    /// The toolkit tells the server only when this changes.
+    fn keep_awake(&self, window: &mut Window) {
+        let playing = self.state.playing && !self.state.ended && self.problem.is_none();
+        let (hold, why) = if playing && self.showing() && !self.unseen {
+            (vergence_ui::Hold::Screens, "playing a video")
+        } else if playing && !self.muted && self.volume > 0.0 {
+            (vergence_ui::Hold::Machine, "playing")
+        } else {
+            (vergence_ui::Hold::None, "")
+        };
+        window.hold(hold, why);
+    }
+
     /// With `file` to open; with none, the file the last session ended on
     /// comes back, paused where it was.
     fn new(files: Vec<PathBuf>) -> Player {
@@ -221,6 +239,7 @@ impl Player {
             pressed: None,
             reveal: vergence_widgets::motion::Reveal::new(HIDE_AFTER),
             height: 0.0,
+            unseen: false,
             subtitles: vergence_ui::table_value(&desktop_text().0, SECTION, "subtitles").as_deref() != Some("false"),
         }
     }
@@ -1026,10 +1045,17 @@ impl Program for Player {
             }
         }
         self.tell_bus();
+        // Told here, as the helper tells what plays (ten times a second while it does).
+        self.keep_awake(window);
         // The controls' time ran out (the helper wakes the window ten times
         // a second while it plays: no timer of its own is kept for this).
         let hid = self.controls_turned();
         self.reread() | changed | hid
+    }
+
+    fn seen(&mut self, seen: bool, window: &mut Window) {
+        self.unseen = !seen;
+        self.keep_awake(window);
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
