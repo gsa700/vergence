@@ -49,8 +49,25 @@ struct Disks {
     /// the server; this is for a refusal).
     note: String,
     desktop: String,
-    /// Whether the window is seen: the thread that asks for a reading waits on it.
+    /// Whether the window is seen: the thread that reads waits on it.
     seen: std::sync::Arc<Seen>,
+    /// The reading thread's latest (disks, pools), taken when it wakes the
+    /// window; and how to ask it to read again at once (after an eject).
+    fresh: Fresh,
+    again: Option<std::sync::mpsc::Sender<()>>,
+    /// Whether any reading has come yet (before it, "Reading the disks…").
+    read_once: bool,
+}
+
+type Fresh = std::sync::Arc<std::sync::Mutex<Option<(Vec<Disk>, Vec<Pool>)>>>;
+
+/// How long the window waits for its first reading before it shows without
+/// it (APP-29): long enough for lsblk, udev and df on a working machine;
+/// a mount that does not answer makes `df` slower than that.
+const FIRST_WAIT: Duration = Duration::from_millis(300);
+
+fn reading() -> (Vec<Disk>, Vec<Pool>) {
+    (vergence_disks::disks(), vergence_disks::pools())
 }
 
 impl Disks {
@@ -64,14 +81,27 @@ impl Disks {
             note: String::new(),
             desktop,
             seen: Default::default(),
+            fresh: Default::default(),
+            again: None,
+            read_once: false,
         };
-        d.read();
+        // The first reading, waited for a moment: on a working machine the
+        // window opens with the disks in it. Later ones come from the
+        // reading thread (`waker`), never from the window's.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(reading());
+        });
+        if let Ok((disks, pools)) = rx.recv_timeout(FIRST_WAIT) {
+            d.take(disks, pools);
+        }
         d
     }
 
-    fn read(&mut self) {
-        self.disks = vergence_disks::disks();
-        self.pools = vergence_disks::pools();
+    fn take(&mut self, disks: Vec<Disk>, pools: Vec<Pool>) {
+        self.read_once = true;
+        self.disks = disks;
+        self.pools = pools;
         if self.current().is_none() {
             self.sel = self.disks.first().map(|d| (false, d.name.clone()));
             self.part = None;
@@ -498,6 +528,8 @@ impl Program for Disks {
                 (if d.model.is_empty() { d.name.clone() } else { d.model.clone() }, self.disk_page(t, d))
             }
             Some(Sel::Pool(i)) => (self.pools[i].name.clone(), self.pool_page(t, &self.pools[i])),
+            // Before the first reading: said, never "no disks" (APP-29).
+            None if !self.read_once => ("Disks".into(), vec![label("Reading the disks…").dim()]),
             None => ("Disks".into(), vec![label("No disks found.").dim()]),
         };
         let mut all = vec![label(title.clone()).size(18.0).weight(700)];
@@ -546,24 +578,39 @@ impl Program for Disks {
                     Ok(_) => String::new(),
                     Err(e) => format!("Could not eject: {e}"),
                 };
-                self.read();
+                // Read again at once, on the reading thread.
+                if let Some(again) = &self.again {
+                    let _ = again.send(());
+                }
             }
         }
         window.redraw();
     }
 
-    /// A reading every five seconds, from a thread that only wakes the window, and only
-    /// while the window is seen: minimized, or with the session locked, the thread sleeps
-    /// and the disks and pools are not asked (the toolkit's [`Seen`]; `zpool` is a program
-    /// run each time). Seen again, it reads at once, so a drive plugged in meanwhile is there.
+    /// A reading every five seconds (or at once when asked: an eject), made on
+    /// a thread of its own and handed to the window as it wakes it (APP-29:
+    /// `df`, `lsblk` and `zpool` are programs, and a mount that never answers
+    /// holds `df`). Only while the window is seen: minimized, or with the
+    /// session locked, the thread sleeps and the disks and pools are not
+    /// asked (the toolkit's [`Seen`]). Seen again, it reads at once, so a
+    /// drive plugged in meanwhile is there.
     fn waker(&mut self, waker: Waker) {
-        let seen = self.seen.clone();
+        let (seen, fresh) = (self.seen.clone(), self.fresh.clone());
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        self.again = Some(tx);
+        let first = !self.read_once;
         std::thread::spawn(move || {
+            let mut now = first;
             loop {
-                std::thread::sleep(Duration::from_secs(5));
+                if !now {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                now = false;
                 if !seen.is_seen() {
                     seen.wait();
                 }
+                let r = reading();
+                *fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
                 waker.wake();
             }
         });
@@ -574,9 +621,12 @@ impl Program for Disks {
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {
-        let before = (self.disks.clone(), self.pools.clone());
-        self.read();
-        before != (self.disks.clone(), self.pools.clone())
+        let Some((disks, pools)) = self.fresh.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return false;
+        };
+        let changed = !self.read_once || (&disks, &pools) != (&self.disks, &self.pools);
+        self.take(disks, pools);
+        changed
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
