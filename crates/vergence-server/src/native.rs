@@ -1059,6 +1059,7 @@ impl Server {
                     self.native_drop(&w);
                     self.forget_window(&w);
                 }
+                self.holds_changed();
                 self.acts_fail(client, Some(window));
             }
             WinRequest::Title { window, title } => {
@@ -1236,6 +1237,7 @@ impl Server {
                     why,
                 });
                 self.energy.holds.set(who, hold);
+                self.holds_changed();
             }
             WinRequest::Attention { window } => {
                 if let Some(w) = self.natives.get(&(client, window)).cloned()

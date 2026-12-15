@@ -62,6 +62,7 @@ impl Server {
             (SCREENSAVER_NAME | "", "UnInhibit") => match args.first().and_then(Value::as_u32) {
                 Some(cookie) => {
                     self.energy.holds.set(Holder::Dbus { connection: unique.to_string(), cookie }, None);
+                    self.holds_changed();
                     ok(&[])
                 }
                 None => err(E_INVALID_ARGS, "UnInhibit(u)"),
@@ -105,6 +106,7 @@ impl Server {
         match self.energy.holds.handles.remove(handle) {
             Some(who) => {
                 self.energy.holds.set(who, None);
+                self.holds_changed();
                 true
             }
             None => false,
@@ -115,6 +117,7 @@ impl Server {
     pub fn inhibit_forget(&mut self, unique: &str) {
         self.energy.holds.handles.retain(|_, h| !matches!(h, Holder::Dbus { connection, .. } if connection == unique));
         self.energy.holds.retain(|h| !matches!(h, Holder::Dbus { connection, .. } if connection == unique));
+        self.holds_changed();
     }
 
     fn inhibit_add(&mut self, unique: &str, app: &str, program: &str, screens: bool, why: &str) -> Option<u32> {
@@ -134,6 +137,7 @@ impl Server {
         let why: String = if why.trim().is_empty() { "playing".into() } else { why.chars().take(200).collect() };
         let hold = Hold { screens, app: self.app_shown_name(name), why };
         self.energy.holds.set(Holder::Dbus { connection: unique.to_string(), cookie }, Some(hold));
+        self.holds_changed();
         Some(cookie)
     }
 }

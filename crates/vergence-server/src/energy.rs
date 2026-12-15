@@ -194,6 +194,8 @@ pub struct Hold {
 
 #[derive(Default)]
 pub struct Holds {
+    /// Changed since subscribers were last told (Server::holds_changed).
+    pub dirty: bool,
     pub now: std::collections::BTreeMap<Holder, Hold>,
     /// D-Bus holds' cookies, and the portal's Request paths (inhibit.rs).
     pub dbus_next: u32,
@@ -206,6 +208,9 @@ impl Holds {
     /// Sets or (None) ends a hold; the clocks note the moment either way.
     pub fn set(&mut self, who: Holder, hold: Option<Hold>) {
         self.touch();
+        if self.now.get(&who) != hold.as_ref() {
+            self.dirty = true;
+        }
         match hold {
             Some(h) => {
                 if self.now.get(&who) != Some(&h) {
@@ -387,6 +392,39 @@ pub fn default_sleep_command() -> &'static str {
 }
 
 impl Server {
+    /// The holds as the bus tells them (Topic::Holds).
+    pub fn bus_holds(&self) -> vergence_protocol::bus::ServerMsg {
+        let holds = self
+            .energy
+            .holds
+            .now
+            .values()
+            .map(|h| vergence_protocol::bus::HoldInfo { screens: h.screens, app: h.app.clone(), why: h.why.clone() })
+            .collect();
+        vergence_protocol::bus::ServerMsg::Holds { serial: 0, holds }
+    }
+
+    /// Holds of windows that are gone end; and if anything changed, the
+    /// programs that follow them (Settings > Energy) are told.
+    pub fn holds_changed(&mut self) {
+        let natives = &self.natives;
+        self.energy.holds.retain(|h| match h {
+            Holder::Window { client, window } => natives.contains_key(&(*client, *window)),
+            Holder::Dbus { .. } => true,
+        });
+        if !std::mem::take(&mut self.energy.holds.dirty) {
+            return;
+        }
+        let ids = self.bus_subscribers(vergence_protocol::bus::Topic::Holds);
+        if ids.is_empty() {
+            return;
+        }
+        let m = self.bus_holds();
+        for id in ids {
+            self.bus_send(id, m.clone());
+        }
+    }
+
     /// Check the idle clock every second (the DRM session only).
     pub fn start_energy(&mut self) {
         let res = self.loop_handle.insert_marked(Timer::from_duration(Duration::from_secs(1)), |_, _, state| {
@@ -552,12 +590,8 @@ impl Server {
         if !std::env::args().any(|a| a == "--drm") {
             return;
         }
-        // Holds of windows that are gone end (D-Bus ones end in dbus.rs).
-        let natives = &self.natives;
-        self.energy.holds.retain(|h| match h {
-            Holder::Window { client, window } => natives.contains_key(&(*client, *window)),
-            Holder::Dbus { .. } => true,
-        });
+        // Holds of windows that are gone end (D-Bus ones end in inhibit.rs).
+        self.holds_changed();
         self.energy.holds.touch();
         let (idle, idle_sleep) = self.energy.holds.idle(self.energy.last_input, self.lock.on);
         let c = self.energy.config.clone();

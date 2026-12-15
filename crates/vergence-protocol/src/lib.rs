@@ -302,7 +302,9 @@ pub fn reply_serial(m: &ServerMsg) -> Option<u32> {
         | ServerMsg::Apps { serial, .. }
         | ServerMsg::ServerGpu { serial, .. }
         | ServerMsg::Grants { serial, .. } => *serial,
-        ServerMsg::Drives { serial, .. } | ServerMsg::DriveDone { serial, .. } => *serial,
+        ServerMsg::Drives { serial, .. } | ServerMsg::DriveDone { serial, .. } | ServerMsg::Holds { serial, .. } => {
+            *serial
+        }
         ServerMsg::Window(w) => return w.reply_serial(),
         ServerMsg::Agent(a) => a.serial(),
     };
