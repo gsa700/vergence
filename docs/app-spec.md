@@ -19,11 +19,15 @@ checked or looked at in a minute belongs in the whitepaper, not here.
 
 Third draft. `tools/app-check.sh` checks APP-1, 5, 8, 10, 20, 22 and 23 by
 running each app, and APP-13, 15, 27 and 28 by reading its code
-(`tools/app-check-source.py`, run first; APP-17's colors and APP-20's file
-writes it counts, to be looked at); an exception it allows is in
-`tools/app-check-allow.txt` with its reason. The other rules marked
-**check** are a person's to look at until the checker learns them, and
-those that wait on a part not built yet say so.
+(`tools/app-check-source.py`, run first; APP-17's colors, APP-20's file
+writes and APP-30's `eprintln!` and dropped results it counts, to be looked
+at); an exception it allows is in `tools/app-check-allow.txt` with its
+reason. APP-29 and APP-30 are checked by the faults-* scenarios (`sh
+tools/display-suite/run.sh faults-`: each app with a disk that fills, a
+folder read-only, a drive pulled, a mount that never answers), kept out of
+the full run until they pass. The other rules marked **check** are a
+person's to look at until the checker learns them, and those that wait on a
+part not built yet say so.
 
 ## The window and the session
 
@@ -178,6 +182,39 @@ and an after, and the maintainer's yes (CLAUDE.md, Working with the
 maintainer).
 *How:* review.
 
+## When the work is long or goes wrong
+
+**APP-29. Long work is off the window's thread.** Reading a folder or a
+file, saving, copying, asking a drive or a mount (`df`, a pool, free
+space), a helper's answer: anything that can take long or never come back
+runs on a thread of its own, its answer sent to the window as mail with a
+waker, the way every app already does some of it. The window shows at once
+and keeps answering meanwhile, saying what it waits for when the wait
+shows.
+*Why:* principle 9 (the answer before the work). A folder on a network
+mount that never answered left File Viewer and Disks with no window at all,
+and System Monitor not responding, on the first fault run (2026-12-14); the
+audit of that day found long work on the window's thread in nine apps.
+*How:* check (the faults-* scenarios: a mount that never answers, a slow
+disk, through vergence-faults; `vctl running` says whether the app still
+answers the server).
+
+**APP-30. A failure is said where the person is.** An action the person
+asked for that fails (a save, a copy, a move, opening a file, a drive or a
+connection that went) says so in the window, in words that say what
+failed and what was left as it was, or asks in a dialog when the person
+must choose what now; never only on standard error or in a log. Nothing
+already there is lost to the failure: the file on disk as it was, the
+unsaved work still there to save elsewhere.
+*Why:* Close-Up's failed saves (a read-only folder, a full disk) went only
+to stderr on the first fault run: the person saw nothing and closed the
+window believing the picture saved. Edit showed it right ("notes.txt could
+not be saved: …", the typing kept, the file as it was).
+*How:* check (the faults-* scenarios: a full disk, a read-only folder, a
+drive pulled, through tools/fault-place.sh); the source scan counts each
+`eprintln!` in an app and each fallible save's result dropped, to be looked
+at once and allowed with its reason or fixed.
+
 ## Files, privacy and the network
 
 **APP-20. What the app keeps is the person's alone.** State and settings
@@ -263,14 +300,3 @@ rule is and how to check it, each with what it waits for:
 - **Drag and drop between apps**: the toolkit's drag and drop between
   windows (Remote's files step needs the same).
 - **Printing**: a way to print at all.
-- **Long work off the window's thread**: every app already does it the
-  same way (a thread of its own, its answer sent back as mail with a
-  waker), so the window never stops answering. Waits for a check that can
-  tell a window that stopped answering (the server's ping unanswered while
-  the app works). Marginal's window, saving a whole album, is the next to
-  show it.
-- **Where an app says that something failed**: in the window, in words
-  that say what failed and what is left as it was, or in a dialog when the
-  person must choose. Waits for two or three apps to have done it, so the
-  rule is written from them; Marginal's window (a save that did not
-  verify) and the Deadwax port are the next.
