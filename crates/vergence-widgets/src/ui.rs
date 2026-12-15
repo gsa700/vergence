@@ -355,6 +355,8 @@ pub struct Ui<M> {
     /// on (it is followed if the press ends on it too).
     link_over: Option<(Id, usize)>,
     link_down: Option<(Id, usize)>,
+    /// The last press on a rich text that hears double-clicks, and when.
+    rich_click: Option<(Instant, Id)>,
     /// A part chooser's shape while it is pressed: the one the press began
     /// with (a corner's arrows stay a corner's wherever it is pulled). The
     /// press itself may go on to the program (Close-Up takes its crop's
@@ -412,6 +414,7 @@ impl<M> Default for Ui<M> {
             over_drawing: None,
             link_over: None,
             link_down: None,
+            rich_click: None,
             chooser_held: None,
             last_tick: None,
             shift_press: false,
@@ -2252,6 +2255,25 @@ impl<M: Clone> Ui<M> {
             }
             Input::Button { button: MouseButton::Left, pressed: true, x, y, modifiers } => {
                 self.link_down = if self.open.is_none() { self.link_at(x, y) } else { None };
+                // A double-click on a rich text that hears them (off its links).
+                if self.open.is_none() && self.link_down.is_none() {
+                    let now = Instant::now();
+                    match self.double_text_at(x, y) {
+                        Some((id, m)) => {
+                            if let Some((t, last)) = self.rich_click
+                                && last == id
+                                && now.duration_since(t) < self.double
+                            {
+                                r.messages.push(m);
+                                r.redraw = true;
+                                self.rich_click = None;
+                            } else {
+                                self.rich_click = Some((now, id));
+                            }
+                        }
+                        None => self.rich_click = None,
+                    }
+                }
                 self.shift_press = modifiers.shift;
                 // Judged where the pointer was at this press, not where it is now.
                 if self.open.is_some() {
@@ -2483,6 +2505,17 @@ impl<M: Clone> Ui<M> {
             return None;
         }
         None
+    }
+
+    /// The rich text at (x, y) that hears double-clicks, and what it sends.
+    fn double_text_at(&self, x: f32, y: f32) -> Option<(Id, M)> {
+        let hidden = self.hidden();
+        (0..self.nodes.len()).rev().find_map(|i| match &self.nodes[i].what {
+            What::Rich { on_double: Some(m), .. } if !hidden[i] && self.hit(i, x, y) => {
+                Some((self.nodes[i].id, m.clone()))
+            }
+            _ => None,
+        })
     }
 
     /// The pointer now over `link` (None: over none): the texts told that

@@ -1654,7 +1654,7 @@ fn a_markdown_documents_links_match_their_numbers() {
     let doc = vergence_markdown::parse("# Title with [one](https://a.example)\n\nText and [two](https://b.example).\n");
     let links = crate::markdown::links(&doc);
     assert_eq!(links, vec!["https://a.example".to_string(), "https://b.example".to_string()]);
-    let handlers = crate::markdown::Handlers { on_link: std::rc::Rc::new(Msg::Pick), on_hover: None };
+    let handlers = crate::markdown::Handlers { on_link: std::rc::Rc::new(Msg::Pick), on_hover: None, on_line: None };
     let mut ui = laid(crate::markdown::view(&doc, crate::markdown::Look::default(), handlers), 600.0, 400.0);
     assert_eq!(act(&mut ui, "Text and two.", Action::Choose("two".into())), Ok(vec![Msg::Pick(1)]));
     assert_eq!(act(&mut ui, "Title with one", Action::Choose("one".into())), Ok(vec![Msg::Pick(0)]));

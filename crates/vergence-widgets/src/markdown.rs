@@ -23,11 +23,13 @@ use crate::{Element, Length, Padding, Span, column, drawing, label, panel, rich,
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub size: f32,
+    /// A source line (from 0) whose block is kept in view: the caret's.
+    pub follow: Option<usize>,
 }
 
 impl Default for Look {
     fn default() -> Look {
-        Look { size: 15.0 }
+        Look { size: 15.0, follow: None }
     }
 }
 
@@ -74,21 +76,41 @@ fn inline_links(inlines: &[Inline], out: &mut Vec<String>) {
 pub struct Handlers<M> {
     pub on_link: Rc<dyn Fn(usize) -> M>,
     pub on_hover: Option<Rc<dyn Fn(Option<usize>) -> M>>,
+    /// A block double-clicked: its first source line (from 0).
+    pub on_line: Option<Rc<dyn Fn(usize) -> M>>,
 }
 
 impl<M> Clone for Handlers<M> {
     fn clone(&self) -> Self {
-        Handlers { on_link: self.on_link.clone(), on_hover: self.on_hover.clone() }
+        Handlers { on_link: self.on_link.clone(), on_hover: self.on_hover.clone(), on_line: self.on_line.clone() }
     }
 }
 
 /// `doc` drawn: a column of its blocks, as wide as its place.
 pub fn view<M: 'static>(doc: &Document, look: Look, handlers: Handlers<M>) -> Element<M> {
     let mut b = Builder { look, handlers, next_link: 0 };
-    let blocks: Vec<Element<M>> =
-        doc.blocks.iter().map(|blk| b.block(blk, 0, false).key(blk.lines.first as u64)).collect();
+    // The block the followed line is in, or the last before it.
+    let followed = look.follow.and_then(|l| doc.blocks.iter().rposition(|b| b.lines.first <= l));
+    let blocks: Vec<Element<M>> = doc
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(n, blk)| {
+            let e = b.block(blk, 0, false);
+            // Keyed apart while followed: it is new to the layout each time
+            // the caret comes into it, so it is scrolled into view then.
+            if followed == Some(n) {
+                e.key(blk.lines.first as u64 | FOLLOWED).keep_in_view()
+            } else {
+                e.key(blk.lines.first as u64)
+            }
+        })
+        .collect();
     column(blocks).spacing(look.size * 0.8).width(Length::FILL)
 }
+
+/// Set in the key of the block that holds the followed line.
+const FOLLOWED: u64 = 1 << 40;
 
 /// The style a run of inline text is in, inherited by what is inside it.
 #[derive(Clone, Copy, Default)]
@@ -108,13 +130,27 @@ struct Builder<M> {
 }
 
 impl<M: 'static> Builder<M> {
-    fn text(&mut self, inlines: &[Inline], dim: bool) -> Element<M> {
+    fn text(&mut self, inlines: &[Inline], dim: bool, line: usize) -> Element<M> {
         let mut spans = Vec::new();
         self.spans(inlines, Style { dim, ..Style::default() }, &mut spans);
+        self.hear(rich(spans).size(self.look.size).width(Length::FILL), line)
+    }
+
+    /// What a double-click on the block at `line` sends, if anything.
+    fn double(&self, line: usize) -> Option<M> {
+        self.handlers.on_line.as_ref().map(|f| f(line))
+    }
+
+    /// A rich text given the document's handlers: its links, the pointer
+    /// over them, a double-click (its source line).
+    fn hear(&self, e: Element<M>, line: usize) -> Element<M> {
         let h = self.handlers.clone();
-        let mut e = rich(spans).size(self.look.size).width(Length::FILL).on_link(move |k| (h.on_link)(k));
+        let mut e = e.on_link(move |k| (h.on_link)(k));
         if let Some(hover) = self.handlers.on_hover.clone() {
             e = e.on_link_hover(move |k| hover(k));
+        }
+        if let Some(on_line) = &self.handlers.on_line {
+            e = e.on_double_click(on_line(line));
         }
         e
     }
@@ -162,19 +198,17 @@ impl<M: 'static> Builder<M> {
     fn block(&mut self, b: &Block, depth: usize, dim: bool) -> Element<M> {
         let size = self.look.size;
         match &b.kind {
-            BlockKind::Paragraph(i) => self.text(i, dim),
+            BlockKind::Paragraph(i) => self.text(i, dim, b.lines.first),
             BlockKind::Heading { level, text } => {
                 let mut spans = Vec::new();
                 self.spans(text, Style { bold: true, dim, ..Style::default() }, &mut spans);
-                let h = self.handlers.clone();
-                let mut t = rich(spans)
-                    .size(size * HEADING_SCALE[(*level as usize).clamp(1, 6) - 1])
-                    .heading(*level)
-                    .width(Length::FILL)
-                    .on_link(move |k| (h.on_link)(k));
-                if let Some(hover) = self.handlers.on_hover.clone() {
-                    t = t.on_link_hover(move |k| hover(k));
-                }
+                let t = self.hear(
+                    rich(spans)
+                        .size(size * HEADING_SCALE[(*level as usize).clamp(1, 6) - 1])
+                        .heading(*level)
+                        .width(Length::FILL),
+                    b.lines.first,
+                );
                 // The two largest set off by a line under them, a little room above.
                 let body =
                     if *level <= 2 { column(vec![t, rule()]).spacing(size * 0.3).width(Length::FILL) } else { t };
@@ -199,8 +233,8 @@ impl<M: 'static> Builder<M> {
                     .collect();
                 column(rows).spacing(gap).width(Length::FILL)
             }
-            BlockKind::Code { info, text } => code_block(info, text, size),
-            BlockKind::Html(h) => code_block("", h, size).name("HTML, shown as text"),
+            BlockKind::Code { info, text } => code_block(info, text, size, self.double(b.lines.first)),
+            BlockKind::Html(h) => code_block("", h, size, self.double(b.lines.first)).name("HTML, shown as text"),
             BlockKind::Table { head, rows, .. } => {
                 // Its cells as lines of text, until tables are drawn as tables.
                 let mut lines: Vec<Vec<Inline>> = Vec::new();
@@ -219,7 +253,7 @@ impl<M: 'static> Builder<M> {
                     .enumerate()
                     .flat_map(|(k, l)| if k == 0 { l } else { std::iter::once(Inline::HardBreak).chain(l).collect() })
                     .collect();
-                self.text(&joined, dim)
+                self.text(&joined, dim, b.lines.first)
             }
         }
     }
@@ -236,7 +270,7 @@ impl<M: 'static> Builder<M> {
 
 /// A code block: monospace on a tinted ground, colored by its language when
 /// it names one we know, scrolled sideways rather than wrapped.
-fn code_block<M: 'static>(info: &str, text: &str, size: f32) -> Element<M> {
+fn code_block<M: 'static>(info: &str, text: &str, size: f32, on_double: Option<M>) -> Element<M> {
     let lang = info.split_whitespace().next().and_then(syntax::by_name);
     let mut spans = Vec::new();
     let body = text.strip_suffix('\n').unwrap_or(text);
@@ -266,7 +300,10 @@ fn code_block<M: 'static>(info: &str, text: &str, size: f32) -> Element<M> {
             None => spans.push(Span { mono: true, ..Span::new(line) }),
         }
     }
-    let code = rich::<M>(spans).size(size * 0.9).unwrapped();
+    let mut code = rich::<M>(spans).size(size * 0.9).unwrapped();
+    if let Some(m) = on_double {
+        code = code.on_double_click(m);
+    }
     panel(scroll(code).across())
         .padding(Padding::hv(size * 0.6, size * 0.8))
         .radius(6.0)

@@ -29,6 +29,7 @@ pub(crate) mod cmd {
     pub const LINE_NUMBERS: u32 = 23;
     pub const WRAP: u32 = 24;
     pub const INVISIBLES: u32 = 25;
+    pub const PREVIEW: u32 = 26;
     pub const NEXT_TAB: u32 = 30;
     pub const PREV_TAB: u32 = 31;
     pub const GO_TO_LINE: u32 = 32;
@@ -154,6 +155,7 @@ impl EditWindow {
             cmd::LINE_NUMBERS => self.toggle_setting("line-numbers", true),
             cmd::WRAP => self.toggle_setting("wrap", true),
             cmd::INVISIBLES => self.toggle_setting("invisibles", false),
+            cmd::PREVIEW => self.toggle_preview(),
             cmd::FIND => self.open_find(false),
             cmd::GO_TO_LINE => {
                 self.goto = Some(String::new());
@@ -265,6 +267,9 @@ impl EditWindow {
             C::own(cmd::LINE_NUMBERS, "View", "Line numbers", "").checked(self.flag("line-numbers", true)).featured(),
             C::own(cmd::WRAP, "View", "Wrap lines", "").checked(self.flag("wrap", true)),
             C::own(cmd::INVISIBLES, "View", "Show invisible characters", "").checked(self.flag("invisibles", false)),
+            C::own(cmd::PREVIEW, "View", "Markdown preview", "")
+                .checked(self.front_tab().is_some_and(|t| t.preview))
+                .enabled(self.front_tab().is_some_and(crate::preview::is_markdown)),
             C::own(cmd::LANGUAGE, "Language", "Plain Text", "").checked(lang.is_none()),
             C::own(cmd::LINE_UP, "Lines", "Move line up", "Alt+Up").enabled(editable),
             C::own(cmd::LINE_DOWN, "Lines", "Move line down", "Alt+Down").enabled(editable),

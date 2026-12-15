@@ -2301,6 +2301,7 @@ version = "0.8.0"
 dependencies = [
  "vergence-config",
  "vergence-fuzz",
+ "vergence-markdown",
  "vergence-regex",
  "vergence-scene",
  "vergence-syntax",

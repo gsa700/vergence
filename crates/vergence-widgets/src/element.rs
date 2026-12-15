@@ -386,6 +386,7 @@ pub(crate) enum Kind<M> {
         rich: Rich,
         on_link: Option<OnLink<M>>,
         on_hover: Option<OnLinkHover<M>>,
+        on_double: Option<M>,
     },
 }
 
@@ -516,8 +517,9 @@ impl<M: 'static> Element<M> {
             Kind::Web { view } => Kind::Web { view },
             Kind::Region { region } => Kind::Region { region },
             Kind::Area { doc, on_change, autofocus } => Kind::Area { doc, on_change: one(on_change), autofocus },
-            Kind::Rich { rich, on_link, on_hover } => Kind::Rich {
+            Kind::Rich { rich, on_link, on_hover, on_double } => Kind::Rich {
                 rich,
+                on_double: one(on_double),
                 on_link: on_link.map(|g| {
                     let f = f.clone();
                     Box::new(move |k| f(g(k))) as OnLink<N>
@@ -697,6 +699,15 @@ impl<M> Element<M> {
     pub fn on_link(mut self, f: impl Fn(usize) -> M + 'static) -> Self {
         if let Kind::Rich { on_link, .. } = &mut self.kind {
             *on_link = Some(Box::new(f));
+        }
+        self
+    }
+
+    /// What a rich text sends when it is double-clicked (not on a link): a
+    /// preview's paragraph showing where it is in the source.
+    pub fn on_double_click(mut self, message: M) -> Self {
+        if let Kind::Rich { on_double, .. } = &mut self.kind {
+            *on_double = Some(message);
         }
         self
     }
@@ -1030,7 +1041,12 @@ pub fn label<M>(text: impl Into<String>) -> Element<M> {
 /// `"\n"` in a span breaks the line.
 pub fn rich<M>(spans: Vec<Span>) -> Element<M> {
     Element::new(
-        Kind::Rich { rich: Rich { spans, size: None, wrap: true, heading: None }, on_link: None, on_hover: None },
+        Kind::Rich {
+            rich: Rich { spans, size: None, wrap: true, heading: None },
+            on_link: None,
+            on_hover: None,
+            on_double: None,
+        },
         Length::Shrink,
         Length::Shrink,
     )

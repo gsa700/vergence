@@ -142,6 +142,7 @@ pub(crate) enum What<M> {
         heading: Option<u8>,
         on_link: Option<OnLink<M>>,
         on_hover: Option<OnLinkHover<M>>,
+        on_double: Option<M>,
     },
 }
 
@@ -826,7 +827,7 @@ impl Layout<'_> {
             Kind::Web { view } => push(out, What::Web { view }),
             Kind::Region { region } => push(out, What::Region { region }),
             Kind::Area { doc, on_change, autofocus } => push(out, What::Area { doc, on_change, autofocus }),
-            Kind::Rich { rich, on_link, on_hover } => {
+            Kind::Rich { rich, on_link, on_hover, on_double } => {
                 let (lines, _) = self.rich_lines(&rich, Some(rect.w));
                 let size = self.rich_size(&rich);
                 let (ascent, step) = self.measure.line(size, 400);
@@ -841,6 +842,7 @@ impl Layout<'_> {
                         heading: rich.heading,
                         on_link,
                         on_hover,
+                        on_double,
                     },
                 );
             }

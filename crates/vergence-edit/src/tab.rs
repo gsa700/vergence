@@ -55,6 +55,10 @@ pub(crate) struct DocTab {
     /// it was chosen in View > Language (then a new name does not change it).
     pub(crate) lang: Option<vergence_syntax::LangId>,
     pub(crate) lang_chosen: bool,
+    /// Its Markdown preview is shown (preview.rs), and the document as last
+    /// read for it.
+    pub(crate) preview: bool,
+    pub(crate) rendered: Option<crate::preview::Rendered>,
 }
 
 /// A document's language: by its file's extension, else its first line
@@ -102,6 +106,8 @@ impl EditWindow {
             changed_on_disk: false,
             lang: None,
             lang_chosen: false,
+            preview: false,
+            rendered: None,
         }
     }
 
@@ -133,6 +139,8 @@ impl EditWindow {
                     changed_on_disk: false,
                     lang,
                     lang_chosen: false,
+                    preview: false,
+                    rendered: None,
                 })
             }
             Err(e) => {
@@ -221,6 +229,8 @@ impl EditWindow {
                 t.read_only = l.read_only;
                 t.disk = stamp(&p);
                 t.changed_on_disk = false;
+                // Read again for its preview.
+                t.rendered = None;
             }
             Err(e) => self.notice = Some(e),
         }

@@ -26,6 +26,7 @@ mod files;
 mod find;
 mod hand;
 mod keep;
+mod preview;
 mod save;
 mod session;
 mod settings;
@@ -76,6 +77,8 @@ struct Shared {
 /// Timers of the editor's own.
 const KEEP_TIMER: u64 = 1;
 const WATCH_TIMER: u64 = 2;
+/// The Markdown preview read again after a change (preview.rs).
+const PREVIEW_TIMER: u64 = 3;
 /// How long after a change what is kept is written.
 const KEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 /// How often open files are looked at for changes on disk where nothing
@@ -119,6 +122,16 @@ enum Msg {
     /// Text the file's encoding cannot hold: save as UTF-8, or not.
     SaveAsUtf8,
     CannotHoldCancel,
+    /// The Markdown preview (preview.rs): on or off, its divider, a link
+    /// pressed or under the pointer, a block double-clicked (its line), an
+    /// address outside opened or not.
+    PreviewToggle,
+    PreviewDivide(vergence_widgets::Divide),
+    PreviewLink(usize),
+    PreviewHover(Option<usize>),
+    PreviewLine(usize),
+    OpenLink,
+    CancelLink,
 }
 
 struct EditWindow {
@@ -163,6 +176,15 @@ struct EditWindow {
     /// Bumped to give the keyboard back to the text (a new area id takes it)
     /// or to the find field.
     focus_turn: u64,
+    /// The Markdown preview's width (for every tab of the window; None: half
+    /// of it, until the divider is pulled), its
+    /// divider being pulled, a read after a change waiting, the address of
+    /// the link under the pointer, an address outside asked about.
+    preview_w: Option<f32>,
+    pull: vergence_widgets::Pull,
+    preview_pending: bool,
+    hovered_link: Option<String>,
+    asking_link: Option<String>,
 }
 
 impl EditWindow {
@@ -196,6 +218,11 @@ impl EditWindow {
             watch: None,
             watched: Vec::new(),
             page_drawn: Cell::new(None),
+            preview_w: None,
+            pull: Default::default(),
+            preview_pending: false,
+            hovered_link: None,
+            asking_link: None,
         };
         if w.tabs.is_empty() {
             let t = w.untitled_tab();
@@ -321,6 +348,7 @@ impl Program for EditWindow {
                 if self.find.is_some() {
                     self.refind();
                 }
+                self.preview_changed(window);
             }
             Msg::FindTyped(n) => {
                 if let Some(f) = self.find.as_mut() {
@@ -446,7 +474,26 @@ impl Program for EditWindow {
                     d.set_ending(e);
                 }
             }
+            Msg::PreviewToggle => self.toggle_preview(),
+            Msg::PreviewDivide(e) => {
+                // Only the end of a pull is worth keeping; the moves are drawn.
+                if !self.preview_divide(e) {
+                    window.redraw();
+                    return;
+                }
+            }
+            Msg::PreviewLink(k) => self.follow_link(k),
+            Msg::PreviewHover(k) => {
+                self.preview_hover(k);
+                window.redraw();
+                return;
+            }
+            Msg::PreviewLine(line) => self.preview_line(line),
+            Msg::OpenLink => self.open_link(),
+            Msg::CancelLink => self.asking_link = None,
         }
+        // A tab come to the front, a file reloaded or a language chosen: its preview read.
+        self.ensure_preview();
         self.keep_soon(window);
         window.redraw();
     }
@@ -491,6 +538,7 @@ impl Program for EditWindow {
                 self.keep_now();
                 false
             }
+            PREVIEW_TIMER => self.preview_due(),
             WATCH_TIMER => {
                 if self.watch.is_none() {
                     window.wake_at(WATCH_TIMER, std::time::Instant::now() + WATCH_EVERY);
@@ -570,6 +618,7 @@ impl Program for EditWindow {
         // A file shown changed on disk (the watch woke us).
         if self.watch.as_ref().is_some_and(|w| w.take_changed()) && self.check_disk() {
             self.keep_soon(window);
+            self.ensure_preview();
             changed = true;
         }
         // The other windows kept from the last run.
