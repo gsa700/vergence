@@ -4,12 +4,12 @@
 # (tools/make-app-packages.py writes theirs, and `vergence`, which brings in
 # the core and the apps); _apps are the programs left to them.
 pkgname=vergence-core
-version=0.6.1pre22
+version=0.6.1pre23
 revision=1
 # A lab build after the 0.6.0 release, from a commit: xbps orders
 # 0.6.1pre1 after 0.6.0 and before 0.6.1. GitHub serves a commit's tarball
 # as it serves a tag's; the apps' templates take this one.
-_commit=0e7123cdc785eaab0ad2d35c5b293e5367548c5f
+_commit=e4573c17210aca645a1b788564d28c2972da44e7
 build_style=cargo
 hostmakedepends="pkg-config"
 makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
@@ -53,7 +53,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later, GPL-2.0-or-later, OFL-1.1, custom:SCOWL, Unicode-3.0"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=1e9735f84d045405a0701b48f52ee618b785de5904326bb395a9186b6783cf42
+checksum=55c795d8cfb240f16d20e32ad876cfde2a0ae4ea06bdd37667f3d19d5715011a
 
 # The login screen's account: owns nothing, logs in nowhere, may use the seat.
 system_accounts="_vdm"
