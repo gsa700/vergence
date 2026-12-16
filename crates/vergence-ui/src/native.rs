@@ -33,6 +33,7 @@ use std::{
 use vergence_protocol::{
     Client, ClientError,
     bus::{ClientMsg, ServerMsg},
+    commands::fit_commands,
     shm::{ShmFile, read_shared},
     sock,
     window::{Buffer, Fd, MAX_NODES, MAX_STATES, Node, Plane, SHM_ARGB8888, SHM_XRGB8888, WinEvent, WinRequest},
@@ -519,7 +520,7 @@ impl<'a> Native<'a> {
                 Command::ContextMenu(x, y) => {
                     // The menu shows the commands as they are now.
                     if let Some((terminal, commands)) = self.windows[i].app.get().commands() {
-                        self.send(WinRequest::Commands { window: id, terminal, commands })?;
+                        self.send(WinRequest::Commands { window: id, terminal, commands: fit_commands(commands) })?;
                     }
                     // Back from the scene's points to the window's: the scene
                     // starts below the strip under the bar (PointerMotion adds it).
@@ -1506,7 +1507,7 @@ impl<'a> Native<'a> {
         }
         // Its app menu and bar style, when they have changed (app settings milestone 1).
         if let Some((terminal, commands)) = self.windows[i].app.get().commands() {
-            self.send(WinRequest::Commands { window: id, terminal, commands })?;
+            self.send(WinRequest::Commands { window: id, terminal, commands: fit_commands(commands) })?;
         }
         if let Some(style) = self.windows[i].app.get().bar_style() {
             self.send(WinRequest::BarStyle { window: id, style })?;
