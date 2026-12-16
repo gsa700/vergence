@@ -272,7 +272,8 @@ impl App {
             items.push(self.group(Some(&format!("Pair {name}")), rows));
         }
         if !b.said.is_empty() {
-            items.push(label(b.said.clone()).size(12.0));
+            // A pairing that failed says why in BlueZ's words, which can be long.
+            items.push(label(b.said.clone()).size(12.0).wrap().width(Length::FILL));
         }
         let small = |text: &str, m: BluetoothMsg, name: String| -> Element<Message> {
             button(label(text).size(12.0)).padding(Padding::hv(4.0, 12.0)).on_press(Message::Bluetooth(m)).name(&name)
