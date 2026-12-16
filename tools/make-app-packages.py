@@ -79,19 +79,20 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.6.1pre23: the toolkit changed under every app (an app menu's
-    # long label cut instead of dropping the app; the text area's line
-    # commands; rich text), so each is rebuilt; Edit has a version of its own.
-    "vergence-term": 2,
-    "vergence-browser": 2,
-    "vergence-calc": 2,
-    "vergence-closeup": 2,
-    "vergence-reader": 2,
-    "vergence-disks": 2,
-    "vergence-hw": 2,
-    "vergence-albumwall": 2,
-    "vergence-remote-viewer": 6,
-    "vergence-player": 2,
+    # Core 0.6.1pre24: vergence-decode, which every app carries, gained the
+    # picture helper's art requests (Marginal's Find art), so each app is
+    # rebuilt from the same commit as the core; Marginal is new at 0.1.0.
+    "vergence-term": 3,
+    "vergence-browser": 3,
+    "vergence-edit": 2,
+    "vergence-calc": 3,
+    "vergence-closeup": 3,
+    "vergence-reader": 3,
+    "vergence-disks": 3,
+    "vergence-hw": 3,
+    "vergence-albumwall": 3,
+    "vergence-remote-viewer": 7,
+    "vergence-player": 3,
 }
 
 
