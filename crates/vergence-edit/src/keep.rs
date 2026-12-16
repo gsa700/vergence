@@ -25,6 +25,8 @@ pub struct TabSnap {
     pub caret: (usize, usize),
     /// Its encoding's key (encoding.rs; empty or "utf-8": UTF-8).
     pub encoding: String,
+    /// Its Markdown preview is shown.
+    pub preview: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,6 +34,8 @@ pub struct WindowSnap {
     pub token: String,
     pub front: usize,
     pub tabs: Vec<TabSnap>,
+    /// The Markdown preview's width, once its divider was pulled.
+    pub preview_width: Option<u32>,
 }
 
 pub fn dir() -> Option<PathBuf> {
@@ -45,11 +49,16 @@ pub fn dir() -> Option<PathBuf> {
 /// The session file's text: "`window <token>`", "`front <k>`", then a line a tab:
 /// untitled number, caret line, caret column, the text's file ("-": none),
 /// the path (empty: none), tab-separated; after it "`encoding <key>`" when the
-/// tab's file is not plain UTF-8 (an older Edit passes the line over).
+/// tab's file is not plain UTF-8, and "`preview`" when its Markdown preview
+/// is shown; "`preview-width <w>`" after a window's front line (an older
+/// Edit passes these lines over).
 fn render(windows: &[WindowSnap], text_files: &[Vec<Option<String>>]) -> String {
     let mut out = String::new();
     for (w, files) in windows.iter().zip(text_files) {
         out += &format!("window {}\nfront {}\n", w.token.replace(['\n', '\t'], ""), w.front);
+        if let Some(pw) = w.preview_width {
+            out += &format!("preview-width {pw}\n");
+        }
         for (t, f) in w.tabs.iter().zip(files) {
             let path = t.path.as_ref().map(|p| p.to_string_lossy().replace(['\n', '\t'], " ")).unwrap_or_default();
             out += &format!(
@@ -62,6 +71,9 @@ fn render(windows: &[WindowSnap], text_files: &[Vec<Option<String>>]) -> String 
             );
             if !t.encoding.is_empty() && t.encoding != "utf-8" {
                 out += &format!("encoding {}\n", t.encoding.replace(['\n', '\t'], ""));
+            }
+            if t.preview {
+                out += "preview\n";
             }
         }
     }
@@ -135,6 +147,14 @@ pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
             if let Some(w) = out.last_mut() {
                 w.front = k.trim().parse().unwrap_or(0);
             }
+        } else if let Some(w) = line.strip_prefix("preview-width ") {
+            if let Some(win) = out.last_mut() {
+                win.preview_width = w.trim().parse::<u32>().ok().filter(|w| (100..=10_000).contains(w));
+            }
+        } else if line == "preview" {
+            if let Some(t) = out.last_mut().and_then(|w| w.tabs.last_mut()) {
+                t.preview = true;
+            }
         } else if let Some(key) = line.strip_prefix("encoding ") {
             if let Some(t) = out.last_mut().and_then(|w| w.tabs.last_mut()) {
                 t.encoding = key.trim().chars().take(32).collect();
@@ -159,6 +179,7 @@ pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
                 text,
                 path,
                 encoding: String::new(),
+                preview: false,
             });
         }
     }
@@ -185,6 +206,7 @@ mod tests {
                     text: None,
                     caret: (3, 4),
                     encoding: String::new(),
+                    preview: true,
                 },
                 TabSnap {
                     path: None,
@@ -192,8 +214,10 @@ mod tests {
                     text: Some("unsaved\nwork".into()),
                     caret: (1, 2),
                     encoding: "windows-1252".into(),
+                    preview: false,
                 },
             ],
+            preview_width: Some(520),
         }];
         let text = render(&windows, &[vec![None, Some("text-1".into())]]);
         assert_eq!(parse(&text, &d), windows);

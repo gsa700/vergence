@@ -39,7 +39,7 @@ impl Program for Viewer {
     }
 
     fn view(&self, _theme: &Theme) -> Element<Msg> {
-        let handlers = Handlers { on_link: Rc::new(Msg::Link), on_hover: Some(Rc::new(Msg::Hover)) };
+        let handlers = Handlers { on_link: Rc::new(Msg::Link), on_hover: Some(Rc::new(Msg::Hover)), on_line: None };
         let page = markdown::view(&self.doc, Look::default(), handlers).padding(24.0).max_width(760.0);
         let status = self.hovered.and_then(|k| self.links.get(k)).cloned().unwrap_or_default();
         column(vec![

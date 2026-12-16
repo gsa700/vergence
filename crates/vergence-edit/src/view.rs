@@ -84,6 +84,13 @@ impl EditWindow {
             buttons.push(("Save in it", Msg::EncodingConvert, true));
             parts.push(ask(words, buttons));
         }
+        // A link in the preview to an address outside: opened only on a yes.
+        if let Some(u) = &self.asking_link {
+            parts.push(ask(
+                format!("Open “{u}” in the app for it?"),
+                vec![("Cancel", Msg::CancelLink, false), ("Open", Msg::OpenLink, true)],
+            ));
+        }
         // Changed on disk while it has changes here: which to keep.
         if tab.changed_on_disk {
             parts.push(
@@ -144,6 +151,8 @@ impl EditWindow {
         // starts under the bar and scrolls up beneath it, frosted, as the
         // terminal's does (the text area keeps its first line below the bar).
         let mut all: Vec<Element<Msg>> = Vec::new();
+        // Room under the server's bar for a preview when nothing above pushes it down.
+        let under = if parts.is_empty() { t.top } else { 0.0 };
         if !parts.is_empty() {
             all.push(
                 panel(column(std::mem::take(&mut parts)).spacing(1.0).width(Length::FILL))
@@ -157,12 +166,18 @@ impl EditWindow {
         // when the find bar closes (its state is the document's, not the id's).
         let area =
             text_area(&tab.doc).key((self.focus_turn << 32) | tab.id as u64).on_change(Msg::Changed).name(tab.name());
-        all.push(if self.find.is_none() && self.goto.is_none() { area.autofocus() } else { area });
+        let area = if self.find.is_none() && self.goto.is_none() { area.autofocus() } else { area };
+        all.push(if self.preview_shown() { self.with_preview(area, tab, under) } else { area });
         // The status line: where the caret is, how Tab indents, the line endings.
         let d = tab.doc.borrow();
         let (l, c) = d.line_column();
         let (a, b) = d.selection();
-        let mut status: Vec<Element<Msg>> = vec![space().width(Length::FILL)];
+        // The address of the preview's link under the pointer, where it goes.
+        let first = match (&self.hovered_link, self.preview_shown()) {
+            (Some(a), true) => label(a.clone()).size(12.0).dim().elide().width(Length::FILL).name("Link address"),
+            _ => space().width(Length::FILL),
+        };
+        let mut status: Vec<Element<Msg>> = vec![first];
         // Words: a word count in the status line (see editor milestone 1).
         let words = grouped(d.word_count());
         status.push(
@@ -193,6 +208,11 @@ impl EditWindow {
         let choices: Vec<String> = INDENT_CHOICES.iter().map(|s| s.to_string()).collect();
         status.push(choice(choices, None, Msg::Indent).placeholder(&indent).name("Indentation"));
         status.push(small(ending.into(), Msg::ToggleEnding, "Line endings"));
+        // Markdown: its preview on or off (as View > Markdown preview).
+        if crate::preview::is_markdown(tab) {
+            let words = if tab.preview { "Hide preview" } else { "Preview" };
+            status.push(small(words.into(), Msg::PreviewToggle, "Markdown preview"));
+        }
         // The language: a list to choose another (as View > Language).
         let mut names = vec!["Plain Text".to_string()];
         names.extend(vergence_syntax::languages().iter().map(|l| l.name.clone()));
