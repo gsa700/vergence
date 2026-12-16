@@ -171,6 +171,8 @@ pub(crate) struct Rich {
     pub wrap: bool,
     /// A heading of this level (1 to 6), for the meaning tree.
     pub heading: Option<u8>,
+    /// Where its lines sit in its width (a table's cells).
+    pub align: Align,
 }
 
 /// What a [rich] text sends: a link pressed, or the pointer coming over a
@@ -801,6 +803,7 @@ impl<M> Element<M> {
     pub fn align(mut self, align: Align) -> Self {
         match &mut self.kind {
             Kind::Label(l) => l.align = align,
+            Kind::Rich { rich, .. } => rich.align = align,
             Kind::Row { align: a, .. } | Kind::Column { align: a, .. } => *a = align,
             Kind::Panel { align_x, align_y, .. } => (*align_x, *align_y) = (align, align),
             _ => {}
@@ -1042,7 +1045,7 @@ pub fn label<M>(text: impl Into<String>) -> Element<M> {
 pub fn rich<M>(spans: Vec<Span>) -> Element<M> {
     Element::new(
         Kind::Rich {
-            rich: Rich { spans, size: None, wrap: true, heading: None },
+            rich: Rich { spans, size: None, wrap: true, heading: None, align: Align::Start },
             on_link: None,
             on_hover: None,
             on_double: None,

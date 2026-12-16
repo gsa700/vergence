@@ -17,12 +17,15 @@
 //! Rule: nothing in a preview is fetched or run. Remote pictures and raw
 //! HTML are drawn as what they are (vergence-widgets markdown.rs).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use vergence_markdown::{Block, BlockKind, Document, Inline};
-use vergence_widgets::markdown::{self, Handlers, Look};
+use vergence_widgets::markdown::{self, Handlers, Look, Pic};
 use vergence_widgets::{
     Axis, Divide, Element, Length, Padding, Pulled, column, divider, label, panel, row, scroll, space,
 };
@@ -37,6 +40,22 @@ pub(crate) const PREVIEW_AFTER: Duration = Duration::from_millis(150);
 /// the preview share the window evenly).
 const PREVIEW_MIN: f32 = 240.0;
 const PREVIEW_MAX: f32 = 2400.0;
+
+/// The most pictures one window reads for its previews, and the largest
+/// picture file read.
+const PICTURES_MOST: usize = 64;
+const PICTURE_BYTES_MOST: u64 = 64 * 1024 * 1024;
+/// The most pixels across or down a picture is read at.
+const PICTURE_PIXELS: u32 = 1600;
+
+/// The pictures a window's previews show, by file: read in the confined
+/// decoder (vergence-decode) on a thread of their own, the window woken
+/// when one is done.
+#[derive(Clone, Default)]
+pub(crate) struct Pictures {
+    pub got: Arc<Mutex<HashMap<PathBuf, Pic>>>,
+    pub done: Arc<AtomicUsize>,
+}
 
 /// A document read for its preview.
 pub(crate) struct Rendered {
@@ -94,6 +113,7 @@ impl EditWindow {
         {
             let text = t.doc.borrow().text();
             t.rendered = Some(Rendered::of(&text));
+            self.load_pictures();
         }
     }
 
@@ -115,6 +135,7 @@ impl EditWindow {
         }
         let text = t.doc.borrow().text();
         t.rendered = Some(Rendered::of(&text));
+        self.load_pictures();
         true
     }
 
@@ -167,10 +188,13 @@ impl EditWindow {
             .wrap()
             .width(Length::FILL),
             Some(r) => {
+                let pictures = self.pictures.clone();
+                let base = tab.path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
                 let handlers = Handlers {
                     on_link: Rc::new(Msg::PreviewLink),
                     on_hover: Some(Rc::new(Msg::PreviewHover)),
                     on_line: Some(Rc::new(Msg::PreviewLine)),
+                    picture: Some(Rc::new(move |dest: &str| picture_for(dest, base.as_deref(), &pictures))),
                 };
                 let page =
                     markdown::view(&r.doc, Look { follow: Some(caret), ..Look::default() }, handlers).max_width(760.0);
@@ -197,6 +221,46 @@ impl EditWindow {
         row(vec![area, divider(Axis::Side, "Preview width", Msg::PreviewDivide), pane])
             .width(Length::FILL)
             .height(Length::FILL)
+    }
+
+    /// The front tab's pictures read, those not read yet (a thread each,
+    /// at most PICTURES_MOST for the window).
+    pub(crate) fn load_pictures(&mut self) {
+        let Some(tab) = self.front_tab() else { return };
+        let (Some(r), Some(base)) = (&tab.rendered, tab.path.as_deref().and_then(Path::parent)) else { return };
+        let mut dests = Vec::new();
+        for b in &r.doc.blocks {
+            block_pictures(b, &mut dests);
+        }
+        let waker = self.waker.clone();
+        for dest in dests {
+            let Ok(path) = local_picture(&dest, base) else { continue };
+            {
+                let mut got = self.pictures.got.lock().unwrap_or_else(|e| e.into_inner());
+                if got.contains_key(&path) || got.len() >= PICTURES_MOST {
+                    continue;
+                }
+                got.insert(path.clone(), Pic::Waiting);
+            }
+            let p = self.pictures.clone();
+            let waker = waker.clone();
+            std::thread::spawn(move || {
+                let pic = read_picture(&path);
+                p.got.lock().unwrap_or_else(|e| e.into_inner()).insert(path, pic);
+                p.done.fetch_add(1, Ordering::Relaxed);
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            });
+        }
+    }
+
+    /// Pictures read since the window last looked: true if any.
+    pub(crate) fn pictures_came(&mut self) -> bool {
+        let done = self.pictures.done.load(Ordering::Relaxed);
+        let came = done != self.pictures_seen;
+        self.pictures_seen = done;
+        came
     }
 
     /// The pointer over a link of the preview (or off one).
@@ -333,6 +397,75 @@ fn headings(doc: &Document) -> Vec<(String, usize)> {
     out
 }
 
+/// What a preview shows for a picture's address: one from the web is
+/// never loaded; one beside the file is shown once read, if it stays in the
+/// file's folder.
+fn picture_for(dest: &str, base: Option<&Path>, pictures: &Pictures) -> Pic {
+    if scheme_of(dest).is_some() {
+        return Pic::Not("from the web: not loaded".into());
+    }
+    let Some(base) = base else { return Pic::Not("this document is not saved yet".into()) };
+    match local_picture(dest, base) {
+        Ok(path) => pictures.got.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned().unwrap_or(Pic::Waiting),
+        Err(why) => Pic::Not(why),
+    }
+}
+
+/// A picture's address as a file in `base`'s folder or below it (after
+/// links are followed): never above it, never an absolute path.
+fn local_picture(dest: &str, base: &Path) -> Result<PathBuf, String> {
+    let rel = percent_decode(dest.split(['#', '?']).next().unwrap_or(""));
+    if rel.is_empty() || rel.starts_with('/') {
+        return Err("not a file beside this one".into());
+    }
+    let full = std::fs::canonicalize(base.join(&rel)).map_err(|_| "not found".to_string())?;
+    let root = std::fs::canonicalize(base).map_err(|_| "not found".to_string())?;
+    if !full.starts_with(&root) {
+        return Err("outside this file's folder".into());
+    }
+    Ok(full)
+}
+
+/// A picture file read in the confined decoder, at most PICTURE_PIXELS
+/// each way.
+fn read_picture(path: &Path) -> Pic {
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > PICTURE_BYTES_MOST => return Pic::Not("too large to show".into()),
+        Ok(m) if !m.is_file() => return Pic::Not("not a file".into()),
+        Err(_) => return Pic::Not("not found".into()),
+        _ => {}
+    }
+    match vergence_decode::decode_file_within(path, PICTURE_PIXELS, PICTURE_PIXELS) {
+        Ok(p) => match p.frames.into_iter().next() {
+            Some(f) => Pic::Shown(Arc::new(vergence_scene::Image { width: p.width, height: p.height, rgba: f.rgba })),
+            None => Pic::Not("no picture in it".into()),
+        },
+        Err(e) => Pic::Not(format!("could not be shown: {e}")),
+    }
+}
+
+/// The pictures' addresses in a block and what is in it.
+fn block_pictures(b: &Block, out: &mut Vec<String>) {
+    fn inline(i: &[Inline], out: &mut Vec<String>) {
+        for x in i {
+            match x {
+                Inline::Image { dest, .. } => out.push(dest.clone()),
+                Inline::Link { content: c, .. } | Inline::Emph(c) | Inline::Strong(c) | Inline::Strike(c) => {
+                    inline(c, out)
+                }
+                _ => {}
+            }
+        }
+    }
+    match &b.kind {
+        BlockKind::Paragraph(i) | BlockKind::Heading { text: i, .. } => inline(i, out),
+        BlockKind::Quote(bs) => bs.iter().for_each(|b| block_pictures(b, out)),
+        BlockKind::List { items, .. } => items.iter().flat_map(|i| &i.blocks).for_each(|b| block_pictures(b, out)),
+        BlockKind::Table { head, rows, .. } => head.iter().chain(rows.iter().flatten()).for_each(|c| inline(c, out)),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +487,28 @@ mod tests {
         let doc = vergence_markdown::parse("# Getting Started!\n\ntext\n\n## Getting started\n\n- ### In a list\n");
         let h = headings(&doc);
         assert_eq!(h, vec![("getting-started".into(), 0), ("getting-started-1".into(), 4), ("in-a-list".into(), 6)]);
+    }
+
+    /// A picture is read only from the file's folder or below it: never
+    /// above it, never an absolute path, never the web.
+    #[test]
+    fn pictures_stay_in_the_files_folder() {
+        let d = std::env::temp_dir().join(format!("vergence-preview-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("doc/pics")).unwrap();
+        std::fs::write(d.join("doc/pics/a.png"), b"x").unwrap();
+        std::fs::write(d.join("secret.png"), b"x").unwrap();
+        let base = d.join("doc");
+        assert!(local_picture("pics/a.png", &base).is_ok());
+        assert!(local_picture("pics/a%2Epng", &base).is_ok(), "percent-encoded");
+        assert_eq!(local_picture("../secret.png", &base), Err("outside this file's folder".into()));
+        assert!(local_picture(&format!("{}", d.join("secret.png").display()), &base).is_err(), "absolute");
+        assert!(local_picture("pics/none.png", &base).is_err());
+        let pictures = Pictures::default();
+        assert!(matches!(picture_for("https://example.com/a.png", Some(&base), &pictures), Pic::Not(_)));
+        assert!(matches!(picture_for("pics/a.png", Some(&base), &pictures), Pic::Waiting));
+        assert!(matches!(picture_for("pics/a.png", None, &pictures), Pic::Not(_)));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

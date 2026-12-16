@@ -1,8 +1,8 @@
 //! Vergence's text editor: a native plain-text editor with tabs, autocomplete and line numbers.
 //!
 //! Editor milestone 1: an editor like TextEdit on the Mac or GNOME's
-//! Text Editor. Plain text for now (other formats, such as Markdown and RTF, later), on the
-//! toolkit's text area.
+//! Text Editor. Plain text, on the toolkit's text area; a Markdown file can show its preview
+//! beside it (editor milestone 4, preview.rs). Other formats, such as RTF, later.
 //!
 //! - **Windows and tabs**: one process for all its windows (hand.rs); a document a tab, in the
 //!   bar the server draws; tabs dragged between windows or out into their own. A tab shows its
@@ -185,6 +185,10 @@ struct EditWindow {
     preview_pending: bool,
     hovered_link: Option<String>,
     asking_link: Option<String>,
+    /// Pictures the previews show, read in the decoder, and how many had
+    /// come when the window last looked.
+    pictures: preview::Pictures,
+    pictures_seen: usize,
 }
 
 impl EditWindow {
@@ -223,6 +227,8 @@ impl EditWindow {
             preview_pending: false,
             hovered_link: None,
             asking_link: None,
+            pictures: Default::default(),
+            pictures_seen: 0,
         };
         if w.tabs.is_empty() {
             let t = w.untitled_tab();
@@ -614,6 +620,10 @@ impl Program for EditWindow {
         if !self.watching {
             self.watching = true;
             self.keep_soon(window);
+        }
+        // A picture for a preview read.
+        if self.pictures_came() {
+            changed = true;
         }
         // A file shown changed on disk (the watch woke us).
         if self.watch.as_ref().is_some_and(|w| w.take_changed()) && self.check_disk() {

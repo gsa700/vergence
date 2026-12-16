@@ -9,15 +9,47 @@
 //! keyed by its first source line, so a program can find where a line of
 //! the source is drawn.
 //!
+//! Tables are laid out as tables (each column's share of the width by its
+//! longest text; scrolled sideways when they are wide), task list items
+//! show their box, ticked or not (never changed here: that would be editing
+//! in the preview).
+//!
+//! **Pictures** come from the program ([`Handlers::picture`]): the decoded
+//! picture for an address, still on its way, or why not. A paragraph of
+//! nothing but pictures (and links around them) shows them; a picture in
+//! the middle of text is its words, framed. Without a program's say, no
+//! picture is shown.
+//!
 //! Drawn only from the tree: nothing here opens, fetches or runs anything.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
-use vergence_markdown::{Block, BlockKind, Document, Inline, Item};
-use vergence_scene::Color;
+use vergence_markdown::{Align as MdAlign, Block, BlockKind, Document, Inline, Item};
+use vergence_scene::{Color, Image, Point, Rect};
 use vergence_syntax as syntax;
 
-use crate::{Element, Length, Padding, Span, column, drawing, label, panel, rich, row, rule, scroll};
+use crate::{Align, Element, Length, Padding, Span, column, drawing, label, panel, picture, rich, row, rule, scroll};
+
+/// What a program says of a picture's address ([`Handlers::picture`]).
+#[derive(Clone)]
+pub enum Pic {
+    /// Decoded: shown.
+    Shown(Arc<Image>),
+    /// Being read: a place for it, said so.
+    Waiting,
+    /// Not shown, and why ("from the web: not loaded").
+    Not(String),
+}
+
+/// The widest a picture is drawn, in points (larger ones are made smaller).
+const PICTURE_MOST: f32 = 640.0;
+
+/// What a picture's address (as written) comes to: [`Handlers::picture`].
+pub type PictureFor = Rc<dyn Fn(&str) -> Pic>;
+
+/// The widest a table's column is, in sizes of its text.
+const COLUMN_MOST: f32 = 22.0;
 
 /// How a document is drawn: its text size, in reference units to the em.
 #[derive(Debug, Clone, Copy)]
@@ -78,11 +110,18 @@ pub struct Handlers<M> {
     pub on_hover: Option<Rc<dyn Fn(Option<usize>) -> M>>,
     /// A block double-clicked: its first source line (from 0).
     pub on_line: Option<Rc<dyn Fn(usize) -> M>>,
+    /// A picture's address, as written: shown, waited for, or not.
+    pub picture: Option<PictureFor>,
 }
 
 impl<M> Clone for Handlers<M> {
     fn clone(&self) -> Self {
-        Handlers { on_link: self.on_link.clone(), on_hover: self.on_hover.clone(), on_line: self.on_line.clone() }
+        Handlers {
+            on_link: self.on_link.clone(),
+            on_hover: self.on_hover.clone(),
+            on_line: self.on_line.clone(),
+            picture: self.picture.clone(),
+        }
     }
 }
 
@@ -134,6 +173,102 @@ impl<M: 'static> Builder<M> {
         let mut spans = Vec::new();
         self.spans(inlines, Style { dim, ..Style::default() }, &mut spans);
         self.hear(rich(spans).size(self.look.size).width(Length::FILL), line)
+    }
+
+    /// A table: a row a line, each column as wide as its longest text needs
+    /// (at most COLUMN_MOST sizes of its text: longer text wraps in it), the
+    /// head bold on a shade; scrolled sideways when it is wider than its
+    /// place. Widths are fixed so every row's columns line up and each row
+    /// is as tall as its cells at the widths they are drawn at.
+    fn table(
+        &mut self,
+        align: &[MdAlign],
+        head: &[Vec<Inline>],
+        rows: &[Vec<Vec<Inline>>],
+        dim: bool,
+        line: usize,
+    ) -> Element<M> {
+        let size = self.look.size;
+        let chars = |c: &[Inline]| Inline::plain(c).chars().count();
+        let pad = Padding::hv(size * 0.35, size * 0.6);
+        let widths: Vec<f32> = (0..align.len())
+            .map(|k| {
+                let longest = std::iter::once(head)
+                    .chain(rows.iter().map(|r| r.as_slice()))
+                    .filter_map(|r| r.get(k))
+                    .map(|c| chars(c))
+                    .max()
+                    .unwrap_or(0);
+                // A character about 0.6 of the size across (bold, wide letters).
+                ((longest as f32 * size * 0.6).clamp(size * 2.0, size * COLUMN_MOST) + pad.left + pad.right).ceil()
+            })
+            .collect();
+        let total: f32 = widths.iter().sum();
+        let mut lines: Vec<Element<M>> = Vec::new();
+        for (n, r) in std::iter::once(head).chain(rows.iter().map(|r| r.as_slice())).enumerate() {
+            let cells: Vec<Element<M>> = (0..align.len())
+                .map(|k| {
+                    let mut spans = Vec::new();
+                    let st = Style { bold: n == 0, dim, ..Style::default() };
+                    self.spans(r.get(k).map_or(&[][..], |c| c.as_slice()), st, &mut spans);
+                    let a = match align[k] {
+                        MdAlign::Center => Align::Center,
+                        MdAlign::Right => Align::End,
+                        _ => Align::Start,
+                    };
+                    let text = self.hear(rich(spans).size(size).align(a).width(Length::FILL), line);
+                    panel(text).padding(pad).width(Length::Fixed(widths[k]))
+                })
+                .collect();
+            let tr = row(cells).width(Length::Fixed(total));
+            if n == 0 {
+                lines.push(panel(tr).color(Color::rgba(128, 128, 128, 26)).radius(0.0).width(Length::Fixed(total)));
+            } else {
+                lines.push(rule());
+                lines.push(tr);
+            }
+        }
+        let grid = panel(column(lines).width(Length::Fixed(total)))
+            .edge(Color::rgba(128, 128, 128, 90), 1.0)
+            .radius(6.0)
+            .clip()
+            .width(Length::Fixed(total + 2.0));
+        // In a row, so the scroll's stretching its child to the place leaves the frame its own width.
+        scroll(row(vec![grid])).across().width(Length::FILL)
+    }
+
+    /// A paragraph of pictures (each perhaps in a link): drawn as the
+    /// program says, side by side where they fit. Its links are counted as
+    /// any (the numbers follow `links`'s).
+    fn pictures(&mut self, inlines: &[Inline]) -> Element<M> {
+        let mut out: Vec<Element<M>> = Vec::new();
+        for i in inlines {
+            let (dest, alt) = match i {
+                Inline::Image { dest, alt, .. } => (dest, alt),
+                Inline::Link { content, .. } => {
+                    self.next_link += 1;
+                    match content.iter().find(|c| matches!(c, Inline::Image { .. })) {
+                        Some(Inline::Image { dest, alt, .. }) => (dest, alt),
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            let words = Inline::plain(alt);
+            let pic = match &self.handlers.picture {
+                Some(f) => f(dest),
+                None => Pic::Not("pictures are not shown here".into()),
+            };
+            out.push(match pic {
+                // Its own shape, no wider than its place or PICTURE_MOST.
+                Pic::Shown(img) => {
+                    picture(img).width(Length::Shrink).height(Length::Shrink).max_width(PICTURE_MOST).name(words)
+                }
+                Pic::Waiting => frame(format!("{}: loading…", or_picture(&words)), self.look.size),
+                Pic::Not(why) => frame(format!("{} ({why})", or_picture(&words)), self.look.size),
+            });
+        }
+        row(out).spacing(8.0).wrap().width(Length::FILL)
     }
 
     /// What a double-click on the block at `line` sends, if anything.
@@ -198,6 +333,7 @@ impl<M: 'static> Builder<M> {
     fn block(&mut self, b: &Block, depth: usize, dim: bool) -> Element<M> {
         let size = self.look.size;
         match &b.kind {
+            BlockKind::Paragraph(i) if pictures_only(i) => self.pictures(i),
             BlockKind::Paragraph(i) => self.text(i, dim, b.lines.first),
             BlockKind::Heading { level, text } => {
                 let mut spans = Vec::new();
@@ -235,33 +371,21 @@ impl<M: 'static> Builder<M> {
             }
             BlockKind::Code { info, text } => code_block(info, text, size, self.double(b.lines.first)),
             BlockKind::Html(h) => code_block("", h, size, self.double(b.lines.first)).name("HTML, shown as text"),
-            BlockKind::Table { head, rows, .. } => {
-                // Its cells as lines of text, until tables are drawn as tables.
-                let mut lines: Vec<Vec<Inline>> = Vec::new();
-                for r in std::iter::once(head).chain(rows.iter()) {
-                    let mut line = Vec::new();
-                    for (k, c) in r.iter().enumerate() {
-                        if k > 0 {
-                            line.push(Inline::Text("  |  ".into()));
-                        }
-                        line.extend(c.iter().cloned());
-                    }
-                    lines.push(line);
-                }
-                let joined: Vec<Inline> = lines
-                    .into_iter()
-                    .enumerate()
-                    .flat_map(|(k, l)| if k == 0 { l } else { std::iter::once(Inline::HardBreak).chain(l).collect() })
-                    .collect();
-                self.text(&joined, dim, b.lines.first)
-            }
+            BlockKind::Table { align, head, rows } => self.table(align, head, rows, dim, b.lines.first),
         }
     }
 
     fn item(&mut self, item: &Item, ordered: bool, n: usize, depth: usize, dim: bool, tight: bool) -> Element<M> {
         let size = self.look.size;
-        let marker = if ordered { format!("{n}.") } else { ["•", "◦", "▪"][depth % 3].to_string() };
-        let mark = label(marker).size(size).width(Length::Fixed((size * 1.6).round())).align(crate::Align::End);
+        let slot = Length::Fixed((size * 1.6).round());
+        let mark = match item.task {
+            // A task's box in the marker's place, ticked or not.
+            Some(done) => task_box(done, size).width(slot).name(if done { "Done" } else { "Not done" }),
+            None => {
+                let marker = if ordered { format!("{n}.") } else { ["•", "◦", "▪"][depth % 3].to_string() };
+                label(marker).size(size).width(slot).align(Align::End)
+            }
+        };
         let gap = if tight { size * 0.25 } else { size * 0.6 };
         let body = self.blocks(&item.blocks, depth + 1, dim, gap);
         row(vec![mark, body]).spacing(size * 0.5).width(Length::FILL)
@@ -309,4 +433,57 @@ fn code_block<M: 'static>(info: &str, text: &str, size: f32, on_double: Option<M
         .radius(6.0)
         .color(Color::rgba(128, 128, 128, 28))
         .width(Length::FILL)
+}
+
+/// A paragraph with nothing but pictures in it (each perhaps in a link),
+/// and spaces or line breaks between: drawn as pictures.
+fn pictures_only(inlines: &[Inline]) -> bool {
+    let picture = |i: &Inline| match i {
+        Inline::Image { .. } => true,
+        Inline::Link { content, .. } => {
+            content.iter().any(|c| matches!(c, Inline::Image { .. }))
+                && content.iter().all(|c| matches!(c, Inline::Image { .. }) || is_blank(c))
+        }
+        _ => false,
+    };
+    inlines.iter().any(picture) && inlines.iter().all(|i| picture(i) || is_blank(i))
+}
+
+fn is_blank(i: &Inline) -> bool {
+    match i {
+        Inline::SoftBreak | Inline::HardBreak => true,
+        Inline::Text(t) => t.trim().is_empty(),
+        _ => false,
+    }
+}
+
+fn or_picture(words: &str) -> &str {
+    if words.trim().is_empty() { "Picture" } else { words }
+}
+
+/// A picture's place when it is not shown: its words and why, framed.
+fn frame<M: 'static>(words: String, size: f32) -> Element<M> {
+    panel(label(words).size(size * 0.85).dim().wrap())
+        .padding(Padding::hv(size * 0.5, size * 0.7))
+        .edge(Color::rgba(128, 128, 128, 110), 1.0)
+        .radius(6.0)
+}
+
+/// A task list item's box: ticked (filled, a check in it) or not.
+fn task_box<M: 'static>(done: bool, size: f32) -> Element<M> {
+    drawing(move |scene, _, r, t| {
+        let s = (size * 0.85).round();
+        // On the first line's middle, at the slot's end (where a bullet sits).
+        let b = Rect::new(r.x + r.w - s, r.y + ((size * 1.25 - s) / 2.0).round(), s, s);
+        if done {
+            scene.fill_rounded(b, 3.0, t.accent);
+            let white = Color::rgb(255, 255, 255);
+            let p = |fx: f32, fy: f32| Point::new(b.x + b.w * fx, b.y + b.h * fy);
+            scene.line(p(0.22, 0.52), p(0.42, 0.72), 1.8, white);
+            scene.line(p(0.42, 0.72), p(0.78, 0.3), 1.8, white);
+        } else {
+            scene.stroke(b, 3.0, 1.3, t.dim);
+        }
+    })
+    .height(Length::Fixed((size * 1.25).round()))
 }
