@@ -63,6 +63,9 @@ impl EditWindow {
         match files::save(&path, &bytes) {
             Ok(()) => {
                 t.doc.borrow_mut().mark_saved();
+                if let Ok(full) = std::fs::canonicalize(&path) {
+                    vergence_widgets::files::note_recent(&full);
+                }
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.disk = stamp(&path);
                     t.changed_on_disk = false;

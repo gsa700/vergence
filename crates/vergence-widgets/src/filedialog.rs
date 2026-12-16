@@ -615,6 +615,8 @@ impl Program for FileDialog {
         if empty && self.problem.is_none() {
             let why = if !self.typed.is_empty() && self.mode == Mode::Open {
                 "Nothing here has that in its name."
+            } else if recent && !crate::files::recent_on() {
+                crate::files::RECENT_OFF
             } else if recent {
                 "Nothing opened or saved yet."
             } else {
