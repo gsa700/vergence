@@ -22,7 +22,7 @@ w = h = 64
 raw = b''.join(b'\x00' + b'\x20\x60\xff' * w for _ in range(h))
 def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
 open('$site/ad-banner.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))"
-    printf '! Title: Suite list\n! Expires: 4 days\n/ad-banner.png\n##.ad-box\n' > "$OUT/list.txt"
+    printf '! Title: Suite list\n! Expires: 4 days\n/ad-banner.png\n##.ad-box\n##.ad-late\n' > "$OUT/list.txt"
     rm -f "$OUT/port"
     python3 -c "
 import functools, http.server
@@ -44,7 +44,7 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $srv 2>/dev/null; return; }
     vctl spawn "env VERGENCE_WEB_LINGER=3 VERGENCE_PROTECTION_LISTS='Suite list=file://$OUT/list.txt' $TARGET/vergence-browser $url" >/dev/null
-    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no"')" "Protection off at first: the page whole ($(nav_title))"
+    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no late=no"')" "Protection off at first: the page whole ($(nav_title))"
     w=$(nav_line | cut -d' ' -f1)
     vctl focus "$w" >/dev/null; sleep 0.3
     # Where the page starts (the glass's foot): its red ad box, 20 points
@@ -83,7 +83,7 @@ print(84)")
     shot MEM-1 panel-on >/dev/null
 
     vctl key ctrl+r >/dev/null
-    check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes"')" "reloaded: the ad blocked and hidden ($(nav_title))"
+    check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes late=yes"')" "reloaded: the ad blocked and hidden, and a box added after load hidden too ($(nav_title))"
     # The count beside the shield, where WebKit has our patch for it.
     lib=$WEBKIT_LIB
     if grep -q webkit_web_view_set_content_blocked_callback "$lib" 2>/dev/null; then
@@ -97,7 +97,7 @@ print(84)")
     vctl act "$w" "$(node 'switch "Protection on this site"')" press >/dev/null
     check "$(yes_if 'has "Off for this site"')" "Protection off for the site"
     vctl key ctrl+r >/dev/null
-    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no"')" "the site shown whole ($(nav_title))"
+    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no late=no"')" "the site shown whole ($(nav_title))"
     # The settings window (Ctrl+, from the app menu): the list and its
     # counts, the site that is off, turned on again from there.
     vctl key ctrl+, >/dev/null
@@ -107,7 +107,7 @@ print(84)")
     vctl act "$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)" "$(node 'button "page: Protection"')" press >/dev/null
     sleep 0.5
     check "$(yes_if 'has "label \"Suite list\""')" "its Protection page names the list"
-    check "$(yes_if 'has "2 of 2 filters in use"')" "with its filters counted"
+    check "$(yes_if 'has "3 of 3 filters in use"')" "with its filters counted"
     check "$(yes_if 'has "Updated [A-Z][a-z][a-z] [0-9]*, [0-9]*:[0-9][0-9] [AP]M"')" "and when it was fetched"
     check "$(yes_if 'has "Turn on for 127.0.0.1"')" "the site Protection is off for, listed"
     check "$(yes_if 'has "label \"Vergence.s own list\""')" "the social trackers, built in, on by default"

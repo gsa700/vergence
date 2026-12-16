@@ -610,6 +610,9 @@ pub struct Refreshed {
     /// The element hiding for named sites, by site (style sheets, not
     /// WebKit's filters).
     pub styles: Vec<vergence_filter::styles::Style>,
+    /// The generic element hiding, by the names a page has (style sheets,
+    /// not WebKit's filters).
+    pub generic: vergence_filter::generic::Generic,
     /// Scriptlets the lists call that are not ours yet, by name, with how
     /// many rules call each.
     pub missing: std::collections::BTreeMap<String, u32>,
@@ -742,6 +745,7 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
         vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &Default::default(), true)
     };
     out.styles = vergence_filter::styles::styles(&refs);
+    out.generic = vergence_filter::generic::generic(&refs);
     let digest = digest(&compiled.filters);
     let digest_path = paths.lists.join("compiled");
     out.unchanged = std::fs::read_to_string(&digest_path).is_ok_and(|d| d.trim() == digest);

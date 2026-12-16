@@ -494,6 +494,7 @@ unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) 
         push_change(Change::LoadStarted(web as usize));
     }
     if event == 2 {
+        crate::scriptlets::committed(web as usize);
         // SAFETY: the view WebKit passes; its WPE view, owned by it.
         crate::platform::committed(unsafe { (lib().webkit_web_view_get_wpe_view)(web) });
         push_change(Change::Committed(web as usize));
@@ -850,6 +851,49 @@ pub(crate) fn watch_text(manager: GPointer, web: usize, name: &str, world: &str)
             0,
         );
     }
+}
+
+/// The names watcher's handler (`name`, in `world`) on content manager
+/// `manager`, for view `web`: generic hiding by a page's class and id names.
+pub(crate) fn watch_names(manager: GPointer, web: usize, name: &str, world: &str) {
+    let (Ok(n), Ok(w), Ok(signal)) =
+        (CString::new(name), CString::new(world), CString::new(format!("script-message-received::{name}")))
+    else {
+        return;
+    };
+    let lib = lib();
+    // SAFETY: as watch_media's.
+    unsafe {
+        (lib.webkit_user_content_manager_register_script_message_handler)(manager, n.as_ptr(), w.as_ptr());
+        (lib.g_signal_connect_data)(
+            manager,
+            signal.as_ptr(),
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer), ffi::Callback>(on_names_message),
+            web as GPointer,
+            std::ptr::null_mut(),
+            0,
+        );
+    }
+}
+
+/// A frame's site, then its class and id names, a line each (scriptlets.rs's
+/// names watcher). Read within bounds: it comes from a page's elements.
+unsafe extern "C" fn on_names_message(_manager: GPointer, value: GPointer, web: GPointer) {
+    let lib = lib();
+    // SAFETY: the value WebKit passes, alive for this call; the string is ours to free.
+    let text = unsafe {
+        let p = (lib.jsc_value_to_string)(value);
+        if p.is_null() {
+            return;
+        }
+        let t = c_string(p);
+        (lib.g_free)(p as GPointer);
+        t
+    };
+    let mut lines = text.lines();
+    let Some(host) = lines.next().filter(|h| h.len() <= 253) else { return };
+    let names: Vec<&str> = lines.take(4096).filter(|n| n.len() <= 129).collect();
+    crate::scriptlets::names(web as usize, &host.to_ascii_lowercase(), &names);
 }
 
 /// Our media watcher's handler (`name`, in `world`) on content manager

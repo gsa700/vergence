@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 
+use vergence_filter::generic::Generic;
 use vergence_filter::scriptlet::Group;
 use vergence_filter::styles::Style;
 
@@ -159,8 +160,18 @@ struct Table {
     by_site: HashMap<String, Vec<usize>>,
     /// The sheets made of them so far.
     sheets: HashMap<usize, Sheet>,
-    /// The style indices each view's content manager holds now.
+    /// The style indices each view's content manager holds now (usize::MAX:
+    /// its generic sheets).
     styled: HashMap<usize, std::collections::HashSet<usize>>,
+    /// The generic element hiding, by the names a page has.
+    generic: Generic,
+    /// The script that tells a page's names, once made.
+    names: Option<Script>,
+    /// The generic selectors each view's page was given, by frame site.
+    given: HashMap<usize, HashMap<String, std::collections::HashSet<u32>>>,
+    /// The generic sheets made for each view's page, kept to be put back
+    /// when its content manager is emptied at the end of a load.
+    generic_sheets: HashMap<usize, Vec<Sheet>>,
 }
 
 /// Every style sheet of view `web` taken out (its manager `manager`).
@@ -190,6 +201,116 @@ pub fn set_styles(styles: Vec<Style>) {
         }
     });
 }
+
+/// The generic element hiding from now on (pages get it as they next load).
+pub fn set_generic(generic: Generic) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        t.generic = generic;
+        t.given.clear();
+        t.generic_sheets.clear();
+        let views: Vec<(usize, GPointer)> = t.views.iter().map(|(w, m)| (*w, *m)).collect();
+        for (web, manager) in views {
+            unstyle(&mut t, web, manager);
+        }
+    });
+}
+
+/// View `web` committed to a new page: what the last page was given goes.
+/// Its sheets stay in the content manager until the load ends (`loaded`
+/// empties it), each kept to its frame's site.
+pub fn committed(web: usize) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        t.given.remove(&web);
+        t.generic_sheets.remove(&web);
+    });
+}
+
+/// A frame of view `web`'s page, on `host`, has elements with these class
+/// and id names (`.name`, `#name`; the first message of a frame may name
+/// none): the generic selectors that need them, and on its first message
+/// those every page is given, added as a sheet for that site's frames.
+pub fn names(web: usize, host: &str, names: &[&str]) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        let t = &mut *t;
+        if !t.on || host.is_empty() || t.sites_off.iter().any(|s| under(host, s)) || t.generic.off_for(host) {
+            return;
+        }
+        let Some(&manager) = t.views.get(&web) else { return };
+        let given = t.given.entry(web).or_default();
+        // A page's frames on many sites: the first 64 sites only.
+        if !given.contains_key(host) && given.len() >= 64 {
+            return;
+        }
+        let first = !given.contains_key(host);
+        let had = given.entry(host.to_string()).or_default();
+        let mut pick: Vec<u32> = Vec::new();
+        if first {
+            pick.extend(t.generic.always.iter().copied());
+        }
+        for n in names {
+            if let Some(v) = t.generic.keys.get(*n) {
+                pick.extend(v.iter().copied());
+            }
+        }
+        pick.retain(|i| had.insert(*i));
+        let pick = t.generic.for_host(host, pick);
+        if pick.is_empty() {
+            return;
+        }
+        let Some(sheet) = Sheet::of(&t.generic.sheet(&pick), &[host.to_string()], &[]) else { return };
+        // SAFETY: both alive; WebKit keeps its own reference.
+        unsafe { (lib().webkit_user_content_manager_add_style_sheet)(manager, sheet.0) };
+        t.generic_sheets.entry(web).or_default().push(sheet);
+        t.styled.entry(web).or_default().insert(usize::MAX);
+    });
+}
+
+/// The handler our names watcher posts to (in MEDIA_WORLD).
+const NAMES_HANDLER: &str = "vergenceNames";
+
+/// The names watcher: each frame tells its elements' class and id names as
+/// they appear (batched, each name once), and once at its start with none,
+/// in our world, where the page cannot see it or post to its handler.
+const NAMES_WATCHER: &str = r##"(function () {
+    if (window.__vergenceNames) return;
+    window.__vergenceNames = true;
+    var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vergenceNames;
+    if (!h) return;
+    var seen = new Set(), pending = [], queued = false, first = true;
+    function name(n) { if (n.length > 1 && n.length <= 128 && !seen.has(n)) { seen.add(n); pending.push(n); } }
+    function look(e) {
+        if (e.id) name("#" + e.id);
+        var c = e.classList;
+        if (c) for (var i = 0; i < c.length; i++) name("." + c[i]);
+    }
+    function walk(e) {
+        if (!e || e.nodeType !== 1) return;
+        look(e);
+        var all = e.getElementsByTagName("*");
+        for (var i = 0; i < all.length; i++) look(all[i]);
+    }
+    function send() {
+        queued = false;
+        if (!pending.length && !first) return;
+        first = false;
+        h.postMessage(location.hostname + "\n" + pending.splice(0, 4096).join("\n"));
+        if (pending.length) soon();
+    }
+    function soon() { if (!queued) { queued = true; setTimeout(send, 0); } }
+    new MutationObserver(function (ms) {
+        for (var i = 0; i < ms.length; i++) {
+            var m = ms[i];
+            if (m.type === "attributes") look(m.target);
+            else for (var j = 0; j < m.addedNodes.length; j++) walk(m.addedNodes[j]);
+        }
+        soon();
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "id"] });
+    if (document.documentElement) walk(document.documentElement);
+    soon();
+})();"##;
 
 /// The world our media watcher runs in: it sees the page's elements, the
 /// page cannot see it or post to its handler.
@@ -305,6 +426,7 @@ pub fn manage(web: usize, manager: Option<GPointer>) {
         crate::page::watch_media(m, web, MEDIA_HANDLER, MEDIA_WORLD);
         crate::page::watch_text(m, web, WATCH_HANDLER, MEDIA_WORLD);
         crate::page::watch_color(m, web, crate::color::HANDLER, MEDIA_WORLD);
+        crate::page::watch_names(m, web, NAMES_HANDLER, MEDIA_WORLD);
     }
     TABLE.with(|t| {
         let mut t = t.borrow_mut();
@@ -313,6 +435,8 @@ pub fn manage(web: usize, manager: Option<GPointer>) {
             None => {
                 t.added.remove(&web);
                 t.styled.remove(&web);
+                t.given.remove(&web);
+                t.generic_sheets.remove(&web);
                 t.views.remove(&web)
             }
         };
@@ -453,6 +577,26 @@ fn add(t: &mut Table, web: usize, uri: &str) {
                 None => break,
             }
         }
+        // Generic hiding: the names watcher (usize::MAX - 4), and the sheets
+        // this page was given put back after its manager was emptied.
+        if !t.generic.is_empty() && !t.generic.off_for(&host) {
+            if !added.contains(&(usize::MAX - 4)) {
+                if t.names.is_none() {
+                    t.names = Script::for_world(NAMES_WATCHER, MEDIA_WORLD);
+                }
+                if let Some(n) = &t.names {
+                    put(n);
+                    now.insert(usize::MAX - 4);
+                }
+            }
+            if !styled.contains(&usize::MAX) && t.generic_sheets.get(&web).is_some_and(|s| !s.is_empty()) {
+                for s in t.generic_sheets.get(&web).into_iter().flatten() {
+                    // SAFETY: both alive; WebKit keeps its own reference.
+                    unsafe { (lib().webkit_user_content_manager_add_style_sheet)(manager, s.0) };
+                }
+                styled.insert(usize::MAX);
+            }
+        }
         t.styled.insert(web, styled);
     }
     t.added.insert(web, now);
@@ -464,9 +608,15 @@ struct Sheet(GPointer);
 impl Sheet {
     /// The style's sheet, in every frame on its site but its blocked ones.
     fn new(style: &Style) -> Option<Sheet> {
-        let src = CString::new(style.sheet()).ok()?;
-        let allow = patterns(std::slice::from_ref(&style.site));
-        let block = patterns(&style.block);
+        Sheet::of(&style.sheet(), std::slice::from_ref(&style.site), &style.block)
+    }
+
+    /// A sheet of `css`, in every frame on the sites `allow` names but those
+    /// `block` names.
+    fn of(css: &str, allow: &[String], block: &[String]) -> Option<Sheet> {
+        let src = CString::new(css).ok()?;
+        let allow = patterns(allow);
+        let block = patterns(block);
         let list = |v: &[CString]| -> Vec<*const c_char> {
             v.iter().map(|c| c.as_ptr()).chain(std::iter::once(std::ptr::null())).collect()
         };
