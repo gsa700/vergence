@@ -484,6 +484,7 @@ of its entry file saying what it is for and where to start.
 | vergence-thumbs | Thumbnails by the freedesktop spec | `src/lib.rs` |
 | vergence-types | File types by name and first bytes; which app opens each | `src/lib.rs` |
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
+| vergence-regex | Patterns (regular expressions) for finding text: our own Pike machine, in time proportional to the text; no back-references or lookaround | `src/lib.rs` |
 | vergence-options | A command's options from its man page or a guarded `--help`, kept per program | `src/lib.rs` |
 | vergence-actions | What can be done to a thing (a process, a file or folder, an address): one menu per kind, the same in System Monitor and on Terminal's right click; signals and priority carried out, through the elevation prompt when not the person's own | `src/lib.rs` |
 

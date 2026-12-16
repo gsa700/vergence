@@ -834,7 +834,14 @@ impl Doc {
     /// Replaces each of `places` (in order, not overlapping) with `with`, as
     /// one step to undo. How many were replaced.
     pub fn replace_all(&mut self, places: &[(Pos, Pos)], with: &str) -> usize {
-        if !self.options.editable || places.is_empty() {
+        let withs = vec![with.to_string(); places.len()];
+        self.replace_each(places, &withs)
+    }
+
+    /// Replaces each of `places` (in order, not overlapping) with its own text
+    /// in `withs` (a pattern's groups put in), as one step to undo.
+    pub fn replace_each(&mut self, places: &[(Pos, Pos)], withs: &[String]) -> usize {
+        if !self.options.editable || places.is_empty() || places.len() != withs.len() {
             return 0;
         }
         let sel = (self.caret, self.anchor);
@@ -842,7 +849,7 @@ impl Doc {
         let buffer = &mut self.buffer;
         // From the end back, so the places before stay where they are.
         self.history.group(|h| {
-            for &(a, b) in places.iter().rev() {
+            for (&(a, b), with) in places.iter().zip(withs).rev() {
                 h.edit(buffer, a, b, with, sel, Kind::Other, now);
             }
         });
