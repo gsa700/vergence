@@ -45,7 +45,7 @@ depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh nano
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
  noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit"
 short_desc="Vergence's core: its display server, login screen, settings and file manager"
-_apps="vergence-term vergence-term-keeper vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer vergence-player"
+_apps="vergence-term vergence-term-keeper vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer vergence-player vergence-marginal"
 maintainer="David Erickson <gsa700@gmail.com>"
 # The code is Apache-2.0 OR GPL-2.0-or-later; the AAC helper GPL-2.0-or-later
 # alone (FAAD2's code); the fonts OFL-1.1; the spelling list SCOWL's own;
