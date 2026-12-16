@@ -351,6 +351,10 @@ pub struct Ui<M> {
     click: Option<(Instant, Id, u8)>,
     /// The drawing the pointer is over.
     over_drawing: Option<Id>,
+    /// The rich text's link the pointer is over, and the one a press began
+    /// on (it is followed if the press ends on it too).
+    link_over: Option<(Id, usize)>,
+    link_down: Option<(Id, usize)>,
     /// A part chooser's shape while it is pressed: the one the press began
     /// with (a corner's arrows stay a corner's wherever it is pulled). The
     /// press itself may go on to the program (Close-Up takes its crop's
@@ -406,6 +410,8 @@ impl<M> Default for Ui<M> {
             bar_click: crate::scrollbar::Click::Jump,
             click: None,
             over_drawing: None,
+            link_over: None,
+            link_down: None,
             chooser_held: None,
             last_tick: None,
             shift_press: false,
@@ -884,6 +890,7 @@ impl<M: Clone> Ui<M> {
             text_size,
             factor: self.text_factor,
             lines_seen: Default::default(),
+            rich_seen: Default::default(),
             offsets: self.scrolls.iter().map(|(id, s)| (*id, s.offset)).collect(),
             window: None,
             grid_seen: false,
@@ -1557,6 +1564,17 @@ impl<M: Clone> Ui<M> {
                     r.redraw = true;
                 }
                 What::Choice { .. } => return Err("it is off".into()),
+                // A rich text's link, by its words: followed.
+                What::Rich { spans, on_link: Some(f), .. } => {
+                    let links = link_names(spans);
+                    let (k, _) = links
+                        .iter()
+                        .find(|(_, n)| n == name)
+                        .or_else(|| links.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)))
+                        .ok_or_else(|| format!("no link named {name:?}"))?;
+                    r.messages.push(f(*k));
+                    r.redraw = true;
+                }
                 _ => return Err("it has no items to choose from".into()),
             },
             Action::Reveal => {
@@ -2230,8 +2248,10 @@ impl<M: Clone> Ui<M> {
                 if let Some(d) = self.over_drawing.take() {
                     self.tell_drawing(d, Touch::Leave, &mut r);
                 }
+                self.link_hover(None, &mut r);
             }
             Input::Button { button: MouseButton::Left, pressed: true, x, y, modifiers } => {
+                self.link_down = if self.open.is_none() { self.link_at(x, y) } else { None };
                 self.shift_press = modifiers.shift;
                 // Judged where the pointer was at this press, not where it is now.
                 if self.open.is_some() {
@@ -2308,6 +2328,15 @@ impl<M: Clone> Ui<M> {
                 self.middle_paste(x, y, &mut r);
             }
             Input::Button { button: MouseButton::Left, pressed: false, x, y, .. } => {
+                // A link pressed and let go on: followed.
+                if let Some((id, k)) = self.link_down.take()
+                    && self.link_at(x, y) == Some((id, k))
+                    && let Some(Node { what: What::Rich { on_link: Some(f), .. }, .. }) = self.node(id)
+                {
+                    r.messages.push(f(k));
+                    r.used = true;
+                    r.redraw = true;
+                }
                 // A drag that selected, or a double or triple click on a field:
                 // what is selected becomes the primary selection.
                 let selecting = matches!(self.drag, Some(Drag::Select { .. } | Drag::AreaSelect { .. }))
@@ -2429,10 +2458,61 @@ impl<M: Clone> Ui<M> {
         self.scroll_by(s, bar.offset_at(at, grab) - bar.offset);
     }
 
+    /// The link of a rich text at (x, y): the text's id and the link's number.
+    fn link_at(&self, x: f32, y: f32) -> Option<(Id, usize)> {
+        let hidden = self.hidden();
+        for i in (0..self.nodes.len()).rev() {
+            let What::Rich { lines, spans, ascent, step, on_link: Some(_), .. } = &self.nodes[i].what else { continue };
+            if hidden[i] || !self.hit(i, x, y) {
+                continue;
+            }
+            let o = self.shown(i);
+            let (lx, ly) = (x - o.x, y - o.y);
+            for l in lines {
+                let top = l.baseline - ascent;
+                if ly < top || ly >= top + step {
+                    continue;
+                }
+                return l
+                    .pieces
+                    .iter()
+                    .find(|p| lx >= p.x && lx < p.x + p.w)
+                    .and_then(|p| spans[p.span].link)
+                    .map(|k| (self.nodes[i].id, k));
+            }
+            return None;
+        }
+        None
+    }
+
+    /// The pointer now over `link` (None: over none): the texts told that
+    /// asked to hear it, the old one's link drawn plain again.
+    fn link_hover(&mut self, link: Option<(Id, usize)>, r: &mut Response<M>) {
+        if link == self.link_over {
+            return;
+        }
+        let old = std::mem::replace(&mut self.link_over, link);
+        r.redraw = true;
+        if let Some((id, _)) = old
+            && link.is_none_or(|(n, _)| n != id)
+            && let Some(Node { what: What::Rich { on_hover: Some(f), .. }, .. }) = self.node(id)
+        {
+            r.messages.push(f(None));
+        }
+        if let Some((id, k)) = link
+            && let Some(Node { what: What::Rich { on_hover: Some(f), .. }, .. }) = self.node(id)
+        {
+            r.messages.push(f(Some(k)));
+        }
+    }
+
     /// The pointer's shape at (x, y) as the widgets are now.
     fn cursor_at(&self, x: f32, y: f32) -> Cursor {
         if self.open.is_some() {
             return Cursor::Default;
+        }
+        if self.drag.is_none() && self.link_at(x, y).is_some() {
+            return Cursor::Pointer;
         }
         let t = self.target(x, y);
         let what = t.and_then(|id| self.node(id)).map(|n| &n.what);
@@ -2610,6 +2690,8 @@ impl<M: Clone> Ui<M> {
             self.hover = t;
             r.redraw = true;
         }
+        let link = if self.drag.is_none() { self.link_at(x, y) } else { None };
+        self.link_hover(link, r);
         r.cursor = Some(self.cursor_at(x, y));
         // A drawing hears the pointer pass over it.
         let drawing = t.filter(|id| self.node(*id).is_some_and(|n| matches!(n.what, What::Drawing { .. })));
@@ -3067,6 +3149,44 @@ impl<M: Clone> Ui<M> {
                 _ if !seen => {}
                 What::Rule { color } => {
                     scene.fill(r, color.unwrap_or(theme.line));
+                }
+                What::Rich { lines, spans, size, ascent, step, .. } => {
+                    let hot = self.link_over.filter(|(id, _)| *id == n.id).map(|(_, k)| k);
+                    let code_ground = Color { a: if theme.dark { 40 } else { 22 }, ..theme.text };
+                    for l in lines {
+                        for p in &l.pieces {
+                            let s = &spans[p.span];
+                            let x = r.x + p.x;
+                            let base = r.y + l.baseline;
+                            if s.boxed {
+                                let pad = 3.0;
+                                let g =
+                                    Rect::new(x - pad, base - ascent - 1.0, p.w + 2.0 * pad, step.min(ascent * 1.45));
+                                scene.fill_rounded(g, 4.0, code_ground);
+                            }
+                            let col = s.color.unwrap_or(if let Some(k) = s.syntax {
+                                crate::textarea::syntax_color(k, vergence_look::syntax_palette(theme.dark), inherited)
+                            } else if s.link.is_some() {
+                                theme.accent
+                            } else if s.dim {
+                                theme.dim
+                            } else {
+                                inherited
+                            });
+                            if let Some(f) = face(fonts, s.face()) {
+                                text(scene, fonts, f, *size, col, Point::new(x, base), &p.text);
+                            }
+                            let thin = (*size / 14.0).max(1.0);
+                            if let Some(k) = s.link {
+                                // Underlined: faint at rest, full under the pointer.
+                                let c = if hot == Some(k) { col } else { Color { a: col.a / 3, ..col } };
+                                scene.fill(Rect::new(x, base + 2.0, p.w, thin), c);
+                            }
+                            if s.strike {
+                                scene.fill(Rect::new(x, base - (ascent * 0.32).round(), p.w, thin), col);
+                            }
+                        }
+                    }
                 }
                 What::Label { lines, size, weight, color, dim } => {
                     let col = color.unwrap_or(if *dim { theme.dim } else { inherited });
@@ -3563,6 +3683,7 @@ impl<M: Clone> Ui<M> {
             let bounds = self.shown(i);
             let items = match &n.what {
                 What::Choice { options, .. } => options.clone(),
+                What::Rich { spans, on_link: Some(_), .. } => link_names(spans).into_iter().map(|(_, n)| n).collect(),
                 _ => Vec::new(),
             };
             let mk = |role, name, value: Option<String>, states| {
@@ -3639,6 +3760,15 @@ impl<M: Clone> Ui<M> {
                 // An icon in a button is the button's (its name says it).
                 What::Drawing { .. } if parent_in_button && n.name.is_none() => None,
                 What::Drawing { .. } => mk("drawing", named(String::new()), n.value.clone(), states),
+                // A heading or a paragraph: its words; its links are its items
+                // (Choose follows one).
+                What::Rich { spans, heading, .. } => {
+                    let text: String = spans.iter().map(|s| s.text.as_str()).collect::<String>().replace('\n', " ");
+                    match heading {
+                        Some(level) => mk("heading", named(text), Some(format!("level {level}")), states),
+                        None => mk("text", named(text), None, states),
+                    }
+                }
                 What::Web { view } => {
                     let f = view.facts();
                     if f.progress.1 {
@@ -3784,4 +3914,21 @@ fn short(s: &str, n: usize) -> String {
     let mut t: String = s.chars().take(n.saturating_sub(1)).collect();
     t.push('…');
     t
+}
+
+/// A rich text's links in the order they come, by number, each with its
+/// words (a link split across spans or lines is one).
+fn link_names(spans: &[crate::Span]) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for s in spans {
+        let Some(k) = s.link else { continue };
+        match out.iter_mut().find(|(n, _)| *n == k) {
+            Some((_, words)) => words.push_str(&s.text),
+            None => out.push((k, s.text.clone())),
+        }
+    }
+    for (_, w) in &mut out {
+        *w = w.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    out
 }

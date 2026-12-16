@@ -2753,6 +2753,7 @@ dependencies = [
  "vergence-config",
  "vergence-decode",
  "vergence-look",
+ "vergence-markdown",
  "vergence-media",
  "vergence-protocol",
  "vergence-render",
