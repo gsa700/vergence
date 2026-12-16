@@ -81,6 +81,17 @@ PY
     node_in() { vctl tree "$1" | grep -F "$2" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
     press() { w=$(main); [ -n "$w" ] && vctl act "$w" "$(node_in "$w" "$1")" press >/dev/null; sleep "${2:-0.6}"; }
     tree() { vctl tree "$(main)"; }
+    # bar_tab <n> [wait]: the bar's page tab n (0 Tags & art, 1 Lyrics),
+    # pressed where the server drew it.
+    bar_tab() {
+        wait=${2:-0.8}
+        set -- $(vctl bar "$(main)" | awk -v n="$1" '$1 == "tab" && $2 == n { printf "%d %d\n", $3 + $5 / 2, $4 + $6 / 2 }') 0 0
+        vctl pointer "$1" "$2" >/dev/null
+        sleep 0.2
+        vctl press left >/dev/null
+        vctl release left >/dev/null
+        sleep "$wait"
+    }
     i=0; while [ -z "$(main)" ] || ! tree | grep -q '1 album'; do sleep 0.3; i=$((i + 1)); [ $i -gt 40 ] && break; done
 
     # Offline, Look up says MusicBrainz was not asked; Cancel closes it.
@@ -89,7 +100,7 @@ PY
     check "$(yes_if "[ -n '$look' ] && vctl tree '$look' | grep -q 'Status: MusicBrainz: not asked'")" "Look up offline: says MusicBrainz was not asked"
     [ -n "$look" ] && vctl act "$look" "$(node_in "$look" 'button "Cancel"')" press >/dev/null; sleep 0.6
     check "$(yes_if "! vctl windows | grep -q '\"Look up — '")" "Cancel closes it"
-    press 'button "Lyrics"' 1
+    bar_tab 1 1
     tree > "$OUT/tree-lyrics.txt"
     check "$(yes_if "grep -q 'Lyrics editor' '$OUT/tree-lyrics.txt'")" "the Lyrics tab opens with its editor"
     check "$(yes_if "grep -q 'Track 1: Morning, lyrics plain' '$OUT/tree-lyrics.txt'")" "track 1 listed with plain lyrics"
@@ -129,7 +140,7 @@ PY
     check "$(yes_if "! grep -q 'Write the pending changes' '$OUT/tree-find.txt'")" "no Write on the Lyrics tab"
     picture "Sung Lines — Marginal" pending >/dev/null
     press 'button "Review the pending changes on Tags & art"' 0.8
-    check "$(yes_if "tree | grep -q 'button \"Tags & art\" \[selected\]\|Write the pending changes'")" "Review: Tags & art, its Pending and Write"
+    check "$(yes_if "tree | grep -q 'Write the pending changes'")" "Review: Tags & art, its Pending and Write"
     press 'button "Write the pending changes"' 0.3
     i=0; while ! tree | grep -q 'Outcome: Written.'; do sleep 0.3; i=$((i + 1)); [ $i -gt 40 ] && break; done
     check "$(yes_if "tree | grep -q 'Outcome: Written.'")" "Write: done"
@@ -164,7 +175,7 @@ PY
     check "$(yes_if "diff -r '$OUT/music-before' '$music' >/dev/null")" "Undo: every byte back, the .lrc removed"
 
     # Where lyrics are written is kept between runs (as the Avalonia Marginal kept it).
-    press 'button "Lyrics"' 0.8
+    bar_tab 1 0.8
     press 'checkbox "Times in the tag"' 0.6
     kept="$home/.local/state/vergence/marginal/session"
     check "$(yes_if "grep -q 'lyrics_times_in_tag=true' '$kept'")" "the choice kept as it changes"
@@ -174,7 +185,7 @@ PY
     i=0; while ! vctl windows | grep -q '"vergence-marginal"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
     pid=$(vctl windows | grep '"vergence-marginal"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')
     i=0; while ! tree | grep -q 'Lyrics'; do sleep 0.3; i=$((i + 1)); [ $i -gt 30 ] && break; done
-    press 'button "Lyrics"' 0.8
+    bar_tab 1 0.8
     tree | grep -F "Times in the tag" | head -1 | sed 's/^/  .. /'
     check "$(yes_if "tree | grep -F 'checkbox \"Times in the tag\"' | grep -q '\"on\"'")" "and still ticked after a restart"
     [ -n "$pid" ] && kill "$pid" 2>/dev/null

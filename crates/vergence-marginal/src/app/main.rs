@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use std::cell::Cell;
 use vergence_marginal::album::{Album, Tone};
 use vergence_marginal::change::Change;
 use vergence_marginal::cleanup::Cleanup;
@@ -31,18 +32,45 @@ use vergence_marginal::lyrics::Where;
 use vergence_marginal::read::Lyrics;
 use vergence_marginal::{pending, write};
 use vergence_scene::Image;
+
 use vergence_ui::{AppCommand as C, BarStyle, Role};
+use vergence_widgets::ask::{self, Said};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::{
     Align, ButtonLook, Chip, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, chip, column,
     field, grid, label, panel, picture, row, rule, scroll, space, vrule,
 };
+use vergence_widgets::{Axis, Divide, Pulled, divider};
 use work::{Art, Event, Work};
 
 const APP_ID: &str = "vergence-marginal";
 const SECTION: &str = "[marginal]";
 const SIDEBAR: f32 = 260.0;
+/// The page tabs' ids in the bar.
+const TAB_TAGS: u32 = 1;
+const TAB_LYRICS: u32 = 2;
 const ART_COLUMN: f32 = 300.0;
+/// How far each column may be pulled: the library list, the art column, the
+/// Lyrics tab's tracks.
+const SIDE_LIMITS: (f32, f32) = (180.0, 440.0);
+const ART_LIMITS: (f32, f32) = (240.0, 520.0);
+const TRACKS_LIMITS: (f32, f32) = (150.0, 380.0);
+/// The album page's least width: narrower, the art column gives way, then
+/// the library list.
+const PAGE_MIN: f32 = 560.0;
+/// The Lyrics tab's editor's least width, beside its tracks and side column.
+const EDITOR_MIN: f32 = 420.0;
+/// Below this, the tracks table leaves out Tags, Art and Lyrics (the
+/// selected file's facts still say them).
+const TABLE_FULL: f32 = 680.0;
+
+/// A column whose width is pulled by its divider and kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Side,
+    Art,
+    Tracks,
+}
 const ROW_H: f32 = 46.0;
 
 mod cmd {
@@ -114,6 +142,7 @@ struct Editing {
 
 #[derive(Debug, Clone)]
 enum Msg {
+    Divide(Pane, vergence_widgets::Divide),
     Open,
     Filter(String),
     Show(Show),
@@ -152,6 +181,9 @@ struct Kept {
     open: bool,
     lyrics_to: Where,
     volume: f32,
+    side_w: f32,
+    art_w: f32,
+    tracks_w: f32,
 }
 
 impl Default for Kept {
@@ -164,6 +196,9 @@ impl Default for Kept {
             open: false,
             lyrics_to: Where::default(),
             volume: 0.8,
+            side_w: SIDEBAR,
+            art_w: ART_COLUMN,
+            tracks_w: lyrics::TRACKS,
         }
     }
 }
@@ -187,6 +222,9 @@ impl Kept {
                 "lyrics_to_tag" => k.lyrics_to.tag = value == "true",
                 "lyrics_to_lrc" => k.lyrics_to.lrc = value == "true",
                 "lyrics_times_in_tag" => k.lyrics_to.times_in_tag = value == "true",
+                "side_width" => k.side_w = width(value, SIDEBAR, SIDE_LIMITS),
+                "art_width" => k.art_w = width(value, ART_COLUMN, ART_LIMITS),
+                "tracks_width" => k.tracks_w = width(value, lyrics::TRACKS, TRACKS_LIMITS),
                 "volume" => {
                     if let Ok(v) = value.parse::<f32>()
                         && (0.0..=1.0).contains(&v)
@@ -208,7 +246,7 @@ impl Kept {
         };
         let text = format!(
             "token={}\nroot={}\nalbum={}\nraw={}\nopen={}\nlyrics_to_tag={}\nlyrics_to_lrc={}\n\
-             lyrics_times_in_tag={}\nvolume={:.2}\n",
+             lyrics_times_in_tag={}\nvolume={:.2}\nside_width={}\nart_width={}\ntracks_width={}\n",
             self.token,
             line(&self.root),
             line(&self.album),
@@ -217,7 +255,10 @@ impl Kept {
             self.lyrics_to.tag,
             self.lyrics_to.lrc,
             self.lyrics_to.times_in_tag,
-            self.volume
+            self.volume,
+            self.side_w,
+            self.art_w,
+            self.tracks_w
         );
         if let Err(e) = vergence_widgets::session::write_private(&path, &text) {
             eprintln!("{APP_ID}: the session could not be kept: {e}");
@@ -229,6 +270,12 @@ struct Marginal {
     desktop: String,
     stamp: Option<vergence_config::Stamp>,
     waker: Option<Waker>,
+    /// The dividers' pulls, one a pane.
+    pulls: [vergence_widgets::Pull; 3],
+    /// The window's width, so the columns leave the page its room.
+    width: f32,
+    /// "Discard N pending changes?" asked as the window closes: its answer.
+    asking: Option<Rc<Cell<Option<Said>>>>,
     work: Option<Work>,
     kept: Kept,
     /// A folder named on the command line: opened whatever the setting says.
@@ -290,6 +337,9 @@ impl Marginal {
             desktop,
             stamp,
             waker: None,
+            pulls: Default::default(),
+            width: 1280.0,
+            asking: None,
             work: None,
             raw: kept.raw,
             album: kept.album.clone(),
@@ -744,7 +794,7 @@ impl Marginal {
         .color(t.sidebar)
         .padding(Padding { top: 16.0, bottom: 10.0, left: 14.0, right: 14.0 })
         .radius(0.0)
-        .width(Length::Fixed(SIDEBAR))
+        .width(Length::Fixed(self.shown_widths().0))
         .height(Length::FILL)
     }
 
@@ -835,6 +885,9 @@ impl Marginal {
             Self::head("Lyrics", Length::Fixed(52.0)),
             Self::head("Check", Length::Fixed(130.0)),
         ];
+        // A narrow page keeps the title readable: Tags, Art and Lyrics go.
+        let full = self.page_width() >= TABLE_FULL;
+        let heading = if full { heading } else { thin(heading) };
         let rows = a
             .tracks
             .iter()
@@ -889,7 +942,11 @@ impl Marginal {
                         soft(label(art).size(11.0).width(Length::Fixed(70.0))),
                         soft(label(lyrics).size(11.0).width(Length::Fixed(52.0))),
                         mark,
-                    ])
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(k, e)| (full || !(3..=5).contains(&k)).then_some(e))
+                    .collect())
                     .spacing(12.0)
                     .align(Align::Center)
                     .width(Length::FILL),
@@ -1087,7 +1144,6 @@ impl Marginal {
             }
         };
         let mut items = vec![
-            tabs(vec![("Tags & art", Msg::Tab(false)), ("Lyrics", Msg::Tab(true))], usize::from(lyrics), t),
             plain("Open folder…", "Open folder", Some(Msg::Open)),
             label(path).size(11.0).dim().elide().max_width(240.0),
             plain("Look up on MusicBrainz", "Look up on MusicBrainz", (writable && open).then_some(Msg::Lookup)),
@@ -1213,7 +1269,7 @@ impl Marginal {
     /// the chosen file: what it is, and its own fields to edit.
     fn art_column(&self, t: &Theme) -> Element<Msg> {
         let mut col: Vec<Element<Msg>> = vec![Self::head("Art", Length::FILL)];
-        let width = ART_COLUMN - 36.0;
+        let width = self.shown_widths().1 - 36.0;
         let shown = |art: &Art, words: String, ok: Option<bool>, col: &mut Vec<Element<Msg>>| {
             match self.art.get(art).cloned().flatten() {
                 Some(img) => {
@@ -1315,7 +1371,7 @@ impl Marginal {
         }
         panel(scroll(column(col).spacing(8.0).width(Length::FILL)).name("Art"))
             .padding(Padding::all(18.0))
-            .width(Length::Fixed(ART_COLUMN))
+            .width(Length::Fixed(self.shown_widths().1))
             .height(Length::FILL)
     }
 
@@ -1416,13 +1472,13 @@ impl Program for Marginal {
         column(vec![
             self.toolbar(t),
             row(if self.lyrics.on {
-                vec![self.library_list(t), vrule().color(t.line), self.lyrics_page(t)]
+                vec![self.library_list(t), side_divider(), self.lyrics_page(t)]
             } else {
                 vec![
                     self.library_list(t),
-                    vrule().color(t.line),
+                    side_divider(),
                     self.album_page(t),
-                    vrule().color(t.line),
+                    divider(Axis::Side, "Art column width", |e| Msg::Divide(Pane::Art, e)),
                     self.art_column(t),
                 ]
             })
@@ -1438,6 +1494,7 @@ impl Program for Marginal {
     fn update(&mut self, m: Msg, window: &mut Window) {
         match m {
             Msg::Open => self.choose_folder(window),
+            Msg::Divide(p, e) => self.divide(p, e),
             Msg::Filter(s) => self.filter = s,
             Msg::Show(s) => self.show = s,
             Msg::Pick(folder) => {
@@ -1606,7 +1663,15 @@ impl Program for Marginal {
         }
     }
 
-    fn woken(&mut self, _window: &mut Window) -> bool {
+    fn woken(&mut self, window: &mut Window) -> bool {
+        if let Some(said) = self.asking.as_ref().and_then(|a| a.take()) {
+            self.asking = None;
+            if said == Said::Go {
+                self.pending.clear();
+                window.close();
+                return true;
+            }
+        }
         let desktop = self.reread_desktop();
         let chosen = self.take_chosen();
         let picked = self.take_picked();
@@ -1710,16 +1775,55 @@ impl Program for Marginal {
 
     /// Pending edits are not written by a close: nothing is written until
     /// Write. A close with some pending says so first.
-    fn close_asked(&mut self, _window: &mut Window) -> bool {
-        if !self.pending.is_empty() && !vergence_widgets::session::ending(self.ending) {
-            self.note = Some(format!(
-                "{} pending change{} not written: Write them, or Discard pending changes, then close.",
-                self.pending.len(),
-                if self.pending.len() == 1 { " is" } else { "s are" }
-            ));
-            return false;
+    fn close_asked(&mut self, window: &mut Window) -> bool {
+        if self.pending.is_empty() || vergence_widgets::session::ending(self.ending) {
+            return true;
         }
-        true
+        // Work not written: the toolkit's question, and the window stays
+        // until it is answered (woken takes the answer).
+        if self.asking.is_none() {
+            let answer = Rc::new(Cell::new(None));
+            let (said, waker) = (answer.clone(), self.waker.clone());
+            let q = ask::discard(APP_ID, self.pending.len(), "pending change").answer(move |a| {
+                said.set(Some(a));
+                if let Some(w) = &waker {
+                    w.wake();
+                }
+            });
+            self.asking = Some(answer);
+            window.open_window(vergence_widgets::window(q));
+        }
+        false
+    }
+
+    fn resized(&mut self, width: f32, _height: f32) {
+        self.width = width;
+    }
+
+    /// The page tabs in the bar the server draws, a fixed pair (no +, no
+    /// close); the title stays the window's for the dock and the switcher.
+    fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
+        let tab = |id, title: &str| vergence_ui::BarTab {
+            id,
+            title: title.into(),
+            closable: false,
+            alert: false,
+            edited: false,
+            sound: None,
+            attention: false,
+        };
+        let front = if self.lyrics.on { TAB_LYRICS } else { TAB_TAGS };
+        Some(
+            vergence_widgets::BarRow::tabs(vec![tab(TAB_TAGS, "Tags & art"), tab(TAB_LYRICS, "Lyrics")], front)
+                .no_plus(),
+        )
+    }
+
+    fn tab(&mut self, event: vergence_ui::TabEvent, window: &mut Window) {
+        // Chosen alone: the pages are not documents to close, move or tear off.
+        if let vergence_ui::TabEvent::Chosen(id) = event {
+            self.update(Msg::Tab(id == TAB_LYRICS), window);
+        }
     }
 
     fn closed(&mut self) {
@@ -1751,11 +1855,6 @@ impl Program for Marginal {
 
     fn style(&self) -> vergence_ui::Style {
         vergence_ui::Style { min: (1000.0, 560.0), ..Default::default() }
-    }
-
-    /// The title in the bar; the toolbar under it (toolbar.rs).
-    fn bar(&self) -> Option<vergence_ui::Bar> {
-        Some(vergence_ui::Bar::Plain)
     }
 
     /// Where the last press was: the Clean up menu opens there.
@@ -1846,6 +1945,91 @@ fn main() {
     if let Err(e) = vergence_widgets::run(Marginal::new(root), (1280, 820)) {
         eprintln!("vergence-marginal: {e}");
         std::process::exit(1);
+    }
+}
+
+/// A table's columns less Tags, Art and Lyrics (the 4th to 6th).
+fn thin<E>(cols: Vec<E>) -> Vec<E> {
+    cols.into_iter().enumerate().filter_map(|(k, e)| (!(3..=5).contains(&k)).then_some(e)).collect()
+}
+
+/// A kept width read back: within its limits, else the column's own.
+fn width(value: &str, own: f32, (min, max): (f32, f32)) -> f32 {
+    value.parse::<f32>().ok().filter(|w| w.is_finite()).map_or(own, |w| w.clamp(min, max))
+}
+
+/// The line between the library list and the page.
+fn side_divider() -> Element<Msg> {
+    divider(Axis::Side, "Library width", |e| Msg::Divide(Pane::Side, e))
+}
+
+/// A divider's place across, its grip included.
+const DIVIDER: f32 = 9.0;
+
+impl Marginal {
+    /// What the library list and the art column may share: the window less
+    /// the page's least width and the two lines.
+    fn room(&self) -> f32 {
+        (self.width - PAGE_MIN - 2.0 * DIVIDER).max(SIDE_LIMITS.0 + ART_LIMITS.0)
+    }
+
+    /// The library list's and the art column's widths as drawn: as kept, or
+    /// less while the window is too narrow for them (the art column first).
+    /// What is kept is not changed by a narrow window.
+    fn shown_widths(&self) -> (f32, f32) {
+        let room = self.room();
+        let art = self.kept.art_w.min(room - self.kept.side_w).max(ART_LIMITS.0);
+        let side = self.kept.side_w.min(room - art).max(SIDE_LIMITS.0);
+        (side, art)
+    }
+
+    /// The Lyrics tab's tracks column as drawn, so its editor keeps room.
+    fn shown_tracks(&self) -> f32 {
+        let room = self.width - self.shown_widths().0 - 3.0 * DIVIDER - lyrics::SIDE - EDITOR_MIN;
+        self.kept.tracks_w.min(room).max(TRACKS_LIMITS.0)
+    }
+
+    /// The album page's width as drawn.
+    fn page_width(&self) -> f32 {
+        let (side, art) = self.shown_widths();
+        self.width - side - art - 2.0 * DIVIDER
+    }
+
+    /// A divider pulled: its column follows, and the width is kept when the
+    /// pulling ends (double-clicked, back to the column's own).
+    fn divide(&mut self, pane: Pane, e: Divide) {
+        let (side, art) = self.shown_widths();
+        let room = self.room();
+        // Pulled no further than leaves the page (or the lyrics editor) its room.
+        let (size, own, (min, max)) = match pane {
+            Pane::Side => (side, SIDEBAR, (SIDE_LIMITS.0, SIDE_LIMITS.1.min(room - art))),
+            Pane::Art => (art, ART_COLUMN, (ART_LIMITS.0, ART_LIMITS.1.min(room - side))),
+            Pane::Tracks => (
+                self.shown_tracks(),
+                lyrics::TRACKS,
+                (TRACKS_LIMITS.0, TRACKS_LIMITS.1.min(self.width - side - 3.0 * DIVIDER - lyrics::SIDE - EDITOR_MIN)),
+            ),
+        };
+        // The art column is after its line: pulled to the left, it grows.
+        let e = match (pane, e) {
+            (Pane::Art, Divide::Press(at)) => Divide::Press(-at),
+            (Pane::Art, Divide::Move(at)) => Divide::Move(-at),
+            (_, e) => e,
+        };
+        let w = match self.pulls[pane as usize].apply(e, size, min, max) {
+            Pulled::Nothing => return,
+            Pulled::To(w) => w,
+            Pulled::Done(w) => w,
+            Pulled::Reset => own,
+        };
+        match pane {
+            Pane::Side => self.kept.side_w = w,
+            Pane::Art => self.kept.art_w = w,
+            Pane::Tracks => self.kept.tracks_w = w,
+        }
+        if !self.pulls[pane as usize].pulling() {
+            self.kept.save();
+        }
     }
 }
 

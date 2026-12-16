@@ -43,8 +43,8 @@ use vergence_widgets::{
 
 use super::{Marginal, Msg};
 
-const TRACKS: f32 = 200.0;
-const SIDE: f32 = 300.0;
+pub(super) const TRACKS: f32 = 200.0;
+pub(super) const SIDE: f32 = 300.0;
 /// Tracks in a row LRCLIB may fail before an album's search stops.
 const MAX_FAILURES_IN_A_ROW: usize = 3;
 
@@ -787,7 +787,9 @@ impl Marginal {
         column(vec![
             row(vec![
                 self.lyrics_tracks(t, a),
-                super::vrule().color(t.line),
+                vergence_widgets::divider(vergence_widgets::Axis::Side, "Tracks width", |e| {
+                    Msg::Divide(super::Pane::Tracks, e)
+                }),
                 self.lyrics_editor(t),
                 super::vrule().color(t.line),
                 self.lyrics_side(t),
@@ -857,7 +859,7 @@ impl Marginal {
                 .width(Length::FILL)
                 .height(Length::FILL),
         ])
-        .width(Length::Fixed(TRACKS))
+        .width(Length::Fixed(self.shown_tracks()))
         .height(Length::FILL)
     }
 
@@ -918,6 +920,7 @@ impl Marginal {
                 .name("Shift all"),
         ])
         .spacing(6.0)
+        .wrap()
         .align(Align::Center)
         .width(Length::FILL);
         let shift_row = row(vec![
