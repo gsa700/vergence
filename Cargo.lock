@@ -2392,6 +2392,13 @@ name = "vergence-look"
 version = "0.6.0"
 
 [[package]]
+name = "vergence-markdown"
+version = "0.6.0"
+dependencies = [
+ "vergence-fuzz",
+]
+
+[[package]]
 name = "vergence-media"
 version = "0.6.0"
 dependencies = [
