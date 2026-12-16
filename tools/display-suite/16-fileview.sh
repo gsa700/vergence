@@ -33,11 +33,16 @@ scenario() {
     check "$(yes_if "[ \$(vctl windows | grep -c '\"vergence-files\"') = 1 ] && vctl windows | grep '\"vergence-files\"' | grep -q '\"three\"'")" "a folder handed over joins the window as a tab"
     check "$(yes_if "grep -q 'tab /.*/three' '$home/.local/state/vergence/files-session' && [ \$(grep -c '^tab ' '$home/.local/state/vergence/files-session') = 3 ]")" "the three tabs kept for a restart"
     # F2 on a chosen row: its name a field in the row.
-    vctl key ctrl+w >/dev/null; sleep 1
+    # Ctrl+W to the window itself (keys go to the focused one), then until
+    # the folder with notes.txt is in front again.
+    vctl focus "$w" >/dev/null; vctl key ctrl+w >/dev/null
+    listed() { vctl tree "$w" | grep -qE 'button "notes.txt"'; }
+    wait_for 5 listed
     n=$(vctl tree "$w" | grep -E 'button "notes.txt"' | grep -oE '#[0-9]+' | head -1 | tr -d '#')
     vctl act "$w" "$n" press >/dev/null; sleep 0.5
-    vctl focus "$w" >/dev/null; vctl key F2 >/dev/null; sleep 0.8
-    check "$(yes_if "vctl tree '$w' | grep -q 'text field \"New name\" = \"notes.txt\"'")" "F2: the name a field in its row"
+    vctl focus "$w" >/dev/null; vctl key F2 >/dev/null
+    renaming() { vctl tree "$w" | grep -q 'text field "New name" = "notes.txt"'; }
+    check "$(yes_if "wait_for 5 renaming")" "F2: the name a field in its row"
     vctl key Escape >/dev/null; sleep 0.5
     # New Folder: made at once in the folder shown, its name a field in its
     # row ready to type over; what is typed renames it.

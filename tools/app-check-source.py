@@ -43,7 +43,7 @@ ALLOW = os.path.join(ROOT, "tools", "app-check-allow.txt")
 APPS = (
     "vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks "
     "vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-quit "
-    "vergence-player"
+    "vergence-player vergence-marginal"
 ).split()
 RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28", "APP-30"]
 
