@@ -505,4 +505,13 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn generic_hiding_leaves_the_content_rules_when_sheets_carry_it() {
+        let lists = [&parse("##.ad\n##a{}\nsite.example##.x\n")];
+        let with = compile_except(&lists, MAX_RULES, &HashSet::new(), true).filters.join("\n");
+        let without = compile_except(&lists, MAX_RULES, &HashSet::new(), false).filters.join("\n");
+        assert!(!with.contains(r#""selector":".ad""#) && !with.contains(r#""selector":".x""#));
+        assert!(without.contains(r#""selector":".ad""#) && without.contains(r#""selector":".x""#));
+    }
 }
