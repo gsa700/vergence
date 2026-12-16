@@ -34,9 +34,9 @@ CORE_MIN = "0.5.1pre8"
 
 # An app that needs a newer core than CORE_MIN for something beside the bus.
 CORE_NEEDS = {
-    # Navigate 0.6.7: the web service's protocol 24 (a pinch on the page
-    # passed back; the text selected told with the right-click menu).
-    "vergence-browser": "0.6.1pre8",
+    # Navigate 0.6.8: the web service's protocol 25 (a page that plays a
+    # video or sound says so, to keep the screens or the machine awake).
+    "vergence-browser": "0.6.1pre22",
     # Reader 0.5.4: a trackpad's pinch zooms (bus v69's gestures).
     "vergence-reader": "0.6.1pre6",
     # The playing helper (vergence-play) is the core's: Preview starts it too.
@@ -72,23 +72,9 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.6.1pre20: every app again, the toolkit's Wayland road gone (a
-    # window on the native protocol only) and the session named by its bus.
-    # Terminal and Navigate changed with it alone (Terminal's Wayland
-    # check, Navigate's one-window socket named by the session), so a
-    # revision, as the rest. Again for 0.6.1pre21, built from its commit
-    # (the server alone changed: the notice for another desktop's program).
-    "vergence-term": 3,
-    "vergence-browser": 4,
-    "vergence-edit": 3,
-    "vergence-calc": 10,
-    "vergence-closeup": 3,
-    "vergence-reader": 3,
-    "vergence-disks": 4,
-    "vergence-hw": 3,
-    "vergence-albumwall": 3,
-    "vergence-remote-viewer": 4,
-    "vergence-player": 3,
+    # Core 0.6.1pre22: the apps that changed have new versions (revision 1);
+    # Remote Viewer, unchanged, is rebuilt from the same commit as the rest.
+    "vergence-remote-viewer": 5,
 }
 
 
