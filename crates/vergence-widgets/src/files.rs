@@ -1493,22 +1493,74 @@ pub fn remembered_folder(app: &str) -> Option<PathBuf> {
     state_lines().into_iter().find(|(k, _)| *k == key).map(|(_, v)| PathBuf::from(v))
 }
 
+/// The message a Recent list shows when the recent files are switched off.
+pub const RECENT_OFF: &str = "Recent files are off (Settings > Privacy > Recent Files).";
+
+/// Whether the desktop keeps recent files: desktop.toml `[privacy]
+/// recent-files`, on by default (Settings > Privacy > Recent Files). Off,
+/// nothing is added, the list reads empty and what was kept is cleared.
+pub fn recent_on() -> bool {
+    vergence_config::effective_with(crate::prefs::desktop_path().as_deref())
+        .get("privacy")
+        .and_then(|p| p.get("recent-files"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
 pub fn recent_files() -> Vec<PathBuf> {
+    if !recent_on() {
+        return Vec::new();
+    }
     state_lines().into_iter().filter(|(k, _)| k == "file").map(|(_, v)| PathBuf::from(v)).collect()
 }
 
-/// Keeps `app`'s folder and puts `file` at the top of the recent files.
+/// Keeps `app`'s folder and puts `file` at the top of the recent files
+/// (the file only while they are kept: [`recent_on`]).
 pub fn remember(app: &str, dir: &Path, file: &Path) {
-    let Some(path) = state_path() else { return };
     let key = format!("folder {app}");
     let (dir, file) = (dir.to_string_lossy().into_owned(), file.to_string_lossy().into_owned());
     if dir.contains(['\t', '\n']) || file.contains(['\t', '\n']) {
         return;
     }
     let old = state_lines();
-    let mut lines = vec![(key.clone(), dir), ("file".to_string(), file.clone())];
+    let mut lines = vec![(key.clone(), dir)];
     lines.extend(old.iter().filter(|(k, _)| *k != key && k.starts_with("folder ")).cloned());
-    lines.extend(old.iter().filter(|(k, v)| k == "file" && *v != file).take(MAX_RECENT - 1).cloned());
+    lines.extend(recent_lines(&old, Some(&file)));
+    write_state(&lines);
+}
+
+/// Puts `file` at the top of the recent files, a folder remembered for no
+/// app (a file an app opened from Files or its command line).
+pub fn note_recent(file: &Path) {
+    let file = file.to_string_lossy().into_owned();
+    if file.contains(['\t', '\n']) || !file.starts_with('/') {
+        return;
+    }
+    let old = state_lines();
+    let mut lines: Vec<(String, String)> = old.iter().filter(|(k, _)| k.starts_with("folder ")).cloned().collect();
+    lines.extend(recent_lines(&old, Some(&file)));
+    write_state(&lines);
+}
+
+/// Forgets every recent file (the folders apps last used stay).
+pub fn clear_recent() {
+    let lines: Vec<(String, String)> = state_lines().into_iter().filter(|(k, _)| k.starts_with("folder ")).collect();
+    write_state(&lines);
+}
+
+/// The recent files' lines: `new` first, then the rest without it; none at
+/// all while recent files are off (what was kept goes too).
+fn recent_lines(old: &[(String, String)], new: Option<&str>) -> Vec<(String, String)> {
+    if !recent_on() {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, String)> = new.map(|f| ("file".to_string(), f.to_string())).into_iter().collect();
+    out.extend(old.iter().filter(|(k, v)| k == "file" && Some(v.as_str()) != new).take(MAX_RECENT - 1).cloned());
+    out
+}
+
+fn write_state(lines: &[(String, String)]) {
+    let Some(path) = state_path() else { return };
     let text: String = lines.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
     if let Some(d) = path.parent() {
         let _ = fs::create_dir_all(d);

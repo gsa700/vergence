@@ -110,6 +110,76 @@ pub type Weight = u16;
 /// pick the face from the one value they already pass.
 pub(crate) const MONO: Weight = 0x8000;
 
+/// Set in a weight: its text is italic (a [rich] text's span).
+pub(crate) const ITALIC: Weight = 0x4000;
+
+/// A run of [rich] text and how it looks: the words of a paragraph in one
+/// style (bold, italic, code, a link's).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    pub text: String,
+    /// 400 regular, 700 bold.
+    pub weight: Weight,
+    pub italic: bool,
+    /// In the theme's monospace family.
+    pub mono: bool,
+    /// Its color, else the link color for a link, else the ink of what it is in.
+    pub color: Option<Color>,
+    /// In the theme's color for text that explains.
+    pub dim: bool,
+    /// A line through it.
+    pub strike: bool,
+    /// On a tinted ground with rounded ends (a code span).
+    pub boxed: bool,
+    /// The link it is part of, by the number [`Element::on_link`] is sent
+    /// with: drawn in the accent and underlined, the pointer a hand over it.
+    pub link: Option<usize>,
+    /// Colored as this kind of code is in the style's syntax palette (a
+    /// code block's keywords, strings, comments).
+    pub syntax: Option<vergence_syntax::Kind>,
+}
+
+impl Span {
+    /// Plain text.
+    pub fn new(text: impl Into<String>) -> Span {
+        Span {
+            text: text.into(),
+            weight: 400,
+            italic: false,
+            mono: false,
+            color: None,
+            dim: false,
+            strike: false,
+            boxed: false,
+            link: None,
+            syntax: None,
+        }
+    }
+
+    /// Its weight with the face marks measuring and drawing read.
+    pub(crate) fn face(&self) -> Weight {
+        (self.weight & !(MONO | ITALIC)) | if self.mono { MONO } else { 0 } | if self.italic { ITALIC } else { 0 }
+    }
+}
+
+/// [rich] text's spans and size.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Rich {
+    pub spans: Vec<Span>,
+    pub size: Option<f32>,
+    /// Broken into lines at its width (else only at its line breaks).
+    pub wrap: bool,
+    /// A heading of this level (1 to 6), for the meaning tree.
+    pub heading: Option<u8>,
+    /// Where its lines sit in its width (a table's cells).
+    pub align: Align,
+}
+
+/// What a [rich] text sends: a link pressed, or the pointer coming over a
+/// link (or leaving one: None).
+pub(crate) type OnLink<M> = Box<dyn Fn(usize) -> M>;
+pub(crate) type OnLinkHover<M> = Box<dyn Fn(Option<usize>) -> M>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Label {
     pub text: String,
@@ -314,6 +384,12 @@ pub(crate) enum Kind<M> {
         on_change: Option<M>,
         autofocus: bool,
     },
+    Rich {
+        rich: Rich,
+        on_link: Option<OnLink<M>>,
+        on_hover: Option<OnLinkHover<M>>,
+        on_double: Option<M>,
+    },
 }
 
 /// One piece of a window: built from the program's state each time it
@@ -443,6 +519,18 @@ impl<M: 'static> Element<M> {
             Kind::Web { view } => Kind::Web { view },
             Kind::Region { region } => Kind::Region { region },
             Kind::Area { doc, on_change, autofocus } => Kind::Area { doc, on_change: one(on_change), autofocus },
+            Kind::Rich { rich, on_link, on_hover, on_double } => Kind::Rich {
+                rich,
+                on_double: one(on_double),
+                on_link: on_link.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |k| f(g(k))) as OnLink<N>
+                }),
+                on_hover: on_hover.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |k| f(g(k))) as OnLinkHover<N>
+                }),
+            },
         };
         Element {
             kind,
@@ -579,10 +667,58 @@ impl<M> Element<M> {
         }
     }
 
-    /// A label's size, in reference units to the em (the theme's otherwise).
+    /// A label's size, or a rich text's, in reference units to the em (the
+    /// theme's otherwise).
     pub fn size(mut self, size: f32) -> Self {
-        if let Some(l) = self.label_mut() {
-            l.size = Some(size);
+        match &mut self.kind {
+            Kind::Label(l) => l.size = Some(size),
+            Kind::Rich { rich, .. } => rich.size = Some(size),
+            _ => {}
+        }
+        self
+    }
+
+    /// A rich text broken into lines only where it has line breaks (a code
+    /// block, scrolled sideways rather than wrapped).
+    pub fn unwrapped(mut self) -> Self {
+        if let Kind::Rich { rich, .. } = &mut self.kind {
+            rich.wrap = false;
+        }
+        self
+    }
+
+    /// A rich text that is a heading of `level` (1 to 6), for the meaning
+    /// tree: its size and weight are its spans' and [`Element::size`]'s.
+    pub fn heading(mut self, level: u8) -> Self {
+        if let Kind::Rich { rich, .. } = &mut self.kind {
+            rich.heading = Some(level.clamp(1, 6));
+        }
+        self
+    }
+
+    /// What a rich text's links send when one is pressed: the number in
+    /// its spans' `link`.
+    pub fn on_link(mut self, f: impl Fn(usize) -> M + 'static) -> Self {
+        if let Kind::Rich { on_link, .. } = &mut self.kind {
+            *on_link = Some(Box::new(f));
+        }
+        self
+    }
+
+    /// What a rich text sends when it is double-clicked (not on a link): a
+    /// preview's paragraph showing where it is in the source.
+    pub fn on_double_click(mut self, message: M) -> Self {
+        if let Kind::Rich { on_double, .. } = &mut self.kind {
+            *on_double = Some(message);
+        }
+        self
+    }
+
+    /// What a rich text sends when the pointer comes over one of its links
+    /// (Some) or leaves it (None): a status line showing where it goes.
+    pub fn on_link_hover(mut self, f: impl Fn(Option<usize>) -> M + 'static) -> Self {
+        if let Kind::Rich { on_hover, .. } = &mut self.kind {
+            *on_hover = Some(Box::new(f));
         }
         self
     }
@@ -667,6 +803,7 @@ impl<M> Element<M> {
     pub fn align(mut self, align: Align) -> Self {
         match &mut self.kind {
             Kind::Label(l) => l.align = align,
+            Kind::Rich { rich, .. } => rich.align = align,
             Kind::Row { align: a, .. } | Kind::Column { align: a, .. } => *a = align,
             Kind::Panel { align_x, align_y, .. } => (*align_x, *align_y) = (align, align),
             _ => {}
@@ -897,6 +1034,22 @@ pub fn label<M>(text: impl Into<String>) -> Element<M> {
             wrap: false,
             elide: false,
         }),
+        Length::Shrink,
+        Length::Shrink,
+    )
+}
+
+/// Text in runs of different styles, broken into lines at its width as
+/// one: a paragraph with bold and italic words, code and links in it.
+/// `"\n"` in a span breaks the line.
+pub fn rich<M>(spans: Vec<Span>) -> Element<M> {
+    Element::new(
+        Kind::Rich {
+            rich: Rich { spans, size: None, wrap: true, heading: None, align: Align::Start },
+            on_link: None,
+            on_hover: None,
+            on_double: None,
+        },
         Length::Shrink,
         Length::Shrink,
     )

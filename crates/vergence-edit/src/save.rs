@@ -52,9 +52,20 @@ impl EditWindow {
         }
         let Some(path) = t.path.clone() else { return false };
         let text = t.doc.borrow().text();
-        match files::save(&path, &text, t.bom) {
+        let bytes = match t.encoding.encode(&text) {
+            Ok(b) => b,
+            Err(c) => {
+                // Never a character lost unsaid: the window asks (view.rs).
+                self.cannot_hold = Some((id, c));
+                return false;
+            }
+        };
+        match files::save(&path, &bytes) {
             Ok(()) => {
                 t.doc.borrow_mut().mark_saved();
+                if let Ok(full) = std::fs::canonicalize(&path) {
+                    vergence_widgets::files::note_recent(&full);
+                }
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.disk = stamp(&path);
                     t.changed_on_disk = false;

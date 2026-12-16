@@ -1,9 +1,10 @@
 //! Reading and writing the files the editor edits (editor milestone 1).
 //!
-//! - **Reading**: UTF-8, with a byte-order mark taken off and remembered. A
-//!   file that is not UTF-8 opens read-only with a notice, for now (other
-//!   encodings may come later; see editor milestone 1): its text
-//!   shown as well as it can be, never written back.
+//! - **Reading**: in the encoding its bytes say (encoding.rs: UTF-8, UTF-8
+//!   or UTF-16 with a byte-order mark, else Western), or the one chosen in
+//!   the status line. A file that is no text (zero bytes), or whose text is
+//!   damaged in its encoding, opens read-only with a notice: its text shown
+//!   as well as it can be, never written back.
 //! - **Writing never leaves half a file**: the text goes to a new file
 //!   beside the old one, is flushed to the disk, and is then renamed over
 //!   it, so a crash or a full disk leaves the old file whole. The file's
@@ -17,26 +18,39 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::encoding::{self, Detected, Encoding};
+
 /// The largest file opened, in bytes.
 pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
-const BOM: &str = "\u{feff}";
 
 /// A file read in.
 #[derive(Debug, PartialEq)]
 pub struct Loaded {
     pub text: String,
-    /// It began with a byte-order mark (written back the same way).
-    pub bom: bool,
+    /// What it was read as (written back the same way, mark and all).
+    pub encoding: Encoding,
     /// Why it is open read-only, if it is.
     pub read_only: Option<String>,
+    /// Something to say about how it was read (a guessed encoding).
+    pub notice: Option<String>,
 }
 
 /// Reads `path`. A file that does not exist is an empty new one.
 pub fn load(path: &Path) -> Result<Loaded, String> {
+    load_as(path, None)
+}
+
+/// Reads `path` in `encoding`, or the one its bytes say (None).
+pub fn load_as(path: &Path, encoding: Option<Encoding>) -> Result<Loaded, String> {
     let meta = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Loaded { text: String::new(), bom: false, read_only: None });
+            return Ok(Loaded {
+                text: String::new(),
+                encoding: encoding.unwrap_or_default(),
+                read_only: None,
+                notice: None,
+            });
         }
         Err(e) => return Err(format!("{} could not be opened: {}", name(path), plain(&e))),
     };
@@ -64,24 +78,36 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
         Err(e) => return Err(format!("{} could not be read: {}", name(path), plain(&e))),
     };
     let writable = !meta.permissions().readonly() && writable(path);
-    match String::from_utf8(bytes) {
-        Ok(mut text) => {
-            let bom = text.starts_with(BOM);
-            if bom {
-                text.drain(..BOM.len());
-            }
-            let read_only = (!writable).then(|| "You can read this file but not change it.".to_string());
-            Ok(Loaded { text, bom, read_only })
+    let detected = match encoding {
+        Some(e) => Detected::Text(e),
+        None => encoding::detect(&bytes),
+    };
+    let not_mine = (!writable).then(|| "You can read this file but not change it.".to_string());
+    Ok(match detected {
+        Detected::NotText => Loaded {
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            encoding: Encoding::Utf8,
+            read_only: Some("This file does not look like text (it holds zero bytes), so it is open read-only.".into()),
+            notice: None,
+        },
+        Detected::Text(e) => {
+            let (text, damaged) = e.decode(&bytes);
+            let read_only = if damaged {
+                Some(format!("This file is not whole {} text, so it is open read-only.", e.name()))
+            } else {
+                not_mine
+            };
+            // A guess is said, with where to choose another.
+            let notice = (encoding.is_none() && e == Encoding::Windows1252).then(|| {
+                format!(
+                    "{} is not UTF-8: it is opened as {}. The status line can open it in another encoding.",
+                    name(path),
+                    e.name()
+                )
+            });
+            Loaded { text, encoding: e, read_only, notice }
         }
-        Err(e) => {
-            let text = String::from_utf8_lossy(e.as_bytes()).into_owned();
-            Ok(Loaded {
-                text,
-                bom: false,
-                read_only: Some("This file is not UTF-8 text, so it is open read-only.".into()),
-            })
-        }
-    }
+    })
 }
 
 /// Whether the user may write `path` (access(2) with W_OK).
@@ -95,8 +121,9 @@ fn writable(path: &Path) -> bool {
     unsafe { access(c.as_ptr(), W_OK) == 0 }
 }
 
-/// Writes `text` to `path` (with a byte-order mark if `bom`), whole or not at all.
-pub fn save(path: &Path, text: &str, bom: bool) -> Result<(), String> {
+/// Writes `bytes` (the text in its encoding: encoding.rs) to `path`, whole
+/// or not at all.
+pub fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     // A link: write what it points at, so the link stays.
     let target: PathBuf = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => {
@@ -111,22 +138,17 @@ pub fn save(path: &Path, text: &str, bom: bool) -> Result<(), String> {
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let file_name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = dir.join(format!(".{file_name}.vergence-{}.tmp", std::process::id()));
-    let mut bytes = Vec::with_capacity(text.len() + 3);
-    if bom {
-        bytes.extend_from_slice(BOM.as_bytes());
-    }
-    bytes.extend_from_slice(text.as_bytes());
     // New files get the usual 0666 less the umask; old ones keep their mode.
     let mode = old.as_ref().map_or(0o666, |m| m.permissions().mode() & 0o7777);
     let made = OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp);
     let mut f = match made {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && old.is_some() && writable(&target) => {
-            return in_place(&target, &bytes).map_err(|e| format!("{} could not be saved: {}", name(path), plain(&e)));
+            return in_place(&target, bytes).map_err(|e| format!("{} could not be saved: {}", name(path), plain(&e)));
         }
         Err(e) => return Err(format!("{} could not be saved: {}", name(path), plain(&e))),
     };
-    let written = f.write_all(&bytes).and_then(|_| f.sync_all()).and_then(|_| {
+    let written = f.write_all(bytes).and_then(|_| f.sync_all()).and_then(|_| {
         // The mode exactly (the umask took bits off at creation).
         if old.is_some() { fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)) } else { Ok(()) }
     });
@@ -187,8 +209,8 @@ mod tests {
         fs::write(&p, "\u{feff}one\r\ntwo\r\n").unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
         let l = load(&p).unwrap();
-        assert_eq!((l.text.as_str(), l.bom, l.read_only.is_none()), ("one\r\ntwo\r\n", true, true));
-        save(&p, "changed\r\n", l.bom).unwrap();
+        assert_eq!((l.text.as_str(), l.encoding, l.read_only.is_none()), ("one\r\ntwo\r\n", Encoding::Utf8Bom, true));
+        save(&p, &l.encoding.encode("changed\r\n").unwrap()).unwrap();
         assert_eq!(fs::read(&p).unwrap(), "\u{feff}changed\r\n".as_bytes());
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640, "the mode is kept");
         // Nothing left beside it.
@@ -203,7 +225,7 @@ mod tests {
         fs::write(&real, "old").unwrap();
         let link = d.join("link.txt");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        save(&link, "new", false).unwrap();
+        save(&link, b"new").unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(&real).unwrap(), "new");
         fs::remove_dir_all(&d).unwrap();
@@ -213,16 +235,33 @@ mod tests {
     fn a_new_file_a_folder_and_text_that_is_not_utf8() {
         let d = scratch("odd");
         let new = d.join("new.txt");
-        assert_eq!(load(&new).unwrap(), Loaded { text: String::new(), bom: false, read_only: None });
-        save(&new, "hello", false).unwrap();
+        assert_eq!(
+            load(&new).unwrap(),
+            Loaded { text: String::new(), encoding: Encoding::Utf8, read_only: None, notice: None }
+        );
+        save(&new, b"hello").unwrap();
         assert_eq!(fs::read_to_string(&new).unwrap(), "hello");
         assert!(load(&d).unwrap_err().contains("is a folder"));
         let latin = d.join("latin1.txt");
         fs::write(&latin, b"caf\xe9").unwrap();
         let l = load(&latin).unwrap();
-        assert_eq!(l.text, "caf\u{fffd}");
-        assert!(l.read_only.unwrap().contains("not UTF-8"));
-        assert!(save(&d.join("missing/x.txt"), "x", false).unwrap_err().contains("folder does not exist"));
+        // Not UTF-8: read as Western, editable, and said so.
+        assert_eq!((l.text.as_str(), l.encoding, l.read_only), ("caf\u{e9}", Encoding::Windows1252, None));
+        assert!(l.notice.unwrap().contains("not UTF-8"));
+        // Chosen: ISO-8859-15 reads 0xA4 as the euro sign.
+        fs::write(&latin, b"\xa4").unwrap();
+        assert_eq!(load_as(&latin, Some(Encoding::Latin9)).unwrap().text, "\u{20ac}");
+        // UTF-16 by its mark; cut short, it is read-only.
+        let wide = d.join("wide.txt");
+        fs::write(&wide, b"\xff\xfeh\0i\0").unwrap();
+        assert_eq!(load(&wide).unwrap().text, "hi");
+        fs::write(&wide, b"\xff\xfeh\0i").unwrap();
+        assert!(load(&wide).unwrap().read_only.unwrap().contains("not whole UTF-16 LE"));
+        // Zero bytes: no text.
+        let bin = d.join("bin");
+        fs::write(&bin, b"ELF\0\x02").unwrap();
+        assert!(load(&bin).unwrap().read_only.unwrap().contains("does not look like text"));
+        assert!(save(&d.join("missing/x.txt"), b"x").unwrap_err().contains("folder does not exist"));
         fs::remove_dir_all(&d).unwrap();
     }
 }

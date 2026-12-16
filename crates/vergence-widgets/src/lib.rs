@@ -4,7 +4,7 @@
 //! Whitepaper §6.10; toolkit milestone 2. Used by every Vergence app (the settings app, File
 //! Viewer, the editor, Reader, Close-Up, the terminal's settings window, the tools). Built on
 //! vergence-ui; uses vergence-scene, vergence-text, vergence-render and vergence-look (drawing),
-//! vergence-spell (the text area), vergence-types, vergence-shell, vergence-media and
+//! vergence-spell (the text area), vergence-markdown (the document view), vergence-types, vergence-shell, vergence-media and
 //! vergence-decode (the Open and Save dialog and the file list), vergence-protocol. Its program
 //! (src/bin): `vergence-choose`, the Open and Save dialog for apps that are not ours.
 //!
@@ -24,7 +24,8 @@
 //!
 //! Larger pieces: the text area ([`textarea`]), the Open and Save dialog ([`filedialog`],
 //! [`files`]), an app's settings window ([`prefs`]), the toolbar ([`toolbar`]), charts
-//! ([`chart`]), the About window ([`about`]).
+//! ([`chart`]), the About window ([`about`]), a Markdown document drawn ([`markdown`], on
+//! [`rich`] text: runs of styles broken into lines as one, with links).
 //!
 //! Start reading: [`Program`] and [`run`], then element.rs (what a program builds), layout.rs
 //! (rectangles), ui.rs (input against the laid-out tree); vergence-quit is a small app to read
@@ -42,6 +43,7 @@ mod element;
 pub mod filedialog;
 pub mod files;
 mod layout;
+pub mod markdown;
 pub mod marks;
 pub mod motion;
 pub mod prefs;
@@ -61,14 +63,14 @@ use std::time::Instant;
 
 pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
-    Align, ButtonLook, Element, Fit, Length, Over, Padding, SliderColors, Touch, Weight, button, checkbox, choice,
-    column, drawing, field, grid, label, panel, picture, radio, region_view, row, rule, scroll, slider, space, stack,
-    switch, vrule, web_view,
+    Align, ButtonLook, Element, Fit, Length, Over, Padding, SliderColors, Span, Touch, Weight, button, checkbox,
+    choice, column, drawing, field, grid, label, panel, picture, radio, region_view, rich, row, rule, scroll, slider,
+    space, stack, switch, vrule, web_view,
 };
 pub use layout::{Id, Line, Measure};
 pub use marks::{Chip, chip, key_cap};
 pub use region::Region;
-pub use textarea::{AreaOptions, CODE_SPACING, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
+pub use textarea::{AreaOptions, CODE_SPACING, Case, LineCommand, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
 pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui, WHEEL};
 pub use vergence_ui::BarRow;
@@ -353,11 +355,12 @@ impl FontsMeasure<'_> {
 /// The face for a label's weight, in the theme's family or, with the
 /// monospace mark in the weight, its monospace family.
 pub(crate) fn face_for(fonts: &mut Fonts, family: &str, mono: &str, weight: Weight) -> Option<FaceId> {
+    let italic = weight & element::ITALIC != 0;
+    let w = weight & !(element::MONO | element::ITALIC);
     if weight & element::MONO != 0 {
-        let w = weight & !element::MONO;
-        return fonts.face(mono, w, false).or_else(|| fonts.face("monospace", w, false));
+        return fonts.face(mono, w, italic).or_else(|| fonts.face("monospace", w, italic));
     }
-    fonts.face(family, weight, false).or_else(|| fonts.face("sans-serif", weight, false))
+    fonts.face(family, w, italic).or_else(|| fonts.face("sans-serif", w, italic))
 }
 
 impl Measure for FontsMeasure<'_> {

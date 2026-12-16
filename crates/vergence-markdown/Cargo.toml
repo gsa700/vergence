@@ -1,0 +1,12 @@
+[package]
+name = "vergence-markdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vergence's Markdown reader: CommonMark and GitHub's tables, task lists, strikethrough and autolinks, into a document tree"
+
+[dependencies]
+
+[dev-dependencies]
+vergence-fuzz = { workspace = true }

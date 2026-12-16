@@ -417,6 +417,8 @@ impl Viewer {
                 "Nothing here or below has that in its name."
             } else if !self.narrow.is_empty() {
                 "Nothing here has that in its name."
+            } else if tab.showing == Showing::Recent && !vergence_widgets::files::recent_on() {
+                vergence_widgets::files::RECENT_OFF
             } else if tab.showing == Showing::Recent {
                 "Nothing opened or saved yet."
             } else if trash {

@@ -1597,3 +1597,106 @@ fn a_fixed_width_never_cuts_a_choice_short() {
         laid(choice(vec!["x".repeat(400)], Some(0), Msg::Pick).width(Length::Fixed(120.0)).name("Huge"), 300.0, 100.0);
     assert!(bounds(&tight, "Huge").w <= 300.0, "{:?}", bounds(&tight, "Huge"));
 }
+
+/// Rich text (editor milestone 4, step 2): a word is kept whole across
+/// spans, lines break at spaces, and a word wider than the line is broken.
+#[test]
+fn rich_text_breaks_as_one_text_across_its_spans() {
+    // Fixed measures 5 to a character at size 10: 10 characters to a line of 50.
+    let spans = vec![
+        crate::Span::new("aaaa bbbb"),
+        crate::Span { weight: 700, ..crate::Span::new("cccc") },
+        crate::Span::new(", dd"),
+    ];
+    let ui = laid(column(vec![crate::rich(spans).width(Length::Fixed(50.0))]), 200.0, 200.0);
+    // "aaaa" / "bbbbcccc," (one word, two spans) / "dd": three lines of 12.5.
+    assert_eq!(bounds(&ui, "aaaa bbbbcccc, dd").h, 38.0);
+    let long = crate::rich::<Msg>(vec![crate::Span::new("x".repeat(30))]).width(Length::Fixed(50.0));
+    let ui = laid(column(vec![long]), 200.0, 200.0);
+    assert_eq!(bounds(&ui, &"x".repeat(30)).h, 38.0, "thirty characters, ten to a line");
+    let code = crate::rich::<Msg>(vec![crate::Span::new("one two three four\nfive")]).unwrapped();
+    let ui = laid(column(vec![code]), 50.0, 200.0);
+    assert_eq!(bounds(&ui, "one two three four five").h, 25.0, "unwrapped: only the line break breaks it");
+}
+
+/// A rich text's links: pressed and let go on, one sends its number; agents
+/// see them as the text's items and follow one by its words (Choose).
+#[test]
+fn rich_text_links_are_pressed_and_chosen() {
+    use vergence_ui::Action;
+    let spans = vec![
+        crate::Span::new("see "),
+        crate::Span { link: Some(3), ..crate::Span::new("the docs") },
+        crate::Span::new(" now"),
+    ];
+    let page = || column(vec![crate::rich(spans.clone()).heading(2).on_link(Msg::Pick)]);
+    let mut ui = laid(page(), 300.0, 100.0);
+    let m = ui.meaning().into_iter().find(|m| m.name == "see the docs now").expect("the text's meaning");
+    assert_eq!(
+        (m.role, m.value.as_deref(), m.items.clone()),
+        ("heading", Some("level 2"), vec!["the docs".to_string()])
+    );
+    // "see " is 20 wide: the link runs from 20 to 60 on the first line.
+    assert!(press(&mut ui, 30.0, 5.0, true).is_empty());
+    assert_eq!(press(&mut ui, 30.0, 5.0, false), vec![Msg::Pick(3)]);
+    // Pressed on the link, let go off it: nothing.
+    press(&mut ui, 30.0, 5.0, true);
+    assert!(press(&mut ui, 10.0, 5.0, false).is_empty());
+    assert_eq!(act(&mut ui, "see the docs now", Action::Choose("the docs".into())), Ok(vec![Msg::Pick(3)]));
+    assert!(act(&mut ui, "see the docs now", Action::Choose("elsewhere".into())).is_err());
+}
+
+/// A Markdown document drawn: its links numbered as `links` numbers them,
+/// across blocks, so a program finds the address a press sends.
+#[test]
+fn a_markdown_documents_links_match_their_numbers() {
+    use vergence_ui::Action;
+    let doc = vergence_markdown::parse("# Title with [one](https://a.example)\n\nText and [two](https://b.example).\n");
+    let links = crate::markdown::links(&doc);
+    assert_eq!(links, vec!["https://a.example".to_string(), "https://b.example".to_string()]);
+    let handlers = crate::markdown::Handlers {
+        on_link: std::rc::Rc::new(Msg::Pick),
+        on_hover: None,
+        on_line: None,
+        picture: None,
+    };
+    let mut ui = laid(crate::markdown::view(&doc, crate::markdown::Look::default(), handlers), 600.0, 400.0);
+    assert_eq!(act(&mut ui, "Text and two.", Action::Choose("two".into())), Ok(vec![Msg::Pick(1)]));
+    assert_eq!(act(&mut ui, "Title with one", Action::Choose("one".into())), Ok(vec![Msg::Pick(0)]));
+    assert!(ui.meaning().iter().any(|m| m.role == "heading" && m.name == "Title with one"));
+}
+
+/// A picture left to size itself (editor milestone 4: a Markdown preview's)
+/// takes its own shape, no wider than its place.
+#[test]
+fn a_picture_sizes_itself_to_its_place() {
+    let img = std::sync::Arc::new(vergence_scene::Image { width: 1000, height: 500, rgba: vec![0; 1000 * 500 * 4] });
+    let page = |w: f32| {
+        laid(
+            crate::scroll(
+                crate::panel(column(vec![
+                    crate::row(vec![
+                        crate::picture(img.clone())
+                            .width(Length::Shrink)
+                            .height(Length::Shrink)
+                            .max_width(640.0)
+                            .name("pic"),
+                    ])
+                    .wrap(),
+                ]))
+                .padding(10.0)
+                .width(Length::FILL),
+            )
+            .width(Length::Fixed(w))
+            .height(Length::FILL),
+            w,
+            900.0,
+        )
+    };
+    let small = page(300.0);
+    let b = bounds(&small, "pic");
+    assert!(b.w <= 280.0 && (b.h - b.w / 2.0).abs() < 1.0, "in 300: {b:?}");
+    let wide = page(1200.0);
+    let b = bounds(&wide, "pic");
+    assert_eq!((b.w, b.h), (640.0, 320.0), "capped at its most");
+}

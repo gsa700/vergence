@@ -2297,9 +2297,13 @@ version = "0.6.0"
 
 [[package]]
 name = "vergence-edit"
-version = "0.6.3"
+version = "0.9.0"
 dependencies = [
  "vergence-config",
+ "vergence-decode",
+ "vergence-fuzz",
+ "vergence-markdown",
+ "vergence-regex",
  "vergence-scene",
  "vergence-syntax",
  "vergence-types",
@@ -2388,6 +2392,13 @@ dependencies = [
 [[package]]
 name = "vergence-look"
 version = "0.6.0"
+
+[[package]]
+name = "vergence-markdown"
+version = "0.6.0"
+dependencies = [
+ "vergence-fuzz",
+]
 
 [[package]]
 name = "vergence-media"
@@ -2487,6 +2498,13 @@ dependencies = [
 [[package]]
 name = "vergence-record"
 version = "0.6.0"
+
+[[package]]
+name = "vergence-regex"
+version = "0.6.0"
+dependencies = [
+ "vergence-fuzz",
+]
 
 [[package]]
 name = "vergence-remote"
@@ -2737,6 +2755,7 @@ dependencies = [
  "vergence-config",
  "vergence-decode",
  "vergence-look",
+ "vergence-markdown",
  "vergence-media",
  "vergence-protocol",
  "vergence-render",
