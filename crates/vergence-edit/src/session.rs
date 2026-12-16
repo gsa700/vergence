@@ -21,6 +21,7 @@ impl EditWindow {
                     untitled: t.untitled,
                     text: t.modified().then(|| d.text()),
                     caret: (c.line, c.col),
+                    encoding: t.encoding.key().to_string(),
                 }
             })
             .collect::<Vec<_>>();
@@ -71,7 +72,7 @@ impl EditWindow {
                         path: path.clone(),
                         untitled: t.untitled,
                         read_only: None,
-                        bom: false,
+                        encoding: crate::encoding::Encoding::from_key(&t.encoding).unwrap_or_default(),
                         spaces,
                         disk: path.as_deref().and_then(stamp),
                         changed_on_disk: false,

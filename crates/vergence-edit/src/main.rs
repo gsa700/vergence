@@ -21,6 +21,7 @@
 //! Rule: a save never overwrites in place; it writes a new file and renames it over the old.
 
 mod commands;
+mod encoding;
 mod files;
 mod find;
 mod hand;
@@ -108,6 +109,15 @@ enum Msg {
     GotoClose,
     /// The status line's language list: 0 is Plain Text, then the registry's.
     Language(usize),
+    /// The status line's encoding list (encoding::ALL's order).
+    Encoding(usize),
+    /// The encoding chosen: read the file again in it, or write it so from now on.
+    EncodingReopen,
+    EncodingConvert,
+    EncodingCancel,
+    /// Text the file's encoding cannot hold: save as UTF-8, or not.
+    SaveAsUtf8,
+    CannotHoldCancel,
 }
 
 struct EditWindow {
@@ -130,6 +140,10 @@ struct EditWindow {
     closing: Vec<u32>,
     closing_window: bool,
     notice: Option<String>,
+    /// A save stopped: the tab's encoding cannot hold some of its text.
+    cannot_hold: Option<(u32, encoding::Cannot)>,
+    /// An encoding chosen in the status line, waiting on Reopen or Convert.
+    choosing_encoding: Option<(u32, encoding::Encoding)>,
     picking: Option<Pick>,
     find: Option<Find>,
     /// Go to line (Ctrl+L): what is typed.
@@ -169,6 +183,8 @@ impl EditWindow {
             closing: Vec::new(),
             closing_window: false,
             notice: None,
+            cannot_hold: None,
+            choosing_encoding: None,
             picking: None,
             find: None,
             focus_turn: 0,
@@ -398,6 +414,37 @@ impl Program for EditWindow {
                 self.apply_options();
             }
             Msg::Language(i) => self.set_language(i.checked_sub(1).map(|k| vergence_syntax::LangId(k as u16))),
+            Msg::Encoding(i) => {
+                if let (Some(t), Some(e)) = (self.front_tab(), encoding::ALL.get(i)) {
+                    self.choosing_encoding = (t.encoding != *e).then_some((t.id, *e));
+                }
+            }
+            Msg::EncodingReopen => {
+                if let Some((id, e)) = self.choosing_encoding.take()
+                    && let Some(i) = self.tabs.iter().position(|t| t.id == id)
+                {
+                    self.reload_as(i, Some(e));
+                }
+            }
+            Msg::EncodingConvert => {
+                if let Some((id, e)) = self.choosing_encoding.take()
+                    && let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
+                {
+                    t.encoding = e;
+                    // A change to save, though the text is the same.
+                    t.doc.borrow_mut().mark_unsaved();
+                }
+            }
+            Msg::EncodingCancel => self.choosing_encoding = None,
+            Msg::SaveAsUtf8 => {
+                if let Some((id, _)) = self.cannot_hold.take() {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        t.encoding = encoding::Encoding::Utf8;
+                    }
+                    self.save(id);
+                }
+            }
+            Msg::CannotHoldCancel => self.cannot_hold = None,
             Msg::ToggleEnding => {
                 if let Some(d) = self.doc() {
                     let mut d = d.borrow_mut();

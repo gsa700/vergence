@@ -137,7 +137,7 @@ impl EditWindow {
                     APP_ID,
                     "Edit",
                     env!("CARGO_PKG_VERSION"),
-                    "A plain-text editor: tabs, line numbers, wrapping, undo; files saved whole or not at all.",
+                    "A plain-text editor: tabs, line numbers, wrapping, undo; patterns in Find, line commands, UTF-8, UTF-16 and Western encodings; files saved whole or not at all.",
                     self.theme(),
                 );
                 window.open_window(vergence_widgets::window(about));

@@ -23,6 +23,8 @@ pub struct TabSnap {
     /// The text, if it has changes not saved.
     pub text: Option<String>,
     pub caret: (usize, usize),
+    /// Its encoding's key (encoding.rs; empty or "utf-8": UTF-8).
+    pub encoding: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,7 +44,8 @@ pub fn dir() -> Option<PathBuf> {
 
 /// The session file's text: "`window <token>`", "`front <k>`", then a line a tab:
 /// untitled number, caret line, caret column, the text's file ("-": none),
-/// the path (empty: none), tab-separated.
+/// the path (empty: none), tab-separated; after it "`encoding <key>`" when the
+/// tab's file is not plain UTF-8 (an older Edit passes the line over).
 fn render(windows: &[WindowSnap], text_files: &[Vec<Option<String>>]) -> String {
     let mut out = String::new();
     for (w, files) in windows.iter().zip(text_files) {
@@ -57,6 +60,9 @@ fn render(windows: &[WindowSnap], text_files: &[Vec<Option<String>>]) -> String 
                 f.as_deref().unwrap_or("-"),
                 path
             );
+            if !t.encoding.is_empty() && t.encoding != "utf-8" {
+                out += &format!("encoding {}\n", t.encoding.replace(['\n', '\t'], ""));
+            }
         }
     }
     out
@@ -129,6 +135,10 @@ pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
             if let Some(w) = out.last_mut() {
                 w.front = k.trim().parse().unwrap_or(0);
             }
+        } else if let Some(key) = line.strip_prefix("encoding ") {
+            if let Some(t) = out.last_mut().and_then(|w| w.tabs.last_mut()) {
+                t.encoding = key.trim().chars().take(32).collect();
+            }
         } else if let Some(rest) = line.strip_prefix("tab ") {
             let Some(w) = out.last_mut() else { continue };
             if w.tabs.len() >= MAX_TABS {
@@ -148,6 +158,7 @@ pub fn parse(text: &str, d: &Path) -> Vec<WindowSnap> {
                 caret: (f[1].parse().unwrap_or(0), f[2].parse().unwrap_or(0)),
                 text,
                 path,
+                encoding: String::new(),
             });
         }
     }
@@ -168,8 +179,20 @@ mod tests {
             token: "abc".into(),
             front: 1,
             tabs: vec![
-                TabSnap { path: Some("/home/x/notes.txt".into()), untitled: 0, text: None, caret: (3, 4) },
-                TabSnap { path: None, untitled: 2, text: Some("unsaved\nwork".into()), caret: (1, 2) },
+                TabSnap {
+                    path: Some("/home/x/notes.txt".into()),
+                    untitled: 0,
+                    text: None,
+                    caret: (3, 4),
+                    encoding: String::new(),
+                },
+                TabSnap {
+                    path: None,
+                    untitled: 2,
+                    text: Some("unsaved\nwork".into()),
+                    caret: (1, 2),
+                    encoding: "windows-1252".into(),
+                },
             ],
         }];
         let text = render(&windows, &[vec![None, Some("text-1".into())]]);

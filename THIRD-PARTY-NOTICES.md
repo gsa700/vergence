@@ -549,6 +549,22 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
+### The WHATWG Encoding Standard's index files, Edit's Western encodings (CC BY 4.0)
+
+crates/vergence-edit/src/encoding/tables.rs is made from data/encodings/index-windows-1252.txt and index-iso-8859-15.txt by tools/make-text-encodings.py (editor milestone 2); data, not code.
+
+```
+The index files in this folder (index-windows-1252.txt,
+index-iso-8859-15.txt) are from the WHATWG Encoding Standard,
+https://encoding.spec.whatwg.org/ (downloaded 2026-12-15; index date
+2024-09-18), unchanged.
+
+Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+This work is licensed under a Creative Commons Attribution 4.0
+International License: https://creativecommons.org/licenses/by/4.0/
+```
+
 ### Inter, the interface font (SIL Open Font License 1.1)
 
 data/fonts/InterVariable.ttf and InterVariable-Italic.ttf, Inter 4.1 from rsms/inter's release, unchanged; installed in share/vergence/fonts.

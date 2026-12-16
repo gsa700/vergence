@@ -39,6 +39,51 @@ impl EditWindow {
         if let Some(r) = &tab.read_only {
             parts.push(strip(r.clone(), false));
         }
+        let ask = |words: String, buttons: Vec<(&str, Msg, bool)>| -> Element<Msg> {
+            let mut items: Vec<Element<Msg>> = vec![label(words).size(12.0).wrap().width(Length::FILL)];
+            for (text, m, accent) in buttons {
+                items.push(
+                    button(label(text).size(12.0))
+                        .look(if accent { ButtonLook::Accent } else { ButtonLook::Plain })
+                        .padding(Padding::hv(2.0, 10.0))
+                        .on_press(m)
+                        .name(text),
+                );
+            }
+            panel(row(items).spacing(8.0).align(Align::Center).width(Length::FILL))
+                .padding(Padding::hv(6.0, 12.0))
+                .width(Length::FILL)
+        };
+        // A save stopped: the file's encoding cannot hold some of the text.
+        if let Some((id, c)) = &self.cannot_hold
+            && let Some(t) = self.tabs.iter().find(|t| t.id == *id)
+        {
+            let n = if c.count == 1 { "1 character".to_string() } else { format!("{} characters", grouped(c.count)) };
+            parts.push(ask(
+                format!(
+                    "“{}” is not saved: its encoding, {}, cannot hold {n} (the first on line {}). Save it as UTF-8 instead?",
+                    t.name(),
+                    t.encoding.name(),
+                    grouped(c.first_line)
+                ),
+                vec![("Cancel", Msg::CannotHoldCancel, false), ("Save as UTF-8", Msg::SaveAsUtf8, true)],
+            ));
+        }
+        // An encoding chosen in the status line: read again in it, or write in it.
+        if let Some((id, e)) = &self.choosing_encoding
+            && let Some(t) = self.tabs.iter().find(|t| t.id == *id)
+        {
+            let mut buttons = vec![("Cancel", Msg::EncodingCancel, false)];
+            let words = if t.path.is_some() {
+                buttons.push(("Reopen", Msg::EncodingReopen, false));
+                let lost = if t.modified() { " (its changes here are lost)" } else { "" };
+                format!("{}: reopen “{}” as it{lost}, or save it in it from now on?", e.name(), t.name())
+            } else {
+                format!("Save “{}” in {} when it is saved?", t.name(), e.name())
+            };
+            buttons.push(("Save in it", Msg::EncodingConvert, true));
+            parts.push(ask(words, buttons));
+        }
         // Changed on disk while it has changes here: which to keep.
         if tab.changed_on_disk {
             parts.push(
@@ -151,7 +196,10 @@ impl EditWindow {
         names.extend(vergence_syntax::languages().iter().map(|l| l.name.clone()));
         let at = tab.lang.map_or(0, |l| l.0 as usize + 1);
         status.push(choice(names, Some(at), Msg::Language).name("Language"));
-        status.push(label("UTF-8").size(12.0).dim());
+        // The encoding: a list to reopen or save in another.
+        let names: Vec<String> = crate::encoding::ALL.iter().map(|e| e.name().to_string()).collect();
+        let at = crate::encoding::ALL.iter().position(|e| *e == tab.encoding);
+        status.push(choice(names, at, Msg::Encoding).name("Encoding"));
         all.push(rule());
         all.push(
             panel(row(status).spacing(14.0).align(Align::Center).width(Length::FILL))

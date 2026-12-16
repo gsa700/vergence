@@ -73,6 +73,19 @@ Review: none needed for the code. Writing our own list of English words is
 not a sensible project; other languages would come the same way, from
 lists under terms like these.
 
+### The WHATWG Encoding Standard's index files (CC BY 4.0), as data
+
+Where: `data/encodings/index-windows-1252.txt` and `index-iso-8859-15.txt`,
+unchanged, made into `crates/vergence-edit/src/encoding/tables.rs` (each
+encoding's characters for bytes 0x80 to 0xFF, 128 a table) by
+`tools/make-text-encodings.py`; the notice in
+`data/encodings/WHATWG-LICENSE.txt`, printed in THIRD-PARTY-NOTICES.md.
+The decoding and encoding, the detection and Edit's questions are ours
+(crates/vergence-edit/src/encoding/mod.rs).
+
+Review: none needed for the code. The tables are the standard's
+definitions; a newer index is the generator run again.
+
 ### The Unicode Character Database (Unicode License v3), as data
 
 Where: `crates/vergence-text/src/unicode/tables.rs` (each code point's
