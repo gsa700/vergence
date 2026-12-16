@@ -17,17 +17,20 @@ scenario() {
         n=$(vctl tree | grep -m1 '"Indentation"' | sed -E 's/.*#([0-9]+).*/\1/')
         vctl act "$w" "$n" set "$1" >/dev/null; sleep 0.5
     }
-    menu "Tab width: 4"
-    menu "Convert indentation to spaces"
+    menu "Tab width 4"
+    menu "Convert to spaces"
     vctl key ctrl+s >/dev/null; sleep 1
     got=$(cat "$d/tabs.py")
     want=$(printf 'def f():\n    if x:\n        return 1  ')
     check "$(yes_if "[ \"$got\" = \"$want\" ]")" "tabs to spaces, only the indentation"
-    check "$(yes_if "says vergence-edit 'Spaces: 4'")" "Tab now inserts spaces"
-    menu "Convert indentation to tabs"
+    # Tab now inserts spaces too.
+    vctl key ctrl+Home >/dev/null; vctl key Tab >/dev/null; sleep 0.3
+    vctl key ctrl+s >/dev/null; sleep 1
+    check "$(yes_if "head -1 \"$d/tabs.py\" | grep -qx '    def f():'")" "Tab now inserts spaces"
+    menu "Convert to tabs"
     vctl key ctrl+s >/dev/null; sleep 1
     got=$(cat "$d/tabs.py")
-    want=$(printf 'def f():\n\tif x:\n\t\treturn 1  ')
+    want=$(printf '\tdef f():\n\tif x:\n\t\treturn 1  ')
     check "$(yes_if "[ \"$got\" = \"$want\" ]")" "and back to tabs"
     pid=$(vctl windows | grep '"vergence-edit"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')
     kill "$pid" 2>/dev/null

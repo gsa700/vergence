@@ -28,6 +28,7 @@ pub(crate) mod cmd {
     pub const ZOOM_RESET: u32 = 22;
     pub const LINE_NUMBERS: u32 = 23;
     pub const WRAP: u32 = 24;
+    pub const INVISIBLES: u32 = 25;
     pub const NEXT_TAB: u32 = 30;
     pub const PREV_TAB: u32 = 31;
     pub const GO_TO_LINE: u32 = 32;
@@ -102,6 +103,7 @@ impl EditWindow {
             cmd::ZOOM_RESET => self.set_zoom(1.0),
             cmd::LINE_NUMBERS => self.toggle_setting("line-numbers", true),
             cmd::WRAP => self.toggle_setting("wrap", true),
+            cmd::INVISIBLES => self.toggle_setting("invisibles", false),
             cmd::FIND => self.open_find(false),
             cmd::GO_TO_LINE => {
                 self.goto = Some(String::new());
@@ -206,6 +208,7 @@ impl EditWindow {
             C::role(cmd::ZOOM_IN, Role::ZoomIn).enabled(self.zoom < ZOOM_MAX - 0.001).featured(),
             C::own(cmd::LINE_NUMBERS, "View", "Line numbers", "").checked(self.flag("line-numbers", true)).featured(),
             C::own(cmd::WRAP, "View", "Wrap lines", "").checked(self.flag("wrap", true)),
+            C::own(cmd::INVISIBLES, "View", "Show invisible characters", "").checked(self.flag("invisibles", false)),
             C::own(cmd::LANGUAGE, "Language", "Plain Text", "").checked(lang.is_none()),
             C::own(cmd::LINE_UP, "Lines", "Move line up", "Alt+Up").enabled(editable),
             C::own(cmd::LINE_DOWN, "Lines", "Move line down", "Alt+Down").enabled(editable),

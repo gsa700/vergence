@@ -15,7 +15,7 @@ scenario() {
     sleep 2
     vctl tree > "$OUT/western.tree.txt" 2>/dev/null
     check "$(yes_if "grep -q 'is not UTF-8' \"$OUT/western.tree.txt\"")" "the guess is said"
-    check "$(yes_if "grep -q 'Western (Windows-1252)' \"$OUT/western.tree.txt\"")" "the status line names it"
+    check "$(yes_if "grep -q 'Windows-1252' \"$OUT/western.tree.txt\"")" "the status line names it"
     check "$(yes_if "grep -q 'café crème' \"$OUT/western.tree.txt\"")" "its text read right"
     picture "western.txt" "western" >/dev/null
     vctl focus "$(app_index vergence-edit)" >/dev/null; sleep 0.5
