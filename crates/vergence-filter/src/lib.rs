@@ -20,6 +20,7 @@
 //! No dependencies (whitepaper §8, "Our own parts").
 
 pub mod compile;
+pub mod generic;
 mod json;
 pub mod parse;
 mod pattern;

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>waiting</title>
-<style>body { font: 18px sans-serif; margin: 20px } .ad-box { width: 300px; height: 80px; background: #e02020; color: #fff }</style>
+<style>body { font: 18px sans-serif; margin: 20px } .ad-box, .ad-late { width: 300px; height: 80px; background: #e02020; color: #fff }</style>
 </head>
 <body>
 <div class="ad-box" id="box">An ad box (hidden by the list's ##.ad-box)</div>
@@ -16,10 +16,22 @@ function report() {
   const hidden = getComputedStyle(document.getElementById('box')).display === 'none';
   // A blocked image collapsed by Protection (no empty box left).
   const collapsed = getComputedStyle(img).display === 'none';
+  // A box the page adds after it loaded (hidden by the list's ##.ad-late:
+  // generic hiding by the names a page has, as they appear).
+  const late = document.getElementById('late');
+  const lateHidden = late && getComputedStyle(late).display === 'none';
   document.title = 'img=' + (loaded ? 'loaded' : 'blocked') + ' hidden=' + (hidden ? 'yes' : 'no')
-    + ' collapsed=' + (collapsed ? 'yes' : 'no');
+    + ' collapsed=' + (collapsed ? 'yes' : 'no') + ' late=' + (lateHidden ? 'yes' : 'no');
 }
-window.addEventListener('load', () => setTimeout(report, 300));
+window.addEventListener('load', () => {
+  const late = document.createElement('div');
+  late.className = 'ad-late';
+  late.id = 'late';
+  late.textContent = 'A box added after load (hidden by the list\'s ##.ad-late)';
+  document.body.appendChild(late);
+  setTimeout(report, 300);
+  setTimeout(report, 1000);
+});
 // A click that reaches the page, said too (one over Navigate's panel must not).
 document.addEventListener('mousedown', () => { document.title = 'page clicked'; });
 </script>

@@ -23,7 +23,7 @@ w = h = 64
 raw = b''.join(b'\x00' + b'\x20\x60\xff' * w for _ in range(h))
 def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
 open('$site/ad-banner.png', 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))"
-    printf '! Title: Suite list\n! Expires: 4 days\n/ad-banner.png\n##.ad-box\n' > "$OUT/list.txt"
+    printf '! Title: Suite list\n! Expires: 4 days\n/ad-banner.png\n##.ad-box\n##.ad-late\n' > "$OUT/list.txt"
     # The suite's web server, on a free port.
     rm -f "$OUT/port"
     python3 -c "
@@ -55,18 +55,18 @@ EOF
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $srv 2>/dev/null; return; }
     vctl spawn "$TARGET/vnative --title protect-host --size 800x600 --region 20,20,760,560 --embed-run 'sh $OUT/fill.sh {token}'" >/dev/null
-    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no"')" "Protection off at first: the ad image and box shown ($(last_title))"
+    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no late=no"')" "Protection off at first: the ad image and box shown ($(last_title))"
     check "$(yes_if 'sited "site 127.0.0.1 off"')" "the view told its site and that Protection is off there"
     check "$(yes_if '[ ! -e "$home/.local/share/vergence/web/lists" ]')" "nothing fetched before Protection is turned on"
     shot MEM-1 off >/dev/null
 
     echo "protection on" >&9
     check "$(yes_if 'said "^protection on fetching"')" "turned on: the lists fetched"
-    check "$(yes_if 'said "^  list Suite list 2/2 updated=[1-9]"')" "the list read: 2 filters, both carried"
+    check "$(yes_if 'said "^  list Suite list 3/3 updated=[1-9]"')" "the list read: 3 filters, all carried"
     check "$(yes_if 'said "^protection on ready"')" "and made into WebKit's filters"
     check "$(yes_if 'sited "site 127.0.0.1 on"')" "the view told Protection is on for its site"
     echo "reload" >&9
-    check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes"')" "the ad image blocked and collapsed, the box hidden ($(last_title))"
+    check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes late=yes"')" "the ad image blocked and collapsed, the box hidden, and one added after load ($(last_title))"
     shot MEM-1 on >/dev/null
     check "$(yes_if "grep -q '^protection on' '$home/.config/vergence/protection'")" "the setting kept"
     check "$(yes_if "[ -s '$home/.local/share/vergence/web/lists/list-0.txt' ]")" "the list kept"
@@ -74,18 +74,18 @@ EOF
     echo "site 127.0.0.1 off" >&9
     check "$(yes_if 'sited "site 127.0.0.1 off"')" "Protection off for the site, told"
     echo "reload" >&9
-    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no"')" "the site shown whole ($(last_title))"
+    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no late=no"')" "the site shown whole ($(last_title))"
     check "$(yes_if "grep -q '^site-off 127.0.0.1' '$home/.config/vergence/protection'")" "the site's setting kept"
 
     echo "site 127.0.0.1 on" >&9
     check "$(yes_if 'sited "site 127.0.0.1 on"')" "on again for the site"
     echo "reload" >&9
-    check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes"')" "blocked again ($(last_title))"
+    check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes late=yes"')" "blocked again ($(last_title))"
 
     echo "protection off" >&9
     check "$(yes_if 'said "^protection off ready"')" "turned off, told"
     echo "reload" >&9
-    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no"')" "off: the page whole ($(last_title))"
+    check "$(yes_if 'titled "img=loaded hidden=no collapsed=no late=no"')" "off: the page whole ($(last_title))"
 
     echo "close" >&9
     exec 9>&-

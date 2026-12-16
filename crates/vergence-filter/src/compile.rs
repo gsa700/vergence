@@ -154,8 +154,9 @@ pub fn compile(lists: &[&List], max_rules: usize) -> Compiled {
 
 /// [`compile`], less the filters (by their text) that `taken` names: those
 /// the address table holds ([`crate::table`]); and with `site_styles`, less
-/// the element hiding for named sites that style sheets carry
-/// ([`crate::styles`]).
+/// the element hiding that style sheets carry: for named sites
+/// ([`crate::styles`]) and generic, by the names a page has
+/// ([`crate::generic`]).
 pub fn compile_except(lists: &[&List], max_rules: usize, taken: &HashSet<String>, site_styles: bool) -> Compiled {
     let mut out = Compiled::default();
     let mut s = Sections::default();
@@ -302,6 +303,9 @@ fn cosmetics<'a>(s: &mut Sections, all: impl Iterator<Item = &'a Cosmetic>, site
             continue;
         }
         if c.domains.include.is_empty() {
+            if site_styles && crate::styles::fits(&c.selector) {
+                continue;
+            }
             let mut unless: BTreeSet<&str> = c.domains.exclude.iter().map(String::as_str).collect();
             unless.extend(sites.iter().copied());
             let t = Trigger {
@@ -500,5 +504,14 @@ mod tests {
                 std::fs::write(std::path::Path::new(&out).join(format!("protection-{i}.json")), f).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn generic_hiding_leaves_the_content_rules_when_sheets_carry_it() {
+        let lists = [&parse("##.ad\n##a{}\nsite.example##.x\n")];
+        let with = compile_except(&lists, MAX_RULES, &HashSet::new(), true).filters.join("\n");
+        let without = compile_except(&lists, MAX_RULES, &HashSet::new(), false).filters.join("\n");
+        assert!(!with.contains(r#""selector":".ad""#) && !with.contains(r#""selector":".x""#));
+        assert!(without.contains(r#""selector":".ad""#) && without.contains(r#""selector":".x""#));
     }
 }
