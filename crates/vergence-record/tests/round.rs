@@ -1,6 +1,7 @@
 //! The helper as the server uses it: shared pictures, a file opened for it,
 //! pictures at uneven times (a still screen sends none), the end's time
-//! later than the last picture's. Skipped where GStreamer is not installed.
+//! later than the last picture's. Skipped where GStreamer, or any video
+//! encoder, is not installed.
 
 use std::ffi::{c_char, c_int, c_uint};
 use std::io::{Read, Write};
@@ -81,6 +82,17 @@ fn record(formats: Formats, sound: Sound) -> Option<(Told, Told, Vec<u8>, Option
             }
         }
     };
+    // GStreamer without an encoder (only its base plugins): nothing to
+    // record with, as without GStreamer.
+    if let Told::Failed(why) = &ready
+        && why.starts_with("no video encoder is installed")
+    {
+        let _ = proto::write(&mut input, &Ask::Quit.encode());
+        drop(input);
+        let _ = child.wait();
+        eprintln!("skipped: {why}");
+        return None;
+    }
     assert!(matches!(ready, Told::Ready { .. }), "{ready:?}");
     // Thirty pictures 1/60 s apart, a still second, ten more.
     let mut free = [true; proto::SLOTS as usize];
