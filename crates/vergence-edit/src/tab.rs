@@ -45,6 +45,8 @@ pub(crate) struct DocTab {
     pub(crate) encoding: crate::encoding::Encoding,
     /// Tab inserts spaces (from the file's own indenting, or the status line).
     pub(crate) spaces: Option<bool>,
+    /// The tab width chosen in the status line for this document (else the setting's).
+    pub(crate) tab_width: Option<usize>,
     /// The file as last read or written (step 8: changes on disk are noticed).
     pub(crate) disk: Option<(SystemTime, u64)>,
     /// The file changed on disk while this tab had changes of its own.
@@ -95,6 +97,7 @@ impl EditWindow {
             read_only: None,
             encoding: Default::default(),
             spaces: None,
+            tab_width: None,
             disk: None,
             changed_on_disk: false,
             lang: None,
@@ -121,6 +124,7 @@ impl EditWindow {
                     read_only: l.read_only,
                     encoding: l.encoding,
                     spaces,
+                    tab_width: None,
                     disk: stamp(path),
                     changed_on_disk: false,
                     lang,

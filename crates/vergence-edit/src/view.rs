@@ -189,7 +189,9 @@ impl EditWindow {
                 .on_press(m)
                 .name(name)
         };
-        status.push(small(indent, Msg::ToggleSpaces, "Indent with spaces or tabs"));
+        // Indentation: what Tab inserts, the tab width, converting the file's.
+        let choices: Vec<String> = INDENT_CHOICES.iter().map(|s| s.to_string()).collect();
+        status.push(choice(choices, None, Msg::Indent).placeholder(&indent).name("Indentation"));
         status.push(small(ending.into(), Msg::ToggleEnding, "Line endings"));
         // The language: a list to choose another (as View > Language).
         let mut names = vec!["Plain Text".to_string()];
@@ -210,6 +212,17 @@ impl EditWindow {
         column(all).width(Length::FILL).height(Length::FILL)
     }
 }
+
+/// The status line's indentation menu, in order (Msg::Indent's numbers).
+pub(crate) const INDENT_CHOICES: [&str; 7] = [
+    "Indent with spaces",
+    "Indent with tabs",
+    "Tab width: 2",
+    "Tab width: 4",
+    "Tab width: 8",
+    "Convert indentation to spaces",
+    "Convert indentation to tabs",
+];
 
 /// 1234567 as "1,234,567".
 pub(crate) fn grouped(n: usize) -> String {

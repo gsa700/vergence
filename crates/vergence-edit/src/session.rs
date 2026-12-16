@@ -74,6 +74,7 @@ impl EditWindow {
                         read_only: None,
                         encoding: crate::encoding::Encoding::from_key(&t.encoding).unwrap_or_default(),
                         spaces,
+                        tab_width: None,
                         disk: path.as_deref().and_then(stamp),
                         changed_on_disk: false,
                         lang,
