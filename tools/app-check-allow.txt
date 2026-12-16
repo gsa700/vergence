@@ -92,6 +92,10 @@ APP-30 crates/vergence-reader/src/main.rs "eprintln!(\"vergence-reader: {e}\");"
 APP-30 crates/vergence-reader/src/pdf.rs "let _ = std::fs::rename(&old, &new);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
 APP-30 crates/vergence-reader/src/pdf.rs "let _ = std::fs::create_dir_all(dir);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
 APP-30 crates/vergence-reader/src/pdf.rs "let _ = std::fs::rename(&tmp, &f);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-marginal/src/write.rs "let _ = fs::remove_file(&temp);"  # a temporary file cleared after a write that failed, which is said where the person is
+APP-30 crates/vergence-marginal/src/write.rs "let _ = d.sync_all();"  # the folder synced after a rename already done: failing, the write stands, only less sure to outlast a power cut
+APP-30 crates/vergence-marginal/src/app/main.rs "eprintln!(\"{APP_ID}: the session could not be kept: {e}\");"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-marginal/src/app/main.rs "eprintln!(\"vergence-marginal: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
 APP-30 crates/vergence-disks/src/main.rs "eprintln!(\"vergence-disks: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
 APP-30 crates/vergence-hw/src/main.rs "None => eprintln!(\"vergence-hw: no page {name:?}\"),"  # a command-line use answered on the terminal it came from (no window is opened for it)
 APP-30 crates/vergence-hw/src/main.rs "None => eprintln!(\"vergence-hw: no process {n:?}\"),"  # a command-line use answered on the terminal it came from (no window is opened for it)
