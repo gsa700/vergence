@@ -198,13 +198,7 @@ pub fn load(folder: &Path) -> Option<(Stats, i64)> {
 pub fn save(folder: &Path, s: &Stats) {
     let Some(p) = path_for(folder) else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = p.with_extension("stats-new");
-    if std::fs::write(&tmp, s.to_text(now)).is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
-    }
+    let _ = vergence_config::write_private(&p, s.to_text(now).as_bytes());
 }
 
 /// 44100 as "44.1", 48000 as "48".

@@ -34,6 +34,9 @@ use vergence_widgets::{
 const APP_ID: &str = "vergence-hw";
 /// Samples kept for the charts: a minute.
 const SLOTS: usize = 60;
+/// How long after a reading the next may be: a little under the second the
+/// reading threads sleep, so a wake a little early is not missed.
+const SAMPLE_EVERY: Duration = Duration::from_millis(900);
 /// A thread's graph in the core grid, in points, and the gaps that show the
 /// chip's shape: threads of one core close, cores of a cluster further.
 const GRAPH_W: f32 = 46.0;
@@ -139,7 +142,7 @@ enum Msg {
     Select(u32),
     /// A row right-clicked (or held): its process chosen, its menu opened.
     Menu(u32),
-    Grip(vergence_widgets::Touch),
+    Divide(vergence_widgets::Divide),
     Tree,
     Details,
     Act(procview::Act),
@@ -238,6 +241,10 @@ struct Hardware {
     mem: Memory,
     mem_hist: VecDeque<f64>,
     fs: Vec<FileSystem>,
+    /// `df`'s answers, asked on a thread of their own (APP-29: a mount that
+    /// never answers holds `df`), and whether one is being asked.
+    fs_fresh: std::sync::Arc<std::sync::Mutex<Option<Vec<FileSystem>>>>,
+    fs_asking: std::sync::Arc<std::sync::atomic::AtomicBool>,
     io: Vec<DiskIo>,
     io_hist: (VecDeque<f64>, VecDeque<f64>),
     /// Interfaces: name, kind word, addresses, speed; their rates' history.
@@ -247,6 +254,8 @@ struct Hardware {
     gpus: Vec<vergence_power::Gpu>,
     power: vergence_power::Power,
     tick: u64,
+    /// When the last reading was made ([`SAMPLE_EVERY`]).
+    sampled: std::cell::Cell<Option<std::time::Instant>>,
     desktop: String,
     /// The processes, read once a second on a thread of their own.
     procs_in: Arc<Mutex<Option<Vec<vergence_sysinfo::procs::Process>>>>,
@@ -285,8 +294,7 @@ struct Hardware {
     splits: HashMap<Page, f32>,
     win_h: f32,
     win_w: f32,
-    pull: Option<(f32, f32)>,
-    divider_at: Rc<Cell<Rect>>,
+    pull: vergence_widgets::Pull,
     /// Where, in the window, what the graphs must show ends (Processors:
     /// the core grid; other pages: all of it), measured as it is drawn,
     /// and how far the graphs are scrolled: the line between graphs and
@@ -321,6 +329,8 @@ impl Hardware {
             mem: Memory::default(),
             mem_hist: VecDeque::new(),
             fs: Vec::new(),
+            fs_fresh: Default::default(),
+            fs_asking: Default::default(),
             io: Vec::new(),
             io_hist: (VecDeque::new(), VecDeque::new()),
             ifaces: Vec::new(),
@@ -329,6 +339,7 @@ impl Hardware {
             gpus: Vec::new(),
             power: Default::default(),
             tick: 0,
+            sampled: std::cell::Cell::new(None),
             desktop,
             procs_in: Arc::new(Mutex::new(None)),
             procs: Vec::new(),
@@ -355,9 +366,8 @@ impl Hardware {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map_or_else(HashMap::new, |t| parse_splits(&t)),
             win_h: 720.0,
-            win_w: 980.0,
-            pull: None,
-            divider_at: Rc::new(Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0))),
+            win_w: 1048.0,
+            pull: vergence_widgets::Pull::default(),
             fit_at: Rc::new(Cell::new(None)),
             graphs_scrolled: 0.0,
             fitted: Cell::new(None),
@@ -415,9 +425,29 @@ impl Hardware {
         if self.page == Page::Graphics {
             self.gpu_info = self.gpus.iter().map(|g| vergence_sysinfo::gpu_details(&g.slot)).collect();
         }
-        // The slower ones every five seconds.
+        // The slower ones every five seconds; `df` on a thread of its own,
+        // one at a time, its answer taken at the next sample (a mount not
+        // answering: the last list kept). The first is waited for a moment,
+        // so the window opens with the disks' figures in it.
+        if self.tick.is_multiple_of(5) && !self.fs_asking.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let (fresh, asking) = (self.fs_fresh.clone(), self.fs_asking.clone());
+            std::thread::spawn(move || {
+                if let Some(fs) = vergence_sysinfo::file_systems() {
+                    *fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some(fs);
+                }
+                asking.store(false, std::sync::atomic::Ordering::SeqCst);
+            });
+            if self.tick == 0 {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+                while self.fs_asking.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+        if let Some(fs) = self.fs_fresh.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.fs = fs;
+        }
         if self.tick.is_multiple_of(5) {
-            self.fs = vergence_sysinfo::file_systems();
             self.gpus = vergence_power::gpus();
             self.power = vergence_power::power();
         }
@@ -470,8 +500,7 @@ impl Hardware {
 
     fn save_splits(&self) {
         if let Some(p) = splits_path() {
-            let _ = p.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(p, splits_text(&self.splits));
+            let _ = vergence_config::write_private(&p, splits_text(&self.splits).as_bytes());
         }
     }
 
@@ -1387,7 +1416,7 @@ impl Program for Hardware {
                     self.graphs_h.set(h);
                     column(vec![
                         graphs().width(Length::FILL).height(Length::Fixed(h)),
-                        procview::divider(self.divider_at.clone(), |touch| Some(Msg::Grip(touch))),
+                        vergence_widgets::divider(vergence_widgets::Axis::Stack, "Height of the graphs", Msg::Divide),
                         panel(list_el).padding(Padding::hv(0.0, 8.0)).height(Length::FILL),
                     ])
                     .width(Length::FILL)
@@ -1465,20 +1494,22 @@ impl Program for Hardware {
                     window.menu(self.menu_at.0, self.menu_at.1, lines);
                 }
             }
-            Msg::Grip(touch) => {
-                use vergence_widgets::Touch;
-                let at = self.divider_at.get().y;
+            Msg::Divide(e) => {
+                use vergence_widgets::Pulled;
+                // The graphs' share of the room, from the height they have
+                // now, fitted or pulled.
                 let room = self.room.get();
-                match touch {
-                    // From the height the graphs have now, fitted or pulled.
-                    Touch::Press { y, .. } => self.pull = Some((at + y, self.graphs_h.get() / room)),
-                    Touch::Move { y, pressed: true, .. } => {
-                        if let Some((y0, s0)) = self.pull {
-                            self.splits.insert(self.page, (s0 + (at + y - y0) / room).clamp(0.0, 0.85));
-                        }
+                match self.pull.apply(e, self.graphs_h.get(), 0.0, room * 0.85) {
+                    Pulled::To(h) => {
+                        self.splits.insert(self.page, h / room);
                     }
-                    Touch::Release { .. } | Touch::Leave if self.pull.take().is_some() => self.save_splits(),
-                    _ => {}
+                    Pulled::Done(_) => self.save_splits(),
+                    // Back to fitting what they must show.
+                    Pulled::Reset => {
+                        self.splits.remove(&self.page);
+                        self.save_splits();
+                    }
+                    Pulled::Nothing => {}
                 }
             }
             Msg::Tree => self.tree = !self.tree,
@@ -1519,7 +1550,14 @@ impl Program for Hardware {
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {
-        self.sample();
+        // A second's readings once a second: two threads wake the window
+        // each second (the processes, the server's GPU numbers), and a
+        // reading for each wake read the sensors twice and gave the graphs
+        // two points a second.
+        if self.sampled.get().is_none_or(|t| t.elapsed() >= SAMPLE_EVERY) {
+            self.sampled.set(Some(std::time::Instant::now()));
+            self.sample();
+        }
         if let Some(list) = self.procs_in.lock().ok().and_then(|mut o| o.take()) {
             self.procs = list;
         }
@@ -1552,7 +1590,7 @@ impl Program for Hardware {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        let mut all = vec![C::role(1, Role::About).labeled("About Vergence")];
+        let mut all = vec![C::role(1, Role::About)];
         for (i, (p, name)) in self.pages().into_iter().enumerate() {
             let keys = if i < 9 { format!("Ctrl+{}", i + 1) } else { String::new() };
             all.push(C::own(CMD_PAGE + i as u32, "View", name, &keys).checked(p == self.page));
@@ -1578,12 +1616,19 @@ impl Program for Hardware {
     }
 
     fn command(&mut self, id: u32, window: &mut Window) {
-        // A core app: its version is Vergence's, in Settings › About.
         if (ROW..ROW + vergence_actions::IDS).contains(&id) {
             self.row_command(id, window);
             window.redraw();
         } else if id == 1 {
-            vergence_widgets::about::open_vergence_about();
+            // System Monitor is packaged with a version of its own: its About says it.
+            let about = vergence_widgets::about::About::new(
+                APP_ID,
+                "System Monitor",
+                env!("CARGO_PKG_VERSION"),
+                "What the computer is doing and what is running on it.",
+                self.theme(),
+            );
+            window.open_window(vergence_widgets::window(about));
         } else if id == CMD_TREE {
             self.tree = !self.tree;
             window.redraw();
@@ -1596,7 +1641,9 @@ impl Program for Hardware {
             window.redraw();
         } else if id == CMD_HTOP {
             if let Err(e) = std::process::Command::new("vergence-term").args(["-e", "htop"]).spawn() {
-                eprintln!("vergence-hw: vergence-term: {e}");
+                // No place in the window for it: the session's card (APP-30).
+                let said = vergence_widgets::words::not_started("Terminal", &e);
+                vergence_widgets::words::card(APP_ID, "System Monitor", &said);
             }
         } else if id == CMD_DETAILS {
             self.show_details = !self.show_details;
@@ -1650,7 +1697,9 @@ fn main() {
             None => eprintln!("vergence-hw: no process {n:?}"),
         }
     }
-    if let Err(e) = vergence_widgets::run(hw, (980, 720)) {
+    // Wide enough for eight two-thread cores in one row of tiles (eight
+    // tiles of 111 and their gaps, 958, and the page margins, 82).
+    if let Err(e) = vergence_widgets::run(hw, (1048, 720)) {
         eprintln!("vergence-hw: {e}");
         std::process::exit(1);
     }

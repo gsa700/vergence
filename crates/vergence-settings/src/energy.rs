@@ -173,12 +173,36 @@ impl App {
                     &detail,
                     field(&self.sleep_cmd, Message::SleepCommand).placeholder("Vergence does it").on_submit(Message::SleepCommandSubmit).width(Length::Fixed(260.0)).name("Sleep command"),
                 )]),
-                self.group(None, vec![setting("Apps", "Apps cannot yet ask to keep the screens on while they play or present; that comes with the session bus.", space())]),
+                self.holds_group(),
                 self.status_line(),
                 ]);
                 groups
             },
         )
+    }
+
+    /// What keeps the screens on or the machine awake now (the bus's `holds`,
+    /// followed live): each app and why, or what apps may keep awake.
+    fn holds_group(&self) -> Element<Message> {
+        if self.holds.is_empty() {
+            return self.group(
+                Some("Kept awake by apps"),
+                vec![setting(
+                    "Nothing now",
+                    "An app playing a video where it can be seen keeps the screens on; one playing sound keeps the machine awake, and the screens still go off. Never past a lock or sleep you ask for.",
+                    space(),
+                )],
+            );
+        }
+        let lines = self
+            .holds
+            .iter()
+            .map(|h| {
+                let what = if h.screens { "Keeping the screens on" } else { "Keeping the machine awake" };
+                setting(&h.app, &format!("{what}: {}.", h.why), space())
+            })
+            .collect();
+        self.group(Some("Kept awake by apps"), lines)
     }
 
     /// This page's messages, as main.rs's handle routes them here.

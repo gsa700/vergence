@@ -138,6 +138,12 @@ impl App {
                 }
                 match e {
                     Event::State(s) => {
+                        // An adapter came or went (a USB dongle pulled or put back): the
+                        // radio under the switch is read again, or it would go on saying
+                        // "On" for a radio that is not there.
+                        if adapters_changed(&self.bt.state, &s) {
+                            self.bluetooth_read();
+                        }
                         self.bt.state = s;
                         self.bt.problem = None;
                         // Looking again once the radio is back on.
@@ -266,7 +272,8 @@ impl App {
             items.push(self.group(Some(&format!("Pair {name}")), rows));
         }
         if !b.said.is_empty() {
-            items.push(label(b.said.clone()).size(12.0));
+            // A pairing that failed says why in BlueZ's words, which can be long.
+            items.push(label(b.said.clone()).size(12.0).wrap().width(Length::FILL));
         }
         let small = |text: &str, m: BluetoothMsg, name: String| -> Element<Message> {
             button(label(text).size(12.0)).padding(Padding::hv(4.0, 12.0)).on_press(Message::Bluetooth(m)).name(&name)
@@ -324,6 +331,12 @@ impl App {
         }
         self.page_layout("Bluetooth", about, items)
     }
+}
+
+/// Whether `now` has other adapters than `before` (by path).
+fn adapters_changed(before: &State, now: &State) -> bool {
+    let paths = |s: &State| s.adapters.iter().map(|a| a.path.clone()).collect::<Vec<_>>();
+    paths(before) != paths(now)
 }
 
 /// The line under the switch: how the radio is, beside what was asked of it.
@@ -438,6 +451,25 @@ mod tests {
     use super::*;
     use vergence_bluetooth::Kind;
     use vergence_dm::bluetooth::Radio;
+
+    #[test]
+    fn a_dongle_pulled_or_put_back_changes_the_adapters() {
+        let with = |paths: &[&str]| State {
+            adapters: paths
+                .iter()
+                .map(|p| vergence_bluetooth::Adapter { path: p.to_string(), ..Default::default() })
+                .collect(),
+            devices: Vec::new(),
+        };
+        let one = with(&["/org/bluez/hci0"]);
+        let mut scanning = with(&["/org/bluez/hci0"]);
+        scanning.adapters[0].discovering = true;
+        assert!(adapters_changed(&one, &with(&[])), "pulled");
+        assert!(adapters_changed(&with(&[]), &with(&["/org/bluez/hci1"])), "put back");
+        assert!(adapters_changed(&one, &with(&["/org/bluez/hci1"])), "another in its place");
+        assert!(!adapters_changed(&one, &scanning), "the same adapter, only looking");
+        assert!(!adapters_changed(&with(&[]), &with(&[])));
+    }
 
     #[test]
     fn the_words_under_the_switch() {

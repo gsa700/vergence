@@ -350,7 +350,11 @@ pub fn is_prose_in(lang: LangId, kind: Option<Kind>) -> bool {
 /// (its plain words are code, not prose).
 pub(crate) fn fill_source(out: &mut Vec<Span>, first: usize, start: usize, end: usize) {
     let tail: Vec<Span> = out.drain(first..).collect();
-    let mut at = start;
+    // A span the inner language began can have been merged into the one
+    // before `first` (`push` joins neighbors of a kind: PHP's `<?php` and an
+    // attribute `#[` right after it, both Meta), so it is not in the tail:
+    // fill from where that one ends, not over it.
+    let mut at = start.max(out.last().map_or(0, |s| s.end));
     for s in tail {
         if s.start > at {
             push(out, at, s.start.min(end), Kind::Source);

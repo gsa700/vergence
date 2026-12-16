@@ -49,6 +49,11 @@ impl App {
     pub(crate) fn page_named(&self, name: &str) -> Option<Page> {
         let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
         let want = key(name);
+        // A page's name before it was renamed: still found (a kept place,
+        // a script's --page).
+        if want == "screenshots" {
+            return Some(Page::Screenshots);
+        }
         self.page_groups().into_iter().flat_map(|(_, rows)| rows).find(|(n, ..)| key(n) == want).map(|(_, p, ..)| p)
     }
 
@@ -80,10 +85,10 @@ impl App {
                 ("Wallpaper".into(), Page::Wallpaper(self.primary_index()), Icon::Wallpaper, "wallpaper picture pictures background image photo fit color primary main screen"),
             ]),
             ("Desktop", vec![
-                ("Windows".into(), Page::Windows, Icon::Windows, "window title bar buttons controls minimize maximize close snap snapping alt tab keys x11"),
+                ("Windows".into(), Page::Windows, Icon::Windows, "window title bar buttons controls minimize maximize close snap snapping alt tab keys x11 wayland other desktops xwayland"),
                 ("Dock".into(), Page::Dock, Icon::Dock, "dock shelf pin hide opacity gap size bigger smaller edge desktop icons super d"),
                 ("Notifications".into(), Page::Notifications, Icon::Notifications, "notifications cards alerts do not disturb quiet corner banner"),
-                ("Screenshots".into(), Page::Screenshots, Icon::Screenshot, "screenshot screenshots screen shot capture picture print screen folder thumbnail clipboard super shift 3 4 5 portal programs allowed"),
+                ("Screen Capture".into(), Page::Screenshots, Icon::Screenshot, "screenshot screenshots screen shot capture picture print screen folder thumbnail clipboard super shift 3 4 5 portal programs allowed recording record video movie hevc h.264 vp9 format"),
                 ("Apps".into(), Page::Apps, Icon::Apps, "apps applications title bar light dark firefox per app own settings"),
                 ("Default apps".into(), Page::DefaultApps, Icon::Apps, "default apps applications open with browser mail text pictures pdf music video folders file types"),
             ]),
@@ -101,6 +106,7 @@ impl App {
             ("Privacy", vec![
                 ("Agents".into(), Page::Agents, Icon::Lock, "agents agent assistant ai claude automation permission allow take back grants privacy mcp"),
                 ("Remote".into(), Page::Remote, Icon::Network, "remote vergence remote ssh viewer kvm desktop sharing access another computer"),
+                ("Recent Files".into(), Page::RecentFiles, Icon::Lock, "recent files history remember opened saved clear privacy shared computer"),
             ]),
             ("System", vec![
                 ("Energy".into(), Page::Energy, Icon::Energy, "energy power sleep screens off idle"),
@@ -160,7 +166,7 @@ impl App {
                     .align(Align::Center)
                     .width(Length::FILL),
             )
-            .look(if selected { ButtonLook::Chosen } else { ButtonLook::Plain })
+            .look(if selected { ButtonLook::Selected } else { ButtonLook::Plain })
             .padding(Padding { top: 4.0, bottom: 4.0, left: if child { 22.0 } else { 8.0 }, right: 10.0 })
             .on_press(Message::Go(page))
             .width(Length::FILL)

@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><title>bench</title><pre id="o">running</pre>
+<script>
+// For live-navi-jit: plain JavaScript work, timed; the
+// result goes in the title ("BENCH total fib num obj sort json regex").
+function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+function t(f) { var a = performance.now(); f(); return Math.round(performance.now() - a); }
+function run() {
+  var r = {};
+  r.fib = t(function () { fib(30); });
+  r.num = t(function () { var s = 0; for (var i = 0; i < 2e7; i++) s += Math.sqrt(i) * 0.5; window.__s = s; });
+  r.obj = t(function () { var a = []; for (var i = 0; i < 1e6; i++) a.push({ x: i, y: i * 2, z: "k" + (i & 255) }); window.__a = a.length; });
+  r.sort = t(function () { var a = []; for (var i = 0; i < 3e5; i++) a.push((i * 7919) % 100003); a.sort(function (p, q) { return p - q; }); });
+  r.json = t(function () { var o = []; for (var i = 0; i < 1e5; i++) o.push({ id: i, name: "item" + i, tags: ["a", "b", i] }); JSON.parse(JSON.stringify(o)); });
+  r.regex = t(function () { var s = ""; for (var i = 0; i < 2e4; i++) s += "word" + i + " foo@bar.com 12-34 "; var m = s.match(/[a-z]+@[a-z]+\.com/g); window.__m = m.length; });
+  return r;
+}
+setTimeout(function () {
+  var best = null;
+  for (var k = 0; k < 3; k++) {
+    var r = run(); var tot = 0; for (var x in r) tot += r[x]; r.total = tot;
+    if (!best || r.total < best.total) best = r;
+  }
+  var line = "BENCH " + [best.total, best.fib, best.num, best.obj, best.sort, best.json, best.regex].join(" ");
+  document.getElementById("o").textContent = line; document.title = line;
+}, 300);
+</script>

@@ -87,6 +87,9 @@
 //! Version 23: a program is told when a view's new page has drawn its first
 //! frame (till then the view shows the page before it); and a trail is
 //! resumed at any of its pages, the pages that led there behind it for Back.
+//! Version 25 (screen hold milestone 1): a program is told when a view's
+//! page starts or stops playing a video that is watched, or sound that is
+//! heard (`WebEvent::Media`), to keep the screens or the machine awake.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -99,8 +102,11 @@ use std::time::{Duration, Instant};
 use crate::sock;
 use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 
+/// The most characters of selected text a right click's menu is told.
+pub const SELECTED_MAX: usize = 1000;
+
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 23;
+pub const VERSION: u32 = 25;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -893,6 +899,9 @@ pub enum WebEvent {
         /// the page's own, or an older service).
         frame: String,
         frame_title: String,
+        /// The text selected where the click was, cut to [`SELECTED_MAX`]
+        /// characters (version 24; empty: none, or an older service).
+        selected: String,
     },
     /// A select list opened at that rectangle of the view: the program shows
     /// its lines as its own menu and answers `Choose`.
@@ -1059,6 +1068,17 @@ pub enum WebEvent {
     /// (version 23): what the view shows is this page from now on, no longer
     /// the one before it.
     Painted { view: u32 },
+    /// A trackpad's pinch on its page (version 24): the server tells it to
+    /// the page's region, whose engine takes no pinch, so the program has it
+    /// to zoom with. `x`, `y`: its center in the view's points; `scale`: the
+    /// fingers' spread against the start (as [`crate::window::WinEvent::Gesture`]).
+    Pinch { view: u32, x: f64, y: f64, scale: f64, phase: crate::window::GesturePhase },
+    /// What the page plays changed (version 25), in any of its frames: a
+    /// video that is watched (playing with its sound on, big enough to be
+    /// the thing looked at: a muted loop behind a page's heading is not), and
+    /// sound that is heard (playing and not muted; [`WebEvent::Playing`]'s
+    /// `audio` counts a muted video too).
+    Media { view: u32, video: bool, sound: bool },
 }
 
 impl WebEvent {
@@ -1078,6 +1098,8 @@ impl WebEvent {
             | WebEvent::SavedState { .. }
             | WebEvent::Picture { .. } => 22,
             WebEvent::Painted { .. } => 23,
+            WebEvent::Pinch { .. } => 24,
+            WebEvent::Media { .. } => 25,
             _ => OLDEST,
         }
     }
@@ -1241,6 +1263,8 @@ mod op {
     pub const SAVED_STATE: u16 = 147;
     pub const PICTURE: u16 = 148;
     pub const PAINTED: u16 = 149;
+    pub const PINCH: u16 = 150;
+    pub const MEDIA: u16 = 151;
 }
 
 impl WebRequest {
@@ -1655,11 +1679,24 @@ impl WebEvent {
                 e
             }
             WebEvent::CloseRequested { view } => view_only(op::CLOSE_REQUESTED, *view),
-            WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title } => {
+            WebEvent::ContextMenu {
+                view,
+                x,
+                y,
+                link,
+                image,
+                media,
+                editable,
+                selection,
+                frame,
+                frame_title,
+                selected,
+            } => {
                 let mut e = Encoder::frame(op::CONTEXT_MENU);
                 e.u32(*view).f64(*x).f64(*y).str(link).str(image).str(media).bool(*editable).bool(*selection);
-                // Version 18's frame at the end (an older program stops before it).
-                e.str(frame).str(frame_title);
+                // Version 18's frame, then version 24's selected text, at the
+                // end (an older program stops before them).
+                e.str(frame).str(frame_title).str(selected);
                 e
             }
             WebEvent::SelectList { view, x, y, width, height, items } => {
@@ -1804,6 +1841,23 @@ impl WebEvent {
             }
             WebEvent::KeysIn { view } => view_only(op::KEYS_IN, *view),
             WebEvent::Painted { view } => view_only(op::PAINTED, *view),
+            WebEvent::Media { view, video, sound } => {
+                let mut e = Encoder::frame(op::MEDIA);
+                e.u32(*view).bool(*video).bool(*sound);
+                e
+            }
+            WebEvent::Pinch { view, x, y, scale, phase } => {
+                use crate::window::GesturePhase as P;
+                let phase = match phase {
+                    P::Begin => 0,
+                    P::Update => 1,
+                    P::End => 2,
+                    P::Cancel => 3,
+                };
+                let mut e = Encoder::frame(op::PINCH);
+                e.u32(*view).f64(*x).f64(*y).f64(*scale).u8(phase);
+                e
+            }
             WebEvent::OverMemory { view } => view_only(op::OVER_MEMORY, *view),
             WebEvent::SavedState { view, part, more } => {
                 let mut e = Encoder::frame(op::SAVED_STATE);
@@ -1935,6 +1989,7 @@ impl WebEvent {
                 selection: d.bool()?,
                 frame: if d.at_end() { String::new() } else { d.str()? },
                 frame_title: if d.at_end() { String::new() } else { d.str()? },
+                selected: if d.at_end() { String::new() } else { d.str()? },
             },
             op::SELECT_LIST => {
                 let (view, x, y) = (d.u32()?, finite(d.f64()?, "x")?, finite(d.f64()?, "y")?);
@@ -2184,7 +2239,24 @@ impl WebEvent {
             },
             op::KEYS_IN => WebEvent::KeysIn { view: d.u32()? },
             op::PAINTED => WebEvent::Painted { view: d.u32()? },
+            op::PINCH => {
+                use crate::window::GesturePhase as P;
+                let view = d.u32()?;
+                let (x, y, scale) = (d.f64()?, d.f64()?, d.f64()?);
+                if !(x.is_finite() && y.is_finite() && scale.is_finite()) {
+                    return Err(WireError::BadValue("pinch"));
+                }
+                let phase = match d.u8()? {
+                    0 => P::Begin,
+                    1 => P::Update,
+                    2 => P::End,
+                    3 => P::Cancel,
+                    _ => return Err(WireError::BadValue("pinch phase")),
+                };
+                WebEvent::Pinch { view, x, y, scale, phase }
+            }
             op::OVER_MEMORY => WebEvent::OverMemory { view: d.u32()? },
+            op::MEDIA => WebEvent::Media { view: d.u32()?, video: d.bool()?, sound: d.bool()? },
             op::SAVED_STATE => WebEvent::SavedState { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
             op::PICTURE => WebEvent::Picture { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
             op::MEMORY => WebEvent::Memory { used: d.u64()?, budget: d.u64()?, short: d.bool()?, pages: d.u32()? },
@@ -2272,7 +2344,9 @@ impl WebEvent {
             | WebEvent::OverMemory { view }
             | WebEvent::SavedState { view, .. }
             | WebEvent::Picture { view, .. }
-            | WebEvent::Painted { view } => Some(*view),
+            | WebEvent::Painted { view }
+            | WebEvent::Pinch { view, .. }
+            | WebEvent::Media { view, .. } => Some(*view),
             WebEvent::Opened { view }
             | WebEvent::Refused { view, .. }
             | WebEvent::Title { view, .. }
@@ -2617,6 +2691,7 @@ mod tests {
                 selection: true,
                 frame: "https://mail.example/body".into(),
                 frame_title: "A message".into(),
+                selected: "example.org".into(),
             },
             WebEvent::SelectList {
                 view: 1,
@@ -2788,6 +2863,9 @@ mod tests {
             },
             WebEvent::HistoryCleared,
             WebEvent::KeysIn { view: 1 },
+            WebEvent::Pinch { view: 1, x: 300.5, y: 200.0, scale: 1.25, phase: crate::window::GesturePhase::Update },
+            WebEvent::Media { view: 1, video: true, sound: true },
+            WebEvent::Media { view: 1, video: false, sound: true },
             WebEvent::OverMemory { view: 1 },
             WebEvent::SavedState { view: 1, part: vec![9; 70], more: true },
             WebEvent::Picture { view: 1, part: vec![0x89, b'P', b'N', b'G'], more: false },

@@ -274,6 +274,28 @@ impl Bookmarks {
     /// Everything in order, each folder before what is in it: the fixed
     /// folders first, then what they hold, as a list a program rebuilds the
     /// tree from.
+    /// The sites of the Toolbar folder's bookmarks (and its folders'), each
+    /// once, at most `max`: their addresses looked up ahead of a visit.
+    pub fn toolbar_hosts(&self, max: usize) -> Vec<String> {
+        let mut hosts: Vec<String> = Vec::new();
+        let mut stack = vec![TOOLBAR];
+        while let Some(id) = stack.pop() {
+            let Some(item) = self.items.get(&id) else { continue };
+            if item.folder {
+                stack.extend(item.children.iter().rev());
+                continue;
+            }
+            let host = crate::protection::host_of(&item.uri);
+            if !host.is_empty() && !hosts.contains(&host) {
+                hosts.push(host);
+                if hosts.len() == max {
+                    break;
+                }
+            }
+        }
+        hosts
+    }
+
     pub fn in_order(&self) -> Vec<&Item> {
         let mut out = Vec::with_capacity(self.items.len());
         let mut stack = vec![OTHER, TOOLBAR];
@@ -570,6 +592,20 @@ mod tests {
 
     fn names(b: &Bookmarks, folder: u64) -> Vec<String> {
         b.get(folder).unwrap().children.iter().map(|c| b.get(*c).unwrap().name.clone()).collect()
+    }
+
+    #[test]
+    fn the_toolbar_s_sites_once_each_and_no_more_than_asked() {
+        let mut b = Bookmarks::default();
+        b.add(Some(TOOLBAR), "A", "https://a.example/x", 1).unwrap();
+        let f = b.new_folder(TOOLBAR, "News", 2).unwrap();
+        b.add(Some(f), "B", "https://B.example:8443/", 3).unwrap();
+        b.add(Some(f), "A again", "https://a.example/y", 4).unwrap();
+        b.add(Some(TOOLBAR), "C", "http://c.example/", 5).unwrap();
+        b.add(Some(TOOLBAR), "A file", "file:///home/x.html", 6).unwrap();
+        b.add(Some(OTHER), "Not on the toolbar", "https://d.example/", 7).unwrap();
+        assert_eq!(b.toolbar_hosts(20), ["a.example", "b.example", "c.example"]);
+        assert_eq!(b.toolbar_hosts(2), ["a.example", "b.example"]);
     }
 
     #[test]

@@ -17,12 +17,12 @@ pub mod proto;
 
 /// The host's socket for Vergence Remote, beside the session's bus: the
 /// server listens on it, `vergence-remote` connects to it.
-pub fn socket_for(runtime: &std::path::Path, display: &str) -> std::path::PathBuf {
-    runtime.join(format!("vergence-remote-{display}"))
+pub fn socket_for(runtime: &std::path::Path, session: &str) -> std::path::PathBuf {
+    runtime.join(format!("vergence-remote-{session}"))
 }
 
 /// The running session's remote socket, for `vergence-remote` run over SSH
-/// (where neither WAYLAND_DISPLAY nor, often, XDG_RUNTIME_DIR is set): in
+/// (where neither VERGENCE_BUS nor, often, XDG_RUNTIME_DIR is set): in
 /// `$XDG_RUNTIME_DIR`, or the usual runtime folders for this user, the
 /// `vergence-remote-*` sockets something answers on. More than one (two
 /// sessions) is an error the person sees.

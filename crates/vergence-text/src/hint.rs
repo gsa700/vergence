@@ -13,12 +13,17 @@
 //!   number of pixels: the tops of the lowercase letters land on a pixel
 //!   edge. FreeType's light hinting does this through its blue zones;
 //!   horizontal scale and advances are left alone, so nothing reflows.
-//! - **Stem darkening** ([`darkening`], [`dilate`]): strokes widened a
-//!   fraction of a pixel, most at the smallest sizes and none from
-//!   [`SMALL_EM`] up, as FreeType's stem darkening and macOS's font
-//!   smoothing do, so small text keeps its color instead of going gray.
+//! - **Stem darkening** ([`darkening_at`], [`dilate`]): strokes widened a
+//!   fraction of a pixel, most at the smallest sizes, as FreeType's stem
+//!   darkening and macOS's font smoothing do, so small text keeps its
+//!   color instead of going gray. It follows the size in points, not in
+//!   pixels: at scale 2 a letter gets twice the pixels of widening it gets
+//!   at scale 1, so it has the same weight on every screen (by pixels alone,
+//!   13-point text at scale 2, 26 pixels to the em, got none, and every
+//!   size of text at scale 2 was lighter than at scale 1).
 //!
-//! `VERGENCE_TEXT_DARKEN=<pixels at 12 px or less>` overrides the amount
+//! The amount follows the desktop's text weight ([`crate::weight`]).
+//! `VERGENCE_TEXT_DARKEN=<pixels at 12 px or less>` overrides it
 //! (0 turns it off; read once per process), for setting it by eye.
 
 use std::sync::OnceLock;
@@ -27,8 +32,8 @@ use std::sync::OnceLock;
 pub const SMALL_EM: f32 = 24.0;
 /// The most the vertical scale is changed for the x-height.
 pub const MAX_NUDGE: f32 = 0.08;
-/// The widening at 12 pixels to the em or less, in pixels, unless
-/// VERGENCE_TEXT_DARKEN says.
+/// The widening at 12 pixels to the em or less, in pixels, at the Standard
+/// text weight (weight.rs), unless VERGENCE_TEXT_DARKEN says.
 pub const DARKEN: f32 = 0.3;
 
 /// The vertical scale that puts an x-height of `x_height_px` pixels (at an
@@ -42,18 +47,28 @@ pub fn x_height_scale(x_height_px: f32, em_px: f32) -> f32 {
     if (k - 1.0).abs() <= MAX_NUDGE { k } else { 1.0 }
 }
 
-/// How far, in pixels, strokes are widened at an em of `em_px` pixels: the
-/// full amount at 12 or less, nothing from SMALL_EM up, straight between.
+/// How far, in pixels, strokes are widened at an em of `em_px` pixels on a
+/// screen at `scale`: what a letter of the same size in points gets at
+/// scale 1, in this screen's pixels (at most one pixel, what [`dilate`]
+/// can add).
+pub fn darkening_at(em_px: f32, scale: f32) -> f32 {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    (scale * darkening(em_px / scale)).min(1.0)
+}
+
+/// How far, in pixels, strokes are widened at an em of `em_px` pixels at
+/// scale 1: the full amount at 12 or less, nothing from SMALL_EM up,
+/// straight between.
 pub fn darkening(em_px: f32) -> f32 {
-    static AMOUNT: OnceLock<f32> = OnceLock::new();
-    let full = *AMOUNT.get_or_init(|| {
+    static AMOUNT: OnceLock<Option<f32>> = OnceLock::new();
+    let set = *AMOUNT.get_or_init(|| {
         std::env::var("VERGENCE_TEXT_DARKEN")
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite())
-            .map_or(DARKEN, |v| v.clamp(0.0, 1.0))
+            .map(|v| v.clamp(0.0, 1.0))
     });
-    darkening_of(full, em_px)
+    darkening_of(set.unwrap_or_else(|| crate::weight::now().darken()), em_px)
 }
 
 fn darkening_of(full: f32, em_px: f32) -> f32 {
@@ -88,6 +103,23 @@ pub fn dilate(alpha: &[u8], width: usize, d: f32) -> (Vec<u8>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_weight_at_every_scale() {
+        // Scale 1 is as it was.
+        for em in [8.0, 12.0, 13.0, 18.0, 30.0] {
+            assert_eq!(darkening_at(em, 1.0), darkening(em), "{em}");
+        }
+        // 13 points at scale 2: twice the pixels of scale 1's, where by
+        // pixels alone (26 to the em) it got none.
+        assert_eq!(darkening(26.0), 0.0);
+        assert!((darkening_at(26.0, 2.0) - 2.0 * darkening(13.0)).abs() < 1e-6);
+        assert!((darkening_at(19.5, 1.5) - 1.5 * darkening(13.0)).abs() < 1e-6);
+        // Never more than dilate can add; a scale that makes no sense is 1.
+        assert!(darkening_at(10.0, 8.0) <= 1.0);
+        assert_eq!(darkening_at(13.0, 0.0), darkening(13.0));
+        assert_eq!(darkening_at(13.0, f32::NAN), darkening(13.0));
+    }
 
     #[test]
     fn the_x_height_lands_on_a_pixel_at_small_sizes() {

@@ -141,8 +141,8 @@ pub(crate) struct MeaningKey {
 }
 
 /// A pane's part of the key: id, output count, grid (cols, rows, cursor x,
-/// y, shown) and states.
-type PaneSig = (u64, u64, (usize, usize, usize, usize, bool), Vec<String>);
+/// y, shown), how far back its view is (the pane's "scroll:N%") and states.
+type PaneSig = (u64, u64, (usize, usize, usize, usize, bool), usize, Vec<String>);
 
 impl Terminal {
     pub(crate) fn meaning_key(&self) -> MeaningKey {
@@ -157,14 +157,15 @@ impl Terminal {
                         .panes
                         .iter()
                         .map(|(p, s)| {
-                            let (out, grid) = {
+                            let (out, grid, back) = {
                                 let sc = lock(&s.screen);
                                 (
                                     sc.output,
                                     (sc.grid.cols, sc.grid.rows, sc.grid.cx, sc.grid.cy, sc.grid.cursor_visible),
+                                    sc.scroll,
                                 )
                             };
-                            (*p, out, grid, s.state_recent().states())
+                            (*p, out, grid, back, s.state_recent().states())
                         })
                         .collect();
                     (t.id, t.label(), t.active, panes)
@@ -230,6 +231,11 @@ impl Terminal {
                     (g.text(), (g.pushed, g.scrollback.len(), g.cols), (g.cx, g.cy, g.cursor_visible))
                 };
                 let area = areas.get(pane).copied().unwrap_or(vergence_scene::Rect::new(0.0, 0.0, 0.0, 0.0));
+                // Where the view is in the scrollback, for a screen reader (the
+                // toolkit's views say it the same way).
+                if let Some(bar) = lock(&session.screen).scrollbar(area) {
+                    states.push(bar.state_word());
+                }
                 let id = pane_node(tab.id, *pane);
                 nodes.push(MeaningNode {
                     x: area.x,

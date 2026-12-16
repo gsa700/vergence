@@ -57,3 +57,25 @@ fn every_highlighter_survives_damage() {
         }
     }
 }
+
+/// What the long run found (tools/fuzz-long.sh, 20,000 tries): inside an
+/// HTML comment, `<?php` followed at once by an attribute `#[`: the two Meta
+/// spans merged, and the PHP code's Source was filled over the merged one.
+/// These three lines in a row, the state carried, as the run had them.
+#[test]
+fn what_fuzzing_found_stays_fixed() {
+    let lines = [
+        "`(0x\\r@if b\"\"\"rb+*/class r>\"/*9.(<!--@+{{0x'''<+[.:Z{{//@",
+        "\u{feff}@//($class })",
+        "é<?php#[🙂9<!--bNone&>\u{feff} _&/*{9//:aNone\"\"\".",
+    ];
+    for i in 0..languages().len() {
+        let mut state = State::default();
+        for line in lines {
+            let spans = highlight(LangId(i as u16), &mut state, line);
+            for w in spans.windows(2) {
+                assert!(w[0].end <= w[1].start, "{}: {line:?}: {spans:?}", languages()[i].name);
+            }
+        }
+    }
+}

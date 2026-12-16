@@ -36,6 +36,9 @@ pub struct OutputRegion {
 pub struct Server {
     pub start_time: std::time::Instant,
     pub socket_name: OsString,
+    /// The session's own name (`1`, `2`, ...: bus.rs), which names its bus,
+    /// remote and D-Bus sockets; apart from the Wayland socket's name.
+    pub session_name: String,
     pub display_handle: DisplayHandle,
 
     pub space: Space<Win>,
@@ -53,6 +56,10 @@ pub struct Server {
     pub viewporter_state: smithay::wayland::viewporter::ViewporterState,
     pub fractional_scale_manager_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
     pub cursor_shape_manager_state: smithay::wayland::cursor_shape::CursorShapeManagerState,
+    /// A trackpad's pinch and hold for outside apps (zwp-pointer-gestures-v1; gestures.rs).
+    pub pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState,
+    /// The gesture under way (gestures.rs).
+    pub gestures: crate::gestures::Gestures,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     /// Xwayland's window manager, once Xwayland is ready.
     pub xwm: Option<smithay::xwayland::X11Wm>,
@@ -166,6 +173,10 @@ pub struct Server {
     /// The session bus (bus.rs).
     pub bus: crate::bus::Bus,
     pub remote: crate::remote::Remotes,
+    /// A screen recording, while one runs (recording.rs).
+    pub recording: crate::recording::Recording,
+    /// Programs sharing a screen through the portal (screencast.rs).
+    pub casts: crate::screencast::Casts,
     /// The D-Bus edge (dbus.rs).
     pub dbus: crate::dbus::DBus,
     /// MPRIS players on the session bus, and the one Now Playing (nowplaying.rs).
@@ -228,10 +239,15 @@ pub struct Server {
     pub drives: crate::drives::Drives,
     /// The "no network cable" notification while it is shown (network.rs).
     pub network_note: Option<u32>,
+    /// The "Wayland applications are off" notification while it is shown
+    /// (shelf.rs `start_entry`): a program of another desktop asked for.
+    pub wayland_off_note: Option<u32>,
     /// Every GPU on the seat as probed at start (gpus.rs; `vctl gpus`).
     pub gpus: Vec<crate::gpus::GpuInfo>,
     /// The idle clock, screens off and sleep (energy.rs).
     pub energy: crate::energy::Energy,
+    /// What the person waits for: input to the VBlank that showed its answer (latency.rs).
+    pub latency: crate::latency::Latency,
     /// The battery running out: its cards and what is done (low_battery.rs).
     pub low_battery: crate::low_battery::LowBattery,
     pub popups: PopupManager,
@@ -288,6 +304,8 @@ impl Server {
         // Apps name the pointer shape they want (wp-cursor-shape-v1); the server draws it
         // from the theme at each monitor's scale, so it is the same size everywhere.
         let cursor_shape_manager_state = smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
+        // A trackpad's pinch and hold for outside apps, as other desktops give them (gestures.rs).
+        let pointer_gestures_state = smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         // X11 apps: Xwayland ties its X windows to Wayland surfaces with xwayland-shell-v1.
         let xwayland_shell_state = smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(&dh);
         // Title bars by the server for apps that ask (decor.rs).
@@ -322,8 +340,10 @@ impl Server {
         // Outputs become views of a part of the Space and can be rendered via Space::render_output.
         let space = Space::default();
 
-        // Setup a wayland socket that will be used to accept clients
-        let socket_name = Self::init_wayland_listener(display, event_loop);
+        // The Wayland layer's socket, for programs of other desktops, when
+        // the settings leave it on ([wayland] enabled): our own programs need
+        // none. Empty when off.
+        let socket_name = Self::init_wayland(display, event_loop);
 
         // Get the loop signal, used to stop the event loop
         let loop_signal = event_loop.get_signal();
@@ -335,6 +355,7 @@ impl Server {
             space,
             loop_signal,
             socket_name,
+            session_name: String::new(),
 
             compositor_state,
             xdg_shell_state,
@@ -346,6 +367,8 @@ impl Server {
             viewporter_state,
             fractional_scale_manager_state,
             cursor_shape_manager_state,
+            pointer_gestures_state,
+            gestures: Default::default(),
             xwayland_shell_state,
             xwm: None,
             xdisplay: None,
@@ -400,6 +423,8 @@ impl Server {
             control_owned: false,
             bus: Default::default(),
             remote: Default::default(),
+            recording: Default::default(),
+            casts: Default::default(),
             dbus: Default::default(),
             nowplaying: Default::default(),
             brightness: Default::default(),
@@ -429,9 +454,11 @@ impl Server {
             inputs: Default::default(),
             drives: Default::default(),
             network_note: None,
+            wayland_off_note: None,
             gpus: Vec::new(),
             touch: Default::default(),
             energy: crate::energy::Energy::new(),
+            latency: Default::default(),
             low_battery: Default::default(),
             popups,
             seat,
@@ -447,16 +474,29 @@ impl Server {
         }
     }
 
-    fn init_wayland_listener(display: Display<Server>, event_loop: &mut EventLoop<Self>) -> OsString {
-        // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
-        let listening_socket = ListeningSocketSource::new_auto().unwrap();
-
-        // Get the name of the listening socket.
-        // Clients will connect to this socket.
-        let socket_name = listening_socket.socket_name().to_os_string();
-
+    fn init_wayland(display: Display<Server>, event_loop: &mut EventLoop<'static, Self>) -> OsString {
         let loop_handle = event_loop.handle();
+        let socket_name = if wayland_wanted() {
+            Self::open_wayland_socket(&loop_handle).unwrap_or_default()
+        } else {
+            OsString::new()
+        };
+        Self::init_display(display, &loop_handle);
+        socket_name
+    }
 
+    /// The Wayland socket, the next free `wayland-N`: programs of other
+    /// desktops connect there. None if it could not be made.
+    fn open_wayland_socket(loop_handle: &smithay::reexports::calloop::LoopHandle<'static, Server>) -> Option<OsString> {
+        let listening_socket = match ListeningSocketSource::new_auto() {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!("Wayland: no socket: {e}");
+                return None;
+            }
+        };
+        let socket_name = listening_socket.socket_name().to_os_string();
+        tracing::info!("Wayland: on, {}", socket_name.to_string_lossy());
         loop_handle
             .insert_marked(listening_socket, move |client_stream, _, state| {
                 // Inside the callback, you should insert the client into the display.
@@ -470,8 +510,12 @@ impl Server {
                     .unwrap();
             })
             .expect("Failed to init the wayland event source.");
+        Some(socket_name)
+    }
 
-        // You also need to add the display itself to the event loop, so that client events will be processed by wayland-server.
+    /// The Wayland display's own events, Wayland socket or not: Xwayland
+    /// is a client of it through a socket of its own.
+    fn init_display(display: Display<Server>, loop_handle: &smithay::reexports::calloop::LoopHandle<'static, Server>) {
         loop_handle
             .insert_marked(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
                 // Safety: we don't drop the display
@@ -481,29 +525,62 @@ impl Server {
                 Ok(PostAction::Continue)
             })
             .unwrap();
-
-        socket_name
     }
 }
 
 /// desktop.toml's `[x11] enabled`: whether X11 applications are to run (through
-/// Xwayland). Off unless it says true.
+/// Xwayland). Off unless it says true, and never while the Wayland layer is
+/// off (Xwayland is part of it).
 pub fn x11_wanted() -> bool {
     let text = vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref());
+    switch_in(&text, "x11", false) && switch_in(&text, "wayland", true)
+}
+
+/// desktop.toml's `[wayland] enabled`: whether the Wayland layer is on, for
+/// programs of other desktops (Settings > Windows). On unless it says false.
+pub fn wayland_wanted() -> bool {
+    let text = vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref());
+    switch_in(&text, "wayland", true)
+}
+
+/// `[<table>] enabled` in desktop.toml's text, else `default`.
+pub fn switch_in(text: &str, table: &str, default: bool) -> bool {
     text.parse::<toml::Table>()
         .ok()
-        .and_then(|t| t.get("x11").and_then(|x| x.get("enabled")).and_then(|v| v.as_bool()))
-        .unwrap_or(false)
+        .and_then(|t| t.get(table).and_then(|x| x.get("enabled")).and_then(|v| v.as_bool()))
+        .unwrap_or(default)
 }
 
 impl Server {
     /// The settings changed: Xwayland is started if X11 applications are now
     /// wanted and it has not been (turning it off waits for the next session).
     pub fn x11_follow(&mut self) {
+        self.wayland_follow();
         if !self.xwayland_started && x11_wanted() {
             tracing::info!("Xwayland: turned on in the settings");
             self.xwayland_started = true;
             self.start_xwayland(|| ());
+        }
+    }
+
+    /// The settings changed: the Wayland socket opens at once if the layer is
+    /// now wanted, for programs started from then on (turning it off waits
+    /// for the next session: programs already on it would lose their
+    /// windows).
+    pub fn wayland_follow(&mut self) {
+        if !self.socket_name.is_empty() || !wayland_wanted() || crate::greeter() {
+            return;
+        }
+        if let Some(name) = Self::open_wayland_socket(&self.loop_handle) {
+            // SAFETY: as DISPLAY for X11 (start_xwayland): what is started
+            // after this reads it.
+            unsafe { std::env::set_var("WAYLAND_DISPLAY", &name) };
+            tracing::info!("Wayland: turned on in the settings");
+            self.socket_name = name;
+            // Its "turn them on" card has been answered.
+            if let Some(id) = self.wayland_off_note.take() {
+                self.notify_close(crate::notify::Origin::Server, id);
+            }
         }
     }
 

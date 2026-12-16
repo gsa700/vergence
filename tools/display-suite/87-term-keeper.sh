@@ -7,7 +7,7 @@
 scenario() {
     screen="1920x1080 531x299@60"
     headless "$screen" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     state=$home/.local/state/vergence/terminal-windows
     rm -f "$state" "$OUT"/pid-*.txt "$OUT/tick.txt"
     # A stand-in for the session launcher (tools/vergence-session): its pid is
@@ -50,6 +50,8 @@ scenario() {
     say "vgpid two"
     say "vgtick"
     sock=$(dirname "$VCTL_SOCKET")/vergence-term-keeper-$session.sock
+    # The keeper starts beside the terminal, in its own time under load.
+    i=0; while [ ! -S "$sock" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if "[ -S '$sock' ]")" "the terminal started the keeper"
     one=$(pid_of one); two=$(pid_of two)
     check "$(yes_if "[ -n '$one' ] && [ -n '$two' ] && [ '$one' != '$two' ]")" "two tabs, two shells ($one, $two)"
@@ -65,7 +67,7 @@ scenario() {
     # A new server (the headless session clears its runtime directory: the
     # keeper makes its socket again), and Terminal comes back.
     headless "$screen" || return 1
-    i=0; while [ ! -S "$sock" ] && [ $i -lt 30 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0; while [ ! -S "$sock" ] && [ $i -lt 75 ]; do sleep 0.2; i=$((i + 1)); done
     check "$(yes_if "[ -S '$sock' ]")" "the keeper made its socket again"
     open_term
     say "vgpid three"

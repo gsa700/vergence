@@ -4,12 +4,12 @@
 # The page that never finishes: a server here that sends its start and
 # holds the rest. Skipped where WebKit is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
-    state=$HOME/.cache/vergence-headless/home/.local/state/vergence
+    state=$HEADLESS_HOME/.local/state/vergence
     mkdir -p "$state"
     rm -f "$state/navigate-tabs"
     rm -f "$OUT/port"

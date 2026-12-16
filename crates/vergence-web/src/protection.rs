@@ -529,16 +529,7 @@ pub fn host_of(uri: &str) -> String {
 /// say where the person browses), synced, then put in its place (a power
 /// cut never leaves it half written or empty).
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("new");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)
+    vergence_config::write_private(path, bytes)
 }
 
 /// What is known of a list's copy (kept beside it as `<id>.meta`).
@@ -616,6 +607,9 @@ pub struct Refreshed {
     pub mine: u32,
     /// The scriptlet rules of every list, by the sites they run on.
     pub scriptlets: Vec<vergence_filter::scriptlet::Group>,
+    /// The element hiding for named sites, by site (style sheets, not
+    /// WebKit's filters).
+    pub styles: Vec<vergence_filter::styles::Style>,
     /// Scriptlets the lists call that are not ours yet, by name, with how
     /// many rules call each.
     pub missing: std::collections::BTreeMap<String, u32>,
@@ -732,12 +726,63 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
             *out.missing.entry(name.clone()).or_default() += n;
         }
     }
-    let compiled = vergence_filter::compile(&refs, vergence_filter::compile::MAX_RULES);
+    // The addresses to the table (when the page processes look it up), the
+    // rest to WebKit's content rules.
+    let compiled = if TABLE.load(std::sync::atomic::Ordering::Relaxed) {
+        let table = vergence_filter::table::Table::build(&refs);
+        let bytes = table.to_bytes();
+        let path = paths.lists.join(TABLE_FILE);
+        if std::fs::read(&path).ok().as_deref() != Some(&bytes[..])
+            && let Err(e) = write_whole(&path, &bytes)
+        {
+            out.error = format!("The address table could not be kept: {e}");
+        }
+        vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &table.taken, true)
+    } else {
+        vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &Default::default(), true)
+    };
+    out.styles = vergence_filter::styles::styles(&refs);
     let digest = digest(&compiled.filters);
     let digest_path = paths.lists.join("compiled");
     out.unchanged = std::fs::read_to_string(&digest_path).is_ok_and(|d| d.trim() == digest);
     out.compiled = Some(compiled);
     out
+}
+
+/// Whether the addresses go to the table (vergence_filter::table) rather
+/// than WebKit's content rules: set when the page processes look it up.
+static TABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The table's file, in the lists' folder.
+pub const TABLE_FILE: &str = "table";
+
+/// From now on, the addresses to the table (`true`) or WebKit's rules.
+pub fn use_table(on: bool) {
+    TABLE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The kept table put where the page processes read it (`to`), if it is
+/// another: written beside it and renamed over it, so a process still
+/// reading the one there reads it whole.
+pub fn publish_table(paths: &Paths, to: &Path) {
+    let Ok(kept) = std::fs::read(paths.lists.join(TABLE_FILE)) else {
+        let _ = std::fs::remove_file(to);
+        return;
+    };
+    if std::fs::read(to).ok().as_deref() != Some(&kept[..]) {
+        let _ = write_whole(to, &kept);
+    }
+}
+
+/// The policy our page process extension is told: the table's path, whether
+/// Protection is on, the sites it is off for.
+pub fn table_policy(table: &Path, settings: &Settings) -> String {
+    vergence_web_extension::Policy {
+        table: table.to_string_lossy().into_owned(),
+        on: settings.on,
+        sites_off: settings.sites_off.iter().cloned().collect(),
+    }
+    .to_text()
 }
 
 /// Marks the filters as in WebKit's store (after it compiled them), so an

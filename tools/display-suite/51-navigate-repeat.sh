@@ -3,12 +3,12 @@
 # server sends a key once). A tap types once. Skipped where WebKit is not
 # installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
     page=$ROOT/tools/display-suite/web/repeat.html
-    rm -f "$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-tabs"
+    rm -f "$HEADLESS_HOME/.local/state/vergence/navigate-tabs"
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
     len() { nav_title | sed -nE 's/^len=([0-9]+).*/\1/p'; }

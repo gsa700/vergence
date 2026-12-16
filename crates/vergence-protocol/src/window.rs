@@ -113,6 +113,152 @@ pub enum Bar {
     /// own bar (bus v47: the old version's color and height, with our window
     /// controls and menu), else the desktop's.
     Brand { buttons: Vec<BarButton>, look: Option<BrandLook> },
+    /// One row the program describes and the server lays out (bus v65,
+    /// title bar milestone 1): the window's buttons, the program's `lead`
+    /// buttons (back and forward, a sidebar button), the `middle` (its
+    /// title, its name, or its tabs), room to take hold of the window, its
+    /// `trail` buttons (a menu, a view switch), the window's buttons. `from`
+    /// and `look` as `Tools`' and `Brand`'s. What a button does stays the
+    /// program's: the server says which was pressed, as for `Tools`.
+    /// `hidden` (bus v66): a window that draws under its bar asks for no bar
+    /// over its picture now (a player whose own controls have faded); the
+    /// server still shows it while the pointer is in its strip or one of its
+    /// menus is open, so the window's buttons are never out of reach.
+    /// `height` (bus v68): the row taller than the desktop's bar, in points at
+    /// the Standard size of controls, in the desktop's look (0: the desktop's
+    /// height; never shorter, at most [`BrandLook::MAX_HEIGHT`]); a `look`'s
+    /// own height wins.
+    Row {
+        lead: Vec<BarButton>,
+        middle: Middle,
+        trail: Vec<BarButton>,
+        from: f64,
+        look: Option<BrandLook>,
+        hidden: bool,
+        height: u8,
+    },
+}
+
+/// What stands in the middle of a [`Bar::Row`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Middle {
+    /// The window's title.
+    Title,
+    /// The window's title as the program's name, as [`Bar::Brand`] writes it.
+    Brand,
+    /// Tabs, as [`Bar::Tabs`]' fields.
+    Tabs { tabs: Vec<Tab>, front: u32, plus: bool, accent: Option<u32>, menu: Vec<MenuEntry> },
+    /// Tools, as one group centered on the window and no title in the bar
+    /// (bus v68: a viewer's; the window keeps its title for the dock and the
+    /// window switcher). Where the window is too narrow the group moves
+    /// toward the lead and then gives up tools from its end, as a row does.
+    Tools(Vec<BarButton>),
+}
+
+/// A bar's tabs, wherever they stand ([`Bar::tab_row`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabRow<'a> {
+    pub tabs: &'a [Tab],
+    pub front: u32,
+    pub plus: bool,
+    pub accent: Option<u32>,
+    pub menu: &'a [MenuEntry],
+}
+
+impl Bar {
+    /// Its tabs, a tab bar's or a row's.
+    pub fn tab_row(&self) -> Option<TabRow<'_>> {
+        match self {
+            Bar::Tabs { tabs, front, plus, accent, menu }
+            | Bar::Row { middle: Middle::Tabs { tabs, front, plus, accent, menu }, .. } => {
+                Some(TabRow { tabs, front: *front, plus: *plus, accent: *accent, menu })
+            }
+            _ => None,
+        }
+    }
+
+    /// The nearest bar a server older than [`Bar::Row`] (bus v65) draws:
+    /// the tabs, or the name, or the title with the buttons, as the older
+    /// kinds have them (a row's tabs keep none of its buttons).
+    pub fn older(&self) -> Bar {
+        match self {
+            Bar::Row { middle: Middle::Tabs { tabs, front, plus, accent, menu }, .. } => {
+                Bar::Tabs { tabs: tabs.clone(), front: *front, plus: *plus, accent: *accent, menu: menu.clone() }
+            }
+            Bar::Row { lead, middle: Middle::Brand, trail, look, .. } => {
+                Bar::Brand { buttons: lead.iter().chain(trail).cloned().collect(), look: look.clone() }
+            }
+            Bar::Row { lead, middle: Middle::Title, trail, from, .. } => {
+                Bar::Tools { buttons: lead.iter().chain(trail).cloned().collect(), from: *from }
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// The same bar for a server older than bus v68: centered tools after
+    /// the lead (the first set apart), the title in the middle, the desktop's
+    /// height.
+    pub fn v67(&self) -> Bar {
+        let Bar::Row { lead, middle, trail, from, look, hidden, .. } = self else { return self.clone() };
+        let (mut lead, middle) = (lead.clone(), middle.clone());
+        let middle = match middle {
+            Middle::Tools(tools) => {
+                let apart = !lead.is_empty();
+                for (i, t) in tools.into_iter().enumerate() {
+                    lead.push(BarButton { gap: t.gap || (i == 0 && apart), ..t });
+                }
+                Middle::Title
+            }
+            other => other,
+        };
+        Bar::Row { lead, middle, trail: trail.clone(), from: *from, look: look.clone(), hidden: *hidden, height: 0 }
+    }
+
+    /// The same bar never hidden, for a server older than bus v66.
+    pub fn unhidden(&self) -> Bar {
+        match self {
+            Bar::Row { hidden: true, .. } => {
+                let mut bar = self.clone();
+                if let Bar::Row { hidden, .. } = &mut bar {
+                    *hidden = false;
+                }
+                bar
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// The same bar for a server older than bus v67: no tool on or set
+    /// apart, a tool's Back and Forward (Previous, Next) as the bar's own,
+    /// the other tools left out, and at most the 8 buttons it takes.
+    pub fn plainer(&self) -> Bar {
+        let Bar::Row { lead, middle, trail, from, look, hidden, height } = self else { return self.clone() };
+        let plain = |b: &BarButton| -> Option<BarButton> {
+            let icon = match b.icon {
+                BarIcon::Tool(ToolIcon::Back | ToolIcon::Previous) => BarIcon::Back,
+                BarIcon::Tool(ToolIcon::Forward | ToolIcon::Next) => BarIcon::Forward,
+                BarIcon::Tool(_) => return None,
+                other => other,
+            };
+            Some(BarButton { icon, on: false, gap: false, ..b.clone() })
+        };
+        let lead: Vec<BarButton> = lead.iter().filter_map(plain).take(MAX_BAR_BUTTONS_V66).collect();
+        let trail = trail.iter().filter_map(plain).take(MAX_BAR_BUTTONS_V66 - lead.len()).collect();
+        Bar::Row {
+            lead,
+            middle: middle.clone(),
+            trail,
+            from: *from,
+            look: look.clone(),
+            hidden: *hidden,
+            height: *height,
+        }
+    }
+
+    /// Whether it asks for no bar over the window's picture now.
+    pub fn hidden(&self) -> bool {
+        matches!(self, Bar::Row { hidden: true, .. })
+    }
 }
 
 /// A program's own bar under its name (`Bar::Brand`): its ground, the rule
@@ -142,12 +288,24 @@ impl BrandLook {
 
 /// A program's own button in its bar: an id it chose (unique, not 0), what
 /// it shows, its name (for Contract 3), and whether it can be pressed now.
+/// In a [`Bar::Row`] (bus v67): `on`, a tool that is on (Fit, Crop), shown
+/// as a toolbar's chosen tool; `gap`, a group of tools starts here, set
+/// apart from the one before.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BarButton {
     pub id: u32,
     pub icon: BarIcon,
     pub name: String,
     pub enabled: bool,
+    pub on: bool,
+    pub gap: bool,
+}
+
+impl BarButton {
+    /// A button only bus v67 knows: a toolbar's icon, on, or after a gap.
+    fn newer(&self) -> bool {
+        matches!(self.icon, BarIcon::Tool(_)) || self.on || self.gap
+    }
 }
 
 /// What a program's bar button shows; the server draws it.
@@ -158,10 +316,151 @@ pub enum BarIcon {
     /// The button shows its name as text, at the bar's far end, before the
     /// window's buttons (preview milestone 1: a preview's "Open with Reader").
     Label,
+    /// One of the toolbar's icons (bus v67, in a [`Bar::Row`]: a viewer's
+    /// tools beside its title).
+    Tool(ToolIcon),
 }
 
-/// The most buttons a bar may carry of its program's own.
-pub const MAX_BAR_BUTTONS: usize = 8;
+/// The tools' icons, one set the toolkit's toolbar and the server's bar row
+/// draw (vergence-bar's icons). On the bus by place in [`ToolIcon::ALL`]: a
+/// new icon goes at the end, never between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolIcon {
+    Back,
+    Forward,
+    Up,
+    List,
+    Grid,
+    /// The preview pane (a window with a pane at its right).
+    Pane,
+    Search,
+    NewFolder,
+    ZoomIn,
+    ZoomOut,
+    /// Fit to the window (four corners pointing in).
+    Fit,
+    /// Actual size (1:1).
+    Actual,
+    TurnLeft,
+    TurnRight,
+    Previous,
+    Next,
+    Info,
+    Trash,
+    Open,
+    Hidden,
+    /// Put back where it was (out of the Trash): an arrow turning back.
+    PutBack,
+    /// Remove for good: a cross.
+    Remove,
+    /// Eject: a triangle over a bar (a drive or a disk image let go of).
+    Eject,
+    /// Fit to the width (arrows out to the sides).
+    FitWidth,
+    /// One page at a time.
+    OnePage,
+    /// Pages in a column, scrolled (continuous).
+    Continuous,
+    /// Two pages side by side (a book's spread).
+    TwoPages,
+    /// The hand: moving what is shown by dragging it.
+    Hand,
+    /// Selecting text: an I-beam.
+    TextSelect,
+    /// Cropping: two corners crossing (a picture's edges cut).
+    Crop,
+    /// Load again: an arrow round most of a circle.
+    Reload,
+    /// A shield (a browser's protection for the site shown).
+    Shield,
+    /// More: three dots in a row (a menu).
+    More,
+    /// A star's outline (a page that can be bookmarked).
+    Star,
+    /// A star filled in the accent color (a page that is bookmarked).
+    StarFilled,
+    /// A tree: a line with two lines hanging under it (a list shown as
+    /// parents and children).
+    Tree,
+    /// Play: a triangle pointing right.
+    Play,
+    /// Pause: two upright bars.
+    Pause,
+    /// Sound: a speaker and a wave from it.
+    Sound,
+    /// Sound off: a speaker and a cross.
+    Muted,
+    /// The whole screen: four corners pointing out.
+    Fullscreen,
+    /// To the one before (a queue's): a bar and a triangle pointing left.
+    SkipBack,
+    /// To the next (a queue's): a triangle pointing right and a bar.
+    SkipForward,
+}
+
+impl ToolIcon {
+    /// Every icon, in its wire order.
+    pub const ALL: [ToolIcon; 43] = [
+        ToolIcon::Back,
+        ToolIcon::Forward,
+        ToolIcon::Up,
+        ToolIcon::List,
+        ToolIcon::Grid,
+        ToolIcon::Pane,
+        ToolIcon::Search,
+        ToolIcon::NewFolder,
+        ToolIcon::ZoomIn,
+        ToolIcon::ZoomOut,
+        ToolIcon::Fit,
+        ToolIcon::Actual,
+        ToolIcon::TurnLeft,
+        ToolIcon::TurnRight,
+        ToolIcon::Previous,
+        ToolIcon::Next,
+        ToolIcon::Info,
+        ToolIcon::Trash,
+        ToolIcon::Open,
+        ToolIcon::Hidden,
+        ToolIcon::PutBack,
+        ToolIcon::Remove,
+        ToolIcon::Eject,
+        ToolIcon::FitWidth,
+        ToolIcon::OnePage,
+        ToolIcon::Continuous,
+        ToolIcon::TwoPages,
+        ToolIcon::Hand,
+        ToolIcon::TextSelect,
+        ToolIcon::Crop,
+        ToolIcon::Reload,
+        ToolIcon::Shield,
+        ToolIcon::More,
+        ToolIcon::Star,
+        ToolIcon::StarFilled,
+        ToolIcon::Tree,
+        ToolIcon::Play,
+        ToolIcon::Pause,
+        ToolIcon::Sound,
+        ToolIcon::Muted,
+        ToolIcon::Fullscreen,
+        ToolIcon::SkipBack,
+        ToolIcon::SkipForward,
+    ];
+
+    fn wire(self) -> u8 {
+        ToolIcon::ALL.iter().position(|i| *i == self).unwrap_or(0) as u8
+    }
+
+    fn from_wire(v: u8) -> Option<ToolIcon> {
+        ToolIcon::ALL.get(v as usize).copied()
+    }
+}
+
+/// The most buttons a bar may carry of its program's own (bus v67: 16, a
+/// viewer's tools; 8 before).
+pub const MAX_BAR_BUTTONS: usize = 16;
+
+/// The most an older server (before bus v67) takes.
+const MAX_BAR_BUTTONS_V66: usize = 8;
 
 /// One tab: an id the program chose (unique in the window, not 0), its
 /// title, and whether it has a close button.
@@ -308,6 +607,27 @@ pub fn key_name_ok(name: &str) -> bool {
         || name.strip_prefix("ctrl+").is_some_and(|k| k.len() == 1 && k.as_bytes()[0].is_ascii_lowercase())
 }
 
+/// [`WinRequest::Cursor`]'s shapes: the numbers of the cursor-shape
+/// protocol (wp_cursor_shape_device_v1), so the server reads one list.
+pub mod shape {
+    pub const DEFAULT: u16 = 1;
+    pub const POINTER: u16 = 4;
+    pub const CROSSHAIR: u16 = 8;
+    pub const TEXT: u16 = 9;
+    pub const MOVE: u16 = 13;
+    pub const GRAB: u16 = 16;
+    pub const GRABBING: u16 = 17;
+    pub const E_RESIZE: u16 = 18;
+    pub const N_RESIZE: u16 = 19;
+    pub const NE_RESIZE: u16 = 20;
+    pub const NW_RESIZE: u16 = 21;
+    pub const S_RESIZE: u16 = 22;
+    pub const SE_RESIZE: u16 = 23;
+    pub const SW_RESIZE: u16 = 24;
+    pub const W_RESIZE: u16 = 25;
+    pub const COL_RESIZE: u16 = 30;
+}
+
 /// What a client asks of its windows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WinRequest {
@@ -351,7 +671,8 @@ pub enum WinRequest {
         buffer: Buffer,
         damage: Vec<Damage>,
     },
-    /// The pointer's shape over this window (the cursor-shape protocol's numbers).
+    /// The pointer's shape over this window (the cursor-shape protocol's
+    /// numbers: [`shape`]).
     Cursor {
         window: u32,
         shape: u16,
@@ -628,7 +949,42 @@ pub enum WinRequest {
         len: u32,
         forget: Vec<u64>,
     },
+    /// Said before each picture (Attach or Scene; version 70, perception
+    /// milestone 1): the window's input events it answers, `from` to
+    /// `through` (0, 0: none), each side counting them from 1 in the order
+    /// sent ([`WinEvent::input_window`]); one before `from` changed nothing
+    /// to be seen. `moving`: drawn because something moves (an animation's
+    /// next frame), so a frame without one was missed. The server times each
+    /// answered input to the VBlank that shows the picture (`vctl latency`).
+    Answers {
+        window: u32,
+        from: u32,
+        through: u32,
+        moving: bool,
+    },
+    /// Keep the screens on, or the machine awake, while this window does
+    /// something the person watches or listens to without touching anything
+    /// (version 71, screen hold milestone 1). `kind`: [`HOLD_NONE`] lets go,
+    /// [`HOLD_MACHINE`] keeps the machine from sleeping when idle (sound
+    /// playing), [`HOLD_SCREENS`] keeps the screens on and unlocked as well
+    /// (a video playing where it can be seen). `why` in words, for Settings >
+    /// Energy ("playing a video"). A hold ends with its window or its
+    /// connection; it never stops a lock or sleep the person asks for.
+    Hold {
+        window: u32,
+        kind: u8,
+        why: String,
+    },
 }
+
+/// [`WinRequest::Hold`]'s kinds.
+pub const HOLD_NONE: u8 = 0;
+pub const HOLD_MACHINE: u8 = 1;
+pub const HOLD_SCREENS: u8 = 2;
+/// The bus version that brought holds.
+pub const HOLDS: u32 = 71;
+/// The longest reason a hold keeps.
+pub const MAX_HOLD_WHY: usize = 200;
 
 impl WinRequest {
     /// The bus version that brought this window request (version 59's window: a client
@@ -648,7 +1004,7 @@ impl WinRequest {
             | WinRequest::Meaning { .. }
             | WinRequest::Copy { .. }
             | WinRequest::Paste { .. }
-            | WinRequest::Bar { .. }
+            | WinRequest::Bar { bar: Bar::Plain | Bar::Tabs { .. } | Bar::Tools { .. } | Bar::Brand { .. }, .. }
             | WinRequest::UnderBar { .. }
             | WinRequest::Style { .. }
             | WinRequest::Commands { .. }
@@ -675,6 +1031,17 @@ impl WinRequest {
             | WinRequest::TextPage { .. }
             | WinRequest::Scene { .. } => 58,
             WinRequest::Select { .. } | WinRequest::PastePrimary { .. } => 61,
+            WinRequest::Answers { .. } => 70,
+            WinRequest::Hold { .. } => HOLDS,
+            WinRequest::Bar { bar: Bar::Row { middle: Middle::Tools(_), .. }, .. } => 68,
+            WinRequest::Bar { bar: Bar::Row { height, .. }, .. } if *height != 0 => 68,
+            WinRequest::Bar { bar: Bar::Row { lead, trail, .. }, .. }
+                if lead.len() + trail.len() > MAX_BAR_BUTTONS_V66 || lead.iter().chain(trail).any(BarButton::newer) =>
+            {
+                67
+            }
+            WinRequest::Bar { bar: Bar::Row { hidden: true, .. }, .. } => 66,
+            WinRequest::Bar { bar: Bar::Row { .. }, .. } => 65,
         }
     }
 }
@@ -753,19 +1120,7 @@ pub fn fit_menu(lines: Vec<MenuLine>) -> Vec<MenuLine> {
 }
 
 fn fit_menu_at(lines: Vec<MenuLine>, nested: bool) -> Vec<MenuLine> {
-    fn text(t: &str) -> String {
-        use crate::commands::MAX_LABEL;
-        let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        let t = t.trim();
-        if t.len() <= MAX_LABEL {
-            return t.to_string();
-        }
-        let mut end = MAX_LABEL - '…'.len_utf8();
-        while !t.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}…", t[..end].trim_end())
-    }
+    use crate::commands::fit_text as text;
     let mut out = Vec::with_capacity(lines.len().min(MAX_MENU_LINES));
     for l in lines {
         if out.len() == MAX_MENU_LINES {
@@ -1288,9 +1643,53 @@ pub enum WinEvent {
         offset: u32,
         len: u32,
     },
+    /// A trackpad's gesture over the window (bus v69): given to the window the
+    /// pointer was on when it began, till it ends. `x`, `y`: its center in
+    /// the window's points, the pointer's place at the start moved as the
+    /// fingers' middle slides; `dx`, `dy`: this step's slide; `scale`: the
+    /// fingers' spread against the start (a pinch; 1 otherwise); `turn`:
+    /// this step's turn in degrees, clockwise. Swipes of three and four
+    /// fingers are the desktop's and not sent.
+    Gesture {
+        window: u32,
+        time_ms: u32,
+        kind: GestureKind,
+        phase: GesturePhase,
+        fingers: u8,
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+        scale: f64,
+        turn: f64,
+    },
+    /// The window has the whole screen now, or has left it (bus v68), told
+    /// when the server changes it, not the program: the bar's Leave whole
+    /// screen button, so the program's own toggle follows.
+    Fullscreen {
+        window: u32,
+        on: bool,
+    },
 }
 
 impl WinEvent {
+    /// The window this event is an input to, if it is one of the input
+    /// events both sides count for [`WinRequest::Answers`] (one place, so
+    /// the server's count and the toolkit's cannot drift apart): pointer
+    /// motion, button and axis, key, touch and gesture. Key repeats are the
+    /// toolkit's own (no event), so they are not counted.
+    pub fn input_window(&self) -> Option<u32> {
+        match self {
+            WinEvent::PointerMotion { window, .. }
+            | WinEvent::PointerButton { window, .. }
+            | WinEvent::PointerAxis { window, .. }
+            | WinEvent::Key { window, .. }
+            | WinEvent::Touch { window, .. }
+            | WinEvent::Gesture { window, .. } => Some(*window),
+            _ => None,
+        }
+    }
+
     /// The bus version that brought this window event (version 59's window: the
     /// server sends none newer than the version agreed with a client). Every
     /// kind is listed: a new one doesn't compile until it says its version.
@@ -1343,8 +1742,29 @@ impl WinEvent {
             | WinEvent::ReadText { .. } => 58,
             WinEvent::PrimaryOffer { .. } | WinEvent::PrimarySend { .. } => 61,
             WinEvent::Wallpaper { .. } => 63,
+            WinEvent::Fullscreen { .. } => 68,
+            WinEvent::Gesture { .. } => 69,
         }
     }
+}
+
+/// What a gesture is ([`WinEvent::Gesture`]): fingers drawn together or
+/// apart, slid together, or held still. A new kind goes at the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GestureKind {
+    Pinch,
+    Swipe,
+    Hold,
+}
+
+/// Where a gesture is: its start, a step, its end, or given up (the fingers
+/// became something else, or the window went).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GesturePhase {
+    Begin,
+    Update,
+    End,
+    Cancel,
 }
 
 /// The most characters a page of text carries ([`WinEvent::ReadText`]): with
@@ -1458,6 +1878,10 @@ pub(crate) mod op {
     pub const PRIMARY_OFFER: u16 = 149;
     pub const PRIMARY_SEND: u16 = 150;
     pub const WALLPAPER: u16 = 151;
+    pub const FULLSCREEN_EVENT: u16 = 152;
+    pub const GESTURE: u16 = 153;
+    pub const ANSWERS: u16 = 154;
+    pub const HOLD: u16 = 155;
 
     /// Whether an opcode is a window message's (either way).
     pub fn is_window(opcode: u16) -> bool {
@@ -1609,24 +2033,8 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
             e.u8(0);
         }
         Bar::Tabs { tabs, front, plus, accent, menu } => {
-            e.u8(1).count(tabs.len());
-            for t in tabs {
-                let sound = match t.sound {
-                    None => 0,
-                    Some(false) => 1,
-                    Some(true) => 2,
-                };
-                e.u32(t.id).str(&t.title).bool(t.closable).bool(t.alert).bool(t.edited).u8(sound).bool(t.attention);
-            }
-            e.u32(*front).bool(*plus);
-            match accent {
-                Some(c) => e.bool(true).u32(*c),
-                None => e.bool(false),
-            };
-            e.count(menu.len());
-            for m in menu {
-                e.u32(m.id).str(&m.label);
-            }
+            e.u8(1);
+            put_tabs(e, tabs, *front, *plus, *accent, menu);
         }
         Bar::Tools { buttons, from } => {
             e.u8(2);
@@ -1636,18 +2044,89 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
         Bar::Brand { buttons, look } => {
             e.u8(3);
             put_buttons(e, buttons);
-            match look {
-                Some(l) => {
-                    e.bool(true).u32(l.ground).u32(l.rule).u32(l.ink).u8(l.height).str(&l.mark);
-                    match l.lead {
-                        Some(c) => e.bool(true).u32(c),
-                        None => e.bool(false),
-                    };
+            put_look(e, look);
+        }
+        Bar::Row { lead, middle, trail, from, look, hidden, height } => {
+            e.u8(4);
+            put_buttons(e, lead);
+            match middle {
+                Middle::Title => {
+                    e.u8(0);
                 }
-                None => {
-                    e.bool(false);
+                Middle::Brand => {
+                    e.u8(1);
+                }
+                Middle::Tabs { tabs, front, plus, accent, menu } => {
+                    e.u8(2);
+                    put_tabs(e, tabs, *front, *plus, *accent, menu);
+                }
+                Middle::Tools(tools) => {
+                    // Bus v68's alone: each tool's marks with it.
+                    e.u8(3);
+                    put_buttons(e, tools);
+                    for b in tools {
+                        e.u8(b.on as u8 | (b.gap as u8) << 1);
+                    }
                 }
             }
+            put_buttons(e, trail);
+            e.f64(*from);
+            put_look(e, look);
+            // Last, and only when there is something to say: a shown row of
+            // plain buttons is what bus v65 sends, and a server reading past the
+            // row's end finds nothing it must read. Then (bus v67) each
+            // button's on and gap, lead then trail, when any is set; then
+            // (bus v68) the row's height, when it has one.
+            let flags = lead.iter().chain(trail.iter()).any(|b| b.on || b.gap);
+            let tall = *height != 0;
+            if *hidden || flags || tall {
+                e.bool(*hidden);
+            }
+            if flags || tall {
+                e.count(lead.len() + trail.len());
+                for b in lead.iter().chain(trail.iter()) {
+                    e.u8(b.on as u8 | (b.gap as u8) << 1);
+                }
+            }
+            if tall {
+                e.u8(*height);
+            }
+        }
+    }
+}
+
+fn put_tabs(e: &mut Encoder, tabs: &[Tab], front: u32, plus: bool, accent: Option<u32>, menu: &[MenuEntry]) {
+    e.count(tabs.len());
+    for t in tabs {
+        let sound = match t.sound {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        e.u32(t.id).str(&t.title).bool(t.closable).bool(t.alert).bool(t.edited).u8(sound).bool(t.attention);
+    }
+    e.u32(front).bool(plus);
+    match accent {
+        Some(c) => e.bool(true).u32(c),
+        None => e.bool(false),
+    };
+    e.count(menu.len());
+    for m in menu {
+        e.u32(m.id).str(&m.label);
+    }
+}
+
+fn put_look(e: &mut Encoder, look: &Option<BrandLook>) {
+    match look {
+        Some(l) => {
+            e.bool(true).u32(l.ground).u32(l.rule).u32(l.ink).u8(l.height).str(&l.mark);
+            match l.lead {
+                Some(c) => e.bool(true).u32(c),
+                None => e.bool(false),
+            };
+        }
+        None => {
+            e.bool(false);
         }
     }
 }
@@ -1655,63 +2134,24 @@ fn put_bar(e: &mut Encoder, bar: &Bar) {
 fn put_buttons(e: &mut Encoder, buttons: &[BarButton]) {
     e.count(buttons.len());
     for b in buttons {
-        e.u32(b.id)
-            .u8(match b.icon {
-                BarIcon::Back => 0,
-                BarIcon::Forward => 1,
-                BarIcon::Label => 2,
-            })
-            .str(&b.name)
-            .bool(b.enabled);
+        e.u32(b.id);
+        match b.icon {
+            BarIcon::Back => e.u8(0),
+            BarIcon::Forward => e.u8(1),
+            BarIcon::Label => e.u8(2),
+            BarIcon::Tool(i) => e.u8(3).u8(i.wire()),
+        };
+        e.str(&b.name).bool(b.enabled);
     }
 }
 
 /// A bar description, checked: the limits, ids unique and not 0, the tab in
 /// front one of the tabs (or 0 with none).
 fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
-    let title = |d: &mut Decoder| -> Result<String, WireError> {
-        let t = d.str()?;
-        if t.len() > MAX_TAB_TITLE { Err(WireError::TooLong(t.len())) } else { Ok(t) }
-    };
     Ok(match d.u8()? {
         0 => Bar::Plain,
         1 => {
-            let n = d.count(9)?;
-            if n > MAX_TABS {
-                return Err(WireError::TooLong(n));
-            }
-            let mut tabs: Vec<Tab> = Vec::with_capacity(n);
-            for _ in 0..n {
-                let (id, t, closable, alert, edited) = (d.u32()?, title(d)?, d.bool()?, d.bool()?, d.bool()?);
-                let sound = match d.u8()? {
-                    0 => None,
-                    1 => Some(false),
-                    2 => Some(true),
-                    _ => return Err(WireError::BadValue("tab sound")),
-                };
-                let attention = d.bool()?;
-                if id == 0 || tabs.iter().any(|x| x.id == id) {
-                    return Err(WireError::BadValue("tab id"));
-                }
-                tabs.push(Tab { id, title: t, closable, alert, edited, sound, attention });
-            }
-            let (front, plus) = (d.u32()?, d.bool()?);
-            if (tabs.is_empty() && front != 0) || (!tabs.is_empty() && !tabs.iter().any(|t| t.id == front)) {
-                return Err(WireError::BadValue("tab in front"));
-            }
-            let accent = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
-            let m = d.count(8)?;
-            if m > MAX_MENU {
-                return Err(WireError::TooLong(m));
-            }
-            let mut menu: Vec<MenuEntry> = Vec::with_capacity(m);
-            for _ in 0..m {
-                let (id, label) = (d.u32()?, title(d)?);
-                if menu.iter().any(|x| x.id == id) {
-                    return Err(WireError::BadValue("menu entry id"));
-                }
-                menu.push(MenuEntry { id, label });
-            }
+            let (tabs, front, plus, accent, menu) = get_tabs(d)?;
             Bar::Tabs { tabs, front, plus, accent, menu }
         }
         2 => {
@@ -1724,24 +2164,128 @@ fn get_bar(d: &mut Decoder) -> Result<Bar, WireError> {
         }
         3 => {
             let buttons = get_buttons(d)?;
-            let look = if d.bool()? {
-                let (ground, rule, ink) = (d.u32()? & 0xff_ffff, d.u32()? & 0xff_ffff, d.u32()? & 0xff_ffff);
-                let height = d.u8()?;
-                if height > BrandLook::MAX_HEIGHT {
-                    return Err(WireError::BadValue("bar height"));
-                }
-                let mark = d.str()?;
-                if mark.len() > BrandLook::MAX_MARK {
-                    return Err(WireError::TooLong(mark.len()));
-                }
-                let lead = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
-                Some(BrandLook { ground, rule, ink, height, mark, lead })
-            } else {
-                None
-            };
+            let look = get_look(d)?;
             Bar::Brand { buttons, look }
         }
+        4 => {
+            let lead = get_buttons(d)?;
+            let middle = match d.u8()? {
+                0 => Middle::Title,
+                1 => Middle::Brand,
+                2 => {
+                    let (tabs, front, plus, accent, menu) = get_tabs(d)?;
+                    Middle::Tabs { tabs, front, plus, accent, menu }
+                }
+                3 => {
+                    let mut tools = get_buttons(d)?;
+                    for b in tools.iter_mut() {
+                        let f = d.u8()?;
+                        (b.on, b.gap) = (f & 1 != 0, f & 2 != 0);
+                    }
+                    Middle::Tools(tools)
+                }
+                _ => return Err(WireError::BadValue("bar row middle")),
+            };
+            let trail = get_buttons(d)?;
+            let tools: &[BarButton] = if let Middle::Tools(t) = &middle { t } else { &[] };
+            let all = lead.len() + tools.len() + trail.len();
+            if all > MAX_BAR_BUTTONS {
+                return Err(WireError::TooLong(all));
+            }
+            let ids: Vec<u32> = lead.iter().chain(tools).chain(trail.iter()).map(|b| b.id).collect();
+            if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
+                return Err(WireError::BadValue("bar button id"));
+            }
+            let from = finite(d.f64()?, "where the title starts")?;
+            if !(0.0..=4096.0).contains(&from) {
+                return Err(WireError::BadValue("where the title starts"));
+            }
+            let look = get_look(d)?;
+            let hidden = if d.at_end() { false } else { d.bool()? };
+            let (mut lead, mut trail) = (lead, trail);
+            if !d.at_end() {
+                let n = d.count(1)?;
+                if n != lead.len() + trail.len() {
+                    return Err(WireError::BadValue("bar row buttons' marks"));
+                }
+                for b in lead.iter_mut().chain(trail.iter_mut()) {
+                    let f = d.u8()?;
+                    (b.on, b.gap) = (f & 1 != 0, f & 2 != 0);
+                }
+            }
+            let height = if d.at_end() { 0 } else { d.u8()? };
+            if height > BrandLook::MAX_HEIGHT {
+                return Err(WireError::BadValue("bar row height"));
+            }
+            Bar::Row { lead, middle, trail, from, look, hidden, height }
+        }
         _ => return Err(WireError::BadValue("bar")),
+    })
+}
+
+type TabsWire = (Vec<Tab>, u32, bool, Option<u32>, Vec<MenuEntry>);
+
+/// A bar's tabs, checked: the limits, ids unique and not 0, the tab in
+/// front one of them (or 0 with none).
+fn get_tabs(d: &mut Decoder) -> Result<TabsWire, WireError> {
+    let title = |d: &mut Decoder| -> Result<String, WireError> {
+        let t = d.str()?;
+        if t.len() > MAX_TAB_TITLE { Err(WireError::TooLong(t.len())) } else { Ok(t) }
+    };
+    let n = d.count(9)?;
+    if n > MAX_TABS {
+        return Err(WireError::TooLong(n));
+    }
+    let mut tabs: Vec<Tab> = Vec::with_capacity(n);
+    for _ in 0..n {
+        let (id, t, closable, alert, edited) = (d.u32()?, title(d)?, d.bool()?, d.bool()?, d.bool()?);
+        let sound = match d.u8()? {
+            0 => None,
+            1 => Some(false),
+            2 => Some(true),
+            _ => return Err(WireError::BadValue("tab sound")),
+        };
+        let attention = d.bool()?;
+        if id == 0 || tabs.iter().any(|x| x.id == id) {
+            return Err(WireError::BadValue("tab id"));
+        }
+        tabs.push(Tab { id, title: t, closable, alert, edited, sound, attention });
+    }
+    let (front, plus) = (d.u32()?, d.bool()?);
+    if (tabs.is_empty() && front != 0) || (!tabs.is_empty() && !tabs.iter().any(|t| t.id == front)) {
+        return Err(WireError::BadValue("tab in front"));
+    }
+    let accent = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
+    let m = d.count(8)?;
+    if m > MAX_MENU {
+        return Err(WireError::TooLong(m));
+    }
+    let mut menu: Vec<MenuEntry> = Vec::with_capacity(m);
+    for _ in 0..m {
+        let (id, label) = (d.u32()?, title(d)?);
+        if menu.iter().any(|x| x.id == id) {
+            return Err(WireError::BadValue("menu entry id"));
+        }
+        menu.push(MenuEntry { id, label });
+    }
+    Ok((tabs, front, plus, accent, menu))
+}
+/// A program's own bar look, checked (bar height and mark within limits).
+fn get_look(d: &mut Decoder) -> Result<Option<BrandLook>, WireError> {
+    Ok(if d.bool()? {
+        let (ground, rule, ink) = (d.u32()? & 0xff_ffff, d.u32()? & 0xff_ffff, d.u32()? & 0xff_ffff);
+        let height = d.u8()?;
+        if height > BrandLook::MAX_HEIGHT {
+            return Err(WireError::BadValue("bar height"));
+        }
+        let mark = d.str()?;
+        if mark.len() > BrandLook::MAX_MARK {
+            return Err(WireError::TooLong(mark.len()));
+        }
+        let lead = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
+        Some(BrandLook { ground, rule, ink, height, mark, lead })
+    } else {
+        None
     })
 }
 
@@ -1758,6 +2302,7 @@ fn get_buttons(d: &mut Decoder) -> Result<Vec<BarButton>, WireError> {
             0 => BarIcon::Back,
             1 => BarIcon::Forward,
             2 => BarIcon::Label,
+            3 => BarIcon::Tool(ToolIcon::from_wire(d.u8()?).ok_or(WireError::BadValue("bar button icon"))?),
             _ => return Err(WireError::BadValue("bar button icon")),
         };
         let name = d.str()?;
@@ -1768,7 +2313,7 @@ fn get_buttons(d: &mut Decoder) -> Result<Vec<BarButton>, WireError> {
         if id == 0 || buttons.iter().any(|b| b.id == id) {
             return Err(WireError::BadValue("bar button id"));
         }
-        buttons.push(BarButton { id, icon, name, enabled });
+        buttons.push(BarButton { id, icon, name, enabled, on: false, gap: false });
     }
     Ok(buttons)
 }
@@ -1944,6 +2489,16 @@ impl WinRequest {
             WinRequest::Attention { window } => {
                 let mut e = Encoder::frame(op::ATTENTION);
                 e.u32(*window);
+                e
+            }
+            WinRequest::Answers { window, from, through, moving } => {
+                let mut e = Encoder::frame(op::ANSWERS);
+                e.u32(*window).u32(*from).u32(*through).bool(*moving);
+                e
+            }
+            WinRequest::Hold { window, kind, why } => {
+                let mut e = Encoder::frame(op::HOLD);
+                e.u32(*window).u8(*kind).str(why);
                 e
             }
             WinRequest::CaptureBar { window } => {
@@ -2215,6 +2770,18 @@ impl WinRequest {
             op::ACTIVATE => WinRequest::Activate { window: d.u32()? },
             op::CAPTURE_BAR => WinRequest::CaptureBar { window: d.u32()? },
             op::ATTENTION => WinRequest::Attention { window: d.u32()? },
+            op::ANSWERS => {
+                WinRequest::Answers { window: d.u32()?, from: d.u32()?, through: d.u32()?, moving: d.bool()? }
+            }
+            op::HOLD => {
+                let window = d.u32()?;
+                let kind = d.u8()?;
+                if kind > HOLD_SCREENS {
+                    return Err(WireError::BadValue("hold kind"));
+                }
+                let why: String = d.str()?.chars().take(MAX_HOLD_WHY).collect();
+                WinRequest::Hold { window, kind, why }
+            }
             op::CONTEXT_MENU => {
                 WinRequest::ContextMenu { window: d.u32()?, x: finite(d.f64()?, "x")?, y: finite(d.f64()?, "y")? }
             }
@@ -2539,6 +3106,28 @@ impl WinEvent {
                 e.u32(*window).str(why);
                 e
             }
+            WinEvent::Gesture { window, time_ms, kind, phase, fingers, x, y, dx, dy, scale, turn } => {
+                let mut e = Encoder::frame(op::GESTURE);
+                let kind = match kind {
+                    GestureKind::Pinch => 0,
+                    GestureKind::Swipe => 1,
+                    GestureKind::Hold => 2,
+                };
+                let phase = match phase {
+                    GesturePhase::Begin => 0,
+                    GesturePhase::Update => 1,
+                    GesturePhase::End => 2,
+                    GesturePhase::Cancel => 3,
+                };
+                e.u32(*window).u32(*time_ms).u8(kind).u8(phase).u8(*fingers);
+                e.f64(*x).f64(*y).f64(*dx).f64(*dy).f64(*scale).f64(*turn);
+                e
+            }
+            WinEvent::Fullscreen { window, on } => {
+                let mut e = Encoder::frame(op::FULLSCREEN_EVENT);
+                e.u32(*window).bool(*on);
+                e
+            }
             WinEvent::Wallpaper { window, rgb } => {
                 let mut e = Encoder::frame(op::WALLPAPER);
                 e.u32(*window);
@@ -2683,6 +3272,32 @@ impl WinEvent {
                 let window = d.u32()?;
                 let rgb = if d.bool()? { Some(d.u32()? & 0xff_ffff) } else { None };
                 WinEvent::Wallpaper { window, rgb }
+            }
+            op::FULLSCREEN_EVENT => WinEvent::Fullscreen { window: d.u32()?, on: d.bool()? },
+            op::GESTURE => {
+                let (window, time_ms) = (d.u32()?, d.u32()?);
+                let kind = match d.u8()? {
+                    0 => GestureKind::Pinch,
+                    1 => GestureKind::Swipe,
+                    2 => GestureKind::Hold,
+                    _ => return Err(WireError::BadValue("gesture kind")),
+                };
+                let phase = match d.u8()? {
+                    0 => GesturePhase::Begin,
+                    1 => GesturePhase::Update,
+                    2 => GesturePhase::End,
+                    3 => GesturePhase::Cancel,
+                    _ => return Err(WireError::BadValue("gesture phase")),
+                };
+                let fingers = d.u8()?;
+                let (x, y) = (finite(d.f64()?, "x")?, finite(d.f64()?, "y")?);
+                let (dx, dy) = (finite(d.f64()?, "dx")?, finite(d.f64()?, "dy")?);
+                let scale = finite(d.f64()?, "scale")?;
+                if scale <= 0.0 {
+                    return Err(WireError::BadValue("scale"));
+                }
+                let turn = finite(d.f64()?, "turn")?;
+                WinEvent::Gesture { window, time_ms, kind, phase, fingers, x, y, dx, dy, scale, turn }
             }
             op::COMMAND => WinEvent::Command { window: d.u32()?, id: d.u32()? },
             op::DRAG_OVER => {
@@ -2870,6 +3485,37 @@ mod tests {
     }
 
     #[test]
+    fn any_commands_fitted_are_accepted() {
+        use crate::commands::{Command, MAX_COMMANDS, MAX_LABEL, Role, fit_commands};
+        let decode = |commands: Vec<Command>| {
+            let req = WinRequest::Commands { window: 1, terminal: false, commands: fit_commands(commands) };
+            let (bytes, _) = req.encode().unwrap();
+            match WinRequest::decode(op::COMMANDS, &bytes[6..], &mut NoFds) {
+                Ok(WinRequest::Commands { commands, .. }) => commands,
+                other => panic!("refused: {other:?}"),
+            }
+        };
+        let long = format!("{}é tail", "x".repeat(MAX_LABEL - 2));
+        let path = format!("/home/someone/{}/notes.txt", "deep/".repeat(30));
+        let got = decode(vec![
+            Command::own(0, "File", "no id", ""),
+            Command::own(1, "File", "", ""),
+            Command::own(2, "File", "two\nlines\tand\u{7f}", ""),
+            Command::own(3, &long, &path, &long),
+            Command::own(3, "File", "the same id again", ""),
+            Command::role(4, Role::Copy),
+        ]);
+        assert_eq!(got.len(), 3, "no id, no label and the repeated id left out: {got:?}");
+        assert_eq!(got[0].label, "two lines and");
+        for t in [&got[1].menu, &got[1].label, &got[1].keys] {
+            assert!(t.len() <= MAX_LABEL && t.ends_with('…'), "cut: {t}");
+        }
+        assert_eq!(got[2].role, Role::Copy);
+        let many: Vec<Command> = (1..=MAX_COMMANDS as u32 + 9).map(|i| Command::own(i, "M", "x", "")).collect();
+        assert_eq!(decode(many).len(), MAX_COMMANDS);
+    }
+
+    #[test]
     fn a_bad_bar_is_refused() {
         let tabs = |ids: &[u32], front: u32| WinRequest::Bar {
             window: 1,
@@ -2941,6 +3587,129 @@ mod tests {
         assert!(decode(brand(BrandLook::MAX_HEIGHT, "")).is_ok());
         assert!(decode(brand(BrandLook::MAX_HEIGHT + 1, "")).is_err(), "a bar taller than a bar");
         assert!(decode(brand(44, &"x".repeat(BrandLook::MAX_MARK + 1))).is_err(), "a mark longer than a name");
+        let b = |id| BarButton { id, icon: BarIcon::Back, name: "Back".into(), enabled: true, on: false, gap: false };
+        let row = |lead: Vec<BarButton>, trail: Vec<BarButton>| WinRequest::Bar {
+            window: 1,
+            bar: Bar::Row { lead, middle: Middle::Title, trail, from: 0.0, look: None, hidden: false, height: 0 },
+        };
+        assert!(decode(row(vec![b(1)], vec![b(2)])).is_ok());
+        assert!(decode(row(vec![b(1)], vec![b(1)])).is_err(), "an id on both sides");
+        assert!(
+            decode(row((1..=9).map(b).collect(), (10..=17).map(b).collect())).is_err(),
+            "more buttons than a bar holds"
+        );
+        // Centered tools (bus v68) count with the lead and the trail, their ids too.
+        let centered = |tools: Vec<BarButton>, height| WinRequest::Bar {
+            window: 1,
+            bar: Bar::Row {
+                lead: vec![b(1)],
+                middle: Middle::Tools(tools),
+                trail: vec![b(2)],
+                from: 0.0,
+                look: None,
+                hidden: false,
+                height,
+            },
+        };
+        assert!(decode(centered(vec![b(3), b(4)], 44)).is_ok());
+        assert!(decode(centered(vec![b(3), b(2)], 0)).is_err(), "a tool's id the trail's");
+        assert!(decode(centered((3..=17).map(b).collect(), 0)).is_err(), "more tools than a bar holds");
+        assert!(decode(centered(vec![b(3)], BrandLook::MAX_HEIGHT + 1)).is_err(), "a row taller than a bar");
+        assert!(decode(row((1..=8).map(b).collect(), (9..=16).map(b).collect())).is_ok(), "16: a viewer's tools");
+    }
+
+    #[test]
+    fn a_row_is_sent_only_to_a_server_that_speaks_it_and_else_as_the_older_kinds() {
+        let tab = Tab {
+            id: 3,
+            title: "One".into(),
+            closable: true,
+            alert: false,
+            edited: false,
+            sound: None,
+            attention: false,
+        };
+        let back = BarButton { id: 1, icon: BarIcon::Back, name: "Back".into(), enabled: true, on: false, gap: false };
+        let menu = BarButton { id: 2, icon: BarIcon::Label, name: "Menu".into(), enabled: true, on: false, gap: false };
+        let tabs = Middle::Tabs { tabs: vec![tab.clone()], front: 3, plus: true, accent: None, menu: vec![] };
+        let row = |middle: Middle| Bar::Row {
+            lead: vec![back.clone()],
+            middle,
+            trail: vec![menu.clone()],
+            from: 40.0,
+            look: None,
+            hidden: false,
+            height: 0,
+        };
+        assert_eq!(WinRequest::Bar { window: 1, bar: row(Middle::Title) }.since(), 65);
+        // Hidden is bus v66's; a server older than that is sent the row shown.
+        let mut hid = row(Middle::Title);
+        if let Bar::Row { hidden, .. } = &mut hid {
+            *hidden = true;
+        }
+        assert!(hid.hidden());
+        assert_eq!(WinRequest::Bar { window: 1, bar: hid.clone() }.since(), 66);
+        assert_eq!(hid.unhidden(), row(Middle::Title));
+        // Tools are bus v67's; a server older than that is sent the plain row:
+        // Previous as Back, the other tools left out, nothing on or apart.
+        let tool =
+            |id, icon, on, gap| BarButton { id, icon: BarIcon::Tool(icon), name: "t".into(), enabled: true, on, gap };
+        let tools = Bar::Row {
+            lead: vec![tool(5, ToolIcon::Previous, false, false), tool(6, ToolIcon::ZoomIn, false, true)],
+            middle: Middle::Title,
+            trail: vec![tool(7, ToolIcon::Crop, true, false)],
+            from: 0.0,
+            look: None,
+            hidden: false,
+            height: 0,
+        };
+        assert_eq!(WinRequest::Bar { window: 1, bar: tools.clone() }.since(), 67);
+        let Bar::Row { lead, trail, .. } = tools.plainer() else { panic!("a row") };
+        // Centered tools and a height are bus v68's; an older server is sent
+        // the tools after the lead (set apart) beside the title, its own height.
+        let centered = Bar::Row {
+            lead: vec![back.clone()],
+            middle: Middle::Tools(vec![tool(8, ToolIcon::ZoomIn, false, false), tool(9, ToolIcon::Fit, true, false)]),
+            trail: vec![],
+            from: 0.0,
+            look: None,
+            hidden: true,
+            height: 44,
+        };
+        assert_eq!(WinRequest::Bar { window: 1, bar: centered.clone() }.since(), 68);
+        let tall = Bar::Row {
+            lead: vec![back.clone()],
+            middle: Middle::Title,
+            trail: vec![],
+            from: 0.0,
+            look: None,
+            hidden: false,
+            height: 44,
+        };
+        assert_eq!(WinRequest::Bar { window: 1, bar: tall.clone() }.since(), 68);
+        let Bar::Row { lead: l67, middle: m67, height: h67, hidden: hid67, .. } = centered.v67() else {
+            panic!("a row")
+        };
+        assert_eq!((m67, h67, hid67), (Middle::Title, 0, true));
+        assert_eq!(
+            l67.iter().map(|b| (b.id, b.gap, b.on)).collect::<Vec<_>>(),
+            [(1, false, false), (8, true, false), (9, false, true)]
+        );
+        assert_eq!(WinRequest::Bar { window: 1, bar: centered.v67() }.since(), 67);
+        assert_eq!(WinRequest::Bar { window: 1, bar: tall.v67() }.since(), 65);
+        assert_eq!((lead.len(), trail.len(), lead[0].icon, lead[0].on || lead[0].gap), (1, 0, BarIcon::Back, false));
+        assert_eq!(ToolIcon::from_wire(ToolIcon::TextSelect.wire()), Some(ToolIcon::TextSelect));
+        assert_eq!(WinRequest::Bar { window: 1, bar: Bar::Plain }.since(), 58);
+        assert_eq!(
+            row(tabs.clone()).older(),
+            Bar::Tabs { tabs: vec![tab.clone()], front: 3, plus: true, accent: None, menu: vec![] }
+        );
+        assert_eq!(row(Middle::Title).older(), Bar::Tools { buttons: vec![back.clone(), menu.clone()], from: 40.0 });
+        assert!(matches!(row(Middle::Brand).older(), Bar::Brand { buttons, .. } if buttons.len() == 2));
+        let r = row(tabs);
+        let t = r.tab_row().unwrap();
+        assert_eq!((t.tabs.len(), t.front, t.plus), (1, 3, true), "a row's tabs read as a tab bar's");
+        assert!(row(Middle::Title).tab_row().is_none());
     }
 
     #[test]
@@ -3013,6 +3782,10 @@ mod tests {
             WinRequest::Paste { serial: 8, kind: "text/plain".into() },
             WinRequest::Select { kinds: vec!["text/plain;charset=utf-8".into()] },
             WinRequest::PastePrimary { serial: 9, kind: "text/plain".into() },
+            WinRequest::Answers { window: 1, from: 3, through: 7, moving: false },
+            WinRequest::Answers { window: 1, from: 0, through: 0, moving: true },
+            WinRequest::Hold { window: 1, kind: HOLD_SCREENS, why: "playing a video".into() },
+            WinRequest::Hold { window: 1, kind: HOLD_NONE, why: String::new() },
             WinRequest::Bar { window: 1, bar: Bar::Plain },
             WinRequest::Bar { window: 1, bar: Bar::Brand { buttons: vec![], look: None } },
             WinRequest::Bar {
@@ -3033,11 +3806,155 @@ mod tests {
                 window: 1,
                 bar: Bar::Tools {
                     buttons: vec![
-                        BarButton { id: 1, icon: BarIcon::Back, name: "Back".into(), enabled: false },
-                        BarButton { id: 2, icon: BarIcon::Forward, name: "Forward".into(), enabled: true },
-                        BarButton { id: 3, icon: BarIcon::Label, name: "Open with Reader".into(), enabled: true },
+                        BarButton {
+                            id: 1,
+                            icon: BarIcon::Back,
+                            name: "Back".into(),
+                            enabled: false,
+                            on: false,
+                            gap: false,
+                        },
+                        BarButton {
+                            id: 2,
+                            icon: BarIcon::Forward,
+                            name: "Forward".into(),
+                            enabled: true,
+                            on: false,
+                            gap: false,
+                        },
+                        BarButton {
+                            id: 3,
+                            icon: BarIcon::Label,
+                            name: "Open with Reader".into(),
+                            enabled: true,
+                            on: false,
+                            gap: false,
+                        },
                     ],
                     from: 220.0,
+                },
+            },
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![BarButton {
+                        id: 1,
+                        icon: BarIcon::Back,
+                        name: "Back".into(),
+                        enabled: true,
+                        on: false,
+                        gap: false,
+                    }],
+                    middle: Middle::Tabs {
+                        tabs: vec![Tab {
+                            id: 4,
+                            title: "Tags & art".into(),
+                            closable: false,
+                            alert: false,
+                            edited: false,
+                            sound: None,
+                            attention: false,
+                        }],
+                        front: 4,
+                        plus: false,
+                        accent: Some(0x3584e4),
+                        menu: vec![MenuEntry { id: 9, label: "Pin".into() }],
+                    },
+                    trail: vec![
+                        BarButton {
+                            id: 2,
+                            icon: BarIcon::Label,
+                            name: "Lyrics".into(),
+                            enabled: true,
+                            on: false,
+                            gap: false,
+                        },
+                        BarButton {
+                            id: 3,
+                            icon: BarIcon::Tool(ToolIcon::Crop),
+                            name: "Crop".into(),
+                            enabled: true,
+                            on: true,
+                            gap: true,
+                        },
+                    ],
+                    from: 0.0,
+                    look: None,
+                    hidden: false,
+                    height: 0,
+                },
+            },
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![],
+                    middle: Middle::Brand,
+                    trail: vec![],
+                    from: 12.0,
+                    look: Some(BrandLook {
+                        ground: 0x1c1915,
+                        rule: 0x2b2620,
+                        ink: 0xf3eee6,
+                        height: 44,
+                        mark: String::new(),
+                        lead: None,
+                    }),
+                    hidden: true,
+                    height: 0,
+                },
+            },
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![],
+                    middle: Middle::Title,
+                    trail: vec![],
+                    from: 0.0,
+                    look: None,
+                    hidden: false,
+                    height: 0,
+                },
+            },
+            // Bus v68: tools centered, marks kept; a row of its own height.
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![],
+                    middle: Middle::Tools(vec![
+                        BarButton {
+                            id: 5,
+                            icon: BarIcon::Tool(ToolIcon::ZoomIn),
+                            name: "Zoom in".into(),
+                            enabled: true,
+                            on: false,
+                            gap: false,
+                        },
+                        BarButton {
+                            id: 6,
+                            icon: BarIcon::Tool(ToolIcon::Crop),
+                            name: "Crop".into(),
+                            enabled: false,
+                            on: true,
+                            gap: true,
+                        },
+                    ]),
+                    trail: vec![],
+                    from: 0.0,
+                    look: None,
+                    hidden: false,
+                    height: 44,
+                },
+            },
+            WinRequest::Bar {
+                window: 1,
+                bar: Bar::Row {
+                    lead: vec![],
+                    middle: Middle::Title,
+                    trail: vec![],
+                    from: 0.0,
+                    look: None,
+                    hidden: true,
+                    height: 40,
                 },
             },
             WinRequest::UnderBar { window: 1 },
@@ -3245,6 +4162,33 @@ mod tests {
             WinEvent::Tint { window: 1, rgb: None },
             WinEvent::Wallpaper { window: 1, rgb: Some(0x203a5c) },
             WinEvent::Wallpaper { window: 1, rgb: None },
+            WinEvent::Fullscreen { window: 1, on: false },
+            WinEvent::Gesture {
+                window: 1,
+                time_ms: 40,
+                kind: GestureKind::Pinch,
+                phase: GesturePhase::Update,
+                fingers: 2,
+                x: 120.5,
+                y: 80.0,
+                dx: -1.5,
+                dy: 0.25,
+                scale: 1.4,
+                turn: -3.0,
+            },
+            WinEvent::Gesture {
+                window: 1,
+                time_ms: 41,
+                kind: GestureKind::Hold,
+                phase: GesturePhase::Cancel,
+                fingers: 3,
+                x: 0.0,
+                y: 0.0,
+                dx: 0.0,
+                dy: 0.0,
+                scale: 1.0,
+                turn: 0.0,
+            },
             WinEvent::Command { window: 1, id: 7 },
             WinEvent::DragOver { window: 1, x: 10.5, y: 20.0, kinds: vec!["text/uri-list".into()], mods: DRAG_CTRL },
             WinEvent::DragLeave { window: 1 },

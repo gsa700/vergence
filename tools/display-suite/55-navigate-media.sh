@@ -3,7 +3,7 @@
 # it back; the shield's panel allows the site to play sound by itself.
 # Skipped where WebKit is not installed or GStreamer cannot make the clip.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
@@ -12,13 +12,13 @@ scenario() {
     for e in vp9enc opusenc webmmux; do
         gst-inspect-1.0 --exists "$e" || { echo "  skip GStreamer has no $e (gst-plugins-good1)"; return; }
     done
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/protection" "$home/.local/share/vergence/web" "$home/.local/state/vergence/navigate-tabs"
     site=$OUT/site
     mkdir -p "$site"
     cp "$ROOT/tools/display-suite/web/media.html" "$site/"
     gst-launch-1.0 -q webmmux name=m ! filesink location="$site/clip.webm" \
-        videotestsrc num-buffers=150 pattern=ball ! video/x-raw,width=320,height=180,framerate=30/1 ! vp9enc deadline=1 ! m. \
+        videotestsrc num-buffers=150 pattern=ball ! video/x-raw,format=I420,width=320,height=180,framerate=30/1 ! vp9enc deadline=1 ! m. \
         audiotestsrc num-buffers=235 ! audioconvert ! opusenc ! m. >/dev/null 2>&1
     [ -s "$site/clip.webm" ] || { check 0 "the clip made"; return; }
     rm -f "$OUT/port"
@@ -95,10 +95,11 @@ print(1 if light_top < 100 and lit > 2000 else 0, light_top, lit)")
     # The tab plays sound: a speaker before its title (the server's), muted
     # with a click. Its place: the tab's close button sits 4 points in from
     # the tab's start (after the window's buttons), the speaker right after
-    # it, in the bar above the window's top.
+    # it, in the bar above the window's top; the row starts half a window
+    # button (16 points at Standard) after those buttons, the grab space.
     sleep 0.5
     a=$(shot MEM-1 tab-sound)
-    sx=$((x + 147)) sy=$((y - 17))
+    sx=$((x + 147 + 16)) sy=$((y - 17))
     vctl pointer "$sx" "$sy" >/dev/null; sleep 0.2
     vctl press left >/dev/null; vctl release left >/dev/null
     sleep 0.5

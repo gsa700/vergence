@@ -239,6 +239,44 @@ pub fn keys_for(role: Role, keys: &str, terminal: bool) -> String {
 pub const MAX_COMMANDS: usize = 256;
 pub const MAX_LABEL: usize = 80;
 
+/// Menu text as the server accepts it: control characters made spaces,
+/// trimmed, and cut with "…" to fit [`MAX_LABEL`] bytes.
+pub fn fit_text(t: &str) -> String {
+    let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let t = t.trim();
+    if t.len() <= MAX_LABEL {
+        return t.to_string();
+    }
+    let mut end = MAX_LABEL - '…'.len_utf8();
+    while !t.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", t[..end].trim_end())
+}
+
+/// A window's commands as the server accepts them, whatever a program made:
+/// text within [`MAX_LABEL`] (cut with "…"), no control characters, at most
+/// [`MAX_COMMANDS`], no id 0 or an id used twice (the first kept), none of
+/// its own without a label. The server ends the connection of a program
+/// that sends anything else, so a menu built from what people named (file
+/// names, bookmarks) would close every window it has.
+pub fn fit_commands(commands: Vec<Command>) -> Vec<Command> {
+    let mut out: Vec<Command> = Vec::with_capacity(commands.len().min(MAX_COMMANDS));
+    for mut c in commands {
+        if out.len() == MAX_COMMANDS {
+            break;
+        }
+        c.menu = fit_text(&c.menu);
+        c.label = fit_text(&c.label);
+        c.keys = fit_text(&c.keys);
+        if c.id == 0 || out.iter().any(|o| o.id == c.id) || (c.role == Role::Own && c.label.is_empty()) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

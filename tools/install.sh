@@ -19,7 +19,7 @@
 #   bin/vergence -> vergence-session         start the session from a text console
 #   sbin/vergence-setup                      the system setup, run once as root (install.sh runs it with --yes)
 #   share/wayland-sessions/vergence.desktop  "Vergence" at a display manager's login screen
-#   share/applications/vergence-*.desktop    the terminal, the settings app, the calculator, Force Quit, Hardware, the text editor, FileView and its Trash window (NoDisplay: the dock's icon only), AlbumWall, Navigate, for the shelf and any launcher
+#   share/applications/vergence-*.desktop    the terminal, the settings app, the calculator, Force Quit, Hardware, the text editor, FileView and its Trash window (NoDisplay: the dock's icon only), AlbumWall, Navigate, Vergence Remote, for the shelf and any launcher
 #   share/icons/hicolor/scalable/apps/       their icons (data/icons, drawn by the project)
 #   share/doc/vergence/                      LICENSE-APACHE, LICENSE-GPL, THIRD-PARTY-NOTICES.md
 #   share/vergence/words/                    the spelling list (data/words/en_US.txt, from SCOWL) and its terms
@@ -38,6 +38,9 @@
 #   libexec/vergence/vergence-decode         pictures decoded apart, limited (Capsicum on FreeBSD)
 #   libexec/vergence/vergence-hymie          sound files decoded apart (Hymie), confined the same way
 #   libexec/vergence/vergence-hymie-aac      AAC sound files decoded apart (GPL, FAAD2's), confined the same way
+#   libexec/vergence/vergence-play           video, and sound Hymie lacks, decoded apart by the system GStreamer (loaded when a file is played)
+#   libexec/vergence/vergence-record         screen recordings encoded apart by the system GStreamer (loaded when a recording starts)
+#   libexec/vergence/vergence-screencast     a screen shared with another program, published by the system libpipewire (loaded when it starts)
 #   libexec/vergence/vergence-pdf            PDF documents read and drawn apart, confined the same way
 #   libexec/vergence/vergence-unpack         archives read apart for FileView, confined the same way
 #   libexec/vergence/vergence-tls            HTTPS through the system's OpenSSL, confined the same way
@@ -47,6 +50,7 @@
 #                                            devices for the people with a session at the machine
 #   /etc/dbus-1/system.d/vergence-bluetooth.conf  Linux only: pairing and the like are root's on the system bus
 #   libexec/vergence/vergence-web            the web service: web views in programs' windows (WebKit, the wpewebkit package, loaded when a page is shown)
+#   libexec/vergence/web-extension/          its extension in each page process (Protection's address table)
 #   libexec/vergence/media-eject             FreeBSD only: the root helper that unmounts a drive
 #                                            under /media (setuid root, group vergence, mode 4750)
 #   /etc/autofs/special_vergence_media       FreeBSD only: the automounter's /media map (FAT
@@ -98,8 +102,8 @@ applications=$destdir$prefix/share/applications
 icons=$destdir$prefix/share/icons/hicolor/scalable/apps
 docs=$destdir$prefix/share/doc/vergence       # license and notices (the settings app's About page names it)
 docfiles="LICENSE-APACHE LICENSE-GPL THIRD-PARTY-NOTICES.md"
-programs="vergence-server vergence-term vergence-term-keeper vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-screenshot vergence-open vbus vtile vweb vergence-browser vagent vergence-agent-mcp vnative vsound vshell vdm-try vergence-remote vergence-remote-probe vergence-remote-viewer vergence-albumwall"
-tools="vergence-term vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-trash vergence-screenshot vergence-albumwall vergence-browser"
+programs="vergence-server vergence-term vergence-term-keeper vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-screenshot vergence-open vbus vtile vweb vergence-browser vagent vergence-agent-mcp vnative vsound vshell vdm-try vergence-remote vergence-remote-probe vergence-remote-viewer vergence-albumwall vergence-player"
+tools="vergence-term vergence-settings vergence-calc vergence-quit vergence-hw vergence-disks vergence-edit vergence-closeup vergence-reader vergence-files vergence-trash vergence-screenshot vergence-albumwall vergence-player vergence-browser vergence-remote-viewer"
 libexec=$destdir$prefix/libexec/vergence
 sbin=$destdir$prefix/sbin
 words=$destdir$prefix/share/vergence/words
@@ -138,7 +142,7 @@ if [ -n "$uninstall" ]; then
     # acpid's handler as it was (the power key's guard taken out).
     [ -z "$destdir" ] && [ -f /etc/acpi/handler.sh.vergence-orig ] && mv -f /etc/acpi/handler.sh.vergence-orig /etc/acpi/handler.sh
     rm -f "$libexec/ups-tile" "$libexec/vtile-demo"
-    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vdm-bluetooth" "$libexec/vergence-web" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
+    rm -f "$libexec/sound-default" "$libexec/vergence-choose" "$libexec/vergence-decode" "$libexec/vergence-hymie" "$libexec/vergence-hymie-aac" "$libexec/vergence-play" "$libexec/vergence-record" "$libexec/vergence-screencast" "$libexec/vergence-pdf" "$libexec/vergence-unpack" "$libexec/vergence-tls" "$libexec/vdm-wifi" "$libexec/vdm-bluetooth" "$libexec/vergence-web" "$libexec/web-extension/libvergence_web_extension.so" "$words/en_US.txt" "$words/SCOWL-COPYRIGHT.txt"
     # The service files and hooks it wrote, never a package's (the service's
     # link in /var/service, the person's choice, is left).
     if [ -z "$destdir" ]; then
@@ -151,9 +155,9 @@ if [ -n "$uninstall" ]; then
     rm -f "$fonts"/InterVariable*.ttf "$fonts"/JetBrainsMono-Variable*.ttf "$fonts"/Liberation*.ttf "$fonts"/Inter-OFL.txt "$fonts"/JetBrainsMono-OFL.txt "$fonts"/Liberation-OFL.txt
     rm -rf "$ownicons" "$cursortheme" "$backgrounds" "$previews" "$syntax"
     rm -f "$defaults/desktop.toml"; rmdir "$defaults" 2>/dev/null || true
-    rm -f "$destdir$prefix/share/vergence/zshrc" "$destdir$prefix/share/vergence/bashrc"
+    rm -f "$destdir$prefix/share/vergence/zshrc" "$destdir$prefix/share/vergence/bashrc" "$destdir$prefix/share/vergence/version"
     rmdir "$words" "$fonts" "$destdir$prefix/share/vergence" 2>/dev/null || true
-    rmdir "$libexec" 2>/dev/null || true
+    rmdir "$libexec/web-extension" "$libexec" 2>/dev/null || true
     rmdir "$docs" 2>/dev/null || true
     echo "removed Vergence from $destdir$prefix (user settings and logs kept)"
     exit 0
@@ -252,6 +256,12 @@ for f in "$root"/data/fonts/*; do install -m 644 "$f" "$fonts/"; done
 # Languages described in files (vergence-syntax rules.rs, docs/syntax-files.md).
 mkdir -p "$syntax"
 for f in "$root"/data/syntax/*.toml; do install -m 644 "$f" "$syntax/"; done
+# Vergence's version, which every About reads (never written into an app):
+# the package's (VERGENCE_VERSION, a lab build's 0.6.1preN), else the
+# workspace's.
+version=${VERGENCE_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -1)}
+mkdir -p "$destdir$prefix/share/vergence"
+printf '%s\n' "$version" > "$destdir$prefix/share/vergence/version" && chmod 644 "$destdir$prefix/share/vergence/version"
 # Every account's defaults (read under /etc's and each person's own) and the
 # wallpapers they name; the prefix written in, so the default picture is found.
 mkdir -p "$defaults" "$backgrounds"
@@ -340,6 +350,14 @@ install -m 755 "$release/vergence-hymie" "$libexec/vergence-hymie"
 # of everything dual-licensed (crates/vergence-hymie-aac).
 [ -x "$release/vergence-hymie-aac" ] || { echo "install.sh: $release/vergence-hymie-aac is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-hymie-aac" "$libexec/vergence-hymie-aac"
+# The playing helper: Preview (in the core) and the media player both start it.
+[ -x "$release/vergence-play" ] || { echo "install.sh: $release/vergence-play is missing; run cargo build --release first" >&2; exit 1; }
+install -m 755 "$release/vergence-play" "$libexec/vergence-play"
+[ -x "$release/vergence-record" ] || { echo "install.sh: $release/vergence-record is missing; run cargo build --release first" >&2; exit 1; }
+install -m 755 "$release/vergence-record" "$libexec/vergence-record"
+# Screen sharing for other programs (the portal's ScreenCast).
+[ -x "$release/vergence-screencast" ] || { echo "install.sh: $release/vergence-screencast is missing; run cargo build --release first" >&2; exit 1; }
+install -m 755 "$release/vergence-screencast" "$libexec/vergence-screencast"
 # PDF documents read and drawn apart, confined (PDF milestone 1, step 6).
 [ -x "$release/vergence-pdf" ] || { echo "install.sh: $release/vergence-pdf is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-pdf" "$libexec/vergence-pdf"
@@ -360,6 +378,9 @@ fi
 # The web service (web milestone 2): started by the first program that shows a page.
 [ -x "$release/vergence-web" ] || { echo "install.sh: $release/vergence-web is missing; run cargo build --release first" >&2; exit 1; }
 install -m 755 "$release/vergence-web" "$libexec/vergence-web"
+[ -f "$release/libvergence_web_extension.so" ] || { echo "install.sh: $release/libvergence_web_extension.so is missing; run cargo build --release first" >&2; exit 1; }
+install -d -m 755 "$libexec/web-extension"
+install -m 644 "$release/libvergence_web_extension.so" "$libexec/web-extension/libvergence_web_extension.so"
 install -m 755 "$here/vergence-session" "$bin/vergence-session"
 # The system setup, run once as root after installing (packaging milestone 1):
 # a package enables nothing, this does, asking first; install.sh runs it with

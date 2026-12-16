@@ -4,14 +4,14 @@
 # rest. Shots of each, for the eye. Navigate's forty tabs; skipped where
 # WebKit is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
     site=$OUT/site; mkdir -p "$site"
     printf '<!doctype html><title>B</title><p>b</p><script>document.title = "Page " + location.search.slice(1);</script>\n' > "$site/b.html"
     urls=""; n=1; while [ $n -le 40 ]; do urls="$urls file://$site/b.html?$n"; n=$((n + 1)); done
-    rm -f "$HOME/.cache/vergence-headless/home/.local/state/vergence/navigate-tabs"
+    rm -f "$HEADLESS_HOME/.local/state/vergence/navigate-tabs"
 
     nav_line() { vctl windows | grep '"vergence-browser"' | head -1; }
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
@@ -32,10 +32,13 @@ scenario() {
     # its right end, in the bar above its content; the list's rows below.
     set -- $(nav_line | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/')
     gx=$1 gy=$2
-    click $((gx + 985)) $((gy - 17))
+    # Half a window button of bare bar after the row (vergence-bar's grab
+    # space, 16 points at Standard) moves the list button that much in.
+    grab=16
+    click $((gx + 985 - grab)) $((gy - 17))
     sleep 0.8
     shot MEM-1 list >/dev/null; sleep 2
     # Its second row: Page 2.
-    click $((gx + 1040)) $((gy + 26 + 28))
+    click $((gx + 1040 - grab)) $((gy + 26 + 28))
     check "$(yes_if 'titled "Page 2 — Navigate"')" "a tab chosen from the list comes to the front ($(nav_title))"
 }

@@ -6,13 +6,13 @@
 # as a web browser (its desktop entry's types). Skipped where WebKit is not
 # installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
     check "$(yes_if "grep -q '^MimeType=.*x-scheme-handler/https' '$ROOT/data/applications/vergence-browser.desktop'")" \
         "Navigate's entry names the web's types (offered in Default apps)"
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     state=$home/.local/state/vergence
     rm -f "$state/navigate-tabs" "$state/navigate-zoom"
     site=$OUT/site

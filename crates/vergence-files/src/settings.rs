@@ -143,7 +143,8 @@ impl Viewer {
             // Seen at once, not at the next look at the file: what is in effect, as it is read.
             Ok(Some(_)) => self.desktop = vergence_config::effective_text_with(Some(&path)),
             Ok(None) => {}
-            Err(e) => eprintln!("files: {e}"),
+            // Said in the window (APP-30).
+            Err(e) => self.notice = Some(vergence_widgets::words::not_kept(&e)),
         }
     }
 

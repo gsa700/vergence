@@ -67,12 +67,15 @@ mod forcequit;
 mod fullscreen;
 #[cfg(test)]
 mod geometry_tests;
+mod gestures;
 mod gpus;
 mod greeter;
 mod grid;
+mod inhibit;
 mod input;
 mod inputs;
 mod keys;
+mod latency;
 mod launcher;
 mod lock;
 mod low_battery;
@@ -90,9 +93,11 @@ mod picker;
 mod place;
 mod pointer;
 mod portal;
+mod recording;
 mod remote;
 mod scene_worker;
 mod scenes;
+mod screencast;
 mod session;
 mod session_dialog;
 mod settings;
@@ -177,9 +182,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         crate::winit::init_winit(&mut event_loop, &mut state)?;
     }
 
-    // Set WAYLAND_DISPLAY to our socket name, so child processes connect to Server rather
-    // than the host compositor
-    unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
+    // WAYLAND_DISPLAY: our Wayland socket for the programs of other desktops
+    // we start, when the layer is on; else none (not the desktop a nested
+    // server runs in: nothing we start should reach that one).
+    if state.socket_name.is_empty() {
+        tracing::info!("Wayland: off ([wayland] enabled = false in desktop.toml)");
+        unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
+    } else {
+        unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
+    }
     // This session's id, for what the apps keep (session milestone 1): a
     // page the settings app kept at a close is used again only in the same
     // session. New for every server start, nested runs included.
@@ -188,6 +199,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Our file dialog for apps not ours, if asked for (portal.rs): the
     // environment that makes GTK and Qt ask the portal.
     crate::portal::export_env();
+    // The scenes thread and its GPU context made now, not when the first
+    // app's first scene comes: that app's window waited 20-25 ms for them.
+    state.scenes_start();
     // The development control socket (owner-only; control.rs).
     crate::control::listen(&mut state);
     if !greeter() {

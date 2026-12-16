@@ -1,8 +1,8 @@
 //! Vergence's text editor: a native plain-text editor with tabs, autocomplete and line numbers.
 //!
 //! Editor milestone 1: an editor like TextEdit on the Mac or GNOME's
-//! Text Editor. Plain text for now (other formats, such as Markdown and RTF, later), on the
-//! toolkit's text area.
+//! Text Editor. Plain text, on the toolkit's text area; a Markdown file can show its preview
+//! beside it (editor milestone 4, preview.rs). Other formats, such as RTF, later.
 //!
 //! - **Windows and tabs**: one process for all its windows (hand.rs); a document a tab, in the
 //!   bar the server draws; tabs dragged between windows or out into their own. A tab shows its
@@ -21,10 +21,12 @@
 //! Rule: a save never overwrites in place; it writes a new file and renames it over the old.
 
 mod commands;
+mod encoding;
 mod files;
 mod find;
 mod hand;
 mod keep;
+mod preview;
 mod save;
 mod session;
 mod settings;
@@ -75,10 +77,14 @@ struct Shared {
 /// Timers of the editor's own.
 const KEEP_TIMER: u64 = 1;
 const WATCH_TIMER: u64 = 2;
+/// The Markdown preview read again after a change (preview.rs).
+const PREVIEW_TIMER: u64 = 3;
 /// How long after a change what is kept is written.
 const KEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
-/// How often open files are looked at for changes on disk.
-const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often open files are looked at for changes on disk where nothing
+/// tells of them (vergence_ui::watch): a network share, a system with no
+/// watcher.
+const WATCH_EVERY: std::time::Duration = vergence_ui::watch::LOOK_EVERY;
 
 type SharedRef = Rc<RefCell<Shared>>;
 
@@ -86,7 +92,8 @@ type SharedRef = Rc<RefCell<Shared>>;
 enum Msg {
     Changed,
     DismissNotice,
-    ToggleSpaces,
+    /// The status line's indentation menu (view.rs INDENT_CHOICES's order).
+    Indent(usize),
     ToggleEnding,
     FindTyped(String),
     WithTyped(String),
@@ -94,6 +101,7 @@ enum Msg {
     FindPrev,
     FindCase,
     FindWhole,
+    FindPattern,
     FindReplace,
     FindClose,
     ReplaceOne,
@@ -105,6 +113,25 @@ enum Msg {
     GotoClose,
     /// The status line's language list: 0 is Plain Text, then the registry's.
     Language(usize),
+    /// The status line's encoding list (encoding::ALL's order).
+    Encoding(usize),
+    /// The encoding chosen: read the file again in it, or write it so from now on.
+    EncodingReopen,
+    EncodingConvert,
+    EncodingCancel,
+    /// Text the file's encoding cannot hold: save as UTF-8, or not.
+    SaveAsUtf8,
+    CannotHoldCancel,
+    /// The Markdown preview (preview.rs): on or off, its divider, a link
+    /// pressed or under the pointer, a block double-clicked (its line), an
+    /// address outside opened or not.
+    PreviewToggle,
+    PreviewDivide(vergence_widgets::Divide),
+    PreviewLink(usize),
+    PreviewHover(Option<usize>),
+    PreviewLine(usize),
+    OpenLink,
+    CancelLink,
 }
 
 struct EditWindow {
@@ -127,6 +154,10 @@ struct EditWindow {
     closing: Vec<u32>,
     closing_window: bool,
     notice: Option<String>,
+    /// A save stopped: the tab's encoding cannot hold some of its text.
+    cannot_hold: Option<(u32, encoding::Cannot)>,
+    /// An encoding chosen in the status line, waiting on Reopen or Convert.
+    choosing_encoding: Option<(u32, encoding::Encoding)>,
     picking: Option<Pick>,
     find: Option<Find>,
     /// Go to line (Ctrl+L): what is typed.
@@ -135,12 +166,29 @@ struct EditWindow {
     token: String,
     keep_pending: bool,
     watching: bool,
+    /// The tabs' files watched (told of a change rather than looking on a
+    /// timer: a window left alone wakes for nothing), and which they are.
+    watch: Option<vergence_ui::watch::Watch>,
+    watched: Vec<PathBuf>,
     /// The page's color as last drawn (with the wallpaper's tint): the tab in
     /// front wears it, so the two match.
     page_drawn: Cell<Option<u32>>,
     /// Bumped to give the keyboard back to the text (a new area id takes it)
     /// or to the find field.
     focus_turn: u64,
+    /// The Markdown preview's width (for every tab of the window; None: half
+    /// of it, until the divider is pulled), its
+    /// divider being pulled, a read after a change waiting, the address of
+    /// the link under the pointer, an address outside asked about.
+    preview_w: Option<f32>,
+    pull: vergence_widgets::Pull,
+    preview_pending: bool,
+    hovered_link: Option<String>,
+    asking_link: Option<String>,
+    /// Pictures the previews show, read in the decoder, and how many had
+    /// come when the window last looked.
+    pictures: preview::Pictures,
+    pictures_seen: usize,
 }
 
 impl EditWindow {
@@ -162,6 +210,8 @@ impl EditWindow {
             closing: Vec::new(),
             closing_window: false,
             notice: None,
+            cannot_hold: None,
+            choosing_encoding: None,
             picking: None,
             find: None,
             focus_turn: 0,
@@ -169,7 +219,16 @@ impl EditWindow {
             token: String::new(),
             keep_pending: false,
             watching: false,
+            watch: None,
+            watched: Vec::new(),
             page_drawn: Cell::new(None),
+            preview_w: None,
+            pull: Default::default(),
+            preview_pending: false,
+            hovered_link: None,
+            asking_link: None,
+            pictures: Default::default(),
+            pictures_seen: 0,
         };
         if w.tabs.is_empty() {
             let t = w.untitled_tab();
@@ -196,6 +255,27 @@ impl EditWindow {
         }
         // Woken once, to start watching its files (and open the windows kept).
         w.wake();
+    }
+
+    /// The tabs' files watched, when they are not the ones watched already:
+    /// told of a change; where nothing can tell, looked at every
+    /// WATCH_EVERY instead.
+    fn rewatch(&mut self, window: &mut Window) {
+        if !self.watching {
+            return;
+        }
+        let paths: Vec<PathBuf> = self.tabs.iter().filter_map(|t| t.path.clone()).collect();
+        if paths == self.watched {
+            return;
+        }
+        self.watch = None;
+        self.watch = self.waker.clone().and_then(|w| vergence_ui::watch::Watch::start(&paths, move || w.wake()));
+        self.watched = paths;
+        if self.watch.is_none() && !self.watched.is_empty() {
+            window.wake_at(WATCH_TIMER, std::time::Instant::now() + WATCH_EVERY);
+        } else {
+            window.cancel_timer(WATCH_TIMER);
+        }
     }
 }
 
@@ -263,6 +343,8 @@ impl Program for EditWindow {
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
+        // A tab closed or saved under another name in the last update: watched as it is now.
+        self.rewatch(window);
         match m {
             Msg::Changed => {
                 // One of our own lines in the text's right-click menu.
@@ -272,6 +354,7 @@ impl Program for EditWindow {
                 if self.find.is_some() {
                     self.refind();
                 }
+                self.preview_changed(window);
             }
             Msg::FindTyped(n) => {
                 if let Some(f) = self.find.as_mut() {
@@ -292,12 +375,12 @@ impl Program for EditWindow {
                 }
                 self.find_step(matches!(m, Msg::FindPrev));
             }
-            Msg::FindCase | Msg::FindWhole => {
+            Msg::FindCase | Msg::FindWhole | Msg::FindPattern => {
                 if let Some(f) = self.find.as_mut() {
-                    if matches!(m, Msg::FindCase) {
-                        f.case = !f.case;
-                    } else {
-                        f.whole = !f.whole;
+                    match m {
+                        Msg::FindCase => f.case = !f.case,
+                        Msg::FindWhole => f.whole = !f.whole,
+                        _ => f.pattern = !f.pattern,
                     }
                     f.found_in = (0, u64::MAX);
                 }
@@ -335,9 +418,10 @@ impl Program for EditWindow {
             Msg::ReplaceOne => {
                 // The match chosen is replaced; then on to the next.
                 if self.chosen_match()
-                    && let (Some(doc), Some(f)) = (self.doc(), self.find.as_ref())
+                    && let (Some(doc), Some(f)) = (self.doc(), self.find.as_mut())
                 {
-                    let with = f.with.clone();
+                    let chosen = doc.borrow().selection();
+                    let with = f.replacement(&doc.borrow(), chosen);
                     doc.borrow_mut().insert(&with);
                 }
                 self.find_step(false);
@@ -345,22 +429,50 @@ impl Program for EditWindow {
             Msg::ReplaceAll => {
                 self.refind();
                 if let (Some(doc), Some(f)) = (self.doc(), self.find.as_mut()) {
-                    let n = doc.borrow_mut().replace_all(&f.matches, &f.with.clone());
+                    let withs: Vec<String> = {
+                        let d = doc.borrow();
+                        f.matches.clone().into_iter().map(|m| f.replacement(&d, m)).collect()
+                    };
+                    let n = doc.borrow_mut().replace_each(&f.matches, &withs);
                     f.replaced = Some(n);
                     f.found_in = (0, u64::MAX);
                 }
                 self.refind();
             }
             Msg::DismissNotice => self.notice = None,
-            Msg::ToggleSpaces => {
-                let i = self.front_index();
-                if let Some(t) = self.tabs.get_mut(i) {
-                    let now = t.doc.borrow().options().spaces;
-                    t.spaces = Some(!now);
-                }
-                self.apply_options();
-            }
+            Msg::Indent(k) => self.indent_choice(k),
             Msg::Language(i) => self.set_language(i.checked_sub(1).map(|k| vergence_syntax::LangId(k as u16))),
+            Msg::Encoding(i) => {
+                if let (Some(t), Some(e)) = (self.front_tab(), encoding::ALL.get(i)) {
+                    self.choosing_encoding = (t.encoding != *e).then_some((t.id, *e));
+                }
+            }
+            Msg::EncodingReopen => {
+                if let Some((id, e)) = self.choosing_encoding.take()
+                    && let Some(i) = self.tabs.iter().position(|t| t.id == id)
+                {
+                    self.reload_as(i, Some(e));
+                }
+            }
+            Msg::EncodingConvert => {
+                if let Some((id, e)) = self.choosing_encoding.take()
+                    && let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
+                {
+                    t.encoding = e;
+                    // A change to save, though the text is the same.
+                    t.doc.borrow_mut().mark_unsaved();
+                }
+            }
+            Msg::EncodingCancel => self.choosing_encoding = None,
+            Msg::SaveAsUtf8 => {
+                if let Some((id, _)) = self.cannot_hold.take() {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        t.encoding = encoding::Encoding::Utf8;
+                    }
+                    self.save(id);
+                }
+            }
+            Msg::CannotHoldCancel => self.cannot_hold = None,
             Msg::ToggleEnding => {
                 if let Some(d) = self.doc() {
                     let mut d = d.borrow_mut();
@@ -368,7 +480,26 @@ impl Program for EditWindow {
                     d.set_ending(e);
                 }
             }
+            Msg::PreviewToggle => self.toggle_preview(),
+            Msg::PreviewDivide(e) => {
+                // Only the end of a pull is worth keeping; the moves are drawn.
+                if !self.preview_divide(e) {
+                    window.redraw();
+                    return;
+                }
+            }
+            Msg::PreviewLink(k) => self.follow_link(k),
+            Msg::PreviewHover(k) => {
+                self.preview_hover(k);
+                window.redraw();
+                return;
+            }
+            Msg::PreviewLine(line) => self.preview_line(line),
+            Msg::OpenLink => self.open_link(),
+            Msg::CancelLink => self.asking_link = None,
         }
+        // A tab come to the front, a file reloaded or a language chosen: its preview read.
+        self.ensure_preview();
         self.keep_soon(window);
         window.redraw();
     }
@@ -413,8 +544,11 @@ impl Program for EditWindow {
                 self.keep_now();
                 false
             }
+            PREVIEW_TIMER => self.preview_due(),
             WATCH_TIMER => {
-                window.wake_at(WATCH_TIMER, std::time::Instant::now() + WATCH_EVERY);
+                if self.watch.is_none() {
+                    window.wake_at(WATCH_TIMER, std::time::Instant::now() + WATCH_EVERY);
+                }
                 let changed = self.check_disk();
                 if changed {
                     self.keep_soon(window);
@@ -485,8 +619,17 @@ impl Program for EditWindow {
         let mut changed = self.reread();
         if !self.watching {
             self.watching = true;
-            window.wake_at(WATCH_TIMER, std::time::Instant::now() + WATCH_EVERY);
             self.keep_soon(window);
+        }
+        // A picture for a preview read.
+        if self.pictures_came() {
+            changed = true;
+        }
+        // A file shown changed on disk (the watch woke us).
+        if self.watch.as_ref().is_some_and(|w| w.take_changed()) && self.check_disk() {
+            self.keep_soon(window);
+            self.ensure_preview();
+            changed = true;
         }
         // The other windows kept from the last run.
         let pending = std::mem::take(&mut self.shared.borrow_mut().pending);
@@ -546,6 +689,7 @@ impl Program for EditWindow {
                 }
             }
         }
+        self.rewatch(window);
         changed
     }
 

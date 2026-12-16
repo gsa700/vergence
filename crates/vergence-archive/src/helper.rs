@@ -37,6 +37,27 @@ fn utf8_locale() {
     }
 }
 
+/// One multibyte round trip, so the C library has read whatever it reads
+/// from files for character conversion before the helper is confined.
+fn warm_conversions() {
+    unsafe extern "C" {
+        fn mbrtowc(wc: *mut u32, s: *const std::ffi::c_char, n: usize, ps: *mut [u64; 16]) -> usize;
+        fn wcrtomb(s: *mut std::ffi::c_char, wc: u32, ps: *mut [u64; 16]) -> usize;
+    }
+    let e = c"\u{e9}";
+    let mut wc: u32 = 0;
+    let mut st = [0u64; 16];
+    let mut out = [0 as std::ffi::c_char; 16];
+    // SAFETY: a NUL-terminated input of the given length, a zeroed
+    // conversion state larger than any C library's mbstate_t, and an output
+    // buffer larger than MB_LEN_MAX.
+    unsafe {
+        mbrtowc(&mut wc, e.as_ptr(), e.to_bytes().len(), &mut st);
+        st = [0; 16];
+        wcrtomb(out.as_mut_ptr(), wc, &mut st);
+    }
+}
+
 /// On FreeBSD, the archive's descriptor may only be read, sought and
 /// looked at, and the two outputs only written: a compromised helper cannot
 /// change the archive's mode, times or locks.
@@ -112,6 +133,10 @@ pub fn helper_main() -> std::process::ExitCode {
         }
     }
     utf8_locale();
+    // libarchive turns names into wide characters (mbrtowc, wcrtomb). glibc
+    // loads its conversion setup from files at the first such call, which
+    // the seccomp filter would kill: one round trip now, before confining.
+    warm_conversions();
     // A zip's times are local: the time zone is read now, once (glibc keeps
     // it), not at the first entry, when /etc/localtime could no longer be
     // opened (the seccomp filter killed the helper there).

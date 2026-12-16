@@ -1,10 +1,23 @@
-// Settings > Screenshots (screenshots milestone 1, step 8): desktop.toml
-// [screenshots], which the server's capture.rs reads at each capture, and
-// the programs allowed to take screenshots through the desktop portal
+// Settings > Screen Capture (screenshots milestone 1, step 8;
+// recording milestone 1, step 7): desktop.toml [screenshots], which the
+// server's capture.rs reads at each capture, and [recording], which its
+// recording.rs reads at each start; and the programs allowed to take
+// screenshots through the desktop portal
 // (~/.local/state/vergence/screenshot-programs, which the server reads at
 // each request, so taking one back here holds at once).
+//
+// What a recording's format becomes on this computer is asked of the
+// recording helper itself (`vergence-record --which`), on a thread when
+// the page opens: it tries the encoders, which takes a moment.
 
 use super::*;
+
+/// The folders offered for recordings, with their names.
+const RECORD_FOLDERS: [(&str, &str); 3] = [
+    ("Videos \u{203a} Screen Recordings", "~/Videos/Screen Recordings"),
+    ("Desktop", "~/Desktop"),
+    ("Downloads \u{203a} Screen Recordings", "~/Downloads/Screen Recordings"),
+];
 
 /// The folders offered, with their names.
 const FOLDERS: [(&str, &str); 3] = [
@@ -23,6 +36,52 @@ pub enum ShotsMsg {
     Sound(bool),
     /// Take a program's permission back (its executable); empty: all.
     TakeBack(String),
+    /// A recording's formats: the most compatible (H.264) or not.
+    Compatible(bool),
+    RecordFolder(usize),
+    /// What the recording helper said it would use: best, then compatible.
+    Which(Option<(String, String)>),
+}
+
+/// The recording helper, as the server finds it: beside Settings (a
+/// checkout's target/), else PREFIX/libexec/vergence, else /usr/local's.
+fn record_helper() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [
+        dir.join("vergence-record"),
+        dir.parent()?.join("libexec/vergence/vergence-record"),
+        std::path::PathBuf::from("/usr/local/libexec/vergence/vergence-record"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+/// `best vah265lpenc HEVC hardware mp4` in words: "HEVC on the graphics
+/// chip (.mp4)"; none if the line says none or is not understood.
+pub fn which_words(line: &str) -> Option<String> {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let [_, _, codec, how, ext] = f[..] else { return None };
+    let how = if how == "hardware" { "on the graphics chip" } else { "in software" };
+    Some(format!("{codec} {how} (.{ext})"))
+}
+
+/// Ask the helper on a thread; the answer comes back as a message.
+pub fn fetch_which(mail: Mail) {
+    std::thread::spawn(move || {
+        let out = record_helper()
+            .and_then(|h| {
+                std::process::Command::new(h).arg("--which").stderr(std::process::Stdio::null()).output().ok()
+            })
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        let get = |word: &str| out.lines().find(|l| l.starts_with(word)).and_then(which_words);
+        let answer = match (get("best "), get("compatible ")) {
+            (Some(b), Some(c)) => Some((b, c)),
+            _ => None,
+        };
+        mail.send(Message::Shots(ShotsMsg::Which(answer)));
+    });
 }
 
 fn table(d: &toml::Table) -> Option<&toml::Table> {
@@ -61,13 +120,9 @@ pub fn read_grants() -> Vec<(String, String)> {
 }
 
 fn write_grants(g: &[(String, String)]) {
-    use std::os::unix::fs::OpenOptionsExt;
     let Some(p) = grants_path() else { return };
     let text: String = g.iter().map(|(p, n)| format!("allow\t{p}\t{n}\n")).collect();
-    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p) {
-        use std::io::Write;
-        let _ = f.write_all(text.as_bytes());
-    }
+    let _ = vergence_config::write_private(&p, text.as_bytes());
 }
 
 impl App {
@@ -80,6 +135,25 @@ impl App {
             };
             write_grants(&kept);
             self.shot_grants = kept;
+            return;
+        }
+        if let ShotsMsg::Which(w) = m {
+            self.record_which = Some(w);
+            return;
+        }
+        if let ShotsMsg::Compatible(on) = m {
+            self.save_table("recording", |t| {
+                t.insert("formats".into(), (if on { "compatible" } else { "best" }).into());
+            });
+            return;
+        }
+        if let ShotsMsg::RecordFolder(i) = m {
+            if let Some((_, f)) = RECORD_FOLDERS.get(i) {
+                let f = (*f).to_string();
+                self.save_table("recording", |t| {
+                    t.insert("folder".into(), f.into());
+                });
+            }
             return;
         }
         self.save_table("screenshots", |t| match m {
@@ -100,7 +174,7 @@ impl App {
             ShotsMsg::Sound(on) => {
                 t.insert("sound".into(), on.into());
             }
-            ShotsMsg::TakeBack(_) => {}
+            ShotsMsg::TakeBack(_) | ShotsMsg::Which(_) | ShotsMsg::Compatible(_) | ShotsMsg::RecordFolder(_) => {}
         });
     }
 
@@ -152,9 +226,47 @@ impl App {
             ));
             rows
         };
+        let rec = d.get("recording").and_then(|m| m.as_table());
+        let compatible = rec.and_then(|t| t.get("formats")).and_then(|v| v.as_str()) == Some("compatible");
+        let rec_folder =
+            rec.and_then(|t| t.get("folder")).and_then(|v| v.as_str()).unwrap_or("~/Videos/Screen Recordings");
+        let mut rec_names: Vec<String> = RECORD_FOLDERS.iter().map(|(n, _)| n.to_string()).collect();
+        let rec_at = match RECORD_FOLDERS.iter().position(|(_, f)| *f == rec_folder) {
+            Some(i) => i,
+            None => {
+                rec_names.push(rec_folder.to_string());
+                rec_names.len() - 1
+            }
+        };
+        // What the choice becomes here, once the helper has said.
+        let here = match &self.record_which {
+            None => "Here: checking what this computer can encode\u{2026}".to_string(),
+            Some(None) => "Here: no encoder found; install GStreamer's plugins to record.".to_string(),
+            Some(Some((best, compat))) => format!("Here: {}.", if compatible { compat } else { best }),
+        };
+        let recording = vec![
+            setting(
+                "Format",
+                &format!(
+                    "Best available makes smaller files where the graphics chip encodes HEVC or VP9; Most compatible is always H.264, which every phone, computer and site plays. {here}"
+                ),
+                choice(vec!["Best available".into(), "Most compatible".into()], Some(compatible as usize), |i| {
+                    Message::Shots(ShotsMsg::Compatible(i == 1))
+                })
+                .width(Length::Fixed(220.0))
+                .name("Recording format"),
+            ),
+            setting(
+                "Save recordings to",
+                "A folder for each day inside it.",
+                choice(rec_names, Some(rec_at), |i| Message::Shots(ShotsMsg::RecordFolder(i)))
+                    .width(Length::Fixed(220.0))
+                    .name("Save recordings to"),
+            ),
+        ];
         self.page_layout(
-            "Screenshots",
-            "Super+Shift+3 takes the screen, Super+Shift+4 an area (Space: a window), Super+Shift+5 opens the screenshot bar; add Ctrl to copy to the clipboard instead. The Screenshot app opens the bar too.",
+            "Screen Capture",
+            "Super+Shift+3 takes the screen, Super+Shift+4 an area (Space: a window), Super+Shift+5 opens the bar, where recordings start too; add Ctrl to copy to the clipboard instead. The Screenshot app opens the bar too.",
             vec![
                 self.group(None, vec![
                     setting("Super+Shift+3 takes", "The screen the pointer is on, or every screen, each in a file of its own.", choice(vec!["The screen under the pointer".into(), "Every screen".into()], Some(every as usize), |i| Message::Shots(ShotsMsg::EveryScreen(i == 1))).width(Length::Fixed(220.0)).name("Super+Shift+3 takes")),
@@ -163,8 +275,28 @@ impl App {
                     setting("Show the thumbnail", "A small picture of each screenshot at the bottom right: click to open it, drag it into an app, flick it away.", switch(flag(d, "thumbnail", true), |on| Message::Shots(ShotsMsg::Thumbnail(on))).name("Show the thumbnail")),
                     setting("Play the camera's sound", "A shutter's click with each screenshot you take. Not while Do Not Disturb is on.", switch(flag(d, "sound", true), |on| Message::Shots(ShotsMsg::Sound(on))).name("Play the camera's sound")),
                 ]),
+                self.group(Some("Recording"), recording),
                 self.group(Some("Programs that may take screenshots"), programs),
             ],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::which_words;
+
+    #[test]
+    fn the_helpers_line_is_said_in_words() {
+        assert_eq!(
+            which_words("best vah265lpenc HEVC hardware mp4").as_deref(),
+            Some("HEVC on the graphics chip (.mp4)")
+        );
+        assert_eq!(
+            which_words("compatible openh264enc H.264 software mp4").as_deref(),
+            Some("H.264 in software (.mp4)")
+        );
+        assert_eq!(which_words("best none"), None);
+        assert_eq!(which_words(""), None);
     }
 }

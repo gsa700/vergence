@@ -892,14 +892,32 @@ impl Server {
 
     /// True for a point on the dock: the windows behind it get nothing of the pointer.
     pub fn shelf_at(&self, at: Point<f64, Logical>) -> bool {
-        let covered = self.shelf_screen().is_some_and(|s| self.fullscreen_covers(s));
-        !covered && self.shelf.dock.is_some_and(|r| r.to_f64().contains(at))
+        !self.shelf_covered() && self.shelf.dock.is_some_and(|r| r.to_f64().contains(at))
+    }
+
+    /// A full-screen window in front covers the dock's screen (fullscreen.rs):
+    /// the dock is neither drawn nor pressed, and what rests on it opens nothing.
+    fn shelf_covered(&self) -> bool {
+        self.shelf_screen().is_some_and(|s| self.fullscreen_covers(s))
     }
 
     /// The pointer moved. Over an item of the dock, and resting there half a
     /// second, the application's name appears beside its icon (a dock that
     /// stands upright has no room for names).
     pub fn shelf_hover(&mut self, at: Point<f64, Logical>) {
+        // Under a full-screen window the dock is not there: the pointer resting
+        // where it would be opens no picker, name or card, and brings out no
+        // hidden dock. A drag already begun goes on.
+        if self.shelf_covered()
+            && self.shelf.held.is_none()
+            && !self.shelf.moving
+            && self.tiles.lift.is_none()
+            && self.tiles.pending.is_none()
+        {
+            self.tiles.hover = None;
+            self.shelf_unhover();
+            return;
+        }
         self.shelf_hide_follow(at);
         // A tile rested on opens its card (tiles.rs); not during a drag.
         let busy = self.shelf_busy() || self.shelf.held.is_some();
@@ -980,6 +998,10 @@ impl Server {
                     || state.shelf.lift.is_some()
                     || state.shelf.dragged.is_some()
                     || state.menu_is_open();
+                // Gone full screen meanwhile: the dock is not there to name.
+                if state.shelf_covered() {
+                    return smithay::reexports::calloop::timer::TimeoutAction::Drop;
+                }
                 if let Some(i) = over.filter(|_| state.shelf.hover == over && !busy)
                     && state.shelf_items().get(i).is_some_and(|(_, ws)| !ws.is_empty())
                 {
@@ -1766,14 +1788,16 @@ impl Server {
         // The apps button's: the Vergence tile (data/icons/vergence-apps.svg).
         let apps_icon = self.shelf_icon("vergence-apps", pixels);
         let accent = self.accent();
-        // Each application's windows, and how many of them are minimized: a
-        // dot for each window under its icon, hollow for a minimized one
-        // (overview milestone 1, step 2): as
-        // on the Mac and Windows, the dots say there is something there. The
-        // icon is never faint.
-        let counts: Vec<(usize, usize)> = items
+        // Each application's windows: a mark for each under its icon, hollow
+        // for a minimized one (overview milestone 1, step 2): as on the Mac
+        // and Windows, the marks say there is something there. Round for a
+        // window of ours, square for one of another desktop's programs, on
+        // the Wayland layer (Wayland or X11: no Wayland milestone 1, step 4),
+        // so one of ours that is not native is plain to see. The icon is
+        // never faint. Each window as (minimized, another desktop's).
+        let marks: Vec<Vec<(bool, bool)>> = items
             .iter()
-            .map(|(_, windows)| (windows.len(), windows.iter().filter(|w| self.is_minimized(w)).count()))
+            .map(|(_, windows)| windows.iter().map(|w| (self.is_minimized(w), w.native().is_none())).collect())
             .collect();
         // One that is starting says so with a mark that grows and shrinks, ten
         // steps a second (a still one where motion is not wanted).
@@ -1813,7 +1837,7 @@ impl Server {
             }
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for (((item, _), icon), count) in items.iter().zip(&icons).zip(&counts) {
+        for (((item, _), icon), count) in items.iter().zip(&icons).zip(&marks) {
             (&item.key, &item.name, item.focused, icon.is_some(), count).hash(&mut hasher);
         }
         starting.hash(&mut hasher);
@@ -1927,9 +1951,10 @@ impl Server {
                 let square = SceneRect::new(at.x as f32, at.y as f32, at.w as f32, at.h as f32);
                 // The marks, on the dock's outside edge, away from the windows:
                 // starting, a bar that grows and shrinks;
-                // asking, a long bar in the accent; otherwise a dot for each
-                // window, up to three, hollow for a minimized one, in the
-                // accent for the application that has the keyboard.
+                // asking, a long bar in the accent; otherwise a mark for each
+                // window, up to three, hollow for a minimized one, square for
+                // another desktop's, in the accent for the application that
+                // has the keyboard.
                 let outside = match side {
                     Edge::Left => Edge::Right,
                     Edge::Right => Edge::Left,
@@ -1954,15 +1979,12 @@ impl Server {
                     _ => None,
                 };
                 let faint = false;
-                let (open_n, gone) = counts[index];
+                let shown_marks = dock_marks(&marks[index]);
                 if let Some((long, mark)) = bar {
                     scene.fill_rounded(along_edge(long * k), 1.5, mark);
-                } else if open_n > 0 {
+                } else if !shown_marks.is_empty() {
                     let mark = if item.focused { accent } else { color(s.mark) };
-                    let shown = open_n.min(3);
-                    // The minimized ones' dots last; with more than three, as many
-                    // hollow as fit after the open ones (at least one if any is).
-                    let hollow = if gone == 0 { 0 } else { gone.min(shown).max(1).min(shown) };
+                    let shown = shown_marks.len();
                     // Big enough that a hollow one reads as a ring at scale 1.
                     let (d, gap) = (6.0 * k.max(0.75), 3.0 * k.max(0.75));
                     let long = shown as f32 * d + (shown as f32 - 1.0) * gap;
@@ -1972,15 +1994,19 @@ impl Server {
                         let off = i as f32 * (d + gap);
                         let (x, y) = if vertical { (row.x - 1.5, row.y + off) } else { (row.x + off, row.y - 2.0) };
                         let dot = SceneRect::new(x, y, d, d);
-                        if i >= shown - hollow {
+                        let (minimized, foreign) = shown_marks[i];
+                        // A square's corners just softened, so it reads as square
+                        // beside the round ones at every scale.
+                        let r = if foreign { 1.0 * k.max(0.75) } else { d / 2.0 };
+                        if minimized {
                             scene.stroke(
                                 SceneRect::new(dot.x + 0.75, dot.y + 0.75, d - 1.5, d - 1.5),
-                                (d - 1.5) / 2.0,
+                                if foreign { (r - 0.75).max(0.0) } else { (d - 1.5) / 2.0 },
                                 1.5,
                                 mark,
                             );
                         } else {
-                            scene.fill_rounded(dot, d / 2.0, mark);
+                            scene.fill_rounded(dot, r, mark);
                         }
                     }
                 }
@@ -2439,6 +2465,15 @@ impl Server {
         if commands.is_empty() {
             return Err(format!("{} has no command to start", entry.name));
         }
+        // A program of another desktop has nowhere to show a window while the
+        // Wayland layer is off (Settings > Windows; no X11 either, which
+        // runs on it): not started, and the person told why, not left
+        // wondering why nothing opened.
+        if self.socket_name.is_empty() && commands.iter().any(|argv| !ours(argv)) {
+            tracing::info!("shelf: {} not started: Wayland applications are off", entry.name);
+            self.wayland_off_notice(&entry.name);
+            return Err(format!("{} is a program for other desktops, and Wayland applications are off", entry.name));
+        }
         let key = entry.id.clone();
         for argv in commands {
             let Some((program, rest)) = argv.split_first() else { continue };
@@ -2456,6 +2491,40 @@ impl Server {
         self.shelf.launched.push((key.clone(), std::time::Instant::now()));
         self.shelf.starting.push((key, std::time::Instant::now(), had));
         Ok(())
+    }
+
+    /// Says a program of another desktop was not started because the Wayland
+    /// layer is off, with the way to turn it on. One card: asking again
+    /// replaces it.
+    fn wayland_off_notice(&mut self, name: &str) {
+        let id = self.notify(
+            crate::notify::Origin::Server,
+            crate::notify::Request {
+                app: "Settings".into(),
+                replaces: self.wayland_off_note.unwrap_or(0),
+                summary: format!("{name} needs Wayland applications"),
+                body: format!(
+                    "{name} is a program for other desktops, and Wayland applications are off, so it was not started. Turn them on in Settings > Windows."
+                ),
+                urgency: 1,
+                timeout_ms: -1,
+                actions: vec![("default".into(), String::new()), ("windows".into(), "Open Settings".into())],
+            },
+        );
+        self.wayland_off_note = Some(id);
+    }
+
+    /// The wayland-off notification's click or button: Settings > Windows.
+    /// True if `id` was that notification.
+    pub fn wayland_off_note_action(&mut self, id: u32) -> bool {
+        if self.wayland_off_note != Some(id) {
+            return false;
+        }
+        self.wayland_off_note = None;
+        if let Err(e) = crate::spawn(std::process::Command::new("vergence-settings").args(["--page", "windows"])) {
+            tracing::warn!("shelf: can't open the settings app: {e}");
+        }
+        true
     }
 
     /// Opens files (absolute paths) and links with the applications chosen
@@ -2512,9 +2581,58 @@ fn fit_line(text: &str, max: f32, mut width: impl FnMut(&str) -> f32) -> String 
     "\u{2026}".to_string()
 }
 
+/// The marks under an application's icon, at most three: its open windows'
+/// first, then the minimized ones'; with more than three, as many minimized
+/// as fit after the open ones, at least one if any is. Each is (minimized,
+/// another desktop's), as given.
+/// A command that is one of Vergence's own programs (vergence-term, a
+/// terminal program's included): it needs no Wayland layer.
+fn ours(argv: &[String]) -> bool {
+    argv.first()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("vergence-") || n == "vergence")
+}
+
+pub fn dock_marks(windows: &[(bool, bool)]) -> Vec<(bool, bool)> {
+    let open: Vec<(bool, bool)> = windows.iter().copied().filter(|w| !w.0).collect();
+    let gone: Vec<(bool, bool)> = windows.iter().copied().filter(|w| w.0).collect();
+    let shown = windows.len().min(3);
+    let hollow = if gone.is_empty() { 0 } else { gone.len().min(shown).max(1) };
+    open.into_iter().take(shown - hollow).chain(gone.into_iter().take(hollow)).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::ours;
+
+    #[test]
+    fn ours_is_by_the_program_name() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(ours(&v(&["vergence-term"])));
+        assert!(ours(&v(&["/usr/bin/vergence-edit", "/tmp/a.txt"])));
+        // A terminal program's entry runs in our Terminal.
+        assert!(ours(&v(&["vergence-term", "-e", "htop"])));
+        assert!(!ours(&v(&["/usr/lib/firefox/firefox", "https://example.org"])));
+        assert!(!ours(&v(&["vergencefake"])));
+        assert!(!ours(&[]));
+    }
     use super::fit_line;
+
+    #[test]
+    fn the_docks_marks_are_round_for_ours_square_for_others_hollow_when_minimized() {
+        use super::dock_marks;
+        // (minimized, another desktop's)
+        assert_eq!(dock_marks(&[]), vec![]);
+        assert_eq!(dock_marks(&[(false, false)]), vec![(false, false)], "one of ours: a round dot");
+        assert_eq!(dock_marks(&[(false, true)]), vec![(false, true)], "Firefox: a square");
+        assert_eq!(dock_marks(&[(true, true)]), vec![(true, true)], "Firefox minimized: a hollow square");
+        // Open first, then minimized, each keeping its own shape.
+        assert_eq!(dock_marks(&[(true, false), (false, true)]), vec![(false, true), (true, false)]);
+        // More than three: three shown, at least one of them minimized.
+        let five = [(false, false), (false, true), (false, false), (false, true), (true, true)];
+        assert_eq!(dock_marks(&five), vec![(false, false), (false, true), (true, true)]);
+    }
 
     #[test]
     fn fit_line_cuts_with_an_ellipsis() {

@@ -18,6 +18,7 @@ pub mod auth;
 pub mod client;
 pub mod matchrule;
 pub mod message;
+pub mod mpris;
 pub mod value;
 
 pub use message::Message;

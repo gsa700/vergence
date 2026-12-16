@@ -33,7 +33,7 @@ scenario() {
     check "$(yes_if "grep -q 'behind the curtain' '$OUT/tree.txt'")" "the viewer's keys reached Edit through the curtain"
     check "$(yes_if "vctl lock | grep -q '^unlocked'")" "unlocked at the desk"
     # Super+Shift+3 from the viewer behind the curtain: the session, not the lock.
-    taken=$(ls -t "$HOME"/.cache/vergence-headless/home/Pictures/Screenshots/*/*.png 2>/dev/null | head -1)
+    taken=$(ls -t "$HEADLESS_HOME"/Pictures/Screenshots/*/*.png 2>/dev/null | head -1)
     if [ -n "$taken" ]; then cp "$taken" "$OUT/screenshot.png"; fi
     check "$(yes_if "[ -s '$OUT/screenshot.png' ] && ! cmp -s '$OUT/screenshot.png' '$OUT/desk.png'")" "a screenshot behind the curtain is the session's (not the desk's lock)"
     tail -3 "$OUT/probe.txt" | sed 's/^/  .. /'

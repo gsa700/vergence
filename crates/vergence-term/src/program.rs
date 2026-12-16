@@ -5,8 +5,7 @@
 //   on a socket of its own (owner-only, in the runtime directory); starting
 //   it again asks that one for a new window and exits. Joining a tab to
 //   another window, tearing one off, moving a section into its own window:
-//   all inside the one process, on either road (the Wayland road too since
-//   bar milestone 1, step 4b). Not for a terminal started to be measured
+//   all inside the one process. Not for a terminal started to be measured
 //   (--tabs, --panes, VTERM_FRAMES), which wants a process of its own.
 //   Windows are kept and restored on the native road only: by their
 //   tokens, which another desktop does not give.
@@ -114,13 +113,7 @@ pub fn load() -> Vec<WindowState> {
 /// Written whole, owner-only, by rename, so a logout midway leaves the old one.
 pub fn save(windows: &[WindowState]) {
     let Some(p) = state_path() else { return };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = p.with_extension("tmp");
-    let res = std::fs::write(&tmp, render(windows))
-        .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)))
-        .and_then(|_| std::fs::rename(&tmp, &p));
+    let res = vergence_widgets::session::write_private(&p, &render(windows));
     if let Err(e) = res {
         eprintln!("vergence-term: {}: {e}", p.display());
     }

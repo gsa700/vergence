@@ -16,7 +16,7 @@
 // For Claude Code, in a Vergence session:
 //   claude mcp add vergence -- vergence-agent-mcp --name Claude --key-file ~/.config/vergence/claude-agent.key
 // From another machine over SSH (the session's bus by its runtime directory):
-//   claude mcp add vergence -- ssh HOST env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1 vergence-agent-mcp --name Claude
+//   claude mcp add vergence -- ssh HOST env XDG_RUNTIME_DIR=/run/user/1000 VERGENCE_BUS=vergence-bus-1 vergence-agent-mcp --name Claude
 //
 // Our own JSON code (no serde_json in the workspace). Node ids are 64-bit,
 // past JSON numbers' exact range, so they travel as strings.

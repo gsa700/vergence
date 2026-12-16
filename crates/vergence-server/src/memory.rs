@@ -156,7 +156,10 @@ impl Server {
         // A native window with a parent may be one of those until its style
         // arrives (the toolkit always sends one for such a window); a normal
         // window another opened (a terminal's torn-off tab) is remembered then.
-        if style.parent.is_some() && w.native().is_none_or(|n| n.style().1.is_none()) {
+        // One that keeps a token is not one of those (no dialog keeps one): it
+        // is remembered at once, so a window its program opens from another
+        // (Terminal's second and third, restored or new) goes back where it was.
+        if style.parent.is_some() && w.native().is_none_or(|n| n.style().1.is_none() && !n.keeps_token) {
             return None;
         }
         if let Some(id) = self.memory.ids.get(w) {
@@ -473,6 +476,13 @@ impl Server {
     /// its program's last-closed place (a new window starts there), and its
     /// token is forgotten on every monitor setup.
     pub fn forget_window(&mut self, w: &Win) {
+        // Closed by a logout, restart or shut down (exit.rs), not for good:
+        // its program keeps the token for the next session, so the place
+        // stays with it. Forgotten here, every window of a program came back
+        // at the one last-closed place.
+        if self.resume.exiting {
+            return;
+        }
         let Some(id) = self.memory.ids.get(w).cloned() else { return };
         if id.token.is_empty() {
             return;

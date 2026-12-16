@@ -4,11 +4,11 @@
 # tabs switched with Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Page Up, round the
 # ends. Skipped where WebKit is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     state=$home/.local/state/vergence
     rm -f "$state/navigate-tabs"
     site=$OUT/site

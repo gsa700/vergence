@@ -1,0 +1,9 @@
+The index files in this folder (index-windows-1252.txt,
+index-iso-8859-15.txt) are from the WHATWG Encoding Standard,
+https://encoding.spec.whatwg.org/ (downloaded 2026-12-15; index date
+2024-09-18), unchanged.
+
+Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+This work is licensed under a Creative Commons Attribution 4.0
+International License: https://creativecommons.org/licenses/by/4.0/

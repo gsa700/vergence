@@ -2,7 +2,7 @@
 # from SCOWL 2020.12.07 (sizes 10-60, as Hunspell's en_US). SCOWL is
 # Copyright 2000-2018 Kevin Atkinson and others; its terms are in
 # data/words/SCOWL-COPYRIGHT.txt, which goes with this file.
-# 123679 words.
+# 123681 words.
 = 10
 American
 Brown
@@ -19,6 +19,8 @@ John
 Mister
 Mr
 Mrs
+Vergence
+Vergence's
 a
 abilities
 ability

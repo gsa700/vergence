@@ -7,7 +7,7 @@
 # where WebKit is not installed or has no media, or GStreamer cannot make
 # the clip.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
@@ -16,14 +16,15 @@ scenario() {
     for e in vp9enc opusenc webmmux; do
         gst-inspect-1.0 --exists "$e" || { echo "  skip GStreamer has no $e (gst-plugins-good1)"; return; }
     done
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/protection" "$home/.local/share/vergence/web"
     site=$OUT/site
     mkdir -p "$site"
     cp "$ROOT/tools/display-suite/web/media.html" "$site/"
-    # Five seconds of moving test picture and a tone.
+    # Five seconds of moving test picture and a tone. 8-bit 4:2:0, as the web
+    # uses: a libvpx built for high bit depth would otherwise pick 12-bit 4:4:4.
     gst-launch-1.0 -q webmmux name=m ! filesink location="$site/clip.webm" \
-        videotestsrc num-buffers=150 pattern=ball ! video/x-raw,width=320,height=180,framerate=30/1 ! vp9enc deadline=1 ! m. \
+        videotestsrc num-buffers=150 pattern=ball ! video/x-raw,format=I420,width=320,height=180,framerate=30/1 ! vp9enc deadline=1 ! m. \
         audiotestsrc num-buffers=235 ! audioconvert ! opusenc ! m. >/dev/null 2>&1
     [ -s "$site/clip.webm" ] || { check 0 "the clip made"; return; }
     rm -f "$OUT/port"

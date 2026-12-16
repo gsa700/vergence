@@ -35,12 +35,18 @@ pub struct Hit {
     /// empty for the page's own.
     pub frame: String,
     pub frame_title: String,
+    /// The text selected where the click was (its frame's), if any.
+    pub selected: String,
 }
 
 thread_local! {
     /// The frame each view's last right click was in, as its watcher told
     /// it just before WebKit's menu signal, and when.
     static FRAME_AT: std::cell::RefCell<std::collections::HashMap<usize, (String, String, std::time::Instant)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The text selected at each view's last right click, as its watcher
+    /// told it just before WebKit's menu signal, and when.
+    static SELECTED_AT: std::cell::RefCell<std::collections::HashMap<usize, (String, std::time::Instant)>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -292,6 +298,12 @@ unsafe extern "C" fn on_context_menu(web: GPointer, _menu: GPointer, hit: GPoint
     {
         (h.frame, h.frame_title) = (frame, title);
     }
+    if let Some((text, at)) = SELECTED_AT.with(|s| s.borrow_mut().remove(&(web as usize)))
+        && at.elapsed() < std::time::Duration::from_secs(2)
+        && h.selection
+    {
+        h.selected = text;
+    }
     push_change(Change::ContextMenu(web as usize, h));
     // WebKit's own menu never shows: the program draws its own.
     1
@@ -438,8 +450,28 @@ unsafe extern "C" fn on_tls_errors(
 }
 
 unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) {
-    // Redirected (WEBKIT_LOAD_REDIRECTED): the new site's scriptlets added at
-    // once; loaded (WEBKIT_LOAD_FINISHED): trimmed to the page's own site.
+    // VERGENCE_WEB_DEBUG=1: each load step, and the page's own timing
+    // (Navigation and Paint Timing, epoch ms), for tools/lab/navi-timing.py.
+    if crate::platform::debugging() {
+        // SAFETY: the view WebKit passes; its address read at once.
+        let uri = unsafe { c_string((lib().webkit_web_view_get_uri)(web)) };
+        let step = ["started", "redirected", "committed", "finished"].get(event as usize).copied().unwrap_or("?");
+        crate::platform::debug(&format!("load {step} view {:x} {uri}", web as usize));
+        // 8 s after committing (some pages' loads never end: slashdot's, in
+        // Firefox too), the page's own timing read back and traced.
+        if event == 2 {
+            unsafe extern "C" fn unref(web: GPointer) {
+                // SAFETY: the reference taken below.
+                unsafe { (lib().g_object_unref)(web) };
+            }
+            // SAFETY: a timer on the main loop, holding a reference to the
+            // view until it is done (a tab closed meanwhile is still safe).
+            unsafe {
+                (lib().g_object_ref)(web);
+                (lib().g_timeout_add_full)(0, 8000, navt_timer, web, unref);
+            }
+        }
+    }
     if event == 1 || event == 3 {
         // SAFETY: the view WebKit passes; its address read at once.
         let uri = unsafe { c_string((lib().webkit_web_view_get_uri)(web)) };
@@ -453,9 +485,50 @@ unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) 
         push_change(Change::LoadStarted(web as usize));
     }
     if event == 2 {
+        // SAFETY: the view WebKit passes; its WPE view, owned by it.
+        crate::platform::committed(unsafe { (lib().webkit_web_view_get_wpe_view)(web) });
         push_change(Change::Committed(web as usize));
     }
     push_change(Change::State(web as usize));
+}
+
+/// VERGENCE_WEB_DEBUG=1: asks view `web` for its Navigation and Paint Timing
+/// (epoch ms); the answer is traced by `navt_done`.
+unsafe extern "C" fn navt_timer(web: GPointer) -> Gboolean {
+    let js = c"(function(){var n=performance.getEntriesByType('navigation')[0]||{};var p={};performance.getEntriesByType('paint').forEach(function(e){p[e.name]=e.startTime;});return JSON.stringify({url:location.href,origin:performance.timeOrigin,dns:[n.domainLookupStart,n.domainLookupEnd],connect:[n.connectStart,n.secureConnectionStart,n.connectEnd],request:n.requestStart,response:[n.responseStart,n.responseEnd],dom:[n.domInteractive,n.domContentLoadedEventEnd],load:n.loadEventEnd,paint:p,protocol:n.nextHopProtocol,size:n.transferSize,early:(function(){var f=0;performance.getEntriesByType('paint').forEach(function(e){if(e.name=='first-contentful-paint')f=e.startTime;});return performance.getEntriesByType('resource').filter(function(r){return f&&r.responseEnd<=f+20;}).map(function(r){return [r.initiatorType,Math.round(r.startTime),Math.round(r.responseEnd),r.transferSize||0,r.nextHopProtocol||'',r.name.slice(0,90)];});})(),resources:performance.getEntriesByType('resource').length});})()";
+    // SAFETY: the view the timer was given; a constant script; the answer read in navt_done.
+    unsafe {
+        (lib().webkit_web_view_evaluate_javascript)(
+            web,
+            js.as_ptr(),
+            -1,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            Some(navt_done),
+            std::ptr::null_mut(),
+        );
+    }
+    0
+}
+
+unsafe extern "C" fn navt_done(web: GPointer, result: GPointer, _: GPointer) {
+    let lib = lib();
+    let mut error: *mut GError = std::ptr::null_mut();
+    // SAFETY: the view and result WebKit passes; the string is ours to free.
+    unsafe {
+        let value = (lib.webkit_web_view_evaluate_javascript_finish)(web, result, &mut error);
+        if value.is_null() {
+            crate::platform::debug("NAVTIMING error");
+            return;
+        }
+        let p = (lib.jsc_value_to_string)(value);
+        if !p.is_null() {
+            crate::platform::debug(&format!("NAVTIMING {}", c_string(p)));
+            (lib.g_free)(p as GPointer);
+        }
+        (lib.g_object_unref)(value);
+    }
 }
 
 unsafe extern "C" fn on_insecure_content(web: GPointer, _event: c_uint, _: GPointer) {
@@ -476,6 +549,33 @@ unsafe extern "C" fn on_blocked(web: GPointer, uri: *const c_char, _: GPointer) 
     let uri = unsafe { c_string(uri) };
     crate::debug(&format!("blocked {uri}"));
     push_change(Change::Blocked(web as usize, uri));
+}
+
+/// A message from our extension in the page's process: what the address
+/// table blocked, counted and collapsed as WebKit's own blocks are.
+unsafe extern "C" fn on_user_message(web: GPointer, message: GPointer, _: GPointer) -> Gboolean {
+    let o = &lib().optional;
+    let (Some(name), Some(params), Some(is), Some(get)) = (
+        o.webkit_user_message_get_name,
+        o.webkit_user_message_get_parameters,
+        o.g_variant_is_of_type,
+        o.g_variant_get_string,
+    ) else {
+        return 0;
+    };
+    // SAFETY: WebKit's message, alive for this call; its parameters a
+    // GVariant (or null) it holds.
+    unsafe {
+        if c_string(name(message)) != vergence_web_extension::BLOCKED {
+            return 0;
+        }
+        let p = params(message);
+        if p.is_null() || is(p, c"s".as_ptr()) == 0 {
+            return 1;
+        }
+        on_blocked(web, get(p, std::ptr::null_mut()), std::ptr::null_mut());
+    }
+    1
 }
 
 thread_local! {
@@ -560,6 +660,19 @@ unsafe extern "C" fn on_media_message(_manager: GPointer, value: GPointer, web: 
         (lib.g_free)(p as GPointer);
         t
     };
+    if let Some(rest) = text.strip_prefix("\u{1}selected\n") {
+        let keep: String = rest.chars().take(vergence_protocol::web::SELECTED_MAX).collect();
+        SELECTED_AT.with(|s| s.borrow_mut().insert(web as usize, (keep, std::time::Instant::now())));
+        return;
+    }
+    if let Some(rest) = text.strip_prefix("\u{1}media\n") {
+        let (frame, now) = rest.split_once('\n').unwrap_or((rest, "00"));
+        let frame: String = frame.chars().take(32).collect();
+        let mut bits = now.chars();
+        let (video, sound) = (bits.next() == Some('1'), bits.next() == Some('1'));
+        push_change(Change::Media(web as usize, frame, video, sound));
+        return;
+    }
     if let Some(rest) = text.strip_prefix("\u{1}frame\n") {
         let (frame, title) = rest.split_once('\n').unwrap_or((rest, ""));
         let keep = |s: &str| s.chars().take(4096).collect::<String>();
@@ -725,6 +838,12 @@ pub(crate) unsafe fn connect_page(web: GPointer) {
             null,
         );
         connect(web, "close", std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer), C>(on_close), null);
+        connect(
+            web,
+            "user-message-received",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer) -> Gboolean, C>(on_user_message),
+            null,
+        );
         connect(
             web,
             "context-menu",

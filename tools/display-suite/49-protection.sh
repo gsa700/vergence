@@ -6,12 +6,12 @@
 # shows both again, and off altogether as well. The settings and the list
 # are kept. Skipped where WebKit is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/protection" "$home/.local/share/vergence/web"
     site=$OUT/site
     mkdir -p "$site"

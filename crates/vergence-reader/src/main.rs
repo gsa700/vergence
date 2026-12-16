@@ -33,6 +33,7 @@ mod pdf;
 mod settings;
 mod sidebar;
 mod tab;
+mod times;
 mod tool;
 mod update;
 mod view;
@@ -61,8 +62,10 @@ const WATCH_TIMER: u64 = 3;
 pub(crate) const BAR_TIMER: u64 = 4;
 /// How long the pointer rests on a scroll bar before it widens: one passing
 /// over it leaves it as it was.
-pub(crate) const BAR_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
-const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const BAR_SETTLE: std::time::Duration = vergence_widgets::scrollbar::SETTLE;
+/// How often open files are looked at for changes where nothing tells of
+/// them (vergence_ui::watch): a network share, a system with no watcher.
+const WATCH_EVERY: std::time::Duration = vergence_ui::watch::LOOK_EVERY;
 
 /// What all windows share (one thread).
 struct Shared {
@@ -113,6 +116,9 @@ struct Viewer {
     prefs_open: Rc<Cell<bool>>,
     /// Ctrl held (the wheel zooms then; scroll events carry no keys).
     ctrl: bool,
+    /// A trackpad's pinch on the pages: its scale at the last step (the page
+    /// zooms by the change from it).
+    pinch: Option<f32>,
     /// The status line's page number while it is being typed.
     page_field: Option<String>,
     /// Text to put on the clipboard (the window does it in update).
@@ -136,8 +142,12 @@ struct Viewer {
     /// `page_focus`, takes the keyboard: Go to Page).
     page_key: u64,
     page_focus: bool,
-    /// The files are being watched for changes (the timer armed).
+    /// The files are being watched for changes.
     watching: bool,
+    /// The tabs' files watched (told of a change rather than looking on a
+    /// timer: a window left alone wakes for nothing), and which they are.
+    watch: Option<vergence_ui::watch::Watch>,
+    watched: Vec<PathBuf>,
     /// A scroll bar held: which, and where on its thumb it was taken
     /// (window points from the thumb's start).
     bar_drag: Option<(pdf::Bar, f32)>,
@@ -197,6 +207,7 @@ impl Viewer {
             drag: None,
             prefs_open: Rc::new(Cell::new(false)),
             ctrl: false,
+            pinch: None,
             page_field: None,
             copy_out: None,
             saved_place: None,
@@ -210,6 +221,8 @@ impl Viewer {
             page_key: 0,
             page_focus: false,
             watching: false,
+            watch: None,
+            watched: Vec::new(),
             bar_drag: None,
             thumb_bar_drag: None,
             hand: hand_remembered(),
@@ -385,6 +398,9 @@ impl Program for Viewer {
     fn opened(&mut self, id: u32) {
         self.me = Some(id);
         self.register();
+        // Kept from the start, documents or none: its token may have come
+        // before its id did, and a window with nothing open keeps its place.
+        self.keep();
     }
 
     /// Its token from the last run, so window memory puts it back; "new": ask for one.
@@ -421,6 +437,8 @@ impl Program for Viewer {
     }
 
     fn update(&mut self, m: Msg, window: &mut Window) {
+        // A tab closed in the last update: watched as it is now.
+        self.rewatch(window);
         self.on_update(m, window)
     }
 
@@ -470,7 +488,9 @@ impl Program for Viewer {
         }
         if id == WATCH_TIMER {
             self.watch();
-            window.wake_after(WATCH_TIMER, WATCH_EVERY);
+            if self.watch.is_none() {
+                window.wake_after(WATCH_TIMER, WATCH_EVERY);
+            }
         }
         // The pointer stayed on a scroll bar: drawn wide (a move off it since
         // took the wait away).
@@ -521,6 +541,7 @@ impl Program for Viewer {
 }
 
 fn main() {
+    times::start();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("vergence-reader {}", env!("CARGO_PKG_VERSION"));

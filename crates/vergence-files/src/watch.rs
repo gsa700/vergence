@@ -13,13 +13,24 @@ use vergence_widgets::{Input, Program, Window};
 
 use crate::{RENAME_TIMER, Showing, Viewer, desktop_text, home};
 
-/// How often the folder shown is looked at for changes.
-pub(crate) const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often the folders shown are looked at for changes where nothing
+/// tells of them (vergence_ui::watch): a network share, a system with no
+/// watcher. Elsewhere the watch tells, and a window left alone wakes for
+/// nothing.
+pub(crate) const WATCH_EVERY: std::time::Duration = vergence_ui::watch::LOOK_EVERY;
+/// The look at the folders and drives where nothing tells, and the keeping
+/// of where the tabs are scrolled, KEEP_AFTER after the last thing done.
 pub(crate) const WATCH_TIMER: u64 = 1;
+pub(crate) const KEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Viewer {
     pub(crate) fn on_woken(&mut self, window: &mut Window) -> bool {
         let mut changed = false;
+        // A folder read apart has answered, or has been waited for long
+        // enough to say so (tab.rs: Tab::read).
+        for t in &mut self.tabs {
+            changed |= t.collect() || t.reading().is_some_and(|d| d >= crate::tab::SLOW_NOTE);
+        }
         // The preview's keys (the arrows, Enter) as if pressed here; closed, let go of.
         if let Some(l) = self.peek.clone() {
             let keys = std::mem::take(&mut l.borrow_mut().keys);
@@ -158,8 +169,41 @@ impl Viewer {
         if self.cursor_entry().is_some_and(|e| self.picture_of(&e.path).is_some()) {
             changed = true;
         }
-        window.wake_after(WATCH_TIMER, WATCH_EVERY);
+        // A folder shown changed (the watch woke us), or the drive list came.
+        let folder = self.watch.as_ref().is_some_and(|w| w.take_changed());
+        changed |= self.look(folder);
+        self.rewatch(window);
         changed
+    }
+
+    /// The tabs' folders watched, when they are not the ones watched
+    /// already; where nothing can tell, looked at every WATCH_EVERY instead.
+    fn rewatch(&mut self, window: &mut Window) {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for d in self.tabs.iter().filter_map(|t| t.dir()) {
+            if !dirs.iter().any(|x| x == d) {
+                dirs.push(d.to_path_buf());
+            }
+        }
+        if dirs == self.watched {
+            return;
+        }
+        self.watch = None;
+        // Started apart, within READ_WAIT (APP-29): starting asks each folder's
+        // disk what it is (statfs), and a mount that never answers would hold
+        // the window. Not started in time: the folders are looked at on the
+        // timer instead, as on a network mount.
+        self.watch = self.waker.clone().and_then(|w| {
+            let wanted = dirs.clone();
+            crate::tab::within(crate::tab::READ_WAIT, move || {
+                vergence_ui::watch::Watch::start(&wanted, move || w.wake())
+            })
+            .flatten()
+        });
+        self.watched = dirs;
+        if self.watch.is_none() && !self.watched.is_empty() {
+            window.wake_after(WATCH_TIMER, WATCH_EVERY);
+        }
     }
 
     pub(crate) fn on_timer(&mut self, id: u64, window: &mut Window) -> bool {
@@ -177,9 +221,17 @@ impl Viewer {
         if id != WATCH_TIMER {
             return false;
         }
-        window.wake_after(WATCH_TIMER, WATCH_EVERY);
-        // Where the tabs are scrolled, kept (at most every WATCH_EVERY).
+        if self.watch.is_none() {
+            window.wake_after(WATCH_TIMER, WATCH_EVERY);
+        }
+        // Where the tabs are scrolled, kept now that things have settled.
         self.keep();
+        self.look(true)
+    }
+
+    /// The drive list, if it came since the last look, and with `folder`
+    /// the front tab's folder: read again where it changed. True if anything did.
+    fn look(&mut self, folder: bool) -> bool {
         // A new drive list from the server: the sidebar's Locations again
         // (and a tab on a drive gone goes home).
         let seen = files::drives_seen();
@@ -205,15 +257,26 @@ impl Viewer {
             files::drive_list().into_iter().filter(|d| d.mounted).map(|d| PathBuf::from(d.path)).collect();
         let off = |d: &Path| d.starts_with("/media/") && !mounted.iter().any(|m| d.starts_with(m));
         // The folder changed on disk: read again.
-        let Some(t) = self.front_mut() else { return false };
-        if t.dir().is_some_and(off) {
+        if !folder {
             return false;
         }
-        let now = t.dir().and_then(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok());
-        if t.dir().is_some() && now != t.stamp {
-            t.read();
-            return true;
+        // Every tab's folder, not the front one's alone: the watch told of
+        // a change once, and a tab behind is not looked at again when brought forward.
+        let mut changed = false;
+        for t in &mut self.tabs {
+            if t.dir().is_none_or(off) {
+                continue;
+            }
+            // Asked within READ_WAIT: a disk that does not answer is taken as
+            // unchanged, and one whose read has not come back is not asked
+            // again (each ask that hangs would hold a thread).
+            if t.reading().is_none()
+                && t.dir().map(crate::tab::stamp_within).is_some_and(|n| n.is_some_and(|n| n != t.stamp))
+            {
+                t.read();
+                changed = true;
+            }
         }
-        false
+        changed
     }
 }

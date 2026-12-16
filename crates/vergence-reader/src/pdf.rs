@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use vergence_widgets::scrollbar::{self, Axis, State};
 
 use vergence_pdf::outline::{Action, Entry, Link, Target};
 use vergence_pdf::text::{self, Char};
@@ -95,32 +96,19 @@ pub struct Search {
     pub done: bool,
 }
 
-/// The scroll bars, as the toolkit draws its own (vergence-widgets ui.rs):
-/// a thumb this wide, this far from the edge, at least this long.
-pub const BAR_W: f32 = 6.0;
-/// The thumb's width while the pointer rests on its bar or holds it.
-const BAR_W_WIDE: f32 = 10.0;
-const BAR_INSET: f32 = 2.0;
-const BAR_MIN: f32 = 24.0;
-/// How near the edge a press counts as on the bar.
-pub const BAR_HIT: f32 = 12.0;
+/// The scroll bars are the toolkit's ([`vergence_widgets::scrollbar`]); the
+/// page view's along tracks this far in from the view's ends.
+const BAR_INSET: f32 = vergence_widgets::scrollbar::INSET;
+/// The page view's scroll bars' ink, drawn over the pages: a mid gray, seen
+/// on white paper and on the dark ground alike (the theme's ink can vanish
+/// over a white page).
+const PAGE_BAR_INK: Color = Color::rgba(0x8a, 0x8a, 0x8e, 255);
 
 /// Which scroll bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Bar {
     Down,
     Across,
-}
-
-/// A thumb in a track: its start and length along the track, for content
-/// `content` long shown `room` at a time, scrolled `offset` into it.
-fn thumb_on(track: f32, room: f32, content: f32, offset: f32) -> Option<(f32, f32)> {
-    if content <= room + 0.5 {
-        return None;
-    }
-    let len = (track * room / content).max(BAR_MIN).min(track);
-    let at = (track - len) * (offset / (content - room)).clamp(0.0, 1.0);
-    Some((at, len))
 }
 
 /// The sidebar's thumbnails: the widest box, in points, and the gap.
@@ -243,6 +231,22 @@ pub enum Mode {
     Zoom(f32),
 }
 
+/// Pages drawn ahead of the view the way it moves.
+const AHEAD: usize = 3;
+
+/// Measuring (times.rs): a page in sight without its picture is timed from
+/// the first frame it showed blank until its picture is drawn.
+fn blank_for(page: usize, drawn: bool) {
+    static BLANK: Mutex<Option<HashMap<usize, std::time::Instant>>> = Mutex::new(None);
+    let mut b = BLANK.lock().unwrap_or_else(|e| e.into_inner());
+    let b = b.get_or_insert_with(HashMap::new);
+    if !drawn {
+        b.entry(page).or_insert_with(std::time::Instant::now);
+    } else if let Some(t) = b.remove(&page) {
+        crate::times::mark(&format!("page {} blank in sight {:.1} ms", page + 1, t.elapsed().as_secs_f64() * 1000.0));
+    }
+}
+
 /// What the view and the worker share.
 pub struct Shared {
     /// What to draw, most wanted first.
@@ -264,6 +268,9 @@ pub struct Shared {
     pub search: Mutex<Search>,
     /// Pages the helper could not draw, and why.
     failed: Mutex<HashMap<usize, String>>,
+    /// The view's top at its last drawing, and which way it last moved
+    /// (1 down, -1 up): the pages ahead of the motion are asked for first.
+    motion: Mutex<(f32, i8)>,
     closed: AtomicBool,
     waker: Mutex<Option<Waker>>,
 }
@@ -280,6 +287,7 @@ impl Shared {
             links: Mutex::new(HashMap::new()),
             outline: Mutex::new(None),
             meta: Mutex::new(None),
+            motion: Mutex::new((f32::NAN, 1)),
             texts: Mutex::new(HashMap::new()),
             search: Mutex::new(Search::default()),
             failed: Mutex::new(HashMap::new()),
@@ -308,11 +316,31 @@ impl Shared {
 /// document closes (the helper goes with it).
 fn work(mut viewer: vergence_pdf::helper::Viewer, shared: Arc<Shared>) {
     let pages_n = viewer.info.pages.len();
+    crate::times::mark(&format!("worker started, {pages_n} pages"));
+    // The first page first, at the size the view will ask it, before the
+    // outline and before the view gets round to asking (it asks once the
+    // window has drawn the document: ~80 ms later on a cold start).
+    let area = *VIEW_AREA.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((r, scale)) = area
+        && shared.wanted.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    {
+        let pages: Vec<(f32, f32)> = viewer.info.pages.iter().map(|&(w, h)| (w.max(1.0), h.max(1.0))).collect();
+        let s = first_scale(&pages, r, scale);
+        if let Ok(t) = viewer.render(0, s, None) {
+            crate::times::mark(&format!("first page drawn ahead, by the helper ({}x{})", t.width, t.height));
+            let img = Image { width: t.width, height: t.height, rgba: t.rgba };
+            shared.done.lock().unwrap_or_else(|e| e.into_inner()).insert(0, (s, Look::default(), Arc::new(img)));
+            shared.wake();
+        }
+    }
     let outline = viewer.outline().unwrap_or_default();
+    crate::times::mark(&format!("outline read ({} entries)", outline.len()));
     *shared.outline.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(outline));
     let meta = viewer.metadata().unwrap_or_default();
+    crate::times::mark("metadata read");
     *shared.meta.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(meta));
     shared.wake();
+    let mut first = true;
     loop {
         let job = {
             let mut w = shared.wanted.lock().unwrap_or_else(|e| e.into_inner());
@@ -350,9 +378,15 @@ fn work(mut viewer: vergence_pdf::helper::Viewer, shared: Arc<Shared>) {
                 if have.is_some_and(|(s, l)| close_enough(s, scale) && l == look) {
                     continue;
                 }
+                if first {
+                    crate::times::mark(&format!("first page asked for (page {})", page + 1));
+                }
                 (
                     page,
                     viewer.render(page, scale, None).map(|t| {
+                        if std::mem::take(&mut first) {
+                            crate::times::mark(&format!("first page drawn by the helper ({}x{})", t.width, t.height));
+                        }
                         let img = apply_look(Image { width: t.width, height: t.height, rgba: t.rgba }, look);
                         shared
                             .done
@@ -436,6 +470,21 @@ fn work(mut viewer: vergence_pdf::helper::Viewer, shared: Arc<Shared>) {
 
 fn close_enough(a: f32, b: f32) -> bool {
     (a - b).abs() <= b * 0.02
+}
+
+/// Where the pages are shown, as the window last drew that place (its
+/// rectangle and pixel scale), set by the view and by "Opening…" in its
+/// place: the worker draws a document's first page at that size as soon as
+/// it opens, before the view asks (perception milestone 1, step 4).
+pub(crate) static VIEW_AREA: Mutex<Option<(Rect, f32)>> = Mutex::new(None);
+
+/// The scale the view will ask the first page at, in its first look
+/// (Mode::Width, Reader's start: the widest page fills the room).
+fn first_scale(pages: &[(f32, f32)], area: Rect, scale: f32) -> f32 {
+    let widest = pages.iter().map(|p| p.0).fold(1.0, f32::max);
+    let z = (area.w - 2.0 * MARGIN).max(40.0) / widest;
+    let (pw, ph) = pages[0];
+    page_scale(pw, ph, z * scale)
 }
 
 /// Where an open PDF is shown: cheap to copy into a drawing.
@@ -659,8 +708,13 @@ impl Layout {
             Mode::Width => room.0 / self.widest(),
             Mode::Page => {
                 let rows = self.rows();
-                let row = &rows[self.row_of(self.current(r).min(self.pages.len() - 1)).min(rows.len() - 1)];
-                let (w, h) = self.row_size(row);
+                let (w, h) = if self.view == View::Two {
+                    // Two pages: a whole spread, the cover's row too (it
+                    // is a book's), so no row is wider than the window.
+                    (self.widest(), rows.iter().map(|row| self.row_size(row).1).fold(1.0, f32::max))
+                } else {
+                    self.row_size(&rows[self.row_of(self.current(r).min(self.pages.len() - 1)).min(rows.len() - 1)])
+                };
                 (room.0 / w).min(room.1 / h)
             }
             Mode::Zoom(z) => z,
@@ -823,54 +877,52 @@ impl Layout {
         (first, last)
     }
 
-    /// The page view's scroll bars' thumbs, in window points: down the
-    /// right edge when the document is taller than the view, across the
-    /// bottom when wider.
-    pub fn bar(&self, r: Rect, which: Bar) -> Option<Rect> {
+    /// The page view's scroll bars ([`vergence_widgets::scrollbar`]): down
+    /// the right edge when the document is taller than the view, across the
+    /// bottom when wider (stopping short of the corner the other takes).
+    pub fn scroll_bar(&self, r: Rect, which: Bar) -> Option<scrollbar::Bar> {
         let z = self.zoom(r);
         match which {
             Bar::Down => {
-                let (content, room) = (self.total() * z + 2.0 * MARGIN, r.h);
-                let (at, len) = thumb_on(r.h - 2.0 * BAR_INSET, room, content, self.top * z)?;
-                Some(Rect::new(r.x + r.w - BAR_W - BAR_INSET, r.y + BAR_INSET + at, BAR_W, len))
+                let track = Rect::new(r.x, r.y + BAR_INSET, r.w, r.h - 2.0 * BAR_INSET);
+                scrollbar::Bar::new(track, Axis::Down, self.total() * z + 2.0 * MARGIN, r.h, self.top * z)
             }
             Bar::Across => {
                 let content = self.widest() * z + 2.0 * MARGIN;
                 let room_x = (content - r.w).max(0.0) / 2.0;
-                let (at, len) = thumb_on(r.w - 2.0 * BAR_INSET - BAR_W - BAR_INSET, r.w, content, room_x - self.pan_x)?;
-                Some(Rect::new(r.x + BAR_INSET + at, r.y + r.h - BAR_W - BAR_INSET, len, BAR_W))
+                let track = Rect::new(r.x + BAR_INSET, r.y, r.w - 3.0 * BAR_INSET - scrollbar::WIDTH, r.h);
+                scrollbar::Bar::new(track, Axis::Across, content, r.w, room_x - self.pan_x)
             }
         }
     }
 
-    /// The bar a window point is on, if any.
+    /// The page view's scroll bars' thumbs at rest, in window points.
+    #[cfg(test)]
+    pub fn bar(&self, r: Rect, which: Bar) -> Option<Rect> {
+        self.scroll_bar(r, which).map(|b| b.thumb(State::Rest))
+    }
+
+    /// The bar a window point has come for, if any (the pointer near its edge).
     pub fn bar_at(&self, r: Rect, x: f32, y: f32) -> Option<Bar> {
-        if self.bar(r, Bar::Down).is_some() && x >= r.x + r.w - BAR_HIT && y >= r.y && y <= r.y + r.h {
-            return Some(Bar::Down);
-        }
-        if self.bar(r, Bar::Across).is_some() && y >= r.y + r.h - BAR_HIT && x >= r.x && x <= r.x + r.w {
-            return Some(Bar::Across);
-        }
-        None
+        [Bar::Down, Bar::Across].into_iter().find(|&w| self.scroll_bar(r, w).is_some_and(|b| b.near(x, y)))
     }
 
     /// Scrolled so the bar's thumb starts at window point `at` (y down,
     /// x across): a drag of the thumb, or a press on its track.
     pub fn bar_to(&mut self, r: Rect, which: Bar, at: f32) {
-        let Some(t) = self.bar(r, which) else { return };
+        let Some(bar) = self.scroll_bar(r, which) else { return };
+        self.bar_offset(r, which, bar.offset_at(at, 0.0));
+    }
+
+    /// Scrolled to `offset` along the bar (from the content's start): a
+    /// thumb's drag, or a page's move toward a press on the track.
+    pub fn bar_offset(&mut self, r: Rect, which: Bar, offset: f32) {
         let z = self.zoom(r);
         match which {
-            Bar::Down => {
-                let track = r.h - 2.0 * BAR_INSET;
-                let frac = ((at - r.y - BAR_INSET) / (track - t.h).max(1.0)).clamp(0.0, 1.0);
-                let view = (r.h - 2.0 * MARGIN) / z;
-                self.top = frac * (self.total() - view).max(0.0);
-            }
+            Bar::Down => self.top = offset / z,
             Bar::Across => {
-                let track = r.w - 3.0 * BAR_INSET - BAR_W;
-                let frac = ((at - r.x - BAR_INSET) / (track - t.w).max(1.0)).clamp(0.0, 1.0);
                 let room = (self.widest() * z + 2.0 * MARGIN - r.w).max(0.0) / 2.0;
-                self.pan_x = room - frac * 2.0 * room;
+                self.pan_x = room - offset;
             }
         }
         // One page at a time: the page the bar points at becomes the page.
@@ -887,17 +939,21 @@ impl Layout {
         self.clamp(r);
     }
 
-    /// The thumbnail strip's bar thumb, in window points.
-    pub fn thumbs_bar(&self, r: Rect) -> Option<Rect> {
-        let (at, len) = thumb_on(r.h - 2.0 * BAR_INSET, r.h, self.thumbs_total(), self.thumb_top)?;
-        Some(Rect::new(r.x + r.w - BAR_W - BAR_INSET, r.y + BAR_INSET + at, BAR_W, len))
+    /// The thumbnail strip's scroll bar.
+    pub fn thumbs_scroll_bar(&self, r: Rect) -> Option<scrollbar::Bar> {
+        let track = Rect::new(r.x, r.y + BAR_INSET, r.w, r.h - 2.0 * BAR_INSET);
+        scrollbar::Bar::new(track, Axis::Down, self.thumbs_total(), r.h, self.thumb_top)
     }
 
     /// The thumbnail strip scrolled so its thumb starts at window y `at`.
     pub fn thumbs_bar_to(&mut self, r: Rect, at: f32) {
-        let Some(t) = self.thumbs_bar(r) else { return };
-        let frac = ((at - r.y - BAR_INSET) / (r.h - 2.0 * BAR_INSET - t.h).max(1.0)).clamp(0.0, 1.0);
-        self.thumb_top = frac * (self.thumbs_total() - r.h).max(0.0);
+        let Some(bar) = self.thumbs_scroll_bar(r) else { return };
+        self.thumbs_offset(r, bar.offset_at(at, 0.0));
+    }
+
+    /// The thumbnail strip scrolled to `offset`.
+    pub fn thumbs_offset(&mut self, r: Rect, offset: f32) {
+        self.thumb_top = offset;
         self.clamp_thumbs(r);
     }
 
@@ -950,11 +1006,18 @@ impl Layout {
             let dest = self.dest(r, z, &spots, p);
             scene.fill(Rect::new(dest.x + 1.0, dest.y + 2.0, dest.w, dest.h), Color::rgba(0, 0, 0, 0x50));
             scene.fill(dest, paper);
+            if crate::times::on() {
+                blank_for(p, done.get(&p).is_some_and(|d| d.1 == look));
+            }
             if let Some((_, l, img)) = done.get(&p)
                 && *l == look
             {
                 let id = scene.image(img.clone());
                 scene.draw_image(id, dest, 1.0);
+                static SHOWN: AtomicBool = AtomicBool::new(false);
+                if !SHOWN.swap(true, Ordering::Relaxed) {
+                    crate::times::mark(&format!("a page drawn into the window (page {})", p + 1));
+                }
             }
             if failed.contains(&p) {
                 scene.fill(dest, Color::rgba(0xd0, 0x30, 0x30, 0x30));
@@ -1029,10 +1092,28 @@ impl Layout {
                 }
             }
         }
-        // The page below, ahead of being scrolled to.
-        if last + 1 < self.pages.len() && !done.get(&(last + 1)).is_some_and(|d| d.1 == look) {
-            let (pw, ph) = self.pages[last + 1];
-            wanted.push(Job::Page(last + 1, page_scale(pw, ph, z * scale), look));
+        // The pages ahead of the motion, before they come into sight: AHEAD
+        // the way the view last moved, one the other way (a page that did not
+        // was blank for 2-3 frames in a fast scroll, and every page above when
+        // scrolling up). Read before any is in sight, after those that are.
+        let way = {
+            let mut m = self.shared.motion.lock().unwrap_or_else(|e| e.into_inner());
+            if self.top > m.0 {
+                m.1 = 1;
+            } else if self.top < m.0 {
+                m.1 = -1;
+            }
+            m.0 = self.top;
+            m.1
+        };
+        let (before, after) = if way < 0 { (AHEAD, 1) } else { (1, AHEAD) };
+        let ahead = (first.saturating_sub(before)..first).chain(last + 1..(last + 1 + after).min(self.pages.len()));
+        for p in ahead {
+            let (pw, ph) = self.pages[p];
+            let s = page_scale(pw, ph, z * scale);
+            if !done.get(&p).is_some_and(|d| close_enough(d.0, s) && d.1 == look) && !failed.contains(&p) {
+                wanted.push(Job::Page(p, s, look));
+            }
         }
         let page_of = |j: &Job| match j {
             Job::Page(p, ..)
@@ -1061,8 +1142,8 @@ impl Layout {
                 self.shared.ready.notify_all();
             }
         }
-        // Pages far from sight are forgotten.
-        let keep = first.saturating_sub(3)..=last + 3;
+        // Pages far from sight are forgotten (those ahead kept).
+        let keep = first.saturating_sub(AHEAD)..=last + AHEAD;
         self.shared
             .texts
             .lock()
@@ -1073,17 +1154,17 @@ impl Layout {
         if tiles.len() > keep_tiles.len() {
             self.shared.tiles.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| keep_tiles.contains(k));
         }
-        // The scroll bars, over the pages.
+        // The scroll bars, over the pages, in the gray that shows on paper.
         for which in [Bar::Down, Bar::Across] {
-            // A mid gray, seen on white paper and on the dark ground alike.
-            if let Some(t) = self.bar(r, which) {
-                let a = if held == Some(which) { 240 } else { 170 };
-                let grow = if held == Some(which) || wide == Some(which) { BAR_W_WIDE - BAR_W } else { 0.0 };
-                let t = match which {
-                    Bar::Down => Rect::new(t.x - grow, t.y, t.w + grow, t.h),
-                    Bar::Across => Rect::new(t.x, t.y - grow, t.w, t.h + grow),
+            if let Some(b) = self.scroll_bar(r, which) {
+                let state = if held == Some(which) {
+                    State::Held
+                } else if wide == Some(which) {
+                    State::Near
+                } else {
+                    State::Rest
                 };
-                scene.fill_rounded(t, t.w.min(t.h) / 2.0, Color::rgba(0x8a, 0x8a, 0x8e, a));
+                b.draw_over(scene, PAGE_BAR_INK, state);
             }
         }
         scene.pop_clip();
@@ -1313,8 +1394,8 @@ impl Layout {
                 self.shared.ready.notify_all();
             }
         }
-        if let Some(t) = self.thumbs_bar(r) {
-            scene.fill_rounded(t, BAR_W / 2.0, Color::rgba(ink.r, ink.g, ink.b, if held { 150 } else { 80 }));
+        if let Some(b) = self.thumbs_scroll_bar(r) {
+            b.draw(scene, ink, if held { State::Held } else { State::Rest });
         }
         if first != usize::MAX {
             let keep = first.saturating_sub(30)..=last + 30;
@@ -1577,6 +1658,23 @@ mod tests {
         assert!((d.zoom(r) - (1300.0 - 2.0 * MARGIN) / (2.0 * LETTER.0 + GAP)).abs() < 1e-4);
         d.go_to(4, r);
         assert_eq!(d.current(r), 3, "the row's first page");
+    }
+
+    #[test]
+    fn two_pages_whole_fits_a_spread_even_at_the_cover() {
+        let mut d = Layout::sized(vec![LETTER; 5]);
+        let r = Rect::new(0.0, 0.0, 1300.0, 900.0);
+        d.set_view(View::Two, r);
+        d.set_mode(Mode::Page, None, r);
+        d.go_to(0, r);
+        let room = (r.w - 2.0 * MARGIN, r.h - 2.0 * MARGIN);
+        let z = d.zoom(r);
+        for row in d.rows() {
+            let (w, h) = d.row_size(&row);
+            assert!(w * z <= room.0 + 1e-3 && h * z <= room.1 + 1e-3, "row {row:?} fits at the cover's zoom");
+        }
+        d.go_to(2, r);
+        assert!((d.zoom(r) - z).abs() < 1e-4, "the same zoom at a spread as at the cover");
     }
 
     #[test]

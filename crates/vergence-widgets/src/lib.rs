@@ -4,7 +4,7 @@
 //! Whitepaper §6.10; toolkit milestone 2. Used by every Vergence app (the settings app, File
 //! Viewer, the editor, Reader, Close-Up, the terminal's settings window, the tools). Built on
 //! vergence-ui; uses vergence-scene, vergence-text, vergence-render and vergence-look (drawing),
-//! vergence-spell (the text area), vergence-types, vergence-shell, vergence-media and
+//! vergence-spell (the text area), vergence-markdown (the document view), vergence-types, vergence-shell, vergence-media and
 //! vergence-decode (the Open and Save dialog and the file list), vergence-protocol. Its program
 //! (src/bin): `vergence-choose`, the Open and Save dialog for apps that are not ours.
 //!
@@ -24,7 +24,8 @@
 //!
 //! Larger pieces: the text area ([`textarea`]), the Open and Save dialog ([`filedialog`],
 //! [`files`]), an app's settings window ([`prefs`]), the toolbar ([`toolbar`]), charts
-//! ([`chart`]), the About window ([`about`]).
+//! ([`chart`]), the About window ([`about`]), a Markdown document drawn ([`markdown`], on
+//! [`rich`] text: runs of styles broken into lines as one, with links).
 //!
 //! Start reading: [`Program`] and [`run`], then element.rs (what a program builds), layout.rs
 //! (rectangles), ui.rs (input against the laid-out tree); vergence-quit is a small app to read
@@ -34,33 +35,45 @@
 //! those above for its widgets.
 
 pub mod about;
+pub mod ask;
 pub mod chart;
+pub mod divider;
 pub mod edit;
 mod element;
 pub mod filedialog;
 pub mod files;
 mod layout;
+pub mod markdown;
+pub mod marks;
 pub mod motion;
 pub mod prefs;
+pub mod region;
+pub mod scrollbar;
 pub mod session;
 pub mod textarea;
 mod theme;
 pub mod toolbar;
+pub mod transport;
 mod ui;
 pub mod web;
+pub mod words;
 
 use std::io;
 use std::time::Instant;
 
+pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
-    Align, ButtonLook, Element, Fit, Length, Padding, SliderColors, Touch, Weight, button, checkbox, choice, column,
-    drawing, field, grid, label, panel, picture, radio, row, rule, scroll, slider, space, stack, switch, vrule,
-    web_view,
+    Align, ButtonLook, Element, Fit, Length, Over, Padding, SliderColors, Span, Touch, Weight, button, checkbox,
+    choice, column, drawing, field, grid, label, panel, picture, radio, region_view, rich, row, rule, scroll, slider,
+    space, stack, switch, vrule, web_view,
 };
 pub use layout::{Id, Line, Measure};
-pub use textarea::{AreaOptions, CODE_SPACING, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
+pub use marks::{Chip, chip, key_cap};
+pub use region::Region;
+pub use textarea::{AreaOptions, CODE_SPACING, Case, LineCommand, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
-pub use ui::{Meaning, Response, Ui};
+pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui, WHEEL};
+pub use vergence_ui::BarRow;
 pub use vergence_ui::{Frame, Input, Waker, Window};
 pub use web::{
     BlockedReport, Bookmarks, Facts, FrameChoice, History, Imported, PageCert, PageChoice, PageColor, Protection,
@@ -85,9 +98,12 @@ pub trait Program {
         vergence_protocol::bus::OLDEST_SERVER
     }
 
-    /// The look to draw with. Asked each time the tree is built.
+    /// The look to draw with. Asked each time the tree is built. By default
+    /// the desktop's (light or dark, accent, contrast), with the app's own
+    /// choices in its section `[<app_id>]`: an app overrides it only to add
+    /// to that, never to start from a look of its own.
     fn theme(&self) -> Theme {
-        Theme::default()
+        Theme::from_desktop(&desktop_text(), false, &format!("[{}]", self.app_id()))
     }
 
     /// What the window holds, from the program's state.
@@ -142,6 +158,13 @@ pub trait Program {
         None
     }
 
+    /// The bar as one row (title bar milestone 1): its own buttons before
+    /// and after its title, name or tabs, which the server lays out with
+    /// room to take hold of the window. Takes the place of [`Program::bar`].
+    fn bar_row(&self) -> Option<BarRow> {
+        None
+    }
+
     /// One of its own bar buttons was pressed (the id it gave it).
     fn bar_button(&mut self, _id: u32, _window: &mut Window) {}
 
@@ -169,6 +192,11 @@ pub trait Program {
     /// clock, meters, graphs) stops its timers while it cannot be seen; the
     /// toolkit already draws no motion then. Native road only.
     fn seen(&mut self, _seen: bool, _window: &mut Window) {}
+
+    /// The server took the window into the whole screen or out of it (bus
+    /// v68: the bar's Leave whole screen), not the program: what it keeps of
+    /// it (a toggle, its controls) follows.
+    fn fullscreen(&mut self, _on: bool, _window: &mut Window) {}
 
     /// The settings files (desktop.toml, settings.toml) were written (bus
     /// v64). The toolkit reads the theme again and builds the view; this is
@@ -314,12 +342,25 @@ pub trait Program {
 pub struct FontsMeasure<'a> {
     pub fonts: &'a mut Fonts,
     pub family: &'a str,
+    /// For labels marked monospace ([`Element::mono`]).
+    pub mono: &'a str,
 }
 
 impl FontsMeasure<'_> {
     fn face(&mut self, weight: Weight) -> Option<FaceId> {
-        self.fonts.face(self.family, weight, false).or_else(|| self.fonts.face("sans-serif", weight, false))
+        face_for(self.fonts, self.family, self.mono, weight)
     }
+}
+
+/// The face for a label's weight, in the theme's family or, with the
+/// monospace mark in the weight, its monospace family.
+pub(crate) fn face_for(fonts: &mut Fonts, family: &str, mono: &str, weight: Weight) -> Option<FaceId> {
+    let italic = weight & element::ITALIC != 0;
+    let w = weight & !(element::MONO | element::ITALIC);
+    if weight & element::MONO != 0 {
+        return fonts.face(mono, w, italic).or_else(|| fonts.face("monospace", w, italic));
+    }
+    fonts.face(family, w, italic).or_else(|| fonts.face("sans-serif", w, italic))
 }
 
 impl Measure for FontsMeasure<'_> {
@@ -475,11 +516,11 @@ impl<P: Program> vergence_ui::App for Host<P> {
     }
 
     fn tabs_by_server(&self) -> bool {
-        self.program.bar().is_some()
+        self.program.bar_row().is_some() || self.program.bar().is_some()
     }
 
     fn bar(&mut self) -> Option<vergence_ui::Bar> {
-        let bar = self.program.bar();
+        let bar = self.program.bar_row().map(BarRow::into_bar).or_else(|| self.program.bar());
         if bar.is_some() && bar != self.bar_sent {
             self.bar_sent = bar.clone();
             bar
@@ -592,8 +633,7 @@ impl<P: Program> vergence_ui::App for Host<P> {
         // A frosted window on the native road: no ground of its own, so the
         // server's frost of what is behind it shows wherever the view leaves
         // its pixels clear, as the Mac's Quick Look looks (preview
-        // milestone 1, step 6b). On the Wayland road no one
-        // frosts it: it keeps its ground.
+        // milestone 1, step 6b).
         if self.native && self.program.style().frosted {
             return Color::rgba(0, 0, 0, 0);
         }
@@ -623,8 +663,19 @@ impl<P: Program> vergence_ui::App for Host<P> {
     }
 
     fn desktop_changed(&mut self, window: &mut Window) {
+        reread_desktop();
         self.program.desktop_changed(window);
+        // A program that keeps its own copy of the settings (Edit, Reader,
+        // Calc, Close-Up, Files) reads it again when woken: woken now, so a
+        // choice made in Settings reaches it at once, not at its next wake.
+        self.program.woken(window);
         // The theme read again and the view built with it.
+        self.stale = true;
+        window.redraw();
+    }
+
+    fn fullscreen(&mut self, on: bool, window: &mut Window) {
+        self.program.fullscreen(on, window);
         self.stale = true;
         window.redraw();
     }
@@ -653,7 +704,12 @@ impl<P: Program> vergence_ui::App for Host<P> {
                 role: m.role.to_string(),
                 name: m.name,
                 value: m.value,
-                states: m.states.iter().map(|s| s.to_string()).collect(),
+                states: m
+                    .states
+                    .iter()
+                    .map(|s| s.to_string())
+                    .chain(m.scroll.map(|p| format!("scroll:{p}%")))
+                    .collect(),
                 x: m.bounds.x,
                 y: m.bounds.y,
                 w: m.bounds.w,
@@ -749,12 +805,18 @@ impl<P: Program> vergence_ui::App for Host<P> {
         self.ui.embeds()
     }
 
-    fn embed_token(&mut self, region: u32, token: &str, _window: &mut Window) {
-        self.ui.embed_token(region, token);
+    fn embed_token(&mut self, region: u32, token: &str, window: &mut Window) {
+        // A region of the program's own: it is told at once (`woken`), to
+        // hand the token on.
+        if self.ui.embed_token(region, token) && self.program.woken(window) {
+            self.changed(window);
+        }
     }
 
-    fn embed_state(&mut self, region: u32, joined: bool, _window: &mut Window) {
-        self.ui.embed_state(region, joined);
+    fn embed_state(&mut self, region: u32, joined: bool, window: &mut Window) {
+        if self.ui.embed_state(region, joined) && self.program.woken(window) {
+            self.changed(window);
+        }
     }
 
     fn woken(&mut self, window: &mut Window) {
@@ -892,7 +954,7 @@ impl<P: Program> Host<P> {
             }
             let root = self.program.view(&self.theme);
             {
-                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font };
+                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font, mono: &self.theme.mono };
                 self.ui.layout(root, frame.width, frame.height, &mut measure, self.theme.text_size);
             }
             // Focus moved in that layout (a field that asked for it): the
@@ -900,12 +962,13 @@ impl<P: Program> Host<P> {
             // for it is in this frame, not the next.
             if self.tell_focus() {
                 let root = self.program.view(&self.theme);
-                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font };
+                let mut measure = FontsMeasure { fonts: &mut *fonts, family: &self.theme.font, mono: &self.theme.mono };
                 self.ui.layout(root, frame.width, frame.height, &mut measure, self.theme.text_size);
             }
             self.ui.set_under_bar(self.theme.top);
             self.ui.set_reduced_motion(self.theme.reduced_motion);
             self.ui.set_double_click(self.theme.double_click);
+            self.ui.set_bar_click(self.theme.bar_click);
             self.stale = false;
             if self.laid_at != (frame.width, frame.height) {
                 self.program.resized(frame.width, frame.height);
@@ -1013,3 +1076,18 @@ pub fn run<P: Program>(program: P, size: (u32, u32)) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// desktop.toml as in effect (the shipped defaults under the person's own),
+/// read once and again when the desktop says the settings changed: the
+/// default `Program::theme` is asked at every build of the tree.
+static DESKTOP: std::sync::Mutex<Option<std::sync::Arc<str>>> = std::sync::Mutex::new(None);
+
+/// The desktop's settings text, as the toolkit last read it.
+pub fn desktop_text() -> std::sync::Arc<str> {
+    let mut held = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    held.get_or_insert_with(|| vergence_config::effective_text_with(prefs::desktop_path().as_deref()).into()).clone()
+}
+
+fn reread_desktop() {
+    *DESKTOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}

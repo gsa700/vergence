@@ -10,12 +10,17 @@
 //! when WebKit asks whether it may go there ([`ahead_of`], for the page and
 //! each frame), and trimmed to the page's own site once it has loaded
 //! ([`loaded`]).
+//!
+//! Protection's element hiding for named sites (vergence_filter::styles)
+//! goes the same way, as user style sheets: a view holds the sheets of the
+//! sites it is going to, then of the page's own once it has loaded.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 
 use vergence_filter::scriptlet::Group;
+use vergence_filter::styles::Style;
 
 use crate::ffi::{self, GPointer};
 use crate::platform::lib;
@@ -143,9 +148,47 @@ struct Table {
     watcher: Option<Script>,
     /// The media watcher (every page of a view of ours), once made.
     media: Option<Script>,
+    /// The early look at a page's color (color.rs), once made.
+    color: Option<Script>,
     /// What each view's content manager holds now: group indices, and the
-    /// watchers (usize::MAX - 1, - 2).
+    /// watchers (usize::MAX - 1, - 2, - 3).
     added: HashMap<usize, std::collections::HashSet<usize>>,
+    /// The element hiding for named sites, by site.
+    styles: Vec<Style>,
+    /// Indices into `styles` by site.
+    by_site: HashMap<String, Vec<usize>>,
+    /// The sheets made of them so far.
+    sheets: HashMap<usize, Sheet>,
+    /// The style indices each view's content manager holds now.
+    styled: HashMap<usize, std::collections::HashSet<usize>>,
+}
+
+/// Every style sheet of view `web` taken out (its manager `manager`).
+fn unstyle(t: &mut Table, web: usize, manager: GPointer) {
+    if t.styled.get(&web).is_some_and(|s| !s.is_empty()) {
+        // SAFETY: a manager a live view holds (manage(web, None) at its close).
+        unsafe { (lib().webkit_user_content_manager_remove_all_style_sheets)(manager) };
+    }
+    t.styled.insert(web, Default::default());
+}
+
+/// The element hiding for named sites, from now on (pages get it as they
+/// next load).
+pub fn set_styles(styles: Vec<Style>) {
+    TABLE.with(|t| {
+        let mut t = t.borrow_mut();
+        let mut by_site: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, s) in styles.iter().enumerate() {
+            by_site.entry(s.site.clone()).or_default().push(i);
+        }
+        t.styles = styles;
+        t.by_site = by_site;
+        t.sheets.clear();
+        let views: Vec<(usize, GPointer)> = t.views.iter().map(|(w, m)| (*w, *m)).collect();
+        for (web, manager) in views {
+            unstyle(&mut t, web, manager);
+        }
+    });
 }
 
 /// The world our media watcher runs in: it sees the page's elements, the
@@ -163,6 +206,12 @@ pub const WATCH_HANDLER: &str = "vergenceWatch";
 /// the element's own error (MEDIA_ERR_SRC_NOT_SUPPORTED), or its last
 /// <source> failing with nothing left to try. `playable` (1 or 0): whether
 /// the engine says it plays that type, or the one the file's ending suggests.
+/// And `\u{1}media\n<frame>\n<video><sound>` (each 1 or 0) when what this
+/// frame plays changes: a video that is watched (playing with its sound on,
+/// at least 200 by 112 points or the whole screen), and any sound heard (a
+/// video or sound playing, not muted): the screens, or the machine alone,
+/// are kept awake while they play. WebKit's own "playing audio" counts a
+/// muted loop too.
 const MEDIA_WATCHER: &str = r#"(function(){
 const guess=(type,src)=>{if(type)return type;const p=String(src||'').split(/[?#]/)[0].toLowerCase();
 if(/\.(mp4|m4v|mov)$/.test(p))return 'video/mp4; codecs="avc1.42E01E"';
@@ -176,8 +225,23 @@ if(t instanceof HTMLMediaElement){if(t.error&&t.error.code===4&&!seen.has(t)){se
 if(t instanceof HTMLSourceElement){const m=t.parentElement;if(!(m instanceof HTMLMediaElement))return;
 setTimeout(()=>{if(m.networkState===3&&!seen.has(m)){seen.add(m);post(m,t.type,t.src)}},0)}},true);
 const top=window===window.top;
-document.addEventListener('contextmenu',()=>{try{window.webkit.messageHandlers.vergenceMedia.postMessage(
-'\u0001frame\n'+(top?'':String(location.href))+'\n'+(top?'':String(document.title||'')))}catch(e){}},true);
+const frame=Math.random().toString(36).slice(2);let said='00';const playing=new Set();
+const heard=m=>!m.paused&&!m.ended&&!m.muted&&m.volume>0;
+const watched=v=>{if(!(v instanceof HTMLVideoElement)||!heard(v))return false;
+if(document.fullscreenElement&&document.fullscreenElement.contains(v))return true;
+const r=v.getBoundingClientRect();return r.width>=200&&r.height>=112};
+const tell=now=>{if(now===said)return;said=now;try{window.webkit.messageHandlers.vergenceMedia.postMessage('\x01media\n'+frame+'\n'+now)}catch(e){}};
+const look=e=>{const m=e.target;if(!(m instanceof HTMLMediaElement))return;
+if(heard(m))playing.add(m);else playing.delete(m);
+for(const p of playing)if(!p.isConnected||!heard(p))playing.delete(p);
+let video=false;for(const p of playing)if(watched(p))video=true;
+tell((video?'1':'0')+(playing.size>0?'1':'0'))};
+for(const k of['playing','play','pause','ended','emptied','volumechange','resize'])document.addEventListener(k,look,true);
+window.addEventListener('pagehide',()=>tell('00'));
+document.addEventListener('contextmenu',()=>{try{const h=window.webkit.messageHandlers.vergenceMedia;
+let s='';try{s=String(window.getSelection()||'').slice(0,1000)}catch(e){}
+if(s)h.postMessage('\u0001selected\n'+s);
+h.postMessage('\u0001frame\n'+(top?'':String(location.href))+'\n'+(top?'':String(document.title||'')))}catch(e){}},true);
 })();"#;
 
 /// Debugging only (VERGENCE_WEB_DEBUG=1): every response not OK, and every
@@ -205,7 +269,7 @@ pub fn set_groups(groups: Vec<Group>) {
         // Indices into the old groups mean nothing now: every view's set is
         // taken as empty (its scripts made again as it next loads).
         for set in t.added.values_mut() {
-            set.retain(|&i| i >= usize::MAX - 2);
+            set.retain(|&i| i >= usize::MAX - 3);
         }
     });
 }
@@ -226,6 +290,7 @@ pub fn set_policy(on: bool, sites_off: Vec<String>) {
             // SAFETY: a manager a live view holds.
             unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
             t.added.insert(web, Default::default());
+            unstyle(&mut t, web, manager);
             // The watchers back, and no groups (an empty address names no site).
             add(&mut t, web, "");
         }
@@ -247,6 +312,7 @@ pub fn manage(web: usize, manager: Option<GPointer>) {
             Some(m) => t.views.insert(web, m),
             None => {
                 t.added.remove(&web);
+                t.styled.remove(&web);
                 t.views.remove(&web)
             }
         };
@@ -271,11 +337,14 @@ pub fn ahead_of(web: usize, uri: &str) {
         // run there otherwise), the watchers kept.
         let host = crate::protection::host_of(uri);
         let off = !t.on || t.sites_off.iter().any(|s| under(&host, s));
-        if off && t.added.get(&web).is_some_and(|a| a.iter().any(|&i| i < usize::MAX - 2)) {
+        if off && t.added.get(&web).is_some_and(|a| a.iter().any(|&i| i < usize::MAX - 3)) {
             let Some(&manager) = t.views.get(&web) else { return };
             // SAFETY: a manager a live view holds (manage(web, None) at its close).
             unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
             t.added.insert(web, Default::default());
+        }
+        if off && let Some(&manager) = t.views.get(&web) {
+            unstyle(&mut t, web, manager);
         }
         add(&mut t, web, uri);
     });
@@ -291,6 +360,7 @@ pub fn loaded(web: usize, uri: &str) {
         // SAFETY: a manager a live view holds (manage(web, None) at its close).
         unsafe { (lib().webkit_user_content_manager_remove_all_scripts)(manager) };
         t.added.insert(web, Default::default());
+        unstyle(&mut t, web, manager);
         add(&mut t, web, uri);
     });
 }
@@ -316,6 +386,19 @@ fn add(t: &mut Table, web: usize, uri: &str) {
             put(m);
         }
         now.insert(usize::MAX - 1);
+    }
+    // The page's color looked at as soon as its markup is in, in its top
+    // frame (usize::MAX - 3): a script of the page's own, as the look at its
+    // load is not. One the service runs counts as the person's act, and
+    // would let a video start by itself with sound.
+    if !added.contains(&(usize::MAX - 3)) {
+        if t.color.is_none() {
+            t.color = Script::top_at_end(&crate::color::script(true), MEDIA_WORLD);
+        }
+        if let Some(c) = &t.color {
+            put(c);
+        }
+        now.insert(usize::MAX - 3);
     }
     if crate::debugging() && !added.contains(&(usize::MAX - 2)) {
         if t.watcher.is_none() {
@@ -346,8 +429,68 @@ fn add(t: &mut Table, web: usize, uri: &str) {
                 now.insert(i);
             }
         }
+        // The hiding for this site and each above it.
+        let mut styled = t.styled.get(&web).cloned().unwrap_or_default();
+        let mut d = host.as_str();
+        loop {
+            let picked: Vec<usize> = t.by_site.get(d).into_iter().flatten().copied().collect();
+            for i in picked {
+                if styled.contains(&i) || t.styles[i].block.iter().any(|b| under(&host, b)) {
+                    continue;
+                }
+                if !t.sheets.contains_key(&i) {
+                    let Some(s) = Sheet::new(&t.styles[i]) else { continue };
+                    t.sheets.insert(i, s);
+                }
+                if let Some(s) = t.sheets.get(&i) {
+                    // SAFETY: both alive; WebKit keeps its own reference.
+                    unsafe { (lib().webkit_user_content_manager_add_style_sheet)(manager, s.0) };
+                    styled.insert(i);
+                }
+            }
+            match d.find('.') {
+                Some(i) => d = &d[i + 1..],
+                None => break,
+            }
+        }
+        t.styled.insert(web, styled);
     }
     t.added.insert(web, now);
+}
+
+/// A WebKit user style sheet (a reference of ours).
+struct Sheet(GPointer);
+
+impl Sheet {
+    /// The style's sheet, in every frame on its site but its blocked ones.
+    fn new(style: &Style) -> Option<Sheet> {
+        let src = CString::new(style.sheet()).ok()?;
+        let allow = patterns(std::slice::from_ref(&style.site));
+        let block = patterns(&style.block);
+        let list = |v: &[CString]| -> Vec<*const c_char> {
+            v.iter().map(|c| c.as_ptr()).chain(std::iter::once(std::ptr::null())).collect()
+        };
+        let (allow_ptrs, block_ptrs) = (list(&allow), list(&block));
+        // SAFETY: C strings and NULL-terminated arrays alive for the call
+        // (WebKit copies them); a NULL block list blocks nothing.
+        let s = unsafe {
+            (lib().webkit_user_style_sheet_new)(
+                src.as_ptr(),
+                ffi::USER_CONTENT_INJECT_ALL_FRAMES,
+                ffi::USER_STYLE_LEVEL_USER,
+                allow_ptrs.as_ptr(),
+                if block.is_empty() { std::ptr::null() } else { block_ptrs.as_ptr() },
+            )
+        };
+        (!s.is_null()).then_some(Sheet(s))
+    }
+}
+
+impl Drop for Sheet {
+    fn drop(&mut self) {
+        // SAFETY: the reference user_style_sheet_new gave.
+        unsafe { (lib().webkit_user_style_sheet_unref)(self.0) }
+    }
 }
 
 /// A WebKit user script (a reference of ours).
@@ -369,6 +512,24 @@ impl Script {
                 src.as_ptr(),
                 ffi::USER_CONTENT_INJECT_ALL_FRAMES,
                 ffi::USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+                w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        (!s.is_null()).then_some(Script(s))
+    }
+
+    /// A script of this source in world `world`, once the top frame's markup
+    /// is in (document end), on every site.
+    fn top_at_end(source: &str, world: &str) -> Option<Script> {
+        let (src, w) = (CString::new(source).ok()?, CString::new(world).ok()?);
+        // SAFETY: C strings alive for the call (WebKit copies them); NULL lists.
+        let s = unsafe {
+            (lib().webkit_user_script_new_for_world)(
+                src.as_ptr(),
+                ffi::USER_CONTENT_INJECT_TOP_FRAME,
+                ffi::USER_SCRIPT_INJECT_AT_DOCUMENT_END,
                 w.as_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),
@@ -448,6 +609,9 @@ mod tests {
             "noeval",
             "remove-attr",
             "remove-class",
+            "trusted-replace-node-text",
+            "trusted-edit-inbound-object",
+            "json-edit-fetch-response",
         ] {
             assert!(has(name), "scriptlets.js lacks {name}");
             assert_eq!(vergence_filter::scriptlet::canonical(name), Some(name), "{name} is not carried");

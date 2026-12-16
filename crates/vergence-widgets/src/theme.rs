@@ -32,6 +32,8 @@ pub struct Theme {
     pub opacity: f32,
     /// The longest time between two clicks of a double-click, in ms.
     pub double_click: u32,
+    /// What a press on a scroll bar's track does (Settings › Mouse).
+    pub bar_click: crate::scrollbar::Click,
     /// The strip at the window's top under the server's frosted bar, in
     /// points, for a program that draws under it (`Program::under_bar`; 0
     /// otherwise): what is laid out there shows through the frost and takes
@@ -47,6 +49,13 @@ pub struct Theme {
     /// for a program that colors something of its own with it; None: not
     /// told. The theme's own colors do not take it (`tinted` is for that).
     pub wallpaper: Option<Color>,
+    /// Named colors for status and for kinds of data, tuned for light and
+    /// dark so an app writes none of its own: green for fine or done,
+    /// orange for a warning, red for an error or a failure. A status is
+    /// never told by color alone: words go with it.
+    pub green: Color,
+    pub orange: Color,
+    pub red: Color,
 }
 
 fn c(rgb: Rgb) -> Color {
@@ -75,10 +84,14 @@ impl Theme {
             text_factor: 1.0,
             opacity: 1.0,
             double_click: 400,
+            bar_click: crate::scrollbar::Click::Jump,
             top: 0.0,
             spell: true,
             tint_mix: TINT_MIX,
             wallpaper: None,
+            green: if dark { Color::rgb(90, 200, 120) } else { Color::rgb(30, 150, 70) },
+            orange: if dark { Color::rgb(250, 165, 70) } else { Color::rgb(214, 120, 20) },
+            red: if dark { Color::rgb(255, 110, 100) } else { Color::rgb(200, 40, 40) },
         };
         if high_contrast {
             // Text on pure black or white, edges as strong as the text.
@@ -130,6 +143,7 @@ impl Theme {
         let mut t = Theme::new(dark, accent.unwrap_or(c(vergence_look::ACCENT)), high);
         t.reduced_motion = motion;
         t.double_click = double_click;
+        t.bar_click = crate::scrollbar::Click::of(text);
         t.set_fonts(&vergence_ui::DesktopFonts::current());
         t.opacity = vergence_ui::opacity_setting(text, section);
         let on = |v: Option<String>| v.map(|v| v != "false");

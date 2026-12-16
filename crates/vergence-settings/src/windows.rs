@@ -52,14 +52,37 @@ impl App {
                 ]),
                 self.snapping(),
                 self.places_group(),
-                self.group(Some("Older applications"), vec![setting(
-                    "X11 applications",
-                    "Through Xwayland, for programs with no Wayland support. Turning it on starts it at once; turning it off takes effect the next time Vergence starts.",
-                    switch(self.desktop.get("x11").and_then(|t| t.get("enabled")).and_then(|v| v.as_bool()).unwrap_or(false), Message::X11).name("X11 applications"),
-                )]),
+                self.other_desktops(),
                 self.status_line(),
             ],
         )
+    }
+
+    /// Windows > Applications for other desktops: the Wayland layer
+    /// (desktop.toml [wayland] enabled, on unless off) and X11 on it
+    /// ([x11] enabled, off unless on). Vergence's own apps need neither.
+    fn other_desktops(&self) -> Element<Message> {
+        let on = |table: &str, default: bool| {
+            self.desktop.get(table).and_then(|t| t.get("enabled")).and_then(|v| v.as_bool()).unwrap_or(default)
+        };
+        let wayland = on("wayland", true);
+        let x11 = switch(on("x11", false) && wayland, Message::X11).name("X11 applications");
+        self.group(Some("Applications for other desktops"), vec![
+            setting(
+                "Wayland applications",
+                "For programs made for other Linux desktops; Vergence's own apps never use it. Turning it on starts it at once; turning it off takes effect the next time Vergence starts.",
+                switch(wayland, Message::Wayland).name("Wayland applications"),
+            ),
+            setting(
+                "X11 applications",
+                if wayland {
+                    "Through Xwayland, for programs with no Wayland support. Turning it on starts it at once; turning it off takes effect the next time Vergence starts."
+                } else {
+                    "Through Xwayland, which needs Wayland applications on."
+                },
+                if wayland { x11 } else { x11.disabled() },
+            ),
+        ])
     }
 
     /// Windows > Snapping and switching (windows milestone 1, step 6).
@@ -121,6 +144,9 @@ impl App {
         match m {
             Message::Layout(l) => self.set_x(winbar::KEY, &winbar::format(l)),
             Message::X11(on) => self.save_table("x11", |t| {
+                t.insert("enabled".into(), on.into());
+            }),
+            Message::Wayland(on) => self.save_table("wayland", |t| {
                 t.insert("enabled".into(), on.into());
             }),
             Message::WinWord(key, word) => self.save_table("windows", |t| {

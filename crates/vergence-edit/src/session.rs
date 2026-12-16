@@ -21,12 +21,15 @@ impl EditWindow {
                     untitled: t.untitled,
                     text: t.modified().then(|| d.text()),
                     caret: (c.line, c.col),
+                    encoding: t.encoding.key().to_string(),
+                    preview: t.preview,
                 }
             })
             .collect::<Vec<_>>();
         let front =
             self.tabs.iter().filter(|t| t.path.is_some() || t.modified()).position(|t| t.id == self.front).unwrap_or(0);
-        keep::WindowSnap { token: self.token.clone(), front, tabs }
+        let preview_width = self.preview_w.map(|w| w.round() as u32);
+        keep::WindowSnap { token: self.token.clone(), front, tabs, preview_width }
     }
 
     /// Writes what every window keeps, this one's as it is now.
@@ -71,20 +74,24 @@ impl EditWindow {
                         path: path.clone(),
                         untitled: t.untitled,
                         read_only: None,
-                        bom: false,
+                        encoding: crate::encoding::Encoding::from_key(&t.encoding).unwrap_or_default(),
                         spaces,
+                        tab_width: None,
                         disk: path.as_deref().and_then(stamp),
                         changed_on_disk: false,
                         lang,
                         lang_chosen: false,
+                        preview: false,
+                        rendered: None,
                     })
                 }
                 (None, Some(p)) => w.file_tab(p),
                 (None, None) => None,
             };
-            if let Some(tab) = tab {
+            if let Some(mut tab) = tab {
                 let caret = vergence_widgets::edit::Pos::new(t.caret.0, t.caret.1);
                 tab.doc.borrow_mut().set_selection(caret, caret);
+                tab.preview = t.preview;
                 w.tabs.push(tab);
             }
         }
@@ -93,7 +100,9 @@ impl EditWindow {
             w.tabs.push(t);
         }
         w.front = w.tabs.get(snap.front).or(w.tabs.first()).map_or(0, |t| t.id);
+        w.preview_w = snap.preview_width.map(|pw| pw as f32);
         w.apply_options();
+        w.ensure_preview();
         w
     }
 }

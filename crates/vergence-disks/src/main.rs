@@ -18,8 +18,8 @@ use vergence_scene::Color;
 use vergence_ui::{AppCommand as C, BarStyle, Role, Seen};
 use vergence_widgets::chart::meter;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, column, label, panel, row,
-    rule, scroll, space, vrule,
+    Align, ButtonLook, Chip, Element, Length, Padding, Program, Theme, Waker, Window, button, chip, column, label,
+    panel, row, rule, scroll, space, vrule,
 };
 
 const APP_ID: &str = "vergence-disks";
@@ -49,8 +49,25 @@ struct Disks {
     /// the server; this is for a refusal).
     note: String,
     desktop: String,
-    /// Whether the window is seen: the thread that asks for a reading waits on it.
+    /// Whether the window is seen: the thread that reads waits on it.
     seen: std::sync::Arc<Seen>,
+    /// The reading thread's latest (disks, pools), taken when it wakes the
+    /// window; and how to ask it to read again at once (after an eject).
+    fresh: Fresh,
+    again: Option<std::sync::mpsc::Sender<()>>,
+    /// Whether any reading has come yet (before it, "Reading the disks…").
+    read_once: bool,
+}
+
+type Fresh = std::sync::Arc<std::sync::Mutex<Option<(Vec<Disk>, Vec<Pool>)>>>;
+
+/// How long the window waits for its first reading before it shows without
+/// it (APP-29): long enough for lsblk, udev and df on a working machine;
+/// a mount that does not answer makes `df` slower than that.
+const FIRST_WAIT: Duration = Duration::from_millis(300);
+
+fn reading() -> (Vec<Disk>, Vec<Pool>) {
+    (vergence_disks::disks(), vergence_disks::pools())
 }
 
 impl Disks {
@@ -64,14 +81,27 @@ impl Disks {
             note: String::new(),
             desktop,
             seen: Default::default(),
+            fresh: Default::default(),
+            again: None,
+            read_once: false,
         };
-        d.read();
+        // The first reading, waited for a moment: on a working machine the
+        // window opens with the disks in it. Later ones come from the
+        // reading thread (`waker`), never from the window's.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(reading());
+        });
+        if let Ok((disks, pools)) = rx.recv_timeout(FIRST_WAIT) {
+            d.take(disks, pools);
+        }
         d
     }
 
-    fn read(&mut self) {
-        self.disks = vergence_disks::disks();
-        self.pools = vergence_disks::pools();
+    fn take(&mut self, disks: Vec<Disk>, pools: Vec<Pool>) {
+        self.read_once = true;
+        self.disks = disks;
+        self.pools = pools;
         if self.current().is_none() {
             self.sel = self.disks.first().map(|d| (false, d.name.clone()));
             self.part = None;
@@ -103,14 +133,17 @@ impl Disks {
     }
 
     fn line(name: &str, value: impl Into<String>) -> Element<Msg> {
-        panel(
-            row(vec![label(name).width(Length::FILL), label(value.into()).dim().align(Align::End)])
-                .spacing(16.0)
-                .align(Align::Center)
-                .width(Length::FILL),
-        )
-        .padding(Padding::hv(8.0, 12.0))
-        .width(Length::FILL)
+        // Values read as data (an identifier, a path) in the monospace family.
+        let value = label(value.into()).dim().align(Align::End);
+        let value = if DATA_LINES.contains(&name) { value.mono() } else { value };
+        Disks::line_with(name, value)
+    }
+
+    /// A line whose value is a part of its own (a health chip).
+    fn line_with(name: &str, value: Element<Msg>) -> Element<Msg> {
+        panel(row(vec![label(name).width(Length::FILL), value]).spacing(16.0).align(Align::Center).width(Length::FILL))
+            .padding(Padding::hv(8.0, 12.0))
+            .width(Length::FILL)
     }
 
     fn wide(child: Element<Msg>) -> Element<Msg> {
@@ -184,11 +217,8 @@ impl Disks {
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(", ");
-                // On the chosen row's accent the dim text and the pale tint vanished:
-                // there the text takes the button's own color and the tint is solid.
-                let tint = fs_color(&p.fs, t);
-                let swatch = if chosen { Color::rgba(tint.r, tint.g, tint.b, 255) } else { tint };
-                let soft = |l: Element<Msg>| if chosen { l } else { l.dim() };
+                let swatch = fs_color(&p.fs, t);
+                let soft = |l: Element<Msg>| l.dim();
                 button(
                     row(vec![
                         panel(space()).color(swatch).radius(3.0).width(Length::Fixed(12.0)).height(Length::Fixed(12.0)),
@@ -208,7 +238,7 @@ impl Disks {
                     .align(Align::Center)
                     .width(Length::FILL),
                 )
-                .look(if chosen { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .look(if chosen { ButtonLook::Selected } else { ButtonLook::Plain })
                 .padding(Padding::hv(7.0, 12.0))
                 .on_press(Msg::Part(i))
                 .width(Length::FILL)
@@ -350,12 +380,13 @@ impl Disks {
                     .spacing(6.0)
                     .width(Length::FILL),
                 ),
-                Disks::line("Health", health_word(&p.health)),
+                Disks::line_with("Health", health_chip(t, &p.health)),
                 Disks::line("Errors", if p.errors.is_empty() { "—".into() } else { p.errors.clone() }),
                 Disks::line("Last check", if p.scan.is_empty() { "Never scrubbed".into() } else { p.scan.clone() }),
             ],
         ));
-        let members: Vec<Element<Msg>> = p.members.iter().map(|(m, s)| Disks::line(m, health_word(s))).collect();
+        let members: Vec<Element<Msg>> =
+            p.members.iter().map(|(m, s)| Disks::line_with(m, health_chip(t, s))).collect();
         if !members.is_empty() {
             v.push(self.group(t, Some("Disks in the pool"), members));
         }
@@ -376,6 +407,21 @@ fn fs_color(fs: &str, t: &Theme) -> Color {
         _ => (t.dim.r, t.dim.g, t.dim.b),
     };
     Color::rgba(r, g, b, a)
+}
+
+/// The lines whose values are data, shown in the monospace family.
+const DATA_LINES: [&str; 5] = ["Serial number", "Firmware", "Device", "UUID", "Mounted at"];
+
+/// A pool's or a disk's health as a chip: its words, in green while it is
+/// well, orange while it runs short, red when it has failed.
+fn health_chip(t: &Theme, h: &str) -> Element<Msg> {
+    let kind = match h {
+        "ONLINE" => Chip::Good,
+        "DEGRADED" | "SUSPENDED" => Chip::Warn,
+        "FAULTED" | "OFFLINE" | "UNAVAIL" | "REMOVED" => Chip::Bad,
+        _ => Chip::Note,
+    };
+    chip(t, health_word(h), kind)
 }
 
 fn health_word(h: &str) -> String {
@@ -429,15 +475,11 @@ impl Program for Disks {
         let entry = |title: String, sub: String, sel: Sel| -> Element<Msg> {
             let here = cur == Some(sel);
             button(
-                // Dim text vanished on the accent: there it takes the button's color.
-                column(vec![label(title.clone()).wrap().width(Length::FILL), {
-                    let l = label(sub).size(11.0);
-                    if here { l } else { l.dim() }
-                }])
-                .spacing(1.0)
-                .width(Length::FILL),
+                column(vec![label(title.clone()).wrap().width(Length::FILL), label(sub).size(11.0).dim()])
+                    .spacing(1.0)
+                    .width(Length::FILL),
             )
-            .look(if here { ButtonLook::Accent } else { ButtonLook::Plain })
+            .look(if here { ButtonLook::Selected } else { ButtonLook::Plain })
             .padding(Padding::hv(6.0, 10.0))
             .on_press(Msg::Pick(sel))
             .width(Length::FILL)
@@ -486,6 +528,8 @@ impl Program for Disks {
                 (if d.model.is_empty() { d.name.clone() } else { d.model.clone() }, self.disk_page(t, d))
             }
             Some(Sel::Pool(i)) => (self.pools[i].name.clone(), self.pool_page(t, &self.pools[i])),
+            // Before the first reading: said, never "no disks" (APP-29).
+            None if !self.read_once => ("Disks".into(), vec![label("Reading the disks…").dim()]),
             None => ("Disks".into(), vec![label("No disks found.").dim()]),
         };
         let mut all = vec![label(title.clone()).size(18.0).weight(700)];
@@ -534,24 +578,39 @@ impl Program for Disks {
                     Ok(_) => String::new(),
                     Err(e) => format!("Could not eject: {e}"),
                 };
-                self.read();
+                // Read again at once, on the reading thread.
+                if let Some(again) = &self.again {
+                    let _ = again.send(());
+                }
             }
         }
         window.redraw();
     }
 
-    /// A reading every five seconds, from a thread that only wakes the window, and only
-    /// while the window is seen: minimized, or with the session locked, the thread sleeps
-    /// and the disks and pools are not asked (the toolkit's [`Seen`]; `zpool` is a program
-    /// run each time). Seen again, it reads at once, so a drive plugged in meanwhile is there.
+    /// A reading every five seconds (or at once when asked: an eject), made on
+    /// a thread of its own and handed to the window as it wakes it (APP-29:
+    /// `df`, `lsblk` and `zpool` are programs, and a mount that never answers
+    /// holds `df`). Only while the window is seen: minimized, or with the
+    /// session locked, the thread sleeps and the disks and pools are not
+    /// asked (the toolkit's [`Seen`]). Seen again, it reads at once, so a
+    /// drive plugged in meanwhile is there.
     fn waker(&mut self, waker: Waker) {
-        let seen = self.seen.clone();
+        let (seen, fresh) = (self.seen.clone(), self.fresh.clone());
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        self.again = Some(tx);
+        let first = !self.read_once;
         std::thread::spawn(move || {
+            let mut now = first;
             loop {
-                std::thread::sleep(Duration::from_secs(5));
+                if !now {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                now = false;
                 if !seen.is_seen() {
                     seen.wait();
                 }
+                let r = reading();
+                *fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
                 waker.wake();
             }
         });
@@ -562,19 +621,29 @@ impl Program for Disks {
     }
 
     fn woken(&mut self, _window: &mut Window) -> bool {
-        let before = (self.disks.clone(), self.pools.clone());
-        self.read();
-        before != (self.disks.clone(), self.pools.clone())
+        let Some((disks, pools)) = self.fresh.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return false;
+        };
+        let changed = !self.read_once || (&disks, &pools) != (&self.disks, &self.pools);
+        self.take(disks, pools);
+        changed
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        Some((false, vec![C::role(1, Role::About).labeled("About Vergence")]))
+        Some((false, vec![C::role(1, Role::About)]))
     }
 
-    fn command(&mut self, id: u32, _window: &mut Window) {
-        // A core app: its version is Vergence's, in Settings › About.
+    fn command(&mut self, id: u32, window: &mut Window) {
+        // Disks is packaged with a version of its own: its About says it.
         if id == 1 {
-            vergence_widgets::about::open_vergence_about();
+            let about = vergence_widgets::about::About::new(
+                APP_ID,
+                "Disks",
+                env!("CARGO_PKG_VERSION"),
+                "The disks, their partitions, file systems and pools.",
+                self.theme(),
+            );
+            window.open_window(vergence_widgets::window(about));
         }
     }
 
@@ -586,8 +655,8 @@ impl Program for Disks {
         vergence_ui::Style { kind: vergence_ui::WinKind::Sidebar, min: (680.0, 440.0), ..Default::default() }
     }
 
-    fn bar(&self) -> Option<vergence_ui::Bar> {
-        Some(vergence_ui::Bar::Tools { buttons: Vec::new(), from: SIDEBAR as f64 })
+    fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
+        Some(vergence_widgets::BarRow::title().from(SIDEBAR))
     }
 }
 

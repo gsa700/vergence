@@ -67,6 +67,19 @@ pub enum PrivacyMsg {
     Timed(i64),
     /// Vergence Remote may reach this computer.
     Remote(bool),
+    /// The desktop keeps recent files (off clears them).
+    Recent(bool),
+    ClearRecent,
+}
+
+/// desktop.toml's `[privacy] recent-files`: whether the desktop keeps the
+/// files opened and saved, for Recent (on by default).
+pub fn recent_enabled(d: &toml::Table) -> bool {
+    d.get("privacy")
+        .and_then(|a| a.as_table())
+        .and_then(|t| t.get("recent-files"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
 }
 
 /// How a grant reads: "For 42 more minutes", "Until you log out".
@@ -96,7 +109,60 @@ impl App {
             PrivacyMsg::Remote(on) => self.save_table("remote", |t| {
                 t.insert("enabled".into(), on.into());
             }),
+            PrivacyMsg::Recent(on) => {
+                self.save_table("privacy", |t| {
+                    t.insert("recent-files".into(), on.into());
+                });
+                // Off forgets what was kept, not only what comes.
+                if !on {
+                    vergence_widgets::files::clear_recent();
+                }
+            }
+            PrivacyMsg::ClearRecent => {
+                vergence_widgets::files::clear_recent();
+                self.recent_cleared = true;
+            }
         }
+    }
+
+    /// Privacy > Recent Files (editor milestone 3): whether the desktop keeps
+    /// the files opened and saved (the file dialog's Recent, Files' Recent,
+    /// Edit's Open Recent), and Clear. One list for every app, so one switch.
+    pub fn recent_page(&self) -> Element<Message> {
+        let on = recent_enabled(&self.desktop);
+        let n = vergence_widgets::files::recent_files().len();
+        let kept = match (on, n, self.recent_cleared) {
+            (false, ..) => "Nothing is kept.".to_string(),
+            (true, 0, true) => "Cleared.".to_string(),
+            (true, 0, false) => "None kept yet.".to_string(),
+            (true, 1, _) => "1 file is kept.".to_string(),
+            (true, n, _) => format!("{n} files are kept."),
+        };
+        self.page_layout(
+            "Recent Files",
+            "The files you open and save are kept in a short list, newest first, so you can find them again: Recent in the Open and Save dialog and in Files, and Open Recent in Edit. The list stays on this computer, in your own folder. On a shared computer, or wherever what you opened is nobody's business, turn it off: nothing is kept, and what was kept is forgotten.",
+            vec![self.group(
+                Some("Recent files"),
+                vec![
+                    setting(
+                        "Remember recently used files",
+                        if on {
+                            "On: the files you open and save are listed in Recent."
+                        } else {
+                            "Off: no file is remembered; Recent is empty in every app."
+                        },
+                        switch(on, |on| Message::Privacy(PrivacyMsg::Recent(on))).name("Remember recently used files"),
+                    ),
+                    setting(
+                        "Clear recent files",
+                        &kept,
+                        button(label("Clear"))
+                            .on_press_if(on && n > 0, Message::Privacy(PrivacyMsg::ClearRecent))
+                            .name("Clear recent files"),
+                    ),
+                ],
+            )],
+        )
     }
 
     /// Privacy > Remote (remote milestone 1): whether Vergence Remote may

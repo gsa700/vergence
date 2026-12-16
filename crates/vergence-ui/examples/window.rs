@@ -1,5 +1,5 @@
 //! The toolkit's first window: a scene on the display server, drawn at the
-//! monitor's exact scale by our own renderer, through our own Wayland code.
+//! monitor's exact scale by our own renderer, on the native protocol.
 //!
 //!     cargo run --release -p vergence-ui --example window
 //!     cargo run --release -p vergence-ui --example window -- --animate --frames 300
@@ -14,8 +14,7 @@
 //! Input: the shapes light up under the pointer and take a click; typing
 //! goes into the line at the bottom (Backspace deletes, Ctrl+C copies the
 //! line, Ctrl+V pastes into it, Ctrl+Q closes); the
-//! wheel changes the grid; dragging the background moves the window, the
-//! bottom right corner resizes it.
+//! wheel changes the grid.
 
 use vergence_render::text;
 use vergence_scene::{Color, Point, Rect, Scene};
@@ -236,13 +235,9 @@ impl App for Demo {
                 if let Some(text) = &self.copy_on_click {
                     window.copy(text);
                 }
-                if self.in_corner(*x, *y) {
-                    window.start_resize(Edges { bottom: true, right: true, ..Edges::default() });
-                } else if let Some(i) = self.shape_at(*x, *y) {
+                if let Some(i) = self.shape_at(*x, *y) {
                     self.picked = Some(i);
                     self.click = Some((*x, *y));
-                } else if *y < 140.0 {
-                    window.start_move();
                 } else {
                     self.click = Some((*x, *y));
                 }

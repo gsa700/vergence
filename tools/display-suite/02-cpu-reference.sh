@@ -16,7 +16,7 @@ scenario() {
         r=$("$HARNESS" same "$c" "$g" --tolerance 1)
         echo "  $r"
         check "$(yes_if "echo '$r' | grep -q '^PASS'")" "GPU and CPU alike at $s"
-        pkill -x testpattern
+        spkill -x testpattern
         sleep 0.7
     done
 }

@@ -154,6 +154,12 @@ impl Server {
             ("agent", "extend") => self.agent_extend(),
             // Vergence Remote: whoever is at the desk ends it (remote milestone 1).
             ("remote", "end") => crate::drm::remote_end_all(self),
+            // A screen recording: Stop keeps what was taken (recording.rs).
+            ("recording", "stop") => {
+                self.record_stop(None);
+            }
+            // Screen sharing: Stop ends every program's share (screencast.rs).
+            ("screencast", "stop") => self.screencast_end_all("stopped from the dock"),
             _ => tracing::debug!("applets: {tile} has no control {control}"),
         }
     }

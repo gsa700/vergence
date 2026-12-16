@@ -4,9 +4,9 @@
 # New Tab Here, and the new tab's shell starts there. Each thing is the
 # first word of the first row, where the click is aimed.
 scenario() {
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
-    log=$HOME/.cache/vergence-headless/server.log
+    log=$HEADLESS/server.log
     found() { vctl find "$1" | grep -q . && ! vctl find "$1" | grep -q '^nothing at'; }
     # A terminal showing one line; the window's place in $wx $wy.
     show() {

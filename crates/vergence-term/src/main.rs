@@ -95,9 +95,10 @@ use vergence_ui::{App, Button, Frame, Input, Waker, Window};
 
 /// Space around the cells, in reference units.
 const PAD: f32 = 4.0;
-/// The room at the right edge kept for the scrollbar (its width, its margin
-/// from the edge, and a little air before the text).
-const RIGHT_GUTTER: f32 = scrollbar::WIDTH + 2.0 + 4.0;
+/// The room at the right edge kept for the scrollbar: its width and its
+/// margin from the edge, and a little air before the text (kept at what it
+/// was, so the columns that fit a window stay as they were).
+const RIGHT_GUTTER: f32 = 11.0;
 /// Two presses on the bar within this are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -108,8 +109,12 @@ const WHEEL_LINES: isize = 3;
 /// The terminal's timers (`Window::wake_after`).
 const TIMER_LONG_PRESS: u64 = 1;
 const TIMER_FLICK: u64 = 2;
-/// Once a second: has a tab's program become the superuser, or stopped
-/// being (look milestone 1)? A frame, and the bar told, only if one has.
+/// A second after output: has a tab's program become the superuser, or
+/// stopped being (look milestone 1)? A frame, and the bar told, only if one
+/// has. After output, not on a clock: a program that becomes the superuser
+/// (sudo, su) or stops being prints something on the way (a password's
+/// question, the shell's next prompt), and a terminal left alone wakes for
+/// nothing.
 const TIMER_ROOT: u64 = 3;
 const ROOT_TICK: Duration = Duration::from_secs(1);
 /// At most one notification a terminal this often (a program's output
@@ -205,7 +210,7 @@ struct Terminal {
     bar_h: f32,
     /// We draw our own bar (other desktops); else the server draws it.
     own_bar: bool,
-    /// The superuser check's timer is running.
+    /// The superuser check is due (armed by a wake, mostly output).
     root_timer: bool,
     /// The bar as last described to the server: each tab's id and title, the front one.
     bar_told: Option<(Vec<(u32, String, bool, bool)>, u32, u32)>,
@@ -278,6 +283,8 @@ struct Terminal {
     over: Option<u64>,
     maximized: bool,
     bar_press: Option<Instant>,
+    /// What a press on the scroll bar's track does (desktop.toml [mouse]).
+    bar_click: vergence_widgets::scrollbar::Click,
     held: Option<Held>,
     /// Taps and drags, read from the fingers on the window.
     fingers: vergence_ui::touch::Reader,
@@ -450,6 +457,7 @@ impl Terminal {
             over: None,
             maximized: false,
             bar_press: None,
+            bar_click: vergence_widgets::scrollbar::Click::of(&config("desktop.toml")),
             held: None,
             fingers: Default::default(),
             dragged: 0.0,
@@ -498,7 +506,7 @@ const TIMER_TEXT_BLINK: u64 = 6;
 /// A scrollbar the pointer stayed on widens (pointer.rs `hover`).
 const TIMER_BAR: u64 = 7;
 /// How long the pointer stays on a scrollbar before it widens.
-const BAR_SETTLE: Duration = Duration::from_millis(120);
+const BAR_SETTLE: Duration = vergence_widgets::scrollbar::SETTLE;
 
 /// Text size for a while: steps of a tenth, from half to three times.
 const ZOOM_STEP: f32 = 0.1;
@@ -825,7 +833,8 @@ impl App for Terminal {
             return;
         }
         self.change_answered(window);
-        // The superuser check's timer, armed at the first wake (output, settings).
+        // The superuser check, a second after this wake (output, mostly),
+        // unless one is already due.
         if !self.root_timer {
             self.root_timer = true;
             window.wake_after(TIMER_ROOT, ROOT_TICK);
@@ -852,6 +861,7 @@ impl App for Terminal {
             (self.blink, self.ask_close) = (term_flag(&desktop, "blink", true), term_flag(&desktop, "ask-close", true));
             grid::set_scrollback(scrollback_of(&desktop));
             self.reduced_motion = reduced_motion(&desktop);
+            self.bar_click = vergence_widgets::scrollbar::Click::of(&desktop);
             self.bell_sound = term_flag(&desktop, "bell-sound", false);
             self.notify_finished = term_flag(&desktop, "notify-finished", false);
             vergence_term_keeper::set_outlive(term_flag(&desktop, "keep-after-logout", false));
@@ -1070,10 +1080,9 @@ fn main() {
     let measured = args.iter().any(|a| a == "--tabs" || a == "--panes")
         || std::env::var_os("VTERM_FRAMES").is_some()
         || terminal.for_agent.is_some();
-    let native =
-        std::env::var_os("VERGENCE_BUS").is_some() && std::env::var("VERGENCE_UI_WAYLAND").as_deref() != Ok("1");
+    let native = std::env::var_os("VERGENCE_BUS").is_some();
     // Shells held by the keeper, so they outlive a restart of the display
-    // server (pty.rs): in a Vergence session, on the native road, and not for
+    // server (pty.rs): in a Vergence session, and not for
     // a terminal started to be measured.
     pty::use_keeper(native && !measured && pty::keeper_possible());
     // Shells after logging out (a setting, off by default): a keeper started

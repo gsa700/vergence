@@ -95,7 +95,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use vergence_protocol::bus::{ClientMsg, InputInfo, InputKind, OutputInfo, ServerMsg, Topic};
+use vergence_protocol::bus::{ClientMsg, HoldInfo, InputInfo, InputKind, OutputInfo, ServerMsg, Topic};
 use vergence_render::text;
 use vergence_scene::{Color, Image, Point, Rect, Scene};
 use vergence_text::Fonts;
@@ -104,8 +104,8 @@ use vergence_widgets::{
     field, label, panel, parse_hex, picture, row, rule, scroll, slider, space, switch, vrule,
 };
 
-/// The accent where the user names none: the settings app's own blue.
-const DEFAULT_ACCENT: Color = Color::rgb(0x3b, 0x82, 0xf6);
+/// The accent where the user names none: the desktop's, as every app has it.
+const DEFAULT_ACCENT: Color = Color::rgb(vergence_look::ACCENT.0, vergence_look::ACCENT.1, vergence_look::ACCENT.2);
 const WHITE: Color = Color::rgb(255, 255, 255);
 /// The sidebar's width, in points.
 const SIDEBAR_W: f32 = 210.0;
@@ -146,6 +146,8 @@ enum Page {
     /// Privacy > Remote: whether Vergence Remote may reach this computer
     /// (privacy.rs; remote milestone 1).
     Remote,
+    /// Privacy > Recent Files: whether the desktop keeps recent files (privacy.rs).
+    RecentFiles,
     /// The battery and the GPUs (battery.rs); only where there is a battery.
     Battery,
     Sound,
@@ -255,10 +257,14 @@ enum Message {
     Pick(&'static str, String),
     FontSize(bool, String),
     TermScheme(String),
+    /// Text weight: an index into fonts.rs's WEIGHT_VALUES.
+    TextWeight(usize),
     // Windows.
     Layout(winbar::Layout),
     /// X11 applications (Xwayland) on or off: desktop.toml `[x11]` enabled.
     X11(bool),
+    /// The Wayland layer for programs of other desktops: `[wayland]` enabled.
+    Wayland(bool),
     /// desktop.toml `[windows]`: a word from one of the lists above, or a switch.
     WinWord(&'static str, &'static str),
     WinFlag(&'static str, bool),
@@ -297,6 +303,8 @@ enum Message {
     PointerSave(&'static str, &'static str),
     PointerFlag(&'static str, &'static str, bool),
     PrimaryButton(usize),
+    /// What a press on a scroll bar's track does: 0 jump, 1 a page.
+    BarClick(usize),
     PadScroll(usize),
     PadClick(usize),
     /// A press on the double-click test.
@@ -313,6 +321,8 @@ enum Message {
     Outputs(Vec<OutputInfo>, String),
     /// The input devices present and the kinds seen (bus `inputs`).
     Inputs(Vec<InputInfo>, Vec<InputKind>),
+    /// What keeps the screens on or the machine awake now (bus `holds`).
+    Holds(Vec<HoldInfo>),
     /// A touch panel (by its name) put on a screen (by id; None: the primary).
     PanelScreen(String, Option<String>),
     Size(f32),
@@ -350,6 +360,9 @@ enum Message {
     Collection(u32, bool),
     CollectionAsked(u32, Result<String, String>),
     CollectionEnded(u32, bool, String),
+    /// Words from a worker for the page's status line (APP-30: a failure
+    /// of something the person did, said where they are).
+    Said(String),
 }
 
 /// How other threads (the bus, the preview drawers) reach the window.
@@ -393,6 +406,9 @@ struct App {
     shell: shell::ShellState,
     /// The programs allowed to take screenshots (shots.rs), read when the page opens.
     shot_grants: Vec<(String, String)>,
+    /// What a recording's formats become here (shots.rs): None until the
+    /// helper has said; Some(None) if it found no encoder.
+    record_which: Option<Option<(String, String)>>,
     /// What vdm said about logging in (the Login page), or why it could not be asked.
     login: Result<lockscreen::LoginState, String>,
     /// Every applet the desktop has seen: tile id, name, who supplies it
@@ -405,6 +421,8 @@ struct App {
     places: Option<Vec<(String, u32)>>,
     /// The agents' grants (Privacy > Agents; privacy.rs), once read.
     grants: Option<Vec<vergence_protocol::bus::Grant>>,
+    /// Privacy > Recent Files: Clear was pressed (its line says so).
+    recent_cleared: bool,
     /// Forget pressed: the dialog to open ("" for every app).
     places_ask: Option<String>,
     /// `--forget <app>` from the dock: asked once the list has come.
@@ -454,14 +472,19 @@ struct App {
     /// The input devices present, and the kinds the machine has had (bus `inputs`).
     inputs: Vec<InputInfo>,
     inputs_seen: Vec<InputKind>,
+    /// What keeps the screens on or the machine awake (bus `holds`).
+    holds: Vec<HoldInfo>,
     setup: String,
     size: f32,
     scale: f32,
     /// A scale slider on the Screens overview being dragged: which screen, the value.
     scale_drag: Option<(usize, f32)>,
     /// A `--page` named before its page was listed (the Screens pages wait
-    /// for the screens): opened when they come.
+    /// for the screens, Touchpad and Touchscreen for the inputs): opened
+    /// when they come.
     page_wanted: Option<String>,
+    /// The server has told the input devices (and the kinds seen before).
+    inputs_told: bool,
     arrange_drag: Option<ArrangeDrag>,
     arrange_click: Option<(usize, Instant)>,
     /// The size the arrangement was last drawn at (its drawing sets it).
@@ -560,12 +583,14 @@ impl App {
             notify_apps: Vec::new(),
             shell: shell::ShellState::default(),
             shot_grants: Vec::new(),
+            record_which: None,
             login: Err(String::new()),
             applets: Vec::new(),
             mode_pending: None,
             mode_ask: false,
             places: None,
             grants: None,
+            recent_cleared: false,
             places_ask: None,
             places_from_dock: None,
             app_open: None,
@@ -595,10 +620,12 @@ impl App {
             about_copied: false,
             inputs: Vec::new(),
             inputs_seen: Vec::new(),
+            holds: Vec::new(),
             setup: String::new(),
             scale: 1.0,
             scale_drag: None,
             page_wanted: None,
+            inputs_told: false,
             arrange_drag: None,
             arrange_click: None,
             arrange_size: Rc::new(Cell::new((1.0, 1.0))),
@@ -782,7 +809,7 @@ impl App {
                 Some(page) => self.open(page),
                 // The Screens pages are listed once the server has told the
                 // screens (until then, `--page screens` would open Appearance).
-                None if self.outputs.is_empty() => self.page_wanted = Some(name.clone()),
+                None if self.outputs.is_empty() || !self.inputs_told => self.page_wanted = Some(name.clone()),
                 None => {}
             }
         }
@@ -790,6 +817,18 @@ impl App {
             && let Some(id) = args.get(i + 1).filter(|id| !id.is_empty() && id.len() < 256)
         {
             self.apps_message(AppsMsg::Open(id.to_lowercase()));
+        }
+    }
+
+    /// A `--page` waiting for its page: opened once listed; given up once
+    /// the screens and the inputs have both been told and it is not.
+    fn open_page_wanted(&mut self) {
+        let Some(name) = self.page_wanted.clone() else { return };
+        if let Some(page) = self.page_named(&name) {
+            self.page_wanted = None;
+            self.open(page);
+        } else if !self.outputs.is_empty() && self.inputs_told {
+            self.page_wanted = None;
         }
     }
 
@@ -880,6 +919,7 @@ impl App {
         }
         if p == Page::Screenshots {
             self.shot_grants = shots::read_grants();
+            shots::fetch_which(self.mail.clone());
         }
         if p == Page::Dock {
             self.applets = read_applets();
@@ -913,9 +953,11 @@ impl App {
             }
             // Copied in update, which has the window.
             Message::CopySummary => {}
+            Message::Said(words) => self.status = words,
             Message::OpenHardware => {
                 if let Err(e) = std::process::Command::new("vergence-hw").spawn() {
-                    eprintln!("vergence-settings: vergence-hw: {e}");
+                    // Said on the page (APP-30).
+                    self.status = vergence_widgets::words::not_started("System Monitor", &e);
                 }
             }
             Message::Wifi(m) => self.wifi_handle(m),
@@ -953,9 +995,12 @@ impl App {
                     self.open(p);
                 }
             }
+            Message::Holds(holds) => self.holds = holds,
             Message::Inputs(devices, seen) => {
                 self.inputs = devices;
                 self.inputs_seen = seen;
+                self.inputs_told = true;
+                self.open_page_wanted();
             }
             Message::Outputs(outputs, setup) => {
                 let current = self.wall_output().map(|o| o.id.clone());
@@ -976,11 +1021,7 @@ impl App {
                 if self.page == Page::Overview && self.outputs.len() <= 1 {
                     self.page = Page::Screen(0);
                 }
-                if let Some(name) = self.page_wanted.take()
-                    && let Some(page) = self.page_named(&name)
-                {
-                    self.open(page);
-                }
+                self.open_page_wanted();
                 if let Some(o) = self.current_output() {
                     self.scale = o.base_scale as f32;
                 }
@@ -1012,15 +1053,19 @@ impl App {
             | Message::TintSlide(..)
             | Message::TintDone
             | Message::Controls(..)) => self.appearance_message(m),
-            m @ (Message::Pick(..) | Message::FontSize(..) | Message::TermScheme(..)) => self.fonts_message(m),
+            m @ (Message::Pick(..) | Message::FontSize(..) | Message::TermScheme(..) | Message::TextWeight(..)) => {
+                self.fonts_message(m)
+            }
             m @ (Message::Contrast(..)
             | Message::Motion(..)
             | Message::Transparency(..)
             | Message::Size(..)
             | Message::SizeDone) => self.accessibility_message(m),
-            m @ (Message::Layout(..) | Message::X11(..) | Message::WinWord(..) | Message::WinFlag(..)) => {
-                self.windows_message(m)
-            }
+            m @ (Message::Layout(..)
+            | Message::X11(..)
+            | Message::Wayland(..)
+            | Message::WinWord(..)
+            | Message::WinFlag(..)) => self.windows_message(m),
             m @ (Message::DesktopIcons(..)
             | Message::DockEdge(..)
             | Message::DockScreen(..)
@@ -1046,6 +1091,7 @@ impl App {
             | Message::PointerSave(..)
             | Message::PointerFlag(..)
             | Message::PrimaryButton(..)
+            | Message::BarClick(..)
             | Message::PadScroll(..)
             | Message::PadClick(..)
             | Message::ClickTest) => self.mouse_message(m),
@@ -1127,12 +1173,13 @@ impl Program for App {
             Page::Energy => "Energy".into(),
             Page::Notifications => "Notifications".into(),
             Page::Shell => "Shell".into(),
-            Page::Screenshots => "Screenshots".into(),
+            Page::Screenshots => "Screen Capture".into(),
             Page::DateTime => "Date & Time".into(),
             Page::LockScreen => "Lock Screen".into(),
             Page::Session => "Session".into(),
             Page::Agents => "Agents".into(),
             Page::Remote => "Remote".into(),
+            Page::RecentFiles => "Recent Files".into(),
             Page::Login => "Login".into(),
             Page::Apps => "Apps".into(),
             Page::DefaultApps => "Default apps".into(),
@@ -1218,6 +1265,7 @@ impl Program for App {
             Page::Session => self.session_page(),
             Page::Agents => self.agents_page(),
             Page::Remote => self.remote_page(),
+            Page::RecentFiles => self.recent_page(),
             Page::Login => self.login_page(),
             Page::Apps => self.apps_page(),
             Page::DefaultApps => self.defaults_page(),
@@ -1256,8 +1304,8 @@ impl Program for App {
     /// No buttons and no title in the bar over the page, since the page shows
     /// its own name; the bar still starts where the sidebar ends
     /// (settings milestone 1).
-    fn bar(&self) -> Option<vergence_ui::Bar> {
-        Some(vergence_ui::Bar::Tools { buttons: Vec::new(), from: (SIDEBAR_W + 1.0) as f64 })
+    fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
+        Some(vergence_widgets::BarRow::title().from(SIDEBAR_W + 1.0))
     }
 
     fn scroll_to(&mut self) -> Vec<(String, f32)> {
@@ -1431,11 +1479,16 @@ fn bus_outputs(mail: Mail) {
         }
         // The input devices (protocol v7): which input pages to show.
         let _ = bus.request(|serial| ClientMsg::Subscribe { serial, topic: Topic::Inputs });
+        // What keeps the screens on (bus v71), for the Energy page.
+        if bus.speaks(vergence_protocol::window::HOLDS) {
+            let _ = bus.request(|serial| ClientMsg::Subscribe { serial, topic: Topic::Holds });
+        }
         // The bus going away ends this; nothing reconnects in a loop.
         while let Ok(m) = bus.next_event() {
             let sent = match m {
                 ServerMsg::Outputs { outputs, setup, .. } => mail.send(Message::Outputs(outputs, setup)),
                 ServerMsg::Inputs { devices, seen, .. } => mail.send(Message::Inputs(devices, seen)),
+                ServerMsg::Holds { holds, .. } => mail.send(Message::Holds(holds)),
                 _ => true,
             };
             if !sent {
@@ -1526,7 +1579,8 @@ impl vergence_widgets::prefs::Rows for OwnRows {
                 .args(["--page", "windows", "--forget", "vergence-settings"])
                 .spawn()
         {
-            eprintln!("vergence-settings: {e}");
+            // Said in the settings window (APP-30).
+            vergence_widgets::prefs::tell(vergence_widgets::words::not_started("Settings", &e));
         }
     }
 }

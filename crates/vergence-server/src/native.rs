@@ -236,6 +236,8 @@ struct State {
     /// fit: the first tab in it, and the front tab it was last brought into
     /// view for (the server's own: the program knows nothing of it).
     tab_first: Option<usize>,
+    /// How many tabs the row held when it was scrolled there.
+    tab_fit: usize,
     tab_front: u32,
     /// It draws under its bar (look milestone 1): its pictures are the bar's
     /// height taller, the strip at their top under the bar; the inset last
@@ -304,6 +306,7 @@ impl State {
             menu: None,
             bar: None,
             tab_first: None,
+            tab_fit: 0,
             tab_front: 0,
             under_bar: false,
             inset: 0,
@@ -715,16 +718,18 @@ impl NativeWindow {
         self.state.lock().unwrap().bar.clone()
     }
 
-    /// Where its row of tabs is scrolled to, and for which front tab.
-    pub fn tab_scroll(&self) -> (Option<usize>, u32) {
+    /// Where its row of tabs is scrolled to, for which front tab, and how
+    /// many tabs the row held then.
+    pub fn tab_scroll(&self) -> (Option<usize>, u32, usize) {
         let s = self.state.lock().unwrap();
-        (s.tab_first, s.tab_front)
+        (s.tab_first, s.tab_front, s.tab_fit)
     }
 
-    pub fn set_tab_scroll(&self, first: usize, front: u32) {
+    pub fn set_tab_scroll(&self, first: usize, front: u32, fit: usize) {
         let mut s = self.state.lock().unwrap();
         s.tab_first = Some(first);
         s.tab_front = front;
+        s.tab_fit = fit;
     }
 
     /// Its app menu's commands, and whether it is a terminal.
@@ -1054,6 +1059,7 @@ impl Server {
                     self.native_drop(&w);
                     self.forget_window(&w);
                 }
+                self.holds_changed();
                 self.acts_fail(client, Some(window));
             }
             WinRequest::Title { window, title } => {
@@ -1216,6 +1222,23 @@ impl Server {
                 }
             }
             // The dock asks for attention for it (bus v58), unless it has the keyboard.
+            WinRequest::Answers { window, from, through, moving } => {
+                self.latency.answers(client, window, from, through, moving)
+            }
+            // Keep the screens on or the machine awake (bus v71, energy.rs).
+            WinRequest::Hold { window, kind, why } => {
+                if !self.natives.contains_key(&(client, window)) {
+                    return;
+                }
+                let who = crate::energy::Holder::Window { client, window };
+                let hold = (kind != vergence_protocol::window::HOLD_NONE).then(|| crate::energy::Hold {
+                    screens: kind == vergence_protocol::window::HOLD_SCREENS,
+                    app: self.app_shown_name(&self.bus_app_id(client)),
+                    why,
+                });
+                self.energy.holds.set(who, hold);
+                self.holds_changed();
+            }
             WinRequest::Attention { window } => {
                 if let Some(w) = self.natives.get(&(client, window)).cloned()
                     && self.keyboard_window().as_ref() != Some(&w)
@@ -1309,6 +1332,13 @@ impl Server {
                 if let Some(Win::Native(n)) = self.natives.get(&(client, window)).cloned() {
                     let w = Win::Native(n.clone());
                     let was = self.bar_h(&w);
+                    // Asked hidden: kept so for the window's life from now, not from
+                    // its next frame. A viewer asks it only on entering the whole
+                    // screen, where no frame is drawn till the bar is kept over it
+                    // (decor.rs, bar_over), which needs this.
+                    if bar.hidden() && !n.frosted() {
+                        self.decor_hides(&w);
+                    }
                     n.state.lock().unwrap().bar = Some(bar);
                     // A bar of its own may be taller than the one it was placed under.
                     if self.bar_h(&w) != was {
@@ -1820,6 +1850,8 @@ impl Server {
     /// A new picture came (attached, or drawn from a scene): the next frame
     /// is wanted, and the first one puts the window on the screen.
     pub(crate) fn native_picture_came(&mut self, w: &Win, n: &Arc<NativeWindow>, window: u32) {
+        // Its answers go with it to the screen (latency.rs).
+        self.latency.picture(n.client, window, &n.app_id);
         let show = {
             let mut s = n.state.lock().unwrap();
             s.frame_wanted = true;
@@ -2079,7 +2111,14 @@ impl Server {
     }
 
     pub(crate) fn native_send_configure(&mut self, n: &NativeWindow) {
-        let bar = self.natives.get(&(n.client, n.id)).cloned().map_or(crate::decor::TITLE_H, |w| self.bar_h(&w));
+        // In the whole screen no strip is kept for the bar: the window is the
+        // screen, and a bar that comes back lies over its top (decor.rs
+        // `bar_over`), the strip an under-bar program keeps for it in a window.
+        let bar = match self.natives.get(&(n.client, n.id)).cloned() {
+            Some(w) if self.fullscreen.contains_key(&w) => 0,
+            Some(w) => self.bar_h(&w),
+            None => crate::decor::TITLE_H,
+        };
         let (serial, size, scale, maximized, activated, inset, text) = {
             let mut s = n.state.lock().unwrap();
             s.sent_serial = s.sent_serial.wrapping_add(1).max(1);
@@ -2122,6 +2161,21 @@ impl Server {
             .map(|(_, s)| s)
             .or_else(|| self.space.outputs().next().map(of))
             .unwrap_or((1.0, 1.0))
+    }
+
+    /// The native windows on `output`, and those drawn in their regions, by
+    /// (client, window): what a frame of it shows (latency.rs).
+    pub(crate) fn natives_on(&self, output: &Output) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for w in self.space.elements() {
+            let Win::Native(n) = w else { continue };
+            if !self.space.outputs_for_element(w).contains(output) {
+                continue;
+            }
+            out.push((n.client, n.id));
+            out.extend(n.region_windows().iter().map(|e| (e.client, e.id)));
+        }
+        out
     }
 
     /// `output` has been drawn: windows on it that wait for a frame hear so,
@@ -2290,6 +2344,20 @@ impl Server {
             None => (n.clone(), self.native_local(n, pos)),
         };
         self.bus_send(to.client, ServerMsg::Window(WinEvent::PointerMotion { window: to.id, time_ms, x, y }));
+    }
+
+    /// Who in a native window has a gesture beginning at `pos` (gestures.rs):
+    /// the region window under it, else the window; its client, id and the
+    /// point in its units.
+    pub(crate) fn native_gesture_at(&self, w: &Win, pos: Point<f64, Logical>) -> Option<(u32, u32, f64, f64)> {
+        let Win::Native(n) = w else { return None };
+        Some(match self.region_at(n, pos) {
+            Some((_, e, (x, y))) => (e.client, e.id, x, y),
+            None => {
+                let (x, y) = self.native_local(n, pos);
+                (n.client, n.id, x, y)
+            }
+        })
     }
 
     /// A point of the desktop in a native window's reference units.

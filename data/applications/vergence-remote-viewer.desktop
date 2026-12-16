@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vergence Remote
+GenericName=Remote Desktop Viewer
+Comment=Another Vergence machine's desktop in a window, over SSH
+Exec=vergence-remote-viewer
+Icon=vergence-remote-viewer
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;ssh;viewer;machine;another computer;vnc;
+StartupWMClass=vergence-remote-viewer

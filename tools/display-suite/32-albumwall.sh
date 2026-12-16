@@ -57,7 +57,7 @@ for artist, album, year, side, rgb in albums:
         png(os.path.join(folder, "cover.png"), side, rgb)
 PY
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     mkdir -p "$home/.config/vergence/albumwall"
     printf '# AlbumWall for Vergence: its libraries\ncurrent\t0\nfolder\tSuite Music\t%s\n' "$music" \
@@ -142,7 +142,9 @@ PY
     p=$(win_index "AlbumWall Settings")
     check "$(yes_if "[ -n '$p' ]")" "Ctrl+, opens AlbumWall Settings"
     [ -n "$p" ] || { printf '%s\n' "$kept" > "$cfg"; return; }
-    check "$(yes_if "vctl tree $p | grep -q 'Suite Music  —  as it is now'")" "Settings › Library: the library's numbers, as it is now"
+    # It opens on the page it was last left on (an earlier run's): Library, by name.
+    vctl act "$p" "$(node "$p" 'button "page: Library"')" press >/dev/null; sleep 0.8
+    check "$(yes_if "vctl tree $p | grep -q 'Suite Music, as it is now'")" "Settings › Library: the library's numbers, as it is now"
     shot MEM-1 settings >/dev/null
     vctl act "$p" "$(node "$p" 'button "page: Appearance"')" press >/dev/null; sleep 0.8
     vctl act "$p" "$(node "$p" 'checkbox "Show meters in the play controls"')" press >/dev/null; sleep 1

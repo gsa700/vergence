@@ -83,6 +83,9 @@ pub struct Meaning {
     pub depth: usize,
     /// What it offers to choose from (a choice's items), by name.
     pub items: Vec<String>,
+    /// How far in a view that scrolls is, in percent: sent as the state
+    /// "scroll:N%" (None: it has nothing to scroll).
+    pub scroll: Option<u8>,
 }
 
 /// A field's own copy of its text while it is being typed in.
@@ -137,6 +140,8 @@ enum Drag {
     Flick {
         id: Id,
         finger: i32,
+        /// Where the finger came down and last was, along the place's way
+        /// (y, or x for one that moves side to side).
         start: f32,
         last: f32,
         at: Instant,
@@ -254,17 +259,17 @@ const BLINK: Duration = Duration::from_millis(530);
 const SLIDE: Duration = Duration::from_millis(120);
 /// A finger moves this far before a press becomes a scroll.
 const SLOP: f32 = 8.0;
-/// Points scrolled for each unit of the wheel's value (15 a notch).
-const WHEEL: f32 = 2.0;
-const BAR_W: f32 = 6.0;
-/// A scroll bar the pointer has come for: wider and darker, easier to catch
-/// (as macOS and GNOME widen theirs), within
-/// BAR_NEAR points of the place's right edge.
-const BAR_W_WIDE: f32 = 11.0;
-const BAR_NEAR: f32 = 18.0;
-/// How long the pointer stays near a scroll bar before it widens: one passing
-/// over it on the way somewhere leaves it as it was.
-const BAR_SETTLE: std::time::Duration = std::time::Duration::from_millis(120);
+/// Points scrolled for each unit of the wheel's value (15 a notch): the
+/// same in every scroll area, and in a view an app scrolls itself (Reader's
+/// pages), so one notch goes as far everywhere.
+pub const WHEEL: f32 = 2.0;
+use crate::scrollbar::Press;
+
+/// The scroll bar's widths and timing are the part's ([`crate::scrollbar`]).
+pub const BAR_W: f32 = crate::scrollbar::WIDTH;
+pub const BAR_W_WIDE: f32 = crate::scrollbar::WIDE;
+const BAR_NEAR: f32 = crate::scrollbar::NEAR;
+const BAR_SETTLE: std::time::Duration = crate::scrollbar::SETTLE;
 /// The longest text a field holds, in bytes.
 pub(crate) const MAX_FIELD: usize = 4096;
 const ITEM_PAD: f32 = 4.0;
@@ -320,6 +325,8 @@ pub struct Ui<M> {
     /// The web views' regions as last told the server (by region), and
     /// what starts their connections (set by the host).
     webs: Vec<(crate::web::WebView, Rect)>,
+    /// The program's own regions (region.rs) as last told the server.
+    regions: Vec<(crate::region::Region, Rect)>,
     /// The parts over the web views last told the server (`over_pages`).
     covers: Vec<Rect>,
     web_waker: Option<(vergence_ui::Waker, String)>,
@@ -338,10 +345,23 @@ pub struct Ui<M> {
     steady: bool,
     /// The longest time between the clicks of a double-click.
     double: Duration,
+    /// What a press on a scroll bar's track does.
+    bar_click: crate::scrollbar::Click,
     /// The last click on a field, for double and triple clicks.
     click: Option<(Instant, Id, u8)>,
     /// The drawing the pointer is over.
     over_drawing: Option<Id>,
+    /// The rich text's link the pointer is over, and the one a press began
+    /// on (it is followed if the press ends on it too).
+    link_over: Option<(Id, usize)>,
+    link_down: Option<(Id, usize)>,
+    /// The last press on a rich text that hears double-clicks, and when.
+    rich_click: Option<(Instant, Id)>,
+    /// A part chooser's shape while it is pressed: the one the press began
+    /// with (a corner's arrows stay a corner's wherever it is pulled). The
+    /// press itself may go on to the program (Close-Up takes its crop's
+    /// presses in Program::input): the shape is the toolkit's either way.
+    chooser_held: Option<Cursor>,
     /// When momentum was last moved on.
     last_tick: Option<Instant>,
     /// Shift was held at the last press (a click in a text area extends the selection).
@@ -380,6 +400,7 @@ impl<M> Default for Ui<M> {
             webs: Vec::new(),
             covers: Vec::new(),
             web_waker: None,
+            regions: Vec::new(),
             switches: HashMap::new(),
             drag: None,
             open: None,
@@ -388,14 +409,25 @@ impl<M> Default for Ui<M> {
             caret_at: std::cell::Cell::new(None),
             steady: false,
             double: Duration::from_millis(400),
+            bar_click: crate::scrollbar::Click::Jump,
             click: None,
             over_drawing: None,
+            link_over: None,
+            link_down: None,
+            rich_click: None,
+            chooser_held: None,
             last_tick: None,
             shift_press: false,
             field_menu: None,
             spell: true,
         }
     }
+}
+
+/// A scrolling place's length along its way: its height, or its width when
+/// it moves side to side.
+fn extent(r: &Rect, across: bool) -> f32 {
+    if across { r.w } else { r.h }
 }
 
 fn inside(r: &Rect, x: f32, y: f32) -> bool {
@@ -637,6 +669,25 @@ impl<M: Clone> Ui<M> {
                 out.push(Embed::Remove(view.region()));
             }
         }
+        // The program's own regions, the same way.
+        let mut regions: Vec<(crate::region::Region, Rect)> = Vec::new();
+        for i in 0..self.nodes.len() {
+            if let What::Region { region } = &self.nodes[i].what {
+                regions.push((region.clone(), meet(self.shown(i), self.clip_of(i))));
+            }
+        }
+        for (region, r) in &regions {
+            if self.regions.iter().find(|(g, _)| g.same(region)).map(|(_, r)| *r) != Some(*r) {
+                out.push(Embed::Set { region: region.id(), x: r.x, y: r.y, width: r.w, height: r.h });
+            }
+        }
+        for (region, _) in &self.regions {
+            if !regions.iter().any(|(g, _)| g.same(region)) {
+                region.set_filled(false);
+                out.push(Embed::Remove(region.id()));
+            }
+        }
+        self.regions = regions;
         // The keyboard to a page, or back to the window, as a view asked.
         for (view, _) in &now {
             match view.keys_wanted() {
@@ -649,17 +700,33 @@ impl<M: Clone> Ui<M> {
         out
     }
 
-    /// The server's token for a web view's region.
-    pub fn embed_token(&mut self, region: u32, token: &str) {
+    /// The server's token for a region: a web view's, or one of the
+    /// program's own (true: the program has a token to take).
+    pub fn embed_token(&mut self, region: u32, token: &str) -> bool {
         if let Some((v, _)) = self.webs.iter().find(|(v, _)| v.region() == region) {
             v.token(token);
         }
+        match self.regions.iter().find(|(g, _)| g.id() == region) {
+            Some((g, _)) => {
+                g.set_token(token);
+                true
+            }
+            None => false,
+        }
     }
 
-    /// Whether vergence-web fills a web view's region now.
-    pub fn embed_state(&mut self, region: u32, joined: bool) {
+    /// Whether a program fills a region now (vergence-web a web view's);
+    /// true: one of the program's own changed.
+    pub fn embed_state(&mut self, region: u32, joined: bool) -> bool {
         if let Some((v, _)) = self.webs.iter().find(|(v, _)| v.region() == region) {
             v.joined(joined);
+        }
+        match self.regions.iter().find(|(g, _)| g.id() == region) {
+            Some((g, _)) => {
+                g.set_filled(joined);
+                true
+            }
+            None => false,
         }
     }
 
@@ -683,7 +750,9 @@ impl<M: Clone> Ui<M> {
             let Some(e) = pumped else { continue };
             any = true;
             match e {
-                WebEvent::ContextMenu { x, y, link, image, editable, selection, frame, frame_title, .. } => {
+                WebEvent::ContextMenu {
+                    x, y, link, image, editable, selection, frame, frame_title, selected, ..
+                } => {
                     use crate::web::{FrameChoice, PageChoice};
                     let facts = view.facts();
                     // A browser's own lines (bookmarks, Save As, the source, a
@@ -738,6 +807,28 @@ impl<M: Clone> Ui<M> {
                         item("Copy", true, WebAct::Edit(EditCommand::Copy), &mut lines);
                         if view.offers_watch() {
                             item("Watch This Part", true, WebAct::WatchPart, &mut lines);
+                        }
+                        // After the lines that were there before (where hands know them),
+                        // the text selected searched for, or the address it
+                        // names gone to (a browser's: where it offers them).
+                        let words = selected.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if let Some(engine) = view.offers_search().filter(|_| more && !words.is_empty()) {
+                            if let Some(a) = crate::web::selected_address(&words) {
+                                let shown = a.trim_start_matches("https://").trim_start_matches("http://");
+                                item(
+                                    &format!("Go to {}", short(shown, 26)),
+                                    true,
+                                    page(PageChoice::GoTo(a.clone())),
+                                    &mut lines,
+                                );
+                            }
+                            // The engine's name alone: the words would not fit the menu.
+                            item(
+                                &format!("Search {engine}"),
+                                true,
+                                page(PageChoice::Search(words.clone())),
+                                &mut lines,
+                            );
                         }
                         lines.push(MenuLine::Separator);
                     } else if link.is_empty() && image.is_empty() {
@@ -802,6 +893,7 @@ impl<M: Clone> Ui<M> {
             text_size,
             factor: self.text_factor,
             lines_seen: Default::default(),
+            rich_seen: Default::default(),
             offsets: self.scrolls.iter().map(|(id, s)| (*id, s.offset)).collect(),
             window: None,
             grid_seen: false,
@@ -810,6 +902,7 @@ impl<M: Clone> Ui<M> {
         l.run(root, Rect::new(0.0, 0.0, width, height), &mut nodes);
         self.lazy = l.built.into_iter().map(|(id, lo, hi)| (id, (lo, hi))).collect();
         let before: HashSet<Id> = self.nodes.iter().map(|n| n.id).collect();
+        let marked: HashSet<Id> = self.nodes.iter().filter(|n| n.reveal).map(|n| n.id).collect();
         self.nodes = nodes;
         self.size = (width, height);
         let alive = |id: Option<Id>, nodes: &[Node<M>]| id.filter(|id| nodes.iter().any(|n| n.id == *id && n.active()));
@@ -871,13 +964,13 @@ impl<M: Clone> Ui<M> {
                         (f.anchor, f.caret) = (0, f.text.len());
                     }
                 }
-                What::Scroll { content } => {
+                What::Scroll { content, across } => {
                     let s = self.scrolls.entry(n.id).or_default();
                     if let Some(wanted) = n.name.as_ref().and_then(|name| self.scroll_wanted.remove(name)) {
                         s.offset = wanted;
                         s.velocity = 0.0;
                     }
-                    s.offset = s.offset.clamp(0.0, (content - n.rect.h).max(0.0));
+                    s.offset = s.offset.clamp(0.0, (content - extent(&n.rect, *across)).max(0.0));
                 }
                 What::Switch { on, .. } => {
                     let s = self.switches.entry(n.id).or_insert(SwitchState { shown: *on, changed: None });
@@ -889,8 +982,9 @@ impl<M: Clone> Ui<M> {
                 _ => {}
             }
         }
-        // A node marked to be kept in view, new since the last layout, is scrolled to.
-        if let Some(i) = self.nodes.iter().position(|n| n.reveal && !before.contains(&n.id)) {
+        // A node marked to be kept in view, new since the last layout or the
+        // mark moved to it, is scrolled to.
+        if let Some(i) = self.nodes.iter().position(|n| n.reveal && !marked.contains(&n.id)) {
             self.reveal(i);
         }
     }
@@ -906,6 +1000,11 @@ impl<M: Clone> Ui<M> {
         self.double = Duration::from_millis(ms.clamp(100, 2000) as u64);
     }
 
+    /// What a press on a scroll bar's track does (the desktop's choice).
+    pub fn set_bar_click(&mut self, click: crate::scrollbar::Click) {
+        self.bar_click = click;
+    }
+
     fn index(&self, id: Id) -> Option<usize> {
         self.nodes.iter().position(|n| n.id == id)
     }
@@ -914,23 +1013,34 @@ impl<M: Clone> Ui<M> {
         self.nodes.iter().find(|n| n.id == id)
     }
 
-    /// How far node `i` is moved up by the scrolling places it is in.
-    fn offset_of(&self, i: usize) -> f32 {
-        let mut d = 0.0;
+    /// How far node `i` is moved left and up by the scrolling places it is in.
+    fn offset_of(&self, i: usize) -> (f32, f32) {
+        let (mut dx, mut dy) = (0.0, 0.0);
         let mut p = self.nodes[i].parent;
         while let Some(q) = p {
-            if let What::Scroll { .. } = self.nodes[q].what {
-                d += self.scrolls.get(&self.nodes[q].id).map_or(0.0, |s| s.offset);
+            if let What::Scroll { across, .. } = self.nodes[q].what {
+                let o = self.scrolls.get(&self.nodes[q].id).map_or(0.0, |s| s.offset);
+                if across {
+                    dx += o;
+                } else {
+                    dy += o;
+                }
             }
             p = self.nodes[q].parent;
         }
-        d
+        (dx, dy)
     }
 
     /// Node `i`'s rectangle as it is on the screen.
     fn shown(&self, i: usize) -> Rect {
         let r = self.nodes[i].rect;
-        Rect::new(r.x, r.y - self.offset_of(i), r.w, r.h)
+        let (dx, dy) = self.offset_of(i);
+        Rect::new(r.x - dx, r.y - dy, r.w, r.h)
+    }
+
+    /// Whether scrolling place `i` moves side to side.
+    fn across(&self, i: usize) -> bool {
+        matches!(self.nodes[i].what, What::Scroll { across: true, .. })
     }
 
     /// The part of the window node `i` can be seen in: inside every
@@ -1017,7 +1127,7 @@ impl<M: Clone> Ui<M> {
     /// The innermost scrolling place at `x`, `y` that has more than it shows.
     fn scroller_at(&self, x: f32, y: f32) -> Option<usize> {
         (0..self.nodes.len()).rev().find(|&i| {
-            matches!(self.nodes[i].what, What::Scroll { content } if content > self.nodes[i].rect.h + 0.5)
+            matches!(self.nodes[i].what, What::Scroll { content, across } if content > extent(&self.nodes[i].rect, across) + 0.5)
                 && self.hit(i, x, y)
         })
     }
@@ -1062,11 +1172,13 @@ impl<M: Clone> Ui<M> {
             .collect()
     }
 
-    /// Moves scrolling place `i` by `dy`; true if it moved.
+    /// Moves scrolling place `i` by `dy` along its way (down, or across);
+    /// true if it moved.
     fn scroll_by(&mut self, i: usize, dy: f32) -> bool {
-        let What::Scroll { content } = self.nodes[i].what else { return false };
-        let max = (content - self.nodes[i].rect.h).max(0.0);
-        let (id, h) = (self.nodes[i].id, self.nodes[i].rect.h);
+        let What::Scroll { content, across } = self.nodes[i].what else { return false };
+        let h = extent(&self.nodes[i].rect, across);
+        let max = (content - h).max(0.0);
+        let id = self.nodes[i].id;
         let s = self.scrolls.entry(id).or_default();
         let before = s.offset;
         s.offset = (s.offset + dy).clamp(0.0, max);
@@ -1090,27 +1202,40 @@ impl<M: Clone> Ui<M> {
     /// place itself (negative: shorter), as last laid out; None without one.
     pub fn overflow(&self) -> Option<f32> {
         self.nodes.iter().find_map(|n| match n.what {
-            What::Scroll { content } => Some(content - n.rect.h),
+            What::Scroll { content, across: false } => Some(content - n.rect.h),
             _ => None,
         })
     }
 
-    /// The scrollbar's thumb of scrolling place `i`, if it has one.
-    fn thumb(&self, i: usize) -> Option<Rect> {
-        let What::Scroll { content } = self.nodes[i].what else { return None };
+    /// The scroll bar of scrolling place `i` ([`crate::scrollbar`]), if it
+    /// has one, and how it is drawn now.
+    fn bar(&self, i: usize) -> Option<(crate::scrollbar::Bar, crate::scrollbar::State)> {
+        use crate::scrollbar::{Axis, Bar, State};
+        let What::Scroll { content, across } = self.nodes[i].what else { return None };
         let r = self.shown(i);
-        if content <= r.h + 0.5 {
-            return None;
-        }
         let offset = self.scrolls.get(&self.nodes[i].id).map_or(0.0, |s| s.offset);
-        // The track: the place, less any of it under the window's bar.
-        let top = r.y.max(self.under_bar.min(r.y + r.h - 24.0));
-        let track = r.y + r.h - top;
-        let h = (track * r.h / content).max(24.0).min(track);
-        let y = top + (track - h) * offset / (content - r.h);
+        let bar = if across {
+            // Along the foot, in the gutter the layout left under the child.
+            Bar::new(r, Axis::Across, content, r.w, offset)?
+        } else {
+            // The track: the place, less any of it under the window's bar.
+            let top = r.y.max(self.under_bar.min(r.y + r.h - 24.0));
+            Bar::new(Rect::new(r.x, top, r.w, r.y + r.h - top), Axis::Down, content, r.h, offset)?
+        };
         let held = matches!(self.drag, Some(Drag::Bar { id, .. }) if id == self.nodes[i].id);
-        let w = if held || self.bar_near == Some(self.nodes[i].id) { BAR_W_WIDE } else { BAR_W };
-        Some(Rect::new(r.x + r.w - w - 2.0, y, w, h))
+        let state = if held {
+            State::Held
+        } else if self.bar_near == Some(self.nodes[i].id) {
+            State::Near
+        } else {
+            State::Rest
+        };
+        Some((bar, state))
+    }
+
+    /// The scroll bar's thumb of scrolling place `i`, if it has one.
+    fn thumb(&self, i: usize) -> Option<Rect> {
+        self.bar(i).map(|(b, state)| b.thumb(state))
     }
 
     /// The scrolling place whose bar a pointer at (x, y) has come for: over
@@ -1163,19 +1288,22 @@ impl<M: Clone> Ui<M> {
     fn bar_near_at(&self, x: f32, y: f32) -> Option<Id> {
         let s = self.scroller_at(x, y)?;
         let r = self.shown(s);
-        (x >= r.x + r.w - BAR_NEAR && self.thumb(s).is_some()).then_some(self.nodes[s].id)
+        let near = if self.across(s) { y >= r.y + r.h - BAR_NEAR } else { x >= r.x + r.w - BAR_NEAR };
+        (near && self.thumb(s).is_some()).then_some(self.nodes[s].id)
     }
 
     /// Scrolls the places around node `i` so that it can be seen.
     fn reveal(&mut self, i: usize) {
         let mut child = i;
         while let Some(s) = self.scroller_of(child) {
-            let r = self.shown(i);
-            let area = self.shown(s);
-            let dy = if r.y < area.y {
-                r.y - area.y - 8.0
-            } else if r.y + r.h > area.y + area.h {
-                (r.y + r.h - (area.y + area.h) + 8.0).min(r.y - area.y)
+            let (r, area) = (self.shown(i), self.shown(s));
+            // Along the place's way: y and height down, x and width across.
+            let ((at, len), (from, room)) =
+                if self.across(s) { ((r.x, r.w), (area.x, area.w)) } else { ((r.y, r.h), (area.y, area.h)) };
+            let dy = if at < from {
+                at - from - 8.0
+            } else if at + len > from + room {
+                (at + len - (from + room) + 8.0).min(at - from)
             } else {
                 0.0
             };
@@ -1439,6 +1567,17 @@ impl<M: Clone> Ui<M> {
                     r.redraw = true;
                 }
                 What::Choice { .. } => return Err("it is off".into()),
+                // A rich text's link, by its words: followed.
+                What::Rich { spans, on_link: Some(f), .. } => {
+                    let links = link_names(spans);
+                    let (k, _) = links
+                        .iter()
+                        .find(|(_, n)| n == name)
+                        .or_else(|| links.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)))
+                        .ok_or_else(|| format!("no link named {name:?}"))?;
+                    r.messages.push(f(*k));
+                    r.redraw = true;
+                }
                 _ => return Err("it has no items to choose from".into()),
             },
             Action::Reveal => {
@@ -1966,11 +2105,19 @@ impl<M: Clone> Ui<M> {
             What::Area { doc, .. } => {
                 let doc = doc.clone();
                 self.focus = Some(id);
-                let grab = doc.borrow().bar_hit(x, y);
-                if let Some(grab) = grab {
-                    doc.borrow_mut().bar_to(y, grab);
-                    self.drag = Some(Drag::AreaBar { id, grab });
-                    return;
+                let press = doc.borrow().bar_press(x, y, self.bar_click);
+                match press {
+                    Some(Press::Grab(grab)) => {
+                        doc.borrow_mut().bar_to(y, grab);
+                        self.drag = Some(Drag::AreaBar { id, grab });
+                        return;
+                    }
+                    Some(Press::Page(to)) => {
+                        doc.borrow_mut().bar_offset(to);
+                        r.redraw = true;
+                        return;
+                    }
+                    None => {}
                 }
                 let now = Instant::now();
                 let count = match self.click {
@@ -2002,6 +2149,30 @@ impl<M: Clone> Ui<M> {
     }
 
     pub fn input(&mut self, input: &Input) -> Response<M> {
+        // A part chooser's press: its held shape at once, and gone when let go.
+        let chooser_change = match *input {
+            Input::Button { button: MouseButton::Left, pressed: true, x, y, .. } if self.open.is_none() => {
+                let t = self.target(x, y);
+                self.chooser_held = self
+                    .chooser_under(x, y)
+                    .filter(|c| t.is_none_or(|t| t == *c))
+                    .and_then(|id| self.chooser_cursor(id, x, y, true));
+                self.chooser_held.map(|_| (x, y))
+            }
+            Input::Button { button: MouseButton::Left, pressed: false, x, y, .. } if self.chooser_held.is_some() => {
+                self.chooser_held = None;
+                Some((x, y))
+            }
+            _ => None,
+        };
+        let mut r = self.input_widgets(input);
+        if let Some((x, y)) = chooser_change {
+            r.cursor = Some(self.cursor_at(x, y));
+        }
+        r
+    }
+
+    fn input_widgets(&mut self, input: &Input) -> Response<M> {
         let mut r = Response::default();
         // A field's menu, open, has the pointer and the keys it uses.
         if let Some(menu) = self.field_menu.clone() {
@@ -2080,19 +2251,46 @@ impl<M: Clone> Ui<M> {
                 if let Some(d) = self.over_drawing.take() {
                     self.tell_drawing(d, Touch::Leave, &mut r);
                 }
+                self.link_hover(None, &mut r);
             }
             Input::Button { button: MouseButton::Left, pressed: true, x, y, modifiers } => {
+                self.link_down = if self.open.is_none() { self.link_at(x, y) } else { None };
+                // A double-click on a rich text that hears them (off its links).
+                if self.open.is_none() && self.link_down.is_none() {
+                    let now = Instant::now();
+                    match self.double_text_at(x, y) {
+                        Some((id, m)) => {
+                            if let Some((t, last)) = self.rich_click
+                                && last == id
+                                && now.duration_since(t) < self.double
+                            {
+                                r.messages.push(m);
+                                r.redraw = true;
+                                self.rich_click = None;
+                            } else {
+                                self.rich_click = Some((now, id));
+                            }
+                        }
+                        None => self.rich_click = None,
+                    }
+                }
                 self.shift_press = modifiers.shift;
                 // Judged where the pointer was at this press, not where it is now.
                 if self.open.is_some() {
                     self.press_with_list_open(x, y, &mut r);
                 } else if let Some(s) = self.scroller_at(x, y)
-                    && let Some(t) = self.thumb(s)
-                    && x >= t.x - 2.0
+                    && let Some((bar, state)) = self.bar(s)
+                    && let Some(press) = bar.press_as(x, y, state, self.bar_click)
                 {
-                    let grab = if inside(&t, x, y) { y - t.y } else { t.h / 2.0 };
-                    self.drag = Some(Drag::Bar { id: self.nodes[s].id, grab });
-                    self.bar_to(s, y, grab);
+                    match press {
+                        Press::Grab(grab) => {
+                            self.drag = Some(Drag::Bar { id: self.nodes[s].id, grab });
+                            self.bar_to(s, x, y, grab);
+                        }
+                        Press::Page(to) => {
+                            self.scroll_by(s, to - bar.offset);
+                        }
+                    }
                     r.redraw = true;
                     r.used = true;
                 } else {
@@ -2152,6 +2350,15 @@ impl<M: Clone> Ui<M> {
                 self.middle_paste(x, y, &mut r);
             }
             Input::Button { button: MouseButton::Left, pressed: false, x, y, .. } => {
+                // A link pressed and let go on: followed.
+                if let Some((id, k)) = self.link_down.take()
+                    && self.link_at(x, y) == Some((id, k))
+                    && let Some(Node { what: What::Rich { on_link: Some(f), .. }, .. }) = self.node(id)
+                {
+                    r.messages.push(f(k));
+                    r.used = true;
+                    r.redraw = true;
+                }
                 // A drag that selected, or a double or triple click on a field:
                 // what is selected becomes the primary selection.
                 let selecting = matches!(self.drag, Some(Drag::Select { .. } | Drag::AreaSelect { .. }))
@@ -2208,7 +2415,9 @@ impl<M: Clone> Ui<M> {
                     if let Some(st) = self.scrolls.get_mut(&self.nodes[s].id) {
                         st.velocity = 0.0;
                     }
-                    r.redraw = self.scroll_by(s, dy * WHEEL);
+                    // Sideways, a plain wheel's turn moves it too: it has no other way to go.
+                    let d = if self.across(s) && dx != 0.0 { dx } else { dy };
+                    r.redraw = self.scroll_by(s, d * WHEEL);
                     r.used = true;
                     // What is now under the pointer, which did not move.
                     let t = self.target(x, y);
@@ -2265,17 +2474,69 @@ impl<M: Clone> Ui<M> {
         r
     }
 
-    fn bar_to(&mut self, s: usize, y: f32, grab: f32) {
-        let What::Scroll { content } = self.nodes[s].what else { return };
-        let area = self.shown(s);
-        let Some(t) = self.thumb(s) else { return };
-        // The track starts below the window's bar, as the thumb does.
-        let top = area.y.max(self.under_bar.min(area.y + area.h - 24.0));
-        let room = (area.y + area.h - top - t.h).max(1.0);
-        let f = ((y - grab - top) / room).clamp(0.0, 1.0);
-        let want = f * (content - area.h);
-        let have = self.scrolls.get(&self.nodes[s].id).map_or(0.0, |st| st.offset);
-        self.scroll_by(s, want - have);
+    fn bar_to(&mut self, s: usize, x: f32, y: f32, grab: f32) {
+        let Some((bar, _)) = self.bar(s) else { return };
+        let at = if self.across(s) { x } else { y };
+        self.scroll_by(s, bar.offset_at(at, grab) - bar.offset);
+    }
+
+    /// The link of a rich text at (x, y): the text's id and the link's number.
+    fn link_at(&self, x: f32, y: f32) -> Option<(Id, usize)> {
+        let hidden = self.hidden();
+        for i in (0..self.nodes.len()).rev() {
+            let What::Rich { lines, spans, ascent, step, on_link: Some(_), .. } = &self.nodes[i].what else { continue };
+            if hidden[i] || !self.hit(i, x, y) {
+                continue;
+            }
+            let o = self.shown(i);
+            let (lx, ly) = (x - o.x, y - o.y);
+            for l in lines {
+                let top = l.baseline - ascent;
+                if ly < top || ly >= top + step {
+                    continue;
+                }
+                return l
+                    .pieces
+                    .iter()
+                    .find(|p| lx >= p.x && lx < p.x + p.w)
+                    .and_then(|p| spans[p.span].link)
+                    .map(|k| (self.nodes[i].id, k));
+            }
+            return None;
+        }
+        None
+    }
+
+    /// The rich text at (x, y) that hears double-clicks, and what it sends.
+    fn double_text_at(&self, x: f32, y: f32) -> Option<(Id, M)> {
+        let hidden = self.hidden();
+        (0..self.nodes.len()).rev().find_map(|i| match &self.nodes[i].what {
+            What::Rich { on_double: Some(m), .. } if !hidden[i] && self.hit(i, x, y) => {
+                Some((self.nodes[i].id, m.clone()))
+            }
+            _ => None,
+        })
+    }
+
+    /// The pointer now over `link` (None: over none): the texts told that
+    /// asked to hear it, the old one's link drawn plain again.
+    fn link_hover(&mut self, link: Option<(Id, usize)>, r: &mut Response<M>) {
+        if link == self.link_over {
+            return;
+        }
+        let old = std::mem::replace(&mut self.link_over, link);
+        r.redraw = true;
+        if let Some((id, _)) = old
+            && link.is_none_or(|(n, _)| n != id)
+            && let Some(Node { what: What::Rich { on_hover: Some(f), .. }, .. }) = self.node(id)
+        {
+            r.messages.push(f(None));
+        }
+        if let Some((id, k)) = link
+            && let Some(Node { what: What::Rich { on_hover: Some(f), .. }, .. }) = self.node(id)
+        {
+            r.messages.push(f(Some(k)));
+        }
     }
 
     /// The pointer's shape at (x, y) as the widgets are now.
@@ -2283,17 +2544,34 @@ impl<M: Clone> Ui<M> {
         if self.open.is_some() {
             return Cursor::Default;
         }
+        if self.drag.is_none() && self.link_at(x, y).is_some() {
+            return Cursor::Pointer;
+        }
         let t = self.target(x, y);
         let what = t.and_then(|id| self.node(id)).map(|n| &n.what);
         let on_bar = matches!(what, Some(What::Area { doc, .. }) if doc.borrow().bar_hit(x, y).is_some());
         // A drawing pulled keeps its shape wherever the pointer goes.
         let pulled = match self.drag {
-            Some(Drag::Drawing { id, .. }) => self.node(id).and_then(|n| match n.what {
-                What::Drawing { cursor, .. } => cursor,
-                _ => None,
+            Some(Drag::Drawing { id, .. }) => self.chooser_held.or_else(|| {
+                self.node(id).and_then(|n| match n.what {
+                    What::Drawing { cursor, .. } => cursor,
+                    _ => None,
+                })
             }),
             _ => None,
         };
+        // A part chooser under the pointer, unless something that takes the
+        // pointer is in front of it.
+        let chosen = match self.chooser_under(x, y) {
+            Some(c) if t.is_none_or(|t| t == c) => self.chooser_cursor(c, x, y, false),
+            _ => None,
+        };
+        // Pressed on one, the press gone on to the program: the shape it began with.
+        if self.drag.is_none()
+            && let Some(held) = self.chooser_held
+        {
+            return held;
+        }
         let asked = t.and_then(|id| self.node(id)).and_then(|n| n.pointer);
         match (what, self.drag) {
             _ if pulled.is_some() => pulled.unwrap_or(Cursor::Default),
@@ -2302,11 +2580,33 @@ impl<M: Clone> Ui<M> {
             (Some(What::Area { .. }), None) if on_bar => Cursor::Default,
             (_, Some(Drag::Select { .. } | Drag::AreaSelect { .. }))
             | (Some(What::Field { .. } | What::Area { .. }), _) => Cursor::Text,
+            (Some(What::Drawing { .. }) | None, _) if chosen.is_some() => chosen.unwrap_or(Cursor::Default),
             (Some(What::Drawing { cursor, .. }), _) => cursor.unwrap_or(Cursor::Default),
             // Buttons, switches, sliders: the arrow, as on the Mac and
             // Windows; the hand only where asked (a link).
             (None, _) | (Some(_), _) => Cursor::Default,
         }
+    }
+
+    /// The drawing with a part chooser at (x, y), the frontmost: whether or
+    /// not it takes the pointer itself (its program may).
+    fn chooser_under(&self, x: f32, y: f32) -> Option<Id> {
+        let hidden = self.hidden();
+        (0..self.nodes.len())
+            .rev()
+            .find(|&i| {
+                !hidden[i] && matches!(self.nodes[i].what, What::Drawing { chooser: Some(_), .. }) && self.hit(i, x, y)
+            })
+            .map(|i| self.nodes[i].id)
+    }
+
+    /// The shape a drawing's part chooser gives at (x, y), in the window's
+    /// coordinates; None for a drawing without one, or for anything else.
+    fn chooser_cursor(&self, id: Id, x: f32, y: f32, held: bool) -> Option<Cursor> {
+        let i = self.index(id)?;
+        let What::Drawing { chooser: Some(over), .. } = &self.nodes[i].what else { return None };
+        let o = self.shown(i);
+        Some(over(x - o.x, y - o.y).cursor(held))
     }
 
     /// The pointer's shape now, if it is over the window: after a new
@@ -2382,7 +2682,7 @@ impl<M: Clone> Ui<M> {
             }
             Some(Drag::Bar { id, grab }) => {
                 if let Some(s) = self.index(id) {
-                    self.bar_to(s, y, grab);
+                    self.bar_to(s, x, y, grab);
                     r.redraw = true;
                 }
             }
@@ -2423,6 +2723,8 @@ impl<M: Clone> Ui<M> {
             self.hover = t;
             r.redraw = true;
         }
+        let link = if self.drag.is_none() { self.link_at(x, y) } else { None };
+        self.link_hover(link, r);
         r.cursor = Some(self.cursor_at(x, y));
         // A drawing hears the pointer pass over it.
         let drawing = t.filter(|id| self.node(*id).is_some_and(|n| matches!(n.what, What::Drawing { .. })));
@@ -2484,11 +2786,12 @@ impl<M: Clone> Ui<M> {
                             if let Some(st) = self.scrolls.get_mut(&self.nodes[s].id) {
                                 st.velocity = 0.0;
                             }
+                            let along = if self.across(s) { x } else { y };
                             self.drag = Some(Drag::Flick {
                                 id: self.nodes[s].id,
                                 finger,
-                                start: y,
-                                last: y,
+                                start: along,
+                                last: along,
                                 at: now,
                                 moved: false,
                                 velocity: 0.0,
@@ -2507,6 +2810,7 @@ impl<M: Clone> Ui<M> {
                 }
                 match self.drag {
                     Some(Drag::Flick { id, finger: f, start, last, at, moved, velocity }) if f == finger => {
+                        let y = self.index(id).map_or(y, |s| if self.across(s) { x } else { y });
                         let moved = moved || (y - start).abs() > SLOP;
                         let mut v = velocity;
                         if moved {
@@ -2749,12 +3053,15 @@ impl<M: Clone> Ui<M> {
             }
         }
         // Page keys move the page the focus is on, or the first that scrolls.
+        // Home and End only the one the focus is on: unfocused, they are the
+        // program's (a viewer's first and last picture, past a strip that scrolls).
         if matches!(key, sym::PAGE_UP | sym::PAGE_DOWN | sym::HOME | sym::END) && plain {
-            let s = focused
-                .and_then(|i| self.scroller_of(i))
-                .or_else(|| (0..self.nodes.len()).find(|&i| matches!(self.nodes[i].what, What::Scroll { .. })));
+            let ends = matches!(key, sym::HOME | sym::END);
+            let s = focused.and_then(|i| self.scroller_of(i)).or_else(|| {
+                (0..self.nodes.len()).find(|&i| !ends && matches!(self.nodes[i].what, What::Scroll { .. }))
+            });
             if let Some(s) = s {
-                let page = (self.nodes[s].rect.h - 40.0).max(20.0);
+                let page = (extent(&self.nodes[s].rect, self.across(s)) - 40.0).max(20.0);
                 let dy = match key {
                     sym::PAGE_UP => -page,
                     sym::PAGE_DOWN => page,
@@ -2787,9 +3094,7 @@ impl<M: Clone> Ui<M> {
         let now = Instant::now();
         self.caret_at.set(None);
         self.spell = theme.spell;
-        let face = |fonts: &mut Fonts, weight: u16| {
-            fonts.face(&theme.font, weight, false).or_else(|| fonts.face("sans-serif", weight, false))
-        };
+        let face = |fonts: &mut Fonts, weight: u16| crate::face_for(fonts, &theme.font, &theme.mono, weight);
         let mut ink: Vec<Color> = Vec::with_capacity(self.nodes.len());
         let hidden = self.hidden();
         // The scrolling places being drawn into, the innermost last.
@@ -2878,6 +3183,44 @@ impl<M: Clone> Ui<M> {
                 What::Rule { color } => {
                     scene.fill(r, color.unwrap_or(theme.line));
                 }
+                What::Rich { lines, spans, size, ascent, step, .. } => {
+                    let hot = self.link_over.filter(|(id, _)| *id == n.id).map(|(_, k)| k);
+                    let code_ground = Color { a: if theme.dark { 40 } else { 22 }, ..theme.text };
+                    for l in lines {
+                        for p in &l.pieces {
+                            let s = &spans[p.span];
+                            let x = r.x + p.x;
+                            let base = r.y + l.baseline;
+                            if s.boxed {
+                                let pad = 3.0;
+                                let g =
+                                    Rect::new(x - pad, base - ascent - 1.0, p.w + 2.0 * pad, step.min(ascent * 1.45));
+                                scene.fill_rounded(g, 4.0, code_ground);
+                            }
+                            let col = s.color.unwrap_or(if let Some(k) = s.syntax {
+                                crate::textarea::syntax_color(k, vergence_look::syntax_palette(theme.dark), inherited)
+                            } else if s.link.is_some() {
+                                theme.accent
+                            } else if s.dim {
+                                theme.dim
+                            } else {
+                                inherited
+                            });
+                            if let Some(f) = face(fonts, s.face()) {
+                                text(scene, fonts, f, *size, col, Point::new(x, base), &p.text);
+                            }
+                            let thin = (*size / 14.0).max(1.0);
+                            if let Some(k) = s.link {
+                                // Underlined: faint at rest, full under the pointer.
+                                let c = if hot == Some(k) { col } else { Color { a: col.a / 3, ..col } };
+                                scene.fill(Rect::new(x, base + 2.0, p.w, thin), c);
+                            }
+                            if s.strike {
+                                scene.fill(Rect::new(x, base - (ascent * 0.32).round(), p.w, thin), col);
+                            }
+                        }
+                    }
+                }
                 What::Label { lines, size, weight, color, dim } => {
                     let col = color.unwrap_or(if *dim { theme.dim } else { inherited });
                     if let Some(f) = face(fonts, *weight) {
@@ -2911,8 +3254,10 @@ impl<M: Clone> Ui<M> {
                     let (fill, edge, rad, i_c) = match *look {
                         ButtonLook::Normal => (tint(Some(theme.page)), Some((edge_c, 1.0)), radius, theme.text),
                         ButtonLook::Plain => (tint(None), None, radius, inherited),
+                        ButtonLook::Clear => (None, None, 0.0, inherited),
                         ButtonLook::Accent => (tint(Some(theme.accent)), Some((theme.accent, 1.0)), radius, white),
                         ButtonLook::Chosen => (Some(theme.accent), None, radius, white),
+                        ButtonLook::Selected => (tint(Some(alpha(theme.accent, 34))), None, 0.0, inherited),
                         ButtonLook::Custom { fill, edge, radius } => (tint(fill), edge, radius, inherited),
                         // The box is the control; the words beside it take no ground.
                         ButtonLook::Check(_) | ButtonLook::Radio(_) => (None, None, radius, inherited),
@@ -2927,6 +3272,9 @@ impl<M: Clone> Ui<M> {
                     }
                     if let ButtonLook::Check(ticked) | ButtonLook::Radio(ticked) = *look {
                         check_box(scene, &r, *look, ticked, on, hot || down, theme);
+                    }
+                    if *look == ButtonLook::Selected {
+                        scene.fill(Rect::new(r.x, r.y, 3.0, r.h), fade(theme.accent));
                     }
                     let strong = matches!(look, ButtonLook::Accent | ButtonLook::Chosen);
                     mine = if on {
@@ -3200,6 +3548,19 @@ impl<M: Clone> Ui<M> {
                         scene.pop_clip();
                     }
                 }
+                What::Region { .. } => {
+                    // Its pictures are another program's, in front of the
+                    // window's; on another road there is nobody to show them.
+                    if !self.server_menus
+                        && let Some(f) = face(fonts, 400)
+                    {
+                        scene.push_clip(r, 0.0);
+                        let size = theme.text_size;
+                        let why = "This shows in a Vergence session.";
+                        text(scene, fonts, f, size, theme.dim, Point::new(r.x + 16.0, r.y + 16.0 + size), why);
+                        scene.pop_clip();
+                    }
+                }
                 What::Area { doc, .. } => {
                     let focused = self.focus == Some(n.id);
                     // The part of it under the window's bar (look milestone 1).
@@ -3272,23 +3633,8 @@ impl<M: Clone> Ui<M> {
     }
 
     fn draw_bar(&self, scene: &mut Scene, i: usize, theme: &Theme) {
-        if let Some(t) = self.thumb(i) {
-            let held = matches!(self.drag, Some(Drag::Bar { id, .. }) if id == self.nodes[i].id);
-            let near = self.bar_near == Some(self.nodes[i].id);
-            scene.fill_rounded(
-                t,
-                t.w / 2.0,
-                alpha(
-                    theme.text,
-                    if held {
-                        150
-                    } else if near {
-                        115
-                    } else {
-                        80
-                    },
-                ),
-            );
+        if let Some((bar, state)) = self.bar(i) {
+            bar.draw(scene, theme.text, state);
         }
     }
 
@@ -3370,10 +3716,22 @@ impl<M: Clone> Ui<M> {
             let bounds = self.shown(i);
             let items = match &n.what {
                 What::Choice { options, .. } => options.clone(),
+                What::Rich { spans, on_link: Some(_), .. } => link_names(spans).into_iter().map(|(_, n)| n).collect(),
                 _ => Vec::new(),
             };
             let mk = |role, name, value: Option<String>, states| {
-                Some(Meaning { id, parent, role, name, value, states, bounds, depth, items: items.clone() })
+                Some(Meaning {
+                    id,
+                    parent,
+                    role,
+                    name,
+                    value,
+                    states,
+                    bounds,
+                    depth,
+                    items: items.clone(),
+                    scroll: None,
+                })
             };
             let off = |usable: bool, states: &mut Vec<&'static str>| {
                 if !usable {
@@ -3388,7 +3746,7 @@ impl<M: Clone> Ui<M> {
                 What::Button { on_press, look, .. } => {
                     off(on_press.is_some(), &mut states);
                     // The chosen one of several (a page, a side).
-                    if *look == ButtonLook::Chosen {
+                    if matches!(*look, ButtonLook::Chosen | ButtonLook::Selected) {
                         states.push("selected");
                     }
                     match *look {
@@ -3429,11 +3787,21 @@ impl<M: Clone> Ui<M> {
                     }
                     mk("choice", named(String::new()), selected.map(|k| options[k].clone()), states)
                 }
-                What::Scroll { .. } => mk("scroll area", named(String::new()), None, states),
+                What::Scroll { .. } => mk("scroll area", named(String::new()), None, states)
+                    .map(|m| Meaning { scroll: self.bar(i).map(|(b, _)| b.percent()), ..m }),
                 What::Picture { .. } => mk("picture", named(String::new()), None, states),
                 // An icon in a button is the button's (its name says it).
                 What::Drawing { .. } if parent_in_button && n.name.is_none() => None,
                 What::Drawing { .. } => mk("drawing", named(String::new()), n.value.clone(), states),
+                // A heading or a paragraph: its words; its links are its items
+                // (Choose follows one).
+                What::Rich { spans, heading, .. } => {
+                    let text: String = spans.iter().map(|s| s.text.as_str()).collect::<String>().replace('\n', " ");
+                    match heading {
+                        Some(level) => mk("heading", named(text), Some(format!("level {level}")), states),
+                        None => mk("text", named(text), None, states),
+                    }
+                }
                 What::Web { view } => {
                     let f = view.facts();
                     if f.progress.1 {
@@ -3441,12 +3809,19 @@ impl<M: Clone> Ui<M> {
                     }
                     mk("web view", named(f.title), Some(f.uri), states)
                 }
+                What::Region { region } => {
+                    if region.filled() {
+                        states.push("filled");
+                    }
+                    mk("region", named(String::new()), n.value.clone(), states)
+                }
                 What::Area { doc, .. } => {
                     let d = doc.borrow();
                     if !d.options().editable {
                         states.insert(0, "read-only");
                     }
                     mk("text area", named(String::new()), Some(d.meaning_value()), states)
+                        .map(|m| Meaning { scroll: d.scroll_bar().map(|b| b.percent()), ..m })
                 }
                 _ => None,
             };
@@ -3562,4 +3937,31 @@ fn close_effect(scene: &mut Scene, e: Option<Effect>) {
         scene.pop_blur();
     }
     scene.fade_from(e.from, e.fade);
+}
+
+/// Text cut to `n` characters for a menu's line, ending in "…" when cut.
+fn short(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(n.saturating_sub(1)).collect();
+    t.push('…');
+    t
+}
+
+/// A rich text's links in the order they come, by number, each with its
+/// words (a link split across spans or lines is one).
+fn link_names(spans: &[crate::Span]) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for s in spans {
+        let Some(k) = s.link else { continue };
+        match out.iter_mut().find(|(n, _)| *n == k) {
+            Some((_, words)) => words.push_str(&s.text),
+            None => out.push((k, s.text.clone())),
+        }
+    }
+    for (_, w) in &mut out {
+        *w = w.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    out
 }

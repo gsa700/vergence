@@ -673,11 +673,14 @@ fn watch_vblanks(
                 && let Some(s) = b.surfaces.get_mut(&key)
             {
                 s.frame_submitted();
-                shown = Some((s.connector.clone(), b.surfaces.len()));
+                let frame = s.frame_interval();
+                shown = Some((s.connector.clone(), b.surfaces.len(), frame));
             }
             // The lock's frame is on this screen now (lock.rs, before sleep).
-            if let Some((name, screens)) = shown {
+            if let Some((name, screens, frame)) = shown {
                 state.lock_frame_shown(&name, screens);
+                // The answers drawn into it are on the screen (latency.rs).
+                state.latency.shown(&name, frame);
             }
             render(state, key);
         }
@@ -1391,6 +1394,9 @@ fn render(state: &mut Server, crtc: Key) {
         s.idle = false;
         s.renders += 1;
     }
+    // A recording of this screen takes its pictures on its frames.
+    let recorded =
+        if state.recording.now.is_some() { backend.surfaces.get(&crtc).map(|s| s.connector.clone()) } else { None };
     let t = std::time::Instant::now();
     render_with(state, &mut backend, crtc);
     let ms = t.elapsed().as_millis();
@@ -1418,6 +1424,9 @@ fn render(state: &mut Server, crtc: Key) {
         reset_displays(&mut backend);
     }
     state.backend = Some(backend);
+    if let Some(name) = recorded {
+        state.recording_drawn(&name);
+    }
 }
 
 impl Server {
@@ -1640,6 +1649,10 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             let screens = b.surfaces.len();
             state.lock_frame_queued(name.clone());
             state.lock_frame_shown(&name, screens);
+            // Drawn is shown, in memory: the answers in it are timed now (latency.rs).
+            let on = state.natives_on(&output);
+            state.latency.drawn(&name, &on);
+            state.latency.shown(&name, interval);
             let _ = state.loop_handle.insert_source(Timer::from_duration(interval), move |_, _, st| {
                 render(st, crtc);
                 TimeoutAction::Drop
@@ -1649,6 +1662,9 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             let queued = s.drm().map_or(Ok(()), |out| out.queue_frame(()).map_err(|e| format!("{e:?}")));
             if queued.is_ok() {
                 let name = s.connector.clone();
+                // The answers in it are timed at its VBlank (latency.rs).
+                let on = state.natives_on(&output);
+                state.latency.drawn(&name, &on);
                 state.lock_frame_queued(name);
                 b.refused = 0;
             }
@@ -1715,8 +1731,12 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             Some(output.clone())
         });
     }
-    // Native windows on this monitor that wait for a frame, and scale changes (native.rs).
+    // Native windows on this monitor that wait for a frame, and scale changes
+    // (native.rs). Which windows are on it brought up to date first: a window
+    // placed since the last refresh was drawn in this frame but not yet
+    // counted on the monitor, and heard of its first frame one frame late.
     if paced {
+        state.space.refresh();
         state.native_frames(&output);
     }
     state.space.refresh();
@@ -1971,6 +1991,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_ring_is_made_in_the_first_layout_of_the_offer_this_chip_draws() {
+        use smithay::backend::allocator::Modifier;
+        const Y: u64 = 0x0100_0000_0000_0002;
+        let (xr, ar, xb) = (Fourcc::Xrgb8888 as u32, Fourcc::Argb8888 as u32, Fourcc::Xbgr8888 as u32);
+        // hawking: the encoder offers no XR24 and nothing linear.
+        let hawking = [(ar, Y), (xb, Y), (Fourcc::Abgr8888 as u32, Y)];
+        let draws = [
+            (Fourcc::Xrgb8888, Modifier::Linear),
+            (Fourcc::Argb8888, Modifier::from(Y)),
+            (Fourcc::Xbgr8888, Modifier::from(Y)),
+        ];
+        assert_eq!(
+            ring_choices(&hawking, &draws, true),
+            vec![(Fourcc::Argb8888, Modifier::from(Y)), (Fourcc::Xbgr8888, Modifier::from(Y))]
+        );
+        // The offer's order wins over the chip's.
+        assert_eq!(ring_choices(&[(xb, Y), (ar, Y)], &draws, true)[0], (Fourcc::Xbgr8888, Modifier::from(Y)));
+        // Another chip: only linear; hawking's offer then has nothing.
+        assert!(ring_choices(&hawking, &draws, false).is_empty());
+        assert_eq!(ring_choices(&[(xr, 0), (ar, Y)], &draws, false), vec![(Fourcc::Xrgb8888, Modifier::Linear)]);
+        // Not drawable, unknown layouts, Invalid, other formats: skipped.
+        assert!(
+            ring_choices(&[(xr, Y), (u32::from_le_bytes(*b"NV12"), 0), (ar, 0x00ff_ffff_ffff_ffff)], &draws, true)
+                .is_empty()
+        );
+        assert!(ring_choices(&[], &draws, true).is_empty());
+        assert_eq!(offer_words(&hawking[..2]), "AR24:0x100000000000002, XB24:0x100000000000002");
+        assert_eq!(offer_words(&[]), "nothing");
+    }
+
+    #[test]
     fn screen_specs() {
         assert_eq!(parse_screen_spec("2560x1440 597x336"), Some(((2560, 1440), (597, 336), 60_000)));
         assert_eq!(parse_screen_spec("3840x2160@30 310x174"), Some(((3840, 2160), (310, 174), 30_000)));
@@ -2074,8 +2125,8 @@ fn other_render_node(seat: &str, display: &std::path::Path) -> Option<smithay::b
 fn session_render_node(node: smithay::backend::drm::DrmNode) {
     let Some(path) = node.dev_path() else { return };
     tracing::info!("apps draw on {}", path.display());
-    // SAFETY: set while the session starts, as WAYLAND_DISPLAY and the bus's
-    // address are (main.rs, bus.rs), before any program is started.
+    // SAFETY: set while the session starts, as the bus's address is (bus.rs),
+    // before any program is started.
     unsafe { std::env::set_var(vergence_protocol::RENDER_NODE_ENV, &path) };
 }
 
@@ -2709,6 +2760,25 @@ struct RemoteView {
     /// differs from it, so damage that changed no pixel (the dock's tiles
     /// redrawn every frame) costs nothing on the network.
     sent: Vec<u8>,
+    /// A screen recording's view (recording.rs), not a viewer's: at the
+    /// screen's own pixels, the password prompt left out, never drawn while
+    /// locked, and none of Remote's (its count, tile and End skip it).
+    record: bool,
+    /// The pointer left out of it (a recording's choice; viewers' views
+    /// draw it).
+    no_pointer: bool,
+    /// A recording's readbacks issued and not yet taken (record_issue,
+    /// record_take): the GPU copies into memory of its own while the next
+    /// frames draw, and nothing waits for it.
+    reads: Vec<(
+        Rectangle<i32, smithay::utils::Physical>,
+        smithay::backend::renderer::gles::GlesMapping,
+        std::time::Instant,
+    )>,
+    /// A recording's ring (record_ring): buffers in graphics memory the
+    /// helper's encoder reads itself; the view is copied into one on the
+    /// GPU instead of read back. Empty: read back (shared memory).
+    ring: Vec<smithay::backend::allocator::dmabuf::Dmabuf>,
 }
 
 static REMOTE_IDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
@@ -2732,7 +2802,9 @@ fn remote_frames(
     clear: [f32; 4],
 ) {
     use smithay::backend::renderer::{Bind, Offscreen};
-    for r in remotes.iter_mut().filter(|r| r.source == connector) {
+    // A recording takes nothing of the lock (it stops when the screen locks).
+    let locked = state.session_locked() || crate::greeter();
+    for r in remotes.iter_mut().filter(|r| r.source == connector && !(r.record && locked)) {
         let scale = remote_fit(geo.size, r.want);
         let px = smithay::utils::Size::<i32, smithay::utils::Physical>::from((
             (geo.size.w as f64 * scale).round() as i32,
@@ -2754,11 +2826,17 @@ fn remote_frames(
             r.pending.clear();
             r.sent = Vec::new();
         }
-        // Behind the curtain a remote view draws the session (decor.rs).
-        state.remote.drawing = true;
+        // Behind the curtain a remote view draws the session (decor.rs); a
+        // recording leaves the password prompt out, as a screenshot does.
+        state.remote.drawing = !r.record;
+        let was_capturing = state.capturing;
+        state.capturing = was_capturing || r.record;
+        // Far away: no pointer drawn (as a screenshot leaves it out).
+        let p_at = if r.no_pointer { Point::from((-1.0e9, -1.0e9)) } else { pointer_at };
         let elements: Vec<OutputElements> =
-            screen_elements(state, renderer, output, geo, scale, pointer_at).into_iter().map(to_output).collect();
+            screen_elements(state, renderer, output, geo, scale, p_at).into_iter().map(to_output).collect();
         state.remote.drawing = false;
+        state.capturing = was_capturing;
         let (Some(tex), Some(damage)) = (r.tex.as_mut(), r.damage.as_mut()) else { continue };
         let mut fb = match renderer.bind(tex) {
             Ok(fb) => fb,
@@ -2907,6 +2985,10 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         whole: true,
         frames: 0,
         sent: Vec::new(),
+        record: false,
+        no_pointer: false,
+        reads: Vec::new(),
+        ring: Vec::new(),
     });
     tracing::info!("remote view {id}: {source} for a viewer of {}x{}", want.0, want.1);
     let first = b.remotes.len() == 1;
@@ -2916,6 +2998,396 @@ pub fn remote_start(state: &mut Server, source: &str, want: (u32, u32), who: &st
         remote_clock(state);
     }
     Ok(id)
+}
+
+/// A recording's view of the screen `source` at its own pixels (recording.rs);
+/// its id and its size in pixels.
+pub fn record_view_start(
+    state: &mut Server,
+    source: &str,
+    pointer: bool,
+    whole: bool,
+) -> Result<(u32, (u32, u32)), String> {
+    let Some(output) = state.space.outputs().find(|o| o.name() == source).cloned() else {
+        return Err(format!("no screen named {source}"));
+    };
+    let geo = state.space.output_geometry(&output).ok_or("the screen has no place")?;
+    let scale = output.current_scale().fractional_scale();
+    let (want, _) = record_px_whole(geo.size, scale, whole);
+    let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
+    let Some((key, _)) = b.surfaces.iter().find(|(_, s)| s.connector == source) else {
+        return Err(format!("no screen named {source}"));
+    };
+    let key = *key;
+    let id = REMOTE_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    b.remotes.push(RemoteView {
+        id,
+        who: "recording".into(),
+        since: std::time::Instant::now(),
+        source: source.to_string(),
+        want,
+        scale: 0.0,
+        px: (0, 0).into(),
+        tex: None,
+        damage: None,
+        pending: Vec::new(),
+        whole: true,
+        frames: 0,
+        sent: Vec::new(),
+        record: true,
+        no_pointer: !pointer,
+        reads: Vec::new(),
+        ring: Vec::new(),
+    });
+    tracing::info!("recording view {id}: {source} at {}x{}", want.0, want.1);
+    let first = b.remotes.len() == 1;
+    render(state, key);
+    if first {
+        remote_clock(state);
+    }
+    Ok((id, want))
+}
+
+/// H.264's largest picture, in 16 x 16 macroblocks (level 5.2: 4096 x
+/// 2304). openh264 refuses a larger one, and graphics chips' encoders
+/// mostly do too; a 5K screen is larger.
+const RECORD_MACROBLOCKS: u64 = 36_864;
+
+/// The size in pixels a recording or a share of a screen (`geo` logical, at
+/// `scale`) is drawn at, and the scale that gives it: the screen's own
+/// pixels, or fewer, its shape kept, where those pass
+/// [`RECORD_MACROBLOCKS`]. The size is the one its view draws (remote_fit,
+/// rounded as remote_frames rounds), so a recording never sees it change.
+pub fn record_px(geo: smithay::utils::Size<i32, Logical>, scale: f64) -> ((u32, u32), f64) {
+    let (gw, gh) = (geo.w.max(1) as f64, geo.h.max(1) as f64);
+    let blocks = |(w, h): (u32, u32)| u64::from(w.div_ceil(16)) * u64::from(h.div_ceil(16));
+    let mut want = ((gw * scale).round() as u32, (gh * scale).round() as u32);
+    loop {
+        let fit = remote_fit(geo, want);
+        let px = ((gw * fit).round() as u32, (gh * fit).round() as u32);
+        if blocks(px) <= RECORD_MACROBLOCKS || px.0 <= 64 || px.1 <= 64 {
+            return (px, fit);
+        }
+        let f = (RECORD_MACROBLOCKS as f64 * 256.0 / (px.0 as f64 * px.1 as f64)).sqrt().min(0.9999);
+        want = ((px.0 as f64 * f).floor() as u32, (px.1 as f64 * f).floor() as u32);
+    }
+}
+
+/// The size a recording draws: the screen's own pixels when `whole` (its
+/// encoder takes them: recording.rs asks the helper, `--fit`), else
+/// [`record_px`]'s, at most H.264's. Shares keep record_px (PipeWire's
+/// readers are H.264 more often than not).
+pub fn record_px_whole(geo: smithay::utils::Size<i32, Logical>, scale: f64, whole: bool) -> ((u32, u32), f64) {
+    if !whole {
+        return record_px(geo, scale);
+    }
+    let (gw, gh) = (geo.w.max(1) as f64, geo.h.max(1) as f64);
+    let fit = remote_fit(geo, ((gw * scale).round() as u32, (gh * scale).round() as u32));
+    (((gw * fit).round() as u32, (gh * fit).round() as u32), fit)
+}
+
+/// A recorded picture's piece, read back from the GPU and mapped: `rect`
+/// in the view's pixels, its bytes XRGB8888 (BGRA in memory) row after
+/// row, and when it was drawn. It stays mapped while this lives; dropped
+/// (on any thread), the renderer lets it go at its next cleanup.
+pub struct RecordRead {
+    pub rect: (u32, u32, u32, u32),
+    pub at: std::time::Instant,
+    ptr: *const u8,
+    len: usize,
+    _mapping: smithay::backend::renderer::gles::GlesMapping,
+}
+
+// SAFETY: the bytes are the mapping's, which this value owns and nothing
+// unmaps while it lives (the renderer unmaps a mapping only once it is
+// dropped); they are only read.
+unsafe impl Send for RecordRead {}
+
+impl RecordRead {
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: see the Send impl: mapped, `len` long, for as long as self.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+/// A recording's readbacks issued at the last tick, mapped now (the GPU has
+/// had a tick to finish them, so this does not wait); `keep` false drops
+/// them and has the next read the whole view (before the helper is ready).
+pub fn record_take(state: &mut Server, id: u32, keep: bool) -> Vec<RecordRead> {
+    use smithay::backend::renderer::ExportMem;
+    let Some(b) = state.backend.as_mut() else { return Vec::new() };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return Vec::new() };
+    let reads = std::mem::take(&mut r.reads);
+    if !keep {
+        r.whole = true;
+        r.pending.clear();
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(reads.len());
+    for (rect, mapping, at) in reads {
+        match b.renderer.map_texture(&mapping) {
+            Ok(bytes) => {
+                let (ptr, len) = (bytes.as_ptr(), bytes.len());
+                let rect = (rect.loc.x as u32, rect.loc.y as u32, rect.size.w as u32, rect.size.h as u32);
+                out.push(RecordRead { rect, at, ptr, len, _mapping: mapping });
+            }
+            Err(e) => {
+                tracing::warn!("recording view {id}: a picture could not be read: {e}");
+                r.whole = true;
+            }
+        }
+    }
+    out
+}
+
+/// What a recording's view drew since the last issue, read back into memory
+/// of the GPU's own, asynchronously, in the helper's byte order (BGRA:
+/// XRGB8888); taken at the next tick. Whole where most of it changed. True
+/// if anything was issued.
+pub fn record_issue(state: &mut Server, id: u32) -> bool {
+    use smithay::backend::renderer::{Bind, ExportMem};
+    let Some(b) = state.backend.as_mut() else { return false };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return false };
+    let Some(tex) = r.tex.as_mut() else { return false };
+    let bounds = Rectangle::<i32, smithay::utils::Physical>::from_size(r.px);
+    let rects: Vec<_> = if r.whole { vec![bounds] } else { std::mem::take(&mut r.pending) };
+    r.whole = false;
+    r.pending.clear();
+    if rects.is_empty() {
+        return false;
+    }
+    let at = std::time::Instant::now();
+    let fb = match b.renderer.bind(tex) {
+        Ok(fb) => fb,
+        Err(e) => {
+            tracing::warn!("recording view {id}: {e}");
+            r.whole = true;
+            return false;
+        }
+    };
+    let mut issued = Vec::new();
+    for rect in rects {
+        let Some(rect) = rect.intersection(bounds) else { continue };
+        if rect.size.w <= 0 || rect.size.h <= 0 {
+            continue;
+        }
+        let region = Rectangle::<i32, smithay::utils::Buffer>::new(
+            (rect.loc.x, rect.loc.y).into(),
+            (rect.size.w, rect.size.h).into(),
+        );
+        match b.renderer.copy_framebuffer(&fb, region, Fourcc::Argb8888) {
+            Ok(m) => issued.push((rect, m, at)),
+            Err(e) => {
+                tracing::warn!("recording view {id}: {e}");
+                drop(fb);
+                r.whole = true;
+                return false;
+            }
+        }
+    }
+    drop(fb);
+    let any = !issued.is_empty();
+    r.reads.extend(issued);
+    any
+}
+
+/// The 32-bit RGB layouts a recording's ring may be made in: the ones the
+/// helper offers (vergence-record sorts its offer in this order).
+const RING_FOURCCS: [Fourcc; 4] = [Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Xbgr8888, Fourcc::Abgr8888];
+
+/// What a recording's ring may be made in, best first: the encoder's offer
+/// (`takes`, fourcc and modifier, in its order) where this graphics chip can
+/// draw into it (`drawable`). An encoder on another chip (`same` false)
+/// reads only linear buffers, so only the offer's linear ones are kept.
+/// Nothing in common: empty (the pictures go through shared memory).
+fn ring_choices(
+    takes: &[(u32, u64)],
+    drawable: &[(Fourcc, smithay::backend::allocator::Modifier)],
+    same: bool,
+) -> Vec<(Fourcc, smithay::backend::allocator::Modifier)> {
+    use smithay::backend::allocator::Modifier;
+    let mut out = Vec::new();
+    for &(code, m) in takes {
+        let Ok(code) = Fourcc::try_from(code) else { continue };
+        let m = Modifier::from(m);
+        let ok = RING_FOURCCS.contains(&code)
+            && m != Modifier::Invalid
+            && (same || m == Modifier::Linear)
+            && drawable.contains(&(code, m))
+            && !out.contains(&(code, m));
+        if ok {
+            out.push((code, m));
+        }
+    }
+    out
+}
+
+/// The encoder's offer in words, for the log and `vctl record`
+/// ("AR24:0x0100000000000002, XB24:0x0").
+fn offer_words(takes: &[(u32, u64)]) -> String {
+    let words: Vec<String> = takes.iter().map(|&(code, m)| format!("{}:{m:#x}", fourcc_word(code))).collect();
+    if words.is_empty() { "nothing".into() } else { words.join(", ") }
+}
+
+/// A layout's four letters as DRM spells them ("XR24").
+fn fourcc_word(code: u32) -> String {
+    String::from_utf8_lossy(&code.to_le_bytes()).into_owned()
+}
+
+/// A recording's ring: `count` buffers of the recorded part's size (`w`,
+/// `h`) in graphics memory, for the helper's encoder to read where it is.
+/// Made on the device the server draws with, in the first layout of the
+/// encoder's offer (`takes`) this chip draws into and can make (see
+/// [`ring_choices`]; `same`: the encoder is on this device). None of the
+/// offer: an error, and the pictures go through shared memory.
+pub fn record_ring(
+    state: &mut Server,
+    id: u32,
+    count: usize,
+    (w, h): (u32, u32),
+    same: bool,
+    takes: &[(u32, u64)],
+) -> Result<Vec<smithay::backend::allocator::dmabuf::Dmabuf>, String> {
+    let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return Err("no such view".into()) };
+    let drawable: Vec<_> =
+        b.renderer.egl_context().dmabuf_render_formats().iter().map(|f| (f.code, f.modifier)).collect();
+    let choices = ring_choices(takes, &drawable, same);
+    if choices.is_empty() {
+        return Err(if same {
+            format!(
+                "the encoder takes none of the layouts this graphics chip draws into (it takes {})",
+                offer_words(takes)
+            )
+        } else {
+            format!(
+                "the encoder is on another graphics chip and takes no linear buffer (it takes {})",
+                offer_words(takes)
+            )
+        });
+    }
+    let made = match b.gbm.as_ref() {
+        Some(gbm) => ring_first(gbm, &choices, count, w, h),
+        None => {
+            // A headless session draws through EGL alone: its render node
+            // opened for GBM here.
+            let path = std::env::var_os(vergence_protocol::RENDER_NODE_ENV).ok_or("no render node")?;
+            let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).map_err(|e| e.to_string())?;
+            let gbm = GbmDevice::new(std::sync::Arc::new(file)).map_err(|e| e.to_string())?;
+            ring_first(&gbm, &choices, count, w, h)
+        }
+    };
+    let (ring, code, m) = made?;
+    r.ring = ring.clone();
+    r.whole = true;
+    tracing::info!(
+        "recording view {id}: a ring of {count} {w}x{h} buffers in graphics memory ({}:{:#x})",
+        fourcc_word(code as u32),
+        u64::from(m)
+    );
+    Ok(ring)
+}
+
+/// The ring made in the first of `choices` that this device makes.
+#[allow(clippy::type_complexity)]
+fn ring_first<T: std::os::fd::AsFd + Clone + 'static>(
+    gbm: &GbmDevice<T>,
+    choices: &[(Fourcc, smithay::backend::allocator::Modifier)],
+    count: usize,
+    w: u32,
+    h: u32,
+) -> Result<(Vec<smithay::backend::allocator::dmabuf::Dmabuf>, Fourcc, smithay::backend::allocator::Modifier), String> {
+    let mut failed = Vec::new();
+    for &(code, m) in choices {
+        match ring_on(gbm, count, w, h, code, m) {
+            Ok(ring) => return Ok((ring, code, m)),
+            Err(e) => failed.push(format!("{}:{:#x}: {e}", fourcc_word(code as u32), u64::from(m))),
+        }
+    }
+    Err(format!("none of the encoder's layouts could be made ({})", failed.join("; ")))
+}
+
+fn ring_on<T: std::os::fd::AsFd + Clone + 'static>(
+    gbm: &GbmDevice<T>,
+    count: usize,
+    w: u32,
+    h: u32,
+    code: Fourcc,
+    m: smithay::backend::allocator::Modifier,
+) -> Result<Vec<smithay::backend::allocator::dmabuf::Dmabuf>, String> {
+    use smithay::backend::allocator::{Allocator, Buffer, dmabuf::AsDmabuf};
+    let mut alloc = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING);
+    (0..count)
+        .map(|_| {
+            let bo = alloc.create_buffer(w, h, code, &[m]).map_err(|e| format!("{e:?}"))?;
+            // GBM may pick another modifier than asked when given one it
+            // cannot use: such a buffer is not what the encoder took.
+            if bo.format().modifier != m {
+                return Err(format!("made as {:#x}", u64::from(bo.format().modifier)));
+            }
+            bo.export().map_err(|e| format!("{e:?}"))
+        })
+        .collect()
+}
+
+/// The recording's ring let go (the helper reads shared memory instead).
+pub fn record_ring_clear(state: &mut Server, id: u32) {
+    let Some(b) = state.backend.as_mut() else { return };
+    if let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) {
+        r.ring.clear();
+    }
+}
+
+/// Whether a recording's view drew anything since this was last asked.
+pub fn record_dirty(state: &mut Server, id: u32) -> bool {
+    let Some(b) = state.backend.as_mut() else { return false };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return false };
+    let dirty = r.whole || !r.pending.is_empty();
+    r.whole = false;
+    r.pending.clear();
+    dirty
+}
+
+/// The recorded part (`x, y, w, h` in the view's pixels) as it is now,
+/// copied into ring buffer `slot` on the GPU: the returned fence is passed
+/// when the copy is done (waited on the recording's own thread, not here).
+pub fn record_blit(
+    state: &mut Server,
+    id: u32,
+    slot: usize,
+    (x, y, w, h): (u32, u32, u32, u32),
+) -> Result<smithay::backend::renderer::sync::SyncPoint, String> {
+    use smithay::backend::renderer::{Bind, Blit, TextureFilter};
+    let Some(b) = state.backend.as_mut() else { return Err("no backend".into()) };
+    let Some(r) = b.remotes.iter_mut().find(|r| r.id == id) else { return Err("no such view".into()) };
+    let src = Rectangle::<i32, smithay::utils::Physical>::new((x as i32, y as i32).into(), (w as i32, h as i32).into());
+    let dst = Rectangle::<i32, smithay::utils::Physical>::from_size((w as i32, h as i32).into());
+    let (Some(tex), Some(buf)) = (r.tex.as_mut(), r.ring.get_mut(slot)) else { return Err("no such buffer".into()) };
+    let from = b.renderer.bind(tex).map_err(|e| e.to_string())?;
+    let mut to = b.renderer.bind(buf).map_err(|e| e.to_string())?;
+    b.renderer.blit(&from, &mut to, src, dst, TextureFilter::Nearest).map_err(|e| e.to_string())
+}
+
+/// The recording's view as it is now, read back whole (XRGB8888 in memory
+/// order BGRA, as the helper's pictures): the thumbnail of a recording that
+/// went through the ring. Waits for the GPU: once, at the end.
+pub fn record_picture(state: &mut Server, id: u32) -> Option<Vec<u8>> {
+    use smithay::backend::renderer::{Bind, ExportMem};
+    let b = state.backend.as_mut()?;
+    let r = b.remotes.iter_mut().find(|r| r.id == id)?;
+    let buf = smithay::utils::Size::<i32, smithay::utils::Buffer>::from((r.px.w, r.px.h));
+    let tex = r.tex.as_mut()?;
+    let fb = b.renderer.bind(tex).ok()?;
+    let mapping = b.renderer.copy_framebuffer(&fb, smithay::utils::Rectangle::from_size(buf), Fourcc::Argb8888).ok()?;
+    drop(fb);
+    b.renderer.map_texture(&mapping).ok().map(<[u8]>::to_vec)
+}
+
+/// A view's size in pixels now (0x0 before its first frame); None if gone.
+pub fn view_size(state: &Server, id: u32) -> Option<(u32, u32)> {
+    let b = state.backend.as_ref()?;
+    let r = b.remotes.iter().find(|r| r.id == id)?;
+    Some((r.px.w.max(0) as u32, r.px.h.max(0) as u32))
 }
 
 /// While there are remote views, every 16 ms: a view whose screen is not
@@ -2947,6 +3419,10 @@ fn remote_clock(state: &mut Server) {
             st.remote_follow_window();
             // Frames to the viewers that may take one (remote.rs).
             st.remote_service();
+            // And to a recording's helper, when it has a slot free (recording.rs).
+            st.recording_service();
+            // And to each program sharing a screen (screencast.rs).
+            st.screencast_service();
         }
         TimeoutAction::ToDuration(Duration::from_millis(16))
     });
@@ -2962,6 +3438,9 @@ fn remote_alone(state: &mut Server, key: Key) {
             let pointer_at = state.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
             let clear = state.background_color(&connector);
             remote_frames(state, &mut b.renderer, &mut b.remotes, &output, &connector, geo, pointer_at, clear);
+            state.backend = Some(b);
+            state.recording_drawn(&connector);
+            return;
         }
     }
     state.backend = Some(b);
@@ -2997,11 +3476,11 @@ pub fn remote_stop(state: &mut Server, id: u32) -> bool {
 /// the desk).
 pub fn remote_end_all(state: &mut Server) {
     let Some(b) = state.backend.as_mut() else { return };
-    if b.remotes.is_empty() {
+    let n = b.remotes.iter().filter(|r| !r.record).count();
+    if n == 0 {
         return;
     }
-    let n = b.remotes.len();
-    b.remotes.clear();
+    b.remotes.retain(|r| r.record);
     tracing::info!("remote views: {n} ended from the desk");
     remote_tile(state);
     // Their viewers told now: the views' clock stops with the last view.
@@ -3017,7 +3496,13 @@ pub fn remote_tile(state: &mut Server) {
     let views: Vec<(String, String, u64)> = state
         .backend
         .as_ref()
-        .map(|b| b.remotes.iter().map(|r| (r.who.clone(), r.source.clone(), r.since.elapsed().as_secs())).collect())
+        .map(|b| {
+            b.remotes
+                .iter()
+                .filter(|r| !r.record)
+                .map(|r| (r.who.clone(), r.source.clone(), r.since.elapsed().as_secs()))
+                .collect()
+        })
         .unwrap_or_default();
     let Some((who, _, secs)) = views.first().cloned() else {
         state.tile_remove(crate::tiles::Owner::Desktop, "remote");
@@ -3080,12 +3565,12 @@ pub fn remote_to_logical(state: &Server, id: u32, x: f32, y: f32) -> Option<Poin
 
 /// The remote views' ids.
 pub fn remote_ids(state: &Server) -> Vec<u32> {
-    state.backend.as_ref().map(|b| b.remotes.iter().map(|r| r.id).collect()).unwrap_or_default()
+    state.backend.as_ref().map(|b| b.remotes.iter().filter(|r| !r.record).map(|r| r.id).collect()).unwrap_or_default()
 }
 
 /// How many remote views there are.
 pub fn remote_count(state: &Server) -> usize {
-    state.backend.as_ref().map_or(0, |b| b.remotes.len())
+    state.backend.as_ref().map_or(0, |b| b.remotes.iter().filter(|r| !r.record).count())
 }
 
 /// How many screens there are besides a laptop's own panel (energy.rs: with
@@ -3105,6 +3590,7 @@ pub fn remote_list(state: &Server) -> Vec<String> {
         .map(|b| {
             b.remotes
                 .iter()
+                .filter(|r| !r.record)
                 .map(|r| {
                     format!("{} {} {}x{} scale {:.3} frames {}", r.id, r.source, r.px.w, r.px.h, r.scale, r.frames)
                 })
@@ -3186,4 +3672,29 @@ fn read_region(
 /// something else redrew the spot.
 fn scanout_flags() -> FrameFlags {
     FrameFlags::DEFAULT & !FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT
+}
+
+#[cfg(test)]
+mod record_px_tests {
+    use super::record_px;
+
+    #[test]
+    fn a_recording_is_the_screens_pixels_unless_h264_cannot_take_them() {
+        let size = |w, h, s| record_px((w, h).into(), s).0;
+        assert_eq!(size(1280, 800, 1.0), (1280, 800));
+        assert_eq!(size(1920, 1080, 2.0), (3840, 2160));
+        assert_eq!(size(2048, 1152, 2.0), (4096, 2304));
+        // A 5K screen at 2x and at 1x: 4096 x 2304, its shape kept.
+        assert_eq!(size(2560, 1440, 2.0), (4096, 2304));
+        assert_eq!(size(5120, 2880, 1.0), (4096, 2304));
+        // At a fractional scale too, and on screens of other shapes.
+        for (w, h, s) in
+            [(3413, 1920, 1.5), (2194, 1234, 2.333), (1440, 2560, 3.0), (3440, 1440, 2.0), (2256, 1504, 1.25)]
+        {
+            let (px, fit) = record_px((w, h).into(), s);
+            assert!(px.0.div_ceil(16) as u64 * px.1.div_ceil(16) as u64 <= 36_864, "{w}x{h}@{s} -> {px:?}");
+            assert_eq!(px, ((w as f64 * fit).round() as u32, (h as f64 * fit).round() as u32));
+            assert!(((px.0 as f64 / px.1 as f64) - (w as f64 / h as f64)).abs() < 0.01);
+        }
+    }
 }

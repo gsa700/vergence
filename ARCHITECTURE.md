@@ -103,14 +103,16 @@ its tabs, buttons and commands (`WinRequest::Bar`, `Commands`, `Style`); the
 server lays them out, hit-tests them and tells the app what was pressed.
 This is why a window's name cannot be faked by the app.
 
-If there is no Vergence server, or it refuses the window, the toolkit falls
-back to Wayland with `vergence-wl`, its own Wayland client code. The program
-cannot tell which road it is on. `VERGENCE_UI_WAYLAND=1` forces the Wayland
-road for comparison.
+The toolkit has no other road: outside a Vergence session, or when the
+server refuses the window, an app says why and ends. Our programs never
+speak Wayland.
 
 Applications that are not ours speak Wayland to Smithay's front end, or X11
 to Xwayland (off by default; `[x11] enabled = true` in desktop.toml turns it
-on). The server wraps every kind of window in one type, `Win`, so placement,
+on). Our own need neither: they find the session by `VERGENCE_BUS` alone,
+and the Wayland socket (`[wayland] enabled`, on unless set false; Settings >
+Windows > Applications for other desktops) is there only for other
+desktops' programs. The server wraps every kind of window in one type, `Win`, so placement,
 focus, bars and memory treat them alike.
 
 Files to open:
@@ -119,8 +121,8 @@ Files to open:
 - [crates/vergence-server/src/native.rs](crates/vergence-server/src/native.rs):
   the server's side of native windows, placement and the clipboard.
 - [crates/vergence-ui/src/native.rs](crates/vergence-ui/src/native.rs): the
-  toolkit's native road; [crates/vergence-ui/src/lib.rs](crates/vergence-ui/src/lib.rs)
-  holds the Wayland road and the `App` trait.
+  toolkit's window on the native protocol; [crates/vergence-ui/src/lib.rs](crates/vergence-ui/src/lib.rs)
+  holds the `App` trait, `Window` and `Input`.
 - [crates/vergence-server/src/win.rs](crates/vergence-server/src/win.rs),
   [place.rs](crates/vergence-server/src/place.rs),
   [memory.rs](crates/vergence-server/src/memory.rs),
@@ -170,7 +172,11 @@ Files to open:
    display's cursor plane where it fits, so moving it draws nothing.
    `VERGENCE_FRAME_TIMES` (or a `vergence-frame-times` file in a running
    session's runtime folder) logs where each screen's and each scene's time
-   goes, for measuring.
+   goes, for measuring. What the person waits for is measured always
+   (`latency.rs`): each input a native window is given, timed to the VBlank
+   of the frame that showed its answer (the toolkit says which inputs a
+   picture answers, `WinRequest::Answers`; other windows are guessed), and
+   frames a moving window missed; `vctl latency` reports them.
 
 Scenes are untrusted input. A scene over the cost budget, or too slow to
 draw, switches that window off scenes: the server sends `WinEvent::ScenesOff`
@@ -443,8 +449,7 @@ of its entry file saying what it is for and where to start.
 | vergence-scene | The display list: a window as validated data in reference units | `src/lib.rs` |
 | vergence-render | A scene into pixels: CPU reference renderer and GPU renderer; frost and corner shaders | `src/lib.rs` |
 | vergence-text | Fonts, fallback per character, glyph positions, glyph cache | `src/lib.rs` |
-| vergence-wl | Our own Wayland client code, for the toolkit's Wayland road | `src/lib.rs` |
-| vergence-ui | A window, its input and its frames, on the native or the Wayland road | `src/lib.rs`, `src/native.rs` |
+| vergence-ui | A window, its input and its frames, on the native protocol | `src/lib.rs`, `src/native.rs` |
 | vergence-widgets | Widgets, layout and meaning; text areas, the Open/Save dialog, file views, app settings windows, web views (`web_view`) | `src/lib.rs`, `src/ui.rs` |
 | vergence-web | The web service (`vergence-web`, libexec): WPE WebKit, loaded at run time, behind a WPE platform of our own; web views filling programs' regions; what Protection blocked, trails (history by task) and watched pages, kept on this computer | `src/bin/vergence-web.rs`, `src/platform.rs`, `src/report.rs`, `src/trails.rs`, `src/watches.rs` |
 | vergence-filter | Filter lists (uBlock Origin, EasyList, hosts files) read into an engine-neutral model, what cannot be carried counted; compiled into WebKit's content blockers, which vergence-web keeps in WebKit's store (`src/filters.rs`) | `src/parse.rs`, `src/compile.rs` |
@@ -479,6 +484,8 @@ of its entry file saying what it is for and where to start.
 | vergence-thumbs | Thumbnails by the freedesktop spec | `src/lib.rs` |
 | vergence-types | File types by name and first bytes; which app opens each | `src/lib.rs` |
 | vergence-spell | Spelling checker over the shipped word list | `src/lib.rs` |
+| vergence-regex | Patterns (regular expressions) for finding text: our own Pike machine, in time proportional to the text; no back-references or lookaround | `src/lib.rs` |
+| vergence-markdown | Markdown read into a document tree (CommonMark and GitHub's tables, task lists, strikethrough, autolinks), each block with its source lines; draws nothing | `src/lib.rs` |
 | vergence-options | A command's options from its man page or a guarded `--help`, kept per program | `src/lib.rs` |
 | vergence-actions | What can be done to a thing (a process, a file or folder, an address): one menu per kind, the same in System Monitor and on Terminal's right click; signals and priority carried out, through the elevation prompt when not the person's own | `src/lib.rs` |
 
@@ -498,6 +505,8 @@ of its entry file saying what it is for and where to start.
 | Crate | What it is | Start at |
 |---|---|---|
 | vergence-harness | Test tool: EDID sweeps, fake monitors, picture checks for the display suite | `src/main.rs` |
+| vergence-fuzz | Test-only (a dev-dependency, never a program's): the fuzz tests' shared generator and the mutators that damage a valid sample; `FUZZ_ITERS` for the long run | `src/lib.rs` |
+| vergence-faults | Test-only (never installed): a library loaded into a program under test with LD_PRELOAD that makes chosen file calls fail or wait by path: a read error mid-file, a drive pulled, a hung mount, a slow disk, a full disk; with tools/fault-place.sh (a real full disk and read-only folder in a user namespace) | `src/lib.rs` |
 
 ## What is not ours
 

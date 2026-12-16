@@ -161,6 +161,9 @@ impl Viewer {
                 self.move_cursor(1);
                 self.want_picture();
             }
+            // Shift+Enter on sound and video: after what the media player
+            // plays, not in its place.
+            RETURN if m.shift && !self.in_trash() && self.chosen_media() => self.run(cmd::ADD_TO_QUEUE, window),
             RETURN => {
                 self.close_peek();
                 self.run(cmd::OPEN, window)

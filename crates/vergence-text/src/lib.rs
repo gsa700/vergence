@@ -43,6 +43,7 @@ pub mod hint;
 pub mod kern;
 pub mod sfnt;
 pub mod unicode;
+pub mod weight;
 
 #[cfg(test)]
 mod fuzz;
@@ -163,6 +164,8 @@ struct GlyphKey {
     glyph: u32,
     /// The em in 1/64 pixel.
     size: u32,
+    /// The screen's scale in 1/64 (the darkening follows it, hint.rs).
+    scale: u16,
     sub_x: u8,
 }
 
@@ -190,6 +193,9 @@ pub struct Fonts {
     /// When a miss last looked for new fonts, and how often it may.
     looked: Option<Instant>,
     refresh_every: Duration,
+    /// The text weight the faces and glyphs were made at: another, and they
+    /// are made again ([`Fonts::follow_weight`]).
+    weight: crate::weight::Weight,
 }
 
 impl Fonts {
@@ -211,6 +217,7 @@ impl Fonts {
             cache_bytes: 0,
             looked: None,
             refresh_every: REFRESH_EVERY,
+            weight: crate::weight::now(),
         }
     }
 
@@ -218,10 +225,29 @@ impl Fonts {
         &self.db
     }
 
+    /// The desktop's text weight changed (weight.rs): faces are looked up
+    /// and loaded again at the new weight, and glyphs drawn again. Faces
+    /// already loaded stay, so a FaceId held anywhere still names a face;
+    /// what asks again gets the new one.
+    fn follow_weight(&mut self) {
+        let now = crate::weight::now();
+        if now != self.weight {
+            self.weight = now;
+            self.by_entry.clear();
+            self.fallbacks.clear();
+            self.color_faces.clear();
+            self.clusters.clear();
+            self.cache.clear();
+            self.front.fill(None);
+            self.cache_bytes = 0;
+        }
+    }
+
     /// The face for a family (or a generic name) at a weight and slant, the
     /// nearest the machine has. None if there is no such family, or no font
     /// at all.
     pub fn face(&mut self, family: &str, weight: u16, italic: bool) -> Option<FaceId> {
+        self.follow_weight();
         let entry = match self.db.find(family, weight, italic) {
             Some(entry) => entry,
             None if self.look_for_new_fonts() => self.db.find(family, weight, italic)?,
@@ -276,8 +302,10 @@ impl Fonts {
         let bytes = std::fs::read(&e.path).ok()?;
         let opsz_axis = kern::axis(&bytes, e.info.index, b"opsz");
         let mut settings: Vec<([u8; 4], f32)> = Vec::new();
-        if e.info.weight_axis.is_some() {
-            settings.push((*b"wght", weight as f32));
+        if let Some((lo, hi)) = e.info.weight_axis {
+            // The desktop's text weight moves every weight asked for (weight.rs).
+            let w = (weight as f32 + crate::weight::now().shift()).clamp(lo as f32, hi as f32);
+            settings.push((*b"wght", w));
         }
         if opsz != 0 && opsz_axis.is_some() {
             settings.push((*b"opsz", opsz as f32));
@@ -469,13 +497,28 @@ impl Fonts {
     /// Rasterized once and kept; the bitmap is shared, not copied, so a
     /// renderer can hold on to it across threads.
     pub fn raster(&mut self, face: FaceId, glyph: u32, em_px: f32, sub_x: u8) -> Option<Arc<Bitmap>> {
+        self.raster_at(face, glyph, em_px, 1.0, sub_x)
+    }
+
+    /// As [`Fonts::raster`], on a screen at `scale`: the strokes widened for
+    /// the size in points, so text has the same weight at every scale.
+    pub fn raster_at(&mut self, face: FaceId, glyph: u32, em_px: f32, scale: f32, sub_x: u8) -> Option<Arc<Bitmap>> {
+        self.follow_weight();
         if !(em_px.is_finite() && em_px > 0.0 && em_px <= MAX_EM_PX) {
             return None;
         }
-        let key = GlyphKey { face, glyph, size: (em_px * 64.0).round() as u32, sub_x: sub_x & 3 };
+        let scale = if scale.is_finite() && scale > 0.0 { scale.min(16.0) } else { 1.0 };
+        let key = GlyphKey {
+            face,
+            glyph,
+            size: (em_px * 64.0).round() as u32,
+            scale: (scale * 64.0).round() as u16,
+            sub_x: sub_x & 3,
+        };
         let slot = (glyph.wrapping_mul(0x9e37_79b1)
             ^ key.size.wrapping_mul(0x85eb_ca6b)
             ^ ((face.0 as u32) << 7)
+            ^ ((key.scale as u32) << 17)
             ^ key.sub_x as u32) as usize
             >> 3
             & (FRONT - 1);
@@ -487,7 +530,9 @@ impl Fonts {
         let bitmap = match self.cache.get(&key) {
             Some(known) => known.clone(),
             None => {
-                let bitmap = self.rasterize(face, glyph, key.size as f32 / 64.0, key.sub_x).map(Arc::new);
+                let bitmap = self
+                    .rasterize(face, glyph, key.size as f32 / 64.0, key.scale as f32 / 64.0, key.sub_x)
+                    .map(Arc::new);
                 if self.cache_bytes > MAX_CACHE_BYTES {
                     self.cache.clear();
                     self.front.fill(None);
@@ -503,7 +548,7 @@ impl Fonts {
         bitmap
     }
 
-    fn rasterize(&self, face: FaceId, glyph: u32, em_px: f32, sub_x: u8) -> Option<Bitmap> {
+    fn rasterize(&self, face: FaceId, glyph: u32, em_px: f32, screen: f32, sub_x: u8) -> Option<Bitmap> {
         let l = self.loaded.get(face.0 as usize)?;
         if l.color {
             return color_glyph(l, glyph, em_px);
@@ -526,7 +571,7 @@ impl Fonts {
                 *p = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
             }
         });
-        let (alpha, w) = hint::dilate(&alpha, w, hint::darkening(em_px));
+        let (alpha, w) = hint::dilate(&alpha, w, hint::darkening_at(em_px, screen));
         Some(Bitmap {
             width: w as u32,
             height: h as u32,
@@ -800,6 +845,34 @@ mod tests {
         let (mut fonts, face) = mono();
         // A private-use character no installed font should claim.
         assert_eq!(fonts.glyph(face, '\u{10fffd}'), (face, 0));
+    }
+
+    /// The share of the em square a line of letters inks, at 13 points on a
+    /// screen at `scale`: the weight text has there.
+    fn ink_share(fonts: &mut Fonts, face: FaceId, scale: f32) -> f64 {
+        let em = 13.0 * scale;
+        let mut ink = 0u64;
+        for c in "the quick brown fox jumps over a lazy dog".chars().filter(|c| *c != ' ') {
+            let (f, g) = fonts.glyph(face, c);
+            if let Some(b) = fonts.raster_at(f, g, em, scale, 0) {
+                ink += b.alpha.iter().map(|v| *v as u64).sum::<u64>();
+            }
+        }
+        ink as f64 / (255.0 * (em * em) as f64)
+    }
+
+    #[test]
+    fn text_has_the_same_weight_at_every_scale() {
+        let (mut fonts, face) = mono();
+        let one = ink_share(&mut fonts, face, 1.0);
+        // By pixels alone the higher scales inked less: 8% less at 1.5, 18%
+        // less at 2 and up. Following points, every scale is within 8% of
+        // scale 1 (a little heavier between whole scales, where the edges'
+        // shares differ).
+        for scale in [1.25, 1.5, 1.75, 2.0, 3.0] {
+            let at = ink_share(&mut fonts, face, scale);
+            assert!((at / one - 1.0).abs() < 0.08, "scale {scale}: {at:.4} of the em against {one:.4} at 1");
+        }
     }
 
     #[test]

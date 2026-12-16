@@ -5,12 +5,12 @@
 # by WebKit alone, the other tab untouched. Skipped where WebKit is not
 # installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -f "$home/.local/state/vergence/navigate-tabs"
     site=$OUT/site
     mkdir -p "$site"
@@ -36,16 +36,19 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     said() { i=0; while ! vctl tree | grep -qF "$1" && [ $i -lt "${2:-50}" ]; do sleep 0.2; i=$((i + 1)); done; vctl tree | grep -qF "$1"; }
     # This test's web service, and the page processes under it (WebKit's
     # web processes, its network process aside).
-    service() { pgrep -f "$TARGET/vergence-web\$" | head -1; }
+    service() { spgrep -f "$TARGET/vergence-web\$" | head -1; }
     page_procs() {
         s=$(service)
         [ -n "$s" ] || return
-        for c in $(pgrep -P "$s"); do
-            case "$(cat /proc/$c/comm 2>/dev/null)" in *WebProcess*) echo "$c" ;; esac
-            for g in $(pgrep -P "$c"); do
-                case "$(cat /proc/$g/comm 2>/dev/null)" in *WebProcess*) echo "$g" ;; esac
+        # At any depth: in WebKit's sandbox each sits under bubblewrap's
+        # processes, a level or two below the service.
+        under() {
+            for c in $(pgrep -P "$1"); do
+                case "$(cat /proc/$c/comm 2>/dev/null)" in *WebProcess*) echo "$c" ;; esac
+                under "$c"
             done
-        done
+        }
+        under "$s"
     }
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $srv 2>/dev/null; return; }

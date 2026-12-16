@@ -4,7 +4,8 @@
 
 use vergence_scene::Color;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Theme, button, column, drawing, field, label, panel, row, rule, vrule,
+    Align, ButtonLook, Element, Length, Padding, Theme, button, column, drawing, field, label, panel, row, rule, stack,
+    vrule,
 };
 
 use crate::{Content, Msg, Tab, Viewer, cmd, pdf, update::openable};
@@ -29,6 +30,7 @@ impl Viewer {
                     w.wake();
                 }
             }
+            *crate::pdf::VIEW_AREA.lock().unwrap_or_else(|e| e.into_inner()) = Some((r, scale.max(0.25)));
             layout.draw(scene, r, scale.max(0.25), ground.unwrap_or(theme.page), theme.accent, held, wide);
         })
         .on_touch(|t| Some(Msg::Touch(t)))
@@ -207,10 +209,27 @@ impl Viewer {
         };
         let body: Element<Msg> = match &tab.content {
             Content::Loading => {
-                panel(label("Opening…").size(13.0).dim()).padding(24.0).width(Length::FILL).height(Length::FILL)
+                // Where the pages will be, kept for the worker to draw the
+                // first one at their size (pdf.rs VIEW_AREA); none with the
+                // sidebar, which narrows them.
+                let scale = self.scale.max(0.25);
+                let sidebar = self.sidebar;
+                let place = drawing(move |_, _, r, _| {
+                    if !sidebar {
+                        *crate::pdf::VIEW_AREA.lock().unwrap_or_else(|e| e.into_inner()) = Some((r, scale));
+                    }
+                })
+                .width(Length::FILL)
+                .height(Length::FILL);
+                stack(vec![
+                    place,
+                    panel(label("Opening…").size(13.0).dim()).padding(24.0).width(Length::FILL).height(Length::FILL),
+                ])
+                .width(Length::FILL)
+                .height(Length::FILL)
             }
             Content::Pdf(d) if self.sidebar => {
-                row(vec![self.sidebar_view(d), vrule(), self.pdf_view(d)]).width(Length::FILL).height(Length::FILL)
+                row(vec![self.sidebar_view(d, t), vrule(), self.pdf_view(d)]).width(Length::FILL).height(Length::FILL)
             }
             Content::Pdf(d) => self.pdf_view(d),
             Content::Locked { password, wrong, .. } => {

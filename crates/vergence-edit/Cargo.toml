@@ -1,7 +1,7 @@
 [package]
 name = "vergence-edit"
 # Its own version, released when it changes (core apps have Vergence's).
-version = "0.6.0"
+version = "0.9.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -16,9 +16,17 @@ vergence-ui.workspace = true
 vergence-widgets.workspace = true
 # Which language a file is, for its colors (Edit syntax milestone 1).
 vergence-syntax.workspace = true
-vergence-scene.workspace = true
+vergence-regex.workspace = true
 vergence-types.workspace = true
+# The Markdown preview: the reader, and its pictures read in the confined
+# decoder (editor milestone 4).
+vergence-markdown.workspace = true
+vergence-decode.workspace = true
+vergence-scene.workspace = true
 
 [[bin]]
 name = "vergence-edit"
 path = "src/main.rs"
+
+[dev-dependencies]
+vergence-fuzz = { workspace = true }

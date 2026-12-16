@@ -8,7 +8,9 @@
 //! starts at its first page). In ~/.local/state/vergence/reader-session
 //! (owner only), written when a window's documents change, because a
 //! logout or a restart ends the program from outside; a window the user
-//! closes leaves it.
+//! closes leaves it. A window with no documents is kept for its token alone
+//! (APP-1: Reader started with nothing to show comes back where it was put),
+//! and opened again only when no window with documents is.
 
 use std::path::{Path, PathBuf};
 
@@ -51,7 +53,7 @@ fn path() -> Option<PathBuf> {
 /// each followed by its place if it has one: "`at <page> <within> <zoom>`".
 pub fn text(windows: &[Snap]) -> String {
     let mut s = String::new();
-    for w in windows.iter().filter(|w| !w.tabs.is_empty()) {
+    for w in windows.iter().filter(|w| !w.tabs.is_empty() || !w.token.is_empty()) {
         s.push_str(&format!("window {}\nfront {}\n", w.token.replace(['\n', ' '], ""), w.front));
         for t in &w.tabs {
             let p = t.path.to_string_lossy();
@@ -101,29 +103,28 @@ pub fn parse(text: &str) -> Vec<Snap> {
             }
         }
     }
-    out.retain(|w| !w.tabs.is_empty());
     for w in out.iter_mut() {
-        w.front = w.front.min(w.tabs.len() - 1);
+        w.front = w.front.min(w.tabs.len().saturating_sub(1));
     }
     out
 }
 
+/// The windows to open again: those with documents; with none, the first
+/// window with none, for its place alone.
+fn to_open(mut all: Vec<Snap>) -> Vec<Snap> {
+    if all.iter().any(|w| !w.tabs.is_empty()) {
+        all.retain(|w| !w.tabs.is_empty());
+    } else {
+        all.retain(|w| !w.token.is_empty());
+        all.truncate(1);
+    }
+    all
+}
+
 /// Writes what is kept, replacing what was (beside it, then moved).
 pub fn save(windows: &[Snap]) {
-    use std::os::unix::fs::OpenOptionsExt;
     let Some(p) = path() else { return };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = p.with_extension("part");
-    let ok =
-        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).and_then(|mut f| {
-            use std::io::Write;
-            f.write_all(text(windows).as_bytes())
-        });
-    if ok.is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
-    }
+    let _ = vergence_config::write_private(&p, text(windows).as_bytes());
 }
 
 /// What was kept, read back; documents no longer there left out.
@@ -135,8 +136,7 @@ pub fn load() -> Vec<Snap> {
         w.tabs.retain(|t| t.path.exists());
         w.front = front.and_then(|f| w.tabs.iter().position(|t| t.path == f)).unwrap_or(0);
     }
-    all.retain(|w| !w.tabs.is_empty());
-    all
+    to_open(all)
 }
 
 #[cfg(test)]
@@ -161,7 +161,17 @@ mod tests {
             Snap { token: "def".into(), tabs: vec![tab("/tmp/b.pdf", None)], front: 0 },
             Snap { token: "empty".into(), tabs: Vec::new(), front: 0 },
         ];
-        assert_eq!(parse(&text(&all)), all[..2].to_vec());
+        assert_eq!(parse(&text(&all)), all);
+        assert_eq!(to_open(parse(&text(&all))), all[..2].to_vec(), "the empty window not beside documents");
+    }
+
+    #[test]
+    fn with_no_documents_the_first_empty_window_comes_back_for_its_place() {
+        let empty = |t: &str| Snap { token: t.into(), tabs: Vec::new(), front: 0 };
+        let all = vec![empty("one"), empty("two")];
+        assert_eq!(to_open(parse(&text(&all))), vec![empty("one")]);
+        assert_eq!(to_open(Vec::new()), Vec::new());
+        assert_eq!(parse(&text(&[empty("")])), Vec::new(), "no token: nothing to keep");
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! One Close-Up process for all its windows (files milestone 1, as the
-//! editor's hand.rs): the first `vergence-closeup` listens on a socket of
-//! its own (owner-only, in the runtime directory); starting it again hands
-//! its files to that one, which opens them in tabs, and exits.
+//! One Close-Up, one window (as the editor's hand.rs): the first
+//! `vergence-closeup` listens on a socket of its own (owner-only, in the
+//! runtime directory); starting it again hands its files to that one,
+//! which shows them in its window, and exits.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -33,7 +33,7 @@ pub fn decode(line: &str) -> Option<Vec<PathBuf>> {
     Some(f.filter(|p| !p.is_empty() && p.len() <= MAX_PATH).take(MAX_FILES).map(PathBuf::from).collect())
 }
 
-/// Asks a running Close-Up to open `files` (none: a new window). True if one said yes.
+/// Asks a running Close-Up to show `files` (none: to come forward). True if one said yes.
 pub fn hand_over(files: &[PathBuf]) -> bool {
     let Some(path) = socket_path() else { return false };
     let Ok(mut s) = UnixStream::connect(&path) else { return false };

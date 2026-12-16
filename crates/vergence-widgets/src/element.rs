@@ -77,6 +77,13 @@ pub enum ButtonLook {
     /// Chosen among others (a selected page, a selected side): the accent's
     /// ground and white text, as [`ButtonLook::Accent`], without its edge.
     Chosen,
+    /// The selected row of a list (a library's album, a sidebar's place):
+    /// a bar of the accent at its leading edge over a faint tint of it, the
+    /// words in their own color, so a list of many reads quietly.
+    Selected,
+    /// Nothing drawn, under the pointer or pressed: what is pressed is what
+    /// shows there already (a video's picture, pressed to play or pause).
+    Clear,
     /// The program's own: a ground, an edge (color, width), a radius.
     Custom { fill: Option<Color>, edge: Option<(Color, f32)>, radius: f32 },
     /// A check box, ticked or not, its words beside it ([`checkbox`]).
@@ -97,6 +104,81 @@ pub struct SliderColors {
 
 /// A text's weight: 400 regular, 600 semibold, 700 bold.
 pub type Weight = u16;
+
+/// Set in a label's weight: its text is in the theme's monospace family
+/// ([`Element::mono`]). Carried with the weight so measuring and drawing
+/// pick the face from the one value they already pass.
+pub(crate) const MONO: Weight = 0x8000;
+
+/// Set in a weight: its text is italic (a [rich] text's span).
+pub(crate) const ITALIC: Weight = 0x4000;
+
+/// A run of [rich] text and how it looks: the words of a paragraph in one
+/// style (bold, italic, code, a link's).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    pub text: String,
+    /// 400 regular, 700 bold.
+    pub weight: Weight,
+    pub italic: bool,
+    /// In the theme's monospace family.
+    pub mono: bool,
+    /// Its color, else the link color for a link, else the ink of what it is in.
+    pub color: Option<Color>,
+    /// In the theme's color for text that explains.
+    pub dim: bool,
+    /// A line through it.
+    pub strike: bool,
+    /// On a tinted ground with rounded ends (a code span).
+    pub boxed: bool,
+    /// The link it is part of, by the number [`Element::on_link`] is sent
+    /// with: drawn in the accent and underlined, the pointer a hand over it.
+    pub link: Option<usize>,
+    /// Colored as this kind of code is in the style's syntax palette (a
+    /// code block's keywords, strings, comments).
+    pub syntax: Option<vergence_syntax::Kind>,
+}
+
+impl Span {
+    /// Plain text.
+    pub fn new(text: impl Into<String>) -> Span {
+        Span {
+            text: text.into(),
+            weight: 400,
+            italic: false,
+            mono: false,
+            color: None,
+            dim: false,
+            strike: false,
+            boxed: false,
+            link: None,
+            syntax: None,
+        }
+    }
+
+    /// Its weight with the face marks measuring and drawing read.
+    pub(crate) fn face(&self) -> Weight {
+        (self.weight & !(MONO | ITALIC)) | if self.mono { MONO } else { 0 } | if self.italic { ITALIC } else { 0 }
+    }
+}
+
+/// [rich] text's spans and size.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Rich {
+    pub spans: Vec<Span>,
+    pub size: Option<f32>,
+    /// Broken into lines at its width (else only at its line breaks).
+    pub wrap: bool,
+    /// A heading of this level (1 to 6), for the meaning tree.
+    pub heading: Option<u8>,
+    /// Where its lines sit in its width (a table's cells).
+    pub align: Align,
+}
+
+/// What a [rich] text sends: a link pressed, or the pointer coming over a
+/// link (or leaving one: None).
+pub(crate) type OnLink<M> = Box<dyn Fn(usize) -> M>;
+pub(crate) type OnLinkHover<M> = Box<dyn Fn(Option<usize>) -> M>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Label {
@@ -132,6 +214,38 @@ pub enum Touch {
     Leave,
 }
 
+/// What a point of a [drawing] is over, for a part of it being chosen (a
+/// crop): the toolkit gives the pointer's shape from it
+/// ([`Element::part_chooser`]), the same in every app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over {
+    /// Nothing that is there: a press marks out a new part (the crosshair).
+    Outside,
+    /// The part itself: a press takes hold of it to move it (the open hand,
+    /// closed while it is moved).
+    Inside,
+    /// The part's edges here, one or two (a corner): a press takes hold of
+    /// them to pull them (their arrows).
+    Edge(vergence_ui::Edges),
+    /// Nothing to choose here (the arrow).
+    Nothing,
+}
+
+impl Over {
+    /// The pointer's shape over it, and while it is held (pressed and moved).
+    pub fn cursor(self, held: bool) -> vergence_ui::Cursor {
+        use vergence_ui::Cursor;
+        match self {
+            Over::Outside => Cursor::Crosshair,
+            Over::Inside if held => Cursor::Grabbing,
+            Over::Inside => Cursor::Grab,
+            Over::Edge(e) if e == vergence_ui::Edges::default() => Cursor::Default,
+            Over::Edge(e) => Cursor::Resize(e),
+            Over::Nothing => Cursor::Default,
+        }
+    }
+}
+
 /// How a picture fills its place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Fit {
@@ -146,6 +260,7 @@ pub enum Fit {
 
 pub(crate) type Draw = Box<dyn Fn(&mut Scene, &mut Fonts, Rect, &Theme)>;
 pub(crate) type OnTouch<M> = Box<dyn Fn(Touch) -> Option<M>>;
+pub(crate) type Chooser = Box<dyn Fn(f32, f32) -> Over>;
 /// How a [grid] fills its width: for a width, its columns and each cell's
 /// width and height.
 pub(crate) type GridFit = Box<dyn Fn(f32) -> (usize, f32, f32)>;
@@ -182,11 +297,13 @@ pub(crate) enum Kind<M> {
         spacing: f32,
         align: Align,
         wrap: bool,
+        padding: Padding,
     },
     Column {
         children: Vec<Element<M>>,
         spacing: f32,
         align: Align,
+        padding: Padding,
     },
     Stack {
         children: Vec<Element<M>>,
@@ -223,9 +340,15 @@ pub(crate) enum Kind<M> {
         selected: Option<usize>,
         placeholder: String,
         on_select: Option<Box<dyn Fn(usize) -> M>>,
+        /// The least width ([`Element::width`] with a fixed length): a
+        /// choice is never narrower than its longest option, so a fixed
+        /// width that would cut one short is only where it starts.
+        least: f32,
     },
     Scroll {
         child: Box<Element<M>>,
+        /// Side to side rather than up and down.
+        across: bool,
     },
     Grid {
         count: usize,
@@ -246,15 +369,26 @@ pub(crate) enum Kind<M> {
         draw: Draw,
         on_touch: Option<OnTouch<M>>,
         cursor: Option<vergence_ui::Cursor>,
+        chooser: Option<Chooser>,
     },
     /// A web view (web milestone 2): a region of the window vergence-web fills.
     Web {
         view: crate::web::WebView,
     },
+    /// A region of the window a program of the app's choosing fills (region.rs).
+    Region {
+        region: crate::region::Region,
+    },
     Area {
         doc: crate::textarea::TextDoc,
         on_change: Option<M>,
         autofocus: bool,
+    },
+    Rich {
+        rich: Rich,
+        on_link: Option<OnLink<M>>,
+        on_hover: Option<OnLinkHover<M>>,
+        on_double: Option<M>,
     },
 }
 
@@ -287,6 +421,136 @@ pub struct Element<M> {
     pub(crate) over: bool,
 }
 
+impl<M: 'static> Element<M> {
+    /// The same element, its messages turned into another window's by `f`:
+    /// parts built for one program shown in another's (an app's own rows in
+    /// its settings window, `prefs`).
+    pub fn map<N: 'static>(self, f: impl Fn(M) -> N + 'static) -> Element<N> {
+        let f: std::rc::Rc<dyn Fn(M) -> N> = std::rc::Rc::new(f);
+        self.map_rc(&f)
+    }
+
+    fn map_rc<N: 'static>(self, f: &std::rc::Rc<dyn Fn(M) -> N>) -> Element<N> {
+        let one = |m: Option<M>| m.map(|m| f(m));
+        let boxed = |e: Box<Element<M>>| Box::new(e.map_rc(f));
+        let all = |v: Vec<Element<M>>| v.into_iter().map(|e| e.map_rc(f)).collect::<Vec<_>>();
+        let kind = match self.kind {
+            Kind::Space => Kind::Space,
+            Kind::Rule { color, thickness } => Kind::Rule { color, thickness },
+            Kind::Label(l) => Kind::Label(l),
+            Kind::Panel { child, padding, fill, edge, radius, align_x, align_y, clip } => {
+                Kind::Panel { child: boxed(child), padding, fill, edge, radius, align_x, align_y, clip }
+            }
+            Kind::Button { child, padding, on_press, look, on_drag } => {
+                Kind::Button { child: boxed(child), padding, on_press: one(on_press), look, on_drag: one(on_drag) }
+            }
+            Kind::Row { children, spacing, align, wrap, padding } => {
+                Kind::Row { children: all(children), spacing, align, wrap, padding }
+            }
+            Kind::Column { children, spacing, align, padding } => {
+                Kind::Column { children: all(children), spacing, align, padding }
+            }
+            Kind::Stack { children } => Kind::Stack { children: all(children) },
+            Kind::Switch { on, on_toggle } => Kind::Switch {
+                on,
+                on_toggle: on_toggle.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |b| f(g(b))) as Box<dyn Fn(bool) -> N>
+                }),
+            },
+            Kind::Slider { min, max, step, value, marks, stops, colors, on_change, on_release } => Kind::Slider {
+                min,
+                max,
+                step,
+                value,
+                marks,
+                stops,
+                colors,
+                on_change: on_change.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |v| f(g(v))) as Box<dyn Fn(f32) -> N>
+                }),
+                on_release: one(on_release),
+            },
+            Kind::Field { value, placeholder, secret, autofocus, on_input, on_submit, bare, search } => Kind::Field {
+                value,
+                placeholder,
+                secret,
+                autofocus,
+                on_input: on_input.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |t| f(g(t))) as Box<dyn Fn(String) -> N>
+                }),
+                on_submit: one(on_submit),
+                bare,
+                search,
+            },
+            Kind::Choice { options, selected, placeholder, on_select, least } => Kind::Choice {
+                options,
+                selected,
+                placeholder,
+                least,
+                on_select: on_select.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |i| f(g(i))) as Box<dyn Fn(usize) -> N>
+                }),
+            },
+            Kind::Scroll { child, across } => Kind::Scroll { child: boxed(child), across },
+            Kind::Grid { count, fit, gap, build, after } => {
+                let f2 = f.clone();
+                Kind::Grid {
+                    count,
+                    fit,
+                    gap,
+                    build: std::rc::Rc::new(move |i, w| build(i, w).map_rc(&f2)),
+                    after: after.map(|(i, h, e)| (i, h, boxed(e))),
+                }
+            }
+            Kind::Picture { image, fit, radius, opacity } => Kind::Picture { image, fit, radius, opacity },
+            Kind::Drawing { draw, on_touch, cursor, chooser } => Kind::Drawing {
+                draw,
+                on_touch: on_touch.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |t| g(t).map(|m| f(m))) as OnTouch<N>
+                }),
+                cursor,
+                chooser,
+            },
+            Kind::Web { view } => Kind::Web { view },
+            Kind::Region { region } => Kind::Region { region },
+            Kind::Area { doc, on_change, autofocus } => Kind::Area { doc, on_change: one(on_change), autofocus },
+            Kind::Rich { rich, on_link, on_hover, on_double } => Kind::Rich {
+                rich,
+                on_double: one(on_double),
+                on_link: on_link.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |k| f(g(k))) as OnLink<N>
+                }),
+                on_hover: on_hover.map(|g| {
+                    let f = f.clone();
+                    Box::new(move |k| f(g(k))) as OnLinkHover<N>
+                }),
+            },
+        };
+        Element {
+            kind,
+            width: self.width,
+            height: self.height,
+            max_width: self.max_width,
+            key: self.key,
+            name: self.name,
+            value: self.value,
+            reveal: self.reveal,
+            hover_only: self.hover_only,
+            pointer: self.pointer,
+            on_menu: one(self.on_menu),
+            fade: self.fade,
+            blur: self.blur,
+            over: self.over,
+        }
+    }
+}
+
 impl<M> Element<M> {
     pub(crate) fn new(kind: Kind<M>, width: Length, height: Length) -> Element<M> {
         Element {
@@ -315,7 +579,15 @@ impl<M> Element<M> {
         self
     }
 
+    /// A choice given a fixed width keeps it as its least and sizes itself
+    /// to its longest option past that (within the room it has): a choice
+    /// never shows one of its options cut short.
     pub fn width(mut self, width: Length) -> Self {
+        if let (Kind::Choice { least, .. }, Length::Fixed(w)) = (&mut self.kind, width) {
+            *least = w;
+            self.width = Length::Shrink;
+            return self;
+        }
         self.width = width;
         self
     }
@@ -326,8 +598,8 @@ impl<M> Element<M> {
     }
 
     /// Scrolled into view in the scrolling place it is in when it first
-    /// appears (a list's chosen row, moved with the keys): give the row a
-    /// key so it is a new one each time the choice moves.
+    /// appears, or when the mark moves to it from another (a list's chosen
+    /// row moved with the keys, the thumbnail of the picture shown).
     pub fn keep_in_view(mut self) -> Self {
         self.reveal = true;
         self
@@ -395,17 +667,66 @@ impl<M> Element<M> {
         }
     }
 
-    /// A label's size, in reference units to the em (the theme's otherwise).
+    /// A label's size, or a rich text's, in reference units to the em (the
+    /// theme's otherwise).
     pub fn size(mut self, size: f32) -> Self {
-        if let Some(l) = self.label_mut() {
-            l.size = Some(size);
+        match &mut self.kind {
+            Kind::Label(l) => l.size = Some(size),
+            Kind::Rich { rich, .. } => rich.size = Some(size),
+            _ => {}
+        }
+        self
+    }
+
+    /// A rich text broken into lines only where it has line breaks (a code
+    /// block, scrolled sideways rather than wrapped).
+    pub fn unwrapped(mut self) -> Self {
+        if let Kind::Rich { rich, .. } = &mut self.kind {
+            rich.wrap = false;
+        }
+        self
+    }
+
+    /// A rich text that is a heading of `level` (1 to 6), for the meaning
+    /// tree: its size and weight are its spans' and [`Element::size`]'s.
+    pub fn heading(mut self, level: u8) -> Self {
+        if let Kind::Rich { rich, .. } = &mut self.kind {
+            rich.heading = Some(level.clamp(1, 6));
+        }
+        self
+    }
+
+    /// What a rich text's links send when one is pressed: the number in
+    /// its spans' `link`.
+    pub fn on_link(mut self, f: impl Fn(usize) -> M + 'static) -> Self {
+        if let Kind::Rich { on_link, .. } = &mut self.kind {
+            *on_link = Some(Box::new(f));
+        }
+        self
+    }
+
+    /// What a rich text sends when it is double-clicked (not on a link): a
+    /// preview's paragraph showing where it is in the source.
+    pub fn on_double_click(mut self, message: M) -> Self {
+        if let Kind::Rich { on_double, .. } = &mut self.kind {
+            *on_double = Some(message);
+        }
+        self
+    }
+
+    /// What a rich text sends when the pointer comes over one of its links
+    /// (Some) or leaves it (None): a status line showing where it goes.
+    pub fn on_link_hover(mut self, f: impl Fn(Option<usize>) -> M + 'static) -> Self {
+        if let Kind::Rich { on_hover, .. } = &mut self.kind {
+            *on_hover = Some(Box::new(f));
         }
         self
     }
 
     pub fn weight(mut self, weight: Weight) -> Self {
         if let Some(l) = self.label_mut() {
-            l.weight = weight;
+            // Monospace stays monospace whatever its weight.
+            l.weight = (l.weight & MONO) | (weight & !MONO);
         }
         self
     }
@@ -421,9 +742,6 @@ impl<M> Element<M> {
         self
     }
 
-    /// A field with no ground, shade or border of its own: the program frames
-    /// it, with what belongs inside (Navigate's address field, the zoom and
-    /// the star in the same frame). Its text, caret and selection as any.
     /// A field to search with: a magnifying glass at its start, so it reads
     /// as a place to type what to look for before it has the keyboard (a
     /// plain field with gray words in it read as a label).
@@ -434,6 +752,9 @@ impl<M> Element<M> {
         self
     }
 
+    /// A field with no ground, shade or border of its own: the program frames
+    /// it, with what belongs inside (Navigate's address field, the zoom and
+    /// the star in the same frame). Its text, caret and selection as any.
     pub fn bare(mut self) -> Self {
         if let Kind::Field { bare, .. } = &mut self.kind {
             *bare = true;
@@ -442,6 +763,15 @@ impl<M> Element<M> {
     }
 
     /// A label in the theme's color for text that explains.
+    /// A label in the theme's monospace family, for data read as data: a
+    /// path, a time code, a count, a tag's stored name.
+    pub fn mono(mut self) -> Self {
+        if let Some(l) = self.label_mut() {
+            l.weight |= MONO;
+        }
+        self
+    }
+
     pub fn dim(mut self) -> Self {
         if let Some(l) = self.label_mut() {
             l.dim = true;
@@ -473,6 +803,7 @@ impl<M> Element<M> {
     pub fn align(mut self, align: Align) -> Self {
         match &mut self.kind {
             Kind::Label(l) => l.align = align,
+            Kind::Rich { rich, .. } => rich.align = align,
             Kind::Row { align: a, .. } | Kind::Column { align: a, .. } => *a = align,
             Kind::Panel { align_x, align_y, .. } => (*align_x, *align_y) = (align, align),
             _ => {}
@@ -513,7 +844,11 @@ impl<M> Element<M> {
     }
 
     pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
-        if let Kind::Panel { padding: p, .. } | Kind::Button { padding: p, .. } = &mut self.kind {
+        if let Kind::Panel { padding: p, .. }
+        | Kind::Button { padding: p, .. }
+        | Kind::Row { padding: p, .. }
+        | Kind::Column { padding: p, .. } = &mut self.kind
+        {
             *p = padding.into();
         }
         self
@@ -704,6 +1039,22 @@ pub fn label<M>(text: impl Into<String>) -> Element<M> {
     )
 }
 
+/// Text in runs of different styles, broken into lines at its width as
+/// one: a paragraph with bold and italic words, code and links in it.
+/// `"\n"` in a span breaks the line.
+pub fn rich<M>(spans: Vec<Span>) -> Element<M> {
+    Element::new(
+        Kind::Rich {
+            rich: Rich { spans, size: None, wrap: true, heading: None, align: Align::Start },
+            on_link: None,
+            on_hover: None,
+            on_double: None,
+        },
+        Length::Shrink,
+        Length::Shrink,
+    )
+}
+
 /// A box around one child: a ground, an edge, rounded corners, padding.
 pub fn panel<M>(child: Element<M>) -> Element<M> {
     Element::new(
@@ -773,12 +1124,20 @@ fn toggle<M>(look: ButtonLook, words: String) -> Element<M> {
 
 /// Children side by side.
 pub fn row<M>(children: Vec<Element<M>>) -> Element<M> {
-    Element::new(Kind::Row { children, spacing: 0.0, align: Align::Start, wrap: false }, Length::Shrink, Length::Shrink)
+    Element::new(
+        Kind::Row { children, spacing: 0.0, align: Align::Start, wrap: false, padding: Padding::default() },
+        Length::Shrink,
+        Length::Shrink,
+    )
 }
 
 /// Children one under another.
 pub fn column<M>(children: Vec<Element<M>>) -> Element<M> {
-    Element::new(Kind::Column { children, spacing: 0.0, align: Align::Start }, Length::Shrink, Length::Shrink)
+    Element::new(
+        Kind::Column { children, spacing: 0.0, align: Align::Start, padding: Padding::default() },
+        Length::Shrink,
+        Length::Shrink,
+    )
 }
 
 /// Children over one another, the last in front, each the stack's size.
@@ -852,15 +1211,22 @@ pub fn choice<M>(
 ) -> Element<M> {
     let selected = selected.filter(|i| *i < options.len());
     Element::new(
-        Kind::Choice { options, selected, placeholder: String::new(), on_select: Some(Box::new(on_select)) },
+        Kind::Choice {
+            options,
+            selected,
+            placeholder: String::new(),
+            on_select: Some(Box::new(on_select)),
+            least: 0.0,
+        },
         Length::Shrink,
         Length::Shrink,
     )
 }
 
-/// One child, taller than its place, moved up and down within it.
+/// One child, taller than its place, moved up and down within it
+/// ([`Element::across`]: wider, moved side to side).
 pub fn scroll<M>(child: Element<M>) -> Element<M> {
-    Element::new(Kind::Scroll { child: Box::new(child) }, Length::FILL, Length::FILL)
+    Element::new(Kind::Scroll { child: Box::new(child), across: false }, Length::FILL, Length::FILL)
 }
 
 /// A picture already decoded (decoding is done away from the window's
@@ -901,7 +1267,7 @@ pub fn grid<M>(
 /// any, is told of the pointer and fingers in the place's own coordinates.
 pub fn drawing<M>(draw: impl Fn(&mut Scene, &mut Fonts, Rect, &Theme) + 'static) -> Element<M> {
     Element::new(
-        Kind::Drawing { draw: Box::new(draw), on_touch: None, cursor: None },
+        Kind::Drawing { draw: Box::new(draw), on_touch: None, cursor: None, chooser: None },
         Length::FILL,
         Length::Fixed(100.0),
     )
@@ -914,7 +1280,27 @@ pub fn web_view<M>(view: &crate::web::WebView) -> Element<M> {
     Element::new(Kind::Web { view: view.clone() }, Length::FILL, Length::FILL)
 }
 
+/// A part of the window another program fills (a video's pictures, from the
+/// helper that decodes them), as wide and tall as it may be: `region` is the
+/// program's handle on it (region.rs). The native road only; elsewhere a
+/// line says so.
+pub fn region_view<M>(region: &crate::region::Region) -> Element<M> {
+    Element::new(Kind::Region { region: region.clone() }, Length::FILL, Length::FILL)
+}
+
 impl<M> Element<M> {
+    /// A scrolling place that moves side to side (a strip of thumbnails):
+    /// its child as wide as it needs, the scroll bar along the foot in a
+    /// gutter of its own, and a plain wheel's turn moves it sideways (it has
+    /// no other way to go). As tall as its child and the gutter unless given.
+    pub fn across(mut self) -> Self {
+        if let Kind::Scroll { across, .. } = &mut self.kind {
+            *across = true;
+            self.height = Length::Shrink;
+        }
+        self
+    }
+
     /// A grid with `element`, `height` tall and as wide as the grid, after
     /// the row that holds cell `item` (an album unfolding under its row:
     /// which row that is depends on the width, so the grid works it out);
@@ -938,6 +1324,19 @@ impl<M> Element<M> {
     pub fn on_touch(mut self, f: impl Fn(Touch) -> Option<M> + 'static) -> Self {
         if let Kind::Drawing { on_touch, .. } = &mut self.kind {
             *on_touch = Some(Box::new(f));
+        }
+        self
+    }
+
+    /// A drawing a part of which is chosen (a picture's crop): `over` says,
+    /// for a point in the drawing's own coordinates (as [`Touch`]), what is
+    /// there, and the toolkit gives the pointer's shape: the crosshair
+    /// outside the part, the hand on it, arrows on its edges; while pressed,
+    /// the shape the press began with. The app says what is where, never a
+    /// shape (app-spec APP-28).
+    pub fn part_chooser(mut self, over: impl Fn(f32, f32) -> Over + 'static) -> Self {
+        if let Kind::Drawing { chooser, .. } = &mut self.kind {
+            *chooser = Some(Box::new(over));
         }
         self
     }
@@ -967,5 +1366,35 @@ impl<M> Element<M> {
             _ => {}
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Inner {
+        Go,
+        Typed(String),
+        On(bool),
+    }
+
+    #[test]
+    fn messages_inside_come_out_as_the_other_windows() {
+        let e: Element<Inner> = column(vec![
+            button(label("Go")).on_press(Inner::Go),
+            panel(row(vec![field("", Inner::Typed), switch(false, Inner::On)])).into(),
+        ]);
+        let mapped: Element<String> = e.map(|m| format!("{m:?}"));
+        let Kind::Column { children, .. } = mapped.kind else { panic!("a column still") };
+        let Kind::Button { on_press, .. } = &children[0].kind else { panic!() };
+        assert_eq!(on_press.as_deref(), Some("Go"));
+        let Kind::Panel { child, .. } = &children[1].kind else { panic!() };
+        let Kind::Row { children: inner, .. } = &child.kind else { panic!() };
+        let Kind::Field { on_input: Some(f), .. } = &inner[0].kind else { panic!() };
+        assert_eq!(f("abc".into()), "Typed(\"abc\")");
+        let Kind::Switch { on_toggle: Some(t), .. } = &inner[1].kind else { panic!() };
+        assert_eq!(t(true), "On(true)");
     }
 }

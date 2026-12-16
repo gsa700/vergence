@@ -73,6 +73,32 @@ Review: none needed for the code. Writing our own list of English words is
 not a sensible project; other languages would come the same way, from
 lists under terms like these.
 
+### The WHATWG Encoding Standard's index files (CC BY 4.0), as data
+
+Where: `data/encodings/index-windows-1252.txt` and `index-iso-8859-15.txt`,
+unchanged, made into `crates/vergence-edit/src/encoding/tables.rs` (each
+encoding's characters for bytes 0x80 to 0xFF, 128 a table) by
+`tools/make-text-encodings.py`; the notice in
+`data/encodings/WHATWG-LICENSE.txt`, printed in THIRD-PARTY-NOTICES.md.
+The decoding and encoding, the detection and Edit's questions are ours
+(crates/vergence-edit/src/encoding/mod.rs).
+
+Review: none needed for the code. The tables are the standard's
+definitions; a newer index is the generator run again.
+
+### The CommonMark and GitHub Flavored Markdown specs' examples (CC BY-SA 4.0), as test data
+
+Where: `data/commonmark/spec-0.31.2.json` (CommonMark 0.31.2's 652
+examples) and `gfm-spec-0.29.txt` (the GitHub spec, of which only the 24
+extension examples are read), unchanged; the notice in
+`data/commonmark/LICENSE.txt`. Read only by crates/vergence-markdown's
+tests (tests.rs), to check the reader against the specs; never built into
+a program, so they are not in THIRD-PARTY-NOTICES.md. The reader, its HTML
+writer for the tests and the JSON reading are ours.
+
+Review: none needed. A newer spec is the file replaced and the tests run
+again.
+
 ### The Unicode Character Database (Unicode License v3), as data
 
 Where: `crates/vergence-text/src/unicode/tables.rs` (each code point's
@@ -251,11 +277,24 @@ Navigate's pages, and any program's page (ARCHITECTURE.md, the web
 service). Only the web service `vergence-web` loads it, through our own
 small FFI (crates/vergence-web/src/ffi.rs; no bindings crate), behind a
 WPE platform of our own; no program links it. Not shipped: the system's
-package (wpewebkit on Void). WebKit runs each site's pages in its own
-sandboxed web processes, and the service keeps what it is given (cookies,
-site data) under the person's own data folder. Review: keep; a web engine
-of our own is not planned. Watch: its releases for security fixes (the
-security watcher), and blank pages seen with 2.54.4.
+package (wpewebkit on Void, built with WebKit's sandbox). WebKit runs
+each site's pages in web processes of their own, each in that sandbox:
+bubblewrap gives it a view of the system with almost none of the
+person's files (their home folder is empty there), seccomp filters its
+system calls, and xdg-dbus-proxy lets it reach only the bus names WebKit
+allows. The service keeps what it is given (cookies, site data) under
+the person's own data folder. Review: keep; a web engine of our own is
+not planned. Watch: its releases for security fixes (the security
+watcher).
+
+### bubblewrap (LGPL-2.1-or-later) and xdg-dbus-proxy (GPL-3.0-or-later), run by WebKit
+
+The sandbox around Navigate's web processes (above): WebKit starts each
+web process through bubblewrap (`bwrap`, unprivileged, with user
+namespaces) and its bus connections through xdg-dbus-proxy, the same two
+programs Flatpak uses. Not shipped: the system's packages, which the
+core depends on, so no page runs outside the sandbox. Review: keep;
+a sandbox of our own is not planned while WebKit brings its own.
 
 It brings **PDF.js** (Mozilla's PDF viewer, Apache-2.0, the one Firefox
 uses) inside the library: a PDF opened in Navigate is shown by it, as a
@@ -263,6 +302,22 @@ page in WebKit's sandbox (WebKit's `PDFJSViewerEnabled` setting, on by
 default; Navigate leaves it as it is). Our own PDF reader (vergence-pdf:
 Reader, FileView's preview) does not use it. Review: keep;
 a later "Open in Reader" could hand a PDF to our own reader.
+
+### libpipewire (MIT), loaded from the system at run time
+
+Screen sharing for other programs: the desktop portal's ScreenCast hands
+a program a PipeWire video node, which is what browsers in calls and OBS
+read. Only the helper `vergence-screencast` (libexec) loads it, by dlopen
+through our own small FFI (crates/vergence-screencast/src/bin/
+vergence-screencast/pw.rs: fourteen functions; the stream's format,
+written in SPA pods, is built by our own code in src/pod.rs, since the
+library builds them with C macros). Nothing links it; the server never
+loads it. Not shipped: PipeWire's own package, already on any machine
+where a program wants to share the screen (the program reads the stream
+through it). The helper is confined as the playing helper is. Review:
+keep; our own PipeWire client (its socket protocol, pods and buffer
+passing) was weighed and set aside as the most work for a protocol that
+changes.
 
 ### ab_glyph, owned_ttf_parser, ab_glyph_rasterizer (Apache-2.0)
 

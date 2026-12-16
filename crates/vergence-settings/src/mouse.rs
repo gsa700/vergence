@@ -126,6 +126,17 @@ impl App {
                 .name("Natural scrolling (mouse)"),
             ),
             setting(
+                "Click in a scroll bar to",
+                "Where the bar's thumb isn't, in every app: move there at once, or move one page that way.",
+                choice(
+                    vec!["Jump to the spot clicked".into(), "Move one page".into()],
+                    Some((self.pointer_word("mouse", "scroll-bar-click") == "page") as usize),
+                    Message::BarClick,
+                )
+                .width(Length::Fixed(220.0))
+                .name("Click in a scroll bar to"),
+            ),
+            setting(
                 "Primary button",
                 "Right, for the left hand.",
                 choice(
@@ -222,6 +233,14 @@ impl App {
                     Message::PointerFlag("touchpad", "disable-while-typing", on)
                 })
                 .name("Off while typing"),
+            ),
+            setting(
+                "Swipes for the desktop",
+                "Three fingers up for the Overview, sideways to switch windows; four down for the desktop.",
+                switch(self.pointer_flag("touchpad", "desktop-swipes", true), |on| {
+                    Message::PointerFlag("touchpad", "desktop-swipes", on)
+                })
+                .name("Swipes for the desktop"),
             ),
         ];
         let mut items = vec![self.group(None, pad)];
@@ -334,6 +353,9 @@ impl App {
             }),
             Message::PrimaryButton(i) => self.save_table("mouse", |t| {
                 t.insert("left-handed".into(), (i == 1).into());
+            }),
+            Message::BarClick(i) => self.save_table("mouse", |t| {
+                t.insert("scroll-bar-click".into(), if i == 1 { "page" } else { "jump" }.into());
             }),
             Message::PadScroll(i) => self.save_table("touchpad", |t| {
                 t.insert("scroll".into(), if i == 1 { "edge" } else { "two-finger" }.into());

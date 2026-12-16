@@ -98,11 +98,22 @@ pub fn socket_is_live(path: &std::path::Path) -> bool {
     UnixStream::connect(path).is_ok()
 }
 
+/// The session's name: the first number whose bus no running server holds
+/// (as Wayland numbers its sockets), so a session nested in another, or a
+/// test session beside one, names its sockets apart.
+pub fn free_session_name(runtime: &std::path::Path) -> String {
+    (1..)
+        .map(|n: u32| n.to_string())
+        .find(|n| !socket_is_live(&vergence_protocol::bus_socket_for(runtime, n)))
+        .unwrap_or_default()
+}
+
 pub fn listen(state: &mut Server) {
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
         return tracing::warn!("bus: no XDG_RUNTIME_DIR");
     };
-    let path = vergence_protocol::bus_socket_for(&runtime, &state.socket_name.to_string_lossy());
+    state.session_name = free_session_name(&runtime);
+    let path = vergence_protocol::bus_socket_for(&runtime, &state.session_name);
     if socket_is_live(&path) {
         return tracing::warn!("bus: {} belongs to a running server; no bus here", path.display());
     }
@@ -473,6 +484,10 @@ impl Server {
                         let m = self.bus_drives();
                         self.bus_send(id, m);
                     }
+                    Topic::Holds => {
+                        let m = self.bus_holds();
+                        self.bus_send(id, m);
+                    }
                 }
             }
             ClientMsg::Unsubscribe { serial, topic } => {
@@ -620,6 +635,12 @@ impl Server {
         self.bus.recorder.as_mut()
     }
 
+    /// Whether bus client `id` speaks bus version `v` (0, a version not
+    /// agreed yet, speaks none newer than the oldest taken).
+    pub(crate) fn client_speaks(&self, id: u32, v: u32) -> bool {
+        self.bus.clients.get(&id).is_some_and(|c| c.version >= v)
+    }
+
     pub(crate) fn bus_send(&mut self, id: u32, m: ServerMsg) {
         // Nothing newer than the version agreed with the client (bus version 59).
         if let Some(c) = self.bus.clients.get(&id)
@@ -627,6 +648,13 @@ impl Server {
             && m.since() > c.version
         {
             return tracing::debug!("bus: not sent to client {id} (bus version {}): {m:?}", c.version);
+        }
+        // A window's input, counted and timed (latency.rs).
+        if let ServerMsg::Window(ev) = &m
+            && ev.input_window().is_some()
+        {
+            let app = self.bus_app_id(id);
+            self.latency.sent(id, ev, || app);
         }
         let (bytes, raw) = match m.encode_with_fds() {
             Ok(b) => b,
@@ -780,6 +808,8 @@ impl Server {
         }
         // Its native windows go with it (native.rs), and its tiles (tiles.rs).
         self.native_forget(id);
+        self.holds_changed();
+        self.latency.client_gone(id);
         self.tiles_forget(id);
         self.agents_forget(id);
     }

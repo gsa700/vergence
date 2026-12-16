@@ -248,6 +248,17 @@ impl Server {
         self.menu.is_some()
     }
 
+    /// Is the open menu one of `w`'s bar's (its window menu, a tab's menu or
+    /// its list of tabs)? A bar its program hid shows while it is.
+    pub fn menu_of(&self, w: &crate::win::Win) -> bool {
+        self.menu.as_ref().is_some_and(|m| {
+            m.entries.iter().any(|e| match e {
+                Entry::Tab(of, ..) | Entry::TabsFrom(of, ..) | Entry::Layout(of, ..) => of == w,
+                _ => false,
+            })
+        })
+    }
+
     /// Is `pos` on the open menu (dispatch.rs: a press elsewhere closes it)?
     pub fn menu_contains(&self, pos: Point<f64, Logical>) -> bool {
         self.menu.as_ref().is_some_and(|m| m.rect().to_f64().contains(pos))
@@ -328,16 +339,28 @@ impl Server {
     /// A tab's menu (bar milestone 1), below the tab: Close, Close the others
     /// and Move to a new window (with more than one tab), then the program's own.
     pub fn open_tab_menu(&mut self, w: &crate::win::Win, tab: u32, slot: Rectangle<i32, Logical>) {
-        let Some(vergence_protocol::window::Bar::Tabs { tabs, menu, .. }) = w.native().and_then(|n| n.bar()) else {
-            return;
-        };
-        let mut entries = vec![Entry::Tab(w.clone(), tab, TabAct::Close, "Close".into())];
+        let Some(bar) = w.native().and_then(|n| n.bar()) else { return };
+        let Some(vergence_protocol::window::TabRow { tabs, menu, .. }) = bar.tab_row() else { return };
+        // A tab that cannot be closed (a row of fixed views) offers no Close,
+        // and Close the others only where another can be.
+        let closable = tabs.iter().find(|t| t.id == tab).is_none_or(|t| t.closable);
+        let mut entries = Vec::new();
+        if closable {
+            entries.push(Entry::Tab(w.clone(), tab, TabAct::Close, "Close".into()));
+        }
         if tabs.len() > 1 {
-            entries.push(Entry::Tab(w.clone(), tab, TabAct::CloseOthers, "Close the others".into()));
+            if tabs.iter().any(|t| t.id != tab && t.closable) {
+                entries.push(Entry::Tab(w.clone(), tab, TabAct::CloseOthers, "Close the others".into()));
+            }
             entries.push(Entry::Tab(w.clone(), tab, TabAct::NewWindow, "Move to a new window".into()));
         }
+        if entries.is_empty() && menu.is_empty() {
+            return;
+        }
         if !menu.is_empty() {
-            entries.push(Entry::Separator);
+            if !entries.is_empty() {
+                entries.push(Entry::Separator);
+            }
             entries.extend(
                 menu.iter()
                     .map(|m| Entry::Tab(w.clone(), tab, TabAct::Program(m.id), m.label.chars().take(60).collect())),
@@ -351,9 +374,8 @@ impl Server {
     /// as the screen holds below it, around the front tab (or from `from`),
     /// a first and last line paging to the rest.
     pub fn open_tab_list(&mut self, w: &crate::win::Win, slot: Rectangle<i32, Logical>, from: Option<usize>) {
-        let Some(vergence_protocol::window::Bar::Tabs { tabs, front, .. }) = w.native().and_then(|n| n.bar()) else {
-            return;
-        };
+        let Some(bar) = w.native().and_then(|n| n.bar()) else { return };
+        let Some(vergence_protocol::window::TabRow { tabs, front, .. }) = bar.tab_row() else { return };
         let middle: Point<i32, Logical> = (slot.loc.x + slot.size.w / 2, slot.loc.y + slot.size.h / 2).into();
         let bottom = self
             .space

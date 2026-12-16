@@ -42,7 +42,7 @@ for a in range(300):
             ("TRACKNUMBER", n)]))
 PY
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     mkdir -p "$home/.config/vergence/albumwall"
     printf '# AlbumWall for Vergence: its libraries\ncurrent\t0\nfolder\tScroll\t%s\n' "$music" \

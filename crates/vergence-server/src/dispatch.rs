@@ -489,6 +489,25 @@ impl Server {
         self.apply(out, pos, time, &Came::Axis { frame, source, dx, dy, v120x, v120y });
     }
 
+    /// A mouse wheel turned `dy` notches down (negative: up) and `dx` right,
+    /// as a real wheel's notches arrive (input.rs: libinput's 15 a notch and
+    /// its v120's 120, through the same scroll factor): `vctl wheel`, for
+    /// the suite to scroll as a person does (perception milestone 1).
+    pub fn wheel_notches(&mut self, dx: f64, dy: f64) {
+        use smithay::backend::input::{Axis, AxisSource};
+        let k = self.scroll_factor(AxisSource::Wheel);
+        let (ax, ay) = (dx * 15.0 * k, dy * 15.0 * k);
+        let (vx, vy) = ((dx * 120.0 * k) as i32, (dy * 120.0 * k) as i32);
+        let mut frame = AxisFrame::new(InputTime::now()).source(AxisSource::Wheel);
+        if ax != 0.0 {
+            frame = frame.value(Axis::Horizontal, ax).v120(Axis::Horizontal, vx);
+        }
+        if ay != 0.0 {
+            frame = frame.value(Axis::Vertical, ay).v120(Axis::Vertical, vy);
+        }
+        self.pointer_axis(frame, 0, ax, ay, vx, vy, InputTime::now());
+    }
+
     /// A program asked to be moved (`edges` None) or resized with the press
     /// it was given: granted by the seat only while a button is held on it.
     pub fn grab_request(&mut self, window: &Win, edges: Option<ResizeEdge>) -> bool {
@@ -610,7 +629,12 @@ impl Server {
                 }
                 Out::Maximize(id) => {
                     if let Some(w) = self.input.wins.get(&id).cloned() {
-                        self.toggle_maximize(&w);
+                        // In Maximize's place in the whole screen: Leave whole screen.
+                        if self.leaves_whole_screen(&w) {
+                            self.leave_whole_screen_told(&w);
+                        } else {
+                            self.toggle_maximize(&w);
+                        }
                     }
                 }
                 Out::Close(id) => {
@@ -820,8 +844,11 @@ impl Server {
                     self.open_tab_menu(&w, tab, slot);
                 }
             }
+            // A middle click closes a tab, one that can be closed.
             Target::Server(Part::Tab(id, i)) if pressed && button == vergence_seat::BTN_MIDDLE => {
-                self.tab_event(id, i, |window, tab| WinEvent::TabClose { window, tab })
+                if self.input.wins.get(&id).is_some_and(|w| crate::decor::tab_closable(w, i as usize)) {
+                    self.tab_event(id, i, |window, tab| WinEvent::TabClose { window, tab })
+                }
             }
             Target::Server(Part::CloseTab(id, i)) if pressed && button == vergence_seat::BTN_LEFT => {
                 self.tab_event(id, i, |window, tab| WinEvent::TabClose { window, tab })
@@ -1007,7 +1034,7 @@ impl Server {
                 && let Some((bar, layout)) = on_bar.as_ref()
             {
                 let x = (pos.x - bar.loc.x as f64) as f32;
-                return Ok((w.clone(), m.id, layout.tabs.iter().filter(|r| r.x + r.w / 2.0 < x).count() as u32));
+                return Ok((w.clone(), m.id, layout.joins_at(x) as u32));
             }
             // Any other window over the spot (its bar or its content) hides what is below.
             if on_bar.is_some() || self.space.element_geometry(w).is_some_and(|g| g.contains(at)) {
@@ -1117,6 +1144,10 @@ impl Server {
     }
 
     fn begin_move(&mut self, window: Win, pos: Point<f64, Logical>, time: InputTime) {
+        // A whole-screen window's bar (kept over it) does not move it.
+        if self.fullscreen.contains_key(&window) {
+            return;
+        }
         self.smithay_let_go(pos, time);
         let Some(loc) = self.space.element_location(&window) else { return };
         let unmaximize_on_drag = self.restore.contains_key(&window) || self.snap.snapped.contains_key(&window);

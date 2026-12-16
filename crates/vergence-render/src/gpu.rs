@@ -382,6 +382,9 @@ pub struct Gpu {
     blank: u32,
     /// Glyph coverage by the ink (textlook.rs `curves`), on texture unit 2.
     curves: u32,
+    /// The gamma and contrast `curves` was made with: the text weight
+    /// changed, and it is made again before the next frame's text.
+    curves_look: (f32, f32),
     /// The pictures of the last frame, each as a texture, by where its
     /// pixels are. Held (so the address cannot be another picture's) until
     /// a frame goes by without it: a program that shows the same picture
@@ -537,6 +540,7 @@ impl Gpu {
                 target: None,
                 blank,
                 curves,
+                curves_look: (gamma, contrast),
                 pictures: HashMap::default(),
             })
         }
@@ -1147,6 +1151,22 @@ impl Gpu {
             (gl.glBindTexture)(gl::GL_TEXTURE_2D, self.atlas.texture);
             (gl.glActiveTexture)(gl::GL_TEXTURE0 + 2);
             (gl.glBindTexture)(gl::GL_TEXTURE_2D, self.curves);
+            let look = crate::textlook::look();
+            if look != self.curves_look {
+                self.curves_look = look;
+                // Rows of 256 bytes: aligned as GL unpacks by default.
+                (gl.glTexSubImage2D)(
+                    gl::GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    256,
+                    256,
+                    gl::GL_RED,
+                    gl::GL_UNSIGNED_BYTE,
+                    crate::textlook::curves(look.0, look.1).as_ptr() as *const c_void,
+                );
+            }
             (gl.glActiveTexture)(gl::GL_TEXTURE0 + 3);
             (gl.glBindTexture)(gl::GL_TEXTURE_2D, self.color_atlas.texture);
             (gl.glActiveTexture)(gl::GL_TEXTURE1);
@@ -1428,7 +1448,7 @@ impl Gpu {
                             let known = match memo[slot] {
                                 Some((k, known)) if k == key => known,
                                 _ => {
-                                    let known = match fonts.raster(face, cell.glyph, size * scale, sub) {
+                                    let known = match fonts.raster_at(face, cell.glyph, size * scale, scale, sub) {
                                         Some(bitmap) => {
                                             let color = bitmap.color.is_some();
                                             let atlas = if color { &mut self.color_atlas } else { &mut self.atlas };

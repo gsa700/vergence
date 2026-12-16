@@ -79,7 +79,7 @@ print(len(tracks))
 PY
     cp -a "$music" "$OUT/music-before"
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.local/state/vergence/marginal"
     vctl spawn "$TARGET/vergence-marginal $music" >/dev/null
     i=0; while ! vctl windows | grep -q '"vergence-marginal"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done

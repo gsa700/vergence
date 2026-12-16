@@ -4,11 +4,11 @@
 # set, older pages go; cleared from a time on, named trails kept whole or
 # not, every program told. Skipped where WebKit is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     web=$home/.local/share/vergence/web
     settings=$home/.config/vergence/protection
     page=$ROOT/tools/display-suite/web/page.html
@@ -75,6 +75,6 @@ EOF
     ask "close"
     exec 9>&-
     # The service writes its trails as it ends: gone first, then the file.
-    i=0; while pgrep -f "$TARGET/vergence-web\$" >/dev/null && [ $i -lt 60 ]; do sleep 0.1; i=$((i + 1)); done
+    i=0; while spgrep -f "$TARGET/vergence-web\$" >/dev/null && [ $i -lt 60 ]; do sleep 0.1; i=$((i + 1)); done
     rm -f "$fifo" "$web/trails"
 }

@@ -56,33 +56,6 @@ own machines have them:
   `cargo build --release` takes about ten minutes; the Pi's own
   Chromium is the web browser there (install.sh leaves Navigate out where no
   usable WebKit is found).
-- **Void, the clock:** a fresh install's chrony uses the public pool and
-  never hears of the network's own time servers: Void's dhcpcd does not
-  ask for them (option 42) and ships no hook that tells chrony. Best: take
-  them from the router, with the stock pool as the fallback.
-  1. In `/etc/dhcpcd.conf`, uncomment `option ntp_servers`.
-  2. `/etc/dhcpcd.exit-hook` (root's, 0644) hands them to chrony:
-
-         case "$reason" in
-         BOUND|RENEW|REBIND|REBOOT|INFORM)
-             if [ -n "$new_ntp_servers" ]; then
-                 mkdir -p /run/chrony-dhcp
-                 for s in $new_ntp_servers; do echo "server $s iburst"; done > "/run/chrony-dhcp/$interface.sources"
-                 chronyc reload sources >/dev/null 2>&1
-             fi ;;
-         EXPIRE|FAIL|RELEASE|STOP|NOCARRIER)
-             rm -f "/run/chrony-dhcp/$interface.sources"
-             chronyc reload sources >/dev/null 2>&1 ;;
-         esac
-
-  3. In `/etc/chrony.conf`, above the stock `pool pool.ntp.org iburst`
-     line (kept: the fallback when the network names no server), add
-     `sourcedir /run/chrony-dhcp`.
-  4. `sv restart dhcpcd; sv restart chronyd`; `chronyc sources` then lists
-     the router's servers, one of them chosen (`^*`), the pool beside them.
-
-  Where the router hands out no time servers, the stock config (the pool)
-  is what runs, unchanged.
 
     cargo build --release
     cargo test --workspace
@@ -158,8 +131,22 @@ which sound needs (`50-vergence-realtime.rules` beside it).
 ## Test
 
 - `cargo test --workspace`: unit tests, geometry tests at every clean scale
-  (crates/vergence-server/src/geometry_tests.rs), and fuzz tests of the
-  protocols (`FUZZ_ITERS=<n>` for a long run).
+  (crates/vergence-server/src/geometry_tests.rs), and fuzz tests of
+  everything read from outside: the protocols, pictures, sound files,
+  archives, tunnel files (`FUZZ_ITERS=<n>` for a long run). New fuzz tests
+  use the test-only crate vergence-fuzz (its generator, its mutators, and
+  `trying()` before each input).
+- **The machine going wrong under an app**: `sh tools/fault-place.sh DIR --
+  command` runs a command (a headless session and its app, a scenario) where
+  DIR/full is a full disk, DIR/readonly read-only and DIR/gone a drive that
+  can be pulled, without root; crates/vergence-faults, loaded with
+  LD_PRELOAD, adds read errors, hung mounts and slow disks by path. An app
+  under them keeps answering, says what failed in words, and loses nothing.
+- **The fuzz tests' long run**, `sh tools/fuzz-long.sh`: every fuzz test in
+  release with millions of tries, before each release (overnight on a dev
+  box). A crate that fails is run again keeping its inputs, so the one it
+  ended on is on disk; it goes into the crate's test data with a test that
+  replays it.
 - `cargo fmt --all -- --check` and `cargo clippy --workspace`: the tree is
   formatted with rustfmt (rustfmt.toml: width 120); new code adds no clippy
   warnings.
@@ -225,7 +212,9 @@ draws spend their time, for changes that should make drawing cheaper.
 - **No compatibility layers.** Vergence runs natively; no emulation of one
   system on another and no shims for other desktops' internals.
 - **X11 programs are off by default** (desktop.toml `[x11] enabled = true`
-  starts Xwayland).
+  starts Xwayland). **Our own programs never need Wayland**: they find the
+  session by `VERGENCE_BUS`; the Wayland layer (`[wayland] enabled`) is for
+  other desktops' programs, and the display suite runs with it off.
 - **Comments explain why**, in plain present-tense American English: the
   rule and its reason, standing on their own. They say why, not who decided
   or when (git keeps that); a piece of work may be named by its milestone

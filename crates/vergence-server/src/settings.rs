@@ -49,7 +49,7 @@ use crate::Server;
 pub const APPEARANCE: &str = "org.freedesktop.appearance";
 /// The desktop's own look (look milestone 1): frost u (0 clear, 1 standard,
 /// 2 heavy), front-tab u (0 the page's color, 1 frosted),
-/// reduce-transparency b. Only the server and our own tools read these.
+/// reduce-transparency b, scroll-bar-click u (0 jump, 1 a page). Only the server and our own tools read these.
 pub const LOOK: &str = "org.vergence.look";
 pub const INTERFACE: &str = "org.gnome.desktop.interface";
 pub const KEYBOARD: &str = "org.gnome.desktop.peripherals.keyboard";
@@ -77,6 +77,13 @@ fn stamps() -> Vec<Option<SystemTime>> {
         .iter()
         .map(|n| config(n).and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok()))
         .collect()
+}
+
+/// The desktop's text weight from desktop.toml (vergence_text::weight),
+/// for all the server draws; true if it changed.
+fn text_weight_reload() -> bool {
+    let text = config("desktop.toml").and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    vergence_text::weight::set_from_desktop(&text)
 }
 
 /// "#rrggbb" -> channels 0..1.
@@ -216,6 +223,11 @@ pub fn build(desktop: Option<&str>, xsettings: Option<&str>, cursor_points: u32)
             mouse.get("double-click").and_then(|v| v.as_integer()).map_or(400, |v| v.clamp(100, 2000) as i32),
         ),
     );
+    // What a press on a scroll bar's track does, for the bars the server
+    // draws itself (the app menu): 1 a page toward it, 0 the thumb jumps
+    // there (the toolkit reads the same line: vergence_widgets::scrollbar).
+    let page = mouse.get("scroll-bar-click").and_then(|v| v.as_str()) == Some("page");
+    put(LOOK, "scroll-bar-click", SettingValue::U32(page as u32));
     put(TOUCHPAD, "speed", SettingValue::F64(speed(&pad)));
     put(TOUCHPAD, "tap-to-click", SettingValue::Bool(flag(&pad, "tap-to-click", true)));
     put(TOUCHPAD, "tap-and-drag", SettingValue::Bool(flag(&pad, "tap-and-drag", true)));
@@ -224,6 +236,9 @@ pub fn build(desktop: Option<&str>, xsettings: Option<&str>, cursor_points: u32)
     put(TOUCHPAD, "two-finger-scrolling-enabled", SettingValue::Bool(!edge));
     put(TOUCHPAD, "edge-scrolling-enabled", SettingValue::Bool(edge));
     put(TOUCHPAD, "disable-while-typing", SettingValue::Bool(flag(&pad, "disable-while-typing", true)));
+    // The desktop's own swipes (gestures.rs): three fingers for the Overview
+    // and switching windows, four for the desktop. Vergence's own name.
+    put(TOUCHPAD, "desktop-swipes", SettingValue::Bool(flag(&pad, "desktop-swipes", true)));
     put(
         TOUCHPAD,
         "click-method",
@@ -383,6 +398,7 @@ impl Server {
     pub fn start_settings(&mut self) {
         self.settings.current = load();
         self.settings.stamps = stamps();
+        text_weight_reload();
         self.apply_key_repeat();
         let res =
             self.loop_handle.insert_marked(Timer::from_duration(std::time::Duration::from_secs(1)), |_, _, state| {
@@ -407,6 +423,10 @@ impl Server {
                     state.tiles_reload();
                     // Snapping's choices (snap.rs).
                     state.snap_reload();
+                    // The text weight: of what the server draws, programs' text included.
+                    if text_weight_reload() {
+                        state.redraw_all();
+                    }
                     // Title bar styles of apps not ours (decor.rs).
                     let bars = crate::decor::app_bars();
                     if bars != state.app_bars {
@@ -522,6 +542,7 @@ mod tests {
         assert_eq!(get(&m, MOUSE, "left-handed"), Some(SettingValue::Bool(true)));
         assert_eq!(get(&m, MOUSE, "scroll-lines"), Some(SettingValue::U32(7)));
         assert_eq!(get(&m, MOUSE, "double-click"), Some(SettingValue::I32(600)));
+        assert_eq!(get(&m, LOOK, "scroll-bar-click"), Some(SettingValue::U32(0)), "jump, unless chosen");
         assert_eq!(get(&m, TOUCHPAD, "edge-scrolling-enabled"), Some(SettingValue::Bool(true)));
         assert_eq!(get(&m, TOUCHPAD, "two-finger-scrolling-enabled"), Some(SettingValue::Bool(false)));
         assert_eq!(get(&m, TOUCHPAD, "click-method"), Some(SettingValue::Str("fingers".into())));

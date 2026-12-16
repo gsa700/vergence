@@ -39,7 +39,7 @@ use vergence_protocol::{
     bus::{ClientMsg, OutputInfo, ServerMsg, Topic},
     sock,
     web::{self, Keep, ListStatus, ProtectionState, Remembered, Security, WebEvent, WebRequest},
-    window::{WinEvent, WinRequest},
+    window::{GestureKind, WinEvent, WinRequest},
     wire::FrameReader,
 };
 use vergence_web::{
@@ -60,6 +60,8 @@ use vergence_web::{
 /// How long after a site's last page goes before its data is forgotten, when
 /// it is forgotten on close (a reload or a quick return keeps it).
 const FORGET_GRACE: Duration = Duration::from_secs(15);
+/// How many of the toolbar's sites are looked up when the service starts.
+const MAX_PREFETCH: usize = 20;
 
 /// A program connected to the service.
 struct Program {
@@ -84,6 +86,8 @@ struct Told {
     site: Option<SiteTold>,
     /// Whether the page plays sound, and whether the view is muted.
     playing: Option<(bool, bool)>,
+    /// Whether it plays a video that is watched, and sound that is heard.
+    media: (bool, bool),
 }
 
 /// The site shown, whether Protection applies to it, what is kept of its
@@ -122,6 +126,9 @@ struct View {
     /// they were for; and whether that was done again once the page loaded.
     blocked_urls: Vec<String>,
     collapsed_at_load: bool,
+    /// What the page's frames play (each frame's mark): a video that is
+    /// watched, sound that is heard.
+    media: std::collections::HashMap<String, (bool, bool)>,
     /// The page-color script run since its page loaded (color.rs: once a load).
     colored_at_load: bool,
     /// Its site's own theme-color may be its page's color (SiteColor; yes
@@ -166,6 +173,9 @@ struct Guard {
     /// A fingerprint of the scriptlet groups last handed over (handed again
     /// only when they change).
     scripts_from: u64,
+    /// The text of the element hiding for named sites in place (as
+    /// vergence_filter::styles::to_text writes it): made again only when it changes.
+    styles_from: String,
     /// A refresh is running (on its thread, or WebKit compiling).
     busy: bool,
     /// Another was asked for meanwhile (forced, if any asked so).
@@ -328,7 +338,7 @@ fn fit(e: WebEvent) -> WebEvent {
         WebEvent::NewViewRequested { view, uri, user, behind } => {
             WebEvent::NewViewRequested { view, uri: cut(&uri, 8192), user, behind }
         }
-        WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title } => {
+        WebEvent::ContextMenu { view, x, y, link, image, media, editable, selection, frame, frame_title, selected } => {
             WebEvent::ContextMenu {
                 view,
                 x,
@@ -340,6 +350,7 @@ fn fit(e: WebEvent) -> WebEvent {
                 selection,
                 frame: cut(&frame, 8192),
                 frame_title: cut(&frame_title, 300),
+                selected: cut(&selected, web::SELECTED_MAX),
             }
         }
         WebEvent::ScriptDialog { view, ask, kind, message, text } => {
@@ -522,6 +533,7 @@ impl Service {
                     blocked: 0,
                     blocked_urls: Vec::new(),
                     collapsed_at_load: false,
+                    media: Default::default(),
                     colored_at_load: false,
                     site_color: true,
                     theme_told: false,
@@ -1783,6 +1795,23 @@ impl Service {
     fn scriptlets_policy(&self) {
         let s = &self.guard.settings;
         vergence_web::scriptlets::set_policy(s.on, s.sites_off.iter().cloned().collect());
+        self.table_policy();
+    }
+
+    /// Where the address table is used, told the page processes (again
+    /// after a refresh: they look at the table file anew).
+    fn table_policy(&self) {
+        if let Some(table) = self.platform.table() {
+            self.platform.set_protection_policy(&protection::table_policy(table, &self.guard.settings));
+        }
+    }
+
+    /// The kept table where the page processes read it, then the policy.
+    fn publish_table(&self) {
+        if let (Some(paths), Some(table)) = (&self.guard.paths, self.platform.table()) {
+            protection::publish_table(paths, table);
+        }
+        self.table_policy();
     }
 
     /// Protection's filters put in or taken out of a view's manager, as its
@@ -1900,6 +1929,15 @@ impl Service {
             vergence_web::scriptlets::set_groups(r.scriptlets);
             s.guard.scripts_from = from;
         }
+        // The element hiding for named sites, likewise.
+        let text = vergence_filter::styles::to_text(&r.styles);
+        if text != s.guard.styles_from {
+            if let Some(paths) = &s.guard.paths {
+                let _ = protection::write_whole(&paths.lists.join("styles"), text.as_bytes());
+            }
+            vergence_web::scriptlets::set_styles(r.styles);
+            s.guard.styles_from = text;
+        }
         if r.unchanged && !s.guard.filters.is_empty() {
             s.finish_refresh(None);
             return;
@@ -1954,6 +1992,7 @@ impl Service {
 
     /// The refresh is over: new filters (if any) in every view, told.
     fn finish_refresh(&mut self, made: Option<Vec<Rc<Filter>>>) {
+        self.publish_table();
         if let Some(m) = made {
             self.guard.filters = m;
             for v in self.views.values_mut() {
@@ -2082,6 +2121,13 @@ impl Service {
                     _ => {}
                 }
                 let Some(v) = self.views.get_mut(&window) else { return };
+                // A pinch on the page: WebKit takes none from us, so its
+                // program has it, to zoom the page with.
+                if let WinEvent::Gesture { kind: GestureKind::Pinch, phase, x, y, scale, .. } = ev {
+                    let (program, view) = (v.program, v.number);
+                    self.send(program, &WebEvent::Pinch { view, x, y, scale, phase });
+                    return;
+                }
                 // The page has the keyboard: its program's own fields let go.
                 let keys_in = matches!(ev, WinEvent::KeyboardEnter { .. }).then_some((v.program, v.number));
                 if !handle_event(&self.server, window, &mut v.web, ev) {
@@ -2308,6 +2354,7 @@ impl Service {
                 | Change::Blocked(id, _)
                 | Change::Fullscreen(id, _)
                 | Change::MediaUnsupported(id, ..)
+                | Change::Media(id, ..)
                 | Change::NoHistory(id, _)
                 | Change::WatchText(id, _)
                 | Change::PageColor(id, _)
@@ -2394,6 +2441,10 @@ impl Service {
                     // read (no frame to look at). A look again is the frame
                     // alone.
                     use vergence_web::color;
+                    // The early look (the page's own watcher, scriptlets.rs)
+                    // always reads the theme-color: left out where the
+                    // program asked for what is in view alone.
+                    let text = if v.site_color { text } else { color::without_theme(&text) };
                     let again = color::again(&text);
                     // A site's theme-color shown stays: a look again (a
                     // listener a look without it left) does not replace it.
@@ -2426,6 +2477,19 @@ impl Service {
                 Change::MediaUnsupported(_, kind, src, playable) => {
                     out.push((program, WebEvent::MediaUnsupported { view, src, kind, playable }))
                 }
+                Change::Media(_, frame, video, sound) => {
+                    // Bounded: a page that makes frames without end holds no more.
+                    if !(video || sound) {
+                        v.media.remove(&frame);
+                    } else if v.media.len() < 64 || v.media.contains_key(&frame) {
+                        v.media.insert(frame, (video, sound));
+                    }
+                    let now = (v.media.values().any(|m| m.0), v.media.values().any(|m| m.1));
+                    if now != v.told.media {
+                        v.told.media = now;
+                        out.push((program, WebEvent::Media { view, video: now.0, sound: now.1 }));
+                    }
+                }
                 // The frame kept is the last page's until this one draws.
                 Change::Committed(id) => {
                     {
@@ -2454,6 +2518,12 @@ impl Service {
                 }
                 Change::Painted(_) => out.push((program, WebEvent::Painted { view })),
                 Change::LoadStarted(_) => {
+                    // A new page: what the last one played is gone with it.
+                    v.media.clear();
+                    if v.told.media != (false, false) {
+                        v.told.media = (false, false);
+                        out.push((program, WebEvent::Media { view, video: false, sound: false }));
+                    }
                     v.mixed = false;
                     v.blocked_urls.clear();
                     v.collapsed_at_load = false;
@@ -2479,6 +2549,15 @@ impl Service {
                     }
                 }
                 Change::Hover(_, uri) => {
+                    // Where Protection is off, a hovered link's site is looked
+                    // up ahead of the click (where it is on, nothing a page
+                    // shows reaches the resolver unasked).
+                    if uri != v.told.hover && !uri.is_empty() && (!self.guard.settings.on || v.manager.is_none()) {
+                        let host = vergence_web::protection::host_of(&uri);
+                        if !host.is_empty() {
+                            vergence_web::prefetch_dns(&host);
+                        }
+                    }
                     if uri != v.told.hover {
                         out.push((program, WebEvent::HoveredLink { view, uri: uri.clone() }));
                         v.told.hover = uri;
@@ -2555,6 +2634,7 @@ impl Service {
                             selection: hit.selection,
                             frame: hit.frame,
                             frame_title: hit.frame_title,
+                            selected: hit.selected,
                         },
                     ));
                 }
@@ -2654,7 +2734,8 @@ fn window_of_event(ev: &WinEvent) -> Option<u32> {
         | WinEvent::PointerAxis { window, .. }
         | WinEvent::KeyboardEnter { window, .. }
         | WinEvent::KeyboardLeave { window, .. }
-        | WinEvent::Key { window, .. } => *window,
+        | WinEvent::Key { window, .. }
+        | WinEvent::Gesture { window, .. } => *window,
         _ => return None,
     })
 }
@@ -2820,6 +2901,35 @@ fn fail(e: String) -> ! {
 
 /// A fingerprint of the scriptlet groups (FNV-1a over their sites and calls):
 /// whether they changed, not a guard against anyone.
+/// This program's file as it was at start, to tell when an install puts
+/// another in its place.
+struct OwnFile {
+    path: Option<std::path::PathBuf>,
+    id: Option<(u64, u64, i64)>,
+}
+
+impl OwnFile {
+    fn now() -> OwnFile {
+        let path = std::env::current_exe().ok();
+        let id = path.as_deref().and_then(OwnFile::id_of);
+        OwnFile { path, id }
+    }
+
+    fn id_of(p: &std::path::Path) -> Option<(u64, u64, i64)> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino(), m.mtime()))
+    }
+
+    /// Whether another file is at our path now (one removed and not put back
+    /// is not: nothing new to hand over to).
+    fn replaced(&self) -> bool {
+        match (&self.path, self.id) {
+            (Some(p), Some(id)) => OwnFile::id_of(p).is_some_and(|now| now != id),
+            _ => false,
+        }
+    }
+}
+
 fn scriptlets_digest(groups: &[vergence_filter::scriptlet::Group]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |s: &str| {
@@ -3020,6 +3130,7 @@ fn main() {
                 store,
                 filters: Vec::new(),
                 scripts_from: 0,
+                styles_from: String::new(),
                 busy: false,
                 again: None,
                 report,
@@ -3047,6 +3158,9 @@ fn main() {
         unloading: Vec::new(),
     }));
     service.borrow_mut().me = Rc::downgrade(&service);
+    protection::use_table(service.borrow().platform.table().is_some());
+    // The table as last made, in place before the first page loads.
+    service.borrow().publish_table();
     // The pages' players' pictures for the desktop's Now Playing.
     vergence_web::nowplaying::start();
     service.borrow().scriptlets_policy();
@@ -3065,6 +3179,12 @@ fn main() {
             s.guard.scripts_from = scriptlets_digest(&groups);
             vergence_web::scriptlets::set_groups(groups);
         }
+        let kept = s.guard.paths.as_ref().and_then(|p| std::fs::read_to_string(p.lists.join("styles")).ok());
+        if let Some(text) = kept {
+            let styles = vergence_filter::styles::from_text(&text);
+            s.guard.styles_from = vergence_filter::styles::to_text(&styles);
+            vergence_web::scriptlets::set_styles(styles);
+        }
     }
     // Cookies: tracking prevention with Protection; with no pages open yet,
     // what should not have outlived the last session (or this service) goes.
@@ -3075,6 +3195,11 @@ fn main() {
             sitedata::keep_cookies(&p.cookies);
         }
         sitedata::set_tracking_prevention(s.guard.settings.on);
+        // The toolbar's sites looked up now: the first visit of the day
+        // starts with their addresses known.
+        for host in s.bookmarks.toolbar_hosts(MAX_PREFETCH) {
+            vergence_web::prefetch_dns(&host);
+        }
         let fresh = s.guard.paths.as_ref().is_some_and(new_session);
         let me = Rc::downgrade(&service);
         sitedata::fetch(move |records| {
@@ -3219,22 +3344,35 @@ fn main() {
     // Gone a while after the last view and program.
     {
         let service = service.clone();
+        let program = OwnFile::now();
+        let (mut outdated, mut ticks, mut last_held) = (false, 0u32, (0, 0, 0, false, 0, 0));
         vergence_web::every(
             1000,
             Box::new(move || {
                 let mut s = service.borrow_mut();
-                if !s.programs.is_empty()
-                    || !s.views.is_empty()
-                    || !s.downloads.is_empty()
-                    || s.guard.busy
-                    || !s.leaving.is_empty()
-                    || !s.checks.is_empty()
-                {
+                // An install replaced our program: once nothing is open the
+                // next program starts the new one, without the linger.
+                if !outdated && ticks.is_multiple_of(5) && program.replaced() {
+                    outdated = true;
+                    vergence_web::debug("this program was replaced (an install): ending once nothing is open");
+                }
+                ticks = ticks.wrapping_add(1);
+                let held =
+                    (s.programs.len(), s.views.len(), s.downloads.len(), s.guard.busy, s.leaving.len(), s.checks.len());
+                if held != (0, 0, 0, false, 0, 0) {
+                    if held != last_held {
+                        vergence_web::debug(&format!(
+                            "held by {} programs, {} views, {} downloads, refresh {}, {} leaving, {} checks",
+                            held.0, held.1, held.2, held.3, held.4, held.5
+                        ));
+                        last_held = held;
+                    }
                     s.idle_since = None;
                     return true;
                 }
+                last_held = held;
                 let since = *s.idle_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= linger {
+                if outdated || since.elapsed() >= linger {
                     vergence_web::quit();
                     return false;
                 }

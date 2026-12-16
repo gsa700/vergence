@@ -6,12 +6,12 @@
 # turned off; a click on the page, or Escape, closes the panel. Skipped
 # where WebKit is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
     command -v python3 >/dev/null || { echo "  skip no python3"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/protection" "$home/.local/share/vergence/web" "$home/.local/state/vergence/navigate-tabs"
     site=$OUT/site
     mkdir -p "$site"
@@ -85,7 +85,7 @@ print(84)")
     vctl key ctrl+r >/dev/null
     check "$(yes_if 'titled "img=blocked hidden=yes collapsed=yes"')" "reloaded: the ad blocked and hidden ($(nav_title))"
     # The count beside the shield, where WebKit has our patch for it.
-    lib=${VERGENCE_WEBKIT_LIB:-/usr/lib/libWPEWebKit-2.0.so.1}
+    lib=$WEBKIT_LIB
     if grep -q webkit_web_view_set_content_blocked_callback "$lib" 2>/dev/null; then
         check "$(yes_if 'has "button \"Protection\" = \"1 blocked\""')" "the shield counts the one load blocked"
         check "$(yes_if 'has "1 ad or tracker blocked on this page"')" "and its panel says so"
@@ -103,6 +103,9 @@ print(84)")
     vctl key ctrl+, >/dev/null
     i=0; while ! vctl windows | grep -q '"Navigate Settings"' && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     check "$(yes_if 'vctl windows | grep -q "\"Navigate Settings\""')" "Ctrl+, opens Navigate's settings window"
+    # It opens on the page last left on: Protection, by its name.
+    vctl act "$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)" "$(node 'button "page: Protection"')" press >/dev/null
+    sleep 0.5
     check "$(yes_if 'has "label \"Suite list\""')" "its Protection page names the list"
     check "$(yes_if 'has "2 of 2 filters in use"')" "with its filters counted"
     check "$(yes_if 'has "Updated [A-Z][a-z][a-z] [0-9]*, [0-9]*:[0-9][0-9] [AP]M"')" "and when it was fetched"
@@ -151,6 +154,21 @@ print(84)")
     vctl focus "$w" >/dev/null; sleep 0.2
     vctl key Escape >/dev/null
     check "$(yes_if 'gone "switch \"Protection on this site\""')" "Escape closes it too"
+
+    # Protection Settings… in the panel: the settings window, open on
+    # another page, turns to Protection.
+    sw=$(vctl windows | grep '"Navigate Settings"' | head -1 | cut -d' ' -f1)
+    vctl act "$sw" "$(node 'button "page: Sites"')" press >/dev/null
+    check "$(yes_if 'has "button \"page: Sites\".*selected"')" "the settings window on Sites"
+    w=$(nav_line | cut -d' ' -f1)
+    vctl focus "$w" >/dev/null; sleep 0.2
+    vctl act "$w" "$(node 'button "Protection"')" press >/dev/null
+    check "$(yes_if 'has "button \"Protection Settings\""')" "the shield's panel has Protection Settings"
+    sleep 0.4
+    shot MEM-1 panel-settings >/dev/null
+    vctl act "$w" "$(node 'button "Protection Settings"')" press >/dev/null
+    check "$(yes_if 'has "button \"page: Protection\".*selected"')" "which turns the settings window to Protection"
+    check "$(yes_if 'gone "button \"Protection Settings\""')" "and closes the panel"
 
     vctl key ctrl+w >/dev/null
     kill $srv 2>/dev/null; wait $srv 2>/dev/null

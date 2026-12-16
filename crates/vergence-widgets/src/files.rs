@@ -180,6 +180,23 @@ pub fn group_key(e: &Entry, by: GroupBy, now: SystemTime) -> (i64, String) {
     }
 }
 
+/// A gray that darkens a light ground and lightens a dark one alike.
+const STRIPE: Color = Color { r: 128, g: 128, b: 128, a: 18 };
+
+/// The ground of a row in a list: the picked one in the Selected look,
+/// every other one striped where the list is, the rest plain. The file
+/// lists' rows and every other list with columns (System Monitor's
+/// processes) use it, so their rows are one look.
+pub fn row_look(picked: bool, striped: bool) -> ButtonLook {
+    if picked {
+        ButtonLook::Selected
+    } else if striped {
+        ButtonLook::Custom { fill: Some(STRIPE), edge: None, radius: 6.0 }
+    } else {
+        ButtonLook::Plain
+    }
+}
+
 /// How the list looks (files milestone 2): row size, the columns' widths
 /// (as [`COLUMNS`]), whether the Kind column shows, striped rows, and the
 /// entries grouped by their family under headings.
@@ -464,7 +481,7 @@ pub fn sidebar<M: Clone + 'static>(
             .width(Length::FILL);
         items.push(
             button(line)
-                .look(if chosen { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .look(if chosen { ButtonLook::Selected } else { ButtonLook::Plain })
                 .padding(Padding::hv(5.0, 8.0))
                 .on_press(go(p))
                 .width(Length::FILL)
@@ -606,8 +623,6 @@ pub fn list<M: Clone + 'static>(
     let head = panel(row(head_items).spacing(0.0).align(Align::Center).width(Length::FILL))
         .padding(Padding::hv(0.0, PAD))
         .width(Length::FILL);
-    // A gray that darkens a light ground and lightens a dark one alike.
-    const STRIPE: Color = Color { r: 128, g: 128, b: 128, a: 18 };
     let mut rows = Vec::with_capacity(v.entries.len() + 8);
     let mut odd = false;
     let mut group: Option<i64> = None;
@@ -666,13 +681,7 @@ pub fn list<M: Clone + 'static>(
             cells.push(f(k, e).width(Length::Fixed(w)));
         }
         let chosen = (v.chosen)(k, e) || v.drop_on == Some(k);
-        let ground = if chosen {
-            ButtonLook::Chosen
-        } else if look.stripes && odd {
-            ButtonLook::Custom { fill: Some(STRIPE), edge: None, radius: 6.0 }
-        } else {
-            ButtonLook::Plain
-        };
+        let ground = row_look(chosen, look.stripes && odd);
         let mut b = button(row(cells).spacing(0.0).align(Align::Center).width(Length::FILL))
             .look(ground)
             .padding(Padding::hv(0.0, PAD))
@@ -1264,6 +1273,17 @@ static DRIVES: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Option<Vec<Dr
 /// Bumped each time the server's list comes: windows that show drives look again.
 static DRIVES_SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Windows woken when the server's drive list comes ([`wake_on_drives`]).
+static DRIVE_WAKERS: std::sync::Mutex<Vec<crate::Waker>> = std::sync::Mutex::new(Vec::new());
+
+/// `waker` woken each time the server's drive list comes, so a window that
+/// shows drives hears of one plugged in or ejected without looking on a
+/// timer. Starts following the list if nothing has asked yet.
+pub fn wake_on_drives(waker: crate::Waker) {
+    DRIVE_WAKERS.lock().unwrap_or_else(|e| e.into_inner()).push(waker);
+    let _ = server_drives();
+}
+
 fn server_drives() -> Option<Vec<DriveInfo>> {
     std::env::var_os(vergence_protocol::BUS_ENV)?;
     let cell = DRIVES.get_or_init(|| {
@@ -1279,6 +1299,9 @@ fn server_drives() -> Option<Vec<DriveInfo>> {
                 if let ServerMsg::Drives { drives, .. } = m {
                     *c.lock().unwrap_or_else(|e| e.into_inner()) = Some(drives);
                     DRIVES_SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    for w in DRIVE_WAKERS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                        w.wake();
+                    }
                 }
             }
             // The bus gone: back to reading the mounts here.
@@ -1470,22 +1493,74 @@ pub fn remembered_folder(app: &str) -> Option<PathBuf> {
     state_lines().into_iter().find(|(k, _)| *k == key).map(|(_, v)| PathBuf::from(v))
 }
 
+/// The message a Recent list shows when the recent files are switched off.
+pub const RECENT_OFF: &str = "Recent files are off (Settings > Privacy > Recent Files).";
+
+/// Whether the desktop keeps recent files: desktop.toml `[privacy]
+/// recent-files`, on by default (Settings > Privacy > Recent Files). Off,
+/// nothing is added, the list reads empty and what was kept is cleared.
+pub fn recent_on() -> bool {
+    vergence_config::effective_with(crate::prefs::desktop_path().as_deref())
+        .get("privacy")
+        .and_then(|p| p.get("recent-files"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
 pub fn recent_files() -> Vec<PathBuf> {
+    if !recent_on() {
+        return Vec::new();
+    }
     state_lines().into_iter().filter(|(k, _)| k == "file").map(|(_, v)| PathBuf::from(v)).collect()
 }
 
-/// Keeps `app`'s folder and puts `file` at the top of the recent files.
+/// Keeps `app`'s folder and puts `file` at the top of the recent files
+/// (the file only while they are kept: [`recent_on`]).
 pub fn remember(app: &str, dir: &Path, file: &Path) {
-    let Some(path) = state_path() else { return };
     let key = format!("folder {app}");
     let (dir, file) = (dir.to_string_lossy().into_owned(), file.to_string_lossy().into_owned());
     if dir.contains(['\t', '\n']) || file.contains(['\t', '\n']) {
         return;
     }
     let old = state_lines();
-    let mut lines = vec![(key.clone(), dir), ("file".to_string(), file.clone())];
+    let mut lines = vec![(key.clone(), dir)];
     lines.extend(old.iter().filter(|(k, _)| *k != key && k.starts_with("folder ")).cloned());
-    lines.extend(old.iter().filter(|(k, v)| k == "file" && *v != file).take(MAX_RECENT - 1).cloned());
+    lines.extend(recent_lines(&old, Some(&file)));
+    write_state(&lines);
+}
+
+/// Puts `file` at the top of the recent files, a folder remembered for no
+/// app (a file an app opened from Files or its command line).
+pub fn note_recent(file: &Path) {
+    let file = file.to_string_lossy().into_owned();
+    if file.contains(['\t', '\n']) || !file.starts_with('/') {
+        return;
+    }
+    let old = state_lines();
+    let mut lines: Vec<(String, String)> = old.iter().filter(|(k, _)| k.starts_with("folder ")).cloned().collect();
+    lines.extend(recent_lines(&old, Some(&file)));
+    write_state(&lines);
+}
+
+/// Forgets every recent file (the folders apps last used stay).
+pub fn clear_recent() {
+    let lines: Vec<(String, String)> = state_lines().into_iter().filter(|(k, _)| k.starts_with("folder ")).collect();
+    write_state(&lines);
+}
+
+/// The recent files' lines: `new` first, then the rest without it; none at
+/// all while recent files are off (what was kept goes too).
+fn recent_lines(old: &[(String, String)], new: Option<&str>) -> Vec<(String, String)> {
+    if !recent_on() {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, String)> = new.map(|f| ("file".to_string(), f.to_string())).into_iter().collect();
+    out.extend(old.iter().filter(|(k, v)| k == "file" && Some(v.as_str()) != new).take(MAX_RECENT - 1).cloned());
+    out
+}
+
+fn write_state(lines: &[(String, String)]) {
+    let Some(path) = state_path() else { return };
     let text: String = lines.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
     if let Some(d) = path.parent() {
         let _ = fs::create_dir_all(d);

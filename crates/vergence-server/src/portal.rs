@@ -86,7 +86,7 @@ fn option<'a>(options: &'a Value, key: &str) -> Option<&'a Value> {
     })
 }
 
-fn opt_str(options: &Value, key: &str) -> Option<String> {
+pub(crate) fn opt_str(options: &Value, key: &str) -> Option<String> {
     option(options, key).and_then(Value::as_str).map(str::to_owned)
 }
 

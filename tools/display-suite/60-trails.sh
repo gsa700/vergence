@@ -6,11 +6,11 @@
 # from it (open again, its last page shown), and kept for the next start,
 # in a file of the person's own. Skipped where WebKit is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.local/share/vergence/web/trails" "$home/.local/state/vergence/navigate-tabs" \
         "$home/.local/state/vergence/navigate-hints"
     site=$OUT/site

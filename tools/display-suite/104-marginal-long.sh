@@ -33,7 +33,7 @@ for n in range(80):
     open(os.path.join(folder, "01 One.flac"), "wb").write(flac(tags))
 PY
     headless "1280x800 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.local/state/vergence/marginal"
     vctl spawn "$TARGET/vergence-marginal $music" >/dev/null
     i=0; while ! vctl windows | grep -q '"vergence-marginal"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done

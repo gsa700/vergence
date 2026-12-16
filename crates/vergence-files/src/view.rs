@@ -313,9 +313,10 @@ impl Viewer {
         }
         items.push(
             field(self.narrow.clone(), Msg::Narrow)
-                .placeholder(if trash { "Narrow the Trash" } else { "Narrow this folder" })
+                .placeholder(if trash { "Search the Trash" } else { "Search this folder" })
+                .search()
                 .width(Length::Fixed(200.0))
-                .name("Narrow"),
+                .name("Search"),
         );
         toolbar(items, t)
     }
@@ -393,16 +394,31 @@ impl Viewer {
             }),
         };
         let mut body: Vec<Element<Msg>> = Vec::new();
+        // A folder still being read (APP-29): said, and after a while said to
+        // be not answering, never shown as empty meanwhile.
+        if let Some(waited) = tab.reading() {
+            let words = if waited >= crate::tab::SLOW_NOTE {
+                format!(
+                    "{} is not answering. The disk or network it is on may be slow or gone; still waiting.",
+                    tab.name()
+                )
+            } else {
+                format!("Reading {}…", tab.name())
+            };
+            body.push(panel(label(words).size(12.0).dim().wrap().width(Length::FILL)).padding(12.0));
+        }
         if let Some(p) = &tab.problem {
             body.push(label(p.clone()).size(12.0).wrap().width(Length::FILL));
         }
-        if visible.is_empty() && tab.problem.is_none() {
+        if visible.is_empty() && tab.problem.is_none() && tab.reading().is_none() {
             let why = if self.search.is_some() && !self.search_done {
                 "Searching…"
             } else if self.search.is_some() {
                 "Nothing here or below has that in its name."
             } else if !self.narrow.is_empty() {
                 "Nothing here has that in its name."
+            } else if tab.showing == Showing::Recent && !vergence_widgets::files::recent_on() {
+                vergence_widgets::files::RECENT_OFF
             } else if tab.showing == Showing::Recent {
                 "Nothing opened or saved yet."
             } else if trash {
@@ -438,19 +454,7 @@ impl Viewer {
         } else {
             // The sidebar and the folder on one page, a line between them that
             // is pulled to change the sidebar's width (files milestone 3).
-            let rect = self.divider_rect.clone();
-            let divider = drawing(move |scene, _, r: Rect, t: &Theme| {
-                rect.set(r);
-                scene.fill(Rect::new(r.x + r.w / 2.0 - 0.5, r.y, 1.0, r.h), t.line);
-            })
-            // Only a pull moves the line: a pointer passing over it sends nothing.
-            .on_touch(|touch| {
-                (!matches!(touch, vergence_widgets::Touch::Move { pressed: false, .. })).then_some(Msg::SideGrip(touch))
-            })
-            .cursor(vergence_ui::Cursor::ColResize)
-            .width(Length::Fixed(7.0))
-            .height(Length::FILL)
-            .name("Sidebar width");
+            let divider = vergence_widgets::divider(vergence_widgets::Axis::Side, "Sidebar width", Msg::SideDivide);
             let edge = if t.high_contrast { t.text } else { t.line };
             vec![
                 panel(

@@ -20,6 +20,8 @@
 //!
 //! Rule: drawing and hit testing both go through [`Layout`]; never place a part anywhere else.
 
+pub mod icons;
+
 use vergence_render::text;
 use vergence_scene::{Color, Point, Rect, Scene};
 use vergence_text::{FaceId, Fonts};
@@ -90,6 +92,9 @@ pub enum WinButton {
     Close,
     Minimize,
     Maximize,
+    /// In the whole screen, in Maximize's place (bus v68): back to the
+    /// window's place. Never in a layout the desktop reads.
+    LeaveWholeScreen,
     /// The app button (app settings milestone 1): the app's icon and a
     /// chevron; it opens the app menu. GNOME's layout calls it `appmenu`.
     AppMenu,
@@ -305,6 +310,27 @@ pub enum ToolIcon {
     /// Its name as text ([`Look::tool_names`]), at the bar's far end
     /// (preview milestone 1: "Open with Reader").
     Label,
+    /// One of the toolbar's icons (title bar milestone 3: a viewer's tools),
+    /// drawn as the toolbar draws it ([`icons`]).
+    Tool(icons::Icon),
+}
+
+/// A tool's icon in the bar: the toolbar's size.
+pub const ICON_SIZE: f32 = 16.0;
+
+/// The room between two groups of a row's tools, beyond the usual gap: a
+/// toolbar's groups stand as far apart.
+pub const GROUP_GAP: f32 = 10.0;
+
+/// A row's tabs for the layout: how many, the one in front, the first in
+/// the row when it scrolls (None: so the front one is in it), and whether a
+/// + follows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowTabs {
+    pub count: usize,
+    pub shown: usize,
+    pub first: Option<usize>,
+    pub plus: bool,
 }
 
 /// The width of a text button showing `name` (a measure from its letters,
@@ -379,26 +405,76 @@ impl Layout {
         // window's buttons in the bar's middle, as in a plain bar: at the tabs'
         // height they had 9 points above and 3 below and looked low in the bar
         // (see look milestone 1).
+        Layout::scrolled_with(width, count, shown, first, true, left, right, z)
+    }
+
+    /// [`Layout::scrolled`], with the + after the tabs or not (`plus`: a row
+    /// of fixed views has none).
+    #[allow(clippy::too_many_arguments)]
+    pub fn scrolled_with(
+        width: f32,
+        count: usize,
+        shown: usize,
+        first: Option<usize>,
+        plus: bool,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+    ) -> Layout {
         let (buttons, start, end) = Layout::buttons(width, left, right, &z, ((z.bar_h - z.item_h) / 2.0).round());
+        let shape = RowTabs { count, shown, first, plus };
+        Layout::tab_row(buttons, start, end, shape, controls_on_left(left, right), z)
+    }
+
+    /// A row of `count` tabs between `start` and `end` (after the window's
+    /// buttons and the program's own), with the room to take hold of the
+    /// window at both its ends: [`Layout::scrolled`]'s, and a row's
+    /// ([`Layout::row_sized`]).
+    #[allow(clippy::too_many_arguments)]
+    fn tab_row(
+        buttons: Vec<(WinButton, Rect)>,
+        start: f32,
+        end: f32,
+        RowTabs { count, shown, first, plus }: RowTabs,
+        controls_left: bool,
+        z: Sizes,
+    ) -> Layout {
+        // The + and the gap before it, when the row has one.
+        let plus_room = if plus { z.plus_w + z.gap } else { 0.0 };
+        // Room to take hold of the window at each end of the row, half a
+        // window button wide, that tabs never take: with many tabs open, the bar
+        // between them was all that was left to move the window by.
+        // In a window too narrow for it, less: the least row (one tab at
+        // its least width, the arrows and list past one tab, and the +) comes
+        // first, or the + runs under the buttons at the far end.
+        let least = plus_room + TAB_MIN + z.gap + if count > 1 { 3.0 * (z.plus_w + z.gap) } else { 0.0 };
+        // (Measured with the arrows: the grab space gives way before they do.)
+        let grab = Layout::grab_width(&z).min(((end - start - least) / 2.0).max(0.0));
+        let (start, end) = (start + grab, end - grab);
         // The tabs share what is left after +, down to a least width.
-        let room = (end - start - z.plus_w - z.gap).max(0.0);
+        let room = (end - start - plus_room).max(0.0);
         let n = count.max(1) as f32;
         let natural = (room - z.gap * n) / n;
         // Too many to read at TAB_FLOOR: as many as fit at it, between the
         // arrows, with the list button after; the rest scrolled out of the row.
         let overflow = count > 1 && natural < TAB_FLOOR;
+        // Narrower still (the window at its least width): the arrows go
+        // first, the list still reaching every tab; then the one tab narrows
+        // below its least width rather than the row run under the buttons.
+        let arrows = overflow && room - 3.0 * (z.plus_w + z.gap) >= TAB_MIN + z.gap;
         let (tab_w, visible, first) = if overflow {
-            let strip = 3.0 * (z.plus_w + z.gap);
+            let strip = if arrows { 3.0 } else { 1.0 } * (z.plus_w + z.gap);
             let room = (room - strip).max(0.0);
             let visible = (((room + z.gap) / (TAB_FLOOR + z.gap)).floor() as usize).clamp(1, count);
-            let tab_w = ((room - z.gap * visible as f32) / visible as f32).clamp(TAB_MIN, TAB_W);
+            let share = ((room - z.gap * visible as f32) / visible as f32).max(0.0);
+            let tab_w = share.clamp(TAB_MIN.min(share), TAB_W);
             let most = count - visible;
             let first = first.unwrap_or_else(|| shown.saturating_sub(visible - 1)).min(most);
             (tab_w, visible, first)
         } else {
-            (natural.clamp(TAB_MIN, TAB_W), count, 0)
+            let share = (room - z.gap).max(0.0);
+            (natural.clamp(TAB_MIN.min(share), TAB_W), count, 0)
         };
-        let controls_left = controls_on_left(left, right);
         // The tabs a touch taller than the buttons, reaching up from the
         // bottom edge, so they stand apart from the centered controls: 3 points
         // at Standard and Large, 2 at Compact.
@@ -406,7 +482,7 @@ impl Layout {
         let top = z.bar_h - tab_h;
         let (mut tabs, mut closes) = (Vec::new(), Vec::new());
         let mut x = start;
-        let scroll_back = overflow.then(|| {
+        let scroll_back = arrows.then(|| {
             let r = Rect::new(x, top, z.plus_w, tab_h);
             x += z.plus_w + z.gap;
             r
@@ -428,11 +504,15 @@ impl Layout {
             closes.push(close);
             x += tab_w + z.gap;
         }
-        let (scroll_on, list) = if overflow {
+        let (scroll_on, list) = if arrows {
             let on = Rect::new(x, top, z.plus_w, tab_h);
             let list = Rect::new(x + z.plus_w + z.gap, top, z.plus_w, tab_h);
             x += 2.0 * (z.plus_w + z.gap);
             (Some(on), Some(list))
+        } else if overflow {
+            let list = Rect::new(x, top, z.plus_w, tab_h);
+            x += z.plus_w + z.gap;
+            (None, Some(list))
         } else {
             (None, None)
         };
@@ -447,12 +527,33 @@ impl Layout {
             list,
             first,
             visible,
-            plus: Rect::new(x, top, z.plus_w, tab_h),
+            plus: Rect::new(x, top, if plus { z.plus_w } else { 0.0 }, tab_h),
             title: None,
             tools: Vec::new(),
             controls_left,
             sizes: z,
         }
+    }
+
+    /// The tabs drawn in the row, by place: all of them, or while it
+    /// scrolls those from `first` (the rest have no width, at its start).
+    pub fn in_row(&self) -> std::ops::Range<usize> {
+        let end = (self.first + self.visible).min(self.tabs.len());
+        self.first.min(end)..end
+    }
+
+    /// Where a tab dropped at `x` in this bar joins its row: after the tabs
+    /// scrolled out before it, and the ones in it whose middle is before `x`.
+    pub fn joins_at(&self, x: f32) -> usize {
+        let row = self.in_row();
+        row.start + self.tabs[row.clone()].iter().filter(|r| r.x + r.w / 2.0 < x).count()
+    }
+
+    /// The width kept free at each end of a row of tabs ([`Layout::scrolled`]):
+    /// half a window button's, so it follows the size of controls with them,
+    /// enough to take hold of without reading as an empty place in the row.
+    pub fn grab_width(z: &Sizes) -> f32 {
+        z.button_w / 2.0
     }
 
     /// The bar of a window without tabs: its buttons, and between them the
@@ -539,6 +640,153 @@ impl Layout {
         }
     }
 
+    /// One row a program describes (`Bar::Row`, title bar milestone 1): the
+    /// window's buttons, its `lead` buttons from `from` in (or after the
+    /// window's buttons, if they reach further), the middle (its tabs, or
+    /// its title), and its `trail` buttons
+    /// before the window's buttons at the far end. Each button's width:
+    /// None an icon's, else a text button's ([`label_width`]). The tools
+    /// are `lead` then `trail`, [`Part::Tool`] counting them so. Tabs keep
+    /// the room to take hold of the window at both ends of their row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_sized(
+        width: f32,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+        from: f32,
+        lead: &[Option<f32>],
+        trail: &[Option<f32>],
+        tabs: Option<RowTabs>,
+    ) -> Layout {
+        Layout::row_spaced(width, left, right, z, from, lead, trail, &[], tabs)
+    }
+
+    /// As [`Layout::row_sized`], with `gaps` (lead then trail; missing: none)
+    /// saying where a group of tools starts: set [`GROUP_GAP`] further from
+    /// the one before it (title bar milestone 3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_spaced(
+        width: f32,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+        from: f32,
+        lead: &[Option<f32>],
+        trail: &[Option<f32>],
+        gaps: &[bool],
+        tabs: Option<RowTabs>,
+    ) -> Layout {
+        let apart = |i: usize| if gaps.get(i).copied().unwrap_or(false) { GROUP_GAP } else { 0.0 };
+        let top = ((z.bar_h - z.item_h) / 2.0).round();
+        let (buttons, start, mut end) = Layout::buttons(width, left, right, &z, top);
+        let none = Rect::new(0.0, top, 0.0, z.item_h);
+        let mut x = start.max(from + z.side);
+        let mut leads = Vec::with_capacity(lead.len());
+        for (i, w) in lead.iter().map(|w| w.unwrap_or(z.button_w)).enumerate() {
+            if i > 0 {
+                x += apart(i);
+            }
+            if x + w <= end {
+                leads.push(Rect::new(x, top, w, z.item_h));
+                x += w + z.gap;
+            } else {
+                leads.push(none);
+            }
+        }
+        let mut trails = vec![none; trail.len()];
+        for (i, w) in trail.iter().map(|w| w.unwrap_or(z.button_w)).enumerate().rev() {
+            if end - w >= x {
+                end -= w;
+                trails[i] = Rect::new(end, top, w, z.item_h);
+                end -= z.gap;
+                if i > 0 {
+                    end -= apart(lead.len() + i);
+                }
+            }
+        }
+        let tools: Vec<Rect> = leads.into_iter().chain(trails).collect();
+        let controls_left = controls_on_left(left, right);
+        match tabs {
+            Some(shape) => {
+                let mut l = Layout::tab_row(buttons, x, end, shape, controls_left, z);
+                l.tools = tools;
+                l
+            }
+            None => Layout {
+                buttons,
+                tabs: Vec::new(),
+                closes: Vec::new(),
+                sounds: Vec::new(),
+                scroll_back: None,
+                scroll_on: None,
+                list: None,
+                first: 0,
+                visible: 0,
+                plus: Rect::new(end, top, 0.0, z.item_h),
+                title: Some(Rect::new(x + 6.0, top, (end - x - 12.0).max(0.0), z.item_h)),
+                tools,
+                controls_left,
+                sizes: z,
+            },
+        }
+    }
+
+    /// As [`Layout::row_spaced`] with no title: `middle`'s tools as one
+    /// group centered on the window (bus v68, a viewer's). Where the room
+    /// between the lead and the trail is too narrow to center them the group
+    /// moves toward the lead, and then the tools at its end that do not fit
+    /// are left out. The tools are `lead`, `middle` then `trail`, and so are
+    /// `gaps`. The room either side of the group still takes hold of the window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row_centered(
+        width: f32,
+        left: &[WinButton],
+        right: &[WinButton],
+        z: Sizes,
+        from: f32,
+        lead: &[Option<f32>],
+        middle: &[Option<f32>],
+        trail: &[Option<f32>],
+        gaps: &[bool],
+    ) -> Layout {
+        // The lead and the trail as a row lays them out, their gaps where a
+        // row's are (lead then trail).
+        let outer: Vec<bool> = gaps[..lead.len().min(gaps.len())]
+            .iter()
+            .chain(gaps.get(lead.len() + middle.len()..).unwrap_or(&[]))
+            .copied()
+            .collect();
+        let mut l = Layout::row_spaced(width, left, right, z, from, lead, trail, &outer, None);
+        let room = l.title.take().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+        // The room between them, without the title's margins.
+        let (start, end) = (room.x - 6.0, room.x + room.w + 6.0);
+        let apart = |i: usize| {
+            if i > 0 && gaps.get(lead.len() + i).copied().unwrap_or(false) { GROUP_GAP } else { 0.0 }
+        };
+        let widths: Vec<f32> = middle.iter().map(|w| w.unwrap_or(z.button_w)).collect();
+        let total: f32 = widths.iter().enumerate().map(|(i, w)| w + apart(i)).sum::<f32>()
+            + z.gap * widths.len().saturating_sub(1) as f32;
+        let gap_before = if lead.is_empty() { 0.0 } else { z.gap + apart(0).max(GROUP_GAP) };
+        let gap_after = if trail.is_empty() { 0.0 } else { z.gap };
+        let x0 = ((width - total) / 2.0).round().min(end - gap_after - total).max(start + gap_before);
+        let top = ((z.bar_h - z.item_h) / 2.0).round();
+        let none = Rect::new(0.0, top, 0.0, z.item_h);
+        let mut x = x0;
+        let mut centered = Vec::with_capacity(widths.len());
+        let mut fits = true;
+        for (i, w) in widths.iter().enumerate() {
+            x += apart(i);
+            fits = fits && x + w <= end - gap_after;
+            centered.push(if fits { Rect::new(x, top, *w, z.item_h) } else { none });
+            x += w + z.gap;
+        }
+        let trail_rects = l.tools.split_off(lead.len());
+        l.tools.extend(centered);
+        l.tools.extend(trail_rects);
+        l
+    }
+
     /// The window's buttons on their sides, and where the room between them
     /// starts and ends.
     fn buttons(
@@ -562,6 +810,16 @@ impl Layout {
             end -= z.gap;
         }
         (buttons, x + if left.is_empty() { 0.0 } else { z.gap }, end)
+    }
+
+    /// No close button on the tabs that cannot be closed (`closable`, by
+    /// place: a row of fixed views).
+    pub fn mark_closable(&mut self, closable: &[bool]) {
+        for (c, ok) in self.closes.iter_mut().zip(closable) {
+            if !ok {
+                *c = None;
+            }
+        }
     }
 
     /// A speaker for each tab that plays sound (`sounding`, by place), before
@@ -624,7 +882,7 @@ fn tool_icon(scene: &mut Scene, r: &Rect, what: ToolIcon, size: f32, ink: Color)
     let s = match what {
         ToolIcon::Back => 1.0,
         ToolIcon::Forward => -1.0,
-        ToolIcon::Label => return,
+        ToolIcon::Label | ToolIcon::Tool(_) => return,
     };
     let w = h * 0.6;
     scene.line(Point::new(cx + s * w, cy - h), Point::new(cx - s * w, cy), 1.5, ink);
@@ -667,6 +925,16 @@ fn icon(scene: &mut Scene, r: &Rect, what: Part, size: f32, ink: Color) {
             line((h, -h), (h, h));
             line((h, h), (-h, h));
             line((-h, h), (-h, -h));
+        }
+        // Four corners turned in: the box made smaller, as the tools' Leave
+        // whole screen draws it.
+        Part::Button(WinButton::LeaveWholeScreen) => {
+            let k = h * 0.45;
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let corner = (sx * k, sy * k);
+                line((sx * h, corner.1), corner);
+                line((corner.0, sy * h), corner);
+            }
         }
         Part::Plus => {
             line((0.0, -h), (0.0, h));
@@ -782,6 +1050,9 @@ pub struct Look<'a> {
     /// The program's own buttons' icons and whether each can be pressed
     /// ([`Layout::tools`] gives where).
     pub tools: &'a [(ToolIcon, bool)],
+    /// Which of them are on (a tool that is on, Fit or Crop): shown as a
+    /// toolbar's chosen tool, in the accent. Missing: off.
+    pub tools_on: &'a [bool],
     /// The program's own buttons' names: a [`ToolIcon::Label`] shows its own.
     pub tool_names: &'a [String],
     /// The app's icon for the app button (the one the dock shows), drawn
@@ -1020,6 +1291,10 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
     // The program's own buttons: shaded under the pointer, faint when they cannot be pressed.
     for (i, r) in layout.tools.iter().enumerate() {
         let Some(&(what, enabled)) = look.tools.get(i) else { continue };
+        // Left out, the bar too narrow for it.
+        if r.w <= 0.0 {
+            continue;
+        }
         if enabled && look.hover == Some(Part::Tool(i)) {
             let drawn = Rect::new(
                 r.x + vergence_look::BUTTON_INSET_X,
@@ -1030,11 +1305,27 @@ pub fn draw(scene: &mut Scene, fonts: &mut Fonts, layout: &Layout, look: &Look) 
             scene.fill_rounded(drawn, RADIUS, shape_hover);
         }
         let mark = if enabled { ink } else { Color::rgba(ink.r, ink.g, ink.b, FAINT) };
+        if let ToolIcon::Tool(icon) = what {
+            // As the toolbar draws it, a 16-point icon; one that is on in the
+            // accent with white, as a toolbar's chosen tool.
+            let on = look.tools_on.get(i).copied().unwrap_or(false);
+            let mark = if on {
+                let drawn = Rect::new(
+                    r.x + vergence_look::BUTTON_INSET_X,
+                    r.y + vergence_look::BUTTON_INSET_Y,
+                    r.w - 2.0 * vergence_look::BUTTON_INSET_X,
+                    r.h - 2.0 * vergence_look::BUTTON_INSET_Y,
+                );
+                scene.fill_rounded(drawn, RADIUS, look.accent);
+                if enabled { Color::rgb(255, 255, 255) } else { Color::rgba(255, 255, 255, FAINT) }
+            } else {
+                mark
+            };
+            icons::draw(scene, icon, *r, ICON_SIZE.min(r.h - 4.0), mark, look.accent, !enabled);
+            continue;
+        }
         if what == ToolIcon::Label {
             // A text button: shaded at rest while the window has the keyboard, its name centered.
-            if r.w <= 0.0 {
-                continue;
-            }
             let drawn = Rect::new(
                 r.x + vergence_look::BUTTON_INSET_X,
                 r.y + vergence_look::BUTTON_INSET_Y,
@@ -1203,8 +1494,13 @@ impl TabDrag {
     }
 
     pub fn drawn_x(&self, layout: &Layout, x: f32) -> f32 {
-        let (Some(first), Some(last)) = (layout.tabs.first(), layout.tabs.last()) else { return x - self.grab };
-        (x - self.grab).clamp(first.x, last.x)
+        // The tabs in the row: those scrolled out of it have no width, at its
+        // start, and would hold a dragged tab there.
+        let row = layout.in_row();
+        let (Some(first), Some(last)) = (layout.tabs.get(row.start), layout.tabs.get(row.end.wrapping_sub(1))) else {
+            return x - self.grab;
+        };
+        (x - self.grab).clamp(first.x, last.x.max(first.x))
     }
 
     /// Where it would land if let go at (`x`, `y`) of a window `width` wide.
@@ -1217,13 +1513,18 @@ impl TabDrag {
         // A tab that was before the dragged one stays before it until the
         // dragged one's middle is past its middle; one that was after comes
         // before it as soon as the middles meet (at the ends of the row they do).
+        // Those scrolled out of the row are where they are in the order:
+        // before it all before, after it none.
+        let row = layout.in_row();
         let before = layout
             .tabs
             .iter()
             .enumerate()
             .filter(|(i, r)| {
                 let mid = r.x + r.w / 2.0;
-                (*i < self.tab && mid < center) || (*i > self.tab && mid <= center)
+                *i != self.tab
+                    && (*i < row.start
+                        || (row.contains(i) && ((*i < self.tab && mid < center) || (*i > self.tab && mid <= center))))
             })
             .count();
         Landing::At(before)
@@ -1429,6 +1730,194 @@ mod tests {
     }
 
     #[test]
+    fn tabs_scrolled_out_of_the_row_count_where_they_are_in_a_drag_and_a_drop() {
+        let (l, r) = (vec![WinButton::Close], vec![WinButton::AppMenu]);
+        // Ten tabs in a row that holds a few, scrolled to start at the third.
+        let row = Layout::scrolled(700.0, 10, 2, Some(2), &l, &r, STANDARD);
+        let held = row.in_row();
+        assert_eq!(held.start, 2);
+        assert!(held.len() < 10 && held.len() > 1, "{held:?}");
+        // A tab dropped at the row's start joins after the two before it.
+        let first = row.tabs[2];
+        assert_eq!(row.joins_at(first.x + 1.0), 2);
+        assert_eq!(row.joins_at(first.x + first.w * 0.75), 3);
+        // The first in the row, pulled a little right: its own place, not the end.
+        let drag = TabDrag::new(&row, 2, first.x + 10.0);
+        assert_eq!(drag.landing(&row, 700.0, first.x + 20.0, 10.0), Landing::At(2));
+        // Pulled left of the row's start it stays within the row.
+        assert!(drag.drawn_x(&row, first.x - 200.0) >= first.x);
+        // The last in the row, pulled past the next: one on.
+        let last = held.end - 1;
+        let t = row.tabs[last];
+        let drag = TabDrag::new(&row, last, t.x + 10.0);
+        let next_mid = row.tabs[last - 1].x + row.tabs[last - 1].w / 2.0;
+        assert_eq!(drag.landing(&row, 700.0, next_mid - t.w / 2.0 + 10.0 - 1.0, 10.0), Landing::At(last - 1));
+    }
+
+    #[test]
+    fn in_a_narrow_window_the_grab_space_gives_way_before_the_row_runs_under_the_buttons() {
+        for z in [COMPACT, STANDARD, LARGE] {
+            for layout in ["close,minimize,maximize:", ":minimize,maximize,close"] {
+                let (left, right) = with_app_menu(decoration_layout(layout));
+                // Down to Terminal's least width (320): the arrows go, then the tab
+                // narrows. Narrower, at Large, the buttons and the + alone fill the bar.
+                for width in [320.0, 340.0, 360.0, 400.0, 440.0, 500.0] {
+                    for count in [1, 2, 5] {
+                        let l = Layout::sized(width, count, 0, &left, &right, z);
+                        let row_end = l.plus.x + l.plus.w;
+                        let row_start = l.scroll_back.unwrap_or(l.tabs[l.first]).x;
+                        for (_, b) in &l.buttons {
+                            let apart = b.x >= row_end || b.x + b.w <= row_start;
+                            assert!(apart, "{layout} {width} {count}: button {b:?}, row {row_start}..{row_end}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_lays_out_lead_middle_and_trail_between_the_window_buttons() {
+        let (l, r) = (vec![WinButton::Close], vec![WinButton::Minimize, WinButton::Maximize]);
+        let menu = label_width("Lyrics");
+        let z = STANDARD;
+        for tabs in [None, Some(RowTabs { count: 3, shown: 1, first: None, plus: true })] {
+            let row = Layout::row_sized(900.0, &l, &r, z, 0.0, &[None, None], &[Some(menu), None], tabs);
+            let close = row.buttons[0].1;
+            let minimize = row.buttons.iter().find(|(b, _)| *b == WinButton::Minimize).unwrap().1;
+            let t = &row.tools;
+            assert_eq!(t.len(), 4, "lead then trail");
+            assert!(t[0].x >= close.x + close.w && t[1].x > t[0].x, "the lead after Close, in order");
+            assert!(t[2].x < t[3].x, "the trail in order");
+            assert!(t[3].x + t[3].w <= minimize.x, "the trail before the window's buttons");
+            assert_eq!(row.at(t[2].x + 4.0, t[2].y + 4.0), Some(Part::Tool(2)));
+            let (from, to) = (t[1].x + t[1].w, t[2].x);
+            match tabs {
+                Some(_) => {
+                    let grab = Layout::grab_width(&z);
+                    assert!(row.tabs[0].x >= from + grab, "room to grab after the lead");
+                    assert!(row.plus.x + row.plus.w + grab <= to, "and before the trail");
+                    assert_eq!(row.at(row.tabs[2].x + 30.0, row.tabs[2].y + 5.0), Some(Part::Tab(2)));
+                    assert_eq!(row.at(to - grab / 2.0, z.bar_h / 2.0), Some(Part::Bar), "the grab space is bar");
+                }
+                None => {
+                    let title = row.title.unwrap();
+                    assert!(title.x >= from && title.x + title.w <= to, "the title between");
+                }
+            }
+        }
+        // Controls on the right: the lead from the left edge, `from` in.
+        let row = Layout::row_sized(900.0, &[], &[WinButton::Close], z, 220.0, &[None], &[], None);
+        assert_eq!(row.tools[0].x, 220.0 + z.side, "from the sidebar's edge");
+    }
+
+    #[test]
+    fn centered_tools_sit_on_the_window_middle_then_move_toward_the_lead_then_drop() {
+        let (left, right) =
+            (vec![WinButton::Close, WinButton::Minimize, WinButton::Maximize], vec![WinButton::AppMenu]);
+        let z = STANDARD;
+        let middle = vec![None; 5];
+        let gaps = [false, false, false, true, false, false, false];
+        let at = |width: f32| Layout::row_centered(width, &left, &right, z, 0.0, &[None], &middle, &[None], &gaps);
+        let wide = at(1200.0);
+        assert!(wide.title.is_none(), "no title with centered tools");
+        assert_eq!(wide.tools.len(), 7, "lead, the five, trail");
+        let group = &wide.tools[1..6];
+        let (a, b) = (group[0].x, group[4].x + group[4].w);
+        assert!(((a + b) / 2.0 - 600.0).abs() <= 1.0, "centered on the window: {a}..{b}");
+        assert!(group[2].x - (group[1].x + group[1].w) > z.gap, "a group's gap kept");
+        assert!(wide.tools[6].w > 0.0 && wide.tools[6].x > b, "the trail after them");
+        // Narrower: the group against the lead, all still in.
+        let narrow = at(520.0);
+        let lead_end = narrow.tools[0].x + narrow.tools[0].w;
+        assert!(narrow.tools[1..6].iter().all(|r| r.w > 0.0), "all five fit");
+        assert!(narrow.tools[1].x >= lead_end + z.gap, "after the lead");
+        assert!(narrow.tools[1].x < (520.0 - 5.0 * z.button_w) / 2.0, "moved toward the lead");
+        // Narrower still: the last tools left out, never over the trail.
+        let tight = at(380.0);
+        assert!(tight.tools[5].w == 0.0, "the last tool left out");
+        let trail = tight.tools[6];
+        assert!(tight.tools[1..6].iter().filter(|r| r.w > 0.0).all(|r| r.x + r.w <= trail.x || trail.w == 0.0));
+        assert_eq!(wide.at(300.0, 18.0), Some(Part::Bar), "room to take hold of it");
+    }
+
+    #[test]
+    fn a_row_of_fixed_views_has_no_plus_and_its_tabs_no_close() {
+        let z = STANDARD;
+        let shape = |plus| Some(RowTabs { count: 3, shown: 0, first: None, plus });
+        let with = Layout::row_sized(900.0, &[WinButton::Close], &[], z, 0.0, &[], &[], shape(true));
+        let mut without = Layout::row_sized(900.0, &[WinButton::Close], &[], z, 0.0, &[], &[], shape(false));
+        assert!(with.plus.w > 0.0 && without.plus.w == 0.0, "no +");
+        assert!(without.tabs[2].w >= with.tabs[2].w, "its room goes to the tabs");
+        assert_ne!(without.at(without.plus.x + 1.0, without.plus.y + 2.0), Some(Part::Plus));
+        without.mark_closable(&[false, true, false]);
+        assert!(without.closes[0].is_none() && without.closes[1].is_some() && without.closes[2].is_none());
+    }
+
+    #[test]
+    fn a_narrow_row_leaves_out_what_does_not_fit_rather_than_overlap() {
+        let z = STANDARD;
+        let row = Layout::row_sized(
+            200.0,
+            &[WinButton::Close],
+            &[],
+            z,
+            0.0,
+            &[None, None, None],
+            &[Some(label_width("A long label")), Some(label_width("Another one"))],
+            Some(RowTabs { count: 4, shown: 0, first: None, plus: true }),
+        );
+        let drawn: Vec<&Rect> = row.tools.iter().filter(|r| r.w > 0.0).collect();
+        for (i, a) in drawn.iter().enumerate() {
+            assert!(a.x + a.w <= 200.0, "inside the bar");
+            for b in &drawn[i + 1..] {
+                assert!(a.x + a.w <= b.x || b.x + b.w <= a.x, "no two overlap");
+            }
+        }
+        assert!(drawn.len() < 5, "something gave way");
+        assert!(row.tools.iter().filter(|r| r.w == 0.0).all(|r| row.at(r.x, r.y + 2.0) != Some(Part::Tool(0))));
+    }
+
+    #[test]
+    fn half_a_window_button_of_bar_is_kept_at_each_end_of_the_tabs() {
+        for z in [COMPACT, STANDARD, LARGE] {
+            for layout in ["close,minimize,maximize:", ":minimize,maximize,close"] {
+                let (left, right) = with_app_menu(decoration_layout(layout));
+                for count in [1, 3, 12, 40] {
+                    let l = Layout::sized(900.0, count, 0, &left, &right, z);
+                    let inner = |side: bool| {
+                        l.buttons
+                            .iter()
+                            .filter(|(_, r)| (r.x < 450.0) == side)
+                            .map(|(_, r)| if side { r.x + r.w } else { r.x })
+                            .fold(
+                                if side { 0.0f32 } else { 900.0f32 },
+                                |a: f32, b: f32| if side { a.max(b) } else { a.min(b) },
+                            )
+                    };
+                    let row_start = l.scroll_back.unwrap_or(l.tabs[l.first]).x;
+                    let row_end = l.plus.x + l.plus.w;
+                    assert!(
+                        row_start - inner(true) >= Layout::grab_width(&z),
+                        "{layout} {count}: {row_start} after {}",
+                        inner(true)
+                    );
+                    assert!(
+                        inner(false) - row_end >= Layout::grab_width(&z),
+                        "{layout} {count}: {row_end} before {}",
+                        inner(false)
+                    );
+                    // Bare bar there: it moves the window.
+                    let y = l.plus.y + 2.0;
+                    let half = Layout::grab_width(&z) / 2.0;
+                    assert_eq!(l.at(row_start - half, y), Some(Part::Bar), "{layout} {count}");
+                    assert_eq!(l.at(row_end + half, y), Some(Part::Bar), "{layout} {count}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_tabs_close_is_on_the_side_the_windows_controls_are() {
         use WinButton::{AppMenu, Close, Maximize, Minimize};
         assert!(controls_on_left(&[Close, Minimize], &[AppMenu]));
@@ -1463,7 +1952,7 @@ mod tests {
         assert!(l.controls_left);
         assert_eq!(l.at(tab.x + 10.0, 20.0), Some(Part::CloseTab(1)));
         assert_eq!(l.at(l.plus.x + 5.0, 20.0), Some(Part::Plus));
-        assert_eq!(l.at(l.plus.x + l.plus.w + 40.0, 20.0), Some(Part::Bar));
+        assert_eq!(l.at(l.plus.x + l.plus.w + 16.0, 20.0), Some(Part::Bar));
         assert_eq!(l.at(tab.x + 5.0, 2.0), Some(Part::Bar), "above the tabs is bare bar");
         assert_eq!(l.at(400.0, BAR_H + 1.0), None, "below the bar is the terminal");
         // Buttons on the right: close at the tab's right end.
@@ -1529,6 +2018,7 @@ mod tests {
                     dragged: None,
                     tools: &[],
                     tool_names: &[],
+                    tools_on: &[],
                     app_icon: None,
                     menu_open: false,
                     root,

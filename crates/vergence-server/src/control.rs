@@ -34,6 +34,9 @@
 //   changes [since]      what changed in the meaning since a number
 //   agents               agents' grants, the question showing, requests waiting
 //   agent-answer deny|now|session|always|hour   answer it (tests)
+//   portal-answer [deny|once|always]   a program's portal question: what it
+//                                      asks, or its answer (tests)
+//   screencast [stop]    programs sharing a screen through the portal
 //   tile-action <tile> <control> [value]   a control on one of the desktop's own cards, as a press would
 //   restart              exit with status 75 (the launcher starts the new build)
 //   quit                 exit
@@ -215,7 +218,7 @@ impl Server {
         // while idle (a test on an idle machine clicked into nothing).
         // Locked, the control socket takes nothing but a picture of the
         // screens (which show only the lock) and the lock's report (threat model T4).
-        if self.lock.on && !matches!(cmd, "shot" | "lock" | "remote" | "tiles") {
+        if self.lock.on && !matches!(cmd, "shot" | "lock" | "remote" | "record" | "tiles") {
             return "locked".into();
         }
         // The elevation prompt is answered by the person at the machine only
@@ -223,7 +226,7 @@ impl Server {
         if self.elevating() && matches!(cmd, "pointer" | "press" | "release" | "key" | "type" | "touch") {
             return "an elevation prompt is up".into();
         }
-        if matches!(cmd, "pointer" | "press" | "release" | "key" | "type" | "touch") {
+        if matches!(cmd, "pointer" | "press" | "release" | "key" | "type" | "touch" | "wheel") {
             self.energy_activity();
         }
         match cmd {
@@ -276,7 +279,7 @@ impl Server {
             // Native windows' meaning (Contract 3, native.rs).
             "tree" => self.native_tree_report(),
             // An action on a widget by its meaning node (meaning milestone 1, step 1).
-            "act" | "agent-answer" if !agent_commands() => format!("{cmd}: only in a test session (VERGENCE_CONTROL=1 and no ~/.config/vergence/control-socket)"),
+            "act" | "agent-answer" | "portal-answer" if !agent_commands() => format!("{cmd}: only in a test session (VERGENCE_CONTROL=1 and no ~/.config/vergence/control-socket)"),
             "tile-action" if args.first() == Some(&"agent") && !agent_commands() => "tile-action agent: only in a test session".into(),
             "act" => {
                 use vergence_protocol::window::Action;
@@ -328,6 +331,7 @@ impl Server {
                 self.zoom_report()
             }
             "agent-answer" => self.agent_answer_by_word(args.first().copied().unwrap_or("")),
+            "portal-answer" => self.portal_answer_by_word(args.first().copied().unwrap_or("")),
             "changes" => self.meaning_changes_report(args.first().and_then(|a| a.parse().ok()).unwrap_or(0)),
             "acted" => {
                 let Some(serial) = args.first().and_then(|a| a.parse::<u32>().ok()) else { return "acted <serial>".into() };
@@ -376,6 +380,40 @@ impl Server {
                 }
             }
             "apps" => self.launcher_report(),
+            // How many of window i's pictures have reached a screen (latency.rs):
+            // `vctl wait-shown` waits for it to grow.
+            "shown" => {
+                let Some(i) = args.first().and_then(|a| a.parse::<usize>().ok()) else { return "shown <i>".into() };
+                match self.space.elements().nth(i) {
+                    Some(crate::win::Win::Native(n)) => self.latency.shown_count(n.client, n.id).to_string(),
+                    Some(_) => "shown: not a native window".into(),
+                    None => format!("no window {i}"),
+                }
+            }
+            // What the person waits for (latency.rs): per app and kind of
+            // input, the time to the VBlank that showed the answer;
+            // `latency reset` starts afresh.
+            "latency" => match args.first().copied() {
+                Some("reset") => {
+                    self.latency.reset();
+                    "latency: reset".into()
+                }
+                None => self.latency.report(),
+                Some(_) => "usage: latency [reset]".into(),
+            },
+            // The running apps as Force Quit sees them, one a line: key,
+            // "responding" or "not responding", pids. A window whose thread
+            // is blocked shows as not responding only once it has left the
+            // question NOT_RESPONDING (3 s) unanswered: ask, wait, ask again.
+            "running" => self
+                .running_apps()
+                .iter()
+                .map(|a| {
+                    let pids = a.pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+                    format!("{}\t{}\t{pids}", a.key, if a.responding { "responding" } else { "not responding" })
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             // A finger: `touch down|move <x> <y> [finger]`, `touch up [finger]`; alone, a report.
             "touch" => {
                 let number = |i: usize| args.get(i).and_then(|a| a.parse::<f64>().ok());
@@ -603,6 +641,31 @@ impl Server {
                     }
                 }
             }
+            // Where each part of a window's bar is, on the screen: for a
+            // scenario to press what the server drew (title bar milestone 1).
+            "bar" => {
+                let Some(i) = args.first().and_then(|a| a.parse::<usize>().ok()) else { return "bar <i>".into() };
+                let Some(w) = self.space.elements().nth(i).cloned() else { return format!("no window {i}") };
+                let Some((at, l)) = self.bar_of(&w) else { return format!("window {i}: no bar") };
+                let (ox, oy) = (at.loc.x as f32, at.loc.y as f32);
+                let line = |name: String, r: &vergence_scene::Rect| {
+                    (r.w > 0.0).then(|| format!("{name} {} {} {} {}", ox + r.x, oy + r.y, r.w, r.h))
+                };
+                let mut out = vec![format!("bar {} {} {} {}", at.loc.x, at.loc.y, at.size.w, at.size.h)];
+                out.extend(l.buttons.iter().filter_map(|(b, r)| line(format!("button {b:?}"), r)));
+                out.extend(l.tools.iter().enumerate().filter_map(|(k, r)| line(format!("tool {k}"), r)));
+                out.extend(l.tabs.iter().enumerate().filter_map(|(k, r)| line(format!("tab {k}"), r)));
+                out.extend(
+                    l.closes.iter().enumerate().filter_map(|(k, r)| r.as_ref().and_then(|r| line(format!("close {k}"), r))),
+                );
+                out.extend(line("plus".into(), &l.plus));
+                out.extend(l.title.as_ref().and_then(|r| line("title".into(), r)));
+                // A bar its program hid (bus v66) and the server left out of the picture.
+                if self.bar_left_out(&w) {
+                    out.push("hidden".into());
+                }
+                out.join("\n")
+            }
             "picture" => {
                 if self.backend.is_none() {
                     return "picture: only with --drm or --headless".into();
@@ -678,7 +741,8 @@ impl Server {
                 }
             }
             // The monitors off now, as after the idle time (energy.rs), or woken
-            // as by input: `energy screens-off`, `energy wake` (the tests).
+            // as by input: `energy screens-off`, `energy wake` (the tests);
+            // `energy holds`: what keeps the screens on or the machine awake.
             "energy" => match args.first().copied() {
                 Some("screens-off") => {
                     if !self.energy.screens_off {
@@ -692,6 +756,10 @@ impl Server {
                     self.energy_activity();
                     "awake".into()
                 }
+                Some("holds") => {
+                    let lines = self.energy.holds.describe();
+                    if lines.is_empty() { "no holds".into() } else { lines.join("\n") }
+                }
                 _ => format!("energy: screens {}", if self.energy.screens_off { "off" } else { "on" }),
             },
             // Remote views (remote milestone 1, step 1), for the tests: `remote
@@ -699,6 +767,52 @@ impl Server {
             // `remote stop ID`, and `remote check ID`: a pull, each rectangle
             // compared with the view's whole picture, which is saved as
             // remote-ID.png.
+            // Programs sharing a screen (screencast.rs): `screencast [stop]`.
+            "screencast" => {
+                if args.first() == Some(&"stop") {
+                    self.screencast_end_all("stopped by vctl");
+                    return "stopped".into();
+                }
+                self.screencast_report()
+            }
+            "record" => {
+                let usage = "record [status | start screen NAME | start area X Y W H (then: compatible, no-pointer, sound=computer|microphone|both) | stop]";
+                let formats = if args.contains(&"compatible") {
+                    vergence_record::proto::Formats::Compatible
+                } else {
+                    vergence_record::proto::Formats::Best
+                };
+                let pointer = !args.contains(&"no-pointer");
+                let sound = {
+                    use vergence_record::proto::Sound;
+                    match args.iter().find_map(|a| a.strip_prefix("sound=")) {
+                        Some("computer") => Sound::Computer,
+                        Some("microphone") => Sound::Microphone,
+                        Some("both") => Sound::Both,
+                        _ => Sound::None,
+                    }
+                };
+                let num = |i: usize| args.get(i).and_then(|v| v.parse::<i32>().ok());
+                let what = match (args.first().copied(), args.get(1).copied()) {
+                    (None | Some("status"), _) => return self.record_status(),
+                    (Some("stop"), _) => {
+                        return if self.record_stop(None) { "stopping".into() } else { "not recording".into() };
+                    }
+                    (Some("start"), Some("screen")) => match args.get(2) {
+                        Some(name) => crate::recording::What::Screen(name.to_string()),
+                        None => return usage.into(),
+                    },
+                    (Some("start"), Some("area")) => match (num(2), num(3), num(4), num(5)) {
+                        (Some(x), Some(y), Some(w), Some(h)) if w > 0 && h > 0 => crate::recording::What::Area { x, y, w, h },
+                        _ => return usage.into(),
+                    },
+                    _ => return usage.into(),
+                };
+                match self.record_start(what, formats, sound, pointer) {
+                    Ok(line) => line,
+                    Err(e) => format!("record: {e}"),
+                }
+            }
             "remote" => {
                 if self.backend.is_none() {
                     return "remote: only with --drm".into();
@@ -843,6 +957,15 @@ impl Server {
                 self.pointer_to((x, y).into(), t);
                 format!("pointer at {x},{y}")
             }
+            // A mouse wheel at the pointer: `wheel <notches down> [notches right]`
+            // (negative: up, left), as a real wheel's notches arrive.
+            "wheel" => {
+                let num = |i: usize| args.get(i).and_then(|a| a.parse::<f64>().ok()).filter(|v| v.is_finite());
+                let Some(dy) = num(0) else { return "wheel <notches down> [notches right]".into() };
+                let dx = num(1).unwrap_or(0.0);
+                self.wheel_notches(dx.clamp(-100.0, 100.0), dy.clamp(-100.0, 100.0));
+                format!("wheel {dy} down, {dx} right")
+            }
             "press" | "release" => {
                 let button = match args.first().copied().unwrap_or("left") {
                     "left" => 0x110,
@@ -859,6 +982,60 @@ impl Server {
                 self.handle_button(button, state, t);
                 format!("{} {:#x}", if cmd == "press" { "pressed" } else { "released" }, button)
             }
+            // A trackpad's gesture played at the pointer, as libinput gives one
+            // (gestures.rs): `pinch <scale> [steps [dx dy]]` (dx, dy: the
+            // fingers' middle slid that far over the steps), `swipe <fingers> <dx> <dy>
+            // [open]` (open: the fingers stay down, for `vctl switching` to see
+            // the switcher), `end [cancel]` (the one left open lifted),
+            // `hold <fingers> [cancel]`; alone, what the last one did.
+            "gesture" => {
+                use crate::gestures::Step;
+                use vergence_protocol::window::GestureKind;
+                let num = |i: usize| args.get(i).and_then(|a| a.parse::<f64>().ok()).filter(|v| v.is_finite());
+                let t = smithay::backend::input::InputTime::now;
+                match args.first().copied() {
+                    None => return self.gesture_report(),
+                    Some("pinch") => {
+                        let Some(to) = num(1).filter(|v| *v > 0.0) else {
+                            return "gesture pinch <scale> [steps [dx dy]]".into();
+                        };
+                        let steps = num(2).map_or(10, |n| (n as u32).clamp(1, 100));
+                        let (dx, dy) = (num(3).unwrap_or(0.0) / steps as f64, num(4).unwrap_or(0.0) / steps as f64);
+                        self.gesture(GestureKind::Pinch, Step::Begin { fingers: 2 }, t());
+                        for i in 1..=steps {
+                            let scale = 1.0 + (to - 1.0) * i as f64 / steps as f64;
+                            self.gesture(GestureKind::Pinch, Step::Update { dx, dy, scale, turn: 0.0 }, t());
+                        }
+                        self.gesture(GestureKind::Pinch, Step::End { cancelled: false }, t());
+                    }
+                    Some("swipe") => {
+                        let (Some(f), Some(dx), Some(dy)) = (num(1), num(2), num(3)) else {
+                            return "gesture swipe <fingers> <dx> <dy> [open]".into();
+                        };
+                        let fingers = (f as u32).clamp(3, 5);
+                        self.gesture(GestureKind::Swipe, Step::Begin { fingers }, t());
+                        for _ in 0..10 {
+                            let step = Step::Update { dx: dx / 10.0, dy: dy / 10.0, scale: 1.0, turn: 0.0 };
+                            self.gesture(GestureKind::Swipe, step, t());
+                        }
+                        if args.get(4) != Some(&"open") {
+                            self.gesture(GestureKind::Swipe, Step::End { cancelled: false }, t());
+                        }
+                    }
+                    Some("end") => {
+                        let cancelled = args.get(1) == Some(&"cancel");
+                        self.gesture(GestureKind::Swipe, Step::End { cancelled }, t());
+                    }
+                    Some("hold") => {
+                        let fingers = num(1).map_or(2, |f| (f as u32).clamp(1, 5));
+                        let cancelled = args.get(2) == Some(&"cancel");
+                        self.gesture(GestureKind::Hold, Step::Begin { fingers }, t());
+                        self.gesture(GestureKind::Hold, Step::End { cancelled }, t());
+                    }
+                    Some(other) => return format!("gesture: no {other} (pinch, swipe, end, hold)"),
+                }
+                self.gesture_report()
+            }
             "restart" => {
                 self.exit_code = RESTART;
                 self.loop_signal.stop();
@@ -868,7 +1045,7 @@ impl Server {
                 self.loop_signal.stop();
                 "quitting".into()
             }
-            _ => "commands: shot, windows, gpus, renew-gpu, shelf, tiles, actions, action <id or name>, session, drives, apps, key <name> (chords: ctrl+v), type <text>, touch, dbus, notes, spawn <cmd>, move <i> <x> <y>, scale [<screen> <scale>|reset], screen [add|remove], focus <i>, pointer <x> <y>, press|release [left|right|middle], restart, quit".into(),
+            _ => "commands: shot, windows, gpus, renew-gpu, shelf, tiles, actions, action <id or name>, session, drives, apps, key <name> (chords: ctrl+v), type <text>, touch, dbus, notes, spawn <cmd>, move <i> <x> <y>, scale [<screen> <scale>|reset], screen [add|remove], focus <i>, pointer <x> <y>, press|release [left|right|middle], gesture [pinch <scale> [steps [dx dy]]|swipe <fingers> <dx> <dy>|hold <fingers> [cancel]], restart, quit".into(),
         }
     }
 

@@ -165,7 +165,7 @@ impl Program for ServerWindow {
     }
 
     fn bar_style(&self) -> Option<vergence_ui::BarStyle> {
-        Some(vergence_ui::BarStyle::Light)
+        crate::prefswin::sheet_bar(&self.desktop)
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {

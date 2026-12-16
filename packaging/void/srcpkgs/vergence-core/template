@@ -4,12 +4,12 @@
 # (tools/make-app-packages.py writes theirs, and `vergence`, which brings in
 # the core and the apps); _apps are the programs left to them.
 pkgname=vergence-core
-version=0.5.1pre42
+version=0.6.1pre23
 revision=1
-# A lab build after the 0.5.0 release, from a commit: xbps orders
-# 0.5.1pre1 after 0.5.0 and before 0.5.1. GitHub serves a commit's tarball
-# as it serves a tag's.
-_commit=a5d8809c201c53201c047a0fc1f23917d10bcb8f
+# A lab build after the 0.6.0 release, from a commit: xbps orders
+# 0.6.1pre1 after 0.6.0 and before 0.6.1. GitHub serves a commit's tarball
+# as it serves a tag's; the apps' templates take this one.
+_commit=e4573c17210aca645a1b788564d28c2972da44e7
 build_style=cargo
 hostmakedepends="pkg-config"
 makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel libseat-devel libgbm-devel
@@ -29,12 +29,23 @@ makedepends="libarchive-devel openssl-devel libinput-devel libxkbcommon-devel li
 # people at the machine, its D-Bus policy narrowed by ours);
 # libspa-bluetooth is PipeWire's side of it, without which paired
 # headphones make no sound.
+# GStreamer records the screen (libexec/vergence/vergence-record, which
+# loads it): base for the sound mixing and Opus, good for MP4, WebM, VP9
+# and the computer's sound, bad for H.264 (the graphics chip's va and
+# openh264 in software) and AAC; without bad nothing can be recorded.
+# mesa-vaapi is the graphics chip's video encoding for AMD's and Nouveau's
+# (VA-API): recording in hardware, not openh264 in software. Intel's
+# (intel-media-driver) is left to Intel machines.
+# bubblewrap and xdg-dbus-proxy are the sandbox Navigate's web processes run
+# in (wpewebkit needs them too; named here so the core never runs a web
+# page outside it).
 depends="seatd mesa-dri fontconfig dbus udisks2 polkit openbsd-netcat zsh nano
- bluez libspa-bluetooth
+ bluez libspa-bluetooth bubblewrap xdg-dbus-proxy
+ gstreamer1 gst-plugins-base1 gst-plugins-good1 gst-plugins-bad1 mesa-vaapi
  pipewire wireplumber alsa-pipewire dejavu-fonts-ttf noto-fonts-ttf
  noto-fonts-cjk-sans-variable noto-fonts-emoji socklog-void rtkit"
 short_desc="Vergence's core: its display server, login screen, settings and file manager"
-_apps="vergence-term vergence-term-keeper vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer"
+_apps="vergence-term vergence-term-keeper vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks vergence-hw vergence-albumwall vergence-remote-viewer vergence-player"
 maintainer="David Erickson <gsa700@gmail.com>"
 # The code is Apache-2.0 OR GPL-2.0-or-later; the AAC helper GPL-2.0-or-later
 # alone (FAAD2's code); the fonts OFL-1.1; the spelling list SCOWL's own;
@@ -42,7 +53,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later, GPL-2.0-or-later, OFL-1.1, custom:SCOWL, Unicode-3.0"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=e8751ce93eb74cfd416b39add06a0fe85181d8d4410d0512a91e3497efa6bcf6
+checksum=55c795d8cfb240f16d20e32ad876cfde2a0ae4ea06bdd37667f3d19d5715011a
 
 # The login screen's account: owns nothing, logs in nowhere, may use the seat.
 system_accounts="_vdm"
@@ -62,16 +73,21 @@ nocross="vergence-harness draws the icon themes during do_install"
 # DESTDIR), then the files a Void system needs. Nothing is enabled:
 # vergence-setup does that, run once by the administrator (INSTALL says so).
 do_install() {
-	VERGENCE_RELEASE_DIR="target/${RUST_TARGET}/release" \
+	VERGENCE_RELEASE_DIR="target/${RUST_TARGET}/release" VERGENCE_VERSION="${version}" \
 		./tools/install.sh --prefix /usr --destdir "${DESTDIR}" --no-lab
 	# Void has no /usr/sbin of its own (a link to bin): vdm and
 	# vergence-setup go in /usr/bin (vdm finds the server beside it).
 	mv "${DESTDIR}"/usr/sbin/* "${DESTDIR}/usr/bin/"
 	rmdir "${DESTDIR}/usr/sbin"
 	# The apps' programs, desktop entries and icons are their own packages'.
+	# Their copies in the Vergence icon theme go too: that theme is looked in
+	# first, so a copy here hid an app package's new icon until the core was
+	# rebuilt. Without one the theme falls through to the app's own in
+	# hicolor (index.theme: Inherits=Adwaita,hicolor).
 	for a in ${_apps}; do
 		rm -f "${DESTDIR}/usr/bin/${a}" "${DESTDIR}/usr/share/applications/${a}.desktop" \
-			"${DESTDIR}/usr/share/icons/hicolor/scalable/apps/${a}.svg"
+			"${DESTDIR}/usr/share/icons/hicolor/scalable/apps/${a}.svg" \
+			"${DESTDIR}/usr/share/icons/Vergence/scalable/apps/${a}.svg"
 	done
 
 	for f in vdm vdm-unlock vdm-elevate vdm-greeter vdm-autologin; do

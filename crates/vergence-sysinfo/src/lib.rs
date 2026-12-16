@@ -705,10 +705,58 @@ fn read(path: impl AsRef<Path>) -> String {
 }
 
 /// The file systems, from `df -kP`.
-pub fn file_systems() -> Vec<FileSystem> {
-    let out = std::process::Command::new("df").arg("-kP").output();
-    out.ok().map(|o| parse_df(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+///
+/// `df` asks every mount, and one that never answers (a network share whose
+/// server went) holds it: it is given DF_WAIT, then stopped, and None says
+/// the answer did not come. While a `df` stopped that way has not ended (a
+/// process waiting on a dead mount may not die at once), none other is
+/// started: None again, at once, rather than another held process each time.
+pub fn file_systems() -> Option<Vec<FileSystem>> {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static OUT: AtomicBool = AtomicBool::new(false);
+    if OUT.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    let child = std::process::Command::new("df")
+        .arg("-kP")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        OUT.store(false, Ordering::SeqCst);
+        return Some(Vec::new());
+    };
+    let pid = child.id();
+    let mut stdout = child.stdout.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(o) = stdout.as_mut() {
+            let _ = o.read_to_string(&mut text);
+        }
+        let _ = tx.send(text);
+        // Ended (or stopped): another df may start.
+        let _ = child.wait();
+        OUT.store(false, Ordering::SeqCst);
+    });
+    match rx.recv_timeout(DF_WAIT) {
+        Ok(text) => Some(parse_df(&text)),
+        Err(_) => {
+            // Not answering: stopped. Its thread above reaps it when it ends;
+            // until then it has not been waited for, so the pid is still its.
+            unsafe extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            // SAFETY: kill(2) on our own child, signal 9; no memory passed.
+            unsafe { kill(pid as i32, 9) };
+            None
+        }
+    }
 }
+
+/// How long `df` is given before a mount is taken as not answering.
+pub const DF_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The machine's name and its system ("Linux 6.18.63", "FreeBSD 15.1-RELEASE-p6").
 pub fn system() -> (String, String) {

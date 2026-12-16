@@ -128,16 +128,7 @@ impl Report {
 
     /// Written to `path`, owner-only (it says where the person has been).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("new");
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        f.write_all(self.text().as_bytes())?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        vergence_config::write_private(path, self.text().as_bytes())
     }
 }
 

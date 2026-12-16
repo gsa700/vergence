@@ -2,14 +2,14 @@
 title: "Vergence"
 subtitle: "A display architecture for right-sized, right-placed, accessible applications on Linux and FreeBSD"
 author: "David Erickson (AB0R), with Claude"
-date: "December 5, 2026 — Draft 0.28"
+date: "December 14, 2026 — Draft 0.29"
 ---
 
 # Vergence
 
 **A display architecture for right-sized, right-placed, accessible applications on Linux and FreeBSD**
 
-David Erickson (AB0R), with Claude · Draft 0.28 · December 5, 2026
+David Erickson (AB0R), with Claude · Draft 0.29 · December 14, 2026
 
 ---
 
@@ -93,6 +93,7 @@ X11 had a Display PostScript extension (DPS/X) on Sun, DEC and SGI workstations,
 6. **One code base, more than one system:** developed and tested on Linux (Void on x86-64; Raspberry Pi OS, Debian-based with systemd, on 64-bit ARM; other Debian-family systems untested), and kept portable: it was built and tested on FreeBSD until December 2026, its FreeBSD code paths stay, and the dual license is there so the BSDs can carry it. A core that runs on a Linux without systemd and on a BSD cannot depend on one system's interfaces (systemd, logind, Linux-specific kernel interfaces); where the platforms must differ, the code says so.
 7. **Our own parts.** The core is written by the project. A part from another project is used only when it is truly necessary, and only by explicit decision (§8).
 8. **Vergence does display things; the system does system things.** What only a display server can do is Vergence's: drawing, input, windows, the lock and login screens (§7.5), and remote *graphical* access, since only the server has the frames and the input, and only it can show who is watching. What belongs to the operating system stays the system's, run and configured with its own tools: SSH, the network, the firewall, accounts, the time zone, how passwords are checked (PAM). Vergence may show a system service's state and, at most, drive the system's own tools behind an elevation prompt; it never runs its own copy of one or keeps its own settings for it. So Wi-Fi goes through wpa_supplicant, the time zone through the system's tool, passwords through PAM by way of vdm, sound through the system's PipeWire, and Vergence Remote through SSH.
+9. **Perception is the measure.** Vergence is judged by what the person sees and feels, not only by what a stopwatch says: if it seems better (faster), it is. Like a perceptual audio codec, which spends its bits where the ear will notice and lets masking hide the rest, Vergence spends its effort where the person is looking (the pointer, the text cursor, the focused window, the thing just clicked) and lets the rest wait. Every action answers at once, within about 100 ms, even when the work behind it takes longer: a pressed look, a cleared page, a window's frame, with the slow part arriving inside that answer. An answer may come before the work is done, never instead of it. Motion holds one frame at a time (about 16 ms), because a dropped frame is seen in a scroll or a drag and nowhere else. A clean wait is better than a busy one: flashes, half-drawn frames and layouts that jump are worse than the same delay shown plainly. Speed is measured the same way, from the person's input to the first thing they can see change.
 
 ---
 
@@ -470,8 +471,8 @@ Everything on Mesa shares one path: GBM buffers, EGL rendering, and implicit syn
 - **VDM:** the login and lock screens (§7.5).
 - **Meaning:** widgets acted on by meaning, the magnifier, the agent interface with permission, the terminal on it.
 - **The tools** of §6.10, with sound through PipeWire, archives, drives and PDFs.
-- **Releases:** packages for Void, 0.1.0 to 0.3.0 between November 22 and 23; 0.4.0 on November 26, with AlbumWall for Vergence, syntax colors in Edit and the frosted terminal, and 0.4.1 the same evening with two fixes; 0.5.0 on December 2, with Navigate (the browser on WPE WebKit), System Monitor, Disks, brightness and AlbumWall's music server. Vergence Remote follows in a later release.
-- **Since 0.5.0 (December 2026):** a redraw costs what changed. Measured on a Raspberry Pi 5 driving a 4K monitor, where every waste shows: the pointer moves on the display's cursor plane (its images had been in a format the plane refused, on every machine), a window's scene is compared with the last one and drawn only where it differs (a terminal's blinking cursor redraws one cell, not the window), scenes are drawn on a thread of their own so a window being drawn never holds up the pointer, and a frame report says where each frame's time goes. Pointer shapes follow the active window only, as on macOS, and wait a moment before changing, as scroll bars do before widening, so a pointer passing by changes nothing.
+- **Releases:** packages for Void, 0.1.0 to 0.3.0 between November 22 and 23; 0.4.0 on November 26, with AlbumWall for Vergence, syntax colors in Edit and the frosted terminal, and 0.4.1 the same evening with two fixes; 0.5.0 on December 2, with Navigate (the browser on WPE WebKit), System Monitor, Disks, brightness and AlbumWall's music server; 0.6.0 on December 10, with Bluetooth, WireGuard VPN, a package per app, the terminal's standards and suggestions as you type, and the performance work below. Vergence Remote follows in a later release.
+- **In 0.6.0 (December 2026):** a redraw costs what changed. Measured on a Raspberry Pi 5 driving a 4K monitor, where every waste shows: the pointer moves on the display's cursor plane (its images had been in a format the plane refused, on every machine), a window's scene is compared with the last one and drawn only where it differs (a terminal's blinking cursor redraws one cell, not the window), scenes are drawn on a thread of their own so a window being drawn never holds up the pointer, and a frame report says where each frame's time goes. Pointer shapes follow the active window only, as on macOS, and wait a moment before changing, as scroll bars do before widening, so a pointer passing by changes nothing.
 
 **Display testing.** Since November 18, three layers check what reaches the screen, all running on headless screens: geometry tests at every clean scale with no GPU; a test-pattern window with a one-pixel line on each edge, stepped through the scales and checked pixel by pixel; and a suite of scenarios (hot-plug, a window rescued and given back its place, a scale changed under a window, two scales side by side, the GPU against the CPU reference, the magnifier, syntax colors, the frosted terminal, AlbumWall's wall playing and keeping its place) that runs on the development machines before anything that draws is pushed. Its first runs found a picture drawn one pixel taller than it was shown at 120% (rounding in single precision).
 

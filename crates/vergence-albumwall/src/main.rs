@@ -949,13 +949,8 @@ impl Session {
             self.track,
             self.seconds
         );
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = p.with_extension("new");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, &p);
-        }
+        // Owner only: the library's address carries the user name.
+        let _ = libraries::write_private(&p, &text);
     }
 }
 
@@ -1258,7 +1253,8 @@ impl AlbumWall {
     fn write_settings(&mut self, s: Settings) {
         let Some(path) = vergence_widgets::prefs::desktop_path() else { return };
         if let Err(e) = vergence_config::change_text(&path, |text| Some(s.write_into(text))) {
-            eprintln!("albumwall: {e}");
+            // No place in the wall for it: the session's card (APP-30).
+            vergence_widgets::words::card(APP_ID, "AlbumWall", &vergence_widgets::words::not_kept(&e));
         }
         self.settings = s;
         self.reread();
@@ -1266,18 +1262,13 @@ impl AlbumWall {
     }
 
     fn open_settings(&mut self, page: Option<prefswin::Page>, window: &mut Window) {
-        let open = {
-            let mut l = self.link.borrow_mut();
-            if let Some(p) = page {
-                l.page = p;
-            }
-            l.open
-        };
+        let open = self.link.borrow().open;
         self.tell_link();
         if open {
+            self.link.borrow_mut().asked = page;
             self.link.borrow().tell_windows();
         } else {
-            window.open_window(vergence_widgets::window(prefswin::Prefs::new(self.link.clone(), APP_ID)));
+            window.open_window(vergence_widgets::window(prefswin::window(self.link.clone(), APP_ID, page)));
         }
     }
 
@@ -2284,20 +2275,17 @@ impl Program for AlbumWall {
     /// (App.Wordmark; the title stays "AlbumWall", what is read out); the
     /// window's buttons and app menu stay the desktop's (a merger: the
     /// app's logo in place of the standard title).
-    fn bar(&self) -> Option<vergence_ui::Bar> {
+    fn bar_row(&self) -> Option<vergence_widgets::BarRow> {
         let g = self.ground();
         let hex = |c: colors::Rgb| (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32;
-        Some(vergence_ui::Bar::Brand {
-            buttons: Vec::new(),
-            look: Some(vergence_ui::BrandLook {
-                ground: hex(g.bar),
-                rule: hex(g.edge),
-                ink: hex(colors::BODY_TEXT),
-                height: 44,
-                mark: WORDMARK.into(),
-                lead: Some(hex(g.wordmark)),
-            }),
-        })
+        Some(vergence_widgets::BarRow::brand().look(vergence_ui::BrandLook {
+            ground: hex(g.bar),
+            rule: hex(g.edge),
+            ink: hex(colors::BODY_TEXT),
+            height: 44,
+            mark: WORDMARK.into(),
+            lead: Some(hex(g.wordmark)),
+        }))
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
@@ -2408,8 +2396,16 @@ impl Program for AlbumWall {
             Msg::Library(i) => {
                 if i < self.libraries.list.len() && i != self.libraries.current {
                     self.libraries.current = i;
-                    if let Some(p) = &self.list_path {
-                        let _ = self.libraries.save(p);
+                    if let Some(p) = &self.list_path
+                        && let Err(e) = self.libraries.save(p)
+                    {
+                        // Chosen for now; not kept for next time: said (APP-30).
+                        let why = vergence_widgets::words::io_write_problem(&e);
+                        vergence_widgets::words::card(
+                            APP_ID,
+                            "AlbumWall",
+                            &format!("The library chosen is not kept for next time: {why}"),
+                        );
                     }
                     self.read(false);
                 }
@@ -2458,7 +2454,7 @@ impl Program for AlbumWall {
         if let Some(client) = MPRIS_CLIENT.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let (tx, rx) = std::sync::mpsc::channel();
             let w = waker.clone();
-            self.mpris = Some(mpris::Service::start(client, tx, move || w.wake()));
+            self.mpris = Some(mpris::Service::start(mpris::WHO, client, tx, move || w.wake()));
             self.mpris_cmds = Some(rx);
         }
         self.waker = Some(waker);
@@ -2488,6 +2484,9 @@ impl Program for AlbumWall {
         // Music playing: the needles move (the tick keeps itself going while
         // they do).
         let playing = self.player.as_ref().and_then(|p| p.state().now).is_some_and(|n| !n.paused);
+        // Music keeps the machine awake while it plays, never the screens
+        // (screen hold milestone 1); the toolkit tells the server only a change.
+        window.hold(if playing { vergence_ui::Hold::Machine } else { vergence_ui::Hold::None }, "playing music");
         if playing && self.seen && self.needles.iter().all(|n| n.resting()) {
             self.meters_wanted = true;
         }
@@ -2651,7 +2650,8 @@ impl Program for AlbumWall {
                     APP_ID,
                     "AlbumWall for Vergence",
                     env!("CARGO_PKG_VERSION"),
-                    "A wall of every album you own, played gaplessly at each file's own rate.",
+                    "A wall of every album you own, played gaplessly at each file's own rate by Hymie, AlbumWall's own \
+                     audio engine, each decoder confined in a helper of its own.",
                     self.theme(),
                 );
                 window.open_window(vergence_widgets::window(about));

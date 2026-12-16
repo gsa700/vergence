@@ -257,6 +257,13 @@ fn main() {
                     WebEvent::MediaUnsupported { src, kind, playable, .. } => {
                         format!("unsupported {} {kind} {src}", if playable { "damaged" } else { "codec" })
                     }
+                    WebEvent::Media { video, sound, .. } => {
+                        format!(
+                            "media video {} sound {}",
+                            if video { "on" } else { "off" },
+                            if sound { "on" } else { "off" }
+                        )
+                    }
                     WebEvent::Playing { audio, muted, .. } => format!(
                         "playing {}{}",
                         if audio { "sound" } else { "quiet" },
@@ -291,6 +298,9 @@ fn main() {
                     }
                     WebEvent::KeysIn { view } => format!("keys {view}"),
                     WebEvent::Painted { view } => format!("painted {view}"),
+                    WebEvent::Pinch { view, x, y, scale, phase } => {
+                        format!("pinch {view} {phase:?} scale {scale:.2} at {x:.0},{y:.0}")
+                    }
                     WebEvent::OverMemory { view } => format!("over memory {view}"),
                     WebEvent::Picture { view, part, more } => {
                         format!("picture {view}: {} bytes{}", part.len(), if more { ", more" } else { "" })

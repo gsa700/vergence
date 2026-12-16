@@ -92,10 +92,6 @@ const PAD_X: f32 = 6.0;
 const PAD_Y: f32 = 4.0;
 /// Room each side of the line numbers.
 const GUTTER_PAD: f32 = 8.0;
-const BAR_W: f32 = 6.0;
-/// The bar the pointer has come for (or holds): wider and darker (ui.rs sets `bar_near`).
-const BAR_W_WIDE: f32 = 11.0;
-const MIN_THUMB: f32 = 24.0;
 /// A text this long or shorter is told whole to a screen reader and to an
 /// agent, which reads it in pages (bus v37; 64 KB before: an editor's longer
 /// document gave an agent nothing to read). The tree is built again at each
@@ -138,6 +134,21 @@ pub struct AreaOptions {
     /// The text's language, colored by it (Edit syntax milestone 1); None:
     /// plain text, one color.
     pub syntax: Option<syntax::LangId>,
+    /// Spaces, tabs, line ends and no-break spaces shown as faint marks
+    /// (editor milestone 3); marks on the screen only, never in the text.
+    pub invisibles: bool,
+}
+
+/// Characters that take no room and change how text reads (zero-width
+/// spaces and joiners, direction marks and overrides): always given room
+/// and a framed mark, so text never reads one way and is another.
+pub fn is_hidden(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// Where the next tab or hidden character is in `s`: its byte and length.
+fn next_gap(s: &str) -> Option<(usize, usize)> {
+    s.char_indices().find(|(_, c)| *c == '\t' || is_hidden(*c)).map(|(k, c)| (k, c.len_utf8()))
 }
 
 /// Line spacing for code and for prose (text milestone 1, step 6): code
@@ -162,6 +173,7 @@ impl Default for AreaOptions {
             commands: Vec::new(),
             line_spacing: None,
             syntax: None,
+            invisibles: false,
         }
     }
 }
@@ -320,7 +332,8 @@ fn shape_line(
     let mut pen = 0.0f32;
     let mut start = 0;
     loop {
-        let end = s[start..].find('\t').map_or(s.len(), |k| start + k);
+        let gap = next_gap(&s[start..]).map(|(k, n)| (start + k, n));
+        let end = gap.map_or(s.len(), |g| g.0);
         let mut a = start;
         while a < end {
             let (b, face) = face_run(spans, faces, a, end);
@@ -335,16 +348,19 @@ fn shape_line(
             pen += w;
             a = b;
         }
-        if end == s.len() {
-            break;
-        }
+        let Some((_, n)) = gap else { break };
         stops.push((end, pen));
-        pen = ((pen / tab_w).floor() + 1.0) * tab_w;
-        start = end + 1;
+        pen = if n == 1 { ((pen / tab_w).floor() + 1.0) * tab_w } else { pen + hidden_w(size) };
+        start = end + n;
     }
     stops.push((s.len(), pen));
     let rows = wrap_rows(s, &stops, wrap_w);
     Shaped { stops, rows, width: pen }
+}
+
+/// The room a hidden character's mark takes.
+fn hidden_w(size: f32) -> f32 {
+    (size * 0.55).round().max(4.0)
 }
 
 /// A line's guessed shape where it has not been laid out: every character
@@ -354,7 +370,13 @@ fn guess_line(char_w: f32, tab_w: f32, wrap_w: f32, s: &str) -> Shaped {
     let mut pen = 0.0f32;
     for (b, c) in s.char_indices() {
         stops.push((b, pen));
-        pen = if c == '\t' { ((pen / tab_w).floor() + 1.0) * tab_w } else { pen + char_w };
+        pen = if c == '\t' {
+            ((pen / tab_w).floor() + 1.0) * tab_w
+        } else if is_hidden(c) {
+            pen + (char_w * 0.9).round().max(4.0)
+        } else {
+            pen + char_w
+        };
     }
     stops.push((s.len(), pen));
     let rows = wrap_rows(s, &stops, wrap_w);
@@ -431,6 +453,88 @@ struct Hl {
     start: syntax::State,
     spans: Box<[syntax::Span]>,
     end: syntax::State,
+}
+
+/// A command on whole lines ([`Doc::line_command`]; editor milestone 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCommand {
+    MoveUp,
+    MoveDown,
+    /// A copy of the lines goes below them, and the selection with it.
+    Duplicate,
+    Delete,
+    /// The lines become one, a space between and the next one's indent dropped;
+    /// the caret's line alone joins the line below.
+    Join,
+    /// A to Z in natural order: "file2" before "file10", case ignored first.
+    Sort,
+    /// The first of each line kept, the order kept.
+    RemoveDuplicates,
+    /// Spaces and tabs at the lines' ends taken off.
+    TrimTrailing,
+}
+
+/// A case for [`Doc::change_case`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Case {
+    Upper,
+    Lower,
+    /// Each word's first letter upper, the rest lower; a letter after an
+    /// apostrophe inside a word stays lower ("Don't").
+    Title,
+}
+
+pub fn title_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_word = false;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            if in_word {
+                out.extend(c.to_lowercase());
+            } else {
+                out.extend(c.to_uppercase());
+            }
+            in_word = true;
+        } else {
+            out.push(c);
+            // An apostrophe inside a word keeps it one word.
+            in_word = in_word && matches!(c, '\'' | '\u{2019}');
+        }
+    }
+    out
+}
+
+/// The order Sort lines uses: runs of digits by their number ("file2" before
+/// "file10"), letters without case first, then with it, so the order is the
+/// same whatever order the lines came in.
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    natural(a, b, true).then_with(|| natural(a, b, false)).then_with(|| a.cmp(b))
+}
+
+fn natural(a: &str, b: &str, fold: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a, b);
+    loop {
+        let (Some(c), Some(d)) = (x.chars().next(), y.chars().next()) else {
+            return x.is_empty().cmp(&y.is_empty()).reverse();
+        };
+        if c.is_ascii_digit() && d.is_ascii_digit() {
+            let run = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+            let (m, k) = (run(x), run(y));
+            let (p, q) = (x[..m].trim_start_matches('0'), y[..k].trim_start_matches('0'));
+            let o = p.len().cmp(&q.len()).then_with(|| p.cmp(q));
+            if o != Ordering::Equal {
+                return o;
+            }
+            (x, y) = (&x[m..], &y[k..]);
+            continue;
+        }
+        let o = if fold { c.to_lowercase().cmp(d.to_lowercase()) } else { c.cmp(&d) };
+        if o != Ordering::Equal {
+            return o;
+        }
+        (x, y) = (&x[c.len_utf8()..], &y[d.len_utf8()..]);
+    }
 }
 
 /// A document: its text, its history, its caret, its view.
@@ -786,7 +890,14 @@ impl Doc {
     /// Replaces each of `places` (in order, not overlapping) with `with`, as
     /// one step to undo. How many were replaced.
     pub fn replace_all(&mut self, places: &[(Pos, Pos)], with: &str) -> usize {
-        if !self.options.editable || places.is_empty() {
+        let withs = vec![with.to_string(); places.len()];
+        self.replace_each(places, &withs)
+    }
+
+    /// Replaces each of `places` (in order, not overlapping) with its own text
+    /// in `withs` (a pattern's groups put in), as one step to undo.
+    pub fn replace_each(&mut self, places: &[(Pos, Pos)], withs: &[String]) -> usize {
+        if !self.options.editable || places.is_empty() || places.len() != withs.len() {
             return 0;
         }
         let sel = (self.caret, self.anchor);
@@ -794,7 +905,7 @@ impl Doc {
         let buffer = &mut self.buffer;
         // From the end back, so the places before stay where they are.
         self.history.group(|h| {
-            for &(a, b) in places.iter().rev() {
+            for (&(a, b), with) in places.iter().zip(withs).rev() {
                 h.edit(buffer, a, b, with, sel, Kind::Other, now);
             }
         });
@@ -805,6 +916,303 @@ impl Doc {
         self.anchor = self.buffer.clamp(self.anchor);
         self.history.break_group();
         places.len()
+    }
+
+    /// Does a line command (editor milestone 2) as one step to undo: on
+    /// every line the selection touches, or the caret's line; Sort, Remove
+    /// duplicates and Trim take the whole document when nothing is
+    /// selected. How many lines it changed (moved, copied, removed, sorted
+    /// into a new place, trimmed); 0 when nothing changed, read-only too.
+    pub fn line_command(&mut self, c: LineCommand) -> usize {
+        if !self.options.editable {
+            return 0;
+        }
+        let n = self.buffer.line_count();
+        // The empty line after a final line ending is no line of the text's:
+        // nothing moves below it, and the whole document stops before it.
+        let content = if n > 1 && self.buffer.line(n - 1).is_empty() { n - 1 } else { n };
+        let whole = matches!(c, LineCommand::Sort | LineCommand::RemoveDuplicates | LineCommand::TrimTrailing)
+            && self.caret == self.anchor;
+        let (first, last) = if whole { (0, content - 1) } else { self.selected_lines() };
+        let lines =
+            |d: &Doc, a: usize, b: usize| -> Vec<String> { (a..=b).map(|l| d.buffer.line(l).to_string()).collect() };
+        let (caret, anchor) = (self.caret, self.anchor);
+        let shift = |p: Pos, by: isize| Pos::new((p.line as isize + by) as usize, p.col);
+        match c {
+            LineCommand::MoveUp | LineCommand::MoveDown => {
+                let up = c == LineCommand::MoveUp;
+                if (up && first == 0) || (!up && last + 1 >= content) || last >= content {
+                    return 0;
+                }
+                let (a, b) = if up { (first - 1, last) } else { (first, last + 1) };
+                let mut block = lines(self, a, b);
+                if up {
+                    block.rotate_left(1);
+                } else {
+                    block.rotate_right(1);
+                }
+                self.replace_lines(a, b, &block);
+                let by = if up { -1 } else { 1 };
+                self.set_selection(shift(anchor, by), shift(caret, by));
+                last - first + 1
+            }
+            LineCommand::Duplicate => {
+                let block = lines(self, first, last);
+                let at = Pos::new(last, self.buffer.line(last).len());
+                self.edit(at, at, &format!("\n{}", block.join("\n")), Kind::Other);
+                let by = (last - first + 1) as isize;
+                self.set_selection(shift(anchor, by), shift(caret, by));
+                block.len()
+            }
+            LineCommand::Delete => {
+                let (from, to) = if last + 1 < n {
+                    (Pos::new(first, 0), Pos::new(last + 1, 0))
+                } else if first > 0 {
+                    (
+                        Pos::new(first - 1, self.buffer.line(first - 1).len()),
+                        Pos::new(last, self.buffer.line(last).len()),
+                    )
+                } else {
+                    (Pos::new(0, 0), Pos::new(last, self.buffer.line(last).len()))
+                };
+                if from == to {
+                    return 0;
+                }
+                self.edit(from, to, "", Kind::Other);
+                let line = first.min(self.buffer.line_count() - 1);
+                let p = self.buffer.clamp(Pos::new(line, caret.col.min(self.buffer.line(line).len())));
+                let p = self.char_boundary(p);
+                self.set_selection(p, p);
+                last - first + 1
+            }
+            LineCommand::Join => {
+                // Never with the empty line after a final line ending: that
+                // would only take the ending away.
+                let last = if first == last { last + 1 } else { last.min(content - 1) };
+                if last >= content || last <= first {
+                    return 0;
+                }
+                let mut joined = self.buffer.line(first).to_string();
+                let mut at = joined.len();
+                for l in first + 1..=last {
+                    let left = joined.trim_end_matches([' ', '\t']).len();
+                    joined.truncate(left);
+                    let right = self.buffer.line(l).trim_start_matches([' ', '\t']);
+                    at = joined.len();
+                    if !joined.is_empty() && !right.is_empty() {
+                        joined.push(' ');
+                    }
+                    joined.push_str(right);
+                }
+                self.replace_lines(first, last, &[joined]);
+                // Joining two lines leaves the caret where they met (before
+                // the space between them); more leaves it at the end.
+                let p = if last == first + 1 {
+                    Pos::new(first, at)
+                } else {
+                    Pos::new(first, self.buffer.line(first).len())
+                };
+                let p = self.char_boundary(p);
+                self.set_selection(p, p);
+                last - first
+            }
+            LineCommand::Sort | LineCommand::RemoveDuplicates => {
+                let block = lines(self, first, last);
+                let out: Vec<String> = if c == LineCommand::Sort {
+                    let mut s = block.clone();
+                    s.sort_by(|a, b| natural_cmp(a, b));
+                    s
+                } else {
+                    let mut seen = HashSet::new();
+                    block.iter().filter(|l| seen.insert(l.as_str())).cloned().collect()
+                };
+                let changed = if c == LineCommand::Sort {
+                    block.iter().zip(&out).filter(|(a, b)| a != b).count()
+                } else {
+                    block.len() - out.len()
+                };
+                if changed == 0 {
+                    return 0;
+                }
+                self.replace_lines(first, last, &out);
+                let end = first + out.len() - 1;
+                self.set_selection(Pos::new(first, 0), Pos::new(end, self.buffer.line(end).len()));
+                changed
+            }
+            LineCommand::TrimTrailing => {
+                let block = lines(self, first, last);
+                let out: Vec<String> = block.iter().map(|l| l.trim_end_matches([' ', '\t']).to_string()).collect();
+                let changed = block.iter().zip(&out).filter(|(a, b)| a != b).count();
+                if changed == 0 {
+                    return 0;
+                }
+                self.replace_lines(first, last, &out);
+                let (a, c) =
+                    (self.char_boundary(self.buffer.clamp(anchor)), self.char_boundary(self.buffer.clamp(caret)));
+                self.set_selection(a, c);
+                changed
+            }
+        }
+    }
+
+    /// Changes the case of the selection, or of the word at the caret when
+    /// nothing is selected (editor milestone 3), as one step to undo; the
+    /// changed text is selected after. Unicode's full rules: "straße" in
+    /// capitals is "STRASSE", so the text may grow. False if nothing changed.
+    pub fn change_case(&mut self, to: Case) -> bool {
+        if !self.options.editable {
+            return false;
+        }
+        let (mut a, mut b) = self.selection();
+        if a == b {
+            (a, b) = self.buffer.word_at(self.caret);
+        }
+        let old = self.buffer.slice(a, b);
+        let new = match to {
+            Case::Upper => old.to_uppercase(),
+            Case::Lower => old.to_lowercase(),
+            Case::Title => title_case(&old),
+        };
+        if new == old {
+            return false;
+        }
+        let end = self.edit(a, b, &new, Kind::Other);
+        self.set_selection(a, end);
+        true
+    }
+
+    /// Every line's indentation (its leading spaces and tabs) as spaces, or as
+    /// tabs where spaces fill whole tab stops (spaces left over stay), by the
+    /// tab width (editor milestone 3); the text after it is never touched.
+    /// One step to undo; how many lines changed.
+    pub fn convert_indentation(&mut self, to_spaces: bool) -> usize {
+        if !self.options.editable {
+            return 0;
+        }
+        let tw = self.options.tab_width.max(1);
+        let sel = (self.caret, self.anchor);
+        let (caret, anchor) = (self.caret, self.anchor);
+        let now = Instant::now();
+        let mut moved: Vec<(usize, usize, usize)> = Vec::new();
+        let buffer = &mut self.buffer;
+        let n = buffer.line_count();
+        self.history.group(|h| {
+            for l in 0..n {
+                let line = buffer.line(l);
+                let len = line.len() - line.trim_start_matches([' ', '\t']).len();
+                let mut cols = 0;
+                for c in line[..len].chars() {
+                    cols = if c == '\t' { (cols / tw + 1) * tw } else { cols + 1 };
+                }
+                let new = if to_spaces { " ".repeat(cols) } else { "\t".repeat(cols / tw) + &" ".repeat(cols % tw) };
+                if new != line[..len] {
+                    moved.push((l, len, new.len()));
+                    h.edit(buffer, Pos::new(l, 0), Pos::new(l, len), &new, sel, Kind::Other, now);
+                }
+            }
+        });
+        if moved.is_empty() {
+            return 0;
+        }
+        self.reshape_all();
+        self.revision += 1;
+        self.history.break_group();
+        // A caret inside or after the indentation keeps its place in the text.
+        let keep = |p: Pos| match moved.iter().find(|(l, ..)| *l == p.line) {
+            Some(&(_, old, new)) if p.col >= old => Pos::new(p.line, p.col - old + new),
+            Some(&(_, _, new)) => Pos::new(p.line, p.col.min(new)),
+            None => p,
+        };
+        self.anchor = self.buffer.clamp(keep(anchor));
+        self.caret = self.buffer.clamp(keep(caret));
+        moved.len()
+    }
+
+    /// The marks on a row: hidden characters always, and with invisibles on,
+    /// spaces, tabs, no-break spaces and the line's end (those at its end
+    /// stronger, so what Trim takes off is seen).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_marks(
+        &self,
+        scene: &mut Scene,
+        s: &Shaped,
+        (i, line): (usize, &str),
+        (rs, re, last): (usize, usize, bool),
+        x0: f32,
+        ry: f32,
+        line_h: f32,
+        base: f32,
+        ascent: f32,
+        theme: &Theme,
+    ) {
+        let show = self.options.invisibles;
+        let trail = line.trim_end_matches([' ', '\t', '\u{a0}']).len();
+        let faint = alpha(theme.dim, if theme.dark { 120 } else { 100 });
+        let strong = alpha(theme.dim, 230);
+        let mid = (base - ascent * 0.35).round();
+        for (b, c) in line[rs..re].char_indices().map(|(k, c)| (rs + k, c)) {
+            let (xa, xb) = (x0 + s.x_of(b), x0 + s.x_of(b + c.len_utf8()));
+            if is_hidden(c) {
+                let h = (line_h * 0.62).round();
+                let top = ry + ((line_h - h) / 2.0).round();
+                let frame = Rect::new(xa + 1.0, top, (xb - xa - 2.0).max(2.0), h);
+                scene.fill(frame, alpha(theme.accent, 50));
+                let w = theme.accent;
+                let (l, r, t, bm) = (frame.x, frame.x + frame.w, frame.y, frame.y + frame.h);
+                for (p, q) in [((l, t), (r, t)), ((r, t), (r, bm)), ((r, bm), (l, bm)), ((l, bm), (l, t))] {
+                    scene.line(Point::new(p.0, p.1), Point::new(q.0, q.1), 1.0, w);
+                }
+                continue;
+            }
+            if !show {
+                continue;
+            }
+            let ink = if b >= trail { strong } else { faint };
+            match c {
+                ' ' => {
+                    scene.fill(Rect::new(((xa + xb) / 2.0 - 1.0).round(), mid - 1.0, 2.0, 2.0), ink);
+                }
+                '\u{a0}' => {
+                    let (cx, d) = (((xa + xb) / 2.0).round(), 2.0);
+                    for (p, q) in [((-d, -d), (d, -d)), ((d, -d), (d, d)), ((d, d), (-d, d)), ((-d, d), (-d, -d))] {
+                        scene.line(Point::new(cx + p.0, mid + p.1), Point::new(cx + q.0, mid + q.1), 1.0, ink);
+                    }
+                }
+                '\t' => {
+                    let (a, z) = (xa + 2.0, (xb - 3.0).max(xa + 4.0));
+                    scene.line(Point::new(a, mid), Point::new(z, mid), 1.0, ink);
+                    scene.line(Point::new(z - 3.0, mid - 3.0), Point::new(z, mid), 1.0, ink);
+                    scene.line(Point::new(z - 3.0, mid + 3.0), Point::new(z, mid), 1.0, ink);
+                }
+                _ => {}
+            }
+        }
+        // The line's end: a small return mark after its last character
+        // (not after the very last line, which ends nothing).
+        if show && last && i + 1 < self.buffer.line_count() {
+            let x = x0 + s.x_of(line.len()) + 3.0;
+            let (top, bot) = (mid - 4.0, mid + 2.0);
+            scene.line(Point::new(x + 6.0, top), Point::new(x + 6.0, bot), 1.0, faint);
+            scene.line(Point::new(x + 6.0, bot), Point::new(x, bot), 1.0, faint);
+            scene.line(Point::new(x + 2.0, bot - 2.0), Point::new(x, bot), 1.0, faint);
+            scene.line(Point::new(x + 2.0, bot + 2.0), Point::new(x, bot), 1.0, faint);
+        }
+    }
+
+    /// Lines `first..=last` made `with` (one or more lines), as one edit.
+    fn replace_lines(&mut self, first: usize, last: usize, with: &[String]) {
+        let to = Pos::new(last, self.buffer.line(last).len());
+        self.edit(Pos::new(first, 0), to, &with.join("\n"), Kind::Other);
+    }
+
+    /// `p`, or the nearest character boundary before it on its line.
+    fn char_boundary(&self, p: Pos) -> Pos {
+        let line = self.buffer.line(p.line);
+        let mut col = p.col.min(line.len());
+        while !line.is_char_boundary(col) {
+            col -= 1;
+        }
+        Pos::new(p.line, col)
     }
 
     /// Writes the lines back with these endings (a change to save).
@@ -1326,6 +1734,8 @@ impl Doc {
         match key {
             // Ctrl+Page Up/Down are the program's (the tab before, the tab after).
             sym::PAGE_UP | sym::PAGE_DOWN if m.ctrl => e.used = false,
+            // Alt+Up/Down are the program's (Edit moves lines with them).
+            sym::UP | sym::DOWN if m.alt && !command => e.used = false,
             sym::LEFT | sym::RIGHT | sym::UP | sym::DOWN | sym::HOME | sym::END | sym::PAGE_UP | sym::PAGE_DOWN => {
                 // Ctrl+Up/Down scroll by a line, the caret staying.
                 if m.ctrl && !m.shift && matches!(key, sym::UP | sym::DOWN) {
@@ -1971,24 +2381,41 @@ impl Doc {
     /// Whether a point is on the scroll bar's thumb or track; with the grab
     /// (where on the thumb it was taken).
     pub(crate) fn bar_hit(&self, x: f32, y: f32) -> Option<f32> {
-        let t = self.geom.thumb?;
-        let r = self.geom.rect;
-        if x < t.x - 3.0 || x > r.x + r.w || y < r.y || y > r.y + r.h {
-            return None;
-        }
-        Some(if y >= t.y && y < t.y + t.h { y - t.y } else { t.h / 2.0 })
+        self.scroll_bar()?.press(x, y, self.bar_state())
+    }
+
+    /// A press on the scroll bar, as the desktop's choice has it (a grab
+    /// of the thumb, or a page's move toward the press).
+    pub(crate) fn bar_press(&self, x: f32, y: f32, click: crate::scrollbar::Click) -> Option<crate::scrollbar::Press> {
+        self.scroll_bar()?.press_as(x, y, self.bar_state(), click)
+    }
+
+    /// Scrolled to `offset` down the bar (a page's move from it).
+    pub(crate) fn bar_offset(&mut self, offset: f32) {
+        let Some(bar) = self.scroll_bar() else { return };
+        self.scroll_by(offset - bar.offset);
     }
 
     /// The scroll bar dragged: the thumb's top to `y - grab`.
     pub(crate) fn bar_to(&mut self, y: f32, grab: f32) {
-        let Some(t) = self.geom.thumb else { return };
-        let r = self.geom.rect;
-        let (_, total, view) = self.extent();
-        let f = ((y - grab - r.y) / (r.h - t.h).max(1.0)).clamp(0.0, 1.0);
-        let want = f * (total - view).max(0.0);
+        let Some(bar) = self.scroll_bar() else { return };
+        let want = bar.offset_at(y, grab);
         self.top = 0;
         self.top_off = 0.0;
         self.scroll_by(want);
+    }
+
+    /// Its scroll bar ([`crate::scrollbar`]), when there is more than fits:
+    /// along the view, which starts below the window's bar.
+    pub(crate) fn scroll_bar(&self) -> Option<crate::scrollbar::Bar> {
+        let (above, total, view) = self.extent();
+        crate::scrollbar::Bar::new(self.geom.rect, crate::scrollbar::Axis::Down, total, view, above)
+    }
+
+    /// How the scroll bar is drawn: wide while the pointer has come for it
+    /// or holds it (ui.rs decides, and sets `bar_near`).
+    fn bar_state(&self) -> crate::scrollbar::State {
+        if self.bar_near { crate::scrollbar::State::Near } else { crate::scrollbar::State::Rest }
     }
 
     /// The text above the view, all of it, and the view's height, in points.
@@ -2158,7 +2585,7 @@ impl Doc {
         let digits = n.to_string().len().max(3);
         let gutter = if self.options.line_numbers { (digits as f32 * digit_w + 2.0 * GUTTER_PAD).ceil() } else { 0.0 };
         let text_x = r.x + gutter + PAD_X;
-        let text_w = (r.w - gutter - PAD_X - BAR_W - 6.0).max(char_w * 4.0);
+        let text_w = (r.w - gutter - PAD_X - crate::scrollbar::WIDTH - 6.0).max(char_w * 4.0);
         let wrap_w = if self.options.wrap { text_w } else { 0.0 };
         let tab_w = char_w * self.options.tab_width as f32;
         let key = (size.to_bits(), wrap_w.to_bits(), tab_w.to_bits(), self.options.font.clone());
@@ -2239,7 +2666,7 @@ impl Doc {
                         syntax::Ground::Done => vergence_scene::Color::rgba(46, 160, 67, a),
                         syntax::Ground::Part => vergence_scene::Color::rgba(214, 150, 26, a),
                     };
-                    scene.fill(Rect::new(text_x - 4.0, y, r.x + r.w - text_x - BAR_W - 2.0, h), c);
+                    scene.fill(Rect::new(text_x - 4.0, y, r.x + r.w - text_x - crate::scrollbar::WIDTH - 2.0, h), c);
                 }
                 scene.push_clip(text_clip, 0.0);
                 for (k, &(rs, rx)) in s.rows.iter().enumerate() {
@@ -2311,11 +2738,12 @@ impl Doc {
                             up = !up;
                         }
                     }
+                    self.draw_marks(scene, &s, (i, line), (rs, re, last), x0, ry, line_h, base, m.ascent, theme);
                     let mut p = rs;
                     let spans: &[syntax::Span] = hl.as_ref().map_or(&[], |h| &h.spans);
                     let mut k = spans.partition_point(|sp| sp.end <= rs);
                     while p < re {
-                        let q = line[p..re].find('\t').map_or(re, |k| p + k);
+                        let (q, gap) = next_gap(&line[p..re]).map_or((re, 1), |(k, n)| (p + k, n));
                         // This piece between tabs, cut where its colors change.
                         let mut a = p;
                         while a < q {
@@ -2338,7 +2766,7 @@ impl Doc {
                             }
                             a = b;
                         }
-                        p = q + 1;
+                        p = q + gap;
                     }
                 }
                 scene.pop_clip();
@@ -2461,17 +2889,12 @@ impl Doc {
             scene.fill(Rect::new(r.x + gutter - 1.0, r.y, 1.0, r.h), alpha(theme.line, 160));
         }
         scene.pop_clip();
-        // The scroll bar, when there is more than fits.
-        let (above, total, view) = self.extent();
-        // Its track starts below the bar.
-        self.geom.thumb = (total > view + 1.0 && view > 0.0).then(|| {
-            let th = (v.h * view / total).max(MIN_THUMB).min(v.h);
-            let f = (above / (total - view).max(1.0)).clamp(0.0, 1.0);
-            let w = if self.bar_near { BAR_W_WIDE } else { BAR_W };
-            Rect::new(v.x + v.w - w - 2.0, v.y + (v.h - th) * f, w, th)
-        });
-        if let Some(t) = self.geom.thumb {
-            scene.fill_rounded(t, t.w / 2.0, alpha(theme.text, if self.bar_near { 115 } else { 80 }));
+        // The scroll bar, when there is more than fits; its track starts
+        // below the bar, with the view.
+        let bar = self.scroll_bar();
+        self.geom.thumb = bar.map(|b| b.thumb(self.bar_state()));
+        if let Some(b) = bar {
+            b.draw(scene, theme.text, self.bar_state());
         }
     }
 }
@@ -2565,7 +2988,7 @@ fn alpha(c: Color, a: u8) -> Color {
 /// the room it is given.
 /// A kind of piece's color in the style's syntax palette; the text's own
 /// for kinds that differ only in weight or slant (emphasis, strong).
-fn syntax_color(kind: syntax::Kind, p: &vergence_look::SyntaxPalette, text: Color) -> Color {
+pub(crate) fn syntax_color(kind: syntax::Kind, p: &vergence_look::SyntaxPalette, text: Color) -> Color {
     use syntax::Kind as K;
     let rgb = match kind {
         K::Keyword => p.keyword,
@@ -2598,6 +3021,161 @@ pub fn text_area<M>(doc: &TextDoc) -> Element<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(d: &mut Doc, line: usize, col: usize) {
+        d.set_selection(Pos::new(line, col), Pos::new(line, col));
+    }
+
+    /// Each line command is one step to undo and takes the selection with it.
+    #[test]
+    fn line_commands_move_copy_delete_join() {
+        let mut d = doc("a\nb\nc\n");
+        at(&mut d, 1, 1);
+        assert_eq!(d.line_command(LineCommand::MoveUp), 1);
+        assert_eq!(d.text(), "b\na\nc\n");
+        assert_eq!(d.caret(), Pos::new(0, 1), "the caret goes with its line");
+        assert_eq!(d.line_command(LineCommand::MoveUp), 0, "the first line goes no higher");
+        d.undo();
+        assert_eq!(d.text(), "a\nb\nc\n");
+        at(&mut d, 2, 0);
+        assert_eq!(d.line_command(LineCommand::MoveDown), 0, "not below the final line ending");
+        // Two lines selected move together.
+        d.set_selection(Pos::new(0, 0), Pos::new(1, 1));
+        d.line_command(LineCommand::MoveDown);
+        assert_eq!(d.text(), "c\na\nb\n");
+        assert_eq!(d.selection(), (Pos::new(1, 0), Pos::new(2, 1)));
+
+        let mut d = doc("one\ntwo");
+        at(&mut d, 0, 2);
+        d.line_command(LineCommand::Duplicate);
+        assert_eq!(d.text(), "one\none\ntwo");
+        assert_eq!(d.caret(), Pos::new(1, 2), "on the copy");
+        at(&mut d, 0, 0);
+        d.line_command(LineCommand::Delete);
+        d.line_command(LineCommand::Delete);
+        assert_eq!(d.text(), "two");
+        d.line_command(LineCommand::Delete);
+        assert_eq!(d.text(), "", "the last line empties the text");
+        d.undo();
+        assert_eq!(d.text(), "two");
+        // The last line of several goes with the ending before it.
+        let mut d = doc("x\ny");
+        at(&mut d, 1, 0);
+        d.line_command(LineCommand::Delete);
+        assert_eq!(d.text(), "x");
+
+        let mut d = doc("  let a =  \n      1 +\n  2;");
+        at(&mut d, 0, 0);
+        assert_eq!(d.line_command(LineCommand::Join), 1);
+        assert_eq!(d.text(), "  let a = 1 +\n  2;");
+        assert_eq!(d.caret(), Pos::new(0, 9), "where they met");
+        d.select_all();
+        d.line_command(LineCommand::Join);
+        assert_eq!(d.text(), "  let a = 1 + 2;");
+        let mut d = doc("end");
+        assert_eq!(d.line_command(LineCommand::Join), 0, "nothing below to join");
+        let mut d = doc("a\nb\n");
+        at(&mut d, 1, 0);
+        assert_eq!(d.line_command(LineCommand::Join), 0, "the final line ending stays");
+        assert_eq!(d.text(), "a\nb\n");
+    }
+
+    /// Sort, Remove duplicates and Trim take the whole document with nothing
+    /// selected, never the empty line after the final ending.
+    #[test]
+    fn line_commands_sort_dedupe_trim() {
+        let mut d = doc("file10\nFile2\nfile2\nb\n");
+        assert_eq!(d.line_command(LineCommand::Sort), 2, "two lines in new places");
+        assert_eq!(d.text(), "b\nFile2\nfile2\nfile10\n");
+        assert_eq!(d.line_command(LineCommand::Sort), 0, "sorted already");
+        d.undo();
+        assert_eq!(d.text(), "file10\nFile2\nfile2\nb\n");
+
+        let mut d = doc("a\nb\na\nc\nb\n");
+        assert_eq!(d.line_command(LineCommand::RemoveDuplicates), 2);
+        assert_eq!(d.text(), "a\nb\nc\n");
+        // A selection: only its lines.
+        let mut d = doc("b\na\nz\ny");
+        d.set_selection(Pos::new(2, 0), Pos::new(3, 1));
+        d.line_command(LineCommand::Sort);
+        assert_eq!(d.text(), "b\na\ny\nz");
+
+        let mut d = doc("a  \nb\t\n c \n");
+        at(&mut d, 0, 3);
+        assert_eq!(d.line_command(LineCommand::TrimTrailing), 3, "the whole document: no selection");
+        assert_eq!(d.text(), "a\nb\n c\n");
+        assert_eq!(d.caret(), Pos::new(0, 1), "the caret kept within its line");
+
+        let mut ro = Doc::new(Buffer::from_text("b\na"), AreaOptions { editable: false, ..AreaOptions::default() });
+        assert_eq!(ro.line_command(LineCommand::Sort), 0, "read-only");
+        assert_eq!(ro.text(), "b\na");
+    }
+
+    #[test]
+    fn change_case_of_a_selection_or_the_word() {
+        let mut d = doc("hello wide world\n");
+        at(&mut d, 0, 7);
+        assert!(d.change_case(Case::Upper), "the word at the caret");
+        assert_eq!(d.text(), "hello WIDE world\n");
+        assert_eq!(d.selection(), (Pos::new(0, 6), Pos::new(0, 10)));
+        d.select_all();
+        d.change_case(Case::Title);
+        assert_eq!(d.text(), "Hello Wide World\n");
+        d.undo();
+        assert_eq!(d.text(), "hello WIDE world\n", "one step");
+        let mut d = doc("straße");
+        d.select_all();
+        d.change_case(Case::Upper);
+        assert_eq!(d.text(), "STRASSE", "the text grows");
+        assert!(!d.change_case(Case::Upper), "nothing to change");
+        assert_eq!(title_case("don't 'quote' o\u{2019}neil x-ray"), "Don't 'Quote' O\u{2019}neil X-Ray");
+    }
+
+    #[test]
+    fn indentation_converted_by_tab_stops() {
+        let mut d = doc("\tif x:\n  \t  y = 1  \n      z\nplain\n");
+        at(&mut d, 1, 6);
+        assert_eq!(d.convert_indentation(true), 2, "the third is spaces already");
+        assert_eq!(
+            d.text(),
+            "    if x:\n      y = 1  \n      z\nplain\n",
+            "only the indentation; trailing spaces kept"
+        );
+        assert_eq!(d.caret(), Pos::new(1, 7), "the caret still after the y");
+        d.undo();
+        assert_eq!(d.text(), "\tif x:\n  \t  y = 1  \n      z\nplain\n", "one step");
+        assert_eq!(d.convert_indentation(false), 2, "the first is a tab already");
+        assert_eq!(d.text(), "\tif x:\n\t  y = 1  \n\t  z\nplain\n", "spaces left over stay spaces");
+        assert_eq!(d.convert_indentation(false), 0, "nothing more to change");
+    }
+
+    /// Characters that take no room are given some (and a mark), so the caret
+    /// can be put on either side and the text is seen for what it is; the
+    /// text itself is unchanged.
+    #[test]
+    fn hidden_characters_take_room() {
+        let s = "ab\u{202e}cd\u{200b}";
+        assert_eq!(next_gap(s), Some((2, 3)));
+        assert_eq!(next_gap("a\tb"), Some((1, 1)));
+        let g = guess_line(8.0, 32.0, 0.0, s);
+        let x = |b: usize| g.x_of(b);
+        assert!(x(5) - x(2) >= 4.0, "the override has room: {}", x(5) - x(2));
+        assert!(is_hidden('\u{feff}') && is_hidden('\u{2066}') && !is_hidden('é') && !is_hidden('\u{a0}'));
+        let d = doc(s);
+        assert_eq!(d.text(), s);
+    }
+
+    #[test]
+    fn natural_order() {
+        let mut v = vec!["img12", "img2", "Img2", "img02", "a", "", "img1b", "zz"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["", "a", "img1b", "Img2", "img02", "img2", "img12", "zz"]);
+        // Every order of the same lines sorts the same.
+        let mut w = v.clone();
+        w.reverse();
+        w.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, w);
+    }
 
     /// Brackets pair past those in strings; Return indents after a
     /// block's opening and puts a closing brace on its own line.

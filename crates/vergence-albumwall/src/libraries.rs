@@ -139,20 +139,16 @@ impl Libraries {
     /// Written to `path` whole: a new file beside it renamed over it, so a
     /// crash leaves the old list or the new one, never half of either.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("new");
         // Readable by its owner only: a server's token is in it.
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-            f.write_all(self.to_text().as_bytes())?;
-        }
-        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-        std::fs::rename(&tmp, path)
+        write_private(path, &self.to_text())
     }
+}
+
+/// Write `text` to `path` readable by its owner only (0600), whole or not at
+/// all: through `path.new` and a rename. For the list of libraries (a server's
+/// token) and the session (a server's address and user name, what was playing).
+pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    vergence_config::write_private(path, text.as_bytes())
 }
 
 /// `~/.config/vergence/albumwall` (or under `$XDG_CONFIG_HOME`).
@@ -227,6 +223,21 @@ mod tests {
     }
 
     #[test]
+    fn a_file_others_could_read_is_its_owners_once_written_again() {
+        // The session was written 0644 before 0.6.0; the next save makes it 0600.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("albumwall-private-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session");
+        std::fs::write(&path, "old\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, "new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_line_break_in_a_folder_is_refused() {
         let mut libs = Libraries::default();
         assert!(libs.add_folder(Path::new("/bad\nname")).is_err());
@@ -241,7 +252,6 @@ mod tests {
         libs.add_folder(Path::new("/music")).unwrap();
         libs.save(&path).unwrap();
         assert_eq!(Libraries::load(&path), libs);
-        assert!(!path.with_extension("new").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -3,7 +3,7 @@
 # again in front; closed by the person, it forgets them. Skipped where WebKit
 # is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
@@ -13,7 +13,7 @@ scenario() {
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    state=$HOME/.cache/vergence-headless/home/.local/state/vergence
+    state=$HEADLESS_HOME/.local/state/vergence
     mkdir -p "$state"
     printf 'front 1\nfile://%s/page.html\nfile://%s/asks.html\n' "$web" "$web" > "$state/navigate-tabs"
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" >/dev/null

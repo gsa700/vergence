@@ -189,11 +189,50 @@
 //! none has to look at their times on a timer of its own to follow the look
 //! (Mind the battery). It says only that they changed; a program reads them
 //! as it did.
+//!
+//! Version 65 (title bar milestone 1): `window::Bar::Row`, one bar row the
+//! program describes: its own buttons before and after the middle (its
+//! title, its name, or its tabs), the server laying it out with room to take
+//! hold of the window. A client sends an older server `Bar::older`.
+//!
+//! Version 66 (title bar milestone 2): `Bar::Row`'s `hidden`, a window that
+//! draws under its bar asking for no bar over its picture now (a player's
+//! controls faded); the server shows it again while the pointer is in its
+//! strip or one of its menus is open. A client sends an older server
+//! `Bar::unhidden`.
+//!
+//! Version 67 (title bar milestone 3): a bar row's buttons may be the
+//! toolbar's icons (`BarIcon::Tool`), on (a tool that is on) or after a gap
+//! (a group's start), up to 16 of them: a viewer's tools beside its title.
+//! A client sends an older server `Bar::plainer`.
+//!
+//! Version 68 (title bar milestone 4): a bar row's middle may be tools
+//! centered on the window with no title (`Middle::Tools`), and a row may be
+//! taller than the desktop's bar in the desktop's look (`Bar::Row`'s
+//! `height`): a client sends an older server `Bar::v67`. In the whole screen
+//! the bar's Maximize gives way to Leave whole screen, for a v68 program: the
+//! server leaves and tells it (`WinEvent::Fullscreen`).
+//!
+//! Version 69 (gestures milestone 1): a trackpad's pinch and hold over a
+//! native window (`WinEvent::Gesture`), given to the window the pointer was
+//! on when it began, till it ends. Three- and four-finger swipes stay the
+//! desktop's.
+//!
+//! Version 70 (perception milestone 1): a native window says which of its
+//! input events the picture it sends next answers (`WinRequest::Answers`),
+//! so the server can time each from its input to the VBlank that showed it
+//! (`vctl latency`). A client sends none to an older server, which then
+//! guesses: the window's first new picture after an input.
+//!
+//! Version 71 (screen hold milestone 1): a native window may keep the
+//! screens on, or only the machine awake, while it plays something
+//! (`WinRequest::Hold`); the hold ends with the window or the connection. A
+//! client sends none to an older server, whose idle clock counts input only.
 
 use crate::wire::{Decoder, Encoder, Frame, WireError};
 
 /// The protocol version this crate speaks: the newest.
-pub const VERSION: u32 = 64;
+pub const VERSION: u32 = 71;
 
 /// The oldest client version the server takes (see the module's notes:
 /// it moves only at releases). 58 was the last version spoken exactly: its
@@ -226,6 +265,9 @@ pub enum Topic {
     /// The drives (drives milestone 1): every drive, disk image and network
     /// mount the server knows, on subscribe and whenever the list changes.
     Drives,
+    /// What keeps the screens on or the machine awake now (bus v71, screen
+    /// hold milestone 1): on subscribe and whenever it changes.
+    Holds,
 }
 
 impl Topic {
@@ -235,6 +277,7 @@ impl Topic {
             Topic::Settings => 2,
             Topic::Inputs => 3,
             Topic::Drives => 4,
+            Topic::Holds => 5,
         }
     }
 
@@ -244,6 +287,7 @@ impl Topic {
             2 => Some(Topic::Settings),
             3 => Some(Topic::Inputs),
             4 => Some(Topic::Drives),
+            5 => Some(Topic::Holds),
             _ => None,
         }
     }
@@ -254,6 +298,7 @@ impl Topic {
             Topic::Settings => "settings",
             Topic::Inputs => "inputs",
             Topic::Drives => "drives",
+            Topic::Holds => "holds",
         }
     }
 
@@ -263,9 +308,19 @@ impl Topic {
             "settings" => Some(Topic::Settings),
             "inputs" => Some(Topic::Inputs),
             "drives" => Some(Topic::Drives),
+            "holds" => Some(Topic::Holds),
             _ => None,
         }
     }
+}
+
+/// One hold, as [`ServerMsg::Holds`] tells it: the screens (and the
+/// machine), or the machine alone; the program, as people know it; why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldInfo {
+    pub screens: bool,
+    pub app: String,
+    pub why: String,
 }
 
 /// What a drive is (drives milestone 1). Values are fixed on the wire; a kind
@@ -682,6 +737,9 @@ impl ClientMsg {
         match self {
             // A window's request: its own.
             ClientMsg::Window(r) => r.since(),
+            ClientMsg::Subscribe { topic: Topic::Holds, .. } | ClientMsg::Unsubscribe { topic: Topic::Holds, .. } => {
+                crate::window::HOLDS
+            }
             ClientMsg::Hello { .. }
             | ClientMsg::Ping { .. }
             | ClientMsg::Subscribe { .. }
@@ -838,6 +896,12 @@ pub enum ServerMsg {
     /// The settings files (desktop.toml, settings.toml) were written (bus
     /// v64): told to every program, which reads them as it did before.
     DesktopChanged,
+    /// What keeps the screens on or the machine awake now (bus v71): an
+    /// event (serial 0) on subscribe to [`Topic::Holds`] and on each change.
+    Holds {
+        serial: u32,
+        holds: Vec<HoldInfo>,
+    },
     /// A drive action done: where the drive or image is mounted (empty for an eject).
     DriveDone {
         serial: u32,
@@ -926,6 +990,7 @@ impl ServerMsg {
             | ServerMsg::TileAction { .. }
             | ServerMsg::Agent { .. } => 58,
             ServerMsg::DesktopChanged => 64,
+            ServerMsg::Holds { .. } => crate::window::HOLDS,
         }
     }
 }
@@ -977,6 +1042,7 @@ mod op {
     pub const DRIVE_DONE: u16 = 20;
     pub const SERVER_GPU_INFO: u16 = 21;
     pub const DESKTOP_CHANGED: u16 = 22;
+    pub const HOLDS: u16 = 23;
 }
 
 fn put_setting_value(e: &mut Encoder, v: &SettingValue) {
@@ -1357,6 +1423,14 @@ impl ServerMsg {
                 e
             }
             ServerMsg::DesktopChanged => Encoder::frame(op::DESKTOP_CHANGED),
+            ServerMsg::Holds { serial, holds } => {
+                let mut e = Encoder::frame(op::HOLDS);
+                e.u32(*serial).count(holds.len());
+                for h in holds {
+                    e.bool(h.screens).str(&h.app).str(&h.why);
+                }
+                e
+            }
             ServerMsg::ActionInvoked { id, key } => {
                 let mut e = Encoder::frame(op::ACTION_INVOKED);
                 e.u32(*id).str(key);
@@ -1544,6 +1618,15 @@ impl ServerMsg {
             op::NOTIFICATION_CLOSED => ServerMsg::NotificationClosed { id: d.u32()?, reason: d.u32()? },
             op::ACTION_INVOKED => ServerMsg::ActionInvoked { id: d.u32()?, key: d.str()? },
             op::DESKTOP_CHANGED => ServerMsg::DesktopChanged,
+            op::HOLDS => {
+                let serial = d.u32()?;
+                let n = d.count(3)?;
+                let mut holds = Vec::with_capacity(n);
+                for _ in 0..n {
+                    holds.push(HoldInfo { screens: d.bool()?, app: d.str()?, why: d.str()? });
+                }
+                ServerMsg::Holds { serial, holds }
+            }
             op::ALIVE => ServerMsg::Alive { serial: d.u32()? },
             op::CARD_OPENED => ServerMsg::CardOpened { id: d.str()? },
             op::CARD_CLOSED => ServerMsg::CardClosed { id: d.str()? },
@@ -1893,6 +1976,11 @@ mod tests {
             ServerMsg::NotificationClosed { id: 3, reason: 2 },
             ServerMsg::ActionInvoked { id: 3, key: "log".into() },
             ServerMsg::DesktopChanged,
+            ServerMsg::Holds {
+                serial: 0,
+                holds: vec![HoldInfo { screens: true, app: "Navigate".into(), why: "playing a video".into() }],
+            },
+            ServerMsg::Holds { serial: 0, holds: Vec::new() },
             ServerMsg::Inputs {
                 serial: 0,
                 devices: vec![

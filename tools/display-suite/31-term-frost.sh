@@ -7,7 +7,7 @@
 # strip under the glass bar changes with it (the server blurs it there and
 # keeps the bar see-through; the sharp lines are not drawn under the bar).
 scenario() {
-    cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
+    cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     # look <true|false> <name>: a fresh session; the pattern under the
     # terminal; shots with the terminal in front, then with a small window
     # elsewhere in front.

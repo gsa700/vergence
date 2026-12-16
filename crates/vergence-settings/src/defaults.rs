@@ -120,19 +120,24 @@ impl App {
         match m {
             DefaultsMsg::Choose(k, app) => {
                 let Some(kind) = KINDS.get(k) else { return };
-                if let Err(e) = vergence_types::choose_defaults(&(kind.types)(), app.as_deref()) {
-                    eprintln!("vergence-settings: {}: {e}", vergence_types::own_list_path().display());
-                }
+                // Said on the page (APP-30): the choice shown is the one kept, or why not.
+                self.status = match vergence_types::choose_defaults(&(kind.types)(), app.as_deref()) {
+                    Ok(_) => String::new(),
+                    Err(e) => format!("Not kept: {}", vergence_widgets::words::io_write_problem(&e)),
+                };
                 self.defaults_read();
             }
             DefaultsMsg::ChooseTerminal(k, program) => {
                 let Some(kind) = KINDS.get(k) else { return };
                 if let Err(e) = write_terminal_entry(&program) {
-                    return eprintln!("vergence-settings: the entry for {program}: {e}");
+                    self.status = format!("Not kept: {}", vergence_widgets::words::io_write_problem(&e));
+                    return;
                 }
-                if let Err(e) = vergence_types::choose_defaults(&(kind.types)(), Some(&terminal_entry_id(&program))) {
-                    eprintln!("vergence-settings: {}: {e}", vergence_types::own_list_path().display());
-                }
+                self.status = match vergence_types::choose_defaults(&(kind.types)(), Some(&terminal_entry_id(&program)))
+                {
+                    Ok(_) => String::new(),
+                    Err(e) => format!("Not kept: {}", vergence_widgets::words::io_write_problem(&e)),
+                };
                 self.apps = vergence_shell::apps::installed();
                 self.defaults_read();
             }
@@ -212,7 +217,7 @@ impl App {
         self.page_layout(
             "Default apps",
             "Which app opens each kind of file and link, from FileView, links in apps, and vergence-open. Chosen here for Vergence only: other desktops keep their own.",
-            vec![self.group(None, rows)],
+            vec![self.group(None, rows), self.status_line()],
         )
     }
 }

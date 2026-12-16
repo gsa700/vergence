@@ -8,12 +8,12 @@ scenario() {
     command -v python3 >/dev/null || { echo "  ok   skipped: no python3 on this machine"; return 0; }
     region() { python3 "$ROOT/tools/display-suite/region.py" "$@"; }
     more() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
-    port=47543
+    port=$(free_port)
     WAV_SECONDS=12 python3 "$ROOT/tools/display-suite/subsonic-standin.py" $port good > "$OUT/standin.log" 2>&1 &
     SRV=$!
     sleep 0.5
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $SRV 2>/dev/null; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.config/vergence/albumwall" "$home/.cache/vergence/albumwall"
     # A still cursor in the terminal; the settings put back at the end (34's note).
     cfg=$home/.config/vergence/desktop.toml
@@ -113,7 +113,10 @@ scenario() {
     vctl pointer $((tx + tw / 2)) $((ty + th / 2)) >/dev/null; sleep 0.5; pic "$t" term-away
     vctl pointer $((tx + tw - 4)) $((ty + th / 2)) >/dev/null; sleep 0.5; pic "$t" term-near
     pw=$(python3 -c "import struct,sys; print(struct.unpack('>I', open(sys.argv[1],'rb').read()[16:20])[0])" "$OUT/term-near.png")
-    d=$(region "$OUT/term-away.png" "$OUT/term-near.png" $((pw - 20)) 30 20 $((th - 60)))
+    ph=$(python3 -c "import struct,sys; print(struct.unpack('>I', open(sys.argv[1],'rb').read()[20:24])[0])" "$OUT/term-near.png")
+    # The whole height of the right edge: on the live screen the thumb is at
+    # the bottom, and the bar draws no track to widen with it.
+    d=$(region "$OUT/term-away.png" "$OUT/term-near.png" $((pw - 20)) 0 20 "$ph")
     check "$(yes_if "more '$d' 0.5")" "the terminal's scroll bar widens as the pointer comes ($d)"
 
     # A text area's own (Edit): a long file.

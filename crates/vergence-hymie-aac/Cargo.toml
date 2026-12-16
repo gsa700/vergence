@@ -13,3 +13,6 @@ description = "Hymie's AAC-LC decoder (ported from FAAD2, GPL) and the confined 
 # The MP4 reader, the track, the helper's protocol and its confinement:
 # dual-licensed code, which may be combined into this GPL program.
 vergence-hymie.workspace = true
+
+[dev-dependencies]
+vergence-fuzz.workspace = true

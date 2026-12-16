@@ -1,0 +1,21 @@
+[package]
+name = "vergence-screencast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Screen sharing for other programs (the desktop portal's ScreenCast): the server's pictures published as a PipeWire video stream by a confined helper"
+
+# The system's libpipewire is loaded at run time (dlopen) by the helper
+# alone, never linked: the workspace builds and tests on every machine,
+# PipeWire or not. The pictures come as the recording helper's do (its
+# framing and shared memory, vergence-record's proto).
+[dependencies]
+vergence-record.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vergence-screencast"
+path = "src/bin/vergence-screencast/main.rs"

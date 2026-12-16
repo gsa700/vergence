@@ -21,8 +21,8 @@ use std::time::SystemTime;
 
 use vergence_widgets::files::{self, Entry};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, choice, column, field, label,
-    panel, row, rule, space, switch,
+    Align, Element, Length, Padding, Program, Theme, Waker, Window, choice, column, field, label, panel, row, rule,
+    space, switch,
 };
 
 use crate::{SharedRef, ops};
@@ -416,19 +416,15 @@ impl Program for Properties {
     }
 
     fn view(&self, t: &Theme) -> Element<Msg> {
-        let tab = |text: &str, p: Page| -> Element<Msg> {
-            button(label(text).size(12.0))
-                .look(if self.page == p { ButtonLook::Chosen } else { ButtonLook::Plain })
-                .padding(Padding::hv(4.0, 14.0))
-                .on_press(Msg::Page(p))
-                .name(text)
-        };
+        let chosen = if self.page == Page::Permissions { 1 } else { 0 };
         let tabs = row(vec![
-            tab("General", Page::General),
-            tab("Permissions", Page::Permissions),
+            vergence_widgets::toolbar::tabs(
+                vec![("General", Msg::Page(Page::General)), ("Permissions", Msg::Page(Page::Permissions))],
+                chosen,
+                t,
+            ),
             space().width(Length::FILL),
         ])
-        .spacing(4.0)
         .width(Length::FILL);
         let body = match self.page {
             Page::General => self.general(),

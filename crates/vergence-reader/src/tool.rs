@@ -20,9 +20,6 @@ pub(crate) fn hand_remembered() -> bool {
 
 pub(crate) fn remember_tool(hand: bool) {
     if let Some(f) = tool_file() {
-        if let Some(dir) = f.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(f, if hand { "hand\n" } else { "text\n" });
+        let _ = vergence_widgets::session::write_private(&f, if hand { "hand\n" } else { "text\n" });
     }
 }

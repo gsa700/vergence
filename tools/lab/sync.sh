@@ -29,7 +29,17 @@ fi
 # .git as a folder (a checkout) or a file (a worktree's, pointing at a
 # checkout on this machine: on the box it would make the copy look like a
 # checkout, and the next sync refuse).
-rsync -a --delete \
+#
+# Files are compared by content (--checksum) and sent without their times:
+# one that changed takes the box's time now, so cargo there rebuilds it. With
+# kepler's times kept, a branch's change older than the box's last build of
+# that crate looked built already (a stale vergence-seat, 2026-12-12). An
+# rsync without --checksum (an old openrsync) copies as before, times kept.
+how=(-a)
+if rsync --help 2>&1 | grep -q -- '--checksum'; then
+    how=(-rlpD --checksum)
+fi
+rsync "${how[@]}" --delete \
     --exclude .git --exclude target/ --exclude /target-check/ --exclude /dist/ --exclude .DS_Store \
     --exclude tools/lab/sizebox/bin/ \
     --exclude '/packaging/void/srcpkgs/*-devel' \

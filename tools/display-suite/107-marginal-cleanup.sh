@@ -38,7 +38,7 @@ for album, year, genre, dates in [("Old Rips", "2005", "17", ["2005", "2005-08-2
 PY
     cp -a "$music" "$OUT/music-before"
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -rf "$home/.local/state/vergence/marginal"
     vctl spawn "env VERGENCE_MARGINAL_NO_NETWORK=1 $TARGET/vergence-marginal $music" >/dev/null
     i=0; while ! vctl windows | grep -q '"vergence-marginal"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done

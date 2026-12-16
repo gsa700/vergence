@@ -11,7 +11,7 @@ use vergence_scene::Rect;
 
 /// The dividing line's thickness, and how near the pointer takes hold of it.
 pub const DIVIDER: f32 = 1.0;
-pub const GRAB: f32 = 4.0;
+pub const GRAB: f32 = vergence_widgets::divider::THICKNESS / 2.0;
 /// No pane is dragged smaller than this share of its split.
 const LEAST: f32 = 0.1;
 
@@ -46,7 +46,27 @@ pub struct Divider {
     pub room: Rect,
 }
 
+impl Axis {
+    /// The toolkit's name for the same direction.
+    pub fn toolkit(self) -> vergence_widgets::Axis {
+        match self {
+            Axis::Side => vergence_widgets::Axis::Side,
+            Axis::Stack => vergence_widgets::Axis::Stack,
+        }
+    }
+}
+
 impl Divider {
+    /// Where the toolkit's line and grip are drawn: the line's place,
+    /// the divider's thickness across.
+    pub fn place(&self) -> Rect {
+        let (l, half) = (&self.line, vergence_widgets::divider::THICKNESS / 2.0);
+        match self.axis {
+            Axis::Side => Rect::new(l.x + l.w / 2.0 - half, l.y, half * 2.0, l.h),
+            Axis::Stack => Rect::new(l.x, l.y + l.h / 2.0 - half, l.w, half * 2.0),
+        }
+    }
+
     /// True if a point is near enough to take hold of the line.
     pub fn holds(&self, x: f32, y: f32) -> bool {
         let l = &self.line;

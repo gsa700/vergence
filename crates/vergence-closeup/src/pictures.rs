@@ -100,13 +100,13 @@ pub fn crop(img: &Image, x: u32, y: u32, w: u32, h: u32) -> Image {
     Image { width: w, height: h, rgba: out }
 }
 
-/// Where an edited picture that is not a PNG is saved: "`<name> (edited).png`"
-/// beside it, numbered if taken.
-pub fn copy_name(file: &Path) -> PathBuf {
+/// Where an edited picture's copy is saved: "`<name> (edited).<ext>`" beside
+/// it, numbered if taken.
+pub fn copy_name(file: &Path, ext: &str) -> PathBuf {
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "picture".into());
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     for n in 1.. {
-        let name = if n == 1 { format!("{stem} (edited).png") } else { format!("{stem} (edited {n}).png") };
+        let name = if n == 1 { format!("{stem} (edited).{ext}") } else { format!("{stem} (edited {n}).{ext}") };
         let p = dir.join(name);
         if !p.exists() {
             return p;
@@ -128,6 +128,29 @@ pub fn save_png(img: &Image, to: &Path) -> std::io::Result<()> {
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         enc.write_header().and_then(|mut w| w.write_image_data(&img.rgba)).map_err(std::io::Error::other)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+        std::fs::rename(&tmp, to)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Writes a file's bytes (a JPEG made or turned by the helper): beside the
+/// file and moved into place, so a failure leaves the old one; a file
+/// replaced keeps its permissions, a new one is the user's alone.
+pub fn write_file(bytes: &[u8], to: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mode = std::fs::metadata(to).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o600);
+    let mut name = to.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".part");
+    let tmp = to.with_file_name(name);
+    let res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
         std::fs::rename(&tmp, to)
     })();
@@ -175,18 +198,16 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// The pictures in a file's folder (by their names' types), in order,
-/// hidden ones left out unless the file itself is one.
-pub fn siblings(file: &Path) -> Vec<PathBuf> {
-    let Some(dir) = file.parent() else { return vec![file.to_path_buf()] };
-    let hidden_ok = file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+/// The pictures in a folder (by their names' types), in the order of
+/// their names; hidden ones only if `hidden`.
+pub fn in_folder(dir: &Path, hidden: bool) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
                 .map(|e| e.path())
                 .filter(|p| {
                     let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return false };
-                    (hidden_ok || !name.starts_with('.'))
+                    (hidden || !name.starts_with('.'))
                         && vergence_types::of_name(name).is_some_and(|m| m.starts_with("image/"))
                         && p.is_file()
                 })
@@ -200,6 +221,15 @@ pub fn siblings(file: &Path) -> Vec<PathBuf> {
             &b.file_name().unwrap_or_default().to_string_lossy(),
         )
     });
+    out
+}
+
+/// The pictures in a file's folder, in order, the file among them; hidden
+/// ones left out unless the file itself is one.
+pub fn siblings(file: &Path) -> Vec<PathBuf> {
+    let Some(dir) = file.parent() else { return vec![file.to_path_buf()] };
+    let hidden = file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
+    let mut out = in_folder(dir, hidden);
     if !out.iter().any(|p| p == file) {
         out.push(file.to_path_buf());
     }
@@ -277,7 +307,8 @@ mod tests {
         let mut buf = vec![0; r.output_buffer_size().unwrap()];
         r.next_frame(&mut buf).unwrap();
         assert_eq!(buf, img.rgba);
-        assert_eq!(super::copy_name(&dir.join("photo.jpg")).file_name().unwrap(), "photo (edited).png");
+        assert_eq!(super::copy_name(&dir.join("photo.jpg"), "png").file_name().unwrap(), "photo (edited).png");
+        assert_eq!(super::copy_name(&dir.join("photo.jpg"), "jpg").file_name().unwrap(), "photo (edited).jpg");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

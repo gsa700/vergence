@@ -4,17 +4,18 @@
 # the rest and Show fewer back; each part folded away with Hide beside its
 # name, and kept so. Skipped where WebKit is not installed.
 scenario() {
-    if [ -z "${VERGENCE_WEBKIT_LIB:-}" ] && [ ! -e /usr/lib/libWPEWebKit-2.0.so.1 ]; then
+    if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
         return
     fi
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     marks=$home/.local/share/vergence/web/bookmarks
     state=$home/.local/state/vergence
     prefs=$state/navigate-prefs
     site=$OUT/site
     mkdir -p "$(dirname "$marks")" "$state" "$site"
-    rm -f "$state/navigate-tabs" "$home/.local/share/vergence/web/trails"
+    # The hints as on a first start (58 leaves them used up): the arrow shows.
+    rm -f "$state/navigate-tabs" "$state/navigate-hints" "$home/.local/share/vergence/web/trails"
     # Four pages, a bookmark for each: opened from the start page, each is
     # an errand of its own, so a trail of its own.
     {
@@ -115,7 +116,7 @@ print(*(sum(p[i] for p in px) // len(px) for i in range(3)))"
     }
     set -- $(top_color "$OUT/wide.png") 0 0 0
     check "$(yes_if "[ $3 -ge $1 ]")" "no wallpaper told: the page's top in the accent's tone ($1 $2 $3)"
-    cfg=$HOME/.cache/vergence-headless/home/.config/vergence/desktop.toml
+    cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     printf '%s\n\n[wallpaper]\ncolor = "#b02020"\nimage = ""\n' "$kept" >"$cfg"
     sleep 3.5

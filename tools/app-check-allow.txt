@@ -1,0 +1,136 @@
+# What tools/app-check-source.py finds and is allowed, each with its reason:
+#   <rule> <file> "<a piece of the line>"  # why
+# "# to fix: ..." marks one known and not yet fixed (shown as a NOTE), with
+# what it becomes. An entry that matches nothing any more is reported: take
+# it out. A new entry needs a reason a reviewer would accept, not "it was
+# there".
+
+# APP-13, a scroll bar of the app's own.
+
+# APP-13, a view the app scrolls itself.
+APP-13 crates/vergence-closeup/src/main.rs "Input::Scroll { x, y, dy, .. } if *dy != 0.0"  # the wheel zooms the picture about the pointer; nothing scrolls
+APP-13 crates/vergence-remote-viewer/src/session.rs "ToHost::Scroll"  # the step goes to the other machine, whose own programs scroll
+APP-13 crates/vergence-reader/src/keys.rs "Input::Scroll { x, y, dx, dy }"  # to fix: the toolkit's shared scroll motion (perception milestone 1, step 4)
+APP-13 crates/vergence-term/src/input.rs "Input::Scroll { x, y, dy, .. }"  # to fix: the toolkit's shared scroll motion, keeping the remainder of a step
+APP-28 crates/vergence-reader/src/view.rs "self.over_bar"  # the arrow over the scroll bar (the toolkit's part) drawn in the page view, as over every bar
+
+# APP-27, versions: what a protocol asks the program to say about itself.
+APP-27 crates/vergence-term/src/conformance.rs "\x1bP>|vergence-term"  # XTVERSION's answer, asked by programs in the terminal
+APP-27 crates/vergence-term/src/grid.rs "\x1bP>|vergence-term"  # XTVERSION's answer
+APP-27 crates/vergence-term/src/pty.rs "TERM_PROGRAM_VERSION"  # the variable programs in the terminal read, as other terminals set it
+APP-27 crates/vergence-albumwall/src/mpris.rs "AlbumWall for Vergence"  # MPRIS Identity, what the dock and other players show
+APP-27 crates/vergence-albumwall/src/subsonic.rs "const API"  # the Subsonic API version the server is asked in, not ours
+
+# APP-28, a surface the app draws itself: its pointer and touches are its own.
+APP-28 crates/vergence-term/src/pointer.rs "Cursor::Default"  # the terminal's grid: the arrow over its scroll bar and links
+APP-28 crates/vergence-term/src/pointer.rs "Cursor::Pointer"  # a link under the pointer in the grid
+APP-28 crates/vergence-closeup/src/main.rs ".on_touch("  # the picture itself: pan, zoom, crop
+APP-28 crates/vergence-reader/src/view.rs ".on_touch("  # the page: select text, follow links, the hand
+APP-28 crates/vergence-reader/src/view.rs ".cursor("  # the page's pointer: text, link, hand
+APP-28 crates/vergence-reader/src/view.rs "vergence_ui::Cursor::"  # the page's pointer
+APP-28 crates/vergence-reader/src/sidebar.rs ".on_touch("  # page thumbnails drawn from the document (with the virtual scroll later)
+APP-28 crates/vergence-albumwall/src/lyricsview.rs ".on_touch("  # lyrics drawn line by line, scrolled with the song
+APP-28 crates/vergence-albumwall/src/main.rs ".on_touch(|_| None)"  # an empty layer that takes no touch (lets the wall under it have them)
+APP-28 crates/vergence-files/src/desktop.rs ".on_touch("  # the desktop's icons on the wallpaper: placed, dragged, rubber-banded
+APP-28 crates/vergence-files/src/preview.rs ".on_touch("  # the previewed picture: pan and zoom
+APP-28 crates/vergence-settings/src/screens.rs ".on_touch("  # the screens' arrangement, dragged into place
+
+# APP-28, a button that is a color or a picture: its look is what it picks.
+APP-28 crates/vergence-settings/src/appearance.rs ".look(ButtonLook::Custom {"  # accent swatches: each is its color
+APP-28 crates/vergence-settings/src/shell.rs ".look(ButtonLook::Custom {"  # the terminal's sixteen colors, each a swatch
+APP-28 crates/vergence-settings/src/wallpaper.rs ".look(ButtonLook::Custom {"  # wallpaper tiles: the picture, its edge when chosen
+APP-28 crates/vergence-disks/src/main.rs "ButtonLook::Custom { fill: Some(fill)"  # the partition map: each part in its own color, sized by its share
+APP-28 crates/vergence-albumwall/src/panelview.rs "ButtonLook::Custom"  # the wall's controls in the colors taken from the covers (AlbumWall's look)
+APP-28 crates/vergence-albumwall/src/playbar.rs "ButtonLook::Custom"  # the play bar over the wall, in the covers' colors
+
+# APP-28, shared parts an app styles itself.
+
+# APP-28, the search field.
+APP-28 crates/vergence-browser/src/main.rs "field(shown, Msg::Address)"  # the address field: an address or a search, drawn bare in the toolbar (not a search field)
+
+# APP-30, a failure perhaps said only on stderr (looked at 2026-12-14): each
+# allowed with why the person needs nothing more, or "to fix:" until said
+# in the window. One entry can cover lines of the same text in a file.
+APP-30 crates/vergence-term/src/draw.rs "eprintln!(\"frame {}\", frame.number);"  # only with VERGENCE_FRAME/measuring switches, for development
+APP-30 crates/vergence-term/src/main.rs "eprintln!(\"vergence-term: no socket for later starts; they open windows of their own\");"  # the terminal's own plumbing (the program's pty, the keeper, the bell): what the person sees is the program
+APP-30 crates/vergence-term/src/main.rs "let _ = s.write(&bell_samples(48_000));"  # the terminal's own plumbing (the program's pty, the keeper, the bell): what the person sees is the program
+APP-30 crates/vergence-term/src/main.rs "eprintln!(\"vergence-term: -e wants a program to run\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-term/src/main.rs "eprintln!(\"vergence-term: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-term/src/program.rs "eprintln!(\"vergence-term: {}: {e}\", p.display());"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-term/src/program.rs "let _ = std::fs::remove_file(&path);"  # a socket left by an earlier run cleared before listening; the next start makes its own
+APP-30 crates/vergence-term/src/program.rs "let _ = (&stream).write_all(b\"ok\n\");"  # the handover's answer to a second start; that start opens its own window when none comes
+APP-30 crates/vergence-term/src/pty.rs "Err(e) => eprintln!(\"vergence-term: the keeper: {e}; this shell is the terminal's own\"),"  # the terminal's own plumbing (the program's pty, the keeper, the bell): what the person sees is the program
+APP-30 crates/vergence-term/src/pty.rs "eprintln!(\"vergence-term: the keeper: {e}\");"  # the terminal's own plumbing (the program's pty, the keeper, the bell): what the person sees is the program
+APP-30 crates/vergence-term/src/pty.rs "let _ = (&*conn).write_all(&[keeper::HANG_UP]);"  # the terminal's own plumbing (the program's pty, the keeper, the bell): what the person sees is the program
+APP-30 crates/vergence-term/src/pty.rs "let _ = self.master.write_all(bytes);"  # the terminal's own plumbing (the program's pty, the keeper, the bell): what the person sees is the program
+APP-30 crates/vergence-term/src/pty.rs "let _ = (&conn).write_all(&[keeper::HANG_UP]);"  # the terminal's own plumbing (the program's pty, the keeper, the bell): what the person sees is the program
+APP-30 crates/vergence-term/src/session.rs "let _ = replies.write_all(&out);"  # the terminal's own plumbing (the program's pty, the keeper, the bell): what the person sees is the program
+APP-30 crates/vergence-term/src/tabs.rs "eprintln!("  # only with VERGENCE_FRAME/measuring switches, for development
+APP-30 crates/vergence-browser/src/main.rs "eprintln!("  # only with VERGENCE_FRAME/measuring switches, for development
+APP-30 crates/vergence-browser/src/main.rs "let _ = std::fs::remove_file(p);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-browser/src/main.rs "let _ = std::fs::remove_file(&p);"  # a socket left by an earlier run cleared before listening; the next start makes its own
+APP-30 crates/vergence-browser/src/main.rs "let _ = (&s).write_all(if ok { b\"ok\n\" } else { b\"no\n\" });"  # the handover's answer to a second start; that start opens its own window when none comes
+APP-30 crates/vergence-edit/src/files.rs "let _ = fs::remove_file(&tmp);"  # a temporary file cleared after a write that failed, which is said where the person is
+APP-30 crates/vergence-edit/src/files.rs "let _ = d.sync_all();"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-edit/src/hand.rs "let _ = std::fs::remove_file(&path);"  # a socket left by an earlier run cleared before listening; the next start makes its own
+APP-30 crates/vergence-edit/src/hand.rs "let _ = (&stream).write_all(b\"ok\n\");"  # the handover's answer to a second start; that start opens its own window when none comes
+APP-30 crates/vergence-edit/src/keep.rs "let _ = fs::remove_file(e.path());"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-edit/src/main.rs "eprintln!(\"vergence-edit: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-calc/src/main.rs "eprintln!(\"vergence-calc: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-closeup/src/hand.rs "let _ = std::fs::remove_file(&path);"  # a socket left by an earlier run cleared before listening; the next start makes its own
+APP-30 crates/vergence-closeup/src/hand.rs "let _ = (&stream).write_all(b\"ok\n\");"  # the handover's answer to a second start; that start opens its own window when none comes
+APP-30 crates/vergence-closeup/src/main.rs "eprintln!(\"vergence-closeup: {why}\");"  # also said in the window (the Not saved line, or the problem shown)
+APP-30 crates/vergence-closeup/src/main.rs "eprintln!(\"vergence-closeup: {} is not turned in place ({why}): a copy\", t.path.display());"  # also said in the window (the Not saved line, or the problem shown)
+APP-30 crates/vergence-closeup/src/main.rs "eprintln!(\"vergence-closeup: not saved to {}: {e}\", t.path.display());"  # also said in the window (the Not saved line, or the problem shown)
+APP-30 crates/vergence-closeup/src/main.rs "eprintln!(\"vergence-closeup: not saved to {}: {e}\", to.display());"  # also said in the window (the Not saved line, or the problem shown)
+APP-30 crates/vergence-closeup/src/main.rs "eprintln!(\"vergence-closeup: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-closeup/src/pictures.rs "let _ = std::fs::remove_file(&tmp);"  # a temporary file cleared after a write that failed, which is said where the person is
+APP-30 crates/vergence-reader/src/hand.rs "let _ = std::fs::remove_file(&path);"  # a socket left by an earlier run cleared before listening; the next start makes its own
+APP-30 crates/vergence-reader/src/hand.rs "let _ = (&stream).write_all(b\"ok\n\");"  # the handover's answer to a second start; that start opens its own window when none comes
+APP-30 crates/vergence-reader/src/main.rs "eprintln!(\"vergence-reader: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-reader/src/pdf.rs "let _ = std::fs::rename(&old, &new);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-reader/src/pdf.rs "let _ = std::fs::create_dir_all(dir);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-reader/src/pdf.rs "let _ = std::fs::rename(&tmp, &f);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-disks/src/main.rs "eprintln!(\"vergence-disks: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-hw/src/main.rs "None => eprintln!(\"vergence-hw: no page {name:?}\"),"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-hw/src/main.rs "None => eprintln!(\"vergence-hw: no process {n:?}\"),"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-hw/src/main.rs "eprintln!(\"vergence-hw: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-albumwall/src/main.rs "let _ = std::fs::remove_file(list);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: --facts needs a file\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: --colors needs a folder\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: --scan needs a folder\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: the AlbumWall running did not answer: {e}\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: AlbumWall is not running ({flag} is for the one running)\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: no session bus to reach a running AlbumWall ({flag})\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: the index could not be kept: {e}\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: {folder:?} cannot be read: {why:?}\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: no sound helper\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/main.rs "eprintln!(\"vergence-albumwall: {folder:?} cannot be read\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-albumwall/src/reading.rs "let _ = idx.save(p);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-albumwall/src/reading.rs "let _ = l.save(&list_path);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-albumwall/src/subsonic.rs "let _ = std::fs::create_dir_all(dir);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-files/src/desktop.rs "let _ = std::fs::create_dir_all(&d.dir);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-files/src/desktop.rs "eprintln!(\"vergence-files --desktop: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-files/src/hand.rs "let _ = std::fs::remove_file(&path);"  # a socket left by an earlier run cleared before listening; the next start makes its own
+APP-30 crates/vergence-files/src/hand.rs "let _ = (&stream).write_all(b\"ok\n\");"  # the handover's answer to a second start; that start opens its own window when none comes
+APP-30 crates/vergence-files/src/main.rs "eprintln!(\"vergence-files: {summary}: {body}\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-files/src/main.rs "let _ = std::fs::create_dir_all(&trash);"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-files/src/main.rs "let _ = std::fs::remove_file("  # a temporary file cleared after a write that failed, which is said where the person is
+APP-30 crates/vergence-files/src/main.rs "eprintln!(\"vergence-files: no Trash (no home folder)\");"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-files/src/main.rs "eprintln!(\"vergence-files: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-files/src/ops.rs "let _ = fs::remove_file(&info_path);"  # a temporary file cleared after a write that failed, which is said where the person is
+APP-30 crates/vergence-files/src/ops.rs "let _ = fs::remove_file(dir.join(\"info\").join(format!(\"{name}.trashinfo\")));"  # a temporary file cleared after a write that failed, which is said where the person is
+APP-30 crates/vergence-files/src/ops.rs "let _ = fs::remove_file(to);"  # a temporary file cleared after a write that failed, which is said where the person is
+APP-30 crates/vergence-settings/src/main.rs "eprintln!(\"vergence-settings: runs in a Vergence session only ({} is not set)\", vergence_protocol::BUS_ENV);"  # a command-line use answered on the terminal it came from (no window is opened for it)
+APP-30 crates/vergence-settings/src/shellconf.rs "let _ = std::fs::remove_file(&tmp);"  # a temporary file cleared after a write that failed, which is said where the person is
+APP-30 crates/vergence-settings/src/single.rs "let _ = std::fs::remove_file(&path);"  # a socket left by an earlier run cleared before listening; the next start makes its own
+APP-30 crates/vergence-settings/src/single.rs "let _ = (&stream).write_all(b\"ok\n\");"  # the handover's answer to a second start; that start opens its own window when none comes
+APP-30 crates/vergence-settings/src/thumbs.rs "eprintln!(\"vergence-settings: {}: {e}\", path.display());"  # kept on its own (state, a cache, places), not an action asked for; the next keep tries again
+APP-30 crates/vergence-remote-viewer/src/main.rs "eprintln!(\"vergence-remote-viewer: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-quit/src/main.rs "eprintln!(\"vergence-quit: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-player/src/engine.rs "let _ = std::fs::remove_file(&file);"  # a temporary file cleared after a write that failed, which is said where the person is
+APP-30 crates/vergence-player/src/hand.rs "let _ = std::fs::remove_file(&path);"  # a socket left by an earlier run cleared before listening; the next start makes its own
+APP-30 crates/vergence-player/src/hand.rs "let _ = (&stream).write_all(b\"ok\n\");"  # the handover's answer to a second start; that start opens its own window when none comes
+APP-30 crates/vergence-player/src/main.rs "eprintln!(\"vergence-player: {e}\");"  # the window could not be made: said to the terminal it was started from, the only place there is
+APP-30 crates/vergence-term/src/draw.rs "eprintln!("  # only with VERGENCE_FRAME/measuring switches, for development

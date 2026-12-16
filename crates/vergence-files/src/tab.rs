@@ -4,8 +4,8 @@
 //! main.rs.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant, SystemTime};
 
 use vergence_ui::TabEvent;
 use vergence_widgets::files::{self, Entry};
@@ -18,6 +18,62 @@ use crate::{Viewer, cmd, home, ops};
 pub(crate) enum Showing {
     Folder(PathBuf),
     Recent,
+}
+
+/// How long the window waits for a folder to be read before it goes on
+/// without it (APP-29): on a working disk the answer is in long before, and
+/// everything after `read()` finds the entries there; a folder on a slow or
+/// silent disk or network mount comes later, as mail, and the window
+/// answers meanwhile.
+pub(crate) const READ_WAIT: Duration = Duration::from_millis(60);
+/// From when a folder still being read is said to be not answering.
+pub(crate) const SLOW_NOTE: Duration = Duration::from_secs(2);
+
+/// The window's waker, shared with what works for it (set once it has one).
+pub(crate) type Wake = Arc<Mutex<Option<Waker>>>;
+
+/// A folder read apart: when it last changed, its entries or why not, and
+/// in the Trash where each item came from.
+pub(crate) struct Read {
+    stamp: Option<SystemTime>,
+    entries: Result<Vec<Entry>, String>,
+    from: std::collections::HashMap<PathBuf, PathBuf>,
+}
+
+fn read_showing(showing: &Showing) -> Read {
+    match showing {
+        Showing::Folder(dir) => {
+            let stamp = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+            let mut from = Default::default();
+            let entries = files::read_folder(dir).map(|mut v| {
+                if let Some(t) = ops::trash_dir().filter(|t| t.join("files") == *dir) {
+                    from = as_trashed(&mut v, &t);
+                }
+                v
+            });
+            Read { stamp, entries, from }
+        }
+        Showing::Recent => Read { stamp: None, entries: Ok(files::recent()), from: Default::default() },
+    }
+}
+
+/// `f` on a thread of its own, its answer if it comes within `wait`; None
+/// if not (it goes on, and what it gives later is dropped). For the calls
+/// that ask a folder's disk something on the window's thread: a mount that
+/// never answers would hold the window (APP-29).
+pub(crate) fn within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(wait).ok()
+}
+
+/// A folder's modification time, asked within READ_WAIT: Some(time) as
+/// it is, None if its disk did not answer in time (taken as unchanged).
+pub(crate) fn stamp_within(dir: &Path) -> Option<Option<SystemTime>> {
+    let dir = dir.to_path_buf();
+    within(READ_WAIT, move || std::fs::metadata(&dir).and_then(|m| m.modified()).ok())
 }
 
 /// One folder in a tab, with its way back and forward.
@@ -47,10 +103,17 @@ pub(crate) struct Tab {
     pub(crate) scroll: f32,
     pub(crate) want: Option<f32>,
     pub(crate) places: std::collections::HashMap<Showing, f32>,
+    /// What the entries are of (None before the first answer): another
+    /// folder's are not shown while this one is read.
+    read_of: Option<Showing>,
+    /// A read that did not answer within READ_WAIT: its answer to come,
+    /// and since when it is waited for.
+    pub(crate) waiting: Option<(mpsc::Receiver<Read>, Instant)>,
+    wake: Wake,
 }
 
 impl Tab {
-    pub(crate) fn new(id: u32, showing: Showing, sizes: Sizes) -> Tab {
+    pub(crate) fn new(id: u32, showing: Showing, sizes: Sizes, wake: Wake) -> Tab {
         let mut t = Tab {
             id,
             showing,
@@ -67,6 +130,9 @@ impl Tab {
             scroll: 0.0,
             want: None,
             places: Default::default(),
+            read_of: None,
+            waiting: None,
+            wake,
         };
         t.read();
         t
@@ -119,22 +185,75 @@ impl Tab {
         }
     }
 
+    /// Reads what the tab shows again, on a thread of its own (APP-29): the
+    /// answer is taken here if it comes within READ_WAIT (a working disk),
+    /// else the window goes on, says it is reading, and `collect` takes the
+    /// answer when the window is woken for it. Read again, the same folder
+    /// keeps its entries until the new ones come (no blank between).
     pub(crate) fn read(&mut self) {
-        self.problem = None;
-        self.entries = match &self.showing {
-            Showing::Folder(dir) => {
-                self.stamp = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
-                let mut v = files::read_folder(dir).unwrap_or_else(|why| {
-                    self.problem = Some(why);
-                    Vec::new()
-                });
-                self.from = match ops::trash_dir() {
-                    Some(t) if t.join("files") == *dir => as_trashed(&mut v, &t),
-                    _ => Default::default(),
-                };
-                v
+        if self.read_of.as_ref() != Some(&self.showing) {
+            self.entries.clear();
+            self.from.clear();
+            self.problem = None;
+            self.stamp = None;
+        }
+        let showing = self.showing.clone();
+        let wake = self.wake.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_showing(&showing));
+            if let Some(w) = wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                w.wake();
             }
-            Showing::Recent => files::recent(),
+        });
+        match rx.recv_timeout(READ_WAIT) {
+            Ok(r) => {
+                self.waiting = None;
+                self.take(r);
+            }
+            Err(_) => {
+                self.waiting = Some((rx, Instant::now()));
+                // Woken again when the wait has gone on long enough to say so.
+                let wake = self.wake.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(SLOW_NOTE);
+                    if let Some(w) = wake.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        w.wake();
+                    }
+                });
+            }
+        }
+    }
+
+    /// A read's answer, if it has come; true if the tab changed.
+    pub(crate) fn collect(&mut self) -> bool {
+        let Some((rx, _)) = &self.waiting else { return false };
+        match rx.try_recv() {
+            Ok(r) => {
+                self.waiting = None;
+                self.take(r);
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.waiting = None;
+                true
+            }
+        }
+    }
+
+    /// Whether the folder is still being read, and for how long.
+    pub(crate) fn reading(&self) -> Option<Duration> {
+        self.waiting.as_ref().map(|(_, since)| since.elapsed())
+    }
+
+    fn take(&mut self, r: Read) {
+        self.read_of = Some(self.showing.clone());
+        self.stamp = r.stamp;
+        self.from = r.from;
+        (self.entries, self.problem) = match r.entries {
+            Ok(v) => (v, None),
+            Err(why) => (Vec::new(), Some(why)),
         };
         // Folders already counted keep their sizes (the Size sort uses them).
         self.put_sizes();
@@ -243,7 +362,7 @@ impl Viewer {
             s.next_tab += 1;
             s.next_tab
         };
-        self.tabs.push(Tab::new(id, showing, self.sizes.clone()));
+        self.tabs.push(Tab::new(id, showing, self.sizes.clone(), self.thumb_waker.clone()));
         self.front = id;
         self.clear_narrow();
     }
@@ -277,8 +396,9 @@ impl Viewer {
         if let Some(t) = self.front_mut() {
             // Back at the place this tab was scrolled to.
             t.want = Some(t.scroll);
-            let now = t.dir().and_then(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok());
-            if t.dir().is_none() || now != t.stamp {
+            // Asked within READ_WAIT: a disk that does not answer is taken as unchanged.
+            let now = if t.reading().is_some() { Some(None) } else { t.dir().map(stamp_within) };
+            if now.is_none() || now.is_some_and(|n| n.is_some_and(|n| n != t.stamp)) {
                 t.read();
             }
         }

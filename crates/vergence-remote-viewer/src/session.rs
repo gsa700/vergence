@@ -20,7 +20,7 @@ use vergence_remote::client::{Session, State};
 use vergence_remote::proto::ToHost;
 use vergence_scene::{Color, Image, Point, Rect, Scene};
 use vergence_text::Fonts;
-use vergence_ui::{App, Bar, BarButton, BarIcon, Button, Frame, Input, Waker, Window};
+use vergence_ui::{App, Bar, BarButton, BarRow, Button, Frame, Input, Waker, Window};
 
 /// A tile's side in pixels.
 const TILE: u32 = 256;
@@ -395,7 +395,7 @@ impl App for Viewer {
     }
 
     /// The server draws the bar, and with it the window's own button (no
-    /// tabs: Bar::Tools only).
+    /// tabs: a row with the title and the button after it).
     fn tabs_by_server(&self) -> bool {
         true
     }
@@ -418,7 +418,7 @@ impl App for Viewer {
         let name = if now.1 { format!("Unlock {}'s Screen", now.2) } else { format!("Lock {}'s Screen", now.2) };
         let enabled = now.0;
         self.bar_said = Some(now);
-        Some(Bar::Tools { buttons: vec![BarButton { id: 1, icon: BarIcon::Label, name, enabled }], from: 0.0 })
+        Some(BarRow::title().trail(BarButton { enabled, ..BarRow::label(1, &name) }).into_bar())
     }
 
     fn bar_button(&mut self, id: u32, _window: &mut Window) {

@@ -57,7 +57,9 @@ impl Terminal {
         let (Some(act), Some(t)) = (Act::from_id(id), self.target.clone()) else { return };
         let run = |program: &str, args: &[&std::ffi::OsStr]| {
             if let Err(e) = std::process::Command::new(program).args(args).spawn() {
-                eprintln!("vergence-term: {program}: {e}");
+                // No place in the window for it: the session's card (APP-30).
+                let said = vergence_widgets::words::not_started(program, &e);
+                vergence_widgets::words::card("vergence-term", "Terminal", &said);
             }
         };
         match (&t.thing, act) {

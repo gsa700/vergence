@@ -7,7 +7,7 @@
 # makes the folder at once, its name a field ready to type over.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     rm -f "$home/.local/state/vergence/files-session"
     mkdir -p "$home/.config/vergence"
     printf '[files]\n' > "$home/.config/vergence/desktop.toml"
@@ -23,7 +23,7 @@ scenario() {
     vctl tree "$w" > "$OUT/tree.txt"
     t=$OUT/tree.txt
     check "$(yes_if "[ \$(vctl windows | grep -c '\"vergence-files\"') = 1 ] && vctl windows | grep '\"vergence-files\"' | grep -q '\"one\"'")" "two folders open as two tabs of one window, the last in front"
-    check "$(yes_if "grep -q 'button \"Back\"' '$t' && grep -q 'button \"Up\"' '$t' && grep -q 'button \"Path\"' '$t' && grep -q 'As a list' '$t' && grep -q 'New folder' '$t' && grep -q 'field \"Narrow\"' '$t'")" "one toolbar row: Back, Up, the path, the views, New Folder, the filter"
+    check "$(yes_if "grep -q 'button \"Back\"' '$t' && grep -q 'button \"Up\"' '$t' && grep -q 'button \"Path\"' '$t' && grep -q 'As a list' '$t' && grep -q 'New folder' '$t' && grep -q 'field \"Search\"' '$t'")" "one toolbar row: Back, Up, the path, the views, New Folder, the filter"
     check "$(yes_if "grep -q 'Favorites (open)' '$t' && grep -q 'Locations (open)' '$t' && grep -q 'Recent (open)' '$t'")" "the sidebar's sections: Favorites, Locations, Recent"
     check "$(yes_if "grep -q 'label \"Folders\"' '$t' && grep -q 'label \"Text\"' '$t' && grep -q 'label \"Pictures\"' '$t'")" "the list grouped by kind: Folders, Text, Pictures"
     check "$(yes_if "grep -qE 'label \"[0-9.]+ [KMGT]?B free\"' '$t'")" "the disk's free space in the status line"

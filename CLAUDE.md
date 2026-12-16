@@ -34,8 +34,15 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
 - **The display suite** (`sh tools/display-suite/run.sh [scenario...]`):
   each scenario in a headless session of its own (`tools/vergence-headless`),
   never touching the session on the monitors. Before pushing anything that
-  draws. Never run another headless test on the same machine while it runs
-  (they share the headless session). Logs and shots go to
+  draws. `-j N` runs N at a time, each worker's session in a folder of its
+  own (`VERGENCE_HEADLESS_DIR`); scenarios find their session's processes
+  with `spgrep`/`spkill` (lib.sh), never by name alone. Never run another
+  headless test in the same folder while it runs. Full runs use `-j 8`
+  (about 4.5 min on hawking, clean); `-j 16` is a stress run that finds a
+  scenario's waits too short: fix the scenario, never back off. A scenario
+  sets up what it needs (hints, ~/.zshrc, prefs) instead of counting on one
+  run before it: the order changes run to run. `tools/app-check.sh -j N`
+  likewise (folders -cK). Logs and shots go to
   `~/.cache/vergence-lab/display-suite/`: look at the shots.
 - **The display check** (`tools/lab/display-check.sh`) changes a live
   screen's scale for minutes: never on a screen someone is working at
@@ -59,7 +66,8 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
   only small letters, digits, space and `- = , . ;`. vctl refuses while the
   screen is locked.
 - The agent interface (`vagent --name Claude ...`, or `vergence-agent-mcp`)
-  needs `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY`; each app is asked of the
+  needs `XDG_RUNTIME_DIR` and `VERGENCE_BUS` (`vergence-bus-1`, the
+  session's, in that folder); each app is asked of the
   person in a server-drawn dialog. A text area's value in the tree is cut at
   512 characters: read the whole of it with `vagent read <client> <window>
   <node>`. Terminals: `vagent terminal open`, then `vagent type|key`.

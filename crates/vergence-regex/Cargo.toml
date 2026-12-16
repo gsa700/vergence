@@ -1,0 +1,12 @@
+[package]
+name = "vergence-regex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vergence's patterns (regular expressions): our own, in time proportional to the text, never backtracking"
+
+[dependencies]
+
+[dev-dependencies]
+vergence-fuzz = { workspace = true }

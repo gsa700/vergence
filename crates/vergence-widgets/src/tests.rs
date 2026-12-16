@@ -102,6 +102,34 @@ fn a_row_s_children_on_its_middle() {
 }
 
 #[test]
+fn rows_and_columns_pad_as_panels_do() {
+    // The same 100 as a_row_shares_its_width less 8 each side: 84 to share,
+    // the fills' 32 split 1:2.
+    let ui = laid(
+        row(vec![
+            space().width(Length::Fixed(20.0)),
+            label("abcd"),
+            label("one").width(Length::Fill(1)),
+            label("two").width(Length::Fill(2)),
+        ])
+        .spacing(4.0)
+        .padding(Padding::hv(5.0, 8.0))
+        .width(Length::FILL),
+        100.0,
+        50.0,
+    );
+    assert_eq!(bounds(&ui, "abcd"), Rect::new(32.0, 5.0, 20.0, 13.0));
+    assert_eq!(bounds(&ui, "two").x + bounds(&ui, "two").w, 92.0, "the last child ends inside the padding");
+    // A shrinking row is as big as its children and its padding: the label
+    // after it starts below both.
+    let ui = laid(column(vec![row(vec![label("ab")]).padding(6.0), label("next")]), 100.0, 100.0);
+    assert_eq!(bounds(&ui, "ab"), Rect::new(6.0, 6.0, 10.0, 13.0));
+    assert_eq!(bounds(&ui, "next").y, 25.0);
+    let ui = laid(column(vec![label("top")]).padding(Padding::hv(3.0, 4.0)), 100.0, 100.0);
+    assert_eq!(bounds(&ui, "top"), Rect::new(4.0, 3.0, 15.0, 13.0));
+}
+
+#[test]
 fn panels_pad_and_pages_keep_readable() {
     let ui = laid(panel(label("inside")).padding(Padding::hv(5.0, 8.0)), 300.0, 300.0);
     assert_eq!(bounds(&ui, "inside"), Rect::new(8.0, 5.0, 30.0, 13.0));
@@ -757,6 +785,24 @@ fn a_page_scrolls() {
     assert_eq!(ui.scroll_offset(), 700.0);
 }
 
+/// With no focus in it, a page takes Page Up and Down but not Home and End:
+/// those stay the program's (a viewer's first and last picture).
+#[test]
+fn home_and_end_go_to_a_page_only_with_the_focus_in_it() {
+    let mut ui = laid(long_page(), 200.0, 100.0);
+    key(&mut ui, sym::END, false);
+    assert_eq!(ui.scroll_offset(), 0.0, "End left to the program");
+    key(&mut ui, sym::PAGE_DOWN, false);
+    let paged = ui.scroll_offset();
+    assert!(paged > 0.0, "Page Down still moves it");
+    key(&mut ui, sym::HOME, false);
+    assert_eq!(ui.scroll_offset(), paged, "Home left to the program");
+    // The focus in it: Home and End move it.
+    key(&mut ui, sym::TAB, false);
+    key(&mut ui, sym::END, false);
+    assert_eq!(ui.scroll_offset(), 700.0);
+}
+
 /// A scroll bar widens once the pointer stays near it, not for one passing
 /// over it, and narrows when the pointer leaves the window.
 #[test]
@@ -1376,4 +1422,281 @@ fn a_page_that_takes_the_keyboard_takes_it_from_the_window_s_field() {
     assert!(ui.web_woken());
     assert_eq!(ui.focused(), None);
     assert_eq!(ui.focused_name(), None);
+}
+
+/// A strip of `n` thumbnails 60 x 40 side by side in a sideways scrolling
+/// place, over a label; the one at `mark` kept in view.
+fn strip(n: usize, mark: Option<usize>) -> Element<Msg> {
+    let thumbs = (0..n)
+        .map(|i| {
+            let b = button(label(format!("t{i}")))
+                .on_press(Msg::Pick(i))
+                .name(format!("t{i}"))
+                .key(i as u64)
+                .width(Length::Fixed(60.0))
+                .height(Length::Fixed(40.0));
+            if mark == Some(i) { b.keep_in_view() } else { b }
+        })
+        .collect();
+    column(vec![scroll(row(thumbs)).across().name("Strip"), label("Below").name("Below")])
+}
+
+#[test]
+fn a_sideways_place_lays_its_child_out_wide() {
+    // 20 thumbnails of 60: 1200 wide in 300.
+    let ui = laid(strip(20, None), 300.0, 200.0);
+    let s = bounds(&ui, "Strip");
+    assert_eq!((s.w, s.h), (300.0, 40.0 + crate::layout::SCROLL_GUTTER), "as tall as its child and the gutter");
+    assert_eq!(bounds(&ui, "t0").x, 0.0);
+    assert_eq!(bounds(&ui, "t10").x, 600.0, "laid out past the place's edge");
+    assert!(bounds(&ui, "Below").y >= s.h, "what follows sits under it");
+    // Three fit: no gutter, nothing to scroll.
+    let ui = laid(strip(3, None), 300.0, 200.0);
+    assert_eq!(bounds(&ui, "Strip").h, 40.0);
+}
+
+#[test]
+fn a_wheel_moves_a_sideways_place_sideways() {
+    let mut ui = laid(strip(20, None), 300.0, 200.0);
+    // A plain wheel's turn: it has no other way to go.
+    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 0.0, dy: 15.0 });
+    assert_eq!(ui.scroll_offset(), 30.0);
+    let t0 = bounds(&ui, "t0");
+    assert_eq!((t0.x, t0.y), (-30.0, 0.0), "moved left, not up");
+    // A touchpad's sideways swipe.
+    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 10.0, dy: 0.0 });
+    assert_eq!(ui.scroll_offset(), 50.0);
+    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 0.0, dy: 15000.0 });
+    assert_eq!(ui.scroll_offset(), 900.0, "held at the end");
+    // What is under a click is what is shown there.
+    assert_eq!(click(&mut ui, 290.0, 20.0), vec![Msg::Pick(19)]);
+}
+
+#[test]
+fn a_sideways_place_s_bar_runs_along_its_foot() {
+    let mut ui = laid(strip(20, None), 300.0, 200.0);
+    // The thumb: 300 of 1200 shows, so a quarter of the track, at the left,
+    // in the gutter under the thumbnails.
+    let y = 40.0 + crate::layout::SCROLL_GUTTER - 4.0;
+    assert!(press(&mut ui, 10.0, y, true).is_empty(), "the bar, not a thumbnail");
+    ui.input(&Input::PointerMoved { x: 110.0, y });
+    press(&mut ui, 110.0, y, false);
+    // 100 of the 225 the thumb can travel: 4/9 of the 900 there is to see.
+    assert!((ui.scroll_offset() - 400.0).abs() < 0.5, "{}", ui.scroll_offset());
+    let m = ui.meaning().into_iter().find(|m| m.name == "Strip").unwrap();
+    assert_eq!(m.scroll, Some(44));
+}
+
+#[test]
+fn a_finger_scrolls_a_sideways_place() {
+    let mut ui = laid(strip(20, None), 300.0, 200.0);
+    let t = |phase, x| Input::Touch { id: 3, phase, x, y: 20.0 };
+    ui.input(&t(Phase::Down, 200.0));
+    ui.input(&t(Phase::Moved, 190.0));
+    ui.input(&t(Phase::Moved, 170.0));
+    assert_eq!(ui.scroll_offset(), 30.0, "from where it came down, once past the slop");
+    assert!(ui.input(&t(Phase::Up, 170.0)).messages.is_empty(), "a drag, not a press");
+}
+
+#[test]
+fn the_mark_moved_is_kept_in_view() {
+    // Across: the shown thumbnail, the same one each layout, the mark moving.
+    let mut ui = laid(strip(20, Some(0)), 300.0, 200.0);
+    assert_eq!(ui.scroll_offset(), 0.0);
+    ui.layout(strip(20, Some(15)), 300.0, 200.0, &mut Fixed, 10.0);
+    let t = bounds(&ui, "t15");
+    assert!(t.x >= 0.0 && t.x + t.w <= 300.0, "in sight: {t:?}");
+    // Moved away by hand, laid out again with the mark where it was: left be.
+    ui.input(&Input::Scroll { x: 20.0, y: 20.0, dx: 0.0, dy: -15000.0 });
+    ui.layout(strip(20, Some(15)), 300.0, 200.0, &mut Fixed, 10.0);
+    assert_eq!(ui.scroll_offset(), 0.0, "only when the mark moves");
+    // Down: a list's chosen row, keyed by its place (not new each move).
+    let list = |mark: u64| {
+        scroll(column(
+            (0..40)
+                .map(|i| {
+                    let b = button(label(format!("r{i}"))).name(format!("r{i}")).key(i).height(Length::Fixed(20.0));
+                    if i == mark { b.keep_in_view() } else { b }
+                })
+                .collect(),
+        ))
+    };
+    let mut ui = laid(list(0), 200.0, 100.0);
+    ui.layout(list(30), 200.0, 100.0, &mut Fixed, 10.0);
+    let r = bounds(&ui, "r30");
+    assert!(r.y >= 0.0 && r.y + r.h <= 100.0, "in sight: {r:?}");
+}
+
+/// A part chooser: the app says what a point is over, the toolkit gives the
+/// shape (the crosshair outside, the hand inside, arrows on an edge), and a
+/// press keeps the shape it began with until it is let go.
+#[test]
+fn a_part_chooser_gives_the_shape_for_what_is_under_the_pointer() {
+    use vergence_ui::{Cursor, Edges};
+    // A part from 40 to 60 across, edges 2 points wide; the drawing at the top left.
+    let root = drawing(|_, _, _, _| {})
+        .part_chooser(|x, _| match x {
+            x if (38.0..42.0).contains(&x) => Over::Edge(Edges { left: true, ..Default::default() }),
+            x if (42.0..58.0).contains(&x) => Over::Inside,
+            _ => Over::Outside,
+        })
+        .width(Length::Fixed(100.0))
+        .height(Length::Fixed(100.0));
+    let mut ui = laid(root, 100.0, 100.0);
+    let shape = |ui: &mut Ui<Msg>, x: f32| ui.input(&Input::PointerMoved { x, y: 50.0 }).cursor;
+    assert_eq!(shape(&mut ui, 10.0), Some(Cursor::Crosshair), "outside: a new part");
+    assert_eq!(shape(&mut ui, 50.0), Some(Cursor::Grab), "inside: the open hand");
+    let left = Cursor::Resize(Edges { left: true, ..Default::default() });
+    assert_eq!(shape(&mut ui, 40.0), Some(left), "on the left edge: its arrows");
+    // Pressed inside: the closed hand, kept wherever the part is pulled to.
+    press(&mut ui, 50.0, 50.0, true);
+    assert_eq!(shape(&mut ui, 50.0), Some(Cursor::Grabbing));
+    assert_eq!(shape(&mut ui, 90.0), Some(Cursor::Grabbing), "kept past the part");
+    press(&mut ui, 90.0, 50.0, false);
+    assert_eq!(shape(&mut ui, 90.0), Some(Cursor::Crosshair), "let go: what is there again");
+    // Pressed on the edge: its arrows, kept past the other side.
+    press(&mut ui, 40.0, 50.0, true);
+    assert_eq!(shape(&mut ui, 70.0), Some(left));
+    press(&mut ui, 70.0, 50.0, false);
+    // A button in front of the part: its own arrow, over and pressed.
+    let root = stack(vec![
+        drawing(|_, _, _, _| {})
+            .part_chooser(|_, _| Over::Inside)
+            .width(Length::Fixed(100.0))
+            .height(Length::Fixed(100.0)),
+        button(label("In front")).on_press(Msg::A).name("In front").width(Length::Fixed(40.0)),
+    ]);
+    let mut ui = laid(root, 100.0, 100.0);
+    let b = bounds(&ui, "In front");
+    let (bx, by) = (b.x + 2.0, b.y + 2.0);
+    assert_eq!(ui.input(&Input::PointerMoved { x: bx, y: by }).cursor, Some(Cursor::Default), "the button's");
+    press(&mut ui, bx, by, true);
+    assert_eq!(ui.input(&Input::PointerMoved { x: bx, y: by }).cursor, Some(Cursor::Default), "pressed: still");
+    press(&mut ui, bx, by, false);
+    assert_eq!(ui.input(&Input::PointerMoved { x: 90.0, y: 90.0 }).cursor, Some(Cursor::Grab), "beside it: the part");
+    // No edges given is no edge: the arrow.
+    assert_eq!(Over::Edge(Edges::default()).cursor(false), Cursor::Default);
+    assert_eq!(Over::Nothing.cursor(true), Cursor::Default);
+}
+
+#[test]
+fn a_fixed_width_never_cuts_a_choice_short() {
+    let long = "The screen under the pointer, and a good deal more besides".to_string();
+    let ui = laid(
+        row(vec![
+            choice(vec!["One".into(), long], Some(0), Msg::Pick).width(Length::Fixed(120.0)).name("Long"),
+            choice(vec!["A".into(), "B".into()], Some(0), Msg::Pick).width(Length::Fixed(120.0)).name("Short"),
+        ]),
+        1200.0,
+        200.0,
+    );
+    assert!(bounds(&ui, "Long").w > 200.0, "widened to its longest option: {:?}", bounds(&ui, "Long"));
+    assert_eq!(bounds(&ui, "Short").w, 120.0, "a short one keeps its fixed width");
+    // Within the room it has: never wider than the window.
+    let tight =
+        laid(choice(vec!["x".repeat(400)], Some(0), Msg::Pick).width(Length::Fixed(120.0)).name("Huge"), 300.0, 100.0);
+    assert!(bounds(&tight, "Huge").w <= 300.0, "{:?}", bounds(&tight, "Huge"));
+}
+
+/// Rich text (editor milestone 4, step 2): a word is kept whole across
+/// spans, lines break at spaces, and a word wider than the line is broken.
+#[test]
+fn rich_text_breaks_as_one_text_across_its_spans() {
+    // Fixed measures 5 to a character at size 10: 10 characters to a line of 50.
+    let spans = vec![
+        crate::Span::new("aaaa bbbb"),
+        crate::Span { weight: 700, ..crate::Span::new("cccc") },
+        crate::Span::new(", dd"),
+    ];
+    let ui = laid(column(vec![crate::rich(spans).width(Length::Fixed(50.0))]), 200.0, 200.0);
+    // "aaaa" / "bbbbcccc," (one word, two spans) / "dd": three lines of 12.5.
+    assert_eq!(bounds(&ui, "aaaa bbbbcccc, dd").h, 38.0);
+    let long = crate::rich::<Msg>(vec![crate::Span::new("x".repeat(30))]).width(Length::Fixed(50.0));
+    let ui = laid(column(vec![long]), 200.0, 200.0);
+    assert_eq!(bounds(&ui, &"x".repeat(30)).h, 38.0, "thirty characters, ten to a line");
+    let code = crate::rich::<Msg>(vec![crate::Span::new("one two three four\nfive")]).unwrapped();
+    let ui = laid(column(vec![code]), 50.0, 200.0);
+    assert_eq!(bounds(&ui, "one two three four five").h, 25.0, "unwrapped: only the line break breaks it");
+}
+
+/// A rich text's links: pressed and let go on, one sends its number; agents
+/// see them as the text's items and follow one by its words (Choose).
+#[test]
+fn rich_text_links_are_pressed_and_chosen() {
+    use vergence_ui::Action;
+    let spans = vec![
+        crate::Span::new("see "),
+        crate::Span { link: Some(3), ..crate::Span::new("the docs") },
+        crate::Span::new(" now"),
+    ];
+    let page = || column(vec![crate::rich(spans.clone()).heading(2).on_link(Msg::Pick)]);
+    let mut ui = laid(page(), 300.0, 100.0);
+    let m = ui.meaning().into_iter().find(|m| m.name == "see the docs now").expect("the text's meaning");
+    assert_eq!(
+        (m.role, m.value.as_deref(), m.items.clone()),
+        ("heading", Some("level 2"), vec!["the docs".to_string()])
+    );
+    // "see " is 20 wide: the link runs from 20 to 60 on the first line.
+    assert!(press(&mut ui, 30.0, 5.0, true).is_empty());
+    assert_eq!(press(&mut ui, 30.0, 5.0, false), vec![Msg::Pick(3)]);
+    // Pressed on the link, let go off it: nothing.
+    press(&mut ui, 30.0, 5.0, true);
+    assert!(press(&mut ui, 10.0, 5.0, false).is_empty());
+    assert_eq!(act(&mut ui, "see the docs now", Action::Choose("the docs".into())), Ok(vec![Msg::Pick(3)]));
+    assert!(act(&mut ui, "see the docs now", Action::Choose("elsewhere".into())).is_err());
+}
+
+/// A Markdown document drawn: its links numbered as `links` numbers them,
+/// across blocks, so a program finds the address a press sends.
+#[test]
+fn a_markdown_documents_links_match_their_numbers() {
+    use vergence_ui::Action;
+    let doc = vergence_markdown::parse("# Title with [one](https://a.example)\n\nText and [two](https://b.example).\n");
+    let links = crate::markdown::links(&doc);
+    assert_eq!(links, vec!["https://a.example".to_string(), "https://b.example".to_string()]);
+    let handlers = crate::markdown::Handlers {
+        on_link: std::rc::Rc::new(Msg::Pick),
+        on_hover: None,
+        on_line: None,
+        picture: None,
+    };
+    let mut ui = laid(crate::markdown::view(&doc, crate::markdown::Look::default(), handlers), 600.0, 400.0);
+    assert_eq!(act(&mut ui, "Text and two.", Action::Choose("two".into())), Ok(vec![Msg::Pick(1)]));
+    assert_eq!(act(&mut ui, "Title with one", Action::Choose("one".into())), Ok(vec![Msg::Pick(0)]));
+    assert!(ui.meaning().iter().any(|m| m.role == "heading" && m.name == "Title with one"));
+}
+
+/// A picture left to size itself (editor milestone 4: a Markdown preview's)
+/// takes its own shape, no wider than its place.
+#[test]
+fn a_picture_sizes_itself_to_its_place() {
+    let img = std::sync::Arc::new(vergence_scene::Image { width: 1000, height: 500, rgba: vec![0; 1000 * 500 * 4] });
+    let page = |w: f32| {
+        laid(
+            crate::scroll(
+                crate::panel(column(vec![
+                    crate::row(vec![
+                        crate::picture(img.clone())
+                            .width(Length::Shrink)
+                            .height(Length::Shrink)
+                            .max_width(640.0)
+                            .name("pic"),
+                    ])
+                    .wrap(),
+                ]))
+                .padding(10.0)
+                .width(Length::FILL),
+            )
+            .width(Length::Fixed(w))
+            .height(Length::FILL),
+            w,
+            900.0,
+        )
+    };
+    let small = page(300.0);
+    let b = bounds(&small, "pic");
+    assert!(b.w <= 280.0 && (b.h - b.w / 2.0).abs() < 1.0, "in 300: {b:?}");
+    let wide = page(1200.0);
+    let b = bounds(&wide, "pic");
+    assert_eq!((b.w, b.h), (640.0, 320.0), "capped at its most");
 }

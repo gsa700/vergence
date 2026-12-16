@@ -5,7 +5,7 @@
 # to look at.
 scenario() {
     headless "1920x1080 531x299@60" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     printf '\n[terminal]\nblink = false\n' >> "$cfg"

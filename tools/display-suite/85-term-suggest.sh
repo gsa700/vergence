@@ -7,7 +7,7 @@ scenario() {
     zsh=$(command -v zsh) || { echo "  ok   skipped: no zsh on this machine"; return 0; }
     command -v ls >/dev/null && [ -n "$(man -w ls 2>/dev/null)" ] || { echo "  ok   skipped: no ls man page"; return 0; }
     headless "1920x1080 531x299@60" || return 1
-    home=$HOME/.cache/vergence-headless/home
+    home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
     kept=$(cat "$cfg" 2>/dev/null)
     printf '\n[terminal]\nblink = false\n' >> "$cfg"

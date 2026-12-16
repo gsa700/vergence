@@ -2,28 +2,22 @@
 //!
 //! In a Vergence session (`VERGENCE_BUS` names the server's bus) a window is
 //! opened on the project's own protocol, on the connection that carries the
-//! session bus, instead of over Wayland. Nothing in a program changes: the
-//! same [`App`], [`Window`], [`Input`] and [`Frame`], the same keyboard and
-//! touch handling, timers, waker and clipboard behavior as the Wayland road
-//! in lib.rs, which this follows event for event. Elsewhere (another
-//! desktop), or when the server refuses the window, [`run`] returns
-//! `Ok(None)` before the program has been told anything, and lib.rs opens
-//! the window over Wayland. `VERGENCE_UI_WAYLAND=1` keeps to Wayland, to
-//! compare the two.
+//! session bus. Elsewhere, or when the server refuses the window, [`run`]
+//! returns an error that says which, before the program has been told
+//! anything: our programs have no other road.
 //!
-//! The differences from Wayland, all in the protocol (vergence-protocol's
-//! window.rs): one configure carries the size in reference units and the
-//! monitor's exact scale; shared memory is copied by the server when it
-//! reads the attach, so one buffer serves every frame; a GPU buffer is free
-//! again once a later picture has been attached and a frame has followed;
-//! cursor shapes and resize edges use the same numbers as Wayland's.
+//! The protocol (vergence-protocol's window.rs): one configure carries the
+//! size in reference units and the monitor's exact scale; shared memory is
+//! copied by the server when it reads the attach, so one buffer serves every
+//! frame; a GPU buffer is free again once a later picture has been attached
+//! and a frame has followed.
 //!
 //! A program may have several windows (bar milestone 1, step 4:
 //! [`Window::open_window`]). They share the connection, the keyboard and its
 //! repeat, the clipboard, the GPU and the fonts, and the waker (a wake goes
 //! to every window); each has its own picture, size and scale, frames,
 //! pointer, fingers, cursor and timers. The first window is created before
-//! anything else, since it decides between this road and Wayland; the others
+//! anything else; the others
 //! as the program asks. The program ends when its last window closes.
 
 use std::{
@@ -39,6 +33,7 @@ use std::{
 use vergence_protocol::{
     Client, ClientError,
     bus::{ClientMsg, ServerMsg},
+    commands::fit_commands,
     shm::{ShmFile, read_shared},
     sock,
     window::{Buffer, Fd, MAX_NODES, MAX_STATES, Node, Plane, SHM_ARGB8888, SHM_XRGB8888, WinEvent, WinRequest},
@@ -128,6 +123,17 @@ struct Win<'a> {
     text: f64,
     configured: bool,
     dirty: bool,
+    /// Its input events so far (WinEvent::input_window, counted as the
+    /// server counts them), and the first whose handling asked for a picture
+    /// not yet sent: what the next picture answers (WinRequest::Answers).
+    inputs: u32,
+    owed: Option<u32>,
+    /// `owed` was set for the input being handled only in case it draws
+    /// while it is handled: dropped after, if it asked for nothing.
+    tentative: bool,
+    /// The next picture is drawn because something moves (a Frame came
+    /// while the app was animating): said with it (WinRequest::Answers).
+    moving: bool,
     /// A picture is out and its frame event has not come yet.
     frame_pending: bool,
     frames: u64,
@@ -151,12 +157,18 @@ struct Win<'a> {
     /// the window is open is sent again (the terminal's frosted glass
     /// follows its opacity; frost milestone 1).
     style: Option<crate::Style>,
+    /// The hold last told the server (WinRequest::Hold).
+    held: (crate::Hold, String),
 }
 
 /// The connection and what a program's windows share.
 struct Native<'a> {
     client: Client,
+    /// The app's own GPU renderer, made the first time a window draws its
+    /// own pixels (`gpu_ready`): the server draws its scenes, so most apps
+    /// never need one, and making it (28-59 ms) held every app's first frame.
     gpu: Option<Gpu>,
+    gpu_tried: bool,
     cpu: Cpu,
     fonts: Fonts,
     windows: Vec<Win<'a>>,
@@ -200,27 +212,24 @@ fn client_error(e: ClientError) -> io::Error {
     }
 }
 
-/// Opens the window natively and runs until the program's last window is
-/// closed. Ok(None): not in a Vergence session, or the server would not open
-/// a window this way; the program has not been called, and the caller opens
-/// it over Wayland.
-pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>> {
-    if std::env::var("VERGENCE_UI_WAYLAND").as_deref() == Ok("1")
-        || std::env::var_os(vergence_protocol::BUS_ENV).is_none()
-    {
-        return Ok(None);
+/// Opens the window and runs until the program's last window is closed.
+/// Not in a Vergence session, or the server would not open the window: an
+/// error that says which, before the program has been called.
+pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
+    if std::env::var_os(vergence_protocol::BUS_ENV).is_none() {
+        return Err(io::Error::other(format!(
+            "not in a Vergence session ({} is not set): Vergence's apps run in a Vergence session only",
+            vergence_protocol::BUS_ENV
+        )));
     }
-    // Refused or unreachable: said once on the error output (the server's log
-    // for apps it starts), then Wayland. A silent fallback hid a two-day-old
-    // terminal speaking an older bus version in headless sessions.
     let mut client = match Client::connect_needing(&app.app_id(), app.bus_needs()) {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("{}: the native road refused ({e}); opening the window over Wayland", app.app_id());
-            return Ok(None);
-        }
+        Err(e) => return Err(io::Error::other(format!("the Vergence session could not be reached ({e})"))),
     };
+    crate::times::mark("the session reached");
     crate::DESKTOP_TOLD.store(client.speaks(64), std::sync::atomic::Ordering::Relaxed);
+    crate::BAR_HIDES.store(client.speaks(66), std::sync::atomic::Ordering::Relaxed);
+    crate::BAR_TOOLS.store(client.speaks(67), std::sync::atomic::Ordering::Relaxed);
     let (bar_by_server, request) = create_request(app, 1, 0, size);
     let created = client.request(|serial| {
         let mut r = request.clone();
@@ -231,40 +240,19 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
     });
     let token = match created {
         Ok(ServerMsg::Window(WinEvent::Created { token, .. })) => token,
-        // A server without native windows says "not yet", or something else:
-        // Wayland it is, and said why.
         other => {
             let why = match &other {
                 Ok(ServerMsg::Error { message, .. }) => message.clone(),
                 Ok(m) => format!("{m:?}").chars().take(120).collect(),
                 Err(e) => e.to_string(),
             };
-            eprintln!("{}: no native window ({why}); opening it over Wayland", app.app_id());
-            return Ok(None);
+            return Err(io::Error::other(format!("the Vergence session would not open the window ({why})")));
         }
     };
+    crate::times::mark("the window made by the server");
     app.token_given(&token);
     app.opened(1);
-    // Software when asked, or when the GPU can't be used: said once, on the
-    // error output (the server's log for apps it starts), so a session that
-    // draws in software says why.
-    let gpu = if std::env::var("VERGENCE_RENDER").as_deref() == Ok("cpu") {
-        None
-    } else {
-        match Gpu::new() {
-            Ok(g) if g.shares_buffers() => Some(g),
-            Ok(_) => {
-                eprintln!(
-                    "vergence-ui: drawing in software: the GPU can't make buffers to share with the display server"
-                );
-                None
-            }
-            Err(e) => {
-                eprintln!("vergence-ui: drawing in software: no GPU renderer ({e:?})");
-                None
-            }
-        }
-    };
+    crate::times::mark("the GPU left for when it is needed (the server draws the scenes)");
     let (wake_read, wake_write) = sock::pipe()?;
     let wake_pending = Arc::new(AtomicBool::new(false));
     let waker = Waker { pipe: Arc::new(wake_write.into()), pending: wake_pending.clone() };
@@ -292,9 +280,14 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
     }
     let mut n = Native {
         client,
-        gpu,
+        gpu: None,
+        gpu_tried: false,
         cpu: Cpu::new(),
-        fonts: Fonts::system(),
+        fonts: {
+            let f = Fonts::system();
+            crate::times::mark("the fonts found");
+            f
+        },
         windows: vec![first],
         next_window: 2,
         creating: Vec::new(),
@@ -322,7 +315,7 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<Option<()>>
     for w in std::mem::take(&mut n.windows) {
         let _ = n.client.send(&ClientMsg::Window(WinRequest::Destroy { window: w.id }));
     }
-    result.map(Some)
+    result
 }
 
 /// The Style request for an app's window, if it says anything a normal window
@@ -379,6 +372,10 @@ impl<'a> Win<'a> {
             text: 1.0,
             configured: false,
             dirty: false,
+            inputs: 0,
+            owed: None,
+            tentative: false,
+            moving: false,
             frame_pending: false,
             frames: 0,
             closing: false,
@@ -392,6 +389,7 @@ impl<'a> Win<'a> {
             tint: None,
             wallpaper: None,
             style: None,
+            held: (crate::Hold::None, String::new()),
         }
     }
 }
@@ -501,13 +499,12 @@ impl<'a> Native<'a> {
                 Command::Redraw => self.windows[i].dirty = true,
                 Command::Close => self.windows[i].closing = true,
                 // The server's bar and edges move and resize a native window.
-                Command::Move | Command::Resize(_) => {}
                 Command::Cursor(cursor) => {
                     let w = &mut self.windows[i];
                     if cursor != w.cursor {
                         w.cursor = cursor;
                         if w.pointer_at.is_some() {
-                            self.send(WinRequest::Cursor { window: id, shape: cursor.wire() as u16 })?;
+                            self.send(WinRequest::Cursor { window: id, shape: cursor.wire() })?;
                         }
                     }
                 }
@@ -523,7 +520,7 @@ impl<'a> Native<'a> {
                 Command::ContextMenu(x, y) => {
                     // The menu shows the commands as they are now.
                     if let Some((terminal, commands)) = self.windows[i].app.get().commands() {
-                        self.send(WinRequest::Commands { window: id, terminal, commands })?;
+                        self.send(WinRequest::Commands { window: id, terminal, commands: fit_commands(commands) })?;
                     }
                     // Back from the scene's points to the window's: the scene
                     // starts below the strip under the bar (PointerMotion adds it).
@@ -543,6 +540,20 @@ impl<'a> Native<'a> {
                 Command::GroundClicked => self.send(WinRequest::GroundClicked { window: id })?,
                 Command::Minimize => self.send(WinRequest::Minimize { window: id })?,
                 Command::Fullscreen(on) => self.send(WinRequest::Fullscreen { window: id, on })?,
+                Command::Hold(hold, why) => {
+                    let why = if hold == crate::Hold::None { String::new() } else { why };
+                    if self.windows[i].held != (hold, why.clone())
+                        && self.client.speaks(vergence_protocol::window::HOLDS)
+                    {
+                        self.windows[i].held = (hold, why.clone());
+                        let kind = match hold {
+                            crate::Hold::None => vergence_protocol::window::HOLD_NONE,
+                            crate::Hold::Machine => vergence_protocol::window::HOLD_MACHINE,
+                            crate::Hold::Screens => vergence_protocol::window::HOLD_SCREENS,
+                        };
+                        self.send(WinRequest::Hold { window: id, kind, why })?;
+                    }
+                }
                 Command::Copy(text) => {
                     self.send(WinRequest::Copy {
                         input_serial: self.input_serial,
@@ -673,6 +684,12 @@ impl<'a> Native<'a> {
             ServerMsg::Window(ev) => ev,
             // The settings files were written (bus v64): each window's program told.
             ServerMsg::DesktopChanged => {
+                // The text weight measured with matches the one the server draws with.
+                if crate::read_text_weight() {
+                    for w in &mut self.windows {
+                        w.dirty = true;
+                    }
+                }
                 let ids: Vec<u32> = self.windows.iter().map(|w| w.id).collect();
                 for id in ids {
                     self.with_window(id, |app, w| app.desktop_changed(w))?;
@@ -700,6 +717,49 @@ impl<'a> Native<'a> {
             }
             _ => return Ok(()),
         };
+        // An input counted, and if its handling asks for a picture, owed
+        // an answer (perception milestone 1: the server times it to the
+        // VBlank that shows that picture).
+        let counted = ev.input_window().filter(|id| self.index(*id).is_some());
+        if let Some(i) = counted.and_then(|id| self.index(id)) {
+            let w = &mut self.windows[i];
+            w.inputs = w.inputs.wrapping_add(1);
+            // Owed from here in case the window draws while handling it (a
+            // key answered at once draws before this returns).
+            if w.owed.is_none() {
+                (w.owed, w.tentative) = (Some(w.inputs), true);
+            }
+        }
+        let done = self.window_event(ev);
+        if let Some(i) = counted.and_then(|id| self.index(id)) {
+            let w = &mut self.windows[i];
+            // Not drawn while handled: owed only if it asked for a picture.
+            if std::mem::take(&mut w.tentative) && !w.dirty {
+                w.owed = None;
+            }
+        }
+        done
+    }
+
+    /// A window's picture is about to be sent: which inputs it answers, and
+    /// whether it is drawn because something moves, said first (bus version
+    /// 70; an older server is told nothing and guesses).
+    fn answers(&mut self, i: usize) -> io::Result<()> {
+        let w = &mut self.windows[i];
+        w.tentative = false;
+        let moving = std::mem::take(&mut w.moving);
+        let (from, through) = match w.owed.take() {
+            Some(from) => (from, w.inputs),
+            None => (0, 0),
+        };
+        let window = w.id;
+        if self.client.version >= 70 {
+            self.send(WinRequest::Answers { window, from, through, moving })?;
+        }
+        Ok(())
+    }
+
+    fn window_event(&mut self, ev: WinEvent) -> io::Result<()> {
         match ev {
             WinEvent::Created { serial, window, token } => {
                 if let Some(pos) = self.creating.iter().position(|c| c.0 == serial && c.1 == window) {
@@ -734,6 +794,8 @@ impl<'a> Native<'a> {
                 }
             }
             WinEvent::Configure { window, serial, width, height, scale, inset, text, .. } => {
+                static FIRST: AtomicBool = AtomicBool::new(false);
+                crate::times::once(&FIRST, "the first configure (the window's size)");
                 self.send(WinRequest::AckConfigure { window, serial })?;
                 let Some(i) = self.index(window) else { return Ok(()) };
                 let w = &mut self.windows[i];
@@ -765,6 +827,8 @@ impl<'a> Native<'a> {
                 }
             }
             WinEvent::Frame { window, .. } => {
+                static FIRST: AtomicBool = AtomicBool::new(false);
+                crate::times::once(&FIRST, "the first frame shown (the server drew the first picture)");
                 let Some(i) = self.index(window) else { return Ok(()) };
                 let w = &mut self.windows[i];
                 w.frame_pending = false;
@@ -776,6 +840,7 @@ impl<'a> Native<'a> {
                 }
                 if w.app.get().animating() {
                     w.dirty = true;
+                    w.moving = true;
                 }
             }
             WinEvent::PointerEnter { window, x, y, .. } => {
@@ -784,7 +849,7 @@ impl<'a> Native<'a> {
                 let y = y + self.windows[i].inset as f64;
                 self.windows[i].pointer_at = Some((x as f32, y as f32));
                 // A pointer that enters has no shape until it is given one.
-                let shape = self.windows[i].cursor.wire() as u16;
+                let shape = self.windows[i].cursor.wire();
                 self.send(WinRequest::Cursor { window, shape })?;
                 self.tell(window, Input::PointerMoved { x: x as f32, y: y as f32 })?;
             }
@@ -821,6 +886,23 @@ impl<'a> Native<'a> {
                 let (x, y) = self.windows[i].pointer_at.unwrap_or_default();
                 self.tell(window, Input::Scroll { x, y, dx: dx as f32, dy: dy as f32 })?;
             }
+            // A trackpad's pinch (bus v69); its hold and the desktop's swipes
+            // are nothing of the toolkit's yet.
+            WinEvent::Gesture {
+                window,
+                kind: vergence_protocol::window::GestureKind::Pinch,
+                phase,
+                x,
+                y,
+                scale,
+                turn,
+                ..
+            } => {
+                let Some(i) = self.index(window) else { return Ok(()) };
+                let (x, y) = (x as f32, y as f32 + self.windows[i].inset);
+                self.tell(window, Input::Pinch { x, y, scale: scale as f32, turn: turn as f32, phase })?;
+            }
+            WinEvent::Gesture { .. } => {}
             WinEvent::Touch { window, id, phase, x, y, .. } => {
                 let Some(i) = self.index(window) else { return Ok(()) };
                 let (x, y) = (x as f32, y as f32 + self.windows[i].inset);
@@ -959,6 +1041,11 @@ impl<'a> Native<'a> {
                 self.with_window(window, |app, w| app.keys_captured(on, w))?;
             }
             // Whether the window can be seen (bus v42).
+            // The server left the whole screen (bus v68: the bar's Leave
+            // whole screen), so the program's toggle follows.
+            WinEvent::Fullscreen { window, on } => {
+                self.with_window(window, |app, w| app.fullscreen(on, w))?;
+            }
             WinEvent::Seen { window, seen } => {
                 self.with_window(window, |app, w| app.seen(seen, w))?;
             }
@@ -1103,6 +1190,35 @@ impl<'a> Native<'a> {
         Ok(())
     }
 
+    /// The app's GPU renderer, made now if it was not tried yet (a window
+    /// draws its own pixels: VERGENCE_UI_PIXELS, or the server stopped
+    /// drawing its scenes). Software when asked, or when the GPU can't be
+    /// used: said once, on the error output (the server's log for apps it
+    /// starts), so a session that draws in software says why.
+    fn gpu_ready(&mut self) -> bool {
+        if !std::mem::replace(&mut self.gpu_tried, true) {
+            self.gpu = if std::env::var("VERGENCE_RENDER").as_deref() == Ok("cpu") {
+                None
+            } else {
+                match Gpu::new() {
+                    Ok(g) if g.shares_buffers() => Some(g),
+                    Ok(_) => {
+                        eprintln!(
+                            "vergence-ui: drawing in software: the GPU can't make buffers to share with the display server"
+                        );
+                        None
+                    }
+                    Err(e) => {
+                        eprintln!("vergence-ui: drawing in software: no GPU renderer ({e:?})");
+                        None
+                    }
+                }
+            };
+            crate::times::mark(if self.gpu.is_some() { "the GPU ready" } else { "drawing in software" });
+        }
+        self.gpu.is_some()
+    }
+
     /// Lets go of the GPU renderer and every window's buffers, for good: software from here on.
     fn give_up_gpu(&mut self) {
         if let Some(mut gpu) = self.gpu.take() {
@@ -1127,6 +1243,9 @@ impl<'a> Native<'a> {
         pw: u32,
         ph: u32,
     ) -> io::Result<bool> {
+        if !self.gpu_ready() {
+            return Ok(false);
+        }
         let Some(gpu) = self.gpu.as_mut() else { return Ok(false) };
         let w = &mut self.windows[i];
         // Buffers of another size the server is done with are let go.
@@ -1195,6 +1314,8 @@ impl<'a> Native<'a> {
         let id = w.id;
         w.slots[index].busy = true;
         w.showing = Some(index);
+        // What this picture answers, said first (bus 70).
+        self.answers(i)?;
         self.send(WinRequest::Attach { window: id, buffer, damage: Vec::new() })?;
         Ok(true)
     }
@@ -1247,10 +1368,14 @@ impl<'a> Native<'a> {
         // SAFETY: the ShmFile's descriptor is open for this call.
         let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(file.fd()) }.try_clone_to_owned()?;
         let id = w.id;
+        // What this picture answers, said first (bus 70).
+        self.answers(i)?;
         self.send(WinRequest::Scene { window: id, fd: Fd(Arc::new(fd)), len: bytes.len() as u32, forget })
     }
 
     fn draw(&mut self, i: usize) -> io::Result<()> {
+        static FIRST: AtomicBool = AtomicBool::new(false);
+        crate::times::once(&FIRST, "the first picture begun (the app's view built and drawn)");
         let t = Instant::now();
         let w = &mut self.windows[i];
         let frame = Frame {
@@ -1275,6 +1400,8 @@ impl<'a> Native<'a> {
         // speak the same version), unless pixels are asked for.
         if scenes_wanted() && !self.windows[i].pixels {
             self.send_scene(i, scene, background)?;
+            static SENT: AtomicBool = AtomicBool::new(false);
+            crate::times::once(&SENT, "the first picture sent (its scene, for the server to draw)");
             self.windows[i].drawn_by = "server";
         } else if self.draw_on_gpu(i, &scene, frame.scale, background, pw, ph)? {
             self.windows[i].drawn_by = "GPU";
@@ -1295,6 +1422,8 @@ impl<'a> Native<'a> {
             let format = if alpha { SHM_ARGB8888 } else { SHM_XRGB8888 };
             let buffer = Buffer::Shm { fd: Fd(Arc::new(fd)), width: pw, height: ph, stride: stride as u32, format };
             w.showing = None;
+            // What this picture answers, said first (bus 70).
+            self.answers(i)?;
             self.send(WinRequest::Attach { window: id, buffer, damage: Vec::new() })?;
         }
         let w = &mut self.windows[i];
@@ -1308,7 +1437,7 @@ impl<'a> Native<'a> {
         {
             w.cursor = c;
             let window = w.id;
-            self.send(WinRequest::Cursor { window, shape: c.wire() as u16 })?;
+            self.send(WinRequest::Cursor { window, shape: c.wire() })?;
         }
         let w = &mut self.windows[i];
         let ms = t.elapsed().as_secs_f64() * 1e3;
@@ -1322,10 +1451,32 @@ impl<'a> Native<'a> {
         {
             // A title longer than the bus takes (a web page's can be any
             // length) would make the server drop the connection: cut to fit.
-            if let vergence_protocol::window::Bar::Tabs { tabs, .. } = &mut bar {
+            if let vergence_protocol::window::Bar::Tabs { tabs, .. }
+            | vergence_protocol::window::Bar::Row {
+                middle: vergence_protocol::window::Middle::Tabs { tabs, .. },
+                ..
+            } = &mut bar
+            {
                 for t in tabs.iter_mut() {
                     fit_title(&mut t.title);
                 }
+            }
+            // A server older than centered tools and a row's height (bus v68):
+            // the tools after the lead, the desktop's height.
+            if !self.client.speaks(68) {
+                bar = bar.v67();
+            }
+            // A server older than a row's tools (bus v67): the plain row.
+            if !self.client.speaks(67) {
+                bar = bar.plainer();
+            }
+            // A server older than a hidden bar (bus v66): the row shown.
+            if !self.client.speaks(66) {
+                bar = bar.unhidden();
+            }
+            // A server older than the row (bus v65): the nearest kind it draws.
+            if !self.client.speaks(65) {
+                bar = bar.older();
             }
             self.send(WinRequest::Bar { window: id, bar })?;
         }
@@ -1356,7 +1507,7 @@ impl<'a> Native<'a> {
         }
         // Its app menu and bar style, when they have changed (app settings milestone 1).
         if let Some((terminal, commands)) = self.windows[i].app.get().commands() {
-            self.send(WinRequest::Commands { window: id, terminal, commands })?;
+            self.send(WinRequest::Commands { window: id, terminal, commands: fit_commands(commands) })?;
         }
         if let Some(style) = self.windows[i].app.get().bar_style() {
             self.send(WinRequest::BarStyle { window: id, style })?;

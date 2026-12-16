@@ -94,6 +94,8 @@ enum Msg {
     Go,
     /// The shield: Protection's panel opened or closed.
     Shield,
+    /// Settings, at Protection, from the shield's panel.
+    ProtectionSettings,
     /// The site icon (the address field's left end): its panel opened or
     /// closed; pulled away: the page's address dragged out (a shortcut on
     /// the desktop, the address in a field).
@@ -209,6 +211,9 @@ struct Editing {
 
 struct Tab {
     id: u32,
+    /// The tab whose page opened it (a link in a new tab), if one did: it
+    /// went beside that tab, after the others that tab had opened.
+    opener: Option<u32>,
     web: WebView,
     /// The top inset its page was told (the glass's height).
     inset: Cell<f32>,
@@ -324,6 +329,8 @@ impl Tab {
 struct Navigate {
     tabs: Vec<Tab>,
     front: u32,
+    /// The window cannot be seen (minimized, or the session locked).
+    unseen: bool,
     next_id: u32,
     /// The address field's text, and whether it is being typed into (the
     /// front page's address waits until it is used).
@@ -385,6 +392,11 @@ struct Navigate {
     /// and the socket they come in on, until its thread is started (handoff).
     handed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     listener: Option<std::os::unix::net::UnixListener>,
+    /// This Navigate took the socket (its listener started or to start).
+    holds_handoff: bool,
+    /// Its window closed: it takes no more (an address taken as it ends
+    /// would be lost), and a start after it opens a window of its own.
+    closing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The front page is fullscreen: the window is, showing the page alone.
     fullscreen: bool,
     /// The tab whose page is fullscreen, and when it went so (a notice naming
@@ -413,6 +425,8 @@ struct Navigate {
     hints: Hints,
     /// Each site's zoom, and whether zooming grows the text alone.
     zooms: Zooms,
+    /// A trackpad's pinch: its scale when it last took the page a zoom step.
+    pinch: Option<f32>,
     /// The start page's list of every watch is open.
     /// The watched pages' pictures as last read from the service's files,
     /// each with its file's time (read again when the file is newer).
@@ -451,6 +465,7 @@ impl Navigate {
             top: Cell::new(0.0),
             desktop: RefCell::new(desktop_text()),
             desktop_armed: false,
+            unseen: false,
             let_go: false,
             to_address: false,
             kept: String::new(),
@@ -468,6 +483,8 @@ impl Navigate {
             picked: Default::default(),
             handed: Default::default(),
             listener: None,
+            holds_handoff: false,
+            closing: Default::default(),
             fullscreen: false,
             fullscreen_tab: 0,
             fullscreen_at: None,
@@ -490,6 +507,7 @@ impl Navigate {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .map(|t| Zooms::parse(&t))
                 .unwrap_or_default(),
+            pinch: None,
             renaming: None,
             to_rename: false,
             trail_query: String::new(),
@@ -563,6 +581,8 @@ impl Navigate {
             web.set_site_color(false);
         }
         web.offer_watch(true);
+        // Text selected: searched for, or the address it names gone to.
+        web.offer_search(vergence_browser::SEARCH_NAME);
         // A browser's lines in its right-click menu (bookmarks, Save As, the
         // source, a screenshot, a frame's).
         web.offer_page_choices(true);
@@ -575,6 +595,12 @@ impl Navigate {
     }
 
     fn open_tab_at(&mut self, uri: Option<&str>, front: bool) {
+        self.open_tab_from(uri, front, None);
+    }
+
+    /// A new tab, in front or not, opened from tab `opener`'s page (a link
+    /// in a new tab): beside it, after the tabs it opened before.
+    fn open_tab_from(&mut self, uri: Option<&str>, front: bool, opener: Option<u32>) {
         // A full window says so (the server keeps a region for each tab, up
         // to 256 a window), rather than a tab that never shows its page.
         if self.tabs.len() >= MAX_TABS {
@@ -617,42 +643,50 @@ impl Navigate {
             self.site_panel = false;
             self.editing = None;
         }
-        self.tabs.push(Tab {
-            id,
-            web,
-            inset: Cell::new(0.0),
-            asks: Vec::new(),
-            unplayable: None,
-            unplayable_closed: false,
-            note: None,
-            warning: None,
-            start: uri.is_none(),
-            zoomed: Cell::new((1.0, false)),
-            opened: Vec::new(),
-            dialog_times: Vec::new(),
-            dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
-            downloads: Vec::new(),
-            refused: None,
-            wanted: Vec::new(),
-            sources: Vec::new(),
-            page_host: String::new(),
-            shown: Cell::new(None),
-            back_since: Cell::new(None),
-            asking_unload: Cell::new(false),
-            kept_since: Cell::new(None),
-            seen: Cell::new(false),
-            over_memory: false,
-            known: (String::new(), String::new()),
-            saving: Vec::new(),
-            state: Vec::new(),
-            picturing: Vec::new(),
-            picture: Vec::new(),
-            showing: None,
-            unloaded: None,
-            from_start: false,
-            start_ahead: false,
-            arriving: None,
+        let at = opener.map_or(self.tabs.len(), |o| {
+            let tabs: Vec<(u32, Option<u32>)> = self.tabs.iter().map(|t| (t.id, t.opener)).collect();
+            vergence_browser::place_opened(&tabs, o)
         });
+        self.tabs.insert(
+            at,
+            Tab {
+                id,
+                opener,
+                web,
+                inset: Cell::new(0.0),
+                asks: Vec::new(),
+                unplayable: None,
+                unplayable_closed: false,
+                note: None,
+                warning: None,
+                start: uri.is_none(),
+                zoomed: Cell::new((1.0, false)),
+                opened: Vec::new(),
+                dialog_times: Vec::new(),
+                dialogs_stopped: std::rc::Rc::new(Cell::new(false)),
+                downloads: Vec::new(),
+                refused: None,
+                wanted: Vec::new(),
+                sources: Vec::new(),
+                page_host: String::new(),
+                shown: Cell::new(None),
+                back_since: Cell::new(None),
+                asking_unload: Cell::new(false),
+                kept_since: Cell::new(None),
+                seen: Cell::new(false),
+                over_memory: false,
+                known: (String::new(), String::new()),
+                saving: Vec::new(),
+                state: Vec::new(),
+                picturing: Vec::new(),
+                picture: Vec::new(),
+                showing: None,
+                unloaded: None,
+                from_start: false,
+                start_ahead: false,
+                arriving: None,
+            },
+        );
         if front {
             self.front = id;
         }
@@ -927,6 +961,22 @@ impl Navigate {
         }
     }
 
+    /// A step of a trackpad's pinch: the front page goes a zoom step each
+    /// time the fingers have spread or closed far enough since the last.
+    fn pinch(&mut self, scale: f32, phase: vergence_ui::GesturePhase) -> bool {
+        match phase {
+            vergence_ui::GesturePhase::Begin => self.pinch = Some(scale),
+            vergence_ui::GesturePhase::Update => {
+                let Some(from) = self.pinch else { return false };
+                let Some(up) = vergence_browser::pinch_step(from, scale) else { return false };
+                self.pinch = Some(scale);
+                self.zoom_front(Some(up));
+            }
+            _ => self.pinch = None,
+        }
+        true
+    }
+
     /// The front page zoomed a step in or out, or (None) back to its size;
     /// kept for its site.
     fn zoom_front(&mut self, up: Option<bool>) {
@@ -1124,14 +1174,19 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
             }
         }
     }
+    // The lists, My Filters and the sites it is off for are in Settings.
+    let mut foot = vec![
+        vergence_widgets::button(label("Protection Settings…"))
+            .name("Protection Settings")
+            .on_press(Msg::ProtectionSettings),
+        space().width(Length::FILL),
+    ];
     if on {
         let busy = p.is_some_and(|p| p.state != ProtectionState::Ready);
         let b = vergence_widgets::button(label("Update Lists")).name("Update Lists");
-        lines.push(
-            row(vec![space().width(Length::FILL), if busy { b } else { b.on_press(Msg::UpdateLists) }])
-                .width(Length::FILL),
-        );
+        foot.push(if busy { b } else { b.on_press(Msg::UpdateLists) });
     }
+    lines.push(row(foot).spacing(10.0).width(Length::FILL));
     panel(column(lines).spacing(10.0).width(Length::FILL))
         .color(t.card)
         .edge(t.line, 1.0)
@@ -2273,6 +2328,17 @@ impl Navigate {
                 new_window(&u);
                 None
             }
+            // Text selected, searched for or gone to: a new tab in front,
+            // beside the page's.
+            PageChoice::Search(words) => {
+                let uri = format!("{}{}", vergence_browser::SEARCH, vergence_browser::encode_query(&words));
+                self.open_tab_from(Some(&uri), true, Some(tab_id));
+                None
+            }
+            PageChoice::GoTo(address) => {
+                self.open_tab_from(Some(&to_uri(&address)), true, Some(tab_id));
+                None
+            }
             PageChoice::BookmarkLink(u) => {
                 web.add_bookmark(0, "", &u);
                 None
@@ -2287,7 +2353,7 @@ impl Navigate {
                     None
                 }
                 FrameChoice::NewTab => {
-                    self.open_tab(Some(&uri));
+                    self.open_tab_from(Some(&uri), true, Some(tab_id));
                     None
                 }
                 FrameChoice::NewWindow => {
@@ -2354,6 +2420,29 @@ impl Navigate {
     }
 
     /// The star's editor closed: its name and folder kept if `save`.
+    /// The settings window, at `page` if named: opened, or turned there if
+    /// it is open already.
+    fn open_settings(&mut self, page: Option<&str>, window: &mut Window) {
+        let open = self.link.borrow().open;
+        if open {
+            let waker = {
+                let mut l = self.link.borrow_mut();
+                l.asked = page.map(str::to_string);
+                l.settings.clone()
+            };
+            if let Some(w) = waker {
+                w.wake();
+            }
+        } else {
+            let w = settings::window(self.link.clone());
+            let w = match page {
+                Some(p) => w.at(p),
+                None => w,
+            };
+            window.open_window(vergence_widgets::window(w));
+        }
+    }
+
     fn close_editor(&mut self, save: bool) {
         let Some(e) = self.editing.take() else { return };
         let Some(t) = self.front_tab() else { return };
@@ -2667,6 +2756,10 @@ impl Navigate {
                     );
                 }
             }
+            Msg::ProtectionSettings => {
+                self.panel = false;
+                self.open_settings(Some("Protection"), window);
+            }
             Msg::Shield => {
                 self.close_editor(true);
                 self.site_panel = false;
@@ -2830,6 +2923,27 @@ impl Navigate {
                 }
             }
         }
+    }
+}
+
+impl Navigate {
+    /// What the window keeps from going idle (screen hold milestone 1): the
+    /// screens, while the front tab plays a video that is watched and the
+    /// window can be seen; the machine alone, while any tab plays sound.
+    /// The toolkit tells the server only when this changes.
+    fn keep_awake(&self, window: &mut Window) {
+        let front = self.tabs.iter().find(|t| t.id == self.front);
+        let (hold, why) = if !self.unseen && front.is_some_and(|t| t.web.facts().video) {
+            (vergence_ui::Hold::Screens, "playing a video")
+        } else if self.tabs.iter().any(|t| {
+            let f = t.web.facts();
+            f.sound && !f.muted
+        }) {
+            (vergence_ui::Hold::Machine, "playing sound")
+        } else {
+            (vergence_ui::Hold::None, "")
+        };
+        window.hold(hold, why);
     }
 }
 
@@ -3331,6 +3445,12 @@ impl Program for Navigate {
     fn update(&mut self, message: Msg, window: &mut Window) {
         self.update_for(message, window);
         self.show_front();
+        self.keep_awake(window);
+    }
+
+    fn seen(&mut self, seen: bool, window: &mut Window) {
+        self.unseen = !seen;
+        self.keep_awake(window);
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
@@ -3344,12 +3464,14 @@ impl Program for Navigate {
             window.activate();
         }
         // desktop.toml's time looked at on a timer only where nothing tells
-        // it was written (an older server, the Wayland road).
+        // it was written (an older server).
         if !self.desktop_armed && !vergence_ui::desktop_told() {
             self.desktop_armed = true;
             window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
         }
-        self.woken_pages(window) || !handed.is_empty() || resized
+        let changed = self.woken_pages(window) || !handed.is_empty() || resized;
+        self.keep_awake(window);
+        changed
     }
 
     /// Protection's panel closes when the window lets go of the keyboard
@@ -3402,6 +3524,19 @@ impl Program for Navigate {
     }
 
     /// A timer of Navigate's: the view made again (Allow alive, the notice gone).
+    /// A trackpad's pinch zooms the front page by Ctrl+plus's and
+    /// Ctrl+minus's steps, kept for its site as they are.
+    /// (Over the toolbar; over the page the web service passes it on, and
+    /// woken_pages does the same with it.)
+    fn input(&mut self, input: &Input, window: &mut Window) -> bool {
+        let Input::Pinch { scale, phase, .. } = input else { return false };
+        let changed = self.pinch(*scale, *phase);
+        if changed {
+            window.redraw();
+        }
+        changed
+    }
+
     fn timer(&mut self, id: u64, window: &mut Window) -> bool {
         if id == timer::DESKTOP {
             window.wake_after(timer::DESKTOP, DESKTOP_EVERY);
@@ -3431,7 +3566,8 @@ impl Program for Navigate {
 
     fn waker(&mut self, waker: vergence_widgets::Waker) {
         if let Some(l) = self.listener.take() {
-            handoff::listen(l, self.handed.clone(), waker.clone());
+            let w = waker.clone();
+            handoff::listen(l, self.handed.clone(), move || w.wake(), self.closing.clone());
         }
         self.library.borrow_mut().browser = Some(waker.clone());
         self.link.borrow_mut().browser = Some(waker);
@@ -3444,6 +3580,10 @@ impl Program for Navigate {
 
     /// Closed by the person: the next start is a new tab, not these.
     fn closed(&mut self) {
+        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.holds_handoff {
+            handoff::give_up();
+        }
         if !vergence_widgets::session::ending(self.ending)
             && let Some(p) = session_path()
         {
@@ -3597,10 +3737,7 @@ impl Program for Navigate {
                 }
             }
             cmd::SETTINGS => {
-                if !self.link.borrow().open {
-                    let s = settings::Settings::new(self.link.clone(), self.theme());
-                    window.open_window(vergence_widgets::window(s));
-                }
+                self.open_settings(None, window);
             }
             cmd::ABOUT => {
                 let about = vergence_widgets::about::About::new(
@@ -3657,6 +3794,7 @@ impl Navigate {
         let mut flooded_downloads = false;
         let mut unload = Vec::new();
         let mut crashed = Vec::new();
+        let mut pinches = Vec::new();
         let mut to_start = Vec::new();
         let front = self.front;
         // The front tab's page refused for its certificate: its address shown.
@@ -3779,7 +3917,7 @@ impl Navigate {
                             continue;
                         }
                         tab.opened.push(now);
-                        open.push((uri, behind || tab.id != front));
+                        open.push((uri, behind || tab.id != front, tab.id));
                     }
                     // The mouse's back button where the page's history ends: its
                     // start page, if it was opened from there.
@@ -3788,6 +3926,9 @@ impl Navigate {
                     }
                     WebEvent::OverMemory { .. } => tab.over_memory = true,
                     WebEvent::Painted { .. } => tab.arriving = None,
+                    // A pinch on the page, which the service passes on (the
+                    // engine takes none): Navigate zooms the page in front.
+                    WebEvent::Pinch { scale, phase, .. } if tab.id == front => pinches.push((scale as f32, phase)),
                     WebEvent::Picture { part, more, .. } => {
                         tab.picturing.extend_from_slice(&part);
                         if !more {
@@ -3918,8 +4059,8 @@ impl Navigate {
         if let Some(on) = fullscreen {
             self.set_fullscreen(on, window);
         }
-        for (uri, behind) in open {
-            self.open_tab_at(Some(&uri), !behind);
+        for (uri, behind, opener) in open {
+            self.open_tab_from(Some(&uri), !behind, Some(opener));
         }
         // Said where it is seen: on the tab in front (maybe one just opened).
         if flooded {
@@ -3965,6 +4106,9 @@ impl Navigate {
             }
         }
         self.read_watch_pictures();
+        for (scale, phase) in pinches {
+            self.pinch(scale, phase);
+        }
         for (id, memory) in crashed {
             self.unload_tab(id);
             if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id && t.id == front && t.unloaded.is_some()) {
@@ -4039,6 +4183,7 @@ fn main() -> std::io::Result<()> {
     }
     let mut navigate = Navigate::new(urls);
     navigate.listener = handoff::claim();
+    navigate.holds_handoff = navigate.listener.is_some();
     vergence_widgets::run(navigate, (1100, 800))
 }
 
@@ -4061,8 +4206,11 @@ mod handoff {
     fn path() -> Option<std::path::PathBuf> {
         let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
         // One a session: a headless test session beside the real one has its own.
-        let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default().replace('/', "_");
-        Some(std::path::Path::new(&dir).join(format!("vergence-navigate-{display}.sock")))
+        let session = vergence_protocol::socket_path()
+            .and_then(|b| vergence_protocol::session_of(&b))
+            .unwrap_or_default()
+            .replace('/', "_");
+        Some(std::path::Path::new(&dir).join(format!("vergence-navigate-{session}.sock")))
     }
 
     /// The addresses handed to the running Navigate; false if none is listening.
@@ -4093,8 +4241,23 @@ mod handoff {
         Some(l)
     }
 
-    /// Each start's addresses, kept for the window and the window woken.
-    pub fn listen(l: UnixListener, handed: Arc<Mutex<Vec<String>>>, waker: vergence_widgets::Waker) {
+    /// The socket let go, as the window closes: a start after this one
+    /// claims it for its own window.
+    pub fn give_up() {
+        if let Some(p) = path() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// Each start's addresses, kept for the window and the window woken;
+    /// none once `closing` (the window gone, the program ending): "no", so
+    /// that start opens them itself.
+    pub fn listen(
+        l: UnixListener,
+        handed: Arc<Mutex<Vec<String>>>,
+        wake: impl Fn() + Send + 'static,
+        closing: Arc<std::sync::atomic::AtomicBool>,
+    ) {
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
@@ -4107,14 +4270,43 @@ mod handoff {
                         urls.push(u.to_string());
                     }
                 }
-                let ok = !urls.is_empty();
+                let ok = !urls.is_empty() && !closing.load(std::sync::atomic::Ordering::SeqCst);
                 if ok {
                     handed.lock().unwrap_or_else(|e| e.into_inner()).extend(urls);
-                    waker.wake();
+                    wake();
                 }
                 let _ = (&s).write_all(if ok { b"ok\n" } else { b"no\n" });
             }
         });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        fn ask(p: &std::path::Path, url: &str) -> String {
+            let mut s = UnixStream::connect(p).unwrap();
+            s.write_all(format!("{url}\n").as_bytes()).unwrap();
+            s.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).unwrap();
+            answer.trim().to_string()
+        }
+
+        #[test]
+        fn a_navigate_whose_window_closed_takes_no_more_addresses() {
+            let p = std::env::temp_dir().join(format!("vergence-handoff-{}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&p);
+            let handed = Arc::new(Mutex::new(Vec::new()));
+            let closing = Arc::new(AtomicBool::new(false));
+            listen(UnixListener::bind(&p).unwrap(), handed.clone(), || {}, closing.clone());
+            assert_eq!(ask(&p, "https://example.org/"), "ok");
+            closing.store(true, Ordering::SeqCst);
+            assert_eq!(ask(&p, "https://example.org/later"), "no", "its window gone: that start opens it itself");
+            assert_eq!(*handed.lock().unwrap(), vec!["https://example.org/".to_string()]);
+            let _ = std::fs::remove_file(&p);
+        }
     }
 }
 

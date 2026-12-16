@@ -2,13 +2,14 @@
 //! scrolled, turned and zoomed (`pdf_input`). The window itself is in
 //! main.rs.
 
+use vergence_ui::GesturePhase;
 use vergence_widgets::{Input, Program, Window};
 
 use crate::{Content, Msg, Side, Viewer, cmd, pdf};
 
 impl Viewer {
-    /// The wheel and keys: the wheel scrolls (Ctrl: zooms about the
-    /// pointer); arrows, Page Up/Down and Space scroll; Home and End go to
+    /// The wheel, a pinch and keys: the wheel scrolls (Ctrl: zooms about the
+    /// pointer); a trackpad's pinch zooms about its center; arrows, Page Up/Down and Space scroll; Home and End go to
     /// the first and last page; Left and Right go a page when it fits whole.
     fn pdf_input(&mut self, input: &Input, window: &mut Window) -> bool {
         let r = self.area.get();
@@ -27,7 +28,8 @@ impl Viewer {
                     && *y <= tr.y + tr.h
                 {
                     let Some(d) = self.pdf_mut() else { return false };
-                    d.thumb_top += dy;
+                    // As far a notch as every scroll area (the toolkit's WHEEL).
+                    d.thumb_top += dy * vergence_widgets::WHEEL;
                     d.clamp_thumbs(tr);
                     window.redraw();
                     return true;
@@ -41,7 +43,27 @@ impl Viewer {
                     let k = 1.0015f32.powf(-dy.clamp(-200.0, 200.0) * 10.0);
                     d.set_mode(pdf::Mode::Zoom(z * k), Some(*y), r);
                 } else {
-                    d.scroll(*dy, *dx, r);
+                    // As far a notch as every other app's scroll areas: the
+                    // pages moved half as far (dy, not dy × WHEEL), and Reader
+                    // read as slow to scroll on any PDF.
+                    d.scroll(*dy * vergence_widgets::WHEEL, *dx * vergence_widgets::WHEEL, r);
+                }
+            }
+            // Free, as Ctrl and the wheel: by the fingers' spread since the
+            // last step, about the pinch's center. One begun off the pages
+            // (the sidebar, the bar) zooms nothing.
+            Input::Pinch { x, y, scale, phase, .. } => {
+                let inside = *x >= r.x && *x <= r.x + r.w && *y >= r.y && *y <= r.y + r.h;
+                match phase {
+                    GesturePhase::Begin if inside => self.pinch = Some(*scale),
+                    GesturePhase::Update => {
+                        let Some(last) = self.pinch.filter(|l| *l > 0.0 && *scale > 0.0) else { return false };
+                        self.pinch = Some(*scale);
+                        let Some(d) = self.pdf_mut() else { return false };
+                        let z = d.zoom(r);
+                        d.set_mode(pdf::Mode::Zoom(z * scale / last), Some(*y), r);
+                    }
+                    _ => return self.pinch.take().is_some(),
                 }
             }
             Input::Key { sym, pressed: true, modifiers: m, text, .. } if !m.ctrl && !m.alt => {

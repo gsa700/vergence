@@ -149,12 +149,20 @@ fn webkit_types(t: Types) -> Vec<(Vec<&'static str>, Option<&'static str>)> {
 /// Compiles lists into WebKit's content blockers, at most `max_rules` a
 /// filter ([`MAX_RULES`] is the usual).
 pub fn compile(lists: &[&List], max_rules: usize) -> Compiled {
+    compile_except(lists, max_rules, &HashSet::new(), false)
+}
+
+/// [`compile`], less the filters (by their text) that `taken` names: those
+/// the address table holds ([`crate::table`]); and with `site_styles`, less
+/// the element hiding for named sites that style sheets carry
+/// ([`crate::styles`]).
+pub fn compile_except(lists: &[&List], max_rules: usize, taken: &HashSet<String>, site_styles: bool) -> Compiled {
     let mut out = Compiled::default();
     let mut s = Sections::default();
     let bad: HashSet<&str> = lists.iter().flat_map(|l| l.badfilters.iter().map(String::as_str)).collect();
 
     for n in lists.iter().flat_map(|l| l.network.iter()) {
-        if bad.contains(n.text.as_str()) {
+        if bad.contains(n.text.as_str()) || taken.contains(&n.text) {
             continue;
         }
         if let Err(why) = network(&mut s, n) {
@@ -168,7 +176,7 @@ pub fn compile(lists: &[&List], max_rules: usize) -> Compiled {
             IGNORE,
         ),
     );
-    cosmetics(&mut s, lists.iter().flat_map(|l| l.cosmetic.iter()));
+    cosmetics(&mut s, lists.iter().flat_map(|l| l.cosmetic.iter()), site_styles);
     let mut pages: Vec<_> = lists.iter().flat_map(|l| l.page.iter()).collect();
     pages.sort_by(|a, b| (a.kind, &a.host).cmp(&(b.kind, &b.host)));
     for p in pages {
@@ -273,7 +281,7 @@ fn hide(selector: &str) -> String {
     format!("\"type\":\"css-display-none\",\"selector\":{}", json::string(selector))
 }
 
-fn cosmetics<'a>(s: &mut Sections, all: impl Iterator<Item = &'a Cosmetic>) {
+fn cosmetics<'a>(s: &mut Sections, all: impl Iterator<Item = &'a Cosmetic>, site_styles: bool) {
     let all: Vec<&Cosmetic> = all.collect();
     // `#@#` exceptions by selector: the sites they name, or all sites.
     let mut except: HashMap<&str, (bool, BTreeSet<&str>)> = HashMap::new();
@@ -302,6 +310,8 @@ fn cosmetics<'a>(s: &mut Sections, all: impl Iterator<Item = &'a Cosmetic>) {
                 ..Default::default()
             };
             s.push(5, rule(&t, &hide(&c.selector)));
+        } else if site_styles && crate::styles::fits(&c.selector) {
+            continue;
         } else {
             let include: Vec<String> =
                 c.domains.include.iter().filter(|d| !sites.contains(d.as_str())).cloned().collect();

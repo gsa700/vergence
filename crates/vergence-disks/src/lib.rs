@@ -121,7 +121,8 @@ pub struct Pool {
 
 /// Every disk the system knows, internal first, by name.
 pub fn disks() -> Vec<Disk> {
-    let fs = vergence_sysinfo::file_systems();
+    // A mount not answering: the disks without how full each is, this time.
+    let fs = vergence_sysinfo::file_systems().unwrap_or_default();
     let pools = pools();
     #[cfg(target_os = "linux")]
     let mut list = linux::disks(&fs);

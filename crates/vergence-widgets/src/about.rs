@@ -11,8 +11,35 @@ use crate::{
     Align, ButtonLook, Element, Length, Padding, Program, Theme, Window, button, column, label, panel, row, space,
 };
 
-/// Vergence's own version: the core's, which every app here was built with.
-pub const VERGENCE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Vergence's version: the installed core's, read when asked. Never one
+/// written into an app: an app package built against one core runs on the
+/// next, and would name the old one. The core installs it as
+/// `share/vergence/version` (tools/install.sh); from a checkout, with no
+/// core installed beside the program, the toolkit's own is the answer.
+pub fn vergence_version() -> String {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        candidates.push(bin.join("../share/vergence/version"));
+    }
+    candidates.push("/usr/local/share/vergence/version".into());
+    candidates.push("/usr/share/vergence/version".into());
+    candidates
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok().and_then(|s| version_in(&s)))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// The version a version file holds: its first line, if it reads as one.
+fn version_in(text: &str) -> Option<String> {
+    let v = text.lines().next()?.trim();
+    let ok = !v.is_empty()
+        && v.len() <= 32
+        && v.starts_with(|c: char| c.is_ascii_digit())
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+    ok.then(|| v.to_string())
+}
 
 /// The core app's About: Settings › About, with Vergence's version and the
 /// computer.
@@ -29,11 +56,20 @@ pub struct About {
     /// A sentence or two: what the app is.
     pub what: String,
     pub theme: Theme,
+    /// The installed core's version, read as the window opens.
+    core: String,
 }
 
 impl About {
     pub fn new(app_id: &str, name: &str, version: &str, what: &str, theme: Theme) -> About {
-        About { app_id: app_id.into(), name: name.into(), version: version.into(), what: what.into(), theme }
+        About {
+            app_id: app_id.into(),
+            name: name.into(),
+            version: version.into(),
+            what: what.into(),
+            theme,
+            core: vergence_version(),
+        }
     }
 }
 
@@ -61,7 +97,7 @@ impl Program for About {
                 label(self.name.clone()).size(20.0).weight(700),
                 label(format!("Version {}", self.version)).size(12.0).dim(),
                 label(self.what.clone()).wrap().width(Length::FILL),
-                label(format!("For Vergence {VERGENCE_VERSION}. Apache-2.0 OR GPL-2.0-or-later."))
+                label(format!("For Vergence {}. Apache-2.0 OR GPL-2.0-or-later.", self.core))
                     .size(11.0)
                     .dim()
                     .wrap()
@@ -101,5 +137,19 @@ impl Program for About {
             frosted: false,
             glass: 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::version_in;
+
+    #[test]
+    fn a_version_file_is_read_as_a_version_or_not_at_all() {
+        assert_eq!(version_in("0.6.1pre2\n").as_deref(), Some("0.6.1pre2"));
+        assert_eq!(version_in("  0.6.0  \nmore").as_deref(), Some("0.6.0"));
+        assert_eq!(version_in(""), None);
+        assert_eq!(version_in("<html>"), None);
+        assert_eq!(version_in("0.6.0; rm -rf"), None);
     }
 }

@@ -21,16 +21,13 @@ use vergence_widgets::{
 };
 
 /// The kinds of core in color, the same in the core grid, the list and the
-/// details: green for Performance, orange for Efficiency (a little lighter
-/// on a dark ground, so both read).
+/// details: the theme's green for Performance, its orange for Efficiency.
 pub fn kind_color(k: vergence_sysinfo::CoreKind, t: &Theme) -> Option<Color> {
     use vergence_sysinfo::CoreKind;
-    match (k, t.dark) {
-        (CoreKind::Performance, false) => Some(Color { r: 30, g: 150, b: 70, a: 255 }),
-        (CoreKind::Performance, true) => Some(Color { r: 90, g: 200, b: 120, a: 255 }),
-        (CoreKind::Efficiency, false) => Some(Color { r: 214, g: 120, b: 20, a: 255 }),
-        (CoreKind::Efficiency, true) => Some(Color { r: 250, g: 165, b: 70, a: 255 }),
-        (CoreKind::Plain, _) => None,
+    match k {
+        CoreKind::Performance => Some(t.green),
+        CoreKind::Efficiency => Some(t.orange),
+        CoreKind::Plain => None,
     }
 }
 
@@ -404,8 +401,6 @@ pub fn body<M: Clone + 'static>(
     select: impl Fn(u32) -> M + 'static,
     menu: impl Fn(u32) -> M + 'static,
 ) -> Element<M> {
-    // A gray that darkens a light ground and lightens a dark one alike.
-    const STRIPE: Color = Color { r: 128, g: 128, b: 128, a: 18 };
     let n = rows.len();
     let (pc, ec) =
         (kind_color(vergence_sysinfo::CoreKind::Performance, t), kind_color(vergence_sysinfo::CoreKind::Efficiency, t));
@@ -470,13 +465,8 @@ pub fn body<M: Clone + 'static>(
                 _ => label(words).size(12.0).elide().width(w),
             });
         }
-        let look = if selected == Some(r.pid) {
-            ButtonLook::Chosen
-        } else if i % 2 == 1 {
-            ButtonLook::Custom { fill: Some(STRIPE), edge: None, radius: 4.0 }
-        } else {
-            ButtonLook::Plain
-        };
+        // The toolkit's list rows, striped as the file lists' are.
+        let look = vergence_widgets::files::row_look(selected == Some(r.pid), i % 2 == 1);
         button(row(cells).align(Align::Center).width(Length::FILL))
             .look(look)
             .padding(Padding::hv(0.0, PAD))
@@ -487,25 +477,6 @@ pub fn body<M: Clone + 'static>(
             .name(r.cells[0].clone())
     };
     scroll(grid(n, |w| (1, w, ROW_H), 0.0, 0.0, build)).name("Processes")
-}
-
-/// The line between the graphs and the list, pulled up or down.
-pub fn divider<M: 'static>(
-    at: Rc<std::cell::Cell<Rect>>,
-    touch: impl Fn(vergence_widgets::Touch) -> Option<M> + 'static,
-) -> Element<M> {
-    drawing(move |scene, _, r: Rect, t: &Theme| {
-        at.set(r);
-        scene.fill(Rect::new(r.x, r.y + r.h / 2.0 - 0.5, r.w, 1.0), t.line);
-        // A grip in the middle, so the line reads as something to pull.
-        let gx = r.x + r.w / 2.0 - 12.0;
-        scene.fill(Rect::new(gx, r.y + r.h / 2.0 - 1.5, 24.0, 3.0), Color { a: 70, ..t.text });
-    })
-    .on_touch(touch)
-    .cursor(vergence_ui::Cursor::Resize(vergence_ui::Edges { top: true, bottom: true, ..Default::default() }))
-    .width(Length::FILL)
-    .height(Length::Fixed(9.0))
-    .name("Height of the graphs")
 }
 
 /// Under the list: how many there are, and what is left out.

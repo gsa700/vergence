@@ -34,9 +34,19 @@ CORE_MIN = "0.5.1pre8"
 
 # An app that needs a newer core than CORE_MIN for something beside the bus.
 CORE_NEEDS = {
-    # The web service's protocol 23 (a page's first frame told; a trail
-    # resumed at a page) and the pictures of watched pages.
-    "vergence-browser": "0.5.1pre35",
+    # Navigate 0.6.8: the web service's protocol 25 (a page that plays a
+    # video or sound says so, to keep the screens or the machine awake).
+    "vergence-browser": "0.6.1pre22",
+    # Edit 0.9.0: Open Recent keeps a history, and its off switch is the
+    # core's (Settings > Privacy).
+    "vergence-edit": "0.6.1pre23",
+    # Reader 0.5.4: a trackpad's pinch zooms (bus v69's gestures).
+    "vergence-reader": "0.6.1pre6",
+    # The playing helper (vergence-play) is the core's: Preview starts it too.
+    "vergence-player": "0.6.1pre3",
+    # Close-Up 0.7.1: a JPEG turned saved in place by its EXIF tag, a crop
+    # saved as a JPEG copy (the core's picture helper: --turn, --jpeg).
+    "vergence-closeup": "0.6.1pre7",
 }
 
 # Package (= crate = program), what it is, extra run-time dependencies.
@@ -53,6 +63,8 @@ APPS = [
     ("vergence-hw", "System Monitor for Vergence", "htop"),
     ("vergence-albumwall", "AlbumWall for Vergence, a wall of every album you own", ""),
     ("vergence-remote-viewer", "Vergence Remote Viewer", ""),
+    # GStreamer: files are decoded with it by the core's playing helper; no codecs of ours.
+    ("vergence-player", "Media Player for Vergence, for video and sound files", "gst-plugins-base1 gst-plugins-good1"),
 ]
 
 # Programs a package installs beside its own (built from their own crates).
@@ -63,27 +75,19 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # _2: the toolkit's menus (a press tells where its button is; long menus cut for an older core).
-    # _2: the toolkit's scroll bars. _3: the toolkit's primary selection. _4: the toolkit's menus.
-    # Edit, AlbumWall _5 and System Monitor _4: a magnifying glass in their search fields.
-    # Every app one more (core 0.5.1pre41): desktop.toml found, read and changed through
-    # vergence-config, in the toolkit and in the apps that change it themselves.
-    "vergence-edit": 6,
-    # Calculator _6: Ctrl+N answered.
-    "vergence-calc": 6,
-    "vergence-closeup": 5,
-    # Disks _6 and System Monitor _6: nothing read while the window is not seen.
-    "vergence-disks": 6,
-    # AlbumWall _6: its MPRIS service waits (no asking every 50 ms).
-    "vergence-albumwall": 7,
-    "vergence-remote-viewer": 5,
-    # _2: the toolkit's primary selection. _3: the toolkit's menus.
-    # Reader _5: Go to Page's key reached.
-    "vergence-reader": 5,
-    "vergence-hw": 6,
-    # Navigate reads what is in effect (the machine's and the shipped defaults too).
-    "vergence-browser": 2,
+    # Core 0.6.1pre23: the toolkit changed under every app (an app menu's
+    # long label cut instead of dropping the app; the text area's line
+    # commands; rich text), so each is rebuilt; Edit has a version of its own.
     "vergence-term": 2,
+    "vergence-browser": 2,
+    "vergence-calc": 2,
+    "vergence-closeup": 2,
+    "vergence-reader": 2,
+    "vergence-disks": 2,
+    "vergence-hw": 2,
+    "vergence-albumwall": 2,
+    "vergence-remote-viewer": 6,
+    "vergence-player": 2,
 }
 
 

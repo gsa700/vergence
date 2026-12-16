@@ -12,6 +12,9 @@ those machines.
   On your own machine: `tools/display-suite/run.sh`.
 - `display-check.sh <host> <screen> [scale...]`: the display check on a dev
   box. On your own machine: `tools/display-check.sh`.
+- `fuzz-long.sh <host> [-n N] [-H N] [-t MIN] [crate...]`: the fuzz tests'
+  long run on a dev box, detached (hours; before each release). On your own
+  machine: `tools/fuzz-long.sh`.
 - `fetch-gpu-reports.sh [host...]`: copy the boxes' GPU hang reports
   (`tools/gpu-report.sh`) off them.
 - `ups-tile`, `vtile-demo`, `autostart.desktop`: dock tiles fed by scripts

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Media Player
+GenericName=Media Player
+Comment=Opens and plays video and sound files
+Exec=vergence-player %F
+Icon=vergence-player
+Terminal=false
+Categories=AudioVideo;Audio;Video;Player;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/ogg;video/mpeg;video/mp2t;audio/mpeg;audio/flac;audio/ogg;audio/x-opus+ogg;audio/x-wav;audio/aac;audio/mp4;audio/x-aiff;
+Keywords=video;movie;film;music;sound;audio;player;play;mp4;mkv;webm;mp3;flac;
+StartupWMClass=vergence-player
