@@ -1,0 +1,36 @@
+[package]
+name = "vergence-marginal"
+# Its own version, released when it changes (as AlbumWall's).
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Marginal for Vergence: the tags, cover art and lyrics of a music library, written safely"
+
+# Marginal rebuilt in Rust (marginal milestone 1, step 1: the engine, no
+# window). Its rules are ported from the Avalonia Marginal's own code
+# (Marginal.Core TagWriter, TrackReader, FieldMap), which its author brings
+# under Vergence's license, as AlbumWall's and Hymie's were.
+[dependencies]
+vergence-hymie.workspace = true
+vergence-types.workspace = true
+# The window (marginal milestone 1, step 4), on the toolkit.
+vergence-config.workspace = true
+vergence-decode.workspace = true
+vergence-scene.workspace = true
+vergence-ui.workspace = true
+vergence-widgets.workspace = true
+# MusicBrainz and the Cover Art Archive (step 5), over Vergence's own HTTP and TLS.
+vergence-http.workspace = true
+vergence-tls.workspace = true
+# Playing a track to time its lyrics: AlbumWall's player (Hymie's decoders in
+# their confined helper) and the sound output.
+vergence-albumwall.workspace = true
+vergence-sound.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vergence-marginal"
+path = "src/app/main.rs"

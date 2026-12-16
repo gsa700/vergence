@@ -46,7 +46,11 @@ scenario() {
     pick() { # pick <name>: a row clicked, FileView given the keyboard, Space
         n=$(vctl tree "$w" | grep -E "button \"$1\"" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
         vctl act "$w" "$n" press >/dev/null; sleep 0.4
-        vctl focus "$w" >/dev/null; vctl key space >/dev/null; sleep 2
+        vctl focus "$w" >/dev/null; vctl key space >/dev/null
+        # Until the preview's window is there (seconds, in a busy suite), then
+        # a moment for it to take its shape.
+        i=0; while ! vctl windows | grep 'kind=Dialog' | grep -q '"vergence-files"' && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+        sleep 1
     }
     pick notes.txt
     s=$(size notes.txt)
@@ -54,8 +58,9 @@ scenario() {
     shot MEM-1 text >/dev/null
     # The preview has the keyboard: Down moves FileView's selection, the preview follows.
     p=$(vctl windows | grep 'kind=Dialog' | grep '"vergence-files"' | head -1 | cut -d' ' -f1)
-    vctl focus "$p" >/dev/null; vctl key Down >/dev/null; sleep 1.5
-    check "$(yes_if "[ -n \"\$(size second.txt)\" ] && [ -z \"\$(size notes.txt)\" ]")" "Down in the preview: FileView's next file shown in it"
+    vctl focus "$p" >/dev/null; vctl key Down >/dev/null
+    followed() { [ -n "$(size second.txt)" ] && [ -z "$(size notes.txt)" ]; }
+    check "$(yes_if "wait_for 5 followed")" "Down in the preview: FileView's next file shown in it"
     vctl key Escape >/dev/null; sleep 1
     check "$(yes_if "! vctl windows | grep 'kind=Dialog' | grep -q '\"vergence-files\"'")" "Escape closes the preview"
     pick screen.png
@@ -83,8 +88,11 @@ scenario() {
     s=$(size tone.flac)
     p=$(vctl windows | grep 'kind=Dialog' | grep '"vergence-files"' | head -1 | cut -d' ' -f1)
     echo "  (the preview is window $p)"
+    # Its tags and waveform are read after the window opens.
+    tagged() { treeof tone.flac | grep -q 'label "Test Tone"' && treeof tone.flac | grep -q 'Waveform'; }
+    wait_for 5 tagged
     treeof tone.flac > "$OUT/sound-tree.txt"
-    check "$(yes_if "[ -n '$s' ] && grep -q 'label \"Test Tone\"' '$OUT/sound-tree.txt' && grep -q 'Vergence' '$OUT/sound-tree.txt' && grep -q 'Waveform' '$OUT/sound-tree.txt' && grep -q 'button \"Play\"' '$OUT/sound-tree.txt'")" "a FLAC: its title and artist, the waveform and Play ($s)"
+    check "$(yes_if "[ -n '$s' ] && grep -q 'label \"Test Tone\"' '$OUT/sound-tree.txt' && grep -q 'Vergence' '$OUT/sound-tree.txt' && grep -q 'Waveform' '$OUT/sound-tree.txt' && grep -qE 'button \"(Play|Pause)\"' '$OUT/sound-tree.txt'")" "a FLAC: its title and artist, the waveform and Play (Pause while it plays, as it does on opening) ($s)"
     check "$(yes_if "grep -q '0:01 · 44.1 kHz · 16-bit · stereo' '$OUT/sound-tree.txt'")" "its length, rate, depth and channels"
     shot MEM-1 sound >/dev/null
     check "$(yes_if "grep -q 'Cover art' '$OUT/sound-tree.txt' && grep -q 'drawing \"Waveform\"' '$OUT/sound-tree.txt'")" "its cover from the file, its waveform whole"
@@ -94,6 +102,8 @@ scenario() {
     i=0; while ! vctl tree "$w" | grep -q 'button "Cover.png"' && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done; sleep 0.3
     pick long.wav
     p=$(vctl windows | grep 'kind=Dialog' | grep '"vergence-files"' | head -1 | cut -d' ' -f1)
+    playing() { treeof long.wav | grep -q 'button "Pause"'; }
+    wait_for 5 playing
     treeof long.wav > "$OUT/long-tree.txt"
     check "$(yes_if "grep -q 'button \"Pause\"' '$OUT/long-tree.txt'")" "a sound plays as soon as its preview opens (paced, silent output)"
     check "$(yes_if "grep -q 'drawing \"Waveform\"' '$OUT/long-tree.txt'")" "its waveform drawn whole while it plays"

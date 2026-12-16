@@ -40,6 +40,7 @@
 //! Rule: a new format is decoded only inside the helper, after [`confine`]; never add a decoder
 //! that runs in the caller.
 
+pub mod art;
 pub mod bmp;
 #[cfg(test)]
 mod fuzz;
@@ -308,6 +309,40 @@ fn ask(args: &[String], feed: Feed, most: usize) -> Result<Vec<u8>, Error> {
         Some(c) => Err(Error::Crashed(format!("exit {c}: {}", why.trim()))),
         None => Err(Error::Crashed("killed (a limit, or a fault in the file)".into())),
     }
+}
+
+/// Decodes a picture already read (a cover inside a music file, one just
+/// made) in the helper, shrunk as [`decode_file`] does.
+pub fn decode_data(data: &[u8], at_least: Option<(u32, u32)>) -> Result<Picture, Error> {
+    if data.len() > MAX_FILE {
+        return Err(Error::Refused(format!("the picture is larger than {} MB", MAX_FILE >> 20)));
+    }
+    let args = at_least.map(|(w, h)| vec![format!("--at-least={w}x{h}")]).unwrap_or_default();
+    let out = ask(&args, Feed::Bytes(data.to_vec()), MAX_PIXEL_BYTES + 64)?;
+    parse(&out).ok_or_else(|| Error::Crashed("a garbled answer".into()))
+}
+
+/// Where the picture for [`make_art`] comes from.
+pub enum ArtFrom<'a> {
+    /// A file (cover.jpg, or one chosen).
+    File(&'a Path),
+    /// Bytes already read: a picture inside a music file, or downloaded.
+    Bytes(&'a [u8]),
+}
+
+/// Makes a picture into a cover.jpg or back.jpg in the helper (see the art
+/// module): cropped or padded to a square, shrunk, encoded as JPEG, or its
+/// bytes kept less their metadata.
+pub fn make_art(from: ArtFrom, job: &art::Job) -> Result<art::Made, Error> {
+    let feed = match from {
+        ArtFrom::File(path) => Feed::File(vergence_types::open_regular(path).map_err(Error::Io)?),
+        ArtFrom::Bytes(b) if b.len() > MAX_FILE => {
+            return Err(Error::Refused(format!("the picture is larger than {} MB", MAX_FILE >> 20)));
+        }
+        ArtFrom::Bytes(b) => Feed::Bytes(b.to_vec()),
+    };
+    let out = ask(&[job.arg()], feed, art::MAX_JPEG + 64)?;
+    art::parse(&out).ok_or_else(|| Error::Crashed("a garbled answer".into()))
 }
 
 /// A JPEG file's bytes turned `quarter_turns` to the right (1 to 3) by its
@@ -949,9 +984,19 @@ pub fn helper_main() -> std::process::ExitCode {
     // What else the helper does with what it reads: a JPEG turned by its
     // tag, or pixels made a JPEG.
     let (mut turn, mut jpeg, mut quick) = (None, None, false);
+    let mut art_job = None;
     for a in std::env::args().skip(1) {
         if a == "--check-confined" {
             return check_confined();
+        }
+        if let Some(j) = a.strip_prefix("--art=") {
+            match art::Job::parse(j) {
+                Some(j) => {
+                    art_job = Some(j);
+                    continue;
+                }
+                None => return std::process::ExitCode::from(2),
+            }
         }
         if a == "--preview" {
             quick = true;
@@ -976,7 +1021,7 @@ pub fn helper_main() -> std::process::ExitCode {
             (_, Some(b)) => (true, b),
             _ => {
                 eprintln!(
-                    "usage: vergence-decode [--at-least=WxH | --within=WxH] < picture | --preview < jpeg | --turn=N < jpeg | --jpeg=QUALITY < pixels | --check-confined"
+                    "usage: vergence-decode [--at-least=WxH | --within=WxH] < picture | --preview < jpeg | --turn=N < jpeg | --jpeg=QUALITY < pixels | --art=SHAPE,SIDE,QUALITY,STRIP < picture | --check-confined"
                 );
                 return std::process::ExitCode::from(2);
             }
@@ -1007,6 +1052,21 @@ pub fn helper_main() -> std::process::ExitCode {
         Vec::new()
     };
     limit_self();
+    if let Some(job) = art_job {
+        return match art::make(&data, &job) {
+            Ok(m) => {
+                let mut out = std::io::stdout().lock();
+                if out.write_all(&art::answer(&m)).and_then(|_| out.flush()).is_err() {
+                    return std::process::ExitCode::from(1);
+                }
+                std::process::ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("{why}");
+                std::process::ExitCode::from(1)
+            }
+        };
+    }
     if turn.is_some() || jpeg.is_some() || quick {
         let made = match (turn, jpeg) {
             _ if quick => preview_bytes(&data),

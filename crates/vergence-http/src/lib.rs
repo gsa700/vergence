@@ -209,6 +209,12 @@ pub struct Options {
     /// fetched outside the page: it must not reach a router or a service on
     /// this computer).
     pub public_only: bool,
+    /// Other servers a redirect may lead to (a picture archive that sends
+    /// its images on to a storage host): a host name, or `*.` and a domain
+    /// for any name under it. Empty (the default): redirects stay within the
+    /// server asked. A redirect from HTTPS to plain HTTP is never followed
+    /// to another server.
+    pub redirect_hosts: Vec<String>,
 }
 
 impl Default for Options {
@@ -222,6 +228,7 @@ impl Default for Options {
             tls: None,
             headers: Vec::new(),
             public_only: false,
+            redirect_hosts: Vec::new(),
         }
     }
 }
@@ -516,8 +523,21 @@ impl Read for Response {
     }
 }
 
+/// Whether `host` is one of `allowed` (see [`Options::redirect_hosts`]).
+pub fn host_allowed(host: &str, allowed: &[String]) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    allowed.iter().any(|a| {
+        let a = a.to_ascii_lowercase();
+        match a.strip_prefix("*.") {
+            Some(domain) => host.len() > domain.len() + 1 && host.ends_with(&format!(".{domain}")),
+            None => host == a,
+        }
+    })
+}
+
 /// GET `url`: the answer's head read, its body ready to read. Redirects
-/// within the same server are followed; any status is returned as it is
+/// within the same server are followed, and to the servers the options
+/// allow; any status is returned as it is
 /// (the caller decides what a 404 means).
 pub fn get(url: &Url, opts: &Options) -> Result<Response, Error> {
     let mut url = url.clone();
@@ -533,7 +553,9 @@ pub fn get(url: &Url, opts: &Options) -> Result<Response, Error> {
             } else {
                 return Err(Error::Redirect("the server sent a redirect this cannot follow".into()));
             };
-            if next.host != url.host || next.port != url.port || next.https != url.https {
+            let same = next.host == url.host && next.port == url.port && next.https == url.https;
+            let allowed = host_allowed(&next.host, &opts.redirect_hosts) && (next.https || !url.https);
+            if !same && !allowed {
                 return Err(Error::Redirect(format!("the server sent it to another server ({})", next.host)));
             }
             url = next;

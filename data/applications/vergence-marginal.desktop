@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Marginal
+GenericName=Music Tag Editor
+Comment=The tags, cover art and lyrics of your music library, written safely
+Exec=vergence-marginal
+Icon=vergence-marginal
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=music;tags;tag editor;cover art;flac;mp3;m4a;metadata;
+StartupWMClass=vergence-marginal
