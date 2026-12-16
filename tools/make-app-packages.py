@@ -47,6 +47,9 @@ CORE_NEEDS = {
     # Close-Up 0.7.1: a JPEG turned saved in place by its EXIF tag, a crop
     # saved as a JPEG copy (the core's picture helper: --turn, --jpeg).
     "vergence-closeup": "0.6.1pre7",
+    # Marginal 0.1.0: Find art's cover.jpg made in the core's picture helper
+    # (--art, vergence-decode's art module), first in the core after d79a4202.
+    "vergence-marginal": "0.6.1pre24",
 }
 
 # Package (= crate = program), what it is, extra run-time dependencies.
@@ -65,6 +68,7 @@ APPS = [
     ("vergence-remote-viewer", "Vergence Remote Viewer", ""),
     # GStreamer: files are decoded with it by the core's playing helper; no codecs of ours.
     ("vergence-player", "Media Player for Vergence, for video and sound files", "gst-plugins-base1 gst-plugins-good1"),
+    ("vergence-marginal", "Marginal, Vergence's tag and art editor for a music library", ""),
 ]
 
 # Programs a package installs beside its own (built from their own crates).
