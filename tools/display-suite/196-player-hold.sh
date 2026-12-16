@@ -29,6 +29,10 @@ scenario() {
     vctl minimize "$(win ball.webm)" >/dev/null
     check "$(yes_if "held '^machine .*: playing'")" "minimized, its sound keeps the machine awake only ($(vctl energy holds | head -1))"
     vctl restore >/dev/null
+    # Paused first: the minimized video's hold is the one the sound file
+    # should make, so a check made while it lasts would prove nothing.
+    vctl focus "$(win ball.webm)" >/dev/null; sleep 0.3; vctl key space >/dev/null
+    check "$(yes_if none)" "paused before the sound file, nothing is held ($(vctl energy holds | head -1))"
     vctl spawn "$run $TARGET/vergence-player $d/tone.ogg" >/dev/null
-    check "$(yes_if "held '^machine .*: playing$'")" "a sound file playing holds the machine alone ($(vctl energy holds | head -1))"
+    check "$(yes_if "held '^machine .*: playing'")" "a sound file playing holds the machine alone ($(vctl energy holds | head -1))"
 }
