@@ -227,7 +227,7 @@ impl Lookup {
             .spacing(2.0)
             .width(Length::FILL),
         )
-        .look(if here { ButtonLook::Chosen } else { ButtonLook::Plain })
+        .look(if here { ButtonLook::Selected } else { ButtonLook::Plain })
         .padding(Padding::hv(6.0, 10.0))
         .width(Length::FILL)
         .on_press(Msg::Pick(i))
@@ -526,7 +526,7 @@ impl Program for Lookup {
                 .align(Align::Center)
                 .width(Length::FILL),
                 row(vec![
-                    field(self.query.clone(), Msg::Query).on_submit(Msg::Search).name("Search MusicBrainz"),
+                    field(self.query.clone(), Msg::Query).search().on_submit(Msg::Search).name("Search MusicBrainz"),
                     button(label("Search").size(12.0))
                         .look(ButtonLook::Accent)
                         .padding(Padding::hv(5.0, 14.0))

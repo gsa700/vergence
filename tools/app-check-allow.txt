@@ -20,6 +20,7 @@ APP-27 crates/vergence-term/src/grid.rs "\x1bP>|vergence-term"  # XTVERSION's an
 APP-27 crates/vergence-term/src/pty.rs "TERM_PROGRAM_VERSION"  # the variable programs in the terminal read, as other terminals set it
 APP-27 crates/vergence-albumwall/src/mpris.rs "AlbumWall for Vergence"  # MPRIS Identity, what the dock and other players show
 APP-27 crates/vergence-albumwall/src/subsonic.rs "const API"  # the Subsonic API version the server is asked in, not ours
+APP-27 crates/vergence-marginal/src/online.rs "Marginal-for-Vergence/"  # the User-Agent MusicBrainz, the Cover Art Archive and LRCLIB ask for: the app's name and its own version
 
 # APP-28, a surface the app draws itself: its pointer and touches are its own.
 APP-28 crates/vergence-term/src/pointer.rs "Cursor::Default"  # the terminal's grid: the arrow over its scroll bar and links

@@ -38,7 +38,7 @@ use vergence_marginal::read::Lyrics;
 use vergence_widgets::edit::Pos;
 use vergence_widgets::{
     Align, AreaOptions, ButtonLook, Element, Length, Padding, TextDoc, Theme, Waker, Window, button, checkbox, column,
-    field, label, panel, row, rule, scroll, slider, space, text_area,
+    field, key_cap, label, panel, row, rule, scroll, slider, space, text_area,
 };
 
 use super::{Marginal, Msg};
@@ -836,7 +836,7 @@ impl Marginal {
                     .align(Align::Center)
                     .width(Length::FILL),
                 )
-                .look(if here { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .look(if here { ButtonLook::Selected } else { ButtonLook::Plain })
                 .padding(Padding::hv(4.0, 8.0))
                 .width(Length::FILL)
                 .on_press(Msg::Lyr(L::Track(tr.path.clone())))
@@ -900,12 +900,12 @@ impl Marginal {
         .align(Align::Center)
         .width(Length::FILL);
         let timing_row = row(vec![
-            button(label("Tap to time (Space)").size(12.0))
+            button(row(vec![label("Tap to time").size(12.0), key_cap(t, "Space")]).spacing(6.0).align(Align::Center))
                 .look(if l.tapping { ButtonLook::Chosen } else { ButtonLook::Normal })
                 .padding(Padding::hv(3.0, 9.0))
                 .on_press_if(l.synced || !l.tapping, Msg::Lyr(L::Tap))
                 .name("Tap to time"),
-            button(label("Back a line (⌫)").size(12.0))
+            button(row(vec![label("Back a line").size(12.0), key_cap(t, "⌫")]).spacing(6.0).align(Align::Center))
                 .padding(Padding::hv(3.0, 9.0))
                 .on_press_if(l.tapping && !l.tapped.is_empty(), Msg::Lyr(L::BackLine))
                 .name("Back a line"),

@@ -34,8 +34,8 @@ use vergence_scene::Image;
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, column, field, grid,
-    label, panel, picture, row, rule, scroll, space, vrule,
+    Align, ButtonLook, Chip, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, chip, column,
+    field, grid, label, panel, picture, row, rule, scroll, space, vrule,
 };
 use work::{Art, Event, Work};
 
@@ -657,7 +657,7 @@ impl Marginal {
                 })
                 .collect(),
         );
-        let accent = t.accent;
+        let th = t.clone();
         let list_rows = rows.clone();
         let list = grid(
             rows.len(),
@@ -666,34 +666,25 @@ impl Marginal {
             2.0,
             move |i, _| {
                 let (title, sub, formats, summary, tone, here, folder) = list_rows[i].clone();
-                let soft = |l: Element<Msg>| if here { l } else { l.dim() };
-                let mark = label(summary.clone()).size(11.0).align(Align::End);
-                let mark = match tone {
-                    _ if here => mark,
-                    Tone::Missing => mark.color(accent).weight(700),
-                    Tone::Fixable => mark.color(accent),
-                    _ => mark.dim(),
-                };
+                let soft = |l: Element<Msg>| l.dim();
+                let mark = tone_chip(&th, &summary, tone);
                 // Two lines, each with its words and its mark: a long check
                 // ("embedded art differs from cover.jpg") is cut, never the title.
                 button(
                     column(vec![
-                        row(vec![label(title.clone()).elide().width(Length::FILL), soft(label(formats).size(10.0))])
+                        row(vec![label(title.clone()).elide().width(Length::FILL), chip(&th, formats, Chip::Kind)])
                             .spacing(8.0)
                             .align(Align::Center)
                             .width(Length::FILL),
-                        row(vec![
-                            soft(label(sub).size(11.0).elide().width(Length::FILL)),
-                            mark.elide().max_width(130.0),
-                        ])
-                        .spacing(8.0)
-                        .align(Align::Center)
-                        .width(Length::FILL),
+                        row(vec![soft(label(sub).size(11.0).elide().width(Length::FILL)), mark])
+                            .spacing(8.0)
+                            .align(Align::Center)
+                            .width(Length::FILL),
                     ])
                     .spacing(1.0)
                     .width(Length::FILL),
                 )
-                .look(if here { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .look(if here { ButtonLook::Selected } else { ButtonLook::Plain })
                 .padding(Padding::hv(5.0, 10.0))
                 .width(Length::FILL)
                 .height(Length::Fixed(ROW_H))
@@ -823,7 +814,7 @@ impl Marginal {
             row(vec![
                 label(f.name).width(Length::Fixed(170.0)),
                 value,
-                label(stored.join(" · ")).size(11.0).dim().elide().width(Length::Fixed(190.0)),
+                label(stored.join(" · ")).size(11.0).mono().dim().elide().width(Length::Fixed(190.0)),
             ])
             .spacing(12.0)
             .align(Align::Center)
@@ -850,14 +841,15 @@ impl Marginal {
             .enumerate()
             .map(|(i, tr)| {
                 let here = i == self.track;
-                let soft = |l: Element<Msg>| if here { l } else { l.dim() };
+                let soft = |l: Element<Msg>| l.dim();
                 let name = tr.name();
-                let checks: Vec<&str> = a
-                    .checks
-                    .iter()
-                    .filter(|c| c.track.as_deref() == Some(name.as_str()))
-                    .map(|c| c.text.as_str())
-                    .collect();
+                let found: Vec<_> = a.checks.iter().filter(|c| c.track.as_deref() == Some(name.as_str())).collect();
+                let checks: Vec<&str> = found.iter().map(|c| c.text.as_str()).collect();
+                let tone = if tr.read.is_err() {
+                    Tone::Missing
+                } else {
+                    found.iter().map(|c| c.tone).max().unwrap_or(Tone::Clean)
+                };
                 let check = if tr.read.is_err() {
                     "unreadable".to_string()
                 } else if checks.is_empty() {
@@ -882,13 +874,12 @@ impl Marginal {
                     Lyrics::Plain => "plain",
                     Lyrics::Synced => "synced",
                 };
-                let mark = label(check.clone()).size(11.0).elide().width(Length::Fixed(130.0));
-                let mark = if check == "clean" || here { soft(mark) } else { mark.color(t.accent) };
+                let mark = row(vec![tone_chip(t, &check, tone)]).width(Length::Fixed(130.0));
                 button(
                     row(vec![
                         soft(label(number).width(Length::Fixed(28.0))),
                         label(title.clone()).elide().width(Length::FILL),
-                        soft(label(clock(tr.seconds)).size(12.0).width(Length::Fixed(44.0))),
+                        soft(label(clock(tr.seconds)).size(12.0).mono().width(Length::Fixed(44.0))),
                         soft(
                             label(tr.tags().map(|g| g.tags.clone()).unwrap_or_default())
                                 .size(11.0)
@@ -903,7 +894,7 @@ impl Marginal {
                     .align(Align::Center)
                     .width(Length::FILL),
                 )
-                .look(if here { ButtonLook::Chosen } else { ButtonLook::Plain })
+                .look(if here { ButtonLook::Selected } else { ButtonLook::Plain })
                 .padding(Padding::hv(4.0, 8.0))
                 .width(Length::FILL)
                 .on_press(Msg::Track(i))
@@ -1168,17 +1159,13 @@ impl Marginal {
             }
         }
         for (k, n) in kinds {
-            chips.push(
-                panel(label(format!("{k} ×{n}")).size(11.0)).color(t.card).radius(4.0).padding(Padding::hv(2.0, 6.0)),
-            );
+            chips.push(chip(t, format!("{k} ×{n}"), Chip::Kind));
         }
         let status = match a.status() {
             Tone::Clean => "clean".to_string(),
             _ => a.summary(),
         };
-        chips.push(
-            panel(label(status).size(11.0).color(t.accent)).color(t.card).radius(4.0).padding(Padding::hv(2.0, 6.0)),
-        );
+        chips.push(tone_chip(t, &status, a.status()));
         let sub =
             [a.artist().to_string(), a.year().to_string(), format!("{} tracks", a.tracks.len()), clock(a.seconds())]
                 .into_iter()
@@ -1242,7 +1229,7 @@ impl Marginal {
             }
             let mut caption = vec![label(words).size(11.0).wrap().width(Length::FILL)];
             if let Some(ok) = ok {
-                caption.push(label(if ok { "good" } else { "fixable" }).size(11.0).color(t.accent));
+                caption.push(if ok { chip(t, "good", Chip::Good) } else { chip(t, "fixable", Chip::Warn) });
             }
             col.push(row(caption).spacing(8.0).width(Length::FILL));
         };
@@ -1860,4 +1847,23 @@ fn main() {
         eprintln!("vergence-marginal: {e}");
         std::process::exit(1);
     }
+}
+
+/// A finding's words as the toolkit's chip, colored by how much it asks:
+/// missing or unreadable red, fixable orange, a note dim, clean green. Long
+/// words are cut; the row's name keeps them whole.
+fn tone_chip(t: &Theme, words: &str, tone: Tone) -> Element<Msg> {
+    const MOST: usize = 22;
+    let words = if words.chars().count() > MOST {
+        format!("{}…", words.chars().take(MOST - 1).collect::<String>().trim_end())
+    } else {
+        words.to_string()
+    };
+    let kind = match tone {
+        Tone::Clean => Chip::Good,
+        Tone::Note => Chip::Note,
+        Tone::Fixable => Chip::Warn,
+        Tone::Missing => Chip::Bad,
+    };
+    chip(t, words, kind)
 }
