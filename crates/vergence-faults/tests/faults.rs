@@ -8,13 +8,22 @@ use std::time::{Duration, Instant};
 
 const PROBE: &str = env!("CARGO_BIN_EXE_vergence-faults-probe");
 
-/// The library beside the probe, or in deps/ beside it (where a test
-/// build leaves it; a `cargo build` puts it beside the programs).
+/// The library a test build leaves: in deps/ beside the probe, or, in
+/// cargo's newer layout, in build/vergence-faults/<hash>/out/; beside the
+/// probe after a `cargo build`. The newest where there are several: a copy
+/// beside the probe from an earlier `cargo build` is not rebuilt by a test.
 fn library() -> PathBuf {
     let dir = Path::new(PROBE).parent().unwrap();
-    let found =
-        [dir.join("libvergence_faults.so"), dir.join("deps/libvergence_faults.so")].into_iter().find(|p| p.is_file());
-    found.unwrap_or_else(|| panic!("libvergence_faults.so not built beside {dir:?}"))
+    let name = "libvergence_faults.so";
+    let mut found = vec![dir.join(name), dir.join("deps").join(name)];
+    if let Ok(builds) = std::fs::read_dir(dir.join("build/vergence-faults")) {
+        found.extend(builds.flatten().map(|e| e.path().join("out").join(name)));
+    }
+    found
+        .into_iter()
+        .filter(|p| p.is_file())
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+        .unwrap_or_else(|| panic!("{name} not built beside {dir:?}"))
 }
 
 fn scratch(name: &str) -> PathBuf {

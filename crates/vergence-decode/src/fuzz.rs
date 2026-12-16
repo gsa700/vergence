@@ -24,13 +24,15 @@ use vergence_fuzz::{Rng, iters, mutate, trying};
 
 use super::*;
 
-/// The helper beside the test binary (a bin of this crate: cargo builds it
-/// with the tests), or None when it is not built.
+/// The helper, a bin of this crate, in the profile's folder (target/debug)
+/// some levels above this test binary (how many is cargo's layout), or None
+/// when it is not built. tests/helper.rs is what makes `cargo test` build it:
+/// a crate's bins are built for its integration tests, never for its unit
+/// tests alone, so `cargo test --lib` runs these against whatever helper an
+/// earlier build left.
 fn helper() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| Some(e.parent()?.parent()?.join("vergence-decode")))
-        .filter(|p| p.is_file())
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors().skip(1).map(|d| d.join("vergence-decode")).find(|p| p.is_file())
 }
 
 /// A BMP file: `bpp` bits, the header's size (40, 108 or 124), top-down or
