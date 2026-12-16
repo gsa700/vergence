@@ -36,9 +36,11 @@ scenario() {
     # Ctrl+W to the window itself (keys go to the focused one), then until
     # the folder with notes.txt is in front again.
     vctl focus "$w" >/dev/null; vctl key ctrl+w >/dev/null
-    listed() { vctl tree "$w" | grep -qE 'button "notes.txt"'; }
+    listed() { vctl tree "$w" | awk '/scroll area "Folder"/ { f = 1 } f && /button "notes.txt"/ { y = 1 } END { exit !y }'; }
     wait_for 5 listed
-    n=$(vctl tree "$w" | grep -E 'button "notes.txt"' | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+    # The folder's row, never the sidebar's Recent entry of the same name (an
+    # earlier scenario in this session may have opened a notes.txt).
+    n=$(vctl tree "$w" | awk '/scroll area "Folder"/ { f = 1 } f && /button "notes.txt"/ { print; exit }' | grep -oE '#[0-9]+' | head -1 | tr -d '#')
     vctl act "$w" "$n" press >/dev/null; sleep 0.5
     vctl focus "$w" >/dev/null; vctl key F2 >/dev/null
     renaming() { vctl tree "$w" | grep -q 'text field "New name" = "notes.txt"'; }

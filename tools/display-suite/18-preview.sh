@@ -43,8 +43,12 @@ scenario() {
             vctl focus "$q" >/dev/null; vctl key Escape >/dev/null; sleep 1; i=$((i + 1))
         done
     }
+    # row <name>: the folder's row of that name, never the sidebar's Recent
+    # entry of the same name (an earlier scenario in this session may have
+    # opened a notes.txt; pressing that one opens it in Edit).
+    row() { vctl tree "$w" | awk -v n="button \"$1\"" '/scroll area "Folder"/ { f = 1 } f && index($0, n) { print; exit }' | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
     pick() { # pick <name>: a row clicked, FileView given the keyboard, Space
-        n=$(vctl tree "$w" | grep -E "button \"$1\"" | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+        n=$(row "$1")
         vctl act "$w" "$n" press >/dev/null; sleep 0.4
         vctl focus "$w" >/dev/null; vctl key space >/dev/null
         # Until the preview's window is there (seconds, in a busy suite), then
