@@ -50,6 +50,10 @@ CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$R
 # The fault library the faults-* scenarios load into an app (vergence-faults:
 # a library, which --bins leaves out).
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-faults --lib || exit 2
+# Navigate's web process extension (Protection's address table; a library
+# too): without it the page processes weigh every list in WebKit's own
+# rules, and Protection is tested as it no longer ships.
+CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-web-extension --lib || exit 2
 PATTERN=$TARGET/examples/testpattern
 HARNESS=$TARGET/vergence-harness
 BASE=${XDG_CACHE_HOME:-$HOME/.cache}/vergence-lab/display-suite/$(date +%Y%m%d-%H%M%S)

@@ -470,6 +470,15 @@ unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) 
                 (lib().g_object_ref)(web);
                 (lib().g_timeout_add_full)(0, 8000, navt_timer, web, unref);
             }
+            if eval_script().is_some() {
+                let t = Box::into_raw(Box::new(EvalTimer { web, ticks: 0 }));
+                // SAFETY: a timer on the main loop owning the box and a
+                // reference to the view, both let go in eval_end.
+                unsafe {
+                    (lib().g_object_ref)(web);
+                    (lib().g_timeout_add_full)(0, 2000, eval_tick, t as GPointer, eval_end);
+                }
+            }
         }
     }
     if event == 1 || event == 3 {
@@ -525,6 +534,82 @@ unsafe extern "C" fn navt_done(web: GPointer, result: GPointer, _: GPointer) {
         let p = (lib.jsc_value_to_string)(value);
         if !p.is_null() {
             crate::platform::debug(&format!("NAVTIMING {}", c_string(p)));
+            (lib.g_free)(p as GPointer);
+        }
+        (lib.g_object_unref)(value);
+    }
+}
+
+/// Lab only (VERGENCE_WEB_DEBUG=1 with VERGENCE_WEB_DEBUG_EVAL=<file>): the
+/// file's script, run in each page every 2 s from its commit for half an
+/// hour, each answer that is not empty and not the view's last traced as
+/// `PAGEEVAL <answer>`. A
+/// benchmark on someone else's site reports its score this way
+/// (tools/display-suite/live-navi-speedometer.sh).
+fn eval_script() -> Option<&'static CString> {
+    static SCRIPT: std::sync::OnceLock<Option<CString>> = std::sync::OnceLock::new();
+    SCRIPT
+        .get_or_init(|| {
+            if !crate::platform::debugging() {
+                return None;
+            }
+            let path = std::env::var_os("VERGENCE_WEB_DEBUG_EVAL")?;
+            CString::new(std::fs::read(path).ok()?).ok()
+        })
+        .as_ref()
+}
+
+struct EvalTimer {
+    web: GPointer,
+    ticks: u32,
+}
+
+unsafe extern "C" fn eval_tick(data: GPointer) -> Gboolean {
+    // SAFETY: the timer's own box, alive until eval_end.
+    let t = unsafe { &mut *(data as *mut EvalTimer) };
+    let Some(js) = eval_script() else { return 0 };
+    t.ticks += 1;
+    // SAFETY: the view the timer holds a reference to; the lab's script; the
+    // answer read in eval_done.
+    unsafe {
+        (lib().webkit_web_view_evaluate_javascript)(
+            t.web,
+            js.as_ptr(),
+            -1,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            Some(eval_done),
+            std::ptr::null_mut(),
+        );
+    }
+    (t.ticks < 900) as Gboolean
+}
+
+unsafe extern "C" fn eval_end(data: GPointer) {
+    // SAFETY: the box made when the timer was added, and its view reference.
+    let t = unsafe { Box::from_raw(data as *mut EvalTimer) };
+    unsafe { (lib().g_object_unref)(t.web) };
+}
+
+unsafe extern "C" fn eval_done(web: GPointer, result: GPointer, _: GPointer) {
+    let lib = lib();
+    let mut error: *mut GError = std::ptr::null_mut();
+    // SAFETY: the view and result WebKit passes; the string is ours to free.
+    unsafe {
+        let value = (lib.webkit_web_view_evaluate_javascript_finish)(web, result, &mut error);
+        if value.is_null() {
+            return;
+        }
+        let p = (lib.jsc_value_to_string)(value);
+        if !p.is_null() {
+            let answer = c_string(p);
+            static LAST: std::sync::Mutex<Option<HashMap<usize, String>>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            let seen = last.get_or_insert_with(HashMap::new).insert(web as usize, answer.clone());
+            if !answer.is_empty() && answer != "undefined" && answer != "null" && seen.as_deref() != Some(&answer) {
+                crate::platform::debug(&format!("PAGEEVAL {answer}"));
+            }
             (lib.g_free)(p as GPointer);
         }
         (lib.g_object_unref)(value);
