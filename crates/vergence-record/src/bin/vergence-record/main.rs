@@ -459,12 +459,12 @@ fn why_none(gst: &Gst, more: &More, formats: Formats, width: u32, height: u32) -
 /// at a small size.
 fn why_words(installed: &[&str], small: bool, width: u32, height: u32) -> String {
     match (installed, small) {
-        ([], _) => "no video encoder is installed (GStreamer's openh264 or x264, in gst-plugins-bad1 and                     gst-plugins-ugly1, or a graphics chip's through VA-API)"
+        ([], _) => "no video encoder is installed (GStreamer's openh264 or x264, in gst-plugins-bad1 and \
+                     gst-plugins-ugly1, or a graphics chip's through VA-API)"
             .into(),
-        (names, true) => format!(
-            "{width} x {height} pixels is more than this computer's encoders take ({})",
-            names.join(", ")
-        ),
+        (names, true) => {
+            format!("{width} x {height} pixels is more than this computer's encoders take ({})", names.join(", "))
+        }
         (names, false) => format!(
             "this computer's encoders ({}) would not start: is the graphics chip's VA-API driver installed?",
             names.join(", ")
@@ -856,6 +856,8 @@ mod tests {
     #[test]
     fn no_encoder_is_said_as_what_it_is() {
         assert!(why_words(&[], false, 5120, 2880).starts_with("no video encoder is installed"));
+        // One sentence, its source line broken with a backslash: no run of spaces in it.
+        assert!(!why_words(&[], false, 5120, 2880).contains("  "));
         assert_eq!(
             why_words(&["vah264lpenc", "openh264enc"], true, 5120, 2880),
             "5120 x 2880 pixels is more than this computer's encoders take (vah264lpenc, openh264enc)"
