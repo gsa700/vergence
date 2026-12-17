@@ -74,9 +74,14 @@ pub struct Table {
     /// The filter texts taken: [`crate::compile_except`] leaves them out.
     pub taken: HashSet<String>,
     /// The filters for [`crate::rules`] (Protection milestone 4, step 2),
-    /// by their texts: the blocks that are not addresses, which are taken
-    /// too, and every exception, which stays in WebKit's rules as well.
+    /// by their texts: the blocks that are not addresses (taken too, but
+    /// for WebSocket ones) and every exception (taken unless a block left
+    /// in WebKit could need it).
     pub rules: Vec<String>,
+    /// Filters in [`Table::rules`] kept in WebKit for WebSocket requests
+    /// alone ([`crate::compile_narrowed`]): blocks that also name WebSocket,
+    /// and exceptions only WebSocket blocks left there could need.
+    pub narrowed: HashSet<String>,
 }
 
 /// A host's own characters, as the lists write them.
@@ -211,10 +216,35 @@ impl Table {
             if t.taken.contains(text) || !plain_line || !crate::rules::movable(n) || !kept.insert(text) {
                 continue;
             }
-            if !n.exception {
+            if crate::rules::leaves_webkit(n) {
                 t.taken.insert(n.text.clone());
+            } else if !n.exception {
+                t.narrowed.insert(n.text.clone());
             }
             t.rules.push(n.text.clone());
+        }
+        // The exceptions WebKit keeps: those for a type some block left there
+        // (one WebKit can take) is for; the others would undo nothing there.
+        let carried = |n: &Network| match &n.pattern {
+            Pattern::Plain(p) => crate::pattern::plain(p).is_ok(),
+            Pattern::Regex(r) => crate::pattern::regex(r).is_ok(),
+        };
+        let left: Types =
+            networks().filter(|n| !n.exception && !t.taken.contains(&n.text) && carried(n)).fold(Types(0), |all, n| {
+                all.with(if t.narrowed.contains(&n.text) {
+                    Types::WEBSOCKET
+                } else {
+                    n.types.unwrap_or(Types::DEFAULT)
+                })
+            });
+        for n in networks().filter(|n| n.exception && kept.contains(n.text.as_str())) {
+            let types = n.types.unwrap_or(Types::DEFAULT);
+            if types.0 & left.0 == 0 {
+                t.taken.insert(n.text.clone());
+            } else if types.0 & left.0 == Types::WEBSOCKET.0 && types != Types::WEBSOCKET {
+                // Needed there for WebSocket blocks alone: kept to those.
+                t.narrowed.insert(n.text.clone());
+            }
         }
         t
     }
@@ -301,6 +331,11 @@ impl<'a> View<'a> {
     /// The rules' lines, for [`crate::rules::Matcher`] (parsed as a list).
     pub fn rules_text(&self) -> &'a str {
         std::str::from_utf8(&self.t[self.rules.0..self.rules.1]).unwrap_or("")
+    }
+
+    /// The sites let be.
+    pub fn let_be_sites(&self) -> Vec<String> {
+        self.let_be.iter().map(|s| s.to_string()).collect()
     }
 
     /// Whether the page at `page` is on a site let be.
@@ -437,12 +472,23 @@ mod tests {
 
     #[test]
     fn the_rules_ride_in_the_table() {
-        let (t, b) = table("||ads.example^\n/banner/*$image\n@@||cdn.example/ok.js\n||ws.example^$websocket\n");
+        let (t, b) = table(
+            "||ads.example^\n/banner/*$image\n@@||cdn.example/ok.js\n@@/banner/ok$image\n||ws.example^$websocket\n",
+        );
         let v = View::new(&b).expect("a table");
-        assert_eq!(v.rules_text(), "/banner/*$image\n@@||cdn.example/ok.js\n");
+        assert_eq!(
+            v.rules_text(),
+            "/banner/*$image\n@@||cdn.example/ok.js\n@@/banner/ok$image\n||ws.example^$websocket\n"
+        );
         assert!(blocks(&b, "https://ads.example/x", SITE));
+        assert!(t.taken.contains("/banner/*$image"));
         assert!(!t.taken.contains("||ws.example^$websocket"), "WebSocket blocks stay in WebKit");
-        assert!(!t.taken.contains("@@||cdn.example/ok.js"), "exceptions stay there too");
+        assert!(
+            !t.taken.contains("@@||cdn.example/ok.js"),
+            "an exception a WebSocket block could need stays there too"
+        );
+        assert!(t.narrowed.contains("@@||cdn.example/ok.js"), "but for WebSocket requests alone");
+        assert!(t.taken.contains("@@/banner/ok$image"), "one only for images undoes nothing left there");
         assert!(!v.let_be("https://x.example/"));
     }
 

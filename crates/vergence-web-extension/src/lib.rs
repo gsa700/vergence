@@ -32,6 +32,7 @@ unsafe extern "C" {
 /// The message names, shared with vergence-web.
 pub const POLICY: &str = "vergence-protection-policy";
 pub const BLOCKED: &str = "vergence-protection-blocked";
+pub const BLOCKED_PAGE: &str = "vergence-protection-blocked-page";
 
 macro_rules! calls {
     ($($name:ident : $ty:ty;)*) => {
@@ -298,21 +299,28 @@ unsafe extern "C" fn on_send_request(page: GPointer, request: GPointer, _redirec
         }
         let Some(map) = &s.map else { return 0 };
         // SAFETY: WebKit's page and request, alive for this call.
-        let (url, page_uri) = unsafe {
-            (text((s.calls.webkit_uri_request_get_uri)(request)), text((s.calls.webkit_web_page_get_uri)(page)))
+        let (url, page_uri, (dest, mode, site)) = unsafe {
+            (
+                text((s.calls.webkit_uri_request_get_uri)(request)),
+                text((s.calls.webkit_web_page_get_uri)(page)),
+                fetch_headers(&s.calls, request),
+            )
         };
+        let kind = vergence_filter::rules::request_type(dest, mode);
+        // A page's own load is judged on its own site (the page's address
+        // may still be the one it leaves).
+        let own = kind == Some(vergence_filter::Types::DOCUMENT);
+        let page_uri = if own { url } else { page_uri };
         if !s.policy.applies(page_uri) {
             return 0;
         }
         let Some(view) = vergence_filter::table::View::new(map.bytes()) else { return 0 };
         let blocked = view.blocks(url, page_uri)
             || s.rules.as_ref().is_some_and(|rules| {
-                // SAFETY: WebKit's request, alive for this call.
-                let (dest, mode, site) = unsafe { fetch_headers(&s.calls, request) };
                 let req = vergence_filter::rules::Request {
                     url,
                     page: page_uri,
-                    kind: vergence_filter::rules::request_type(dest, mode),
+                    kind,
                     third_party: match site {
                         "cross-site" => Some(true),
                         "same-origin" | "same-site" => Some(false),
@@ -324,9 +332,10 @@ unsafe extern "C" fn on_send_request(page: GPointer, request: GPointer, _redirec
         if !blocked {
             return 0;
         }
-        debug(&format!("blocked {url}"));
+        debug(&format!("blocked {url}{}", if own { " (the page itself)" } else { "" }));
         if let Ok(u) = CString::new(url) {
-            let name = CString::new(BLOCKED).expect("name");
+            // The page itself blocked: the service shows why in its place.
+            let name = CString::new(if own { BLOCKED_PAGE } else { BLOCKED }).expect("name");
             // SAFETY: a new message (its floating parameter taken by it, it
             // floating and taken by the send), to the page's view; no reply.
             unsafe {

@@ -740,7 +740,13 @@ pub fn refresh(sources: &[Source], mine: &str, paths: &Paths, now: u64, force: b
         {
             out.error = format!("The address table could not be kept: {e}");
         }
-        vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &table.taken, true)
+        vergence_filter::compile_narrowed(
+            &refs,
+            vergence_filter::compile::MAX_RULES,
+            &table.taken,
+            &table.narrowed,
+            true,
+        )
     } else {
         vergence_filter::compile_except(&refs, vergence_filter::compile::MAX_RULES, &Default::default(), true)
     };
@@ -776,6 +782,94 @@ pub fn publish_table(paths: &Paths, to: &Path) {
     if std::fs::read(to).ok().as_deref() != Some(&kept[..]) {
         let _ = write_whole(to, &kept);
     }
+}
+
+/// Pop-ups Protection blocks (`$popup`, Protection milestone 4): judged
+/// here, when a page asks for a new window, by the table file's rules
+/// (vergence_filter::rules), as the page processes judge the rest: a pop-up
+/// is never a request of theirs.
+struct Popups {
+    /// The table file it was made from (inode, size, modified).
+    id: (u64, u64, i64),
+    matcher: vergence_filter::rules::Matcher,
+    let_be: Vec<String>,
+    on: bool,
+    sites_off: Vec<String>,
+}
+
+thread_local! {
+    /// WebKit asks on the service's main thread only.
+    static POPUPS: std::cell::RefCell<Option<Popups>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The pop-up rules from the table at `table` (made again only when the
+/// file changed), with Protection's settings.
+pub fn set_popups(table: &Path, settings: &Settings) {
+    use std::os::unix::fs::MetadataExt;
+    let id = std::fs::metadata(table).ok().map(|m| (m.ino(), m.size(), m.mtime()));
+    let (on, sites_off): (bool, Vec<String>) = (settings.on, settings.sites_off.iter().cloned().collect());
+    POPUPS.with(|p| {
+        let mut p = p.borrow_mut();
+        if let (Some(have), Some(id)) = (p.as_mut(), id)
+            && have.id == id
+        {
+            (have.on, have.sites_off) = (on, sites_off);
+            return;
+        }
+        *p = id.and_then(|id| {
+            let bytes = std::fs::read(table).ok()?;
+            let view = vergence_filter::table::View::new(&bytes)?;
+            let mut list = vergence_filter::parse(view.rules_text());
+            // Only what is for pop-ups (a filter naming no type is not).
+            list.network.retain(|n| n.types.is_some_and(|t| t.has(vergence_filter::Types::POPUP)));
+            let matcher = vergence_filter::rules::Matcher::build(&[&list]);
+            Some(Popups { id, matcher, let_be: view.let_be_sites(), on, sites_off })
+        });
+    });
+}
+
+/// Whether Protection blocks a pop-up for `url` that the page at `opener` asked for.
+pub fn popup_blocked(url: &str, opener: &str) -> bool {
+    POPUPS.with(|p| {
+        p.borrow().as_ref().is_some_and(|p| {
+            let site = host_of(opener);
+            if !p.on || p.sites_off.iter().any(|s| under(&site, s)) {
+                return false;
+            }
+            let req = vergence_filter::rules::Request {
+                url,
+                page: opener,
+                kind: Some(vergence_filter::Types::POPUP),
+                third_party: None,
+            };
+            p.matcher.blocks(&req, p.let_be.iter().any(|s| under(&site, s)))
+        })
+    })
+}
+
+/// Text for an HTML page: the characters that mean something there escaped.
+fn html_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The page shown in place of one Protection blocked outright (on a list
+/// of harmful or unwanted sites: Badware, URLhaus and the like).
+pub fn blocked_page(url: &str) -> String {
+    let host = html_text(&host_of(url));
+    let url = html_text(url);
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light dark\">\
+         <title>Blocked: {host}</title><style>\
+         body {{ font: 15px system-ui, sans-serif; margin: 0; min-height: 100vh; display: flex; \
+         align-items: center; justify-content: center }}\
+         main {{ max-width: 34em; padding: 2em }} h1 {{ font-size: 1.4em; margin: 0 0 0.6em }}\
+         p {{ line-height: 1.5; margin: 0.6em 0 }} code {{ word-break: break-all; opacity: 0.75 }}\
+         </style></head><body><main><h1>Protection blocked this page</h1>\
+         <p><b>{host}</b> is on one of Protection's lists of harmful or unwanted sites, so Navigate did not open it.</p>\
+         <p><code>{url}</code></p>\
+         <p>To open it anyway, turn Protection off for this site from the shield in the toolbar, then reload.</p>\
+         </main></body></html>"
+    )
 }
 
 /// The policy our page process extension is told: the table's path, whether

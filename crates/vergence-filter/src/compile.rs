@@ -158,6 +158,20 @@ pub fn compile(lists: &[&List], max_rules: usize) -> Compiled {
 /// ([`crate::styles`]) and generic, by the names a page has
 /// ([`crate::generic`]).
 pub fn compile_except(lists: &[&List], max_rules: usize, taken: &HashSet<String>, site_styles: bool) -> Compiled {
+    compile_narrowed(lists, max_rules, taken, &HashSet::new(), site_styles)
+}
+
+/// [`compile_except`], with the blocks `narrowed` names (by their text) kept
+/// to WebSocket requests: the rest of what they block is judged elsewhere
+/// (crate::rules), and WebKit's rule would block it whatever the exceptions
+/// judged there say.
+pub fn compile_narrowed(
+    lists: &[&List],
+    max_rules: usize,
+    taken: &HashSet<String>,
+    narrowed: &HashSet<String>,
+    site_styles: bool,
+) -> Compiled {
     let mut out = Compiled::default();
     let mut s = Sections::default();
     let bad: HashSet<&str> = lists.iter().flat_map(|l| l.badfilters.iter().map(String::as_str)).collect();
@@ -166,6 +180,13 @@ pub fn compile_except(lists: &[&List], max_rules: usize, taken: &HashSet<String>
         if bad.contains(n.text.as_str()) || taken.contains(&n.text) {
             continue;
         }
+        let kept;
+        let n = if narrowed.contains(&n.text) {
+            kept = Network { types: Some(Types::WEBSOCKET), ..n.clone() };
+            &kept
+        } else {
+            n
+        };
         if let Err(why) = network(&mut s, n) {
             *out.not_carried.entry(why).or_default() += 1;
         }

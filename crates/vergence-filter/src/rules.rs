@@ -11,9 +11,13 @@
 //! GStreamer makes without headers) is blocked only by the rules naming no
 //! type, and every exception may let it through: a guess never blocks.
 //!
-//! What stays in WebKit (see [`movable`]): blocks of the page itself
-//! (`$document`, `$all`), pop-up and WebSocket blocks, and regular expressions
-//! vergence-regex cannot take. The exceptions stay there too, for those.
+//! The page itself (`$document`) is judged here too, by its own load
+//! (Sec-Fetch-Dest "document"): on its own site, and undone by no exception
+//! but a site let be, as in WebKit. Pop-ups (`$popup`) by the web service,
+//! with this same matcher, when a page asks for a new window: their
+//! requests are never the page process's to see. What stays in WebKit:
+//! WebSocket blocks, regular expressions vergence-regex cannot take, and the
+//! exceptions those could need ([`movable`]).
 //!
 //! Lookups are by token: each rule is filed under one run of letters and
 //! digits its pattern must hold whole (the longest; common ones like
@@ -50,17 +54,22 @@ pub fn request_type(dest: &str, mode: &str) -> Option<Types> {
     })
 }
 
-/// Whether a filter goes to this matcher (a block then leaves WebKit's
-/// rules; an exception is in both).
+/// Whether a filter can go to this matcher.
+///
+/// A block that goes here leaves WebKit's rules unless it names WebSocket
+/// ([`leaves_webkit`]); an exception stays there too only while a block
+/// left there could need it (crate::table).
 pub fn movable(n: &Network) -> bool {
-    let unjudged = Types::DOCUMENT.with(Types::POPUP).with(Types::WEBSOCKET);
-    if !n.exception && n.types.is_some_and(|t| t.has(unjudged)) {
-        return false;
-    }
     match &n.pattern {
         Pattern::Plain(p) => !p.contains(['\n', '\r']),
         Pattern::Regex(r) => regex(r, n.match_case).is_some(),
     }
+}
+
+/// Whether a block this matcher holds can leave WebKit's rules: all but
+/// those naming WebSocket, which no request the page process sees is.
+pub fn leaves_webkit(n: &Network) -> bool {
+    !n.exception && n.types.is_none_or(|t| !t.has(Types::WEBSOCKET))
 }
 
 fn regex(re: &str, case: bool) -> Option<vergence_regex::Regex> {
@@ -248,9 +257,12 @@ impl Rule {
     }
 
     fn matches(&self, r: &Prepared, exception: bool) -> bool {
-        match (self.types, r.kind) {
-            (Some(t), Some(k)) if !t.has(k) => return false,
-            (Some(_), None) if !exception => return false,
+        // A filter naming no type is for the default ones (not the page
+        // itself, not pop-ups); a request of no known type, only for those
+        // naming none, and any exception.
+        match r.kind {
+            Some(k) if !self.types.unwrap_or(Types::DEFAULT).has(k) => return false,
+            None if self.types.is_some() && !exception => return false,
             _ => {}
         }
         match self.party {
@@ -483,13 +495,14 @@ impl Matcher {
     /// Whether a request is blocked; `let_be`: the page's site is let be
     /// (only `$important` blocks count there).
     pub fn blocks(&self, req: &Request, let_be: bool) -> bool {
-        // The page itself is WebKit's: its rules for it stay there.
-        if req.kind == Some(Types::DOCUMENT) || self.is_empty() {
+        if self.is_empty() {
             return false;
         }
         let Some(host) = host_range(req.url) else { return false };
         let lower = req.url.to_ascii_lowercase();
-        let page_host = host_range(req.page).map(|(a, b)| req.page[a..b].to_ascii_lowercase()).unwrap_or_default();
+        // A page's own load is judged as on its own site.
+        let page = if req.kind == Some(Types::DOCUMENT) { req.url } else { req.page };
+        let page_host = host_range(page).map(|(a, b)| page[a..b].to_ascii_lowercase()).unwrap_or_default();
         let third = req.third_party.unwrap_or_else(|| {
             rough_site(lower[host.0..host.1].trim_end_matches('.')) != rough_site(page_host.trim_end_matches('.'))
         });
@@ -615,7 +628,25 @@ mod tests {
         assert!(blocks(&m, "https://imp.example/ads/a", Types::IMAGE), "$important wins");
         assert!(!m.blocks(&req("https://x.example/ads/a.png", Some(Types::IMAGE)), true), "let be");
         assert!(m.blocks(&req("https://imp.example/ads/a", Some(Types::IMAGE)), true), "but not for $important");
-        assert!(!blocks(&m, "https://x.example/ads/", Types::DOCUMENT), "the page itself is WebKit's");
+        assert!(!blocks(&m, "https://x.example/ads/", Types::DOCUMENT), "an untyped block is not for the page itself");
+    }
+
+    #[test]
+    fn the_page_itself_and_pop_ups() {
+        let m = matcher(
+            "||mal.example^$document\n@@||mal.example^\n||pop.example^$popup\n@@||pop.example/ok$popup\n/ads/*\n",
+        );
+        let page =
+            |url| Request { url, page: "https://elsewhere.example/", kind: Some(Types::DOCUMENT), third_party: None };
+        assert!(m.blocks(&page("https://www.mal.example/x"), false), "no exception undoes the page itself");
+        assert!(!m.blocks(&page("https://www.mal.example/x"), true), "but a site let be does");
+        assert!(!m.blocks(&page("https://x.example/ads/1"), false));
+        assert!(!blocks(&m, "https://mal.example/a.js", Types::SCRIPT), "$document is for the page itself only");
+        let popup = |url| Request { url, page: SITE, kind: Some(Types::POPUP), third_party: None };
+        assert!(m.blocks(&popup("https://pop.example/x"), false));
+        assert!(!m.blocks(&popup("https://pop.example/ok"), false), "a $popup exception");
+        assert!(!m.blocks(&popup("https://x.example/ads/1"), false), "an untyped block is not for pop-ups");
+        assert!(!blocks(&m, "https://pop.example/x.js", Types::SCRIPT));
     }
 
     #[test]
@@ -709,7 +740,7 @@ mod tests {
             t
         };
         let step1 = crate::compile_except(&refs, crate::compile::MAX_RULES, &old_taken, true);
-        let after = crate::compile_except(&refs, crate::compile::MAX_RULES, &table.taken, true);
+        let after = crate::compile_narrowed(&refs, crate::compile::MAX_RULES, &table.taken, &table.narrowed, true);
         println!(
             "lists {}; addresses {}; rules lines {} (parsed again: {} network)",
             lists.len(),
@@ -758,10 +789,11 @@ mod tests {
             }
             println!("WebKit rules left by kind ({} in {} filters): {kinds:#?}", rules.len(), after.filters.len());
         }
+        let bad: HashSet<&str> = refs.iter().flat_map(|l| l.badfilters.iter().map(String::as_str)).collect();
         let left: Vec<&Network> = refs
             .iter()
             .flat_map(|l| l.network.iter())
-            .filter(|n| !n.exception && !table.taken.contains(&n.text))
+            .filter(|n| !n.exception && !table.taken.contains(&n.text) && !bad.contains(n.text.as_str()))
             .collect();
         let mut why: std::collections::BTreeMap<&str, usize> = Default::default();
         for n in &left {
@@ -775,6 +807,9 @@ mod tests {
             *why.entry(k).or_default() += 1;
         }
         println!("blocks left in WebKit {}: {why:?}", left.len());
+        for n in left.iter().filter(|n| n.types.is_none_or(|t| !t.has(Types::WEBSOCKET))).take(30) {
+            println!("  left: {:?} types {:?} movable {}", n.text, n.types, movable(n));
+        }
         let Ok(reqs) = std::env::var("VERGENCE_REAL_REQUESTS") else { return };
         let text = std::fs::read_to_string(reqs).unwrap();
         let rows: Vec<Vec<&str>> =

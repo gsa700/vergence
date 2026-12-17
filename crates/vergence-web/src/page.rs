@@ -249,6 +249,14 @@ unsafe extern "C" fn on_create(web: GPointer, action: GPointer, _: GPointer) -> 
         let uri = if r.is_null() { String::new() } else { c_string((lib.webkit_uri_request_get_uri)(r)) };
         (uri, (lib.webkit_navigation_action_is_user_gesture)(action) != 0)
     };
+    // A pop-up Protection blocks ($popup): never asked of the program.
+    // SAFETY: our view, alive for this call.
+    let opener = unsafe { c_string((lib.webkit_web_view_get_uri)(web)) };
+    if crate::protection::popup_blocked(&uri, &opener) {
+        crate::debug(&format!("blocked the pop-up {uri}"));
+        push_change(Change::Blocked(web as usize, String::new()));
+        return std::ptr::null_mut();
+    }
     push_change(Change::NewView(web as usize, uri, user));
     // No view made here: the program opens one of its own and loads the address.
     std::ptr::null_mut()
@@ -637,8 +645,9 @@ unsafe extern "C" fn on_blocked(web: GPointer, uri: *const c_char, _: GPointer) 
     push_change(Change::Blocked(web as usize, uri));
 }
 
-/// A message from our extension in the page's process: what the address
-/// table blocked, counted and collapsed as WebKit's own blocks are.
+/// A message from our extension in the page's process: what Protection
+/// blocked there, counted and collapsed as WebKit's own blocks are; the
+/// page itself, shown why in its place.
 unsafe extern "C" fn on_user_message(web: GPointer, message: GPointer, _: GPointer) -> Gboolean {
     let o = &lib().optional;
     let (Some(name), Some(params), Some(is), Some(get)) = (
@@ -652,14 +661,22 @@ unsafe extern "C" fn on_user_message(web: GPointer, message: GPointer, _: GPoint
     // SAFETY: WebKit's message, alive for this call; its parameters a
     // GVariant (or null) it holds.
     unsafe {
-        if c_string(name(message)) != vergence_web_extension::BLOCKED {
+        let name = c_string(name(message));
+        let page = name == vergence_web_extension::BLOCKED_PAGE;
+        if name != vergence_web_extension::BLOCKED && !page {
             return 0;
         }
         let p = params(message);
         if p.is_null() || is(p, c"s".as_ptr()) == 0 {
             return 1;
         }
-        on_blocked(web, get(p, std::ptr::null_mut()), std::ptr::null_mut());
+        if page {
+            let uri = c_string(get(p, std::ptr::null_mut()));
+            crate::debug(&format!("blocked the page {uri}"));
+            push_change(Change::BlockedPage(web as usize, uri));
+        } else {
+            on_blocked(web, get(p, std::ptr::null_mut()), std::ptr::null_mut());
+        }
     }
     1
 }
