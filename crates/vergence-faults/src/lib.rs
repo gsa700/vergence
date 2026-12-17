@@ -42,7 +42,7 @@
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 const ENOENT: c_int = 2;
@@ -193,19 +193,55 @@ fn wait(r: usize) {
     }
 }
 
-/// Never returns. Says first, on standard error, which call it holds and
-/// where the program made it (a backtrace): which of an app's calls reach a
-/// silent mount is what a scenario wants to know.
+/// Never returns while the program that started this one is there. Says
+/// first, on standard error, which call it holds and where the program made
+/// it (a backtrace): which of an app's calls reach a silent mount is what a
+/// scenario wants to know.
+///
+/// The library is inherited: a helper the app under test starts (System
+/// Monitor's df, File Viewer's) hangs too. When the scenario stops the app
+/// the helper would hang on, orphaned, for good (30 df on a lab machine in
+/// two days), so once its parent is gone it ends: no one waits for the
+/// call any more. The parent is the one it had when the library was loaded
+/// (PARENT): the app may be stopped before the helper reaches the call; or
+/// even between starting the helper and the helper's start, when it is
+/// init's from the first (a program under test is always started by
+/// something, the session's server or a test, never by init).
 fn hang_forever(call: &str) -> ! {
     eprintln!(
         "vergence-faults: holding {call} on thread {:?}, from:\n{}",
         std::thread::current().name().unwrap_or("(unnamed)"),
         std::backtrace::Backtrace::force_capture()
     );
+    let parent = match PARENT.load(Ordering::Relaxed) {
+        0 => std::os::unix::process::parent_id(),
+        p => p,
+    };
     loop {
-        std::thread::sleep(Duration::from_secs(3600));
+        let now = std::os::unix::process::parent_id();
+        if now != parent || now == 1 {
+            unsafe extern "C" {
+                fn _exit(status: c_int) -> !;
+            }
+            // SAFETY: ends the process at once (no exit handlers: another
+            // thread may be anywhere).
+            unsafe { _exit(1) }
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
+
+/// The process's parent when the library was loaded (0: not known).
+static PARENT: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn note_parent() {
+    PARENT.store(std::os::unix::process::parent_id(), Ordering::Relaxed);
+}
+
+/// Run by the dynamic loader as the library is loaded, before main.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static NOTE_PARENT: extern "C" fn() = note_parent;
 
 fn fail<T: From<i8>>(errno: c_int) -> T {
     unsafe extern "C" {

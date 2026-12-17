@@ -44,9 +44,9 @@ F
     check "$(yes_if 'said "^unsupported damaged  .*broken.mp4"')" "a damaged file told as such: its format plays here ($(grep 'broken.mp4' "$log" | head -1))"
     check "$(yes_if 'said "^unsupported codec video/webm; codecs=\"zz99\" .*odd.webm"')" "a codec nothing plays told, with its type"
     # H.265 plays where any decoder for it is installed, the GPU's included
-    # (VA-API on Intel and AMD).
-    if gst-inspect-1.0 --exists avdec_h265 || gst-inspect-1.0 --exists libde265dec \
-        || gst-inspect-1.0 --exists vah265dec || gst-inspect-1.0 --exists vaapih265dec; then
+    # (VA-API on Intel and AMD: vah265dec on the first GPU, named after its
+    # render node on another, varenderD129h265dec).
+    if gst-inspect-1.0 2>/dev/null | grep -qE '^[a-z0-9]+: +([a-zA-Z0-9_]*(h265|hevc)[a-zA-Z0-9_]*dec|libde265dec):'; then
         h265=no
     else
         h265=yes

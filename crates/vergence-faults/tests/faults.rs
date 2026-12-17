@@ -128,6 +128,39 @@ fn a_hung_mount_never_answers() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// A helper the app under test started (System Monitor's df) hangs with it;
+/// once the app is gone, the helper ends instead of hanging on, orphaned.
+#[test]
+fn a_hang_ends_when_its_parent_is_gone() {
+    let d = scratch("orphan");
+    let nfs = d.join("nfs");
+    std::fs::create_dir_all(&nfs).unwrap();
+    // The shell starts the probe, says its pid, and leaves.
+    let out = Command::new("sh")
+        .args(["-c", "LD_PRELOAD=\"$LIB\" VERGENCE_FAULTS=\"$RULE\" \"$PROBE\" space \"$NFS\" >/dev/null 2>&1 & echo $!; sleep 1"])
+        .env("LIB", library())
+        .env("RULE", format!("{}=hang", nfs.display()))
+        .env("PROBE", PROBE)
+        .env("NFS", &nfs)
+        .output()
+        .unwrap();
+    let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+    let alive = || {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| !r.trim_start().starts_with('Z')))
+    };
+    let t = Instant::now();
+    while alive() && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let ended = !alive();
+    if !ended {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+    assert!(ended, "the orphaned probe still hangs after {:?}", t.elapsed());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn a_slow_disk_denied_files_and_a_failing_sync() {
     let d = scratch("slow");
