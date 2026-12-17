@@ -1,7 +1,10 @@
 //! Navigate's web process extension: Protection's address table
-//! (vergence_filter::table) consulted for every request a page makes, the
-//! request canceled when the table blocks it and the block told to the
-//! web service (the shield's count, the empty boxes collapsed).
+//! (vergence_filter::table) and its network rules (vergence_filter::rules,
+//! carried in the table's file) consulted for every request a page makes,
+//! the request canceled when they block it and the block told to the web
+//! service (the shield's count, the empty boxes collapsed). The rules need
+//! the request's type and party: its Sec-Fetch headers, which WebKit has
+//! set by the time send-request runs.
 //!
 //! WebKit loads it into each page process from the directory vergence-web
 //! names, with the policy as initialization data; the service sends the
@@ -68,6 +71,9 @@ calls! {
     webkit_web_page_send_message_to_view: unsafe extern "C" fn(GPointer, GPointer, GPointer, GPointer, GPointer);
     webkit_user_message_new: unsafe extern "C" fn(*const c_char, GPointer) -> GPointer;
     webkit_user_message_get_parameters: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_uri_request_get_http_headers: unsafe extern "C" fn(GPointer) -> GPointer;
+    soup_message_headers_foreach: unsafe extern "C" fn(GPointer, GPointer, GPointer);
+    soup_message_headers_get_one: unsafe extern "C" fn(GPointer, *const c_char) -> *const c_char;
 }
 
 /// The table, mapped.
@@ -170,6 +176,8 @@ struct State {
     calls: Calls,
     policy: Policy,
     map: Option<Map>,
+    /// The rules in the mapped table, made ready (again when it changes).
+    rules: Option<vergence_filter::rules::Matcher>,
 }
 
 thread_local! {
@@ -189,8 +197,19 @@ impl State {
         let now = std::fs::metadata(&self.policy.table).ok().map(|m| (m.dev(), m.ino(), m.size(), m.mtime()));
         if now.is_none() {
             self.map = None;
+            self.rules = None;
         } else if self.map.as_ref().map(|m| m.id) != now {
             self.map = Map::open(&self.policy.table);
+            let started = std::time::Instant::now();
+            self.rules = self.map.as_ref().and_then(|m| vergence_filter::table::View::new(m.bytes())).map(|v| {
+                let list = vergence_filter::parse(v.rules_text());
+                vergence_filter::rules::Matcher::build(&[&list])
+            });
+            debug(&format!(
+                "rules {:?} (blocks, exceptions) ready in {} ms",
+                self.rules.as_ref().map(|r| r.len()),
+                started.elapsed().as_millis()
+            ));
         }
         debug(&format!(
             "policy on={} sites off {}, table {} {}",
@@ -222,10 +241,61 @@ unsafe fn variant_text<'a>(c: &Calls, v: GPointer) -> &'a str {
     }
 }
 
+/// A lab hook: with VERGENCE_WEB_DEBUG_HEADERS=1, every request's headers
+/// as send-request sees them, one REQHDR line each on stderr (how the
+/// request's type was found to be there, Protection milestone 4).
+fn headers_wanted() -> bool {
+    static W: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *W.get_or_init(|| std::env::var_os("VERGENCE_WEB_DEBUG_HEADERS").is_some_and(|v| v == "1"))
+}
+
+unsafe extern "C" fn one_header(name: *const c_char, value: *const c_char, out: GPointer) {
+    // SAFETY: soup's name and value for this call; out is the String handed below.
+    unsafe {
+        let out = &mut *out.cast::<String>();
+        out.push_str(&format!("\t{}={}", text(name), text(value)));
+    }
+}
+
+unsafe fn dump_headers(c: &Calls, page: GPointer, request: GPointer) {
+    // SAFETY: WebKit's page and request, alive for this call.
+    unsafe {
+        let url = text((c.webkit_uri_request_get_uri)(request));
+        let page_uri = text((c.webkit_web_page_get_uri)(page));
+        let h = (c.webkit_uri_request_get_http_headers)(request);
+        let mut out = String::new();
+        if h.is_null() {
+            out.push_str("\t(no headers)");
+        } else {
+            (c.soup_message_headers_foreach)(h, one_header as *const () as GPointer, (&mut out as *mut String).cast());
+        }
+        eprintln!("REQHDR {url}\tpage={page_uri}{out}");
+    }
+}
+
+/// A request's Sec-Fetch-Dest, Sec-Fetch-Mode and Sec-Fetch-Site ("" for
+/// one it lacks).
+unsafe fn fetch_headers<'a>(c: &Calls, request: GPointer) -> (&'a str, &'a str, &'a str) {
+    // SAFETY: WebKit's request, alive for the caller's call; soup's header
+    // values live as long as the request's headers.
+    unsafe {
+        let h = (c.webkit_uri_request_get_http_headers)(request);
+        if h.is_null() {
+            return ("", "", "");
+        }
+        let get = |name: &CStr| text((c.soup_message_headers_get_one)(h, name.as_ptr()));
+        (get(c"Sec-Fetch-Dest"), get(c"Sec-Fetch-Mode"), get(c"Sec-Fetch-Site"))
+    }
+}
+
 unsafe extern "C" fn on_send_request(page: GPointer, request: GPointer, _redirect: GPointer, _: GPointer) -> Gboolean {
     STATE.with(|s| {
         let s = s.borrow();
         let Some(s) = s.as_ref() else { return 0 };
+        if headers_wanted() {
+            // SAFETY: as below.
+            unsafe { dump_headers(&s.calls, page, request) };
+        }
         let Some(map) = &s.map else { return 0 };
         // SAFETY: WebKit's page and request, alive for this call.
         let (url, page_uri) = unsafe {
@@ -235,7 +305,23 @@ unsafe extern "C" fn on_send_request(page: GPointer, request: GPointer, _redirec
             return 0;
         }
         let Some(view) = vergence_filter::table::View::new(map.bytes()) else { return 0 };
-        if !view.blocks(url, page_uri) {
+        let blocked = view.blocks(url, page_uri)
+            || s.rules.as_ref().is_some_and(|rules| {
+                // SAFETY: WebKit's request, alive for this call.
+                let (dest, mode, site) = unsafe { fetch_headers(&s.calls, request) };
+                let req = vergence_filter::rules::Request {
+                    url,
+                    page: page_uri,
+                    kind: vergence_filter::rules::request_type(dest, mode),
+                    third_party: match site {
+                        "cross-site" => Some(true),
+                        "same-origin" | "same-site" => Some(false),
+                        _ => None,
+                    },
+                };
+                rules.blocks(&req, view.let_be(page_uri))
+            });
+        if !blocked {
             return 0;
         }
         debug(&format!("blocked {url}"));
@@ -303,7 +389,7 @@ pub unsafe extern "C" fn webkit_web_process_extension_initialize_with_user_data(
     // SAFETY: WebKit's initialization data (a string GVariant, or none).
     let policy = unsafe { variant_text(&calls, data) }.to_string();
     let connect = calls.g_signal_connect_data;
-    let mut state = State { calls, policy: Policy::default(), map: None };
+    let mut state = State { calls, policy: Policy::default(), map: None, rules: None };
     state.set_policy(&policy);
     STATE.with(|s| *s.borrow_mut() = Some(state));
     // SAFETY: the extension, alive for the process; handlers fitting

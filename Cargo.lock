@@ -2337,6 +2337,9 @@ dependencies = [
 [[package]]
 name = "vergence-filter"
 version = "0.6.0"
+dependencies = [
+ "vergence-regex",
+]
 
 [[package]]
 name = "vergence-fuzz"

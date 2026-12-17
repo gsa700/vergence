@@ -24,6 +24,7 @@ pub mod generic;
 mod json;
 pub mod parse;
 mod pattern;
+pub mod rules;
 pub mod scriptlet;
 pub mod styles;
 pub mod table;
