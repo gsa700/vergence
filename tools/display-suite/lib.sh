@@ -50,6 +50,17 @@ spgrep() {
     return $found
 }
 spkill() { for p in $(spgrep "$@"); do kill "$p" 2>/dev/null; done; }
+# spkill, then waits (10 s at most) until each is gone by its pid: a process
+# that is exiting stops matching spgrep (its environment reads empty once its
+# memory is freed) while it still holds its sockets, so a program started
+# then could still reach it and lose it a moment later.
+spstop() {
+    pids=$(spgrep "$@")
+    for p in $pids; do kill "$p" 2>/dev/null; done
+    for p in $pids; do
+        i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    done
+}
 
 # A free TCP port on this machine, for a scenario's own server.
 free_port() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
