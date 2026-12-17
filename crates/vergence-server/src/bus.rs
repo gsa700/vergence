@@ -766,9 +766,17 @@ impl Server {
         self.bus.clients.get(&id).and_then(|c| c.app_id.clone()).unwrap_or_default()
     }
 
-    /// A client of a process that said Hello (an app), if one is connected.
-    pub(crate) fn bus_app_of_pid(&self, pid: u32) -> Option<u32> {
-        self.bus.clients.iter().find(|(_, c)| c.pid == Some(pid) && c.app_id.is_some()).map(|(id, _)| *id)
+    /// A process's clients that said Hello (an app's), lowest first.
+    pub(crate) fn bus_apps_of_pid(&self, pid: u32) -> Vec<u32> {
+        let mut ids: Vec<u32> = self
+            .bus
+            .clients
+            .iter()
+            .filter(|(_, c)| c.pid == Some(pid) && c.app_id.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// End a client's connection (a native window message that did not add up).

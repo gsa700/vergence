@@ -8,11 +8,13 @@
 // connection, ended by UnInhibit, the portal Request's Close, or the
 // connection closing: a program that quits or crashes leaves none behind.
 //
-// A hold also records the Vergence app among the caller's ancestors, if any
-// (Hold::app_pid): WebKit asks through its sandbox's D-Bus proxy
-// (xdg-dbus-proxy, started by Navigate's web service) whenever a media
-// element plays. Such a hold carries the app's name rather than the proxy's,
-// and counts only while the app holds nothing through its own window.
+// A hold also records the Vergence apps among the caller and its ancestors
+// (Hold::app_pids): WebKit asks through its sandbox's D-Bus proxy
+// (xdg-dbus-proxy, started by Navigate's web service, itself started by
+// Navigate) whenever a media element plays that does not loop. Such a hold
+// carries the name of the nearest app the person knows rather than the
+// proxy's, and counts only while none of those apps holds through its own
+// window.
 
 use vergence_dbus::{Message, Value};
 
@@ -159,34 +161,39 @@ impl Server {
         }
         self.energy.holds.dbus_next += 1;
         let cookie = self.energy.holds.dbus_next;
-        let app_client = pid.and_then(|p| self.inhibit_app_of(p));
-        let app_pid = app_client.and_then(|c| self.bus_pid(c));
-        let name = match app_client {
-            Some(c) if GO_BETWEENS.contains(&program) => self.bus_app_id(c),
+        let apps = pid.map(|p| self.inhibit_apps_of(p)).unwrap_or_default();
+        let known = apps.iter().map(|(_, c)| self.bus_app_id(*c)).find(|id| self.app_entry_name(id).is_some());
+        let name = match (known, apps.first()) {
+            (Some(id), _) if GO_BETWEENS.contains(&program) => id,
+            (None, Some((_, c))) if GO_BETWEENS.contains(&program) => self.bus_app_id(*c),
             _ if app.trim().is_empty() => program.to_string(),
             _ => app.to_string(),
         };
+        let app_pids = apps.iter().map(|(p, _)| *p).collect();
         let why: String = if why.trim().is_empty() { "playing".into() } else { why.chars().take(200).collect() };
-        let hold = Hold { screens, app: self.app_shown_name(&name), why, app_pid };
+        let hold = Hold { screens, app: self.app_shown_name(&name), why, app_pids };
         self.energy.holds.set(Holder::Dbus { connection: unique.to_string(), cookie }, Some(hold));
         self.holds_changed();
         Some(cookie)
     }
 
-    /// The bus client of the nearest app among pid and its ancestors.
-    fn inhibit_app_of(&self, pid: u32) -> Option<u32> {
+    /// The apps among pid and its ancestors, nearest first: (process, its
+    /// first bus client).
+    fn inhibit_apps_of(&self, pid: u32) -> Vec<(u32, u32)> {
         let ours = std::process::id();
+        let mut apps = Vec::new();
         let mut p = pid;
         for _ in 0..MOST_ANCESTORS {
             if p <= 1 || p == ours {
-                return None;
+                break;
             }
-            if let Some(c) = self.bus_app_of_pid(p) {
-                return Some(c);
+            if let Some(c) = self.bus_apps_of_pid(p).first() {
+                apps.push((p, *c));
             }
-            p = parent_of(p)?;
+            let Some(up) = parent_of(p) else { break };
+            p = up;
         }
-        None
+        apps
     }
 }
 

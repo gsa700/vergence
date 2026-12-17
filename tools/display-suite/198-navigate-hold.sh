@@ -1,7 +1,9 @@
 # Holds in Navigate (screen hold milestone 1): the screens are kept on while
 # the front tab plays a video with its sound on, in a window that can be
 # seen; paused, nothing is held; a muted loop holds nothing; minimized, the
-# sound still playing holds the machine alone.
+# sound still playing holds the machine alone. WebKit's own hold through its
+# sandbox's D-Bus proxy is never shown beside Navigate's, nor keeps the
+# screens on while Navigate holds only the machine.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -15,8 +17,8 @@ scenario() {
     mkdir -p "$site"
     cp "$ROOT/tools/display-suite/web/hold.html" "$site/"
     gst-launch-1.0 -q webmmux name=m ! filesink location="$site/clip.webm" \
-        videotestsrc num-buffers=300 pattern=ball ! video/x-raw,format=I420,width=320,height=180,framerate=30/1 ! vp9enc deadline=1 ! m. \
-        audiotestsrc num-buffers=470 ! audioconvert ! opusenc ! m. >/dev/null 2>&1
+        videotestsrc num-buffers=900 pattern=ball ! video/x-raw,format=I420,width=320,height=180,framerate=30/1 ! vp9enc deadline=1 ! m. \
+        audiotestsrc num-buffers=1410 ! audioconvert ! opusenc ! m. >/dev/null 2>&1
     [ -s "$site/clip.webm" ] || { check 0 "the clip made"; return; }
     rm -f "$OUT/port"
     python3 -c "
@@ -47,6 +49,8 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl press left >/dev/null; vctl release left >/dev/null
     check "$(yes_if 'titled playing')" "a click plays the video with its sound ($(nav_title))"
     check "$(yes_if "held '^screens .*: playing a video'")" "playing, it keeps the screens on ($(vctl energy holds | head -1))"
+    sleep 1
+    check "$(yes_if '[ "$(vctl energy holds | wc -l)" -eq 1 ]')" "one hold shown, Navigate's ($(vctl energy holds | tr '\n' ';'))"
     vctl press left >/dev/null; vctl release left >/dev/null
     check "$(yes_if 'titled paused')" "a click pauses it"
     check "$(yes_if none)" "paused, nothing is held ($(vctl energy holds | head -1))"
@@ -54,5 +58,7 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     check "$(yes_if "held '^screens'")" "playing again, held again"
     vctl minimize "$w" >/dev/null 2>&1
     check "$(yes_if "held '^machine .*: playing sound'")" "minimized, its sound keeps the machine awake only ($(vctl energy holds | head -1))"
+    sleep 1
+    check "$(yes_if '! vctl energy holds | grep -q "^screens"')" "minimized, nothing keeps the screens on ($(vctl energy holds | tr '\n' ';'))"
     kill $srv 2>/dev/null
 }

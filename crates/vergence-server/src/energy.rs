@@ -190,14 +190,14 @@ pub struct Hold {
     /// The program, as the person knows it.
     pub app: String,
     pub why: String,
-    /// The process of the Vergence app this hold belongs to: a window's
-    /// client, or for a D-Bus hold the nearest app among the caller's
-    /// ancestors (inhibit.rs). While that app holds through its own window,
-    /// a D-Bus hold of its children is not counted: WebKit asks through its
-    /// sandbox proxy for every playing media element, and the app's own
+    /// The processes of the Vergence apps this hold belongs to: a window's
+    /// client, or for a D-Bus hold every app among the caller and its
+    /// ancestors (inhibit.rs). While one of them holds through its own
+    /// window, the D-Bus hold is not counted: WebKit asks through its
+    /// sandbox's proxy for every playing media element, and the app's own
     /// judgment (Navigate: a watched video holds the screens, sound only the
     /// machine) is the one that stands.
-    pub app_pid: Option<u32>,
+    pub app_pids: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -248,16 +248,16 @@ impl Holds {
     }
 
     /// The holds that count: all but D-Bus holds of an app that holds
-    /// through its own window (Hold::app_pid).
+    /// through its own window (Hold::app_pids).
     pub fn counted(&self) -> impl Iterator<Item = &Hold> {
         let by_window: std::collections::BTreeSet<u32> = self
             .now
             .iter()
             .filter(|(k, _)| matches!(k, Holder::Window { .. }))
-            .filter_map(|(_, h)| h.app_pid)
+            .flat_map(|(_, h)| h.app_pids.iter().copied())
             .collect();
-        self.now.iter().filter_map(move |(k, h)| match (k, h.app_pid) {
-            (Holder::Dbus { .. }, Some(pid)) if by_window.contains(&pid) => None,
+        self.now.iter().filter_map(move |(k, h)| match k {
+            Holder::Dbus { .. } if h.app_pids.iter().any(|p| by_window.contains(p)) => None,
             _ => Some(h),
         })
     }
@@ -798,11 +798,11 @@ mod hold_tests {
     use super::*;
 
     fn video() -> Hold {
-        Hold { screens: true, app: "Navigate".into(), why: "playing a video".into(), app_pid: None }
+        Hold { screens: true, app: "Navigate".into(), why: "playing a video".into(), app_pids: Vec::new() }
     }
 
     fn sound() -> Hold {
-        Hold { screens: false, app: "AlbumWall".into(), why: "playing".into(), app_pid: None }
+        Hold { screens: false, app: "AlbumWall".into(), why: "playing".into(), app_pids: Vec::new() }
     }
 
     fn ago(s: u64) -> Instant {
@@ -864,12 +864,12 @@ mod hold_tests {
     }
 
     /// WebKit's own D-Bus hold (through its sandbox proxy) beside Navigate's.
-    fn proxied(app_pid: Option<u32>) -> Hold {
+    fn proxied(app_pids: &[u32]) -> Hold {
         Hold {
             screens: true,
             app: "Navigate".into(),
             why: "com.apple.WebCore: HTMLMediaElement playback".into(),
-            app_pid,
+            app_pids: app_pids.to_vec(),
         }
     }
 
@@ -877,12 +877,13 @@ mod hold_tests {
     fn an_apps_own_hold_stands_for_its_childrens_dbus_holds() {
         let mut h = Holds::default();
         let window = Holder::Window { client: 1, window: 1 };
-        h.set(window.clone(), Some(Hold { app_pid: Some(100), ..video() }));
-        h.set(Holder::Dbus { connection: ":1.9".into(), cookie: 1 }, Some(proxied(Some(100))));
+        h.set(window.clone(), Some(Hold { app_pids: vec![100], ..video() }));
+        // The web service (101, an app of its own) between them.
+        h.set(Holder::Dbus { connection: ":1.9".into(), cookie: 1 }, Some(proxied(&[101, 100])));
         assert_eq!(h.describe(), vec!["screens Navigate: playing a video".to_string()]);
         // The app's judgment wins: sound holds the machine only, though
         // WebKit asked for the screens.
-        h.set(window.clone(), Some(Hold { app_pid: Some(100), ..sound() }));
+        h.set(window.clone(), Some(Hold { app_pids: vec![100], ..sound() }));
         assert!(!h.screens() && h.machine());
         assert_eq!(h.describe().len(), 1);
         // With the app holding nothing, the child's hold counts again.
@@ -894,9 +895,9 @@ mod hold_tests {
     #[test]
     fn another_apps_hold_hides_nothing() {
         let mut h = Holds::default();
-        h.set(Holder::Window { client: 1, window: 1 }, Some(Hold { app_pid: Some(100), ..sound() }));
-        h.set(Holder::Dbus { connection: ":1.9".into(), cookie: 1 }, Some(proxied(Some(200))));
-        h.set(Holder::Dbus { connection: ":1.10".into(), cookie: 2 }, Some(proxied(None)));
+        h.set(Holder::Window { client: 1, window: 1 }, Some(Hold { app_pids: vec![100], ..sound() }));
+        h.set(Holder::Dbus { connection: ":1.9".into(), cookie: 1 }, Some(proxied(&[200])));
+        h.set(Holder::Dbus { connection: ":1.10".into(), cookie: 2 }, Some(proxied(&[])));
         assert!(h.screens());
         assert_eq!(h.describe().len(), 3);
     }
