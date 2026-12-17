@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>waiting</title>
+<style>body { font: 18px sans-serif; margin: 20px; min-height: 600px }</style>
+<script src="ad-script.js"></script>
+</head>
+<body>
+<p><img id="ad" src="ad-img.png" width="32" height="32" alt=""> <img id="ok" src="ad-img.png?ok" width="32" height="32" alt=""></p>
+<p>A press anywhere here asks for a pop-up (pop.html).</p>
+<script>
+// What Protection did, said in the title for the suite to read.
+function shown(img) { return img.complete && img.naturalWidth > 0; }
+function report() {
+  document.title = 'script=' + (window.adScript ? 'loaded' : 'blocked')
+    + ' img=' + (shown(document.getElementById('ad')) ? 'loaded' : 'blocked')
+    + ' okimg=' + (shown(document.getElementById('ok')) ? 'loaded' : 'blocked');
+}
+window.addEventListener('load', () => { setTimeout(report, 300); });
+document.addEventListener('mousedown', () => {
+  const w = window.open('pop.html', '_blank');
+  document.title = 'asked ' + (w ? 'opened' : 'refused');
+});
+</script>
+</body>
+</html>

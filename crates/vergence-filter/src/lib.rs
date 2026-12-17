@@ -24,9 +24,10 @@ pub mod generic;
 mod json;
 pub mod parse;
 mod pattern;
+pub mod rules;
 pub mod scriptlet;
 pub mod styles;
 pub mod table;
 
-pub use compile::{Compiled, compile, compile_except};
+pub use compile::{Compiled, compile, compile_except, compile_narrowed};
 pub use parse::{Cosmetic, Domains, List, Network, PageException, PageKind, Party, Pattern, Types, parse, parse_with};

@@ -1805,6 +1805,7 @@ impl Service {
     fn table_policy(&self) {
         if let Some(table) = self.platform.table() {
             self.platform.set_protection_policy(&protection::table_policy(table, &self.guard.settings));
+            protection::set_popups(table, &self.guard.settings);
         }
     }
 
@@ -2363,6 +2364,7 @@ impl Service {
                 | Change::Dialog(id, _)
                 | Change::Found(id, _)
                 | Change::Blocked(id, _)
+                | Change::BlockedPage(id, _)
                 | Change::Fullscreen(id, _)
                 | Change::MediaUnsupported(id, ..)
                 | Change::Media(id, ..)
@@ -2558,6 +2560,16 @@ impl Service {
                     if !counted.contains(&(program, view)) {
                         counted.push((program, view));
                     }
+                }
+                Change::BlockedPage(_, uri) => {
+                    v.blocked = v.blocked.saturating_add(1);
+                    blocked_on.push(protection::host_of(&uri));
+                    if !counted.contains(&(program, view)) {
+                        counted.push((program, view));
+                    }
+                    // Why, in its place (at its address: Protection off for
+                    // that site, a reload opens it).
+                    v.web.load_html(&protection::blocked_page(&uri), &uri);
                 }
                 Change::Hover(_, uri) => {
                     // Where Protection is off, a hovered link's site is looked

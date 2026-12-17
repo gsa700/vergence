@@ -190,6 +190,9 @@ pub enum Change {
     Found(usize, u32),
     /// A content blocker blocked a load, at this address (our package's patch).
     Blocked(usize, String),
+    /// Protection blocked the page itself, at this address (our extension,
+    /// Protection milestone 4): the service shows why in its place.
+    BlockedPage(usize, String),
     /// The page went fullscreen, or left it.
     Fullscreen(usize, bool),
     /// A video or sound could not play its source: the type the page gave

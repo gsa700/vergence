@@ -67,8 +67,7 @@ EOF
         # This Navigate and its web service gone before the next run: one
         # started meanwhile would hand its page to them (one Navigate a
         # session), with the Protection they were started with.
-        spkill -f "$TARGET/vergence-(browser|web)"
-        i=0; while spgrep -f "$TARGET/vergence-(browser|web)" >/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+        spstop -f "$TARGET/vergence-(browser|web)"
     }
     run off
     run on

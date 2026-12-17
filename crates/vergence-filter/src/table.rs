@@ -35,9 +35,9 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::parse::{List, Network, PageKind, Party, Pattern, Types};
 
-/// The first line of a table file, then the let-be sites' and the
-/// exceptions' counts.
-const MAGIC: &str = "vergence-table 2";
+/// The first line of a table file, then the let-be sites', the
+/// exceptions' and the rules' counts.
+const MAGIC: &str = "vergence-table 3";
 
 /// An address blocked.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -73,6 +73,15 @@ pub struct Table {
     pub let_be: BTreeSet<String>,
     /// The filter texts taken: [`crate::compile_except`] leaves them out.
     pub taken: HashSet<String>,
+    /// The filters for [`crate::rules`] (Protection milestone 4, step 2),
+    /// by their texts: the blocks that are not addresses (taken too, but
+    /// for WebSocket ones) and every exception (taken unless a block left
+    /// in WebKit could need it).
+    pub rules: Vec<String>,
+    /// Filters in [`Table::rules`] kept in WebKit for WebSocket requests
+    /// alone ([`crate::compile_narrowed`]): blocks that also name WebSocket,
+    /// and exceptions only WebSocket blocks left there could need.
+    pub narrowed: HashSet<String>,
 }
 
 /// A host's own characters, as the lists write them.
@@ -199,14 +208,53 @@ impl Table {
             }
         }
         t.addresses.sort();
+        let mut kept: HashSet<&str> = HashSet::new();
+        for n in networks() {
+            let text = n.text.as_str();
+            // A line the parser would read as something else stays in WebKit.
+            let plain_line = !text.contains(['\n', '\r']) && !text.starts_with(['!', '[', '#']);
+            if t.taken.contains(text) || !plain_line || !crate::rules::movable(n) || !kept.insert(text) {
+                continue;
+            }
+            if crate::rules::leaves_webkit(n) {
+                t.taken.insert(n.text.clone());
+            } else if !n.exception {
+                t.narrowed.insert(n.text.clone());
+            }
+            t.rules.push(n.text.clone());
+        }
+        // The exceptions WebKit keeps: those for a type some block left there
+        // (one WebKit can take) is for; the others would undo nothing there.
+        let carried = |n: &Network| match &n.pattern {
+            Pattern::Plain(p) => crate::pattern::plain(p).is_ok(),
+            Pattern::Regex(r) => crate::pattern::regex(r).is_ok(),
+        };
+        let left: Types =
+            networks().filter(|n| !n.exception && !t.taken.contains(&n.text) && carried(n)).fold(Types(0), |all, n| {
+                all.with(if t.narrowed.contains(&n.text) {
+                    Types::WEBSOCKET
+                } else {
+                    n.types.unwrap_or(Types::DEFAULT)
+                })
+            });
+        for n in networks().filter(|n| n.exception && kept.contains(n.text.as_str())) {
+            let types = n.types.unwrap_or(Types::DEFAULT);
+            if types.0 & left.0 == 0 {
+                t.taken.insert(n.text.clone());
+            } else if types.0 & left.0 == Types::WEBSOCKET.0 && types != Types::WEBSOCKET {
+                // Needed there for WebSocket blocks alone: kept to those.
+                t.narrowed.insert(n.text.clone());
+            }
+        }
         t
     }
 
     /// The table's file: the magic and the counts; the let-be sites; the
-    /// exceptions (host, flag, pattern, sites); the addresses (host, flags,
-    /// path); fields tab-separated, each part sorted by host.
+    /// exceptions (host, flag, pattern, sites); the rules (a filter a line,
+    /// as the lists write them); the addresses (host, flags, path); fields
+    /// tab-separated, exceptions and addresses sorted by host.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = format!("{MAGIC} {} {}\n", self.let_be.len(), self.exceptions.len());
+        let mut out = format!("{MAGIC} {} {} {}\n", self.let_be.len(), self.exceptions.len(), self.rules.len());
         for s in &self.let_be {
             out.push_str(s);
             out.push('\n');
@@ -220,6 +268,10 @@ impl Table {
                 e.sites.join(",")
             ));
         }
+        for r in &self.rules {
+            out.push_str(r);
+            out.push('\n');
+        }
         for a in &self.addresses {
             let flags = [if a.page { 'a' } else { 's' }, if a.separator { '^' } else { '*' }];
             out.push_str(&format!("{}\t{}{}\t{}\n", a.host, flags[0], flags[1], a.path));
@@ -232,8 +284,9 @@ impl Table {
 pub struct View<'a> {
     t: &'a [u8],
     let_be: Vec<&'a str>,
-    /// The exceptions' lines, and the addresses' (each a byte range of `t`).
+    /// The exceptions' lines, the rules', and the addresses' (each a byte range of `t`).
     exceptions: (usize, usize),
+    rules: (usize, usize),
     addresses: (usize, usize),
 }
 
@@ -248,7 +301,7 @@ impl<'a> View<'a> {
         let first_end = line_end(t, 0);
         let first = std::str::from_utf8(&t[..first_end]).ok()?;
         let mut counts = first.strip_prefix(MAGIC)?.split_whitespace().map(|c| c.parse::<usize>().ok());
-        let (sites, exceptions) = (counts.next()??, counts.next()??);
+        let (sites, exceptions, rules) = (counts.next()??, counts.next()??, counts.next()??);
         let mut at = (first_end + 1).min(t.len());
         let mut let_be = Vec::with_capacity(sites);
         for _ in 0..sites {
@@ -259,15 +312,36 @@ impl<'a> View<'a> {
             let_be.push(std::str::from_utf8(&t[at..end]).ok()?);
             at = end + 1;
         }
-        let from = at;
-        for _ in 0..exceptions {
-            let end = line_end(t, at);
-            if end == t.len() {
-                return None;
+        let mut skip = |n: usize| {
+            let from = at;
+            for _ in 0..n {
+                let end = line_end(t, at);
+                if end == t.len() {
+                    return None;
+                }
+                at = end + 1;
             }
-            at = end + 1;
-        }
-        Some(View { t, let_be, exceptions: (from, at), addresses: (at, t.len()) })
+            Some((from, at))
+        };
+        let exceptions = skip(exceptions)?;
+        let rules = skip(rules)?;
+        Some(View { t, let_be, exceptions, rules, addresses: (at, t.len()) })
+    }
+
+    /// The rules' lines, for [`crate::rules::Matcher`] (parsed as a list).
+    pub fn rules_text(&self) -> &'a str {
+        std::str::from_utf8(&self.t[self.rules.0..self.rules.1]).unwrap_or("")
+    }
+
+    /// The sites let be.
+    pub fn let_be_sites(&self) -> Vec<String> {
+        self.let_be.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Whether the page at `page` is on a site let be.
+    pub fn let_be(&self, page: &str) -> bool {
+        let page_host = split_url(page).map(|(h, _)| h).unwrap_or_default();
+        self.let_be.iter().any(|s| under(&page_host, s))
     }
 
     /// The lines in `range` whose first field is `host` (the lines are sorted).
@@ -389,8 +463,33 @@ mod tests {
                 ("pre.example", "/dl", false)
             ]
         );
-        assert_eq!(t.taken.len(), 4);
-        assert!(!t.taken.contains("||typed.example^$script"));
+        assert_eq!(t.taken.len(), 8, "the addresses, and the rest for the rules");
+        assert_eq!(
+            t.rules,
+            ["||typed.example^$script", "/banner/*", "||wild.example/*.js", "||party.example^$third-party"]
+        );
+    }
+
+    #[test]
+    fn the_rules_ride_in_the_table() {
+        let (t, b) = table(
+            "||ads.example^\n/banner/*$image\n@@||cdn.example/ok.js\n@@/banner/ok$image\n||ws.example^$websocket\n",
+        );
+        let v = View::new(&b).expect("a table");
+        assert_eq!(
+            v.rules_text(),
+            "/banner/*$image\n@@||cdn.example/ok.js\n@@/banner/ok$image\n||ws.example^$websocket\n"
+        );
+        assert!(blocks(&b, "https://ads.example/x", SITE));
+        assert!(t.taken.contains("/banner/*$image"));
+        assert!(!t.taken.contains("||ws.example^$websocket"), "WebSocket blocks stay in WebKit");
+        assert!(
+            !t.taken.contains("@@||cdn.example/ok.js"),
+            "an exception a WebSocket block could need stays there too"
+        );
+        assert!(t.narrowed.contains("@@||cdn.example/ok.js"), "but for WebSocket requests alone");
+        assert!(t.taken.contains("@@/banner/ok$image"), "one only for images undoes nothing left there");
+        assert!(!v.let_be("https://x.example/"));
     }
 
     #[test]
@@ -476,10 +575,12 @@ mod tests {
     fn a_damaged_table_blocks_nothing() {
         for t in [
             &b""[..],
-            b"vergence-table 2 5 0\nx\n",
+            b"vergence-table 3 5 0 0\nx\n",
             b"something else\n",
-            b"vergence-table 2 x 1\n",
-            b"vergence-table 2 0 3\na\n",
+            b"vergence-table 3 x 1 0\n",
+            b"vergence-table 3 0 3 0\na\n",
+            b"vergence-table 3 0 0 2\na\n",
+            b"vergence-table 2 0 0\n||ads.example^\n",
         ] {
             assert!(!blocks(t, "https://ads.example/", SITE));
         }
