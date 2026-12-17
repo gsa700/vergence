@@ -1318,8 +1318,12 @@ impl Server {
     /// id's last part), else its id. Never a window's title: that is the
     /// app's own word, and a terminal's is whatever runs in it (Fable's review).
     pub fn app_shown_name(&self, app: &str) -> String {
-        let app = app_id_of(app);
-        let low = app.to_lowercase();
+        self.app_entry_name(app).unwrap_or_else(|| app_id_of(app).to_string())
+    }
+
+    /// The name of an app's desktop entry, if it has one.
+    pub fn app_entry_name(&self, app: &str) -> Option<String> {
+        let low = app_id_of(app).to_lowercase();
         self.shelf
             .apps
             .iter()
@@ -1330,7 +1334,6 @@ impl Server {
             .map(|e| e.name.clone())
             .filter(|n| !n.trim().is_empty())
             .map(|n| clean_agent_name(&n))
-            .unwrap_or_else(|| app.to_string())
     }
 
     /// In front of everything on a screen: the panel (on the pointer's
