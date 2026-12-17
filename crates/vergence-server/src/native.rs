@@ -1235,6 +1235,7 @@ impl Server {
                     screens: kind == vergence_protocol::window::HOLD_SCREENS,
                     app: self.app_shown_name(&self.bus_app_id(client)),
                     why,
+                    app_pid: self.bus_pid(client),
                 });
                 self.energy.holds.set(who, hold);
                 self.holds_changed();

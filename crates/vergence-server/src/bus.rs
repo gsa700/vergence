@@ -766,6 +766,11 @@ impl Server {
         self.bus.clients.get(&id).and_then(|c| c.app_id.clone()).unwrap_or_default()
     }
 
+    /// A client of a process that said Hello (an app), if one is connected.
+    pub(crate) fn bus_app_of_pid(&self, pid: u32) -> Option<u32> {
+        self.bus.clients.iter().find(|(_, c)| c.pid == Some(pid) && c.app_id.is_some()).map(|(id, _)| *id)
+    }
+
     /// End a client's connection (a native window message that did not add up).
     pub(crate) fn bus_end(&mut self, id: u32) {
         self.bus_close(id);

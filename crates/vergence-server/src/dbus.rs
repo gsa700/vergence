@@ -473,13 +473,13 @@ impl Server {
                         } else if m.path.as_deref().is_some_and(|p| crate::inhibit::SCREENSAVER_PATHS.contains(&p))
                             && dest != PORTAL_NAME
                         {
-                            let (unique, program) = self
+                            let (unique, program, pid) = self
                                 .dbus
                                 .conns
                                 .get(&id)
-                                .map(|c| (c.unique.clone().unwrap_or_default(), c.program.clone()))
+                                .map(|c| (c.unique.clone().unwrap_or_default(), c.program.clone(), c.pid))
                                 .unwrap_or_default();
-                            let reply = self.dbus_screensaver(&unique, &program, &m);
+                            let reply = self.dbus_screensaver(&unique, &program, pid, &m);
                             if m.flags & NO_REPLY_EXPECTED == 0 {
                                 self.dbus_reply(id, reply);
                             }
@@ -1080,13 +1080,13 @@ impl Server {
                 return self.portal_realtime(id, m);
             }
             (crate::inhibit::PORTAL_INHIBIT, "Inhibit") => {
-                let (unique, program) = self
+                let (unique, program, pid) = self
                     .dbus
                     .conns
                     .get(&id)
-                    .map(|c| (c.unique.clone().unwrap_or_default(), c.program.clone()))
+                    .map(|c| (c.unique.clone().unwrap_or_default(), c.program.clone(), c.pid))
                     .unwrap_or_default();
-                match self.portal_inhibit(&unique, &program, &args) {
+                match self.portal_inhibit(&unique, &program, pid, &args) {
                     Ok(handle) => ok(&[Value::Path(handle)]),
                     Err(e) => err(E_INVALID_ARGS, &e),
                 }
