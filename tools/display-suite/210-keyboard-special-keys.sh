@@ -29,7 +29,7 @@ scenario() {
         field
     }
     vctl focus "$w" >/dev/null; sleep 0.3
-    vctl act "$w" "$n" press >/dev/null; sleep 0.3
+    vctl act "$w" "$n" focus >/dev/null; sleep 0.3 # a press does not take the keys; focus does
     check "$(yes_if "[ \"$(try)\" = qxz ]")" "as it comes: Alt+A selects nothing"
     keyboard 'swap-ctrl-alt = true\n'
     i=0; while ! grep -aq 'keyboard: options "ctrl:swap_lalt_lctl"' "$HEADLESS/server.log" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
