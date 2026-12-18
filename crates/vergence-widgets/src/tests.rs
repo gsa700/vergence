@@ -355,6 +355,21 @@ fn tab_walks_the_controls_and_enter_presses() {
 }
 
 #[test]
+fn shift_tab_goes_back_as_the_keyboard_sends_it() {
+    // With Shift held a layout gives ISO_Left_Tab, not Tab.
+    let mut ui = laid(column(vec![two_buttons(), button(label("C")).on_press(Msg::C)]), 300.0, 100.0);
+    key(&mut ui, sym::TAB, false);
+    assert_eq!(key(&mut ui, sym::BACK_TAB, true), vec![]);
+    assert_eq!(key(&mut ui, sym::RETURN, false), vec![Msg::C], "back round the start to the last");
+    // And outdents in a text area, where Tab indents.
+    let doc = crate::TextDoc::new("    a");
+    let mut ui = laid(column(vec![crate::text_area(&doc).on_change(Msg::A)]), 300.0, 100.0);
+    key(&mut ui, sym::TAB, false);
+    key(&mut ui, sym::BACK_TAB, true);
+    assert_eq!(doc.borrow().text(), "a");
+}
+
+#[test]
 fn the_keypads_enter_is_enter() {
     // A focused button.
     let mut ui = laid(column(vec![two_buttons()]), 300.0, 100.0);
