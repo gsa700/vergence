@@ -35,6 +35,7 @@ APP-28 crates/vergence-albumwall/src/main.rs ".on_touch(|_| None)"  # an empty l
 APP-28 crates/vergence-files/src/desktop.rs ".on_touch("  # the desktop's icons on the wallpaper: placed, dragged, rubber-banded
 APP-28 crates/vergence-files/src/preview.rs ".on_touch("  # the previewed picture: pan and zoom
 APP-28 crates/vergence-settings/src/screens.rs ".on_touch("  # the screens' arrangement, dragged into place
+APP-28 crates/vergence-browser/src/main.rs ".on_touch(move |touch| Some(Msg::Pick(id, touch)))"  # the area to watch, dragged out over the page
 
 # APP-28, a button that is a color or a picture: its look is what it picks.
 APP-28 crates/vergence-settings/src/appearance.rs ".look(ButtonLook::Custom {"  # accent swatches: each is its color
