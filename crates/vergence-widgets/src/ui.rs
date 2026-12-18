@@ -1172,6 +1172,18 @@ impl<M: Clone> Ui<M> {
             .collect()
     }
 
+    /// Each named scrolling place's size: all it holds, and what shows of it,
+    /// in points along its way.
+    pub fn scroll_spans(&self) -> Vec<(String, f32, f32)> {
+        self.nodes
+            .iter()
+            .filter_map(|n| match n.what {
+                What::Scroll { content, across } => Some((n.name.clone()?, content, extent(&n.rect, across))),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Moves scrolling place `i` by `dy` along its way (down, or across);
     /// true if it moved.
     fn scroll_by(&mut self, i: usize, dy: f32) -> bool {

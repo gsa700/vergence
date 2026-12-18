@@ -311,6 +311,13 @@ pub trait Program {
     /// frame is laid out, once for each change.
     fn scrolled(&mut self, _name: &str, _offset: f32) {}
 
+    /// A named scroll's size: how tall all it holds is (`content`) and how
+    /// much of it shows (`view`), in points. Told after the frame is laid
+    /// out, once for each change and before `scrolled`: with the offset, a
+    /// program knows which part of its content is on screen (File Viewer
+    /// makes the thumbnails there first).
+    fn scroll_span(&mut self, _name: &str, _content: f32, _view: f32) {}
+
     /// True while the program's own picture moves by itself (an album
     /// unfolding, a cover turning over, a fade): a frame is wanted every
     /// time the monitor can show one, and the tree is built again for each
@@ -432,6 +439,8 @@ struct Host<P: Program> {
     waker: Option<Waker>,
     /// Each named scroll's place as last told to the program (Program::scrolled).
     scrolls_told: std::collections::HashMap<String, f32>,
+    /// And its size (Program::scroll_span).
+    spans_told: std::collections::HashMap<String, (f32, f32)>,
     /// Where the keyboard was as last told to the program (Program::focus_moved).
     focus_told: Option<String>,
     /// The last frame was for the native road (a Vergence session), where
@@ -995,6 +1004,12 @@ impl<P: Program> Host<P> {
             }
         }
         self.ui.advance(Instant::now());
+        for (name, content, view) in self.ui.scroll_spans() {
+            if self.spans_told.get(&name) != Some(&(content, view)) {
+                self.program.scroll_span(&name, content, view);
+                self.spans_told.insert(name, (content, view));
+            }
+        }
         for (name, offset) in self.ui.scroll_places() {
             if self.scrolls_told.get(&name) != Some(&offset) {
                 self.program.scrolled(&name, offset);
@@ -1035,6 +1050,7 @@ pub fn window<P: Program + 'static>(program: P) -> Box<dyn vergence_ui::App> {
         fit: FitToContent::Wanted,
         waker: None,
         scrolls_told: Default::default(),
+        spans_told: Default::default(),
         focus_told: None,
         native: false,
     })
@@ -1068,6 +1084,7 @@ pub fn run<P: Program>(program: P, size: (u32, u32)) -> io::Result<()> {
         fit: FitToContent::Wanted,
         waker: None,
         scrolls_told: Default::default(),
+        spans_told: Default::default(),
         focus_told: None,
         native: false,
     };
