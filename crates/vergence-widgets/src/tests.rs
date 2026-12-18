@@ -803,6 +803,27 @@ fn home_and_end_go_to_a_page_only_with_the_focus_in_it() {
     assert_eq!(ui.scroll_offset(), 700.0);
 }
 
+/// Under the window's bar (Settings, a window whose content runs up under the
+/// frosted bar), a scroll bar starts below it: its thumb, at the top, is
+/// never drawn under the bar (Dave, 2026-11-14; fixed in 1d408bc, guarded here).
+#[test]
+fn a_scroll_bar_starts_below_the_window_s_bar() {
+    let mut ui = laid(long_page(), 200.0, 300.0);
+    let top = ui.thumbs().first().copied().expect("a long page has a bar");
+    assert!(top.y < 30.0, "with no bar over the window, from its top ({})", top.y);
+    ui.set_under_bar(30.0);
+    let below = ui.thumbs().first().copied().expect("still a bar");
+    assert!(below.y >= 30.0, "the thumb starts below the bar ({} < 30)", below.y);
+    assert!(below.y + below.h <= 300.0, "and ends inside the window");
+    // Scrolled to the end, the thumb sits at the track's foot as before.
+    let at_bar = 200.0 - 2.0 - 3.0;
+    press(&mut ui, at_bar, 40.0, true);
+    ui.input(&Input::PointerMoved { x: at_bar, y: 900.0 });
+    press(&mut ui, at_bar, 900.0, false);
+    let end = ui.thumbs().first().copied().unwrap();
+    assert!(end.y >= 30.0 && end.y + end.h <= 300.5, "at the end, inside the track ({end:?})");
+}
+
 /// A scroll bar widens once the pointer stays near it, not for one passing
 /// over it, and narrows when the pointer leaves the window.
 #[test]
