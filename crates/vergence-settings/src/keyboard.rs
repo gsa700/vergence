@@ -1,5 +1,5 @@
-//! The Keyboard page (Page::Keyboard): key repeat and spelling
-//! (desktop.toml [keyboard], [text]).
+//! The Keyboard page (Page::Keyboard): key repeat, the special keys and
+//! spelling (desktop.toml [keyboard], [text]).
 //! The app's skeleton (the Program impl, the page list and routing, shared
 //! state and helpers) is in main.rs.
 
@@ -8,6 +8,28 @@ use super::*;
 /// Key repeat as GNOME's defaults have it (the server's too): after 500 ms, 30 a second.
 pub(crate) const REPEAT_DELAY: i64 = 500;
 pub(crate) const REPEAT_RATE: i64 = 30;
+
+/// What Caps Lock does, as the page names it and desktop.toml keeps it (the
+/// server turns it into an xkb option, settings.rs).
+const CAPS_LOCK: [(&str, &str); 5] =
+    [("Caps Lock", "caps"), ("Off", "off"), ("Ctrl", "ctrl"), ("Escape", "escape"), ("Backspace", "backspace")];
+/// The Compose key: pressed, then two keys, types a letter the keyboard has
+/// no key for (e then ' for é).
+const COMPOSE: [(&str, &str); 4] =
+    [("None", "none"), ("Right Alt", "right-alt"), ("Menu", "menu"), ("Right Ctrl", "right-ctrl")];
+
+fn keyboard_text(d: &toml::Table, k: &str) -> String {
+    d.get("keyboard").and_then(|a| a.get(k)).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+fn keyboard_bool(d: &toml::Table, k: &str) -> bool {
+    d.get("keyboard").and_then(|a| a.get(k)).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// Which of `list` desktop.toml names (the first, the usual one, if none).
+fn chosen(list: &[(&str, &str)], kept: &str) -> usize {
+    list.iter().position(|(_, k)| *k == kept).unwrap_or(0)
+}
 
 pub(crate) fn keyboard_int(d: &toml::Table, k: &str, default: i64) -> i64 {
     d.get("keyboard").and_then(|a| a.get(k)).and_then(|v| v.as_integer()).unwrap_or(default)
@@ -54,11 +76,45 @@ impl App {
             ));
             rows.push(setting("Speed", "How fast it repeats once it starts.", rate));
         }
+        let names = |list: &[(&str, &str)]| list.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>();
+        let d = &self.desktop;
+        let special = vec![
+            setting(
+                "Caps Lock",
+                "What the Caps Lock key does: its own job, nothing at all, or another key's.",
+                choice(names(&CAPS_LOCK), Some(chosen(&CAPS_LOCK, &keyboard_text(d, "caps-lock"))), Message::CapsLock)
+                    .width(Length::Fixed(180.0))
+                    .name("Caps Lock"),
+            ),
+            setting(
+                "Compose key",
+                "Pressed, then two keys, it types a letter the keyboard has no key for: e then ' for é, - then - then - for —.",
+                choice(names(&COMPOSE), Some(chosen(&COMPOSE, &keyboard_text(d, "compose"))), Message::Compose)
+                    .width(Length::Fixed(180.0))
+                    .name("Compose key"),
+            ),
+            setting(
+                "Swap Ctrl and Alt",
+                "The left Ctrl and Alt keys trade places.",
+                switch(keyboard_bool(d, "swap-ctrl-alt"), Message::SwapCtrlAlt).name("Swap Ctrl and Alt"),
+            ),
+            setting(
+                "Swap Alt and Super",
+                "Alt and the Super (Windows or Command) key trade places, as on a Mac keyboard.",
+                switch(keyboard_bool(d, "swap-alt-super"), Message::SwapAltSuper).name("Swap Alt and Super"),
+            ),
+            setting(
+                "Num Lock on at the start",
+                "Each session starts with Num Lock on, so the number keys type numbers.",
+                switch(keyboard_bool(d, "num-lock"), Message::NumLock).name("Num Lock on at the start"),
+            ),
+        ];
         self.page_layout(
             "Keyboard",
-            "Key repeat and spelling for every app. Changes apply at once.",
+            "Key repeat, special keys and spelling for every app. Changes apply at once.",
             vec![
                 self.group(Some("Key repeat"), rows),
+                self.group(Some("Special keys"), special),
                 self.group(Some("Try it"), vec![setting("Test", "Hold a key down here.", field(&self.key_test, Message::KeyTest).placeholder("Type here").width(Length::Fixed(260.0)).name("Test"))]),
                 self.group(Some("Spelling"), vec![setting(
                     "Check spelling",
@@ -90,7 +146,43 @@ impl App {
                 });
             }
             Message::KeyTest(t) => self.key_test = t,
+            Message::CapsLock(i) => {
+                let kept = CAPS_LOCK.get(i).map_or("caps", |(_, k)| k);
+                self.save_keyboard(|t| {
+                    t.insert("caps-lock".into(), kept.into());
+                });
+            }
+            Message::Compose(i) => {
+                let kept = COMPOSE.get(i).map_or("none", |(_, k)| k);
+                self.save_keyboard(|t| {
+                    t.insert("compose".into(), kept.into());
+                });
+            }
+            Message::SwapCtrlAlt(on) => self.save_keyboard(|t| {
+                t.insert("swap-ctrl-alt".into(), on.into());
+            }),
+            Message::SwapAltSuper(on) => self.save_keyboard(|t| {
+                t.insert("swap-alt-super".into(), on.into());
+            }),
+            Message::NumLock(on) => self.save_keyboard(|t| {
+                t.insert("num-lock".into(), on.into());
+            }),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CAPS_LOCK, COMPOSE, chosen};
+
+    #[test]
+    fn a_choice_is_found_by_what_is_kept() {
+        assert_eq!(chosen(&CAPS_LOCK, "ctrl"), 2);
+        assert_eq!(chosen(&CAPS_LOCK, ""), 0, "nothing kept: Caps Lock as it is");
+        assert_eq!(chosen(&COMPOSE, "right-alt"), 1);
+        assert_eq!(chosen(&COMPOSE, "something else"), 0);
+        // The first of each is the keyboard as it comes.
+        assert_eq!((CAPS_LOCK[0].1, COMPOSE[0].1), ("caps", "none"));
     }
 }

@@ -2905,6 +2905,24 @@ impl Server {
             self.bus_send(c, ServerMsg::Window(WinEvent::Repeat { rate, delay }));
         }
     }
+
+    /// The keymap changed (settings.rs: the Keyboard page's special keys):
+    /// every client that had the old one gets the new one, and the window with
+    /// the keyboard the modifiers now (a rebuilt keymap starts with no locks).
+    pub fn native_keymap_changed(&mut self) {
+        let clients: Vec<u32> = self.native_input.keymap_sent.iter().copied().collect();
+        for c in clients {
+            match self.native_keymap() {
+                Ok((fd, size)) => self.bus_send(c, ServerMsg::Window(WinEvent::Keymap { fd, size })),
+                Err(e) => tracing::warn!("native: keymap: {e}"),
+            }
+        }
+        if !self.locked_for_input()
+            && let Some(n) = self.input.keyboard_native.clone()
+        {
+            self.native_modifiers(&n);
+        }
+    }
 }
 
 /// The clipboard rule as a plain function: `keyboard` is the native client

@@ -62,6 +62,24 @@ impl Keys {
         )
     }
 
+    /// Num Lock set on or off, the other modifiers as they are (the Keyboard
+    /// page's Num Lock at the start of a session). True if it changed.
+    pub fn set_num_lock(&mut self, on: bool) -> bool {
+        let index = self.state.get_keymap().mod_get_index(xkb::MOD_NAME_NUM);
+        if index == xkb::MOD_INVALID {
+            return false;
+        }
+        let (depressed, latched, locked, layout) = self.serialized();
+        let bit = 1u32 << index;
+        let now = if on { locked | bit } else { locked & !bit };
+        if now == locked {
+            return false;
+        }
+        self.state.update_mask(depressed, latched, now, 0, 0, layout);
+        self.told = self.serialized();
+        true
+    }
+
     /// Which lock lights should be on: Num Lock, Caps Lock, Scroll Lock.
     pub fn leds(&self) -> (bool, bool, bool) {
         let on = |name: &str| self.state.led_name_is_active(name);
@@ -163,6 +181,28 @@ mod tests {
         assert_eq!(k.leds(), (true, true, false));
         k.feed(77u32.into(), true);
         k.feed(77u32.into(), false);
+        assert_eq!(k.leds(), (false, true, false));
+    }
+
+    /// The Keyboard page's Num Lock at the start: lit with nothing pressed,
+    /// its light on, Caps Lock left as it was; set twice, changed once.
+    #[test]
+    fn num_lock_is_set_by_the_settings() {
+        use super::Keys;
+        use xkbcommon::xkb;
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let km = xkb::Keymap::new_from_names(&ctx, "", "", "us", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS).unwrap();
+        let mut k = Keys::from_text(km.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)).unwrap();
+        k.feed(66u32.into(), true);
+        k.feed(66u32.into(), false);
+        assert_eq!(k.leds(), (false, true, false), "Caps Lock on");
+        assert!(k.set_num_lock(true));
+        assert!(!k.set_num_lock(true), "already on");
+        assert_eq!(k.leds(), (true, true, false));
+        // Keypad 7 (evdev 71) types a digit now.
+        assert_eq!(k.feed(79u32.into(), true).typed, Some('7'));
+        k.feed(79u32.into(), false);
+        assert!(k.set_num_lock(false));
         assert_eq!(k.leds(), (false, true, false));
     }
 
