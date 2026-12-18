@@ -319,6 +319,38 @@ keep; our own PipeWire client (its socket protocol, pods and buffer
 passing) was weighed and set aside as the most work for a protocol that
 changes.
 
+### GStreamer (LGPL-2.1-or-later), loaded from the system at run time
+
+Video and sound the project's own code does not decode, and the encoders
+for screen recordings. Two helpers in libexec load it, by dlopen through
+our own small binding (crates/vergence-play/src/bin/vergence-play/gst.rs:
+only the calls used, each read with dlsym; of its structures only those
+whose layouts are part of its ABI), shared by both:
+
+- **vergence-play**: the Media Player's video and the sound formats Hymie
+  lacks, and Space's preview of them. The app opens the file and hands the
+  helper its descriptor; the helper draws the pictures into the window's
+  region on a connection of its own, so the app never holds a picture and
+  nothing of GStreamer is loaded into it. The formats Hymie decodes (WAV,
+  FLAC, MP3, ALAC, AAC in MPEG-4) are played by Hymie instead.
+- **vergence-record**: screen recordings. The server hands it the screen's
+  pictures (in graphics memory where the encoder takes them) and the file
+  it opened; GStreamer encodes them, with the graphics chip's encoder
+  through VA-API where one takes the size, openh264 in software otherwise,
+  and the session's sound (AAC in MP4, Opus in WebM).
+
+Both are confined before GStreamer starts (confine.rs, shared): no
+person's files, no network, no programs started. WPE WebKit (above) also
+plays a page's video and sound through the system's GStreamer, in its own
+sandboxed processes. Nothing links it; the server and the apps never load
+it. Not shipped: the system's packages (gstreamer1 and gst-plugins-base1,
+-good1 and -bad1 on Void, which the core depends on; without -bad nothing
+can be recorded), so the codecs a system carries are its own choice.
+Review: keep; our own demuxers and video decoders and encoders are years
+of work, and video codecs are where both the patents and the security
+bugs are. Watch: its plugins' security fixes (the security watcher); a
+library of it that loads Wayland at run time (whitepaper §10, item 17).
+
 ### ab_glyph, owned_ttf_parser, ab_glyph_rasterizer (Apache-2.0)
 
 Glyph outlines and rasterizing, in the server's title bars and in
