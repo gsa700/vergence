@@ -441,7 +441,7 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(65) {
+        match rng.below(66) {
             58 => WebRequest::AcceptCertificate { view },
             59 => WebRequest::ForgetCertificate { host: rng.string(40) },
             60 => WebRequest::Download { view, uri: rng.string(80) },
@@ -465,6 +465,14 @@ mod web {
             52 => WebRequest::RemoveBookmark { id: rng.next() },
             53 => WebRequest::NewFolder { parent: rng.next(), name: rng.string(40) },
             39 => WebRequest::Watch { view, part: rng.below(2) == 0 },
+            65 => WebRequest::WatchArea {
+                view,
+                x: rng.f64(),
+                y: rng.f64(),
+                width: rng.f64(),
+                height: rng.f64(),
+                confirm: rng.below(2) == 0,
+            },
             45 => WebRequest::Shown { view, shown: rng.below(2) == 0 },
             46 => WebRequest::MayUnload { view },
             47 => WebRequest::RemoveBranch { trail: rng.next(), uri: rng.string(80) },
@@ -549,7 +557,7 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(50) {
+        match rng.below(51) {
             49 => WebEvent::Painted { view },
             48 => WebEvent::Pinch {
                 view,
@@ -638,6 +646,15 @@ mod web {
             },
             37 => WebEvent::BookmarksChanged { revision: rng.next() },
             32 => WebEvent::Watching { view, watch: rng.next(), part: rng.string(40), error: rng.string(20) },
+            50 => WebEvent::AreaFound {
+                view,
+                x: rng.f64(),
+                y: rng.f64(),
+                width: rng.f64(),
+                height: rng.f64(),
+                part: rng.string(40),
+                error: rng.string(20),
+            },
             34 => WebEvent::MayUnload { view, ok: rng.below(2) == 0 },
             35 => WebEvent::NoHistory { view, back: rng.below(2) == 0 },
             33 => WebEvent::Watches {

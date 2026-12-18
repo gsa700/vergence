@@ -603,8 +603,9 @@ fn changes_section(v: &WatchesView, t: &Theme) -> Element<Msg> {
     if watches.is_empty() {
         items.push(
             label(
-                "Watch a page from the menu (Watch This Page), or part of one: select it, right-click, Watch This \
-                 Part. What changes on it shows here; it is checked on this computer, daily unless you say otherwise.",
+                "Watch a page, or part of one: right-click the page, then Watch This Page, or Watch Part of This \
+                 Page… and drag around the part. What changes on it shows here; it is checked on this computer, \
+                 daily unless you say otherwise.",
             )
             .color(t.dim)
             .wrap()

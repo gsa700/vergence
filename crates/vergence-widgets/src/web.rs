@@ -230,6 +230,9 @@ pub enum PageChoice {
     Search(String),
     /// Go to the address the text selected names.
     GoTo(String),
+    /// Watch Part of This Page… with nothing selected: the program lets an
+    /// area be dragged out over the page ([`WebView::watch_area`]).
+    WatchArea,
     /// What is done with the frame clicked in: its address and title.
     Frame(FrameChoice, String, String),
 }
@@ -329,7 +332,7 @@ struct Inner {
     keys_in: bool,
     /// The service's last answer to [`WebView::ask_memory`], not yet taken.
     memory: Option<Memory>,
-    /// Its right-click menu offers Watch This Part.
+    /// Its right-click menu offers Watch This Page and Watch Part of This Page….
     offer_watch: bool,
     /// The search engine's name, if the program offers a search for the text
     /// selected (a browser's tabs).
@@ -693,8 +696,16 @@ impl WebView {
         self.ask(WebRequest::Watch { view: VIEW, part });
     }
 
-    /// The page's right-click menu offers Watch This Part where text is
-    /// selected (a browser's tabs; not a message's view).
+    /// The part of the page in an area dragged out over it, in the page's
+    /// own units (CSS pixels from its viewport's top left): found and told
+    /// with WebEvent::AreaFound, or, `confirm`, watched and told with
+    /// WebEvent::Watching.
+    pub fn watch_area(&self, x: f64, y: f64, width: f64, height: f64, confirm: bool) {
+        self.ask(WebRequest::WatchArea { view: VIEW, x, y, width, height, confirm });
+    }
+
+    /// The page's right-click menu offers Watch This Page and Watch Part of
+    /// This Page… (a browser's tabs; not a message's view).
     pub fn offer_watch(&self, on: bool) {
         self.0.borrow_mut().offer_watch = on;
     }

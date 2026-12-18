@@ -143,6 +143,12 @@ enum Msg {
     CheckNow,
     /// The note under the toolbar (a page watched, or why not) closed, by tab.
     CloseNote(u32),
+    /// Watch Part of This Page…'s picker, by tab: the pointer over it; the
+    /// part found watched; another chosen; the picker closed.
+    Pick(u32, vergence_widgets::Touch),
+    PickWatch(u32),
+    PickAgain(u32),
+    PickCancel(u32),
     /// The front page back at its own size (the zoom's badge).
     ZoomReset,
     /// The star: the front page bookmarked, or its bookmark's editor opened
@@ -209,6 +215,25 @@ struct Editing {
     removable: bool,
 }
 
+/// Watch Part of This Page…: an area being dragged out over a tab's page,
+/// in the picker's own points (its top left is the page's, under the glass).
+#[derive(Debug, Clone, Default)]
+struct Pick {
+    /// Where the drag began, and where the pointer is.
+    start: Option<(f32, f32)>,
+    now: (f32, f32),
+    /// The area asked about (a click: no size), what the service found in it
+    /// (where, and its first words), or why there is nothing to watch there.
+    asked: Option<(f32, f32, f32, f32)>,
+    found: Option<((f32, f32, f32, f32), String)>,
+    error: Option<String>,
+}
+
+/// The area from `a` to `b`: left, top, width, height.
+fn area_between(a: (f32, f32), b: (f32, f32)) -> (f32, f32, f32, f32) {
+    (a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs())
+}
+
 struct Tab {
     id: u32,
     /// The tab whose page opened it (a link in a new tab), if one did: it
@@ -229,6 +254,8 @@ struct Tab {
     /// What was said of watching its page (watching now, or why not), shown
     /// in a note under the toolbar until closed or the page changes.
     note: Option<String>,
+    /// Watch Part of This Page…'s picker over its page, while it is open.
+    picking: Option<Pick>,
     /// A warning of Navigate's about its page (a flood stopped), shown in the
     /// same bar until closed or WARNING_FOR has passed: not cleared by the
     /// page's own next address as the note is.
@@ -658,6 +685,7 @@ impl Navigate {
                 unplayable: None,
                 unplayable_closed: false,
                 note: None,
+                picking: None,
                 warning: None,
                 start: uri.is_none(),
                 zoomed: Cell::new((1.0, false)),
@@ -1215,6 +1243,80 @@ fn note_bar(tab: u32, words: String, t: &Theme) -> Element<Msg> {
     .width(Length::FILL)
     .name("Watch note")
     .over_pages()
+}
+
+/// The scale from a page's own units to the window's points: its zoom,
+/// unless the zoom grows the text alone.
+fn page_scale(tab: &Tab) -> f32 {
+    let (level, text_only) = tab.zoomed.get();
+    if text_only || !level.is_finite() || level <= 0.0 { 1.0 } else { level as f32 }
+}
+
+/// Watch Part of This Page…'s picker over the page: a crosshair, the area
+/// dragged out lit and outlined as Super+Shift+4 shows one, then the part
+/// found in it outlined in the accent; a bar at its top says what to do, the
+/// area's size while dragging, and what was found, with Watch beside it.
+fn pick_layer(id: u32, p: Pick, t: &Theme) -> Element<Msg> {
+    use vergence_scene::Color;
+    use vergence_widgets::{Align, ButtonLook, Over, button};
+    let accent = t.accent;
+    let shown = p.clone();
+    let area = drawing(move |scene, _, r: Rect, _| {
+        // A faint veil: the page is being chosen from, not used.
+        scene.fill(r, Color::rgba(0, 0, 0, 24));
+        if let Some(s) = shown.start {
+            let (x, y, w, h) = area_between(s, shown.now);
+            let a = Rect::new(r.x + x, r.y + y, w, h);
+            scene.fill(a, Color::rgba(255, 255, 255, 40));
+            // White on the dark, and a dark line outside it for light pages.
+            scene.stroke(Rect::new(a.x - 1.0, a.y - 1.0, a.w + 2.0, a.h + 2.0), 0.0, 1.0, Color::rgba(0, 0, 0, 120));
+            scene.stroke(a, 0.0, 1.0, Color::rgba(255, 255, 255, 200));
+        } else if let Some(((x, y, w, h), _)) = &shown.found {
+            let a = Rect::new(r.x + x - 3.0, r.y + y - 3.0, w + 6.0, h + 6.0);
+            scene.fill_rounded(a, 4.0, Color::rgba(accent.r, accent.g, accent.b, 40));
+            scene.stroke(a, 4.0, 2.0, accent);
+        }
+    })
+    .part_chooser(|_, _| Over::Outside)
+    .on_touch(move |touch| Some(Msg::Pick(id, touch)))
+    .name("Area to watch")
+    .width(Length::FILL)
+    .height(Length::FILL)
+    .over_pages();
+    let words = match (&p.start, &p.found, &p.error) {
+        (Some(s), ..) => {
+            let (_, _, w, h) = area_between(*s, p.now);
+            format!("{w:.0} × {h:.0}")
+        }
+        (None, Some((_, part)), _) => format!("Watch \u{201c}{part}\u{201d}?"),
+        (None, None, Some(e)) => {
+            let mut c = e.chars();
+            let first = c.next().map(|f| f.to_uppercase().collect::<String>()).unwrap_or_default();
+            format!("{first}{}. Drag around another part.", c.as_str())
+        }
+        _ if p.asked.is_some() => "Finding what is there…".to_string(),
+        _ => "Drag around the part of the page to watch, or click it.".to_string(),
+    };
+    let mut items = vec![label(words).wrap().width(Length::FILL)];
+    if p.start.is_none() && p.found.is_some() {
+        items.push(button(label("Watch")).look(ButtonLook::Accent).on_press(Msg::PickWatch(id)));
+        items.push(button(label("Choose Again")).on_press(Msg::PickAgain(id)));
+    }
+    items.push(button(label("Cancel")).on_press(Msg::PickCancel(id)));
+    let bar = panel(row(items).spacing(10.0).align(Align::Center).width(Length::FILL))
+        .color(t.card)
+        .edge(t.line, 1.0)
+        .radius(10.0)
+        .padding(Padding::hv(8.0, 14.0))
+        .width(Length::Fixed(560.0))
+        .name("Watch part of this page")
+        .over_pages();
+    let top = row(vec![space().width(Length::FILL), bar, space().width(Length::FILL)])
+        .padding(Padding { top: 10.0, bottom: 0.0, left: 10.0, right: 10.0 })
+        .width(Length::FILL);
+    stack(vec![area, column(vec![top, space().height(Length::FILL)]).width(Length::FILL).height(Length::FILL)])
+        .width(Length::FILL)
+        .height(Length::FILL)
 }
 
 /// What a page asks for, as the permission bar's question names it.
@@ -2347,6 +2449,15 @@ impl Navigate {
                 window.capture_bar();
                 None
             }
+            // An area dragged out over the page, as Super+Shift+4 takes one;
+            // the keyboard to the window meanwhile, so Escape closes it.
+            PageChoice::WatchArea => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    t.picking = Some(Pick::default());
+                    t.web.take_keys(false);
+                }
+                None
+            }
             PageChoice::Frame(f, uri, title) => match f {
                 FrameChoice::ShowOnly => {
                     self.open_here(&uri);
@@ -2884,6 +2995,50 @@ impl Navigate {
                     tab.warning = None;
                 }
             }
+            Msg::Pick(id, touch) => {
+                use vergence_widgets::Touch;
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
+                let (k, web) = (page_scale(tab), tab.web.clone());
+                let Some(p) = tab.picking.as_mut() else { return };
+                match touch {
+                    Touch::Press { x, y } => *p = Pick { start: Some((x, y)), now: (x, y), ..Pick::default() },
+                    Touch::Move { x, y, .. } => p.now = (x, y),
+                    Touch::Release { x, y } => {
+                        if let Some(s) = p.start.take() {
+                            let mut a = area_between(s, (x, y));
+                            // A click: the part under it.
+                            if a.2 < 4.0 && a.3 < 4.0 {
+                                a = (x, y, 0.0, 0.0);
+                            }
+                            p.asked = Some(a);
+                            let (x, y, w, h) = (a.0 / k, a.1 / k, a.2 / k, a.3 / k);
+                            web.watch_area(x as f64, y as f64, w as f64, h as f64, false);
+                        }
+                    }
+                    Touch::Leave => {}
+                }
+            }
+            Msg::PickWatch(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    let k = page_scale(tab);
+                    if let Some(a) = tab.picking.take().and_then(|p| p.asked) {
+                        let (x, y, w, h) = (a.0 / k, a.1 / k, a.2 / k, a.3 / k);
+                        tab.web.watch_area(x as f64, y as f64, w as f64, h as f64, true);
+                    }
+                    tab.web.take_keys(true);
+                }
+            }
+            Msg::PickAgain(id) => {
+                if let Some(p) = self.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.picking.as_mut()) {
+                    *p = Pick::default();
+                }
+            }
+            Msg::PickCancel(id) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.picking = None;
+                    tab.web.take_keys(true);
+                }
+            }
             Msg::ProtectSite(site, on) => {
                 if let Some(w) = web.filter(|_| !site.is_empty()) {
                     w.set_site_protection(&site, on);
@@ -2991,6 +3146,15 @@ impl Program for Navigate {
             }
             self.set_fullscreen(false, window);
             return Some(true);
+        }
+        // Escape closes Watch Part of This Page…'s picker.
+        if *sym == 0xff1b && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+            let front = self.front;
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == front && t.picking.is_some()) {
+                t.picking = None;
+                t.web.take_keys(true);
+                return Some(true);
+            }
         }
         // Escape while typing an address: the page's own back in the field.
         if *sym == 0xff1b
@@ -3437,9 +3601,20 @@ impl Program for Navigate {
         ])
         .width(Length::FILL)
         .height(Length::FILL);
-        stack(vec![stack(pages).width(Length::FILL).height(Length::FILL), start, over])
-            .width(Length::FILL)
-            .height(Length::FILL)
+        let mut layers = vec![stack(pages).width(Length::FILL).height(Length::FILL), start, over];
+        // Watch Part of This Page…'s picker over the front page, under the glass.
+        if let Some((id, p)) = self
+            .front_tab()
+            .filter(|tab| !tab.on_start() && tab.refused.is_none())
+            .and_then(|tab| tab.picking.clone().map(|p| (tab.id, p)))
+        {
+            layers.push(
+                column(vec![space().height(Length::Fixed(glass)), pick_layer(id, p, t)])
+                    .width(Length::FILL)
+                    .height(Length::FILL),
+            );
+        }
+        stack(layers).width(Length::FILL).height(Length::FILL)
     }
 
     fn update(&mut self, message: Msg, window: &mut Window) {
@@ -3892,6 +4067,9 @@ impl Navigate {
                         // and what was said of watching it.
                         tab.unplayable = None;
                         tab.note = None;
+                        if tab.picking.take().is_some() {
+                            tab.web.take_keys(true);
+                        }
                         tab.unplayable_closed = false;
                         // Something opened in it (by Navigate or the page): no
                         // longer the start page.
@@ -3954,13 +4132,26 @@ impl Navigate {
                             unload.push(tab.id);
                         }
                     }
+                    WebEvent::AreaFound { x, y, width, height, part, error, .. } => {
+                        let k = page_scale(tab) as f64;
+                        if let Some(p) = tab.picking.as_mut().filter(|p| p.asked.is_some()) {
+                            if error.is_empty() {
+                                let at = ((x * k) as f32, (y * k) as f32, (width * k) as f32, (height * k) as f32);
+                                p.found = Some((at, vergence_browser::first_words(&part, 60)));
+                                p.error = None;
+                            } else {
+                                p.found = None;
+                                p.error = Some(error);
+                            }
+                        }
+                    }
                     WebEvent::Watching { part, error, .. } => {
                         tab.note = Some(if !error.is_empty() {
                             format!("This could not be watched: {error}.")
                         } else if part.is_empty() {
                             "Watching this page: what changes on it shows on the start page.".to_string()
                         } else {
-                            let part: String = part.lines().next().unwrap_or("").chars().take(60).collect();
+                            let part = vergence_browser::first_words(&part, 60);
                             format!("Watching \u{201c}{part}\u{201d}: when it changes, it shows on the start page.")
                         });
                     }

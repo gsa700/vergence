@@ -1,5 +1,6 @@
 # Start page milestone 1, step 5: What changed. A part of a page selected and
-# watched from the page's right-click menu (Watch This Part), a note saying
+# watched from the page's right-click menu (Watch Part of This Page…, with
+# the text selected: the selection is the part; 209 drags an area out), a note saying
 # so; the start page lists the watch. The part changed on the server, then
 # Check Now: the web service reads the page again in a view nobody sees, and
 # the start page shows the part as it was and as it is. Opened from there,
@@ -54,23 +55,24 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
 
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $srv 2>/dev/null; return; }
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" >/dev/null
-    check "$(yes_if 'has "Watch a page from the menu"')" "nothing watched: the start page says how to watch"
+    check "$(yes_if 'has "Watch a page, or part of one"')" "nothing watched: the start page says how to watch"
 
     vctl act "$(w)" "$(node 'field "Address"')" set "$url" >/dev/null
     vctl act "$(w)" "$(node 'field "Address"')" press >/dev/null
     check "$(yes_if 'titled "Suite Shop — Navigate"')" "the shop's page opened ($(nav_title))"
     sleep 0.8
-    # A right click on the selected price: Copy, then Watch This Part.
+    # A right click on the selected price, then Watch Part of This Page… (the
+    # selection is the part): third from the menu's foot, above Take
+    # Screenshot and View Page Source, whatever is above it.
     set -- $(nav_line | sed -E 's/.*\{ x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+) \}.*/\1 \2 \3 \4/') 0 0 0 0
     x=$1 y=$2
     vctl focus "$(w)" >/dev/null; sleep 0.3
     vctl pointer $((x + 120)) $((y + 84 + 130)) >/dev/null; sleep 0.2
     vctl press right >/dev/null; vctl release right >/dev/null; sleep 0.6
     shot MEM-1 part-menu >/dev/null
-    vctl key Down >/dev/null; sleep 0.1
-    vctl key Down >/dev/null; sleep 0.1
+    for _ in 1 2 3; do vctl key Up >/dev/null; sleep 0.1; done
     vctl key Return >/dev/null
-    check "$(yes_if 'has "199.99.*when it changes"')" "Watch This Part: a note says the price is watched"
+    check "$(yes_if 'has "199.99.*when it changes"')" "Watch Part of This Page…: a note says the selected price is watched"
 
     vctl focus "$(w)" >/dev/null; sleep 0.3
     vctl key ctrl+t >/dev/null
@@ -117,7 +119,7 @@ print(sum(1 for p in px if p[2] > p[0] + 10 and p[0] > 200))" 2>/dev/null)
     check "$(yes_if 'has "choice \"How often Suite Shop"')" "Show: there again"
     check "$(yes_if "! grep -q '^start-hide changes' '$prefs'")" "and that kept too"
     vctl act "$(w)" "$(node 'button "Unwatch Suite Shop')" press >/dev/null
-    check "$(yes_if 'has "Watch a page from the menu"')" "Unwatch: nothing watched again"
+    check "$(yes_if 'has "Watch a page, or part of one"')" "Unwatch: nothing watched again"
     check "$(yes_if "! ls '$pics'/*.png >/dev/null 2>&1")" "and its picture gone"
     kill $srv 2>/dev/null
 }

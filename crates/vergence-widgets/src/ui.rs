@@ -213,6 +213,8 @@ enum WebAct {
     /// Onto the clipboard (a link's or an image's address).
     CopyText(String),
     Edit(vergence_protocol::web::EditCommand),
+    /// The whole page watched (a program that offers it).
+    WatchPage,
     /// The selected part of the page watched (a program that offers it).
     WatchPart,
     /// The program's to do (a browser's: bookmarks, Save As, the source).
@@ -620,6 +622,7 @@ impl<M: Clone> Ui<M> {
                 }
                 Some(WebAct::CopyText(t)) => r.copy = Some(t),
                 Some(WebAct::Edit(c)) => view.edit(c),
+                Some(WebAct::WatchPage) => view.watch(false),
                 Some(WebAct::WatchPart) => view.watch(true),
                 Some(WebAct::Page(c)) => {
                     view.choose_page(c);
@@ -817,9 +820,6 @@ impl<M: Clone> Ui<M> {
                         lines.push(MenuLine::Separator);
                     } else if selection {
                         item("Copy", true, WebAct::Edit(EditCommand::Copy), &mut lines);
-                        if view.offers_watch() {
-                            item("Watch This Part", true, WebAct::WatchPart, &mut lines);
-                        }
                         // After the lines that were there before (where hands know them),
                         // the text selected searched for, or the address it
                         // names gone to (a browser's: where it offers them).
@@ -854,6 +854,14 @@ impl<M: Clone> Ui<M> {
                         }
                     }
                     item("Select All", true, WebAct::Edit(EditCommand::SelectAll), &mut lines);
+                    // Whatever was clicked: the page, or a part of it (the
+                    // text selected, else an area the program lets be dragged out).
+                    if view.offers_watch() {
+                        lines.push(MenuLine::Separator);
+                        item("Watch This Page", true, WebAct::WatchPage, &mut lines);
+                        let part = if selection && !editable { WebAct::WatchPart } else { page(PageChoice::WatchArea) };
+                        item("Watch Part of This Page…", true, part, &mut lines);
+                    }
                     if more {
                         lines.push(MenuLine::Separator);
                         item("Take Screenshot", true, page(PageChoice::Screenshot), &mut lines);

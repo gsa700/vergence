@@ -374,6 +374,98 @@ pub fn typed_script(handler: &str) -> String {
     )
 }
 
+/// A part's text as compared, in the page's script: what it says, or for a
+/// part with no words (a chart, a picture) its pictures' alt text and
+/// addresses as the page gives them (not the one the browser chose of a set,
+/// which can differ from one reading to the next with nothing changed).
+const TEXT_OF: &str = r##"var textOf = function (e) {
+    if ((e.innerText || "").trim()) return e.innerText;
+    var pics = [];
+    var add = function (n) {
+      if (n.tagName === "IMG") pics.push(("picture " + (n.alt || "") + " " + (n.getAttribute("src") || "")).trim());
+    };
+    add(e);
+    if (e.querySelectorAll) e.querySelectorAll("img").forEach(add);
+    return pics.slice(0, 20).join("\n");
+  };"##;
+
+/// The path to an element, in the page's script: as a selection's is made
+/// ([`selection_script`]).
+const PATH_OF: &str = r##"var pathOf = function (n) {
+    var path = [];
+    for (var e = n; e && e.nodeType === 1 && e !== document.body; e = e.parentElement) {
+      if (e.id && document.querySelectorAll("#" + CSS.escape(e.id)).length === 1) { path.unshift("#" + CSS.escape(e.id)); break; }
+      var i = 1;
+      for (var p = e.previousElementSibling; p; p = p.previousElementSibling) if (p.tagName === e.tagName) i++;
+      path.unshift(e.tagName.toLowerCase() + ":nth-of-type(" + i + ")");
+    }
+    if (path.length === 0 || path[0].charAt(0) !== "#") path.unshift("body");
+    return path.join(" > ");
+  };"##;
+
+/// The part of the page in an area dragged out over it (`x`, `y`, `w`,
+/// `h` in the page's own units, from its viewport's top left): the least
+/// element holding every word and picture whose middle is in the area (an
+/// area drawn around a price is the price, not the block it sits in), or,
+/// for a click or an empty area, the element at its middle. Told to
+/// `handler`: not `confirm`, "area" with where the part is (left, top,
+/// width, height), then its path and text, or "areaerr" and why not;
+/// `confirm`, as a selection is ("sel", the path, the text; or "err").
+pub fn area_script(handler: &str, x: f64, y: f64, w: f64, h: f64, confirm: bool) -> String {
+    let n = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let (x, y, w, h) = (n(x), n(y), n(w).max(0.0), n(h).max(0.0));
+    format!(
+        r##"(function () {{
+  var tell = function (s) {{ window.webkit.messageHandlers.{handler}.postMessage(s); }};
+  var confirm = {confirm};
+  var ax = {x}, ay = {y}, aw = {w}, ah = {h};
+  var bad = function (why) {{ tell((confirm ? "err\n" : "areaerr\n") + why); }};
+  {TEXT_OF}
+  {PATH_OF}
+  var inside = function (r) {{
+    var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    return r.width > 0 && r.height > 0 && cx >= ax && cx <= ax + aw && cy >= ay && cy <= ay + ah;
+  }};
+  var found = [];
+  if (aw >= 4 || ah >= 4) {{
+    var walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    var range = document.createRange();
+    for (var t = walk.nextNode(); t && found.length < 2000; t = walk.nextNode()) {{
+      if (!t.data.trim()) continue;
+      range.selectNodeContents(t);
+      if (inside(range.getBoundingClientRect())) found.push(t.parentElement);
+    }}
+    document.body.querySelectorAll("img, svg, canvas, video").forEach(function (p) {{
+      if (inside(p.getBoundingClientRect())) found.push(p);
+    }});
+  }}
+  var e = null;
+  if (found.length) {{
+    e = found[0];
+    for (var i = 1; i < found.length && e; i++) {{ while (e && !e.contains(found[i])) e = e.parentElement; }}
+  }} else {{
+    e = document.elementFromPoint(ax + aw / 2, ay + ah / 2);
+    // An area dragged out over nothing finds the page itself: not a part.
+    if (aw >= 4 || ah >= 4) {{
+      if (e === document.body || e === document.documentElement) e = null;
+    }}
+  }}
+  if (!e) {{ bad("nothing is in that area"); return; }}
+  if (e.tagName === "IFRAME" || e.tagName === "FRAME") {{ bad("that area is inside a frame, which cannot be watched yet"); return; }}
+  if (e === document.documentElement) e = document.body;
+  var svg = e.closest ? e.closest("svg") : null;
+  if (svg) e = svg;
+  var text = textOf(e);
+  if (!text.trim()) {{ bad("nothing in that area changes in a way Navigate can see"); return; }}
+  var path = pathOf(e);
+  if (confirm) {{ tell("sel\n" + path + "\n" + text); return; }}
+  var r = e.getBoundingClientRect();
+  var at = [r.left, r.top, r.width, r.height].map(function (v) {{ return Math.round(v * 10) / 10; }}).join(" ");
+  tell("area " + at + "\n" + path + "\n" + text);
+}})();"##
+    )
+}
+
 /// Read: "read" (then, for a part, where it is in the view: its left, top,
 /// width and height in points), the title, the text.
 pub fn read_script(handler: &str, path: &str) -> String {
@@ -382,6 +474,7 @@ pub fn read_script(handler: &str, path: &str) -> String {
         r##"(function () {{
   var tell = function (s) {{ window.webkit.messageHandlers.{handler}.postMessage(s); }};
   var title = (document.title || "").replace(/\s+/g, " ");
+  {TEXT_OF}
   var path = "{path}";
   var e = path ? document.querySelector(path) : document.body;
   if (!e) {{ tell("gone\n" + title); return; }}
@@ -398,7 +491,7 @@ pub fn read_script(handler: &str, path: &str) -> String {
     }} catch (x) {{}}
     at = " " + [r.left, r.top, r.width, r.height].map(Math.round).join(" ");
   }}
-  tell("read" + at + "\n" + title + "\n" + (e.innerText || ""));
+  tell("read" + at + "\n" + title + "\n" + textOf(e));
 }})();"##
     )
 }
@@ -514,6 +607,28 @@ pub fn save_picture(path: &Path, png: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_area_script_says_what_it_is_for() {
+        let s = area_script("watch", 10.0, 20.5, 300.0, 40.0, false);
+        assert!(s.contains("var confirm = false;"));
+        assert!(s.contains("var ax = 10, ay = 20.5, aw = 300, ah = 40;"));
+        assert!(s.contains("var textOf") && s.contains("var pathOf"));
+        assert!(s.contains("messageHandlers.watch.postMessage"));
+        // The page's script says each answer's lines apart with an escape, as
+        // one line of script (a line break inside its quotes would not run).
+        assert!(s.contains(r#""area " + at + "\n" + path"#) && s.contains(r#""areaerr\n""#));
+        // Nothing but numbers reaches the page's script.
+        let s = area_script("watch", f64::NAN, f64::INFINITY, -5.0, 2.0, true);
+        assert!(s.contains("var confirm = true;"));
+        assert!(s.contains("var ax = 0, ay = 0, aw = 0, ah = 2;"));
+    }
+
+    #[test]
+    fn a_reading_compares_pictures_where_a_part_has_no_words() {
+        let s = read_script("watch", "#price");
+        assert!(s.contains("var textOf") && s.contains("textOf(e)"));
+    }
 
     #[test]
     fn a_watch_s_picture_is_cut_around_its_part_inside_the_frame() {
