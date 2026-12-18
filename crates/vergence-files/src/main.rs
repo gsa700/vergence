@@ -273,6 +273,9 @@ struct Viewer {
     /// Pictures' thumbnails for the icon view, made in the background
     /// (vergence-thumbs; the freedesktop cache other desktops share).
     thumbs: vergence_thumbs::Thumbnailer,
+    /// The folder scroll's size, as the toolkit last told it (Program::scroll_span):
+    /// all it holds and what shows, in points (which thumbnails are on screen).
+    folder_span: Option<(f32, f32)>,
     thumb_waker: Arc<std::sync::Mutex<Option<Waker>>>,
     thumbs_made: usize,
     /// Whether the folder shown is a disk or network mount (Eject), by folder.
@@ -494,6 +497,7 @@ impl Viewer {
             extract_to: Arc::default(),
             job: None,
             thumbs,
+            folder_span: None,
             thumb_waker,
             thumbs_made: 0,
             ejectable: RefCell::new(None),
@@ -992,6 +996,12 @@ impl Program for Viewer {
         self.front_mut().and_then(|t| t.want.take()).map(|w| vec![("Folder".to_string(), w)]).unwrap_or_default()
     }
 
+    fn scroll_span(&mut self, name: &str, content: f32, view: f32) {
+        if name == "Folder" {
+            self.folder_span = Some((content, view));
+        }
+    }
+
     fn scrolled(&mut self, name: &str, offset: f32) {
         if name == "Sidebar" {
             self.side_scroll = offset;
@@ -1000,6 +1010,10 @@ impl Program for Viewer {
             && let Some(t) = self.front_mut()
         {
             t.scroll = offset;
+            // The thumbnails now on screen made first (the view is not
+            // built again for a scroll).
+            let visible = self.visible();
+            self.ask_thumbs(&visible);
         }
     }
 

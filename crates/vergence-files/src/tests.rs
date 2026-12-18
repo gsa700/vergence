@@ -278,3 +278,34 @@ fn a_drop_that_would_do_nothing_or_harm_is_refused_before_it_lands() {
     // A drag from elsewhere, not known before it lands: not refused.
     assert!(!pointless(&[], Path::new("/m/Pictures")));
 }
+
+/// Perception milestone 1: an icon view's thumbnails, those on screen first.
+#[test]
+fn thumbnails_on_screen_come_first_then_the_nearest() {
+    use crate::view::thumb_order;
+    // 40 entries, 4 to a row (10 rows of 100 points: content 1000), all pictures.
+    let all: Vec<usize> = (0..40).collect();
+    // At the top before any layout: in their order.
+    assert_eq!(thumb_order(&all, 40, 4, None), all);
+    // Scrolled to rows 5-6 (offset 500, 200 showing): those 8 first, left to
+    // right; then row 7 (below) before row 4 (above); then 8 before 3...
+    let o = thumb_order(&all, 40, 4, Some((500.0, 1000.0, 200.0)));
+    assert_eq!(&o[..8], &[20, 21, 22, 23, 24, 25, 26, 27]);
+    assert_eq!(&o[8..16], &[28, 29, 30, 31, 16, 17, 18, 19]);
+    assert_eq!(&o[16..24], &[32, 33, 34, 35, 12, 13, 14, 15]);
+    assert_eq!(o.len(), 40);
+    // Only the pictures are asked for: a folder's places are skipped, and the
+    // rows still count every entry.
+    let pics: Vec<usize> = (0..40).filter(|i| i % 3 != 0).collect();
+    let o = thumb_order(&pics, 40, 4, Some((500.0, 1000.0, 200.0)));
+    assert_eq!(&o[..5], &[20, 22, 23, 25, 26]);
+    assert!(!o.contains(&21) && o.len() == pics.len());
+    // At the very end, and a view taller than its content: nothing lost.
+    let o = thumb_order(&all, 40, 4, Some((800.0, 1000.0, 200.0)));
+    assert_eq!(&o[..8], &[32, 33, 34, 35, 36, 37, 38, 39]);
+    let o = thumb_order(&all, 40, 4, Some((0.0, 1000.0, 5000.0)));
+    assert_eq!(o, all);
+    // Odd input does not panic: no row, a zero span, one entry.
+    assert_eq!(thumb_order(&[], 0, 0, Some((0.0, 0.0, 0.0))), Vec::<usize>::new());
+    assert_eq!(thumb_order(&[0], 1, 4, Some((10.0, 0.0, 100.0))), [0]);
+}

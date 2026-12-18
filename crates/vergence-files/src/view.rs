@@ -19,7 +19,60 @@ pub(crate) enum ViewKind {
     Icons,
 }
 
+/// The order to make an icon view's thumbnails in (perception milestone 1):
+/// the pictures on screen first, then the rows nearest them, those below a
+/// row before those above it (the way a scroll most often goes on), each
+/// row's from left to right. `wanted` are the entries' places in the view
+/// (pictures only), `n` all its entries, laid out `per_row` to a row. `span`:
+/// the folder scroll's offset, all its content and what shows of it, in
+/// points; unknown before the first layout, when the view is at its top.
+pub(crate) fn thumb_order(wanted: &[usize], n: usize, per_row: usize, span: Option<(f32, f32, f32)>) -> Vec<usize> {
+    let per_row = per_row.max(1);
+    let rows = n.div_ceil(per_row).max(1);
+    // The rows on screen: the share of the content that shows, in rows
+    // (rows are all one height in the icon view).
+    let (first, last) = match span {
+        Some((offset, content, view)) if content > 0.0 && view > 0.0 => {
+            let at = |y: f32| (y / content).clamp(0.0, 1.0) * rows as f32;
+            let first = at(offset).floor() as usize;
+            let last = (at(offset + view).ceil() as usize).saturating_sub(1).max(first);
+            (first.min(rows - 1), last.min(rows - 1))
+        }
+        _ => (0, 0),
+    };
+    let mut order = wanted.to_vec();
+    order.sort_by_key(|&i| {
+        let row = i / per_row;
+        if row < first {
+            (first - row, 1, i)
+        } else if row > last {
+            (row - last, 0, i)
+        } else {
+            (0, 0, i)
+        }
+    });
+    order
+}
+
 impl Viewer {
+    /// The icon view's thumbnails asked for, those on screen first
+    /// (thumb_order); in other views, none, and what waited is dropped.
+    pub(crate) fn ask_thumbs(&self, visible: &[&Entry]) {
+        if self.shown_view() != ViewKind::Icons {
+            self.thumbs.forget_waiting();
+            return;
+        }
+        let wanted: Vec<usize> = visible
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.dir && vergence_thumbs::has_thumbnail(e.mime))
+            .map(|(i, _)| i)
+            .collect();
+        let span = self.folder_span.zip(self.front_tab()).map(|((content, view), t)| (t.scroll, content, view));
+        let order = thumb_order(&wanted, visible.len(), self.per_row() as usize, span);
+        self.thumbs.ask(order.into_iter().map(|i| (visible[i].path.clone(), visible[i].changed)));
+    }
+
     /// The front tab's entries as shown: hidden ones and the narrowing left out, sorted.
     pub(crate) fn visible(&self) -> Vec<&Entry> {
         let Some(t) = self.front_tab() else { return Vec::new() };
@@ -336,14 +389,9 @@ impl Viewer {
         let look = self.list_look();
         let folder_size = |e: &Entry| self.folder_size(e);
         let grip: fn(usize, vergence_widgets::Touch) -> Option<Msg> = |c, t| Some(Msg::Grip(c, t));
-        // The icon view's thumbnails: this folder's pictures asked for, in
-        // their order; what other folders asked and has not begun is dropped.
-        if self.shown_view() == ViewKind::Icons {
-            self.thumbs.forget_waiting();
-            for e in visible.iter().filter(|e| !e.dir && vergence_thumbs::has_thumbnail(e.mime)) {
-                self.thumbs.want(&e.path, e.changed);
-            }
-        }
+        // The icon view's thumbnails: this folder's pictures, those on screen
+        // first (ask_thumbs); what other folders asked and has not begun is dropped.
+        self.ask_thumbs(&visible);
         let thumb = |e: &Entry| self.thumbs.get(&e.path, e.changed).flatten();
         // The Trash: where each came from under its name, when it was
         // deleted, and its own Put Back and Delete Forever, shown on the row

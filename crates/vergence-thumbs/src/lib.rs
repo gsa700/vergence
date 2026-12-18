@@ -8,7 +8,8 @@
 //! carrying `Thumb::URI` and `Thumb::MTime` (the file's modification time in seconds); one whose
 //! time differs is stale and made again. A picture that cannot be made into one is marked in
 //! `fail/vergence/` so it is not tried again until it changes. [`Thumbnailer`] keeps a queue for
-//! two worker threads, newest asks first, so a folder of a thousand photos does not start a
+//! two worker threads, in the order the program last asked ([`Thumbnailer::ask`]: File Viewer
+//! puts the pictures on screen first), so a folder of a thousand photos does not start a
 //! thousand helpers.
 //!
 //! Start reading: [`get`] (one thumbnail, cached or made), then [`Thumbnailer`].
@@ -338,8 +339,32 @@ impl Thumbnailer {
         self.shared.done.lock().unwrap_or_else(|e| e.into_inner()).get(&(path.to_path_buf(), changed)).cloned()
     }
 
-    /// Asks for a file's thumbnail as it was at `changed` (once each; in
-    /// the order asked).
+    /// The thumbnails to make, in this order: what was waiting and is not
+    /// in it is dropped, what was made already is skipped. Asked again as
+    /// the view moves, so the workers always take next what is wanted most
+    /// now (perception milestone 1: what is on screen first).
+    pub fn ask(&self, order: impl IntoIterator<Item = (PathBuf, Option<SystemTime>)>) {
+        let done = self.shared.done.lock().unwrap_or_else(|e| e.into_inner());
+        let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        // Begun ones stay in the set until their worker is done (it takes them
+        // out): not asked twice meanwhile.
+        let waiting: Vec<Key> = q.0.drain(..).collect();
+        for k in waiting {
+            q.1.remove(&k);
+        }
+        for key in order {
+            if !done.contains_key(&key) && q.1.insert(key.clone()) {
+                q.0.push_back(key);
+            }
+        }
+        drop(done);
+        if !q.0.is_empty() {
+            self.shared.ready.notify_all();
+        }
+    }
+
+    /// Asks for a file's thumbnail as it was at `changed` (once each; after
+    /// what is waiting).
     pub fn want(&self, path: &Path, changed: Option<SystemTime>) {
         let key = (path.to_path_buf(), changed);
         if self.shared.done.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&key) {
@@ -357,6 +382,24 @@ impl Thumbnailer {
         self.shared.done.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
+    /// No workers: what is asked only waits (tests).
+    #[cfg(test)]
+    fn idle() -> Thumbnailer {
+        Thumbnailer {
+            shared: Arc::new(Shared {
+                queue: Mutex::new((VecDeque::new(), HashSet::new())),
+                ready: Condvar::new(),
+                done: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// What waits, in the order it will be taken (tests).
+    #[cfg(test)]
+    fn waiting(&self) -> Vec<PathBuf> {
+        self.shared.queue.lock().unwrap().0.iter().map(|k| k.0.clone()).collect()
+    }
+
     /// Asks not yet begun are dropped (another folder is shown).
     pub fn forget_waiting(&self) {
         let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -370,6 +413,24 @@ impl Thumbnailer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_asked_last_is_taken_in_its_order() {
+        let t = Thumbnailer::idle();
+        let k = |s: &str| (PathBuf::from(s), None);
+        t.ask(["a", "b", "c", "d"].map(k));
+        assert_eq!(t.waiting(), ["a", "b", "c", "d"].map(PathBuf::from));
+        // The view moved: c and d first now, a dropped, b last.
+        t.ask(["c", "d", "b"].map(k));
+        assert_eq!(t.waiting(), ["c", "d", "b"].map(PathBuf::from));
+        // One made already is not asked again; a repeat is asked once.
+        t.shared.done.lock().unwrap().insert(k("c"), None);
+        t.ask(["c", "e", "e", "d"].map(k));
+        assert_eq!(t.waiting(), ["e", "d"].map(PathBuf::from));
+        // `want` still adds after what waits.
+        t.want(Path::new("f"), None);
+        assert_eq!(t.waiting(), ["e", "d", "f"].map(PathBuf::from));
+    }
 
     #[test]
     fn a_files_uri_escapes_as_glib_does() {

@@ -76,7 +76,7 @@ impl Viewer {
     }
 
     /// Icons per row in the icon view, for Up and Down.
-    fn per_row(&self) -> isize {
+    pub(crate) fn per_row(&self) -> isize {
         let room = self.width - 160.0 - 24.0 - if self.pane { PANE_W + 8.0 } else { 0.0 };
         ((room + 6.0) / 106.0).floor().max(1.0) as isize
     }
