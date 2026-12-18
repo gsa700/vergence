@@ -4,9 +4,17 @@
 # helper (--fit) the first time and remembers: the first recording may be
 # the smaller while it asks, the next is whole. Without GStreamer's
 # encoders: skipped.
+
+# Until the recording has run a second: its encoder chosen (' by ') is not
+# yet a picture in the file, and one stopped at once (12 ms after the helper
+# was ready, under -j 8) saved no video at all.
 recorded() {
     j=0
-    while ! vctl record | grep -q ' by ' && vctl record | grep -q '^recording' && [ $j -lt 40 ]; do sleep 0.2; j=$((j + 1)); done
+    while vctl record | grep -q '^recording' && ! vctl record | grep -qE ' by .*, [1-9][0-9]*\.[0-9] s' \
+        && [ $j -lt 50 ]; do
+        sleep 0.2
+        j=$((j + 1))
+    done
 }
 stopped() {
     vctl record stop >/dev/null
@@ -37,7 +45,9 @@ scenario() {
     check "$(yes_if "echo '$out' | grep -q 'MEM-1 $want'")" "the next recording is $want, as the encoder takes ($fit)"
     recorded
     status=$(vctl record)
-    check "$(yes_if "echo '$status' | grep -q ' by '")" "and it records ($status)"
+    # Evaluated by yes_if as written: the status holds an apostrophe
+    # ("the server's thread") once it has run.
+    check "$(yes_if 'printf "%s\n" "$status" | grep -q " by "')" "and it records ($status)"
     stopped
     last=$(vctl record | sed -n 's/.*saved \(.*\) ([0-9.]* s.*/\1/p')
     if command -v gst-discoverer-1.0 >/dev/null && [ -n "$last" ]; then
