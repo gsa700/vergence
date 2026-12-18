@@ -9,6 +9,14 @@
 # (its own folder, ~/.cache/vergence-headless-wK), the longest first by the
 # last run's times; one at a time in ~/.cache/vergence-headless by default.
 #
+# VERGENCE_SUITE_SLOT=name (letters and digits): a run beside another on the
+# same machine, each from a checkout of its own (two changes tested at once).
+# Its sessions' folders, its results folder and the one thing a scenario
+# makes machine-wide (17's disk image) carry the name, so neither run meets
+# the other's. Two runs with the same name, or both with none, would stop
+# each other's sessions: the second is refused. To keep each run's timing its
+# own, give each its own processors (taskset -c 0-7 sh tools/... -j 8).
+#
 # Builds the server, the checker and the test pattern into target-check
 # (never the build a session runs), then runs each scenario
 # (tools/display-suite/NN-*.sh) in a headless session of its own: the
@@ -22,6 +30,25 @@ if [ "${1:-}" = "-j" ]; then
     shift 2
 fi
 case "$JOBS" in '' | *[!0-9]* | 0) echo "run.sh: -j takes a number" >&2; exit 2 ;; esac
+SLOT=${VERGENCE_SUITE_SLOT:-}
+case "$SLOT" in *[!A-Za-z0-9]*) echo "run.sh: VERGENCE_SUITE_SLOT takes letters and digits" >&2; exit 2 ;; esac
+export VERGENCE_SUITE_SLOT="$SLOT"
+# Where this run's sessions live: the worker folders are this with -wK.
+SESSIONS=$HOME/.cache/vergence-headless${SLOT:+-$SLOT}
+# One run at a time in these folders: each scenario begins by stopping the
+# session in its worker's folder, which would be the other run's. mkdir is the
+# claim; one left by a run that was killed is taken over.
+LOCK=$SESSIONS.suite
+if ! mkdir "$LOCK" 2>/dev/null; then
+    other=$(cat "$LOCK/pid" 2>/dev/null)
+    if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
+        echo "run.sh: another run (pid $other) has these sessions; give this one a name: VERGENCE_SUITE_SLOT=b" >&2
+        exit 2
+    fi
+fi
+echo $$ >"$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT
+trap 'exit 130' INT TERM
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 export ROOT
@@ -56,7 +83,7 @@ CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$R
 CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-web-extension --lib || exit 2
 PATTERN=$TARGET/examples/testpattern
 HARNESS=$TARGET/vergence-harness
-BASE=${XDG_CACHE_HOME:-$HOME/.cache}/vergence-lab/display-suite/$(date +%Y%m%d-%H%M%S)
+BASE=${XDG_CACHE_HOME:-$HOME/.cache}/vergence-lab/display-suite/$(date +%Y%m%d-%H%M%S)${SLOT:+-$SLOT}
 mkdir -p "$BASE"
 # Vergence Remote asks at the desk for a connection that did not come
 # through SSH; the suite's sessions have no desk, so they let local ones in
@@ -169,11 +196,11 @@ worker() { # worker <session folder>
 }
 
 if [ "$JOBS" -eq 1 ]; then
-    worker "${VERGENCE_HEADLESS_DIR:-$HOME/.cache/vergence-headless}"
+    worker "${VERGENCE_HEADLESS_DIR:-$SESSIONS}"
 else
     k=1
     while [ $k -le "$JOBS" ]; do
-        worker "$HOME/.cache/vergence-headless-w$k" &
+        worker "$SESSIONS-w$k" &
         k=$((k + 1))
     done
     wait
