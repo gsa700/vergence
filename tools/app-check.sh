@@ -38,6 +38,13 @@ if [ "${1:-}" = -j ]; then
     JOBS=${2:?usage: app-check.sh [-j N] [app...]}
     shift 2
 fi
+# VERGENCE_SUITE_SLOT=name (letters and digits), as in the display suite's
+# run.sh: a run beside another on the same machine, each from a checkout of
+# its own. Its sessions' folders and its log folder carry the name.
+SLOT=${VERGENCE_SUITE_SLOT:-}
+case "$SLOT" in *[!A-Za-z0-9]*) echo "app-check.sh: VERGENCE_SUITE_SLOT takes letters and digits" >&2; exit 2 ;; esac
+SESSIONS=$HOME/.cache/vergence-headless${SLOT:+-$SLOT}
+[ -n "$SLOT" ] && [ -z "${VERGENCE_HEADLESS_DIR:-}" ] && export VERGENCE_HEADLESS_DIR="$SESSIONS"
 APPS="vergence-term vergence-browser vergence-edit vergence-calc vergence-closeup vergence-reader vergence-disks
 vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-player"
 [ $# -gt 0 ] && APPS="$*"
@@ -46,7 +53,7 @@ if [ -z "${TARGET:-}" ]; then
     TARGET=$ROOT/target-check/release
     (cd "$ROOT" && CARGO_TARGET_DIR=target-check cargo build -q --release --workspace) || exit 1
 fi
-RUN=$HOME/.cache/vergence-lab/app-check/$(date +%Y%m%d-%H%M%S)
+RUN=$HOME/.cache/vergence-lab/app-check/$(date +%Y%m%d-%H%M%S)${SLOT:+-$SLOT}
 mkdir -p "$RUN"
 : > "$RUN/started"
 . "$ROOT/tools/display-suite/lib.sh"
@@ -305,8 +312,8 @@ else
     HOMES=
     k=1
     while [ $k -le "$JOBS" ]; do
-        HOMES="$HOMES $HOME/.cache/vergence-headless-c$k/home"
-        worker "$HOME/.cache/vergence-headless-c$k" &
+        HOMES="$HOMES $SESSIONS-c$k/home"
+        worker "$SESSIONS-c$k" &
         k=$((k + 1))
     done
     wait

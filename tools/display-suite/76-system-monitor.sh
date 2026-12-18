@@ -39,15 +39,20 @@ scenario() {
     # Ending a process of the person's own: one this test started (a copy
     # of sleep by a name of its own), found by searching, asked about,
     # ended; stopped by its pid afterwards whatever happened.
-    target=$OUT/hwtarget
+    # Its name is this run's own (hwtarget, or hwNAMEtarget in a run with
+    # VERGENCE_SUITE_SLOT, neither inside the other): the process list is the
+    # machine's, so a run of the suite beside this one shows here too, and
+    # the search must find this run's alone.
+    tname=hw${VERGENCE_SUITE_SLOT:-}target
+    target=$OUT/$tname
     cp "$(command -v sleep)" "$target"
     "$target" 600 &
     tpid=$!
     sleep 2.5
     n=$(vctl find "* > text field:Search processes" | head -1 | sed -E 's/.*#([0-9]+).*/\1/')
-    vctl act "$w" "$n" set hwtarget >/dev/null
+    vctl act "$w" "$n" set "$tname" >/dev/null
     sleep 2
-    press hwtarget
+    press "$tname"
     press "Quit process"
     check "$(yes_if "found '* > button:Cancel'")" "Quit asks first"
     picture "System Monitor" page-All-asking >/dev/null
@@ -61,11 +66,11 @@ scenario() {
     "$target" 600 &
     tpid=$!
     sleep 2.5
-    vctl act "$w" "$n" set hwtarget >/dev/null
+    vctl act "$w" "$n" set "$tname" >/dev/null
     sleep 2
     press "Process details"
     check "$(yes_if "! found '* > scroll area:Process details'")" "the pane closed before the right click"
-    at=$(vctl find "* > button:hwtarget" | head -1 | sed -E 's/.* at ([0-9-]+),([0-9-]+) ([0-9]+)x([0-9]+) .*/\1 \2 \3 \4/')
+    at=$(vctl find "* > button:$tname" | head -1 | sed -E 's/.* at ([0-9-]+),([0-9-]+) ([0-9]+)x([0-9]+) .*/\1 \2 \3 \4/')
     set -- $at
     vctl pointer $(( $1 + $3 / 3 )) $(( $2 + $4 / 2 )) >/dev/null; sleep 0.3
     vctl press right >/dev/null; vctl release right >/dev/null; sleep 1.2
