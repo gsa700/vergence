@@ -41,6 +41,7 @@
 /// The bar, in its own crate since bar milestone 1 so the server draws the same one.
 pub use vergence_bar as bar;
 pub mod barrow;
+mod framelog;
 pub mod keyboard;
 mod native;
 mod seen;
