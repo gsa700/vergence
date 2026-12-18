@@ -495,10 +495,11 @@ Still open within phase 2: drag and drop with Wayland and X11 programs; docks on
 
 **What comes next**, in order:
 
-1. **Vergence Remote**, the rest of it: an application to use a Vergence machine from another as if sitting at it, a KVM for use rather than hardware, over SSH: the host's screen drawn at the viewer's size, input, the clipboard, files, the login screen, the person at the desk shown who is watching. The viewing, input and the desk's consent are built; the clipboard and files are next. The Vergence viewer first, then the Mac through a portable build of the toolkit.
-2. **The Vergence system**: Vergence tried live from a USB stick, and an installer of its own (an encrypted root by default), which also decides what a base install holds.
-3. **Passwords**: a password store of the desktop's own, for its apps and the person.
-4. The rest of Disks (health, erasing a stick, writing an image) and of AlbumWall (the mini player, the equalizer); mail on the web component.
+1. **Navigate basics**: history under the Back button, and Bookmarks and History refined.
+2. **Vergence Remote**, the rest of it: an application to use a Vergence machine from another as if sitting at it, a KVM for use rather than hardware, over SSH: the host's screen drawn at the viewer's size, input, the clipboard, files, the login screen, the person at the desk shown who is watching. The viewing, input and the desk's consent are built; the clipboard and files are next. The Vergence viewer first, then the Mac through a portable build of the toolkit.
+3. **The Vergence system**: Vergence tried live from a USB stick, and an installer of its own (an encrypted root by default), which also decides what a base install holds.
+4. **Passwords**: a password store of the desktop's own, for its apps and the person.
+5. The rest of Disks (health, erasing a stick, writing an image) and of AlbumWall (the mini player, the equalizer); mail on the web component.
 
 Done from the earlier list: AlbumWall's second milestone (the music server, lyrics, the media keys and Now Playing for the whole desktop) and the web component (WebKit as a part any app can embed, with Navigate on it), both in 0.5.0.
 
