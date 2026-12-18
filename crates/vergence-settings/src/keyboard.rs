@@ -31,21 +31,6 @@ fn chosen(list: &[(&str, &str)], kept: &str) -> usize {
     list.iter().position(|(_, k)| *k == kept).unwrap_or(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{CAPS_LOCK, COMPOSE, chosen};
-
-    #[test]
-    fn a_choice_is_found_by_what_is_kept() {
-        assert_eq!(chosen(&CAPS_LOCK, "ctrl"), 2);
-        assert_eq!(chosen(&CAPS_LOCK, ""), 0, "nothing kept: Caps Lock as it is");
-        assert_eq!(chosen(&COMPOSE, "right-alt"), 1);
-        assert_eq!(chosen(&COMPOSE, "something else"), 0);
-        // The first of each is the keyboard as it comes.
-        assert_eq!((CAPS_LOCK[0].1, COMPOSE[0].1), ("caps", "none"));
-    }
-}
-
 pub(crate) fn keyboard_int(d: &toml::Table, k: &str, default: i64) -> i64 {
     d.get("keyboard").and_then(|a| a.get(k)).and_then(|v| v.as_integer()).unwrap_or(default)
 }
@@ -184,5 +169,20 @@ impl App {
             }),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CAPS_LOCK, COMPOSE, chosen};
+
+    #[test]
+    fn a_choice_is_found_by_what_is_kept() {
+        assert_eq!(chosen(&CAPS_LOCK, "ctrl"), 2);
+        assert_eq!(chosen(&CAPS_LOCK, ""), 0, "nothing kept: Caps Lock as it is");
+        assert_eq!(chosen(&COMPOSE, "right-alt"), 1);
+        assert_eq!(chosen(&COMPOSE, "something else"), 0);
+        // The first of each is the keyboard as it comes.
+        assert_eq!((CAPS_LOCK[0].1, COMPOSE[0].1), ("caps", "none"));
     }
 }
