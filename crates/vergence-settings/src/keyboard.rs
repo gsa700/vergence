@@ -31,6 +31,40 @@ fn chosen(list: &[(&str, &str)], kept: &str) -> usize {
     list.iter().position(|(_, k)| *k == kept).unwrap_or(0)
 }
 
+/// The sequences as tiles: the character large, its keys under it; a click copies it.
+fn compose_grid(list: Vec<compose::Sequence>, key: Option<String>) -> Element<Message> {
+    const CELL: f32 = 92.0;
+    const GAP: f32 = 6.0;
+    let count = list.len();
+    vergence_widgets::grid(
+        count,
+        |w| {
+            let columns = (((w + GAP) / (CELL + GAP)).floor() as usize).max(1);
+            (columns, (w - GAP * (columns as f32 - 1.0)) / columns as f32, 64.0)
+        },
+        GAP,
+        GAP,
+        move |i, width| {
+            let s = &list[i];
+            let keys = s.keys.join("  ");
+            let said = match &key {
+                Some(k) => format!("{}: {k}, then {}", s.text, s.keys.join(" ")),
+                None => format!("{}: Compose, then {}", s.text, s.keys.join(" ")),
+            };
+            button(
+                column(vec![label(s.text.clone()).size(22.0), label(keys).size(11.0).dim()])
+                    .spacing(2.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+            )
+            .on_press(Message::ComposeCopy(s.text.clone()))
+            .name(&said)
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(64.0))
+        },
+    )
+}
+
 pub(crate) fn keyboard_int(d: &toml::Table, k: &str, default: i64) -> i64 {
     d.get("keyboard").and_then(|a| a.get(k)).and_then(|v| v.as_integer()).unwrap_or(default)
 }
@@ -89,9 +123,16 @@ impl App {
             setting(
                 "Compose key",
                 "Pressed, then two keys, it types a letter the keyboard has no key for: e then ' for é, - then - then - for —.",
-                choice(names(&COMPOSE), Some(chosen(&COMPOSE, &keyboard_text(d, "compose"))), Message::Compose)
-                    .width(Length::Fixed(180.0))
-                    .name("Compose key"),
+                row(vec![
+                    button(label("Show Sequences\u{2026}"))
+                        .on_press(Message::Go(Page::ComposeSequences))
+                        .name("Show Compose sequences"),
+                    choice(names(&COMPOSE), Some(chosen(&COMPOSE, &keyboard_text(d, "compose"))), Message::Compose)
+                        .width(Length::Fixed(180.0))
+                        .name("Compose key"),
+                ])
+                .spacing(8.0)
+                .align(Align::Center),
             ),
             setting(
                 "Swap Ctrl and Alt",
@@ -127,6 +168,71 @@ impl App {
         )
     }
 
+    /// The Compose key's sequences (Keyboard > Show Sequences…): each as it
+    /// is typed with the key chosen, by group, the common ones until a search
+    /// reaches the rest; a click copies the character.
+    pub(crate) fn compose_page(&self) -> Element<Message> {
+        let key = COMPOSE
+            .iter()
+            .find(|(_, k)| *k == keyboard_text(&self.desktop, "compose"))
+            .filter(|(_, k)| *k != "none")
+            .map(|(n, _)| n.to_string());
+        let back = row(vec![
+            button(label("\u{2039} Keyboard").size(12.0))
+                .padding(Padding::hv(4.0, 12.0))
+                .on_press(Message::Go(Page::Keyboard))
+                .name("Back to Keyboard"),
+            space().width(Length::FILL),
+        ])
+        .width(Length::FILL);
+        let how = match &key {
+            Some(k) => format!("Press {k}, let go, then the keys shown: the character is typed. Click one to copy it."),
+            None => "Choose a Compose key on the Keyboard page to type these. Click one to copy it.".to_string(),
+        };
+        let all = self.compose.clone().unwrap_or_default();
+        let mut items = vec![
+            back,
+            label(how).wrap().width(Length::FILL),
+            field(&self.compose_search, Message::ComposeSearch)
+                .placeholder("Search: a name (euro, acute), the keys (o c), or the character")
+                .width(Length::FILL)
+                .name("Search Compose sequences"),
+        ];
+        if let Some(t) = &self.compose_copied {
+            items.push(label(format!("Copied {t} to the clipboard.")).dim());
+        }
+        if all.is_empty() {
+            items.push(
+                label("This computer has no compose table for its language, so the Compose key types nothing here.")
+                    .wrap()
+                    .dim(),
+            );
+        }
+        let searching = !self.compose_search.trim().is_empty();
+        let mut found = 0;
+        for group in compose::Group::ALL {
+            let list: Vec<compose::Sequence> = all
+                .iter()
+                .filter(|s| compose::group_of(&s.text) == group)
+                .filter(|s| if searching { compose::matches(s, &self.compose_search) } else { compose::common(s) })
+                .cloned()
+                .collect();
+            if list.is_empty() {
+                continue;
+            }
+            found += list.len();
+            items.push(self.group(Some(group.title()), vec![compose_grid(list, key.clone())]));
+        }
+        if searching && found == 0 && !all.is_empty() {
+            items.push(label("No sequence matches.").dim());
+        }
+        self.page_layout(
+            "Compose sequences",
+            "Letters and signs the keyboard has no key for, from this computer's compose table.",
+            items,
+        )
+    }
+
     /// This page's messages, as main.rs's handle routes them here.
     pub(crate) fn keyboard_message(&mut self, m: Message) {
         match m {
@@ -146,6 +252,11 @@ impl App {
                 });
             }
             Message::KeyTest(t) => self.key_test = t,
+            Message::ComposeSearch(q) => {
+                self.compose_search = q;
+                self.compose_copied = None;
+            }
+            Message::ComposeCopy(text) => self.compose_copied = Some(text),
             Message::CapsLock(i) => {
                 let kept = CAPS_LOCK.get(i).map_or("caps", |(_, k)| k);
                 self.save_keyboard(|t| {

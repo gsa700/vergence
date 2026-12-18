@@ -32,6 +32,7 @@
 
 mod battery;
 mod bluetooth;
+mod compose;
 mod datetime;
 mod disp;
 mod lockscreen;
@@ -170,6 +171,8 @@ enum Page {
     Shell,
     LicenseText,
     Notices,
+    /// Keyboard's sub-page: the Compose key's sequences (keyboard.rs, compose.rs).
+    ComposeSequences,
 }
 
 #[derive(Debug, Clone)]
@@ -297,6 +300,10 @@ enum Message {
     RepeatRate(f32),
     RepeatDone,
     KeyTest(String),
+    /// The Compose sequences sheet: its search, and a character copied
+    /// (to the clipboard in update, which has the window).
+    ComposeSearch(String),
+    ComposeCopy(String),
     /// The special keys (desktop.toml [keyboard]; the server rebuilds the
     /// keymap): what Caps Lock does and which key composes, by index into
     /// their lists; the swaps; Num Lock on at the start of a session.
@@ -518,6 +525,11 @@ struct App {
     tint_pct: f32,
     repeat_rate: f32,
     key_test: String,
+    /// The Compose key's sequences, read when their sheet first opens; its
+    /// search; the character last copied from it.
+    compose: Option<std::rc::Rc<Vec<compose::Sequence>>>,
+    compose_search: String,
+    compose_copied: Option<String>,
     /// The mouse and touchpad sliders while they move, by (table, key).
     sliding: HashMap<(&'static str, &'static str), f32>,
     /// The double-click test: the last press, and how many double-clicks.
@@ -650,6 +662,9 @@ impl App {
             tint_pct: 0.0,
             repeat_rate: 0.0,
             key_test: String::new(),
+            compose: None,
+            compose_search: String::new(),
+            compose_copied: None,
             sliding: HashMap::new(),
             click_test: (None, 0),
             dock_gap: 0.0,
@@ -902,6 +917,10 @@ impl App {
         if p == Page::Sound {
             self.sound_read();
         }
+        // The Compose sequences, read the first time their sheet opens.
+        if p == Page::ComposeSequences && self.compose.is_none() {
+            self.compose = Some(std::rc::Rc::new(compose::load()));
+        }
         if matches!(p, Page::WiFi | Page::Network) {
             self.wifi_read();
         }
@@ -1094,6 +1113,8 @@ impl App {
             | Message::RepeatRate(..)
             | Message::RepeatDone
             | Message::KeyTest(..)
+            | Message::ComposeSearch(..)
+            | Message::ComposeCopy(..)
             | Message::CapsLock(..)
             | Message::Compose(..)
             | Message::SwapCtrlAlt(..)
@@ -1173,7 +1194,7 @@ impl Program for App {
             Page::Theme => "Theme and fonts".into(),
             Page::Windows => "Windows".into(),
             Page::Dock => "Dock".into(),
-            Page::Keyboard => "Keyboard".into(),
+            Page::Keyboard | Page::ComposeSequences => "Keyboard".into(),
             Page::WiFi => "Wi-Fi".into(),
             Page::Network => "Network".into(),
             Page::Bluetooth => "Bluetooth".into(),
@@ -1261,6 +1282,7 @@ impl Program for App {
             Page::Windows => self.windows(),
             Page::Dock => self.dock(),
             Page::Keyboard => self.keyboard(),
+            Page::ComposeSequences => self.compose_page(),
             Page::WiFi => self.wifi_page(),
             Page::Network => self.network_page(),
             Page::Bluetooth => self.bluetooth_page(),
@@ -1364,6 +1386,9 @@ impl Program for App {
         if matches!(m, Message::CopySummary) {
             window.copy(&self.summary_text());
             self.about_copied = true;
+        }
+        if let Message::ComposeCopy(text) = &m {
+            window.copy(text);
         }
         self.handle(m);
         // A new mode: ask, and go back by itself unless kept.

@@ -154,6 +154,7 @@ impl App {
     pub(crate) fn sidebar(&self) -> Element<Message> {
         let selected_page = |p: Page| match p {
             Page::About => matches!(self.page, Page::About | Page::LicenseText | Page::Notices),
+            Page::Keyboard => matches!(self.page, Page::Keyboard | Page::ComposeSequences),
             Page::Wallpaper(_) => matches!(self.page, Page::Wallpaper(_)),
             p => self.page == p,
         };
