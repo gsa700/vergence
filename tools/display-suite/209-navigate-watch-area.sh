@@ -80,9 +80,6 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl act "$(w)" "$(node 'button "Watch" at')" press >/dev/null
     check "$(yes_if 'has "Watching .*249[.]00.*when it changes"')" "Watch: a note says the price is watched"
     check "$(yes_if 'gone "Area to watch"')" "and the picker is gone"
-    watches=$home/.local/share/vergence/web/watches
-    i=0; while ! grep -q '#price' "$watches" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-    check "$(yes_if "grep -q '#price' '$watches'")" "kept by the path to the price"
 
     pick
     check "$(yes_if 'has "drawing \"Area to watch\""')" "the picker again"
@@ -91,5 +88,11 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     vctl focus "$(w)" >/dev/null; sleep 0.3
     vctl key Escape >/dev/null
     check "$(yes_if 'gone "Area to watch"')" "Escape: the picker closed"
+    # The service writes its watches at most once a minute (and as it quits,
+    # which a site just left can put off): the file holds the watch by the
+    # price's own path, not the band around it.
+    watches=$home/.local/share/vergence/web/watches
+    i=0; while ! grep -q '#price' "$watches" 2>/dev/null && [ $i -lt 400 ]; do sleep 0.2; i=$((i + 1)); done
+    check "$(yes_if "grep -q '#price' '$watches'")" "kept by the path to the price"
     kill $srv 2>/dev/null
 }
