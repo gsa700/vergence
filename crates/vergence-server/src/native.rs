@@ -77,7 +77,11 @@ use vergence_protocol::{
 };
 
 use crate::wake::InsertMarked;
-use crate::{Server, shortcuts::command_for_key, win::Win};
+use crate::{
+    Server,
+    shortcuts::{command_for_key, is_quit},
+    win::Win,
+};
 use vergence_seat::keyboard::Mods;
 
 /// Most windows one client may have open.
@@ -2520,6 +2524,8 @@ impl Server {
     /// of the window's regions has its keyboard (a browser's page), a key that
     /// is one of the window's own commands (Ctrl+T: New tab) goes to the window
     /// as that command, its release swallowed too; the rest go to the region.
+    /// Quit's keys (Ctrl+Q) are the desktop's in every native app, as the
+    /// line in its menu is; not while the window has every key (its capture).
     pub fn native_key(
         &mut self,
         w: &Win,
@@ -2533,6 +2539,14 @@ impl Server {
         let Win::Native(host) = w else { return };
         let n = host.key_target();
         let key = xkb_code.saturating_sub(8);
+        if pressed && !self.input.seat.keys_captured() && is_quit(host.commands().1, sym, mods) {
+            host.state.lock().unwrap().swallowed.insert(key);
+            self.quit_app(w);
+            return;
+        }
+        if !pressed && host.state.lock().unwrap().swallowed.remove(&key) {
+            return;
+        }
         if !Arc::ptr_eq(&n, host) {
             if pressed {
                 let (commands, terminal) = host.commands();

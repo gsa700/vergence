@@ -998,6 +998,18 @@ impl Server {
 
     /// Carry out what was chosen; the menu closes first, except for the Text
     /// size row's buttons, which may be pressed again and again.
+    /// Quit, as the app menu's last line and its keys (Ctrl+Q) do it: every
+    /// window of the app that `w` is one of, asked politely as its close
+    /// button asks, so unsaved work is asked about.
+    pub fn quit_app(&mut self, w: &Win) {
+        let items = self.shelf_items();
+        let theirs =
+            items.into_iter().find(|(_, ws)| ws.contains(w)).map(|(_, ws)| ws).unwrap_or_else(|| vec![w.clone()]);
+        for t in theirs {
+            self.close_window(&t);
+        }
+    }
+
     fn app_menu_do(&mut self, action: Action) {
         if let (Action::Command(id), Some(o)) = (action, self.app_menu.open.as_ref())
             && o.model.commands.iter().any(|c| {
@@ -1059,18 +1071,7 @@ impl Server {
                     tracing::warn!("app menu: vergence-settings --app {id}: {e}");
                 }
             }
-            Action::Quit => {
-                // Every window of the app, asked politely as its close button asks.
-                let items = self.shelf_items();
-                let theirs = items
-                    .into_iter()
-                    .find(|(_, ws)| ws.contains(&w))
-                    .map(|(_, ws)| ws)
-                    .unwrap_or_else(|| vec![w.clone()]);
-                for t in theirs {
-                    self.close_window(&t);
-                }
-            }
+            Action::Quit => self.quit_app(&w),
             Action::Window(a) => {
                 let act = match a {
                     WindowAct::Snap(z) => crate::menu::LayoutAct::Snap(z),

@@ -267,6 +267,12 @@ impl Seat {
         }
     }
 
+    /// Whether the window with the keyboard has every key (its capture): the
+    /// desktop's own keys for a window are then the far machine's too.
+    pub fn keys_captured(&self) -> bool {
+        self.keyboard.captured.is_some() && self.keyboard.captured == self.keyboard.focus
+    }
+
     /// The window whose capture Ctrl+Alt ended at the last key, once.
     pub fn take_capture_released(&mut self) -> Option<WinId> {
         self.keyboard.released.take()
