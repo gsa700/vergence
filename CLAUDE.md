@@ -42,7 +42,9 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
   scenario's waits too short: fix the scenario, never back off. A scenario
   sets up what it needs (hints, ~/.zshrc, prefs) instead of counting on one
   run before it: the order changes run to run. `tools/app-check.sh -j N`
-  likewise (folders -cK). Logs and shots go to
+  likewise (folders -cK). Two runs at once on one machine, each from a
+  checkout of its own: give one `VERGENCE_SUITE_SLOT=name` (its folders
+  carry the name; a second run without one is refused). Logs and shots go to
   `~/.cache/vergence-lab/display-suite/`: look at the shots.
 - **The display check** (`tools/lab/display-check.sh`) changes a live
   screen's scale for minutes: never on a screen someone is working at

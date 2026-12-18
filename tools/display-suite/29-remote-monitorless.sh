@@ -3,9 +3,11 @@
 # running on the server side, as ssh does, but with the Vergence desktop),
 # at the viewer's size and scale; it stays when the viewer goes,
 # and the next viewer finds it. Its own throwaway HOME and runtime folder:
-# never the session on the monitors, nor the suite's headless one.
+# never the session on the monitors, nor the suite's headless one. Both in
+# this worker's folder: in one place for the whole machine, a second run of
+# the suite beside this one would stop this session and delete its folder.
 scenario() {
-    base=$HOME/.cache/vergence-monitorless-test
+    base=$HEADLESS/monitorless-test
     mrun=$base/run
     mhome=$base/home
     # Only the session this test started, by its process group (its
