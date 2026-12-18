@@ -238,6 +238,9 @@ pub trait Program {
 
     /// Its app menu's commands (app settings milestone 1): whether it is a
     /// terminal, and the commands. Asked after each frame; sent when changed.
+    /// A command's keys work by being listed here: a key no control used
+    /// that matches one arrives at `command`, so a program checks no keys
+    /// for its commands itself.
     fn commands(&self) -> Option<(bool, Vec<vergence_ui::AppCommand>)> {
         None
     }
@@ -460,6 +463,15 @@ const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 const TOOLKIT_TIMER: u64 = 1 << 63;
 
 impl<P: Program> Host<P> {
+    /// The window's command a key press is, by the keys its menu shows
+    /// (Cut, Copy and the like too: no control took the key).
+    fn command_key(&self, input: &Input) -> Option<u32> {
+        let Input::Key { sym, pressed: true, composing: false, modifiers: m, .. } = input else { return None };
+        let (terminal, commands) = self.program.commands()?;
+        let mods = vergence_protocol::commands::KeyMods { ctrl: m.ctrl, alt: m.alt, shift: m.shift, logo: m.logo };
+        vergence_protocol::commands::command_for_key(&commands, terminal, *sym, mods, true)
+    }
+
     fn changed(&mut self, window: &mut Window) {
         self.stale = true;
         window.redraw();
@@ -793,8 +805,15 @@ impl<P: Program> vergence_ui::App for Host<P> {
         let r = self.ui.input(input);
         let used = r.used;
         self.respond(r, window);
-        if !used && self.program.input(input, window) {
-            self.changed(window);
+        if !used {
+            // A key no control used that is one of the window's commands
+            // arrives as that command, as its menu line would.
+            if let Some(id) = self.command_key(input) {
+                self.program.command(id, window);
+                self.changed(window);
+            } else if self.program.input(input, window) {
+                self.changed(window);
+            }
         }
         if self.program.saw_changed() {
             self.changed(window);
