@@ -19,12 +19,27 @@ scenario() {
     # can be lost, so wait for it, and press again if the sheet is not up.
     i=0; while ! grep -aq 'keyboard: options "compose:ralt"' "$HEADLESS/server.log" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     sleep 0.3
+    # Each press's answer is kept: when the sheet does not come (seen now and
+    # then in a full run, never alone), the log says whether the press
+    # reached the button, whether Settings still answers, and what it shows.
+    said=""
     for _ in 1 2; do
-        vctl act "$w" "$(node 'button "Show Compose sequences"')" press >/dev/null
+        n=$(node 'button "Show Compose sequences"')
+        a=$(vctl act "$w" "$n" press); sleep 0.3
+        said="$said [node $n: $(vctl acted "$(echo "$a" | sed -nE 's/^act ([0-9]+):.*/\1/p')" 2>&1 | head -1)]"
         i=0; while ! tree | grep -q "Press Right Alt, let go" && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
         tree | grep -q "Press Right Alt, let go" && break
     done
-    check "$(yes_if 'has "Press Right Alt, let go"')" "the sheet says how, with the key chosen"
+    if ! has "Press Right Alt, let go"; then
+        echo "  the presses:$said"
+        echo "  Settings: $(vctl running 2>&1 | grep -a settings | tr '\t' ' ')"
+        echo "  windows: $(vctl windows | grep -a native | cut -c1-70 | tr '\n' '|')"
+        echo "  it shows:"; tree | grep -aE 'button|field|label' | head -12 | cut -c1-150
+        shot MEM-1 compose-sheet-missing >/dev/null
+        check 0 "the sheet says how, with the key chosen"
+        return
+    fi
+    check 1 "the sheet says how, with the key chosen"
     shot MEM-1 compose-sheet >/dev/null
     # The sheet lays out only the rows near the view, and © is far down
     # under Symbols: a search by its keys brings it up.
