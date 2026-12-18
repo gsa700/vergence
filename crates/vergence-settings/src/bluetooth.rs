@@ -283,7 +283,7 @@ impl App {
             .state
             .mine()
             .map(|d| {
-                let action: Element<Message> = match doing(d) {
+                let mut action: Element<Message> = match doing(d) {
                     Some(words) => label(words).dim(),
                     None => row(vec![
                         if d.connected {
@@ -300,6 +300,11 @@ impl App {
                     .spacing(8.0)
                     .align(Align::Center),
                 };
+                // The charge drawn as the Battery page draws the machine's; the words keep the
+                // number for the meaning tree. BlueZ says nothing of a device charging: no bolt.
+                if let Some(pct) = gauge_of(d) {
+                    action = row(vec![battery_mark(pct, false), action]).spacing(8.0).align(Align::Center);
+                }
                 setting(&d.name, &device_words(d, b.state.can_use(d)), action)
             })
             .collect();
@@ -368,6 +373,12 @@ pub fn device_words(d: &Device, can_use: bool) -> String {
     }
     w.push('.');
     w
+}
+
+/// The charge to draw beside a paired device: only while it is connected, as BlueZ
+/// reports a level then alone, and an old level drawn would read as now.
+fn gauge_of(d: &Device) -> Option<u8> {
+    d.battery.filter(|_| d.connected).map(|p| p.min(100))
 }
 
 fn doing_words(op: Op) -> &'static str {
@@ -501,6 +512,17 @@ mod tests {
         assert!(device_words(&d, false).starts_with("Speaker. Not connected: this computer's sound service"));
         d.connected = true;
         assert_eq!(device_words(&d, false), "Speaker. Connected.");
+    }
+
+    #[test]
+    fn a_devices_gauge_only_while_connected() {
+        let mut d = Device { kind: Kind::Mouse, connected: true, battery: Some(55), ..Default::default() };
+        assert_eq!(gauge_of(&d), Some(55));
+        d.connected = false;
+        assert_eq!(gauge_of(&d), None, "a level kept from before would read as now");
+        d.connected = true;
+        d.battery = None;
+        assert_eq!(gauge_of(&d), None, "no level reported: nothing drawn");
     }
 
     #[test]

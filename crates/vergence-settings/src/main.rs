@@ -83,7 +83,7 @@ use dock::read_applets;
 use energy::energy_cmd;
 use icons::{Icon, chevron, icon_mark};
 use keyboard::{REPEAT_DELAY, REPEAT_RATE, keyboard_int};
-use look::{percent, setting, short_name};
+use look::{battery_mark, percent, setting, short_name};
 use screens::ArrangeDrag;
 use wallpaper::Browser;
 
