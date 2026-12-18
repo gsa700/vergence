@@ -61,19 +61,21 @@ s.serve_forever()" > "$OUT/http.log" 2>&1 &
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $srv 2>/dev/null; return; }
 
     # Over a budget of 300 MB: four pages are 460; two must go to be under
-    # 90% of it, the typed one kept.
-    vctl spawn "sh -c 'echo \$\$ > $OUT/nav.pid; exec env VERGENCE_TAB_UNLOAD_SECS=3 VERGENCE_WEB_BUDGET_MB=300 VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser $base/hist.html $base/typed.html $base/other.html $base/front.html'" >/dev/null
-    check "$(yes_if 'titled "Front — Navigate"')" "four tabs, the last in front ($(nav_title))"
-    sleep 1
-    check "$(yes_if '[ "$(loads long.html)" = 1 ] && [ "$(loads typed.html)" = 1 ] && [ "$(loads other.html)" = 1 ]')" "each page loaded once (the first on to its second)"
-    # The first tab seen (a page nobody has seen has no picture to keep),
-    # then the front one again: the first is now the last used of those in
-    # back.
-    key ctrl+Tab
-    check "$(yes_if 'titled "Long 3000 — Navigate"')" "the first tab seen, on its second page, scrolled ($(nav_title))"
-    sleep 1
-    key ctrl+shift+Tab
-    check "$(yes_if 'titled "Front — Navigate"')" "the front one again ($(nav_title))"
+    # 90% of it, the typed one kept. Each page is opened in front, one at a
+    # time (the later ones handed over by another start, each a new tab at
+    # the end, in front), so every tab has been seen: a tab never seen would
+    # go at the first look, before its page had even loaded (under load, the
+    # typed page asked before its script had typed), and the order they go
+    # in would be the race's. Seen, a tab in back is kept for
+    # VERGENCE_TAB_UNLOAD_SECS, then they go used longest ago first.
+    vctl spawn "sh -c 'echo \$\$ > $OUT/nav.pid; exec env VERGENCE_TAB_UNLOAD_SECS=3 VERGENCE_WEB_BUDGET_MB=300 VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser $base/hist.html'" >/dev/null
+    check "$(yes_if 'titled "Long 3000 — Navigate"')" "the first tab, on its second page, scrolled ($(nav_title))"
+    for p in typed:Typed other:Other front:Front; do
+        vctl spawn "env VERGENCE_WEB_LINGER=2 $TARGET/vergence-browser $base/${p%%:*}.html" >/dev/null
+        titled "${p#*:} — Navigate" || break
+    done
+    check "$(yes_if 'titled "Front — Navigate"')" "four tabs, each seen, the last in front ($(nav_title))"
+    check "$(yes_if '[ "$(loads hist.html)" = 1 ] && [ "$(loads long.html)" = 1 ] && [ "$(loads typed.html)" = 1 ] && [ "$(loads other.html)" = 1 ]')" "each page loaded once (the first on to its second)"
     # Past the wait, and a few looks after it.
     sleep 8
     check "$(yes_if 'grep -q "long.html" "$home/.local/state/vergence/navigate-tabs"')" "the tabs still kept with their addresses"
