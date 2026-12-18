@@ -1394,6 +1394,13 @@ impl<'a> Native<'a> {
         };
         let id = w.id;
         let scene = w.app.get().scene(&frame, &mut self.fonts);
+        // With VERGENCE_FRAME_LOG: the picture summed up, with whether it
+        // answers input or moves (said to the server just below), for the
+        // suite's pre-echo checks (framelog.rs).
+        if crate::framelog::on() {
+            let w = &self.windows[i];
+            crate::framelog::log(id, frame.number, w.moving, w.owed.is_some(), &scene);
+        }
         let background = self.windows[i].app.get().background();
         let (pw, ph) = pixel_size(&scene, frame.scale).map_err(other)?;
         // The server draws the scene (bus v30; the server and the apps always
