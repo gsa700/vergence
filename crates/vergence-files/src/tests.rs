@@ -309,3 +309,17 @@ fn thumbnails_on_screen_come_first_then_the_nearest() {
     assert_eq!(thumb_order(&[], 0, 0, Some((0.0, 0.0, 0.0))), Vec::<usize>::new());
     assert_eq!(thumb_order(&[0], 1, 4, Some((10.0, 0.0, 100.0))), [0]);
 }
+
+/// Up and Down in the icon view move by the icons a row holds, from the
+/// folder's own width (a 160 pt sidebar was assumed: 8 to a row where 6 fit).
+#[test]
+fn icons_to_a_row_from_the_folder_s_width() {
+    use crate::keys::icons_per_row;
+    // 6 cells (6 x 100 + 5 x 6 = 630) and the padding (12) fit 642.
+    assert_eq!(icons_per_row(642.0), 6);
+    assert_eq!(icons_per_row(641.0), 5);
+    assert_eq!(icons_per_row(748.0), 7);
+    // Never none, however narrow.
+    assert_eq!(icons_per_row(50.0), 1);
+    assert_eq!(icons_per_row(0.0), 1);
+}

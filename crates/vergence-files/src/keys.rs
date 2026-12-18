@@ -9,6 +9,13 @@ use vergence_widgets::{Input, Window};
 
 use crate::{PANE_W, ViewKind, Viewer, cmd};
 
+/// How many icons fit a row of the icon view in a folder scroll `width`
+/// points wide: cells 100 wide, 6 apart, in a panel padded 6 on each side
+/// (files::icons, view.rs's folder_view).
+pub(crate) fn icons_per_row(width: f32) -> isize {
+    ((width - 2.0 * 6.0 + 6.0) / 106.0).floor().max(1.0) as isize
+}
+
 impl Viewer {
     pub(crate) fn cursor_entry(&self) -> Option<Entry> {
         let t = self.front_tab()?;
@@ -75,10 +82,20 @@ impl Viewer {
         t.turn += 1;
     }
 
-    /// Icons per row in the icon view, for Up and Down.
+    /// Icons per row in the icon view, for Up and Down (and which thumbnails
+    /// are on screen): from the folder's own width as the toolkit laid it out
+    /// (Program::scroll_span); before the first layout, from the window's,
+    /// less the sidebar (its own width, which the person may pull) and the
+    /// preview pane.
     pub(crate) fn per_row(&self) -> isize {
-        let room = self.width - 160.0 - 24.0 - if self.pane { PANE_W + 8.0 } else { 0.0 };
-        ((room + 6.0) / 106.0).floor().max(1.0) as isize
+        let folder = match self.folder_span {
+            Some(s) if s.across > 0.0 => s.across,
+            _ => {
+                let side = if self.trash_window { 0.0 } else { self.side_w + vergence_widgets::divider::THICKNESS };
+                self.width - side - 24.0 - if self.pane && !self.trash_window { PANE_W + 8.0 } else { 0.0 }
+            }
+        };
+        icons_per_row(folder)
     }
 
     /// This item alone chosen, the arrows starting from it.

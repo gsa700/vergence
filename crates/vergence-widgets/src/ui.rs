@@ -426,6 +426,18 @@ impl<M> Default for Ui<M> {
 
 /// A scrolling place's length along its way: its height, or its width when
 /// it moves side to side.
+/// A scrolling place's size, in points: all it holds along its way
+/// (`content`), what shows of that (`view`), and the room its content has
+/// the other way (`across`: a list's width, less the scroll bar's gutter
+/// when the bar shows, as the content was laid out). Told to a program by
+/// name (Program::scroll_span).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrollSpan {
+    pub content: f32,
+    pub view: f32,
+    pub across: f32,
+}
+
 fn extent(r: &Rect, across: bool) -> f32 {
     if across { r.w } else { r.h }
 }
@@ -1172,13 +1184,19 @@ impl<M: Clone> Ui<M> {
             .collect()
     }
 
-    /// Each named scrolling place's size: all it holds, and what shows of it,
-    /// in points along its way.
-    pub fn scroll_spans(&self) -> Vec<(String, f32, f32)> {
+    /// Each named scrolling place's size ([`ScrollSpan`]).
+    pub fn scroll_spans(&self) -> Vec<(String, ScrollSpan)> {
         self.nodes
             .iter()
-            .filter_map(|n| match n.what {
-                What::Scroll { content, across } => Some((n.name.clone()?, content, extent(&n.rect, across))),
+            .enumerate()
+            .filter_map(|(i, n)| match n.what {
+                What::Scroll { content, across } => {
+                    // The child's own width: the scroll's less the bar's gutter
+                    // when the bar shows (layout.rs, SCROLL_GUTTER).
+                    let child = self.nodes[i + 1..].iter().find(|c| c.parent == Some(i)).map_or(n.rect, |c| c.rect);
+                    let room = extent(&child, !across).min(extent(&n.rect, !across));
+                    Some((n.name.clone()?, ScrollSpan { content, view: extent(&n.rect, across), across: room }))
+                }
                 _ => None,
             })
             .collect()
