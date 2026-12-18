@@ -1327,6 +1327,12 @@ impl<M: Clone> Ui<M> {
         self.nodes.iter().map(|n| n.id).collect()
     }
 
+    /// Every scroll bar's thumb, where it is drawn now (tests).
+    #[cfg(test)]
+    pub(crate) fn thumbs(&self) -> Vec<Rect> {
+        (0..self.nodes.len()).filter_map(|i| self.thumb(i)).collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn scroll_offset(&self) -> f32 {
         self.scrolls.values().map(|s| s.offset).sum()
