@@ -260,35 +260,6 @@ impl App {
     }
 }
 
-/// A battery drawn, filled to its charge in green, amber below 20%, red
-/// below 10%, with a bolt while charging.
-fn battery_mark<M: 'static>(pct: u8, charging: bool) -> Element<M> {
-    drawing(move |scene: &mut Scene, _: &mut Fonts, r: Rect, t: &Theme| {
-        let (w, h) = (44.0f32, 20.0f32);
-        let (x, y) = (r.x + r.w - w - 6.0, r.y + (r.h - h) / 2.0);
-        scene.stroke(Rect::new(x, y, w, h), 4.0, 1.5, t.text);
-        scene.fill_rounded(Rect::new(x + w + 1.0, y + h / 2.0 - 3.5, 3.0, 7.0), 1.5, t.text);
-        let color = match pct {
-            0..=9 => Color::rgb(0xe5, 0x3e, 0x35),
-            10..=19 => Color::rgb(0xf0, 0x9a, 0x0a),
-            _ => Color::rgb(0x30, 0xb0, 0x4f),
-        };
-        let fill = (w - 5.0) * pct.min(100) as f32 / 100.0;
-        if fill > 0.5 {
-            scene.fill_rounded(Rect::new(x + 2.5, y + 2.5, fill, h - 5.0), 2.0, color);
-        }
-        if charging {
-            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-            let ink = t.text;
-            scene.line(Point::new(cx + 2.0, cy - 6.0), Point::new(cx - 2.5, cy + 0.5), 1.6, ink);
-            scene.line(Point::new(cx - 2.5, cy + 0.5), Point::new(cx + 2.5, cy - 0.5), 1.6, ink);
-            scene.line(Point::new(cx + 2.5, cy - 0.5), Point::new(cx - 2.0, cy + 6.0), 1.6, ink);
-        }
-    })
-    .width(Length::Fixed(60.0))
-    .height(Length::Fixed(26.0))
-}
-
 /// The charge from `from` to `to` (seconds since 1970): 0 to 100%, a line
 /// broken where the machine slept or was off, a green band under the
 /// stretches spent charging.
