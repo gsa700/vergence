@@ -1265,6 +1265,20 @@ impl Server {
             }
         };
         self.shelf.held = Some((button, Held { start: at, dock, dragging: false, grip }));
+        // Answered at once (perception milestone 1, step 6): the icon shows
+        // pressed from the next frame, before anything starts on the release.
+        if matches!(grip, Grip::Item(_)) {
+            self.redraw_all();
+        }
+    }
+
+    /// The application icon a press is on, while it is down and has not
+    /// become a drag: drawn pressed (and said so by `vctl shelf`).
+    pub fn shelf_pressed_item(&self) -> Option<usize> {
+        match self.shelf.held {
+            Some((_, Held { grip: Grip::Item(i), dragging: false, .. })) if self.shelf.lift.is_none() => Some(i),
+            _ => None,
+        }
     }
 
     /// An item is dragged: lifted off the dock on the first move past the
@@ -1378,6 +1392,10 @@ impl Server {
     /// With several: a list of them opens beside the icon.
     pub fn shelf_release(&mut self, at: Point<f64, Logical>) {
         let Some((_, held)) = self.shelf.held.take() else { return };
+        // The icon pressed comes back up, whatever the release does.
+        if matches!(held.grip, Grip::Item(_)) {
+            self.redraw_all();
+        }
         // An item let go: moved, pinned or removed (dock milestone 1).
         if let Some(lift) = self.shelf.lift.take() {
             self.shelf_drop(lift);
@@ -1726,8 +1744,11 @@ impl Server {
                 item.icon,
                 windows.len(),
                 if away > 0 { format!(" ({away} minimized)") } else { String::new() },
-                if item.focused { " focused" } else { "" }
+                if item.focused { " focused" } else { "" },
             ));
+            if self.shelf_pressed_item() == Some(i) {
+                out.push_str(" pressed");
+            }
         }
         // The tiles on the dock and where each sits (a test hovers one to open its card).
         for (i, place) in self.dock_places().iter().enumerate() {
@@ -1842,6 +1863,9 @@ impl Server {
         }
         starting.hash(&mut hasher);
         asking.hash(&mut hasher);
+        // The icon held down, drawn pressed (perception milestone 1, step 6).
+        let pressed = self.shelf_pressed_item();
+        pressed.hash(&mut hasher);
         // What stands in each place: with an item lifted, the others close up
         // round an empty place where it would land (or where it was, while it
         // is held off the dock).
@@ -2010,10 +2034,28 @@ impl Server {
                         }
                     }
                 }
+                // Held down: a little smaller, on a rounded ground in the dock's
+                // edge color, as a button pressed in (until the release or a drag).
+                let down = pressed == Some(index);
+                let f = if down { 0.9 } else { 1.0 };
+                if down {
+                    let grow = 3.0 * k;
+                    scene.fill_rounded(
+                        SceneRect::new(square.x - grow, square.y - grow, square.w + 2.0 * grow, square.h + 2.0 * grow),
+                        vergence_look::RADIUS + grow,
+                        color(s.dock_edge),
+                    );
+                }
+                let square = SceneRect::new(
+                    square.x + square.w * (1.0 - f) / 2.0,
+                    square.y + square.h * (1.0 - f) / 2.0,
+                    square.w * f,
+                    square.h * f,
+                );
                 match icon {
                     Some(icon) => {
                         // In the middle of its square, at its own shape.
-                        let (iw, ih) = (icon.width as f32 / scale as f32, icon.height as f32 / scale as f32);
+                        let (iw, ih) = (f * icon.width as f32 / scale as f32, f * icon.height as f32 / scale as f32);
                         let picture =
                             scene.image(Image { width: icon.width, height: icon.height, rgba: icon.rgba.clone() });
                         scene.draw_image(
