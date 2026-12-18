@@ -1,8 +1,9 @@
 # No Wayland milestone 1, step 4: the Dock tells another desktop's program
-# from ours. Under its icon, a window of ours has a round mark and one on
-# the Wayland layer (Firefox here; X11 the same) a square, each hollow when
-# minimized; resting on the icon, the picker's tile says "Wayland" before
-# the window's title. Skipped where Firefox is not installed.
+# from ours. A program on the Wayland layer (Firefox here) has a badge on
+# its icon, W for Wayland (X for X11); ours has none. The marks under the
+# icons are round for every window, hollow when minimized; resting on the
+# icon, the picker's tile says "Wayland" before the window's title.
+# Skipped where Firefox is not installed.
 # Pictures: dock.png, dock-minimized.png, picker.png.
 scenario() {
     command -v firefox >/dev/null || { echo "  skip: no firefox here"; check 1 "skipped: no firefox"; return; }
@@ -31,11 +32,13 @@ PREFS
     sleep 5
     check "$(yes_if "vctl windows | grep -qi firefox")" "Firefox opened"
     # Brought forward (it opened behind, so its mark was the long one that
-    # asks to be seen): a square under its icon.
+    # asks to be seen): its badge says W; ours have none.
     vctl focus "$(vctl windows | grep -i firefox | head -1 | cut -d' ' -f1)" >/dev/null; sleep 1
     vctl shelf > "$OUT/shelf.txt"
+    check "$(yes_if "grep -i firefox '$OUT/shelf.txt' | grep -q ' badge W'")" "Firefox's icon has the W badge"
+    check "$(yes_if "! grep -i 'pattern' '$OUT/shelf.txt' | grep -q ' badge '")" "ours has none"
     shot MEM-1 dock >/dev/null; sleep 2
-    # Minimized: a hollow square.
+    # Minimized: a hollow mark, the badge still on the icon.
     vctl minimize "$(vctl windows | grep -i firefox | head -1 | cut -d' ' -f1)" >/dev/null; sleep 1
     check "$(yes_if "vctl shelf | grep -i firefox | grep -q '1 minimized'")" "Firefox minimized"
     shot MEM-1 dock-minimized >/dev/null; sleep 2
