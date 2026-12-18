@@ -7,7 +7,8 @@
 //! Where the systems differ, and how:
 //! - Linux: `/sys/class/power_supply/*` (type Battery, Mains), energy in µWh or charge in µAh
 //!   with the voltage in µV, power in µW or current in µA; the GPUs are the display-class PCI
-//!   devices in `/sys/bus/pci/devices`, awake or asleep by their runtime power state.
+//!   devices in `/sys/bus/pci/devices`, awake or asleep by their runtime power state. A battery
+//!   with scope Device (a wireless mouse's, a headset's) powers only that device and is left out.
 //! - FreeBSD: ACPI's sysctls `hw.acpi.battery.{life,time,state,rate}` and `hw.acpi.acline`; no
 //!   per-GPU sleep (the GPU list is empty there).
 //! - The lid ([`lid_closed`]): Linux's `/proc/acpi/button/lid/*/state`; FreeBSD does not say
@@ -177,7 +178,13 @@ mod sys {
                     let online = read(&d, "online").as_deref() == Some("1");
                     p.on_mains = Some(p.on_mains.unwrap_or(false) || online);
                 }
-                Some("Battery") if read(&d, "present").as_deref() != Some("0") => {
+                // A mouse's or headset's battery (scope Device) sits in the same folder but powers
+                // only its device: counted as the machine's, it would raise low-battery warnings and
+                // read as "on battery" on a desktop with none of its own.
+                Some("Battery")
+                    if read(&d, "present").as_deref() != Some("0")
+                        && read(&d, "scope").as_deref() != Some("Device") =>
+                {
                     let state = match read(&d, "status").as_deref() {
                         Some("Charging") => State::Charging,
                         Some("Discharging") => State::Discharging,
@@ -520,6 +527,36 @@ mod tests {
         assert_eq!(b.minutes, Some(75), "25 Wh to go at 20 W");
         assert_eq!(b.health(), Some(88));
         assert_eq!(b.cycles, Some(312));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_device_battery_is_not_the_machines() {
+        // A desktop with no battery or mains entry of its own, and a wireless mouse.
+        let root = fake_sys(&[
+            ("hidpp_battery_0/type", "Battery"),
+            ("hidpp_battery_0/scope", "Device"),
+            ("hidpp_battery_0/status", "Discharging"),
+            ("hidpp_battery_0/capacity", "5"),
+        ]);
+        let p = sys::power_in(&root);
+        assert!(p.batteries.is_empty(), "a mouse's battery is not the machine's");
+        assert!(!p.on_battery(), "a mouse running down does not put the machine on battery");
+        std::fs::remove_dir_all(&root).ok();
+
+        // A laptop beside it keeps its own battery; a System-scope battery counts.
+        let root = fake_sys(&[
+            ("BAT1/type", "Battery"),
+            ("BAT1/scope", "System"),
+            ("BAT1/status", "Charging"),
+            ("BAT1/capacity", "4"),
+            ("hidpp_battery_2/type", "Battery"),
+            ("hidpp_battery_2/scope", "Device"),
+            ("hidpp_battery_2/capacity", "55"),
+        ]);
+        let p = sys::power_in(&root);
+        assert_eq!(p.batteries.len(), 1);
+        assert_eq!(p.batteries[0].name, "BAT1");
         std::fs::remove_dir_all(root).ok();
     }
 
