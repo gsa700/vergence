@@ -468,7 +468,10 @@ pub struct Override {
 
 /// The person's lines that win over settings (read only, never changed).
 /// Only simple lines at the top level are read: what a function, a
-/// condition or a loop does depends on more than its text.
+/// condition or a loop does depends on more than its text. A line is read
+/// command by command (`;`, `&&`, `||`): `command -v starship && eval
+/// "$(starship init zsh)"` loads a prompt as surely as the eval alone.
+/// A prompt framework counts as setting the prompt (prompt_framework).
 pub fn overrides(rc: &str, setup: &str) -> Vec<Override> {
     let lines: Vec<&str> = rc.lines().collect();
     let Some(start) = lines.iter().position(|l| !l.trim_start().starts_with('#') && l.contains(setup)) else {
@@ -493,12 +496,96 @@ pub fn overrides(rc: &str, setup: &str) -> Vec<Override> {
         if !top {
             continue;
         }
-        for key in keys_set_by(t, &words) {
+        let mut keys: Vec<String> = Vec::new();
+        for command in commands(t) {
+            let words: Vec<&str> = command.split_whitespace().collect();
+            let mut set = keys_set_by(command, &words);
+            if prompt_framework(command, &words, &lines[..i]) {
+                set.push("prompt".to_string());
+            }
+            for k in set {
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+        }
+        for key in keys {
             out.retain(|o| o.key != key);
             out.push(Override { key, line: i + 1, text: t.to_string() });
         }
     }
     out
+}
+
+/// A line's commands, split at `;`, `&&` and `||` outside quotes (a pipe
+/// stays one command: its first word is what runs in the shell).
+fn commands(line: &str) -> Vec<&str> {
+    let b = line.as_bytes();
+    let (mut out, mut start, mut quote, mut i) = (Vec::new(), 0, None, 0);
+    while i < b.len() {
+        let c = b[i];
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == b'\'' || c == b'"' => quote = Some(c),
+            None if c == b';' || (i + 1 < b.len() && (&b[i..i + 2] == b"&&" || &b[i..i + 2] == b"||")) => {
+                out.push(line[start..i].trim());
+                i += if c == b';' { 1 } else { 2 };
+                start = i;
+                continue;
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    out.push(line[start..].trim());
+    out.retain(|c| !c.is_empty());
+    out
+}
+
+/// Whether a command hands the prompt to a prompt framework, which then
+/// draws it whatever the setting says: starship's or oh-my-posh's init;
+/// powerlevel10k, its ~/.p10k.zsh or spaceship sourced; oh-my-zsh, oh-my-bash
+/// or bash-it loaded with a theme set above it (`ZSH_THEME`, `OSH_THEME`,
+/// `BASH_IT_THEME`: without one they leave the prompt alone); a plugin
+/// manager loading a prompt theme. zsh's own `prompt NAME` is keys_set_by's.
+fn prompt_framework(command: &str, words: &[&str], above: &[&str]) -> bool {
+    const THEMES: [&str; 5] = ["powerlevel10k", "p10k.zsh", "spaceship", "sindresorhus/pure", "starship"];
+    const MANAGERS: [&str; 9] = ["zinit", "zi", "antigen", "antidote", "zplug", "zgen", "zgenom", "znap", "zplugin"];
+    let first = words.first().copied().unwrap_or("");
+    let names = |w: &[&str]| w.iter().any(|w| THEMES.iter().any(|t| w.contains(t)));
+    // A theme named by a later line's assignment, the last one above: set and not empty.
+    let theme_set = |name: &str| {
+        above
+            .iter()
+            .rev()
+            .filter_map(|l| {
+                let l = l.trim();
+                let l = l.strip_prefix("export ").map(str::trim_start).unwrap_or(l);
+                l.strip_prefix(name)?.strip_prefix('=')
+            })
+            .next()
+            .is_some_and(|v| {
+                !v.split('#').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').is_empty()
+            })
+    };
+    // eval "$(starship init zsh)", or source <(starship init bash): run, not merely named.
+    if (command.contains("starship init") || command.contains("oh-my-posh init"))
+        && matches!(first, "eval" | "source" | ".")
+    {
+        return true;
+    }
+    match first {
+        "source" | "." => {
+            let path = words.get(1).copied().unwrap_or("");
+            names(&words[1..])
+                || (path.ends_with("oh-my-zsh.sh") && theme_set("ZSH_THEME"))
+                || (path.ends_with("oh-my-bash.sh") && theme_set("OSH_THEME"))
+                || (path.ends_with("bash_it.sh") && theme_set("BASH_IT_THEME"))
+        }
+        m if MANAGERS.contains(&m) => words.get(1) == Some(&"theme") || names(&words[1..]),
+        _ => false,
+    }
 }
 
 /// The settings one simple line sets.
@@ -798,6 +885,55 @@ alias rm='rm -i'
             bash.iter().map(|o| o.key.as_str()).collect::<Vec<_>>(),
             ["keys.mode", "prompt", "history.ignore_dups"]
         );
+    }
+
+    #[test]
+    fn prompt_frameworks_set_the_prompt() {
+        let setup = "/usr/share/vergence/zshrc";
+        let prompt_lines = |rc: &str| -> Vec<usize> {
+            overrides(rc, setup).iter().filter(|o| o.key == "prompt").map(|o| o.line).collect()
+        };
+        let rc = format!(
+            "ZSH_THEME=\"robbyrussell\"
+source {setup}
+source $ZSH/oh-my-zsh.sh
+eval \"$(starship init zsh)\"
+command -v oh-my-posh >/dev/null && eval \"$(oh-my-posh init zsh --config ~/x.omp.json)\"
+source ~/powerlevel10k/powerlevel10k.zsh-theme
+[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+zinit light romkatv/powerlevel10k
+antigen theme robbyrussell
+autoload -U promptinit; promptinit; prompt pure
+alias ll='ls -l'; echo \"starship init is in quotes; not a command\"
+"
+        );
+        // The last line that sets it wins, as for PROMPT=; each is seen alone below.
+        assert_eq!(prompt_lines(&rc), [10]);
+        for (line, wanted) in rc.lines().enumerate().skip(2) {
+            let one = format!("ZSH_THEME=\"robbyrussell\"\nsource {setup}\n{wanted}\n");
+            let expect: &[usize] = if line == 10 { &[] } else { &[3] };
+            assert_eq!(prompt_lines(&one), expect, "{wanted}");
+        }
+        // oh-my-zsh with no theme leaves the prompt alone; an empty one too.
+        assert!(prompt_lines(&format!("source {setup}\nsource $ZSH/oh-my-zsh.sh\n")).is_empty());
+        assert!(prompt_lines(&format!("ZSH_THEME=\"\"\nsource {setup}\nsource $ZSH/oh-my-zsh.sh\n")).is_empty());
+        assert!(
+            prompt_lines(&format!("export ZSH_THEME=\"agnoster\"\nsource {setup}\nsource $ZSH/oh-my-zsh.sh\n")) == [3]
+        );
+        // Above the setup's line, or inside a condition: not counted.
+        assert!(prompt_lines(&format!("eval \"$(starship init zsh)\"\nsource {setup}\n")).is_empty());
+        assert!(
+            prompt_lines(&format!("source {setup}\nif true; then\n  eval \"$(starship init zsh)\"\nfi\n")).is_empty()
+        );
+        // bash: starship, oh-my-bash and bash-it with a theme.
+        let b = "/usr/share/vergence/bashrc";
+        let bash = |rc: &str| overrides(rc, b).iter().filter(|o| o.key == "prompt").count();
+        assert_eq!(bash(&format!("source {b}\neval \"$(starship init bash)\"\n")), 1);
+        assert_eq!(bash(&format!("OSH_THEME=\"font\"\nsource {b}\nsource \"$OSH\"/oh-my-bash.sh\n")), 1);
+        assert_eq!(bash(&format!("export BASH_IT_THEME='bobby'\nsource {b}\nsource \"$BASH_IT\"/bash_it.sh\n")), 1);
+        // A line's other commands still count: alias then a prompt.
+        let both = overrides(&format!("source {setup}\nalias ll='ls -l'; eval \"$(starship init zsh)\"\n"), setup);
+        assert_eq!(both.iter().map(|o| o.key.as_str()).collect::<Vec<_>>(), ["alias.ll", "prompt"]);
     }
 
     #[test]
