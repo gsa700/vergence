@@ -68,7 +68,7 @@ impl Viewer {
             .filter(|(_, e)| !e.dir && vergence_thumbs::has_thumbnail(e.mime))
             .map(|(i, _)| i)
             .collect();
-        let span = self.folder_span.zip(self.front_tab()).map(|((content, view), t)| (t.scroll, content, view));
+        let span = self.folder_span.zip(self.front_tab()).map(|(s, t)| (t.scroll, s.content, s.view));
         let order = thumb_order(&wanted, visible.len(), self.per_row() as usize, span);
         self.thumbs.ask(order.into_iter().map(|i| (visible[i].path.clone(), visible[i].changed)));
     }

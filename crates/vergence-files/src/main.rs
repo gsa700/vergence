@@ -274,8 +274,8 @@ struct Viewer {
     /// (vergence-thumbs; the freedesktop cache other desktops share).
     thumbs: vergence_thumbs::Thumbnailer,
     /// The folder scroll's size, as the toolkit last told it (Program::scroll_span):
-    /// all it holds and what shows, in points (which thumbnails are on screen).
-    folder_span: Option<(f32, f32)>,
+    /// which thumbnails are on screen, and the icons to a row.
+    folder_span: Option<vergence_widgets::ScrollSpan>,
     thumb_waker: Arc<std::sync::Mutex<Option<Waker>>>,
     thumbs_made: usize,
     /// Whether the folder shown is a disk or network mount (Eject), by folder.
@@ -996,9 +996,9 @@ impl Program for Viewer {
         self.front_mut().and_then(|t| t.want.take()).map(|w| vec![("Folder".to_string(), w)]).unwrap_or_default()
     }
 
-    fn scroll_span(&mut self, name: &str, content: f32, view: f32) {
+    fn scroll_span(&mut self, name: &str, span: vergence_widgets::ScrollSpan) {
         if name == "Folder" {
-            self.folder_span = Some((content, view));
+            self.folder_span = Some(span);
         }
     }
 

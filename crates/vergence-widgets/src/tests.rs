@@ -824,6 +824,20 @@ fn a_scroll_bar_starts_below_the_window_s_bar() {
     assert!(end.y >= 30.0 && end.y + end.h <= 300.5, "at the end, inside the track ({end:?})");
 }
 
+/// A named scroll tells its size: all it holds, what shows, and the room
+/// its content has across, less the bar's gutter once the bar shows.
+#[test]
+fn a_scroll_tells_its_size_and_the_room_its_content_has() {
+    let ui = laid(long_page().name("Page"), 200.0, 100.0);
+    let (name, s) = ui.scroll_spans().into_iter().next().expect("a named scroll");
+    assert_eq!(name, "Page");
+    assert_eq!((s.content, s.view), (800.0, 100.0));
+    assert_eq!(s.across, 190.0, "200 less the gutter: the bar shows");
+    // All of it showing: no bar, no gutter.
+    let ui = laid(long_page().name("Page"), 200.0, 900.0);
+    assert_eq!(ui.scroll_spans()[0].1.across, 200.0);
+}
+
 /// A scroll bar widens once the pointer stays near it, not for one passing
 /// over it, and narrows when the pointer leaves the window.
 #[test]

@@ -72,6 +72,7 @@ pub use marks::{Chip, chip, key_cap};
 pub use region::Region;
 pub use textarea::{AreaOptions, CODE_SPACING, Case, LineCommand, PROSE_SPACING, TextDoc, WeakDoc, Words, text_area};
 pub use theme::{Theme, parse_hex, tint_amount};
+pub use ui::ScrollSpan;
 pub use ui::{BAR_W, BAR_W_WIDE, Meaning, Response, Ui, WHEEL};
 pub use vergence_ui::BarRow;
 pub use vergence_ui::{Frame, Input, Waker, Window};
@@ -311,12 +312,12 @@ pub trait Program {
     /// frame is laid out, once for each change.
     fn scrolled(&mut self, _name: &str, _offset: f32) {}
 
-    /// A named scroll's size: how tall all it holds is (`content`) and how
-    /// much of it shows (`view`), in points. Told after the frame is laid
+    /// A named scroll's size ([`ScrollSpan`]). Told after the frame is laid
     /// out, once for each change and before `scrolled`: with the offset, a
     /// program knows which part of its content is on screen (File Viewer
-    /// makes the thumbnails there first).
-    fn scroll_span(&mut self, _name: &str, _content: f32, _view: f32) {}
+    /// makes the thumbnails there first), and from its width how its content
+    /// is laid out (File Viewer's icons to a row, for Up and Down).
+    fn scroll_span(&mut self, _name: &str, _span: ScrollSpan) {}
 
     /// True while the program's own picture moves by itself (an album
     /// unfolding, a cover turning over, a fade): a frame is wanted every
@@ -440,7 +441,7 @@ struct Host<P: Program> {
     /// Each named scroll's place as last told to the program (Program::scrolled).
     scrolls_told: std::collections::HashMap<String, f32>,
     /// And its size (Program::scroll_span).
-    spans_told: std::collections::HashMap<String, (f32, f32)>,
+    spans_told: std::collections::HashMap<String, ScrollSpan>,
     /// Where the keyboard was as last told to the program (Program::focus_moved).
     focus_told: Option<String>,
     /// The last frame was for the native road (a Vergence session), where
@@ -1004,10 +1005,10 @@ impl<P: Program> Host<P> {
             }
         }
         self.ui.advance(Instant::now());
-        for (name, content, view) in self.ui.scroll_spans() {
-            if self.spans_told.get(&name) != Some(&(content, view)) {
-                self.program.scroll_span(&name, content, view);
-                self.spans_told.insert(name, (content, view));
+        for (name, span) in self.ui.scroll_spans() {
+            if self.spans_told.get(&name) != Some(&span) {
+                self.program.scroll_span(&name, span);
+                self.spans_told.insert(name, span);
             }
         }
         for (name, offset) in self.ui.scroll_places() {
