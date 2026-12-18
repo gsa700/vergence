@@ -60,6 +60,8 @@ const EVDEV_OFFSET: u32 = 8;
 pub mod sym {
     pub const BACKSPACE: u32 = 0xff08;
     pub const TAB: u32 = 0xff09;
+    /// What Tab is with Shift held under most layouts (ISO_Left_Tab): the same key.
+    pub const BACK_TAB: u32 = 0xfe20;
     pub const RETURN: u32 = 0xff0d;
     /// The keypad's Enter: a key of its own, which does whatever Return does.
     pub const KP_ENTER: u32 = 0xff8d;

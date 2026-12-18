@@ -2966,6 +2966,8 @@ impl<M: Clone> Ui<M> {
     }
 
     fn key(&mut self, key: u32, text: Option<&str>, repeat: bool, m: Modifiers, r: &mut Response<M>) {
+        // Shift+Tab comes as a symbol of its own: Tab with Shift, to every control.
+        let (key, m) = if key == sym::BACK_TAB { (sym::TAB, Modifiers { shift: true, ..m }) } else { (key, m) };
         let plain = !m.ctrl && !m.alt && !m.logo;
         let press = (key == sym::RETURN || key == sym::KP_ENTER || key == ' ' as u32) && plain && !m.shift && !repeat;
         // An open list has the keys.
