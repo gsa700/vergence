@@ -62,10 +62,46 @@ pub const REPEAT_RATE: u32 = 30;
 
 pub type Map = BTreeMap<(String, String), SettingValue>;
 
+/// The keyboard's special keys in desktop.toml [keyboard] (the settings
+/// app's Keyboard page), as xkb options, and whether Num Lock is lit at the
+/// start of a session. Nothing chosen: no options.
+pub fn keyboard_choices(desktop: Option<&str>) -> (String, bool) {
+    let keyboard = desktop
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("keyboard").and_then(|a| a.as_table()).cloned())
+        .unwrap_or_default();
+    let text = |k: &str| keyboard.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let on = |k: &str| keyboard.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut options = Vec::new();
+    options.extend(match text("caps-lock").as_str() {
+        "off" => Some("caps:none"),
+        "ctrl" => Some("ctrl:nocaps"),
+        "escape" => Some("caps:escape"),
+        "backspace" => Some("caps:backspace"),
+        _ => None,
+    });
+    options.extend(match text("compose").as_str() {
+        "right-alt" => Some("compose:ralt"),
+        "menu" => Some("compose:menu"),
+        "right-ctrl" => Some("compose:rctrl"),
+        _ => None,
+    });
+    if on("swap-ctrl-alt") {
+        options.push("ctrl:swap_lalt_lctl");
+    }
+    if on("swap-alt-super") {
+        options.push("altwin:swap_alt_win");
+    }
+    (options.join(","), on("num-lock"))
+}
+
 #[derive(Default)]
 pub struct SettingsState {
     pub current: Map,
     stamps: Vec<Option<SystemTime>>,
+    /// The keyboard's special keys as last applied: xkb options, Num Lock at
+    /// the start (None: not yet).
+    keyboard: Option<(String, bool)>,
 }
 
 fn config(name: &str) -> Option<PathBuf> {
@@ -384,6 +420,62 @@ impl Server {
         (rate as i32, delay as i32)
     }
 
+    /// The Keyboard page's special keys (desktop.toml [keyboard]): the keymap
+    /// rebuilt with their xkb options when they changed, for every program at
+    /// once; Num Lock lit at the start of the session when asked, and at once
+    /// when the switch is turned on (or the keymap was rebuilt, which starts
+    /// with no locks).
+    pub fn apply_keyboard_choices(&mut self, start: bool) {
+        let desktop = config("desktop.toml").and_then(|p| std::fs::read_to_string(p).ok());
+        let (options, num) = keyboard_choices(desktop.as_deref());
+        let was = self.settings.keyboard.replace((options.clone(), num));
+        let rebuilt = match &was {
+            Some((o, _)) => *o != options && self.set_keyboard_options(&options),
+            None => !options.is_empty() && self.set_keyboard_options(&options),
+        };
+        if num && (start || rebuilt || was.is_some_and(|(_, n)| !n)) {
+            self.set_num_lock(true);
+        }
+    }
+
+    /// The keymap made again with `ours` after the environment's own xkb
+    /// options (XKB_DEFAULT_OPTIONS, if any); our own state read back from it
+    /// and every native program told. False if it could not be made.
+    fn set_keyboard_options(&mut self, ours: &str) -> bool {
+        let env = std::env::var("XKB_DEFAULT_OPTIONS").unwrap_or_default();
+        let all = [env.as_str(), ours].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(",");
+        let Some(keyboard) = self.seat.get_keyboard() else { return false };
+        let config = smithay::input::keyboard::XkbConfig { options: Some(all.clone()), ..Default::default() };
+        if let Err(e) = keyboard.set_xkb_config(self, config) {
+            tracing::warn!("keyboard: options {all:?} refused: {e:?}");
+            return false;
+        }
+        tracing::info!("keyboard: options {all:?}");
+        self.input.keys = None;
+        self.keys_ready();
+        self.native_keymap_changed();
+        self.update_lock_lights();
+        true
+    }
+
+    /// Num Lock on or off, in Smithay's keyboard (Wayland and X11 windows) and
+    /// ours (native windows, the lights).
+    fn set_num_lock(&mut self, on: bool) {
+        self.keys_ready();
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            let mods = keyboard.modifier_state();
+            keyboard.set_modifier_state(smithay::input::keyboard::ModifiersState { num_lock: on, ..mods });
+        }
+        if self.input.keys.as_mut().is_some_and(|k| k.set_num_lock(on)) {
+            self.update_lock_lights();
+            if !self.locked_for_input()
+                && let Some(n) = self.input.keyboard_native.clone()
+            {
+                self.native_modifiers(&n);
+            }
+        }
+    }
+
     pub fn apply_key_repeat(&mut self) {
         let (rate, delay) = self.key_repeat();
         if let Some(k) = self.seat.get_keyboard() {
@@ -400,6 +492,7 @@ impl Server {
         self.settings.stamps = stamps();
         text_weight_reload();
         self.apply_key_repeat();
+        self.apply_keyboard_choices(true);
         let res =
             self.loop_handle.insert_marked(Timer::from_duration(std::time::Duration::from_secs(1)), |_, _, state| {
                 // vdm hears the main screen once it can (lock.rs; a no-op when told).
@@ -441,6 +534,8 @@ impl Server {
                     state.zoom_reload();
                     // X11 applications turned on (state.rs).
                     state.x11_follow();
+                    // The keyboard's special keys (the Keyboard page).
+                    state.apply_keyboard_choices(false);
                     let new = load();
                     let diff = changed(&state.settings.current, &new);
                     state.settings.current = new;
@@ -473,6 +568,26 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboards_special_keys_as_xkb_options() {
+        assert_eq!(keyboard_choices(None), (String::new(), false), "nothing chosen: nothing changed");
+        assert_eq!(keyboard_choices(Some("[keyboard]\nrepeat = true\n")), (String::new(), false));
+        let all = "[keyboard]\ncaps-lock = \"ctrl\"\ncompose = \"right-alt\"\nswap-ctrl-alt = true\nswap-alt-super = true\nnum-lock = true\n";
+        assert_eq!(
+            keyboard_choices(Some(all)),
+            ("ctrl:nocaps,compose:ralt,ctrl:swap_lalt_lctl,altwin:swap_alt_win".to_string(), true)
+        );
+        let off = "[keyboard]\ncaps-lock = \"off\"\ncompose = \"none\"\n";
+        assert_eq!(keyboard_choices(Some(off)), ("caps:none".to_string(), false));
+        assert_eq!(keyboard_choices(Some("[keyboard]\ncaps-lock = \"escape\"\n")).0, "caps:escape");
+        assert_eq!(
+            keyboard_choices(Some("[keyboard]\ncaps-lock = \"backspace\"\ncompose = \"menu\"\n")).0,
+            "caps:backspace,compose:menu"
+        );
+        // Something unknown: left as it is.
+        assert_eq!(keyboard_choices(Some("[keyboard]\ncaps-lock = \"rocket\"\n")).0, "");
+    }
 
     #[test]
     fn appearance_and_xsettings_map_to_toolkit_namespaces() {

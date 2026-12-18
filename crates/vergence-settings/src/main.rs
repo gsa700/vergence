@@ -297,6 +297,14 @@ enum Message {
     RepeatRate(f32),
     RepeatDone,
     KeyTest(String),
+    /// The special keys (desktop.toml [keyboard]; the server rebuilds the
+    /// keymap): what Caps Lock does and which key composes, by index into
+    /// their lists; the swaps; Num Lock on at the start of a session.
+    CapsLock(usize),
+    Compose(usize),
+    SwapCtrlAlt(bool),
+    SwapAltSuper(bool),
+    NumLock(bool),
     // Mouse and touchpad (desktop.toml [mouse] and [touchpad]; the server applies them).
     /// A slider moved: which (table, key), and its value; saved on release.
     PointerSlide(&'static str, &'static str, f32),
@@ -1085,7 +1093,12 @@ impl App {
             | Message::RepeatDelay(..)
             | Message::RepeatRate(..)
             | Message::RepeatDone
-            | Message::KeyTest(..)) => self.keyboard_message(m),
+            | Message::KeyTest(..)
+            | Message::CapsLock(..)
+            | Message::Compose(..)
+            | Message::SwapCtrlAlt(..)
+            | Message::SwapAltSuper(..)
+            | Message::NumLock(..)) => self.keyboard_message(m),
             m @ (Message::PanelScreen(..)
             | Message::PointerSlide(..)
             | Message::PointerSave(..)
