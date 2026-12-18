@@ -49,6 +49,9 @@ APP-28 crates/vergence-albumwall/src/playbar.rs "ButtonLook::Custom"  # the play
 # APP-28, the search field.
 APP-28 crates/vergence-browser/src/main.rs "field(shown, Msg::Address)"  # the address field: an address or a search, drawn bare in the toolbar (not a search field)
 
+# APP-31, Return named where no key is compared.
+APP-31 crates/vergence-term/src/agent.rs "\"Return\" => plain(sym::RETURN),"  # a key's name for an agent to press, not a key answered: both keys are answered in input.rs and keys.rs
+
 # APP-30, a failure perhaps said only on stderr (looked at 2026-12-14): each
 # allowed with why the person needs nothing more, or "to fix:" until said
 # in the window. One entry can cover lines of the same text in a file.

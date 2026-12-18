@@ -18,7 +18,7 @@ needs the same: what was missed, and how it will be checked. What cannot be
 checked or looked at in a minute belongs in the whitepaper, not here.
 
 Third draft. `tools/app-check.sh` checks APP-1, 5, 8, 10, 20, 22 and 23 by
-running each app, and APP-13, 15, 27 and 28 by reading its code
+running each app, and APP-13, 15, 27, 28 and 31 by reading its code
 (`tools/app-check-source.py`, run first; APP-17's colors, APP-20's file
 writes and APP-30's `eprintln!` and dropped results it counts, to be looked
 at); an exception it allows is in `tools/app-check-allow.txt` with its
@@ -109,6 +109,16 @@ something to undo; Escape cancels what is under way; F1 is not taken.
 gone through (folders, pages) answers the mouse's side buttons and
 Alt+Left and Alt+Right as its Back and Forward buttons.
 *How:* check.
+
+**APP-31. The keypad's Enter is Enter.** Wherever Enter does something (a
+field's submit, a button, a menu line, a dialog's answer, an app's own
+shortcut), the keypad's Enter does the same.
+*Why:* it is a key of its own (KP_Enter, not Return), and code that answered
+Return alone left it out: a path pasted into File Viewer's address field
+went nowhere when the keypad's Enter was pressed.
+*How:* toolkit (its fields, buttons, menus and dialogs take KP_Enter as
+Return); check (the source scan: no file of an app that compares a key with
+Return and never with KP_Enter).
 
 ## What can be read of it
 

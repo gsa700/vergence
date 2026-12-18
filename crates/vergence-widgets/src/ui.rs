@@ -2013,7 +2013,7 @@ impl<M: Clone> Ui<M> {
                 f.anchor = from;
                 edited = from != to;
             }
-            sym::RETURN => {
+            sym::RETURN | sym::KP_ENTER => {
                 if let Some(m) = submit {
                     r.messages.push(m);
                 }
@@ -2251,10 +2251,10 @@ impl<M: Clone> Ui<M> {
                     match key {
                         sym::UP => self.field_menu.as_mut().map_or((), |m| m.hl = m.hl.saturating_sub(1)),
                         sym::DOWN => self.field_menu.as_mut().map_or((), |m| m.hl = (m.hl + 1).min(n - 1)),
-                        sym::RETURN => self.field_menu_choose(menu.hl, &mut r),
+                        sym::RETURN | sym::KP_ENTER => self.field_menu_choose(menu.hl, &mut r),
                         _ => self.field_menu = None,
                     }
-                    if self.field_menu.is_some() || key == sym::RETURN {
+                    if self.field_menu.is_some() || key == sym::RETURN || key == sym::KP_ENTER {
                         r.redraw = true;
                         r.used = true;
                         return r;
@@ -2475,7 +2475,9 @@ impl<M: Clone> Ui<M> {
             Input::Key { sym: key, ref text, pressed: true, repeat, composing: false, modifiers, .. } => {
                 self.key(key, text.as_deref(), repeat, modifiers, &mut r)
             }
-            Input::Key { sym: key, pressed: false, .. } if key == sym::RETURN || key == ' ' as u32 => {
+            Input::Key { sym: key, pressed: false, .. }
+                if key == sym::RETURN || key == sym::KP_ENTER || key == ' ' as u32 =>
+            {
                 if let Some((_, With::Key)) = self.pressed {
                     self.pressed = None;
                     r.redraw = true;
@@ -2965,7 +2967,7 @@ impl<M: Clone> Ui<M> {
 
     fn key(&mut self, key: u32, text: Option<&str>, repeat: bool, m: Modifiers, r: &mut Response<M>) {
         let plain = !m.ctrl && !m.alt && !m.logo;
-        let press = (key == sym::RETURN || key == ' ' as u32) && plain && !m.shift && !repeat;
+        let press = (key == sym::RETURN || key == sym::KP_ENTER || key == ' ' as u32) && plain && !m.shift && !repeat;
         // An open list has the keys.
         if let Some(o) = self.open {
             let n = match self.node(o.id).map(|n| &n.what) {

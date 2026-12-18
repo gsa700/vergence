@@ -1902,6 +1902,7 @@ impl Program for Viewer {
                 const END: u32 = 0xff57;
                 const ESCAPE: u32 = 0xff1b;
                 const RETURN: u32 = 0xff0d;
+                const KP_ENTER: u32 = 0xff8d;
                 const KP_ADD: u32 = 0xffab;
                 const KP_SUB: u32 = 0xffad;
                 const F11: u32 = 0xffc8;
@@ -1928,8 +1929,8 @@ impl Program for Viewer {
                 }
                 let c = text.as_deref().unwrap_or("");
                 // Cropping: Enter keeps the part dragged out, Escape lets go.
-                if self.shown.as_ref().is_some_and(|t| t.crop.is_some()) && (*sym == RETURN || *sym == ESCAPE) {
-                    if *sym == RETURN {
+                if self.shown.as_ref().is_some_and(|t| t.crop.is_some()) && matches!(*sym, RETURN | KP_ENTER | ESCAPE) {
+                    if *sym != ESCAPE {
                         self.crop_apply();
                     } else {
                         self.crop_cancel();

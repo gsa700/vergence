@@ -1269,6 +1269,7 @@ impl Program for Desktop {
 
     fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
         const RETURN: u32 = 0xff0d;
+        const KP_ENTER: u32 = 0xff8d;
         const ESCAPE: u32 = 0xff1b;
         const DELETE: u32 = 0xffff;
         const F2: u32 = 0xffbf;
@@ -1312,7 +1313,7 @@ impl Program for Desktop {
                     self.peek = Some(link);
                 }
             }
-            RETURN => {
+            RETURN | KP_ENTER => {
                 self.close_peek();
                 if let Some(i) = at {
                     self.open(i);

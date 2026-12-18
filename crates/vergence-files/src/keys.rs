@@ -117,6 +117,7 @@ impl Viewer {
         const LEFT: u32 = 0xff51;
         const RIGHT: u32 = 0xff53;
         const RETURN: u32 = 0xff0d;
+        const KP_ENTER: u32 = 0xff8d;
         const ESCAPE: u32 = 0xff1b;
         const BACKSPACE: u32 = 0xff08;
         const SPACE: u32 = 0x20;
@@ -180,8 +181,10 @@ impl Viewer {
             }
             // Shift+Enter on sound and video: after what the media player
             // plays, not in its place.
-            RETURN if m.shift && !self.in_trash() && self.chosen_media() => self.run(cmd::ADD_TO_QUEUE, window),
-            RETURN => {
+            RETURN | KP_ENTER if m.shift && !self.in_trash() && self.chosen_media() => {
+                self.run(cmd::ADD_TO_QUEUE, window)
+            }
+            RETURN | KP_ENTER => {
                 self.close_peek();
                 self.run(cmd::OPEN, window)
             }

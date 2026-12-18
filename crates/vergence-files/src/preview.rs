@@ -819,7 +819,7 @@ impl Program for Peek {
                 window.close();
                 Some(false)
             }
-            sym::UP | sym::DOWN | sym::LEFT | sym::RIGHT | sym::RETURN => {
+            sym::UP | sym::DOWN | sym::LEFT | sym::RIGHT | sym::RETURN | sym::KP_ENTER => {
                 self.link.borrow_mut().keys.push(*key);
                 if let Some(w) = &self.waker {
                     w.wake();
