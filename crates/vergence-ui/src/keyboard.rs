@@ -61,6 +61,8 @@ pub mod sym {
     pub const BACKSPACE: u32 = 0xff08;
     pub const TAB: u32 = 0xff09;
     pub const RETURN: u32 = 0xff0d;
+    /// The keypad's Enter: a key of its own, which does whatever Return does.
+    pub const KP_ENTER: u32 = 0xff8d;
     pub const ESCAPE: u32 = 0xff1b;
     pub const HOME: u32 = 0xff50;
     pub const LEFT: u32 = 0xff51;
@@ -299,6 +301,7 @@ mod tests {
     const KEY_A: u32 = 30;
     const KEY_1: u32 = 2;
     const KEY_ENTER: u32 = 28;
+    const KEY_KPENTER: u32 = 96;
     const KEY_ESC: u32 = 1;
     const KEY_LEFTSHIFT: u32 = 42;
     const KEY_LEFT: u32 = 105;
@@ -332,6 +335,7 @@ mod tests {
     fn keys_that_are_not_text() {
         let k = keyboard();
         assert_eq!(k.key(KEY_ENTER), (sym::RETURN, None));
+        assert_eq!(k.key(KEY_KPENTER).0, sym::KP_ENTER);
         assert_eq!(k.key(KEY_ESC), (sym::ESCAPE, None));
         assert_eq!(k.key(KEY_LEFT), (sym::LEFT, None));
         assert_eq!(k.key(KEY_LEFTSHIFT).1, None);

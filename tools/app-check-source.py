@@ -25,6 +25,8 @@ and a person would otherwise have to notice in review:
           result is dropped (`let _ =`, `.ok();`), to be looked at once:
           allowed with its reason (then not counted), or "to fix:" until
           the failure is said in the window; what is left counted is new
+  APP-31  Enter answered and the keypad's Enter left out: a file that names
+          Return (RETURN, 0xff0d) and never KP_Enter (KP_ENTER, 0xff8d)
 
 A hit fails unless tools/app-check-allow.txt lists it with its reason; an
 entry marked "to fix:" is shown as a NOTE (known, not yet fixed), and an
@@ -45,7 +47,7 @@ APPS = (
     "vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-quit "
     "vergence-player vergence-marginal"
 ).split()
-RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28", "APP-30"]
+RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28", "APP-30", "APP-31"]
 
 # Line checks: rule, pattern, what it is. Each hit fails unless allowed.
 LINE_CHECKS = [
@@ -79,6 +81,9 @@ USES_SCROLLBAR = re.compile(r"\bvergence_widgets::scrollbar\b")
 VERSION = re.compile(r'env!\("CARGO_PKG_VERSION"\)')
 # Where an app's own version belongs: its About and --version.
 VERSION_PLACES = re.compile(r"About::new\(|--version|\"-V\"")
+# The two Enter keys, by name or by number.
+RETURN_KEY = re.compile(r"\bRETURN\b|\b0[xX][fF]{2}0[dD]\b")
+KP_ENTER_KEY = re.compile(r"\bKP_ENTER\b|\b0[xX][fF]{2}8[dD]\b")
 SEARCHY = re.compile(r'\.(placeholder|name)\("(Search|Find|Filter|Narrow)')
 SETTINGS_TITLE = re.compile(r'fn title\(&self\) -> String \{\s*(format!\("[^"]*|")[^"]*Settings"')
 
@@ -205,6 +210,9 @@ def self_test():
     assert not OWN_SCROLL.search("Input::Button { .. } | Input::Scroll { .. } => true,")
     assert ABOUT_VERGENCE.search('vec![C::role(1, Role::About).labeled("About Vergence")]')
     assert not VERSION_PLACES.search('format!("AlbumWall for Vergence {}", env!("CARGO_PKG_VERSION"))')
+    assert RETURN_KEY.search("sym::RETURN => self.open(),") and RETURN_KEY.search("const R: u32 = 0xff0d;")
+    assert not RETURN_KEY.search("return Some(true);")
+    assert KP_ENTER_KEY.search("RETURN | KP_ENTER => {") and KP_ENTER_KEY.search("sym::RETURN | 0xff8d => {")
     print("self test: ok")
 
 
@@ -277,6 +285,10 @@ def main(argv):
                 for n, chain in chains(code, "field"):
                     if SEARCHY.search(chain) and ".search()" not in chain:
                         hits.append(("APP-28", n, chain, "a search field without .search()"))
+                # APP-31: Return named in the file, the keypad's Enter nowhere.
+                first = next(((n, c) for n, c in code if RETURN_KEY.search(c)), None)
+                if first and not any(KP_ENTER_KEY.search(c) for _, c in code):
+                    hits.append(("APP-31", first[0], first[1], "Return answered, the keypad's Enter never"))
                 # APP-15: a window titled "... Settings" (Settings itself is the app).
                 if app != "vergence-settings":
                     text = "\n".join(c for _, c in code)

@@ -154,13 +154,13 @@ impl Program for Ask {
         window.close();
     }
 
-    /// Return takes the accented answer (Save, or the safe one), Escape the
+    /// Return (the keypad's Enter too) takes the accented answer (Save, or the safe one), Escape the
     /// safe one: going ahead takes a press on its own button.
     fn input(&mut self, input: &crate::Input, window: &mut Window) -> bool {
         let crate::Input::Key { sym, pressed: true, .. } = input else { return false };
         let said = match *sym {
-            vergence_ui::sym::RETURN if self.save.is_some() => Said::Save,
-            vergence_ui::sym::RETURN | vergence_ui::sym::ESCAPE => Said::Stay,
+            vergence_ui::sym::RETURN | vergence_ui::sym::KP_ENTER if self.save.is_some() => Said::Save,
+            vergence_ui::sym::RETURN | vergence_ui::sym::KP_ENTER | vergence_ui::sym::ESCAPE => Said::Stay,
             _ => return false,
         };
         self.tell(said);

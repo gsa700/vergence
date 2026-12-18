@@ -355,6 +355,25 @@ fn tab_walks_the_controls_and_enter_presses() {
 }
 
 #[test]
+fn the_keypads_enter_is_enter() {
+    // A focused button.
+    let mut ui = laid(column(vec![two_buttons()]), 300.0, 100.0);
+    key(&mut ui, sym::TAB, false);
+    assert_eq!(key(&mut ui, sym::KP_ENTER, false), vec![Msg::A]);
+    // A field's submit.
+    let mut ui = laid(form("teh"), 300.0, 100.0);
+    key(&mut ui, sym::TAB, false);
+    assert_eq!(key(&mut ui, sym::KP_ENTER, false), vec![Msg::Submit]);
+    // A line of a field's menu.
+    let r = bounds(&ui, "Accent");
+    let (x, y) = (r.x + r.w - 4.0, r.y + r.h / 2.0);
+    ui.input(&Input::Button { button: MouseButton::Right, pressed: true, x, y, modifiers: Modifiers::default() });
+    assert_eq!(ui.field_menu_labels().expect("a menu")[0], "the");
+    assert_eq!(key(&mut ui, sym::KP_ENTER, false), vec![Msg::Text("the".into())]);
+    assert!(ui.field_menu_labels().is_none());
+}
+
+#[test]
 fn every_widget_has_its_own_id() {
     let ui = laid(
         column(vec![

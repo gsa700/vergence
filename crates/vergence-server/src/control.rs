@@ -460,6 +460,8 @@ impl Server {
                     codes.extend(match name {
                         "Escape" => vec![1],
                         "Return" => vec![28],
+                        // The keypad's Enter (KEY_KPENTER).
+                        "KP_Enter" => vec![96],
                         "BackSpace" => vec![14],
                         "Tab" => vec![15],
                         "space" => vec![57],
@@ -501,7 +503,7 @@ impl Server {
                         other => match other.chars().collect::<Vec<_>>().as_slice() {
                             // One letter or digit, for chords ("ctrl+v").
                             [c] if letter(*c).is_some() => vec![letter(*c).unwrap()],
-                            _ => return format!("key: no key {other} (Escape, Return, BackSpace, Tab, grave, space, Up, Down, Left, Right, Home, End, Page_Up, Page_Down, Super, Control, Shift, Alt, Mute, VolumeDown, VolumeUp, BrightnessDown, BrightnessUp, a letter; chords like ctrl+v, alt+Tab+Tab)"),
+                            _ => return format!("key: no key {other} (Escape, Return, KP_Enter, BackSpace, Tab, grave, space, Up, Down, Left, Right, Home, End, Page_Up, Page_Down, Super, Control, Shift, Alt, Mute, VolumeDown, VolumeUp, BrightnessDown, BrightnessUp, a letter; chords like ctrl+v, alt+Tab+Tab)"),
                         },
                     });
                     }
