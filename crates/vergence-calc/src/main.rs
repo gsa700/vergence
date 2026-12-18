@@ -190,33 +190,15 @@ impl Calc {
         window.open_window(vergence_widgets::window(prefs));
     }
 
-    fn key(&mut self, sym: u32, text: Option<&str>, ctrl: bool, window: &mut Window) -> bool {
+    fn key(&mut self, sym: u32, text: Option<&str>, ctrl: bool) -> bool {
         const RETURN: u32 = 0xff0d;
         const KP_ENTER: u32 = 0xff8d;
         const BACKSPACE: u32 = 0xff08;
         const ESCAPE: u32 = 0xff1b;
         const DELETE: u32 = 0xffff;
+        // Its commands' keys (Ctrl+C, Ctrl+V, Ctrl+N, Ctrl+,) come as commands.
         if ctrl {
-            match sym {
-                0x63 | 0x43 => {
-                    self.copy(window);
-                    return false;
-                }
-                0x76 | 0x56 => {
-                    window.paste();
-                    return false;
-                }
-                0x2c => {
-                    self.open_settings(window);
-                    return false;
-                }
-                // Ctrl+N, as its line in the app menu says.
-                0x6e | 0x4e => {
-                    self.command(cmd::NEW_WINDOW, window);
-                    return false;
-                }
-                _ => return false,
-            }
+            return false;
         }
         match sym {
             RETURN | KP_ENTER => self.equals(),
@@ -508,7 +490,7 @@ impl Program for Calc {
     fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
         match input {
             Input::Key { sym, text, pressed: true, modifiers, .. } if !modifiers.alt && !modifiers.logo => {
-                self.key(*sym, text.as_deref(), modifiers.ctrl, window).then_some(true)
+                self.key(*sym, text.as_deref(), modifiers.ctrl).then_some(true)
             }
             _ => None,
         }

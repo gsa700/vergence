@@ -7,11 +7,16 @@ scenario() {
     : > "$d/there/found-it.txt"
     win() { vctl windows | grep '"vergence-files"' | head -1 | cut -d' ' -f1; }
     shows() { vctl tree "$(win)" | grep -qF "\"$1\""; }
+    path_field() { vctl tree "$(win)" | grep -F 'field "Path"' | grep -q focused; }
+    set_to() { vctl tree "$(win)" | grep -F 'field "Path"' | grep -qF "$1"; }
     go() { # go <path> <key>: Ctrl+L, the path set as typed, then the key
         vctl key ctrl+l >/dev/null
-        wait_for 5 shows Path
+        # The field itself, there and with the keyboard: a set before it is
+        # up goes nowhere, and the key after it then opens what is chosen.
+        wait_for 5 path_field
         n=$(vctl tree "$(win)" | grep -F 'field "Path"' | grep -oE '#[0-9]+' | head -1 | tr -d '#')
-        vctl act "$(win)" "$n" set "$1" >/dev/null; sleep 0.3
+        vctl act "$(win)" "$n" set "$1" >/dev/null
+        wait_for 5 set_to "$1"
         vctl key "$2" >/dev/null
     }
     vctl spawn "$TARGET/vergence-files $d" >/dev/null

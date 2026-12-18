@@ -235,6 +235,109 @@ pub fn keys_for(role: Role, keys: &str, terminal: bool) -> String {
     }
 }
 
+/// The modifier keys held with a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeyMods {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// The Super (logo) key.
+    pub logo: bool,
+}
+
+/// The window's command these keys are, if one: the one place a key becomes
+/// a command, for the server (a window whose region has the keyboard), the
+/// toolkit (a key no control used) and a terminal alike. Each command's keys
+/// are the ones its app menu shows: its own, else its role's, with Shift
+/// added in a terminal ([`keys_for`]). A command that is off is not found.
+///
+/// Only keys with Ctrl, Alt or Super, or a function key, are commands here:
+/// a plain key is typing, or the app's own. `editing`: whether Cut, Copy,
+/// Paste, Select All, Undo and Redo count; not where what has the keyboard
+/// does them itself (a page's text).
+pub fn command_for_key(commands: &[Command], terminal: bool, sym: u32, mods: KeyMods, editing: bool) -> Option<u32> {
+    let key = key_name(sym)?;
+    if !(mods.ctrl || mods.alt || mods.logo || key.starts_with('F') && key.len() > 1) {
+        return None;
+    }
+    commands.iter().filter(|c| c.enabled && (editing || !edits(c.role))).find_map(|c| {
+        let own = if c.keys.is_empty() { c.role.info().map_or("", |i| i.keys) } else { c.keys.as_str() };
+        let keys = keys_for(c.role, own, terminal);
+        keys_match(&keys, &key, mods).then_some(c.id)
+    })
+}
+
+/// The roles that act on the text where the keyboard is.
+fn edits(role: Role) -> bool {
+    matches!(role, Role::Cut | Role::Copy | Role::Paste | Role::SelectAll | Role::Undo | Role::Redo)
+}
+
+/// A key symbol as app menus name keys ("T", "1", ",", "F5", "Escape"). The
+/// keypad's keys are their twins: its Enter is Return, its + is +.
+pub fn key_name(sym: u32) -> Option<String> {
+    Some(match sym {
+        0x61..=0x7a => ((sym as u8 - 0x20) as char).to_string(),
+        0x21..=0x60 | 0x7b..=0x7e => (sym as u8 as char).to_string(),
+        0x20 => "Space".into(),
+        0xffbe..=0xffc9 => format!("F{}", sym - 0xffbe + 1),
+        0xff1b => "Escape".into(),
+        0xffff | 0xff9f => "Delete".into(),
+        0xff0d | 0xff8d => "Return".into(),
+        // Shift+Tab arrives as ISO_Left_Tab: the same key.
+        0xff09 | 0xfe20 => "Tab".into(),
+        0xff08 => "BackSpace".into(),
+        0xff50 | 0xff95 => "Home".into(),
+        0xff57 | 0xff9c => "End".into(),
+        0xff51 | 0xff96 => "Left".into(),
+        0xff52 | 0xff97 => "Up".into(),
+        0xff53 | 0xff98 => "Right".into(),
+        0xff54 | 0xff99 => "Down".into(),
+        0xff55 | 0xff9a => "Page_Up".into(),
+        0xff56 | 0xff9b => "Page_Down".into(),
+        // The keypad's * + - . / and digits.
+        0xffaa..=0xffaf | 0xffb0..=0xffb9 => ((sym - 0xff80) as u8 as char).to_string(),
+        _ => return None,
+    })
+}
+
+/// Whether keys written as a menu writes them ("Ctrl+Shift+S", "Ctrl++";
+/// several, "Ctrl+Page Down, Ctrl+Tab") are this key with these modifiers.
+/// A key's name may be written with a space or an underscore ("Page Down").
+/// "+" is also the "=" key: Ctrl++ zooms in where the menu says Ctrl+=,
+/// whether it came from the keypad or with Shift.
+pub fn keys_match(keys: &str, key: &str, mods: KeyMods) -> bool {
+    if keys.contains(", ") {
+        return keys.split(", ").any(|k| keys_match(k, key, mods));
+    }
+    if keys.is_empty() {
+        return false;
+    }
+    let key = &key.replace('_', " ");
+    // "Ctrl++": the key is "+" itself.
+    let (head, last) = match keys.strip_suffix("++") {
+        Some(h) => (h, "+"),
+        None => match keys.rsplit_once('+') {
+            Some((h, l)) => (h, l),
+            None => ("", keys),
+        },
+    };
+    let (mut ctrl, mut alt, mut shift, mut logo) = (false, false, false, false);
+    for m in head.split('+').filter(|m| !m.is_empty()) {
+        match m {
+            "Ctrl" => ctrl = true,
+            "Alt" => alt = true,
+            "Shift" => shift = true,
+            "Super" => logo = true,
+            _ => return false,
+        }
+    }
+    let last = last.replace('_', " ");
+    if key == "+" && last == "=" {
+        return (ctrl, alt, logo) == (mods.ctrl, mods.alt, mods.logo);
+    }
+    (ctrl, alt, shift, logo) == (mods.ctrl, mods.alt, mods.shift, mods.logo) && last.eq_ignore_ascii_case(key)
+}
+
 /// The most commands a window may send, and the longest label, menu name and keys.
 pub const MAX_COMMANDS: usize = 256;
 pub const MAX_LABEL: usize = 80;
@@ -280,6 +383,87 @@ pub fn fit_commands(commands: Vec<Command>) -> Vec<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mods(ctrl: bool, shift: bool) -> KeyMods {
+        KeyMods { ctrl, shift, ..KeyMods::default() }
+    }
+
+    fn some_commands() -> Vec<Command> {
+        vec![
+            Command::role(1, Role::NewTab),
+            Command::role(2, Role::CloseTab),
+            Command::own(3, "View", "Reload", "Ctrl+R"),
+            Command::own(4, "View", "Address", "Ctrl+L"),
+            Command::role(5, Role::Copy),
+            Command::own(6, "View", "Full screen", "F11"),
+            Command::role(9, Role::ZoomIn),
+            Command::role(10, Role::ZoomOut),
+            Command::own(11, "View", "Off", "Ctrl+K").enabled(false),
+        ]
+    }
+
+    #[test]
+    fn a_command_by_its_keys() {
+        let c = some_commands();
+        assert_eq!(command_for_key(&c, false, 0x74, mods(true, false), false), Some(1)); // Ctrl+T
+        assert_eq!(command_for_key(&c, false, 0x77, mods(true, false), false), Some(2)); // Ctrl+W
+        assert_eq!(command_for_key(&c, false, 0x72, mods(true, false), false), Some(3)); // Ctrl+R
+        assert_eq!(command_for_key(&c, false, 0x6c, mods(true, false), false), Some(4)); // Ctrl+L
+        assert_eq!(command_for_key(&c, false, 0xffc8, mods(false, false), false), Some(6)); // F11
+        assert_eq!(command_for_key(&c, false, 0x6b, mods(true, false), true), None, "a command that is off");
+    }
+
+    #[test]
+    fn tabs_by_either_key() {
+        let mut next = Command::role(7, Role::NextTab);
+        next.keys = "Ctrl+Page Down, Ctrl+Tab".into();
+        let c = vec![next, Command::role(8, Role::PreviousTab)];
+        assert_eq!(command_for_key(&c, false, 0xff56, mods(true, false), false), Some(7)); // Ctrl+Page Down
+        assert_eq!(command_for_key(&c, false, 0xff09, mods(true, false), false), Some(7)); // Ctrl+Tab
+        assert_eq!(command_for_key(&c, false, 0xff55, mods(true, false), false), Some(8)); // the role's own Ctrl+Page Up
+    }
+
+    #[test]
+    fn typing_stays_typing_and_editing_is_asked_for() {
+        let c = some_commands();
+        assert_eq!(command_for_key(&c, false, 0x74, mods(false, false), true), None); // t
+        assert_eq!(command_for_key(&c, false, 0x63, mods(true, false), false), None); // Ctrl+C: the page's copy
+        assert_eq!(command_for_key(&c, false, 0x63, mods(true, false), true), Some(5)); // Ctrl+C: the app's
+        assert_eq!(command_for_key(&c, false, 0x74, mods(true, true), true), None); // Ctrl+Shift+T: not New tab
+        assert_eq!(command_for_key(&c, false, 0x71, mods(true, false), true), None); // Ctrl+Q: not listed
+    }
+
+    #[test]
+    fn a_terminal_adds_shift_to_its_commands() {
+        let c = some_commands();
+        assert_eq!(command_for_key(&c, true, 0x54, mods(true, true), false), Some(1)); // Ctrl+Shift+T
+        assert_eq!(command_for_key(&c, true, 0x74, mods(true, false), false), None);
+    }
+
+    #[test]
+    fn keys_as_menus_write_them() {
+        assert!(keys_match("Ctrl++", "+", mods(true, false)));
+        assert!(keys_match("Ctrl+,", ",", mods(true, false)));
+        assert!(!keys_match("Ctrl+Shift+S", "S", mods(true, false)));
+        assert!(!keys_match("Hyper+S", "S", mods(true, false)));
+        assert_eq!(key_name(0x2c).as_deref(), Some(","));
+        assert_eq!(key_name(0x41).as_deref(), Some("A"));
+        assert_eq!(key_name(0x61).as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn the_keypad_and_plus_zoom() {
+        let c = some_commands();
+        // Ctrl+= as the menu says; Ctrl++ (Shift held) and the keypad's + and -.
+        assert_eq!(command_for_key(&c, false, 0x3d, mods(true, false), false), Some(9));
+        assert_eq!(command_for_key(&c, false, 0x2b, mods(true, true), false), Some(9));
+        assert_eq!(command_for_key(&c, false, 0xffab, mods(true, false), false), Some(9));
+        assert_eq!(command_for_key(&c, false, 0xffad, mods(true, false), false), Some(10));
+        assert_eq!(key_name(0xff8d).as_deref(), Some("Return"));
+        assert_eq!(key_name(0xffb0).as_deref(), Some("0"));
+        assert_eq!(key_name(0xffaa).as_deref(), Some("*"));
+        assert_eq!(key_name(0xfe20).as_deref(), Some("Tab"));
+    }
 
     #[test]
     fn every_role_has_one_code_and_a_known_menu() {
