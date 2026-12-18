@@ -22,7 +22,7 @@ scenario() {
         check 0 "the recording helper and an encoder ($out)"
         return
     fi
-    check "$(yes_if "echo '$out' | grep -q '^recording [0-9]*: MEM-1 1280x800'")" "Record screen, then Enter: the bar's screen records"
+    check "$(yes_if "printf '%s\n' \"\$out\" | grep -q '^recording [0-9]*: MEM-1 1280x800'")" "Record screen, then Enter: the bar's screen records"
     wait_ready
     sleep 1
     # Super+Shift+5 while recording: Stop alone; Escape lets it go on.
@@ -45,7 +45,7 @@ scenario() {
     vctl release left >/dev/null; sleep 0.3
     out=$(vctl record)
     echo "  .. $out"
-    check "$(yes_if "echo '$out' | grep -q '^recording [0-9]*: MEM-1 400x200'")" "Record part: the part dragged out records"
+    check "$(yes_if "printf '%s\n' \"\$out\" | grep -q '^recording [0-9]*: MEM-1 400x200'")" "Record part: the part dragged out records"
     wait_ready
     sleep 1
     vctl tile-action recording stop >/dev/null

@@ -32,7 +32,7 @@ scenario() {
     status=$(vctl record)
     echo "$status" > "$OUT/status.txt"
     thumb=$(echo "$status" | sed -n 's/^thumbnail: //p')
-    check "$(yes_if "echo '$thumb' | grep -qE 'Screen Recording .*\\.(mp4|webm)\$'")" "the saved recording's thumbnail floats ($thumb)"
+    check "$(yes_if "printf '%s\n' \"\$thumb\" | grep -qE 'Screen Recording .*\\.(mp4|webm)\$'")" "the saved recording's thumbnail floats ($thumb)"
     check "$(yes_if "[ -f \"$thumb\" ]")" "it is the file that was saved"
     shot MEM-1 card >/dev/null
 }
