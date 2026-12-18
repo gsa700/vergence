@@ -195,6 +195,7 @@ impl App {
             label(how).wrap().width(Length::FILL),
             field(&self.compose_search, Message::ComposeSearch)
                 .placeholder("Search: a name (euro, acute), the keys (o c), or the character")
+                .search()
                 .width(Length::FILL)
                 .name("Search Compose sequences"),
         ];
