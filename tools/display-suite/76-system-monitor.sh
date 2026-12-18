@@ -33,6 +33,10 @@ scenario() {
     # A process chosen, its details beside the list: this window's own.
     press "vergence-hw"
     press "Process details"
+    # The list is the machine's, sorted by use and read again every moment: on
+    # a busy machine (a build, another run of the suite) the row can move as
+    # it is pressed and nothing is chosen. Pressed once more then.
+    vctl tree | grep -q 'Threads (' || press "vergence-hw"
     check "$(yes_if "found '* > scroll area:Process details'")" "the details pane opens"
     check "$(yes_if "vctl tree | grep -q 'Threads ('")" "it lists the chosen process's threads"
     picture "System Monitor" page-All-details >/dev/null
