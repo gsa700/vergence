@@ -9,11 +9,10 @@ use vergence_ui::bar::{Part, WinButton};
 use vergence_ui::{App, Button, Input, Modifiers, Window, sym};
 
 use crate::grid::MouseMode;
-use crate::panes::Axis;
 use crate::session::{Tab, lock};
 use crate::{
     BLINK, DOUBLE_CLICK, FLICK_FRICTION, FLICK_MAX, FLICK_MIN, FLICK_STOP, FLICK_TICK, Held, TIMER_BLINK, TIMER_FLICK,
-    TIMER_LONG_PRESS, TIMER_ROOT, Terminal, WHEEL_LINES, ZOOM_STEP, mouse,
+    TIMER_LONG_PRESS, TIMER_ROOT, Terminal, WHEEL_LINES, mouse,
 };
 
 impl Terminal {
@@ -516,56 +515,23 @@ impl Terminal {
                 if !(0xffe1..=0xffee).contains(key) {
                     self.suggest.after_tab = *key == sym::TAB && !m.ctrl;
                 }
-                // The terminal's own shortcuts: with Ctrl+Shift, so the shell keeps Ctrl+T and the rest.
-                // Ctrl+, : the terminal's settings, as every app's.
-                if m.ctrl && !m.alt && !m.shift && *key == 0x2c {
-                    return self.open_settings(window);
+                // The terminal's own commands by their keys, the ones its menu shows
+                // (commands.rs), through the matcher every app's keys go through: with
+                // Shift on Ctrl+letter, so the shell keeps Ctrl+T and the rest; Ctrl+,
+                // for its settings; the text size with Ctrl and = (or +), - and 0 (Ctrl+_,
+                // Shift with -, stays the shell's undo); the tabs with Ctrl+Page Down and
+                // Up or Ctrl+Tab. A command that is off still takes its keys: Ctrl+- at
+                // the smallest size must not become the shell's undo. Copy and Paste
+                // are below: what they do depends on what is selected.
+                let mods =
+                    vergence_protocol::commands::KeyMods { ctrl: m.ctrl, alt: m.alt, shift: m.shift, logo: m.logo };
+                let commands: Vec<_> = self.command_list().into_iter().map(|c| c.enabled(true)).collect();
+                if let Some(id) = vergence_protocol::commands::command_for_key(&commands, true, *key, mods, false) {
+                    return self.on_command(id, window);
                 }
-                // Text size for a while: Ctrl with = (or +), - and 0, as GNOME Terminal.
-                // Ctrl+_ (Shift with -) stays the shell's undo.
-                if m.ctrl && !m.alt {
-                    match *key {
-                        0x3d | 0x2b | 0xffab => return self.zoom_by(Some(ZOOM_STEP), window),
-                        0x2d | 0xffad if !m.shift => return self.zoom_by(Some(-ZOOM_STEP), window),
-                        0x30 | 0xffb0 if !m.shift => return self.zoom_by(None, window),
-                        _ => {}
-                    }
-                }
-                if m.ctrl && m.shift {
-                    if letter('n') {
-                        return self.new_window(window);
-                    }
-                    if letter('t') {
-                        return self.new_tab(window);
-                    }
-                    if letter('w') {
-                        return self.close_active(window);
-                    }
-                    if letter('r') {
-                        return self.split(Axis::Side, window);
-                    }
-                    if letter('d') {
-                        return self.split(Axis::Stack, window);
-                    }
-                    if letter('c') {
-                        self.copy(window);
-                        return;
-                    }
-                }
-                // The next tab and the one before: Ctrl+PageDown and Ctrl+PageUp, or
-                // Ctrl+Tab and, with Shift, back (which arrives as its own key).
-                const BACK_TAB: u32 = 0xfe20;
-                let step = match *key {
-                    sym::PAGE_UP if m.ctrl && !m.shift => Some(false),
-                    sym::PAGE_DOWN if m.ctrl && !m.shift => Some(true),
-                    sym::TAB if m.ctrl && !m.alt => Some(!m.shift),
-                    BACK_TAB if m.ctrl && !m.alt => Some(false),
-                    _ => None,
-                };
-                if let Some(forward) = step {
-                    let n = self.tabs.len().max(1);
-                    return self
-                        .show_tab(if forward { (self.shown + 1) % n } else { (self.shown + n - 1) % n }, window);
+                if m.ctrl && m.shift && letter('c') {
+                    self.copy(window);
+                    return;
                 }
                 // Shift+Insert pastes, as it has in terminals for decades.
                 const INSERT: u32 = 0xff63;
