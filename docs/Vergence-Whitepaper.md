@@ -398,7 +398,7 @@ What it does not do, said plainly: switching to another virtual terminal stays p
 | libinput, libseat/seatd, xkbcommon | Input devices, seat and device access, keymaps | Through Smithay; xkbcommon also directly, for the server's own keyboard state |
 | libarchive | Reading archives (in a confined helper only) and writing .zip, for FileView | BSD 2-clause, linked from the system, not shipped; through the project's own FFI (November 23, 2026) |
 | WPE WebKit; bubblewrap, xdg-dbus-proxy | The web engine for Navigate and any app's web view, in a service process of the project's own; the sandbox WebKit runs its pages in | Loaded from the system; WebKit built for Vergence without its Wayland platform. Writing a web engine is out of scope |
-| GStreamer | Playing video and sound (Navigate, Media Player), encoding screen recordings | From the system, in helpers and WebKit's processes |
+| GStreamer | Playing video and sound (Navigate, Media Player), encoding screen recordings | Loaded from the system at run time by two confined helpers and by WebKit, never by an app or the server |
 | OpenSSL | TLS for the project's own HTTP client | Linked from the system |
 | Xwayland | X11 applications (the X11 edge) | Off by default; an X server of our own is not planned |
 | ab_glyph, resvg | Glyph outlines, SVG wallpapers and icons | Small; candidates for our own |

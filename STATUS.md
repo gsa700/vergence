@@ -15,9 +15,76 @@ is not tested now (its code paths remain; a port is welcome).
 ## In progress
 
 - **Vergence Remote** (remote milestone 1, for a later release): steps 1
-  to 4 and the first part of step 6 built; paused for AlbumWall and the web.
+  to 4 and the first part of step 6 built; next in the order of work (below).
   Left: clipboard and files (step 5), the desk login taking the monitorless
   session onto the monitors, and full screen for every app (proposed).
+
+## Since v0.6.0
+
+In the lab builds (0.6.1pre1 to pre25, the last on 2026-12-16), for the
+next release:
+
+- **Media Player** (media player milestone 1): video and sound in a
+  window of its own, decoded by the system's GStreamer in a confined helper
+  (vergence-play) that draws into the window's region, never in the app;
+  the sound formats Hymie knows played by Hymie, gapless; subtitles, the
+  queue, controls over the picture that fade while it plays; MPRIS shared
+  with AlbumWall. Space's preview plays video and sound through the same
+  helper.
+- **Screen recording and sharing** (recording milestones 1 and 2):
+  Super+Shift+5's bar records the screen, with the computer's sound, the
+  microphone or both, through GStreamer in a confined helper
+  (vergence-record): the graphics chip's encoder (VA-API) where it takes the
+  size, openh264 in software otherwise, the pictures handed over in
+  graphics memory, off the server's main thread, at a chosen frame rate;
+  Settings > Screen Capture for the format and folder; a recording that
+  cannot start says truly why. Other programs share the screen through the
+  portal's ScreenCast (vergence-screencast, PipeWire), asked of the person
+  first.
+- **No Wayland for our own** (no Wayland milestone 1): the session is named
+  by its bus (`VERGENCE_BUS`); the toolkit's Wayland road is removed;
+  Settings > Windows has a switch for the Wayland layer (on unless set
+  off), X11 under it; with it off no Wayland socket is opened, and a
+  program that needs it says so. The dock tells other desktops' windows
+  from ours. The display suite runs with the layer off.
+- **Perception** (perception milestone 1, whitepaper principle 9): each
+  input timed to the vertical blank that showed its answer (bus v70); the
+  suite holds the budgets (typing within two frames, a press, a wheel
+  notch or a window's start within 100 ms, no frame missed in a scroll).
+  A new window's first frame two frames sooner; every app starts sooner
+  (its GPU renderer made only when needed); Reader's first page and
+  Close-Up's preview at once.
+- **Holds** (bus v71): a program keeps the screens on or the machine awake
+  (Navigate while a video plays, Media Player, AlbumWall; D-Bus screensaver
+  inhibit at the edge); Settings > Energy names what holds them.
+- **Gestures** (gestures milestones 1 and 2): a trackpad's pinch to windows
+  (zoom in Reader, Navigate and Close-Up), and the desktop's own swipes.
+- **Navigate** 0.6.6 to 0.6.7: zoom in 10% steps, tabs opened beside their
+  opener, a selection searched for or gone to, Mood Lighting from the first
+  frame, a new icon. Pages in WebKit's own sandbox (bubblewrap,
+  xdg-dbus-proxy). **Protection milestone 4**: generic hiding by the names a
+  page has, and the network rules, the page itself and pop-ups judged by
+  our own code outside WebKit (WebKit's rules 26,274 to 2,442), so a news
+  page with Protection on loads within about 10% of its time with it off.
+- **Edit** 0.9.0 (editor milestones 2 to 4): line commands, patterns in
+  Find on our own vergence-regex, UTF-16 and the Western encodings, change
+  case, convert indentation, invisible characters shown, Open Recent, and a
+  Markdown preview (vergence-markdown: tables, task lists, pictures).
+- **Close-Up** 0.7: cropping, saving by the EXIF turn and replacing an
+  original only where nothing is lost, the whole screen.
+- **Marginal** 0.1.0, the tag and cover editor, on the toolkit: FLAC, MP3
+  and M4A tags written safely with Undo, MusicBrainz and the Cover Art
+  Archive, lyrics, clean-ups.
+- **Window memory**: a logout keeps each window's place; a window a
+  program opens from another goes back where it was.
+- **Faults and fuzzing**: fault scenarios (a mount that never answers, a
+  disk gone) for ten apps, each saying the failure in a person's words and
+  keeping its window (APP-29, APP-30); every parser of untrusted input
+  (Hymie and its tags, AAC, pictures, archives, WireGuard files) and both
+  sides of the remote protocol fuzzed.
+- **The app spec and app-check**: each app checked against the written
+  rules, in parallel (`-j N`), as the display suite now runs too.
+
 
 **v0.6.0 released 2026-12-10**, after a day's soak as the lab build
 0.5.1pre43. Closed since v0.5.0, all in 0.6.0:
@@ -194,24 +261,27 @@ Every tag gets a GitHub Release.
 
 ## Next
 
-1. **Vergence Remote**, the rest of it (remote milestone 1, redrafted): an app to use a Vergence machine from another as if at it
-   (a KVM for use, not hardware), over SSH (WireGuard as the path), our own
-   protocol only: display lists and compressed pixels, input, clipboard,
-   files by SFTP, the login screen, the Dockworker's "viewing" tile, no
-   prompt for the same user. The Vergence viewer first, then the Mac through
-   the toolkit's portable build. Sound and video later, with the recording
-   milestone's encoder. Answered (all leans); building.
-2. **The Vergence system** (live ISO milestone 1, answered): try Vergence
-   live from a USB stick, our own installer on a Void base (LUKS2 root),
-   which also decides what a base install holds.
-3. **Disks**, the rest of milestone 1: health behind Advanced, erasing a
-   stick, writing an image to one (FileView's "Write to USB drive…"), then
-   burning one to a disc.
-4. **AlbumWall**, what milestone 2 left: compact mode (the mini player), the
-   other meters, the equalizer.
-5. **Media**, a player of its own for video and sound (through the
-   system's GStreamer, as Navigate plays them); Mail on the web component
-   after that.
+The order agreed after 0.6.0:
+
+1. **Navigate basics**: history under the Back button, Bookmarks and
+   History refinements.
+2. **Vergence Remote**, the rest of it (remote milestone 1, redrafted;
+   Connect, connect milestone 1): an app to use a Vergence machine from
+   another as if at it (a KVM for use, not hardware), over SSH (WireGuard
+   as the path), our own protocol only: display lists and compressed
+   pixels, input, clipboard, files by SFTP, the login screen, the
+   Dockworker's "viewing" tile, no prompt for the same user. The Vergence
+   viewer first, then the Mac through the toolkit's portable build. Sound
+   and video later, with the recording milestone's encoder.
+3. **The Vergence system** (live ISO milestone 1, answered): try Vergence
+   live from a USB stick, our own installer (LUKS2 root), which also
+   decides what a base install holds.
+4. **Passwords** (passwords milestone 1): the desktop's own password store.
+
+After those: the rest of **Disks** milestone 1 (health behind Advanced,
+erasing a stick, writing an image to one, then burning one to a disc);
+what AlbumWall's milestone 2 left (compact mode, the other meters, the
+equalizer); Mail on the web component.
 
 ## Built
 
@@ -232,9 +302,13 @@ Every tag gets a GitHub Release.
 | Archives | FileView extracts archives (zip, tar.*, 7z, rar and more) and compresses to .zip, through libarchive in a confined helper; nothing written outside, links only inside | archive-milestone-1 |
 | Settings | Grouped pages, displays, input, Wi-Fi, energy, notifications, apps | settings-milestone-1, -2; app-settings-milestone-1 |
 | Sound | OSS, ALSA and the PulseAudio protocol: outputs, volume, playback streams | sound-milestone-1 |
-| Apps | Edit, FileView (tabs, sidebar, drives, disk images, the Space preview), Navigate (the web browser), AlbumWall, Reader (PDF on our own engine), Close-Up, Terminal, Calculator, System Monitor, Disks, Force Quit, Screenshot | editor-, files-milestone-1..3, reader-, pdf-, tools-, screenshots-milestone-1 |
+| Apps | Edit, FileView (tabs, sidebar, drives, disk images, the Space preview), Navigate (the web browser), AlbumWall, Marginal, Media Player, Reader (PDF on our own engine), Close-Up, Terminal, Calculator, System Monitor, Disks, Remote Viewer, Force Quit, Screenshot | editor-, files-milestone-1..3, reader-, pdf-, tools-, screenshots-milestone-1 |
 | Drives | One drive list kept by the server, eject that lets a stick go | drives-milestone-1 |
 | Preview | Space's window shaped for what it shows; Hymie (WAV, FLAC, MP3, ALAC, AAC) in Rust | preview-milestone-1 |
+| Recording | Screen recording through GStreamer in a confined helper, the graphics chip's encoder where it takes the size; screen sharing for other programs through the portal | recording-milestone-1, -2 |
+| Gestures | Pinch to windows, the desktop's swipes | gestures-milestone-1, -2 |
+| Perception | Each input timed to the frame that showed its answer; the suite's budgets | perception-milestone-1 |
+| No Wayland | Our apps native only; the Wayland layer a switch for other desktops' programs | no-wayland-milestone-1 |
 | The tree | One format, files split by part, comments that keep the why, these documents | tree-milestone-1 |
 
 ## Built, with checks by hand still open
