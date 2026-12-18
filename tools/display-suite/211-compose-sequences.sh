@@ -14,7 +14,16 @@ scenario() {
     node() { tree | grep -E "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
     check "$(yes_if 'has "button \"Show Compose sequences\""')" "Show Sequences… beside the Compose key"
     w=$(vctl windows | grep '"vergence-settings"' | head -1 | cut -d' ' -f1)
-    vctl act "$w" "$(node 'button "Show Compose sequences"')" press >/dev/null
+    # The server takes the Compose key from desktop.toml a moment after the
+    # window shows, and the page is told again then: a press in between
+    # can be lost, so wait for it, and press again if the sheet is not up.
+    i=0; while ! grep -aq 'keyboard: options "compose:ralt"' "$HEADLESS/server.log" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 0.3
+    for _ in 1 2; do
+        vctl act "$w" "$(node 'button "Show Compose sequences"')" press >/dev/null
+        i=0; while ! tree | grep -q "Press Right Alt, let go" && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+        tree | grep -q "Press Right Alt, let go" && break
+    done
     check "$(yes_if 'has "Press Right Alt, let go"')" "the sheet says how, with the key chosen"
     shot MEM-1 compose-sheet >/dev/null
     # The sheet lays out only the rows near the view, and © is far down
