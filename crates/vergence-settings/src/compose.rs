@@ -157,19 +157,49 @@ pub fn key_label(name: &str) -> Option<String> {
     Some(named.to_string())
 }
 
-/// The quoted text of a sequence's right side, its escapes read.
+/// The quoted text of a sequence's right side, its escapes read: \n, an
+/// octal byte (\251) or a hex one (\xa9), as xkbcommon reads them; the
+/// bytes are UTF-8, as xkbcommon takes them.
 fn quoted(s: &str) -> Option<String> {
     let start = s.find('"')? + 1;
-    let mut out = String::new();
-    let mut chars = s[start..].chars();
+    let mut out: Vec<u8> = Vec::new();
+    let mut chars = s[start..].chars().peekable();
+    let mut buf = [0u8; 4];
     while let Some(c) = chars.next() {
         match c {
-            '"' => return Some(out),
+            // Not UTF-8 (an old Latin-1 file's \251): xkbcommon skips the line, so do we.
+            '"' => return String::from_utf8(out).ok(),
             '\\' => match chars.next()? {
-                'n' => out.push('\n'),
-                c => out.push(c),
+                'n' => out.push(b'\n'),
+                d @ '0'..='7' => {
+                    let mut v = d.to_digit(8)?;
+                    for _ in 0..2 {
+                        match chars.peek().and_then(|c| c.to_digit(8)) {
+                            Some(n) => {
+                                v = v * 8 + n;
+                                chars.next();
+                            }
+                            None => break,
+                        }
+                    }
+                    out.push(u8::try_from(v).ok()?);
+                }
+                'x' if chars.peek().is_some_and(|c| c.is_ascii_hexdigit()) => {
+                    let mut v = 0u32;
+                    for _ in 0..2 {
+                        match chars.peek().and_then(|c| c.to_digit(16)) {
+                            Some(n) => {
+                                v = v * 16 + n;
+                                chars.next();
+                            }
+                            None => break,
+                        }
+                    }
+                    out.push(v as u8);
+                }
+                c => out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()),
             },
-            c => out.push(c),
+            c => out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()),
         }
     }
     None
@@ -239,12 +269,16 @@ fn locale_file(dir: &Path, locale: &str) -> Option<PathBuf> {
     })
 }
 
-/// The locale as xkbcommon looks it up: LC_ALL, else LC_CTYPE, else LANG, else C.
+/// The locale as xkbcommon looks it up: LC_ALL, else LC_CTYPE, else LANG,
+/// else C. xkbcommon reads C as en_US.UTF-8: compose.dir points C at the
+/// Latin-1 iso8859-1 file, which it cannot read, and a C locale is nearly
+/// always UTF-8 left unset. The sheet lists what that table types.
 fn locale() -> String {
-    ["LC_ALL", "LC_CTYPE", "LANG"]
+    let named = ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
         .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "C".into())
+        .unwrap_or_else(|| "C".into());
+    if named == "C" { "en_US.UTF-8".into() } else { named }
 }
 
 /// Every sequence our apps can type here, or none where there is no
@@ -342,6 +376,18 @@ include "%L"
         assert_eq!(key_label("U00E9").as_deref(), Some("é"));
         assert_eq!(key_label("KP_Add"), None);
         assert_eq!(key_label("dead_acute"), None);
+    }
+
+    #[test]
+    fn escapes_read_as_xkbcommon_reads_them() {
+        assert_eq!(quoted(r#" "\302\251" copyright"#).as_deref(), Some("©"));
+        assert_eq!(quoted(r#" "\xc2\xa9""#).as_deref(), Some("©"));
+        assert_eq!(quoted(r#" "\"\\" "#).as_deref(), Some("\"\\"));
+        // A Latin-1 file's byte is not UTF-8: the line is left out.
+        assert_eq!(quoted(r#" "\251"	copyright"#), None);
+        let got = parse("<Multi_key> <o> <c> : \"\\251\" copyright\n<Multi_key> <c> <c> : \"\\302\\251\"", &|_| None);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].keys, ["c", "c"]);
     }
 
     #[test]

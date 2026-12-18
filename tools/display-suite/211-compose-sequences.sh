@@ -1,6 +1,6 @@
 # Settings > Keyboard > Show Sequences…: the Compose key's sequences, read
 # from this computer's compose table, as typed with the key chosen (Right
-# Alt here); a search finds by name, keys or character; a click copies the
+# Alt here); a search finds by keys, name or character; a click copies the
 # character. Skipped where the machine has no compose table.
 scenario() {
     [ -f /usr/share/X11/locale/compose.dir ] || { echo "  skip no compose table"; check 1 "skipped: no compose table"; return; }
@@ -16,9 +16,12 @@ scenario() {
     w=$(vctl windows | grep '"vergence-settings"' | head -1 | cut -d' ' -f1)
     vctl act "$w" "$(node 'button "Show Compose sequences"')" press >/dev/null
     check "$(yes_if 'has "Press Right Alt, let go"')" "the sheet says how, with the key chosen"
-    check "$(yes_if 'has "button \"©: Right Alt, then o c\""')" "© is Right Alt, then o c"
     shot MEM-1 compose-sheet >/dev/null
+    # The sheet lays out only the rows near the view, and © is far down
+    # under Symbols: a search by its keys brings it up.
     f=$(node 'text field "Search Compose sequences"')
+    vctl act "$w" "$f" set "o c" >/dev/null
+    check "$(yes_if 'has "button \"©: Right Alt, then o c\""')" "a search by keys: © is Right Alt, then o c"
     vctl act "$w" "$f" set "euro" >/dev/null
     check "$(yes_if 'has "button \"€: Right Alt, then"')" "a search by name finds €"
     check "$(yes_if '! tree | grep -q "button \"©: "')" "and nothing else"
