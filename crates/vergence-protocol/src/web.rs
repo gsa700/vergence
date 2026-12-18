@@ -106,7 +106,7 @@ use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 pub const SELECTED_MAX: usize = 1000;
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 25;
+pub const VERSION: u32 = 26;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -679,6 +679,19 @@ pub enum WebRequest {
         view: u32,
         part: bool,
     },
+    /// The part of the view's page in an area dragged out over it (version
+    /// 26): `x`, `y`, `width`, `height` in the page's own units (CSS
+    /// pixels, from its viewport's top left). Not `confirm`: what is there
+    /// is found and told with [`WebEvent::AreaFound`], nothing watched;
+    /// `confirm`: found again and watched, told with [`WebEvent::Watching`].
+    WatchArea {
+        view: u32,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        confirm: bool,
+    },
     /// Every watch, told with [`WebEvent::Watches`] (version 11).
     Watches,
     /// How often a watch is checked, and whether a change is notified.
@@ -993,6 +1006,11 @@ pub enum WebEvent {
     /// number, `part` the text of the part (empty: the whole page); or why
     /// not (`error`: nothing selected, a page that cannot be watched).
     Watching { view: u32, watch: u64, part: String, error: String },
+    /// What an area asked of with [`WebRequest::WatchArea`] holds (version
+    /// 26): the part found, where it is in the page's own units, and its
+    /// text as it would be compared; or why there is nothing to watch there
+    /// (`error`).
+    AreaFound { view: u32, x: f64, y: f64, width: f64, height: f64, part: String, error: String },
     /// Every watch, most recently changed first (version 11): as asked, and
     /// to every program whenever a check finds a change.
     Watches { watches: Vec<WatchInfo> },
@@ -1212,6 +1230,7 @@ mod op {
     pub const MEMORY_ASK: u16 = 63;
     pub const RESTORE_STATE: u16 = 64;
     pub const RESUME_TRAIL_AT: u16 = 65;
+    pub const WATCH_AREA: u16 = 66;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1265,6 +1284,7 @@ mod op {
     pub const PAINTED: u16 = 149;
     pub const PINCH: u16 = 150;
     pub const MEDIA: u16 = 151;
+    pub const AREA_FOUND: u16 = 152;
 }
 
 impl WebRequest {
@@ -1502,6 +1522,11 @@ impl WebRequest {
                 e.u32(*view).bool(*part);
                 e
             }
+            WebRequest::WatchArea { view, x, y, width, height, confirm } => {
+                let mut e = Encoder::frame(op::WATCH_AREA);
+                e.u32(*view).f64(*x).f64(*y).f64(*width).f64(*height).bool(*confirm);
+                e
+            }
             WebRequest::Watches => Encoder::frame(op::WATCHES_ASK),
             WebRequest::SetWatch { watch, every, notify } => {
                 let mut e = Encoder::frame(op::SET_WATCH);
@@ -1599,6 +1624,14 @@ impl WebRequest {
             op::RENAME_TRAIL => WebRequest::RenameTrail { trail: d.u64()?, name: d.str()? },
             op::CLOSE_TRAIL => WebRequest::CloseTrail { trail: d.u64()? },
             op::WATCH => WebRequest::Watch { view: d.u32()?, part: d.bool()? },
+            op::WATCH_AREA => WebRequest::WatchArea {
+                view: d.u32()?,
+                x: d.f64()?,
+                y: d.f64()?,
+                width: d.f64()?,
+                height: d.f64()?,
+                confirm: d.bool()?,
+            },
             op::WATCHES_ASK => WebRequest::Watches,
             op::SET_WATCH => {
                 WebRequest::SetWatch { watch: d.u64()?, every: Every::from_wire(d.u8()?)?, notify: d.bool()? }
@@ -1794,6 +1827,11 @@ impl WebEvent {
             WebEvent::Watching { view, watch, part, error } => {
                 let mut e = Encoder::frame(op::WATCHING);
                 e.u32(*view).u64(*watch).str(part).str(error);
+                e
+            }
+            WebEvent::AreaFound { view, x, y, width, height, part, error } => {
+                let mut e = Encoder::frame(op::AREA_FOUND);
+                e.u32(*view).f64(*x).f64(*y).f64(*width).f64(*height).str(part).str(error);
                 e
             }
             WebEvent::MayUnload { view, ok } => {
@@ -2201,6 +2239,15 @@ impl WebEvent {
                 WebEvent::Trails { query, trails, closed }
             }
             op::WATCHING => WebEvent::Watching { view: d.u32()?, watch: d.u64()?, part: d.str()?, error: d.str()? },
+            op::AREA_FOUND => WebEvent::AreaFound {
+                view: d.u32()?,
+                x: d.f64()?,
+                y: d.f64()?,
+                width: d.f64()?,
+                height: d.f64()?,
+                part: d.str()?,
+                error: d.str()?,
+            },
             op::MAY_UNLOAD_ANSWER => WebEvent::MayUnload { view: d.u32()?, ok: d.bool()? },
             op::NO_HISTORY => WebEvent::NoHistory { view: d.u32()?, back: d.bool()? },
             op::BOOKMARKS => {
@@ -2335,6 +2382,7 @@ impl WebEvent {
             | WebEvent::Memory { .. }
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Watching { view, .. }
+            | WebEvent::AreaFound { view, .. }
             | WebEvent::MayUnload { view, .. }
             | WebEvent::NoHistory { view, .. }
             | WebEvent::CertificateError { view, .. }
@@ -2587,6 +2635,8 @@ mod tests {
             WebRequest::CloseTrail { trail: 7 },
             WebRequest::RemoveBranch { trail: 7, uri: "https://a.example/b".into() },
             WebRequest::Watch { view: 1, part: true },
+            WebRequest::WatchArea { view: 1, x: 12.5, y: 40.0, width: 300.0, height: 48.0, confirm: false },
+            WebRequest::WatchArea { view: 1, x: 0.0, y: 0.0, width: 1.0, height: 1.0, confirm: true },
             WebRequest::Watches,
             WebRequest::SetWatch { watch: 4, every: Every::Hour, notify: true },
             WebRequest::SetWatch { watch: 4, every: Every::Week, notify: false },
@@ -2821,6 +2871,24 @@ mod tests {
             },
             WebEvent::Watching { view: 1, watch: 4, part: "$1,099.99".into(), error: String::new() },
             WebEvent::Watching { view: 1, watch: 0, part: String::new(), error: "nothing is selected".into() },
+            WebEvent::AreaFound {
+                view: 1,
+                x: 10.0,
+                y: 220.5,
+                width: 96.0,
+                height: 24.0,
+                part: "$1,099.99".into(),
+                error: String::new(),
+            },
+            WebEvent::AreaFound {
+                view: 1,
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+                part: String::new(),
+                error: "that area is inside a frame".into(),
+            },
             WebEvent::MayUnload { view: 1, ok: true },
             WebEvent::NoHistory { view: 1, back: true },
             WebEvent::Painted { view: 1 },

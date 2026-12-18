@@ -19,7 +19,7 @@
 //   data <site> keep|quit|forget|none | datadefault keep|quit|forget
 //   forget <site> | forgetpermission <site> <kind> | sitedata | report
 //   trails [words] | resume <trail> | renametrail <trail> <name> | closetrail <trail>
-//   watch [part] | watches | setwatch <watch> hour|day|week on|off | unwatch <watch>
+//   watch [part] | watcharea <x> <y> <w> <h> [confirm] | watches | setwatch <watch> hour|day|week on|off | unwatch <watch>
 //   checkwatches | seenwatches
 //   bookmarks [from] | bookmark <folder> <uri> [name] (folder 0: where the star saves)
 //   editbookmark <id> <uri> [name] | movebookmark <id> <folder> <index>
@@ -46,7 +46,8 @@
 // on|off", "playing sound|quiet [muted]", "unsupported damaged|codec <type>
 // <src>", "report <days> <total>" then "  blocked <site> <n>" lines,
 // "trails <closed> [words]" then "  trail <id> open|closed <last>/<pages> <name>",
-// "watching <watch> <part>" or "watching failed <why>", "watches <n>" then
+// "watching <watch> <part>" or "watching failed <why>", "area <x> <y> <w> <h>
+// <part's first line>" or "area failed <why>", "watches <n>" then
 // "  watch <id> <every> notify|quiet new|seen <uri> [error=<why>]" lines, and
 // "    before <text>" and "    after <text>" for a change, "bookmarks
 // <revision> <from>/<total> last=<folder>" then "  folder|mark <id> in
@@ -352,6 +353,13 @@ fn main() {
                             format!("watching failed {error}")
                         }
                     }
+                    WebEvent::AreaFound { x, y, width, height, part, error, .. } => {
+                        if error.is_empty() {
+                            format!("area {x} {y} {width} {height} {}", part.lines().next().unwrap_or(""))
+                        } else {
+                            format!("area failed {error}")
+                        }
+                    }
                     WebEvent::Watches { watches } => {
                         let mut l = format!("watches {}", watches.len());
                         for w in watches {
@@ -609,6 +617,16 @@ fn request(line: &str) -> Option<WebRequest> {
             }
         }
         "watch" => WebRequest::Watch { view: VIEW, part: rest.trim() == "part" },
+        "watcharea" => {
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let n: Vec<f64> = words.iter().take(4).filter_map(|w| w.parse().ok()).collect();
+            if n.len() < 4 {
+                say("watcharea <x> <y> <w> <h> [confirm]");
+                return None;
+            }
+            let confirm = words.get(4) == Some(&"confirm");
+            WebRequest::WatchArea { view: VIEW, x: n[0], y: n[1], width: n[2], height: n[3], confirm }
+        }
         "watches" => WebRequest::Watches,
         "checkwatches" => WebRequest::CheckWatches,
         "seenwatches" => WebRequest::SeenWatches,

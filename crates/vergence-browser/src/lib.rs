@@ -477,6 +477,19 @@ impl Zooms {
     }
 }
 
+/// The first line of `text` with words in it, at most `max` characters: cut
+/// at a word, with an ellipsis, where it is longer (a watched part's words in
+/// a note or a question).
+pub fn first_words(text: &str, max: usize) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    if line.chars().count() <= max {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(max).collect();
+    let at = cut.rfind(char::is_whitespace).filter(|&i| i > max / 2).unwrap_or(cut.len());
+    format!("{}\u{2026}", cut[..at].trim_end())
+}
+
 /// A count with commas between its thousands: 138,678.
 pub fn thousands(n: u32) -> String {
     let s = n.to_string();
@@ -576,6 +589,17 @@ pub fn fingerprint_lines(f: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_parts_words_cut_at_a_word() {
+        use super::first_words;
+        assert_eq!(first_words("  $1,099.99 \n in stock", 60), "$1,099.99");
+        let long = "This domain is for use in documentation examples without needing permission.";
+        assert_eq!(first_words(long, 60), "This domain is for use in documentation examples without\u{2026}");
+        // One long word: cut where it must.
+        assert_eq!(first_words("abcdefghij", 4), "abcd\u{2026}");
+        assert_eq!(first_words("", 10), "");
+    }
+
     #[test]
     fn prefs_round_trip_and_default_to_page_color_on() {
         use super::Prefs;

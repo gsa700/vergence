@@ -914,6 +914,29 @@ impl Service {
                 }
                 return true;
             }
+            WebRequest::WatchArea { view, x, y, width, height, confirm } => {
+                let Some(v) = self.window_of(program, view).and_then(|w| self.views.get(&w)) else { return true };
+                let (uri, title) = (v.web.uri(), v.web.title().unwrap_or_default());
+                let refuse = |why: &str| {
+                    if confirm {
+                        WebEvent::Watching { view, watch: 0, part: String::new(), error: why.into() }
+                    } else {
+                        WebEvent::AreaFound { view, x, y, width, height, part: String::new(), error: why.into() }
+                    }
+                };
+                if !trails::kept(&uri) {
+                    self.send(program, &refuse("this page cannot be watched"));
+                } else if v.manager.is_none() {
+                    self.send(program, &refuse("a part of this page cannot be watched"));
+                } else {
+                    let id = v.web.id();
+                    let handler = vergence_web::scriptlets::WATCH_HANDLER;
+                    v.web.run_isolated(&watches::area_script(handler, x, y, width, height, confirm));
+                    self.selecting.retain(|s| s.5.elapsed() < Duration::from_secs(10));
+                    self.selecting.push((id, program, view, uri, title, Instant::now()));
+                }
+                return true;
+            }
             WebRequest::Watches => {
                 let e = self.watches_event();
                 self.send(program, &e);
@@ -1054,6 +1077,7 @@ impl Service {
             | WebRequest::RemoveBranch { .. }
             | WebRequest::CloseTrail { .. }
             | WebRequest::Watch { .. }
+            | WebRequest::WatchArea { .. }
             | WebRequest::Watches
             | WebRequest::SetWatch { .. }
             | WebRequest::Unwatch { .. }
@@ -1228,6 +1252,7 @@ impl Service {
             | WebRequest::RemoveBranch { .. }
             | WebRequest::CloseTrail { .. }
             | WebRequest::Watch { .. }
+            | WebRequest::WatchArea { .. }
             | WebRequest::Watches
             | WebRequest::SetWatch { .. }
             | WebRequest::Unwatch { .. }
@@ -1719,6 +1744,30 @@ impl Service {
         self.selecting.retain(|s| s.5.elapsed() < Duration::from_secs(10));
         let Some(i) = self.selecting.iter().position(|s| s.0 == id) else { return };
         let (_, program, view, uri, title, _) = self.selecting.remove(i);
+        // An area dragged out over the page: what it holds, shown before
+        // it is watched (the watching itself comes as a selection's does).
+        if let Some(at) = kind.strip_prefix("area ") {
+            let mut n = at.split_whitespace().map(|v| v.parse::<f64>().unwrap_or(0.0));
+            let mut next = || n.next().unwrap_or(0.0);
+            let (x, y, width, height) = (next(), next(), next(), next());
+            // Enough to say what it is; the whole is read again when watched.
+            let part: String = b.chars().take(2000).collect();
+            self.send(program, &WebEvent::AreaFound { view, x, y, width, height, part, error: String::new() });
+            return;
+        }
+        if kind == "areaerr" {
+            let e = WebEvent::AreaFound {
+                view,
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+                part: String::new(),
+                error: a.into(),
+            };
+            self.send(program, &e);
+            return;
+        }
         let e = match kind {
             "sel" if !b.trim().is_empty() => match self.watches.add(&uri, &title, b, a, b, now) {
                 Some(watch) => {
