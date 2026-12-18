@@ -1749,6 +1749,11 @@ impl Server {
             if self.shelf_pressed_item() == Some(i) {
                 out.push_str(" pressed");
             }
+            if let Some(letter) =
+                outside_badge(windows.iter().filter(|w| w.native().is_none()).map(|w| w.x11_surface().is_some()))
+            {
+                out.push_str(&format!(" badge {letter}"));
+            }
         }
         // The tiles on the dock and where each sits (a test hovers one to open its card).
         for (i, place) in self.dock_places().iter().enumerate() {
@@ -1811,14 +1816,22 @@ impl Server {
         let accent = self.accent();
         // Each application's windows: a mark for each under its icon, hollow
         // for a minimized one (overview milestone 1, step 2): as on the Mac
-        // and Windows, the marks say there is something there. Round for a
-        // window of ours, square for one of another desktop's programs, on
-        // the Wayland layer (Wayland or X11: no Wayland milestone 1, step 4),
-        // so one of ours that is not native is plain to see. The icon is
+        // and Windows, the marks say there is something there. The icon is
         // never faint. Each window as (minimized, another desktop's).
         let marks: Vec<Vec<(bool, bool)>> = items
             .iter()
             .map(|(_, windows)| windows.iter().map(|w| (self.is_minimized(w), w.native().is_none())).collect())
+            .collect();
+        // Another desktop's program, on the Wayland layer (no Wayland
+        // milestone 1, step 4): a badge on its icon, W for Wayland and X for
+        // X11, so one that is not ours (or one of ours that is not native) is
+        // plain to see. On the icon, where the eye already is: a mark under
+        // it, square rather than round, was too slight to see at 1080p.
+        let badges: Vec<Option<char>> = items
+            .iter()
+            .map(|(_, windows)| {
+                outside_badge(windows.iter().filter(|w| w.native().is_none()).map(|w| w.x11_surface().is_some()))
+            })
             .collect();
         // One that is starting says so with a mark that grows and shrinks, ten
         // steps a second (a still one where motion is not wanted).
@@ -1863,6 +1876,7 @@ impl Server {
         }
         starting.hash(&mut hasher);
         asking.hash(&mut hasher);
+        badges.hash(&mut hasher);
         // The icon held down, drawn pressed (perception milestone 1, step 6).
         let pressed = self.shelf_pressed_item();
         pressed.hash(&mut hasher);
@@ -1976,9 +1990,8 @@ impl Server {
                 // The marks, on the dock's outside edge, away from the windows:
                 // starting, a bar that grows and shrinks;
                 // asking, a long bar in the accent; otherwise a mark for each
-                // window, up to three, hollow for a minimized one, square for
-                // another desktop's, in the accent for the application that
-                // has the keyboard.
+                // window, up to three, hollow for a minimized one, in the
+                // accent for the application that has the keyboard.
                 let outside = match side {
                     Edge::Left => Edge::Right,
                     Edge::Right => Edge::Left,
@@ -2018,19 +2031,16 @@ impl Server {
                         let off = i as f32 * (d + gap);
                         let (x, y) = if vertical { (row.x - 1.5, row.y + off) } else { (row.x + off, row.y - 2.0) };
                         let dot = SceneRect::new(x, y, d, d);
-                        let (minimized, foreign) = shown_marks[i];
-                        // A square's corners just softened, so it reads as square
-                        // beside the round ones at every scale.
-                        let r = if foreign { 1.0 * k.max(0.75) } else { d / 2.0 };
+                        let (minimized, _) = shown_marks[i];
                         if minimized {
                             scene.stroke(
                                 SceneRect::new(dot.x + 0.75, dot.y + 0.75, d - 1.5, d - 1.5),
-                                if foreign { (r - 0.75).max(0.0) } else { (d - 1.5) / 2.0 },
+                                (d - 1.5) / 2.0,
                                 1.5,
                                 mark,
                             );
                         } else {
-                            scene.fill_rounded(dot, r, mark);
+                            scene.fill_rounded(dot, d / 2.0, mark);
                         }
                     }
                 }
@@ -2084,6 +2094,22 @@ impl Server {
                             vergence_render::text(&mut scene, fonts, face, size, color(s.tile_ink), origin, &letter);
                         }
                     }
+                }
+                // Another desktop's: its badge over the icon's lower corner, a
+                // little past it as a badge sits, ringed in the dock's own
+                // color so it stands apart from any icon under it.
+                if let (Some(letter), Some(face)) = (badges[index], face) {
+                    let (d, rim) = (15.0 * k, 1.5 * k);
+                    let (cx, cy) = (square.x + square.w - d / 2.0 + 2.0 * k, square.y + square.h - d / 2.0 + 2.0 * k);
+                    let ring = SceneRect::new(cx - d / 2.0 - rim, cy - d / 2.0 - rim, d + 2.0 * rim, d + 2.0 * rim);
+                    scene.fill_rounded(ring, d / 2.0 + rim, Color::rgb(panel.0, panel.1, panel.2));
+                    scene.fill_rounded(SceneRect::new(cx - d / 2.0, cy - d / 2.0, d, d), d / 2.0, OUTSIDE);
+                    let (size, text) = (10.0 * k, letter.to_string());
+                    let m = fonts.metrics(face, size);
+                    let (_, width) = fonts.layout(face, size, &text);
+                    let origin =
+                        ScenePoint::new(cx - width / 2.0, (cy - (m.ascent + m.descent) / 2.0 + m.ascent).round());
+                    vergence_render::text(&mut scene, fonts, face, size, OUTSIDE_INK, origin, &text);
                 }
             }
             // The tiles: a line between them and the applications, then each
@@ -2636,6 +2662,25 @@ fn ours(argv: &[String]) -> bool {
         .is_some_and(|n| n.starts_with("vergence-") || n == "vergence")
 }
 
+/// The badge of another desktop's program in the Dock: an amber that is
+/// none of the look's own colors (accent, marks, states), with dark ink on it.
+const OUTSIDE: Color = Color::rgb(245, 166, 35);
+const OUTSIDE_INK: Color = Color::rgb(28, 28, 30);
+
+/// The letter on an application's badge, from its windows on the Wayland
+/// layer (each true for an X11 one): W where any is a Wayland client, X
+/// where all are X11; none where it has none (it is ours).
+fn outside_badge(x11: impl Iterator<Item = bool>) -> Option<char> {
+    let mut any = false;
+    for is_x11 in x11 {
+        if !is_x11 {
+            return Some('W');
+        }
+        any = true;
+    }
+    any.then_some('X')
+}
+
 pub fn dock_marks(windows: &[(bool, bool)]) -> Vec<(bool, bool)> {
     let open: Vec<(bool, bool)> = windows.iter().copied().filter(|w| !w.0).collect();
     let gone: Vec<(bool, bool)> = windows.iter().copied().filter(|w| w.0).collect();
@@ -2646,7 +2691,16 @@ pub fn dock_marks(windows: &[(bool, bool)]) -> Vec<(bool, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::ours;
+    use super::{ours, outside_badge};
+
+    #[test]
+    fn an_outside_programs_badge_says_which() {
+        assert_eq!(outside_badge([].into_iter()), None, "ours: no badge");
+        assert_eq!(outside_badge([false].into_iter()), Some('W'));
+        assert_eq!(outside_badge([true, true].into_iter()), Some('X'));
+        // A Wayland window among X11 ones: the program speaks Wayland.
+        assert_eq!(outside_badge([true, false].into_iter()), Some('W'));
+    }
 
     #[test]
     fn ours_is_by_the_program_name() {
