@@ -123,6 +123,20 @@ mod linux {
         out
     }
 
+    /// The helper's threads by name ("vergence-record, vergence-r:cs0"), for
+    /// a refusal to say what was in the way.
+    fn thread_names() -> String {
+        let mut names: Vec<String> = std::fs::read_dir("/proc/self/task")
+            .map(|d| {
+                d.flatten()
+                    .map(|e| std::fs::read_to_string(e.path().join("comm")).unwrap_or_default().trim().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names.join(", ")
+    }
+
     pub fn files() -> Result<super::Files, String> {
         // SAFETY: asks only for the version; no ruleset is made.
         let version = unsafe {
@@ -131,9 +145,22 @@ mod linux {
         if version < 1 {
             return Ok(super::Files::None);
         }
-        // A thread started before would be left free.
-        if std::fs::read_dir("/proc/self/task").is_ok_and(|d| d.count() > 1) {
-            return Err("the files were to be shut off with one thread running, and more were".into());
+        // A thread started before would be left free. One may still be on its
+        // way out: the graphics driver's own (Mesa's command submission
+        // queue, "cs0"), started while the encoders were looked for and ended
+        // when that look closed the device, can take a few milliseconds to go
+        // on a busy machine. So wait for it, a second at most, and name what
+        // stays.
+        let threads = || std::fs::read_dir("/proc/self/task").map(|d| d.count()).unwrap_or(1);
+        let since = std::time::Instant::now();
+        while threads() > 1 && since.elapsed() < std::time::Duration::from_secs(1) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        if threads() > 1 {
+            return Err(format!(
+                "the files were to be shut off with one thread running, and more were: {}",
+                thread_names()
+            ));
         }
         let mut handled = ALL_V1;
         if version >= 2 {

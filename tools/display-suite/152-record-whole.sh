@@ -42,7 +42,7 @@ scenario() {
     sleep 3
     out=$(vctl record start screen MEM-1)
     echo "  .. second: $out"
-    check "$(yes_if "echo '$out' | grep -q 'MEM-1 $want'")" "the next recording is $want, as the encoder takes ($fit)"
+    check "$(yes_if "printf '%s\n' \"\$out\" | grep -q 'MEM-1 $want'")" "the next recording is $want, as the encoder takes ($fit)"
     recorded
     status=$(vctl record)
     # Evaluated by yes_if as written: the status holds an apostrophe

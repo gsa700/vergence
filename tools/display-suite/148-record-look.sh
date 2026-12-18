@@ -36,7 +36,7 @@ scenario() {
             shot MEM-1 "recording-$style-$s" >/dev/null
             vctl record stop >/dev/null
             j=0; while vctl record | grep -q '^recording' && [ $j -lt 50 ]; do sleep 0.2; j=$((j + 1)); done
-            check "$(yes_if "echo '$out' | grep -q '^recording'")" "$style at $s: the bars and the recording pictured"
+            check "$(yes_if "printf '%s\n' \"\$out\" | grep -q '^recording'")" "$style at $s: the bars and the recording pictured"
             "$CAST" 5 > "$OUT/cast-$style-$s.txt" 2>&1 &
             c=$!
             j=0; while ! vctl portal-answer | grep -q ScreenCast && [ $j -lt 50 ]; do sleep 0.1; j=$((j + 1)); done

@@ -15,7 +15,7 @@ scenario() {
         check 0 "the recording helper is built ($out)"
         return
     fi
-    check "$(yes_if "echo '$out' | grep -q 'MEM-1 1280x800'")" "a recording of the whole screen started"
+    check "$(yes_if "printf '%s\n' \"\$out\" | grep -q 'MEM-1 1280x800'")" "a recording of the whole screen started"
     # The helper trial-encodes before it says Ready.
     j=0
     while ! vctl record | grep -q ' by ' && vctl record | grep -q '^recording' && [ $j -lt 30 ]; do sleep 0.2; j=$((j + 1)); done
@@ -25,7 +25,7 @@ scenario() {
         echo "  .. no encoder here: skipped"
         return
     fi
-    check "$(yes_if "echo '$status' | grep -q ' by '")" "the helper chose an encoder ($status)"
+    check "$(yes_if "printf '%s\n' \"\$status\" | grep -q ' by '")" "the helper chose an encoder ($status)"
     vctl tiles > "$OUT/tiles.txt"
     check "$(yes_if "grep -q 'Recording the screen' '$OUT/tiles.txt'")" "the dock's tile says it records"
     check "$(yes_if "[ -z \"\$(vctl remote list)\" ] && ! grep -q 'viewing this computer' '$OUT/tiles.txt'")" "it is none of Remote's views"
@@ -40,7 +40,7 @@ scenario() {
     while vctl record | grep -q '^recording' && [ $j -lt 50 ]; do sleep 0.2; j=$((j + 1)); done
     done_line=$(vctl record)
     echo "  .. $done_line"
-    check "$(yes_if "echo '$done_line' | grep -q 'last: saved'")" "Stop on the tile: saved"
+    check "$(yes_if "printf '%s\n' \"\$done_line\" | grep -q 'last: saved'")" "Stop on the tile: saved"
     file=$(ls "$vids"/*/'Screen Recording '*.mp4 "$vids"/*/'Screen Recording '*.webm 2>/dev/null | head -1)
     check "$(yes_if "[ -n '$file' ] && [ -s '$file' ] && ! ls \"\$vids\"/*/*.part >/dev/null 2>&1")" "named with its extension, nothing left as .part ($file)"
     check "$(yes_if "[ \"\$(stat -c %a '$file')\" = 600 ] && [ \"\$(stat -c %a \"\$(dirname '$file')\")\" = 700 ]")" "the file 0600, its folder 0700"
@@ -54,7 +54,7 @@ scenario() {
     # A part of the screen: its pixels, even sides.
     out=$(vctl record start area 101 51 401 301 sound=both)
     echo "  .. $out"
-    check "$(yes_if "echo '$out' | grep -q 'MEM-1 400x300'")" "a part of the screen, with even sides"
+    check "$(yes_if "printf '%s\n' \"\$out\" | grep -q 'MEM-1 400x300'")" "a part of the screen, with even sides"
     j=0
     while ! vctl record | grep -q ' by ' && vctl record | grep -q '^recording' && [ $j -lt 30 ]; do sleep 0.2; j=$((j + 1)); done
     check "$(yes_if "vctl record start screen MEM-1 | grep -q 'already recording'")" "one recording at a time"
@@ -67,7 +67,7 @@ scenario() {
     while vctl record | grep -q '^recording' && [ $j -lt 50 ]; do sleep 0.2; j=$((j + 1)); done
     locked=$(vctl record)
     echo "  .. $locked"
-    check "$(yes_if "echo '$locked' | grep -q 'last: saved.*stopped: the screen locked'")" "the lock stopped it, the file kept"
+    check "$(yes_if "printf '%s\n' \"\$locked\" | grep -q 'last: saved.*stopped: the screen locked'")" "the lock stopped it, the file kept"
     check "$(yes_if "vctl record start screen MEM-1 | grep -q 'locked'")" "no recording starts while locked"
     vctl lock test-unlock >/dev/null
     if command -v gst-discoverer-1.0 >/dev/null; then
