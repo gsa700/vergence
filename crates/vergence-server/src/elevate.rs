@@ -55,6 +55,8 @@ pub struct Elevate {
     waiting: bool,
     pause_until: Option<Instant>,
     heard: Option<channel::Sender<Heard>>,
+    /// What has the keyboard: 0 the password, 1 Cancel, 2 Allow.
+    focus: u8,
     /// Cancel and Allow, as last drawn.
     buttons: [Rectangle<i32, Logical>; 2],
     dim: Option<(Id, CommitCounter)>,
@@ -129,6 +131,7 @@ impl Server {
                 self.pointer_image.status = smithay::input::pointer::CursorImageStatus::default_named();
                 let e = &mut self.elevate;
                 e.shown_at = Some(Instant::now());
+                e.focus = 0;
                 e.ask = Some(Ask { id, what, who });
                 e.field = Secret::new();
                 e.prompt = "Password".into();
@@ -191,6 +194,18 @@ impl Server {
         }
         match sym {
             k::KEY_Escape => return self.elevate_decline(),
+            // Tab goes round the password, Cancel and Allow; Enter (and
+            // Space on a button) does the one with the keyboard. In the
+            // password Enter allows, as in any password field.
+            k::KEY_Tab => self.elevate.focus = (self.elevate.focus + 1) % 3,
+            k::KEY_ISO_Left_Tab => self.elevate.focus = (self.elevate.focus + 2) % 3,
+            k::KEY_Left | k::KEY_Right | k::KEY_KP_Left | k::KEY_KP_Right if self.elevate.focus != 0 => {
+                self.elevate.focus = 3 - self.elevate.focus;
+            }
+            k::KEY_Return | k::KEY_KP_Enter | k::KEY_space if self.elevate.focus == 1 => {
+                return self.elevate_decline();
+            }
+            k::KEY_space if self.elevate.focus == 2 => self.elevate_submit(),
             k::KEY_Return | k::KEY_KP_Enter => self.elevate_submit(),
             _ if self.elevate_pause_left() > 0 => {}
             k::KEY_BackSpace => {
@@ -199,9 +214,11 @@ impl Server {
                 }
             }
             _ => {
+                // What is typed is the password's, wherever the keyboard was.
                 if let Some(c) = typed.filter(|c| !c.is_control())
                     && let Some(f) = self.elevate.field.as_mut()
                 {
+                    self.elevate.focus = 0;
                     let mut b = [0u8; 4];
                     f.push_str(c.encode_utf8(&mut b));
                 }
@@ -368,8 +385,10 @@ impl Server {
             if e.echo { e.field.as_ref().map(|f| String::from_utf8_lossy(f.as_bytes()).into_owned()) } else { None };
         let (prompt, message, waiting) = (e.prompt.clone(), e.message.clone(), e.waiting);
         let mut hsh = std::collections::hash_map::DefaultHasher::new();
+        let focus = e.focus;
         (&ask, dots, &shown, &prompt, &message, waiting, paused, light, scale.to_bits(), accent.r, accent.g, accent.b)
             .hash(&mut hsh);
+        focus.hash(&mut hsh);
         let key = hsh.finish();
         if self.elevate.picture.as_ref().map(|(k, ..)| *k) != Some(key) {
             let s = vergence_look::shelf_look(light);
@@ -437,7 +456,7 @@ impl Server {
                 field,
                 vergence_look::RADIUS,
                 vergence_look::EDGE,
-                if paused > 0 { ink(s.edge) } else { accent },
+                if paused > 0 || focus != 0 { ink(s.edge) } else { accent },
             );
             match &shown {
                 Some(t) => {
@@ -489,6 +508,14 @@ impl Server {
                 let (ground, text) =
                     if i == 1 { (accent, Color::rgb(0xff, 0xff, 0xff)) } else { (ink(s.tile), ink(s.tile_ink)) };
                 scene.fill_rounded(r, vergence_look::RADIUS, ground);
+                if focus as usize == i + 1 {
+                    scene.stroke(
+                        SceneRect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0),
+                        vergence_look::RADIUS + 2.0,
+                        2.0,
+                        ink(s.menu_ink),
+                    );
+                }
                 let lw = fonts.layout(face, 13.5, label).1;
                 let lm = fonts.metrics(face, 13.5);
                 vergence_render::text(

@@ -92,6 +92,8 @@ pub struct PortalShots {
     pub picking: Option<Asked>,
     panel: Rectangle<i32, Logical>,
     buttons: Vec<(u8, Rectangle<i32, Logical>)>,
+    /// The answer with the keyboard (0: Don't allow, where it starts).
+    focus: u8,
     dim: Option<(Id, CommitCounter)>,
     picture: Option<(u64, MemoryRenderBuffer, (i32, i32))>,
     count: u64,
@@ -347,6 +349,7 @@ impl Server {
             return;
         }
         let Some(a) = self.portal_shots.asking.pop_front() else { return };
+        self.portal_shots.focus = 0;
         self.portal_shots.armed = (!self.portal_shots.asking.is_empty()).then(Instant::now);
         self.portal_shots.picture = None;
         self.redraw_all();
@@ -382,7 +385,10 @@ impl Server {
     pub fn portal_answer_by_word(&mut self, word: &str) -> String {
         let Some(a) = self.portal_shots.asking.front() else { return "nothing asked".into() };
         let choice = match word {
-            "" => return format!("{} ({}) asks for {:?}", a.name, a.program, a.kind),
+            "" => {
+                let on = ["Don't allow", "Allow once", "Always allow"][self.portal_shots.focus.min(2) as usize];
+                return format!("{} ({}) asks for {:?}; the keyboard on {on}", a.name, a.program, a.kind);
+            }
             "deny" => 0,
             "once" => 1,
             "always" => 2,
@@ -395,12 +401,31 @@ impl Server {
         "answered".into()
     }
 
-    /// Its keys: Enter and Escape mean Don't allow.
+    /// Its keys, as the agent's question: Tab and Left/Right move among the
+    /// answers, Enter gives the one with the keyboard (Don't allow at first,
+    /// so Enter alone refuses), Escape refuses. Space does nothing: typing
+    /// meant for a window must not answer.
     pub fn portal_ask_key(&mut self, sym: u32, pressed: bool) {
         use xkbcommon::xkb::keysyms as k;
-        if pressed && matches!(sym, k::KEY_Escape | k::KEY_Return | k::KEY_KP_Enter) {
-            self.portal_shot_answer(0);
+        if !pressed {
+            return;
         }
+        // Left to right as drawn: Don't allow, Allow once, Always allow (a
+        // remote connection has no Always).
+        let n = match self.portal_shots.asking.front() {
+            Some(a) if a.kind == Kind2::Remote => 2,
+            Some(_) => 3,
+            None => return,
+        };
+        let f = self.portal_shots.focus.min(n - 1);
+        match sym {
+            k::KEY_Escape => return self.portal_shot_answer(0),
+            k::KEY_Return | k::KEY_KP_Enter => return self.portal_shot_answer(f),
+            k::KEY_Tab | k::KEY_Right | k::KEY_KP_Right => self.portal_shots.focus = (f + 1) % n,
+            k::KEY_ISO_Left_Tab | k::KEY_Left | k::KEY_KP_Left => self.portal_shots.focus = (f + n - 1) % n,
+            _ => return,
+        }
+        self.redraw_all();
     }
 
     /// A press: a button answers; anywhere else nothing.
@@ -488,7 +513,16 @@ impl Server {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (&title, &a.program, &screen, light, scale.to_bits(), (accent.r, accent.g, accent.b)).hash(&mut h);
+            (
+                &title,
+                &a.program,
+                &screen,
+                light,
+                scale.to_bits(),
+                (accent.r, accent.g, accent.b),
+                self.portal_shots.focus,
+            )
+                .hash(&mut h);
             h.finish()
         };
         if self.portal_shots.picture.as_ref().is_none_or(|(k, _, _)| *k != key) {
@@ -560,9 +594,9 @@ impl Server {
                     (vergence_scene::Color::rgba(128, 128, 128, 60), ink)
                 };
                 scene.fill_rounded(r, 7.0, bg);
-                // Don't allow is the keyboard's (Enter, Escape): ringed.
-                if c == 0 {
-                    scene.stroke(r, 7.0, 2.0, vergence_scene::Color::rgba(accent.r, accent.g, accent.b, 200));
+                // The answer with the keyboard (Enter gives it): ringed.
+                if c == self.portal_shots.focus {
+                    scene.stroke(vergence_scene::Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), 9.0, 2.0, ink);
                 }
                 let l = labels[c as usize].1;
                 let (_, tw) = fonts.layout(face, 13.0, l);
