@@ -26,7 +26,10 @@ scenario() {
     for _ in 1 2; do
         n=$(node 'button "Show Compose sequences"')
         a=$(vctl act "$w" "$n" press); sleep 0.3
-        said="$said [node $n: $(vctl acted "$(echo "$a" | sed -nE 's/^act ([0-9]+):.*/\1/p')" 2>&1 | head -1)]"
+        # What the press was answered with, word for word: one that got no
+        # "act N: sent" back was never sent to the window.
+        ser=$(echo "$a" | sed -nE 's/^act ([0-9]+):.*/\1/p')
+        said="$said [window $w node $n: '$a'$([ -n "$ser" ] && echo "; $(vctl acted "$ser" 2>&1 | head -1)")]"
         i=0; while ! tree | grep -q "Press Right Alt, let go" && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
         tree | grep -q "Press Right Alt, let go" && break
     done
