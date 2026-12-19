@@ -368,6 +368,10 @@ impl Viewer {
             field(self.narrow.clone(), Msg::Narrow)
                 .placeholder(if trash { "Search the Trash" } else { "Search this folder" })
                 .search()
+                // A key of its own: "Search in subfolders" appears before it
+                // at the first letter typed, and without one that button was
+                // taken for the field and took the keyboard from it.
+                .key(0x7365_6172)
                 .width(Length::Fixed(200.0))
                 .name("Search"),
         );

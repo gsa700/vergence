@@ -249,6 +249,10 @@ struct Viewer {
     sort: (SortBy, bool),
     /// What the field narrows the folder to.
     narrow: String,
+    /// The search field has the keyboard: the keys that edit text are its own.
+    searching: bool,
+    /// Find (Ctrl+F) was asked for: the search field takes the keyboard.
+    find_wanted: bool,
     /// Space's preview, a window of its own (preview milestone 1), while it is open.
     peek: Option<preview::LinkRef>,
     /// The picture for the preview and the pane (decoded by a worker).
@@ -482,6 +486,8 @@ impl Viewer {
             hidden,
             sort: (SortBy::Name, true),
             narrow: String::new(),
+            searching: false,
+            find_wanted: false,
             peek: None,
             picture: Arc::default(),
             asked: RefCell::new(None),
@@ -1019,6 +1025,14 @@ impl Program for Viewer {
 
     /// The mouse's Back and Forward buttons (Linux's BTN_SIDE and
     /// BTN_EXTRA) move through the tab's history, as in a browser.
+    fn focus_to(&mut self) -> Option<Option<String>> {
+        std::mem::take(&mut self.find_wanted).then(|| Some("Search".into()))
+    }
+
+    fn focus_moved(&mut self, name: Option<String>) {
+        self.searching = name.as_deref() == Some("Search");
+    }
+
     fn input(&mut self, input: &Input, window: &mut Window) -> bool {
         match input {
             Input::Button { pressed: true, button: vergence_ui::Button::Other(0x113), .. } => {

@@ -1427,6 +1427,21 @@ impl Program for App {
             self.reread();
             return true;
         }
+        // Escape lets go of a search: the Compose sheet's, then the sidebar's.
+        if let vergence_widgets::Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, modifiers: m, .. } = input
+            && !m.ctrl
+            && !m.alt
+            && !m.logo
+        {
+            if self.page == Page::ComposeSequences && !self.compose_search.is_empty() {
+                self.compose_search.clear();
+                return true;
+            }
+            if !self.search.is_empty() {
+                self.search.clear();
+                return true;
+            }
+        }
         false
     }
 

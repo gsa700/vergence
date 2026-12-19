@@ -1621,6 +1621,20 @@ impl Program for Hardware {
         }
     }
 
+    /// Escape lets go of the search.
+    fn input(&mut self, input: &vergence_widgets::Input, _window: &mut Window) -> bool {
+        if let vergence_widgets::Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, modifiers: m, .. } = input
+            && !m.ctrl
+            && !m.alt
+            && !m.logo
+            && !self.search.is_empty()
+        {
+            self.search.clear();
+            return true;
+        }
+        false
+    }
+
     fn focus_to(&mut self) -> Option<Option<String>> {
         std::mem::take(&mut self.focus_search).then(|| Some("Search processes".into()))
     }

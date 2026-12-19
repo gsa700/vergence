@@ -187,7 +187,7 @@ impl Viewer {
 
     /// Another document in front: the search goes on in it, the page field
     /// starts again.
-    fn tab_changed(&mut self) {
+    pub(crate) fn tab_changed(&mut self) {
         self.page_field = None;
         self.pending_uri = None;
         if let Some(q) = self.finding.clone()
