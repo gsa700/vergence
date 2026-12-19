@@ -265,7 +265,9 @@ impl Viewer {
         let mut list = vec![
             C::role(cmd::OPEN, Role::Open).featured(),
             C::role(cmd::NEW_WINDOW, Role::NewWindow),
-            C::role(cmd::CLOSE_TAB, Role::CloseWindow),
+            // Ctrl+W either way: it closes the document in front, or the
+            // window once there is none.
+            C::role(cmd::CLOSE_TAB, if self.front_tab().is_some() { Role::CloseTab } else { Role::CloseWindow }),
         ];
         if let Some(Content::Pdf(d)) = self.front_tab().map(|t| &t.content) {
             list.extend([
@@ -277,18 +279,23 @@ impl Viewer {
                 C::role(cmd::COPY, Role::Copy),
                 C::role(cmd::SELECT_ALL, Role::SelectAll),
                 C::role(cmd::FIND, Role::Find).featured(),
-                C::role(cmd::FIND_NEXT, Role::FindNext),
-                C::own(cmd::ACTUAL, "View", "Actual size", "1"),
+                C { keys: "Ctrl+G, F3".into(), ..C::role(cmd::FIND_NEXT, Role::FindNext) },
+                C::own(cmd::FIND_PREVIOUS, "Edit", "Find previous", "Ctrl+Shift+G, Shift+F3"),
+                // Ctrl+0 is the actual size, as in every app (1 too, beside 0
+                // for the fit).
+                C::role(cmd::ACTUAL, Role::ZoomReset),
                 C::own(cmd::NEXT, "Go", "Next page", "Right").featured(),
                 C::own(cmd::PREVIOUS, "Go", "Previous page", "Left"),
-                C::own(cmd::BACK, "Go", "Back", "Ctrl+["),
-                C::own(cmd::FORWARD, "Go", "Forward", "Ctrl+]"),
+                C::own(cmd::BACK, "Go", "Back", "Alt+Left, Ctrl+["),
+                C::own(cmd::FORWARD, "Go", "Forward", "Alt+Right, Ctrl+]"),
                 C::own(cmd::GO_TO_PAGE, "Go", "Go to Page…", "Ctrl+Alt+G"),
                 C::own(cmd::VIEW_CONTINUOUS, "View", "Continuous", "").checked(d.view == pdf::View::Continuous),
                 C::own(cmd::VIEW_SINGLE, "View", "One page", "").checked(d.view == pdf::View::Single),
                 C::own(cmd::VIEW_TWO, "View", "Two pages", "").checked(d.view == pdf::View::Two),
-                C::own(cmd::TURN_LEFT, "View", "Turn left", "Ctrl+L"),
-                C::own(cmd::TURN_RIGHT, "View", "Turn right", "Ctrl+R").featured(),
+                // R and Shift+R, as Close-Up's: Ctrl+R reads again and Ctrl+L
+                // goes to the place field in the apps that have them.
+                C::own(cmd::TURN_LEFT, "View", "Turn left", "Shift+R"),
+                C::own(cmd::TURN_RIGHT, "View", "Turn right", "R").featured(),
                 C::own(cmd::NIGHT, "View", "Night look", "N").checked(d.night),
                 C::own(cmd::TOOL_TEXT, "Tools", "Text", "T").checked(!self.hand),
                 C::own(cmd::TOOL_HAND, "Tools", "Hand", "H").checked(self.hand),
