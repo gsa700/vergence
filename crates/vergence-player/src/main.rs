@@ -933,18 +933,11 @@ impl Program for Player {
         const RIGHT: u32 = 0xff53;
         const DOWN: u32 = 0xff54;
         const ESCAPE: u32 = 0xff1b;
-        const F11: u32 = 0xffc8;
-        if m.ctrl {
-            match *sym {
-                0x6f | 0x4f => self.run(cmd::OPEN, window),
-                0x77 | 0x57 => self.run(cmd::CLOSE, window),
-                0x2c => self.run(cmd::SETTINGS, window),
-                0x6c | 0x4c => self.run(cmd::QUEUE, window),
-                RIGHT => self.run(cmd::NEXT, window),
-                LEFT => self.run(cmd::PREVIOUS, window),
-                _ => return false,
-            }
-            return true;
+        // The commands' keys (Ctrl+O, Ctrl+W, Ctrl+L, Ctrl+Left and Right,
+        // F11) come as commands, from the table in `commands`; here are
+        // the plain keys, a player's own.
+        if m.ctrl || m.alt || m.logo {
+            return false;
         }
         match *sym {
             0x20 => self.run(cmd::PLAY, window),
@@ -954,7 +947,7 @@ impl Program for Player {
             DOWN => self.set_volume(self.volume - 0.05),
             0x6d | 0x4d => self.run(cmd::MUTE, window),
             0x73 | 0x53 if self.state.subtitles => self.run(cmd::SUBTITLES, window),
-            0x66 | 0x46 | F11 => self.run(cmd::FULLSCREEN, window),
+            0x66 | 0x46 => self.run(cmd::FULLSCREEN, window),
             ESCAPE if self.fullscreen => self.set_fullscreen(false, window),
             _ => return false,
         }
@@ -1072,7 +1065,8 @@ impl Program for Player {
                 C::own(cmd::MUTE, "Playing", "Mute", "M").checked(self.muted),
                 C::own(cmd::SUBTITLES, "View", "Subtitles", "S").checked(self.subtitles && self.state.subtitles),
                 C::own(cmd::QUEUE, "View", "Queue", "Ctrl+L").checked(self.queue.len() > 1 && !self.queue_hidden),
-                C::own(cmd::FULLSCREEN, "View", "Whole screen", "F").checked(self.fullscreen),
+                // F11, as in every app (F too, a player's key).
+                C::own(cmd::FULLSCREEN, "View", "Whole screen", "F11").checked(self.fullscreen),
                 C::role(cmd::SETTINGS, Role::Settings),
                 C::role(cmd::ABOUT, Role::About),
             ],
