@@ -87,6 +87,8 @@ const CMD_KERNEL: u32 = 31;
 const CMD_DETAILS: u32 = 32;
 const CMD_HTOP: u32 = 33;
 const CMD_FIT: u32 = 34;
+const CMD_FIND: u32 = 35;
+const CMD_CLOSE: u32 = 36;
 /// A process row's right-click menu (row_menu), on the process the click
 /// chose: ROW + the line's id among every process menu's (vergence-actions).
 const ROW: u32 = 100;
@@ -271,6 +273,8 @@ struct Hardware {
     search: String,
     selected: Option<u32>,
     tree: bool,
+    /// Find (Ctrl+F) was asked for: the search field takes the keyboard.
+    focus_search: bool,
     kernel: bool,
     /// The details pane, and the selected process's details (read when
     /// chosen and every few seconds while shown, by a reader that only
@@ -351,6 +355,7 @@ impl Hardware {
             search: String::new(),
             selected: None,
             tree: false,
+            focus_search: false,
             kernel: false,
             show_details: false,
             asking: None,
@@ -1590,7 +1595,8 @@ impl Program for Hardware {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        let mut all = vec![C::role(1, Role::About)];
+        let mut all =
+            vec![C::role(1, Role::About), C::role(CMD_FIND, Role::Find), C::role(CMD_CLOSE, Role::CloseWindow)];
         for (i, (p, name)) in self.pages().into_iter().enumerate() {
             let keys = if i < 9 { format!("Ctrl+{}", i + 1) } else { String::new() };
             all.push(C::own(CMD_PAGE + i as u32, "View", name, &keys).checked(p == self.page));
@@ -1615,7 +1621,18 @@ impl Program for Hardware {
         }
     }
 
+    fn focus_to(&mut self) -> Option<Option<String>> {
+        std::mem::take(&mut self.focus_search).then(|| Some("Search processes".into()))
+    }
+
     fn command(&mut self, id: u32, window: &mut Window) {
+        if id == CMD_CLOSE {
+            return window.close();
+        }
+        if id == CMD_FIND {
+            self.focus_search = true;
+            return window.redraw();
+        }
         if (ROW..ROW + vergence_actions::IDS).contains(&id) {
             self.row_command(id, window);
             window.redraw();

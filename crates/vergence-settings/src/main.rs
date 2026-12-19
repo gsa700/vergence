@@ -448,6 +448,8 @@ struct App {
     /// A place to scroll the page to, kept from the last run (keep.rs):
     /// taken by the toolkit at the next layout.
     kept_scroll: Option<f32>,
+    /// Find (Ctrl+F) was asked for: the sidebar's search field takes the keyboard.
+    focus_search: bool,
     /// How far the page is scrolled, as the toolkit last told.
     scrolled_to: f32,
     /// What keep.rs last wrote, and when.
@@ -615,6 +617,7 @@ impl App {
             places_from_dock: None,
             app_open: None,
             kept_scroll: None,
+            focus_search: false,
             scrolled_to: 0.0,
             kept_written: None,
             ending: None,
@@ -1418,32 +1421,36 @@ impl Program for App {
         waker.wake();
     }
 
-    fn input(&mut self, input: &vergence_widgets::Input, window: &mut Window) -> bool {
+    fn input(&mut self, input: &vergence_widgets::Input, _window: &mut Window) -> bool {
         // Back to the window: what changed meanwhile is shown.
         if *input == vergence_widgets::Input::Focus(true) {
             self.reread();
             return true;
         }
-        // Ctrl+, : the settings app's own settings, as every app's.
-        if let vergence_widgets::Input::Key { sym: 0x2c, pressed: true, modifiers, .. } = input
-            && modifiers.ctrl
-            && !modifiers.alt
-            && !modifiers.shift
-        {
-            self.open_own_settings(window);
-        }
         false
     }
 
-    /// Its app menu (app settings milestone 1): Settings… is its own window.
+    /// Its app menu (app settings milestone 1): Settings… is its own window
+    /// (Ctrl+, as every app's); Find goes to the sidebar's search.
     fn commands(&self) -> Option<(bool, Vec<vergence_ui::AppCommand>)> {
-        Some((false, vec![vergence_ui::AppCommand::role(1, vergence_ui::Role::Settings)]))
+        use vergence_ui::{AppCommand as C, Role};
+        Some((false, vec![C::role(1, Role::Settings), C::role(3, Role::Find), C::role(2, Role::CloseWindow)]))
     }
 
     fn command(&mut self, id: u32, window: &mut Window) {
-        if id == 1 {
-            self.open_own_settings(window);
+        match id {
+            1 => self.open_own_settings(window),
+            2 => window.close(),
+            3 => {
+                self.focus_search = true;
+                window.redraw();
+            }
+            _ => {}
         }
+    }
+
+    fn focus_to(&mut self) -> Option<Option<String>> {
+        std::mem::take(&mut self.focus_search).then(|| Some("Search settings".into()))
     }
 
     /// Not seen (minimized, or the session locked): the pages that read

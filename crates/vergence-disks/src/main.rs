@@ -630,10 +630,13 @@ impl Program for Disks {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        Some((false, vec![C::role(1, Role::About)]))
+        Some((false, vec![C::role(1, Role::About), C::role(2, Role::CloseWindow)]))
     }
 
     fn command(&mut self, id: u32, window: &mut Window) {
+        if id == 2 {
+            return window.close();
+        }
         // Disks is packaged with a version of its own: its About says it.
         if id == 1 {
             let about = vergence_widgets::about::About::new(
