@@ -79,10 +79,16 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.6.1pre27: every app but this one has a new version of its own
-    # (its commands' keys come from its command table); Remote Viewer keeps
-    # none of its own keys and is rebuilt for the toolkit under it.
-    "vergence-remote-viewer": 9,
+    # Core 0.6.1pre28: the toolkit changed under every app (Escape closes a
+    # dialog, Ctrl+Tab leaves a text area, what was copied is kept for a
+    # window opened after), so those with no change of their own are rebuilt
+    # from the same commit as the core.
+    "vergence-browser": 2,
+    "vergence-edit": 2,
+    "vergence-calc": 2,
+    "vergence-disks": 2,
+    "vergence-marginal": 2,
+    "vergence-remote-viewer": 10,
 }
 
 
