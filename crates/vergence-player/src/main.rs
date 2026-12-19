@@ -135,6 +135,8 @@ struct Player {
     mpris: Option<mpris::Service>,
     mpris_cmds: Option<Receiver<mpris::Cmd>>,
     mpris_said: Option<mpris::State>,
+    /// The file's cover, as a file the bus can name.
+    art: Option<mpris::ArtFile>,
     /// Files to open once the window can be woken.
     pending: Vec<PathBuf>,
     /// The files to play, in order, and which of them plays.
@@ -220,6 +222,7 @@ impl Player {
             mpris: None,
             mpris_cmds: None,
             mpris_said: None,
+            art: None,
             pending: if files.is_empty() { back.map(|(p, _)| p).into_iter().collect() } else { files },
             queue: Vec::new(),
             index: 0,
@@ -496,6 +499,16 @@ impl Player {
             s.length_us = (self.state.duration.unwrap_or(0) / 1000) as i64;
             s.position_us = (self.state.at / 1000) as i64;
             s.track_key = path.to_string_lossy().into_owned();
+            // The cover is kept inside the file: written out as a file of its
+            // own, so the dock's Now Playing (or any MPRIS client) can show it.
+            if let Some(c) = self.video.as_ref().and_then(|v| v.cover()) {
+                if self.art.is_none() {
+                    self.art = mpris::ArtFile::new(&WHO);
+                }
+                if let Some(file) = self.art.as_mut() {
+                    s.art_url = file.url(&s.track_key, c.width, c.height, &c.rgba);
+                }
+            }
         }
         let said = mpris::State { position_us: 0, ..s.clone() };
         service.set(s);

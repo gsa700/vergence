@@ -23,7 +23,7 @@ use crate::wallview::color;
 
 /// The bar's height and its cover's size.
 pub const HEIGHT: f32 = 82.0;
-const COVER: f32 = 58.0;
+pub const COVER: f32 = 58.0;
 /// The meters' width.
 const METERS: f32 = 214.0;
 
