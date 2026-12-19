@@ -209,10 +209,8 @@ type Order = Rc<Vec<usize>>;
 type Searched = (String, *const Vec<Album>, Order);
 /// Shift+Left and Right: seconds back and on (the Avalonia app's SeekStep).
 const SEEK_STEP: f64 = 10.0;
-/// Keys vergence_ui::sym does not name: Enter on the keypad, F11.
+/// Enter on the keypad, by a name of its own here.
 const KP_ENTER: u32 = 0xff8d;
-const F11: u32 = 0xffc8;
-const F1: u32 = 0xffbe;
 /// The meters' tick: 30 a second (VuMeter.cs: half the frames, the same spring).
 const METER_TICK: Duration = Duration::from_millis(33);
 
@@ -2099,26 +2097,17 @@ impl AlbumWall {
         }
         let typing = self.focus.as_deref() == Some("search");
         let plain = !m.ctrl && !m.alt && !m.logo && !m.shift;
-        let letter = |c: char| key == c as u32 || key == c.to_ascii_uppercase() as u32;
         let loaded = self.player.as_ref().and_then(|p| p.state().now);
         match key {
             sym::ESCAPE if !m.ctrl && !m.alt => return Some(self.escape(window)).filter(|&used| used),
-            F11 if !m.ctrl => {
-                self.fullscreen = !self.fullscreen;
-                window.set_fullscreen(self.fullscreen);
-                return Some(false);
-            }
-            _ if m.ctrl && letter('f') || plain && !typing && key == '/' as u32 => {
+            // The commands' keys (Ctrl+F, Ctrl+L, Ctrl+O, Ctrl+R, Ctrl+Left and
+            // Right, F11, F1, Ctrl+,) come as commands, from the table in
+            // `commands`, after the widgets: in the search box Ctrl+Left is a
+            // word back, not the track before. Here are the plain keys, which
+            // must come before a focused control takes them. / goes to the
+            // search as Ctrl+F does.
+            _ if plain && !typing && key == '/' as u32 => {
                 self.focus_wanted = Some(Some("search".into()));
-                return Some(true);
-            }
-            // Settings (Ctrl+,), as every Vergence app's.
-            0x2c if m.ctrl && !m.alt => {
-                self.open_settings(None, window);
-                return Some(true);
-            }
-            _ if m.ctrl && letter('l') => {
-                self.update(Msg::GoToPlaying, window);
                 return Some(true);
             }
             _ if key == ' ' as u32 && plain && !typing => {
@@ -2128,27 +2117,9 @@ impl AlbumWall {
                 }
                 return Some(true);
             }
-            sym::RIGHT | sym::LEFT if m.ctrl && !m.shift && !m.alt => {
-                loaded?;
-                self.update(if key == sym::RIGHT { Msg::Next } else { Msg::Previous }, window);
-                return Some(true);
-            }
             sym::RIGHT | sym::LEFT if m.shift && !m.ctrl && !m.alt && !typing => {
                 loaded?;
                 self.seek_by(if key == sym::RIGHT { SEEK_STEP } else { -SEEK_STEP });
-                return Some(true);
-            }
-            // The menu's keys: Add a folder…, Rescan, Keys and search.
-            _ if m.ctrl && !m.alt && !m.shift && letter('o') => {
-                self.choose_folder(window);
-                return Some(true);
-            }
-            _ if m.ctrl && !m.alt && !m.shift && letter('r') => {
-                self.read(true);
-                return Some(true);
-            }
-            F1 if !m.ctrl && !m.alt => {
-                self.open_settings(Some(prefswin::Page::Keys), window);
                 return Some(true);
             }
             _ => {}
