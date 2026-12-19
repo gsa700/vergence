@@ -93,6 +93,7 @@ impl List {
             e.state = DownloadState::Failed;
             e.why = error.into();
         }
+        self.trim();
         true
     }
 
