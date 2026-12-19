@@ -21,6 +21,7 @@ Commands (the main ones; the server's control.rs has the rest):
   shot                 save a screenshot of every screen
   windows              list the windows, in stacking order
   tree                 print every native window's meaning tree
+  commands <i>         window i's commands and their keys; FAULT lines for a key no key can be, or two commands' key
   screen               the screens, and whether the session is locked
   latency [reset]      the time from each input to the frame that showed its answer
   wheel <down> [right] a mouse wheel's notches at the pointer (negative: up, left)

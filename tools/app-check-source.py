@@ -27,6 +27,11 @@ and a person would otherwise have to notice in review:
           the failure is said in the window; what is left counted is new
   APP-31  Enter answered and the keypad's Enter left out: a file that names
           Return (RETURN, 0xff0d) and never KP_Enter (KP_ENTER, 0xff8d)
+  APP-32  a command's keys checked in the app's code: a line that tests
+          Ctrl or Alt together with a letter's key (0x6f, letter('o'),
+          'o' as u32). A command's keys are its line in the command table,
+          which the toolkit matches; a chord that is no command is allowed
+          with its reason
 
 A hit fails unless tools/app-check-allow.txt lists it with its reason; an
 entry marked "to fix:" is shown as a NOTE (known, not yet fixed), and an
@@ -47,7 +52,14 @@ APPS = (
     "vergence-hw vergence-albumwall vergence-files vergence-settings vergence-remote-viewer vergence-quit "
     "vergence-player vergence-marginal"
 ).split()
-RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28", "APP-30", "APP-31"]
+RULES = ["APP-13", "APP-15", "APP-17", "APP-20", "APP-27", "APP-28", "APP-30", "APP-31", "APP-32"]
+
+# Ctrl or Alt tested on the same line as a letter's key: by its number
+# (0x61 to 0x7a, or the capital's), letter('x'), or 'x' as u32.
+CHORD = re.compile(
+    r"\b(ctrl|alt)\b[^;]*(\b0x(?:4[1-9a-fA-F]|5[0-9aA]|6[1-9a-fA-F]|7[0-9aA])\b|\bletter\('|'[A-Za-z]' as u32)"
+    r"|(\b0x(?:4[1-9a-fA-F]|5[0-9aA]|6[1-9a-fA-F]|7[0-9aA])\b|\bletter\('|'[A-Za-z]' as u32)[^;]*\b(ctrl|alt)\b"
+)
 
 # Line checks: rule, pattern, what it is. Each hit fails unless allowed.
 LINE_CHECKS = [
@@ -55,6 +67,7 @@ LINE_CHECKS = [
     ("APP-27", re.compile(r'"v?\d+\.\d+\.\d+"'), "a version in a string"),
     ("APP-28", re.compile(r"ButtonLook::Custom\b"), "a button look of its own"),
     ("APP-28", re.compile(r"\.on_touch\(|\.cursor\(|(?<!io::)\bCursor::"), "pointer handling or a cursor of its own"),
+    ("APP-32", CHORD, "a chord checked in the app's code (a command's keys go in its table)"),
 ]
 # Counted, not failed (until their own pass).
 NOTE_CHECKS = [
@@ -212,6 +225,10 @@ def self_test():
     assert not VERSION_PLACES.search('format!("AlbumWall for Vergence {}", env!("CARGO_PKG_VERSION"))')
     assert RETURN_KEY.search("sym::RETURN => self.open(),") and RETURN_KEY.search("const R: u32 = 0xff0d;")
     assert not RETURN_KEY.search("return Some(true);")
+    assert CHORD.search("s if m.ctrl && (s == 0x6c || s == 0x4c) => self.run(cmd::PATH, window),")
+    assert CHORD.search("_ if m.ctrl && letter('f') => {") and CHORD.search("if key == 'r' as u32 && m.alt {")
+    assert not CHORD.search("let key = if m.ctrl { 0x08 } else { 0x7f };")
+    assert not CHORD.search("if m.ctrl || m.alt || m.logo {") and not CHORD.search("0x6f | 0x4f => self.open(),")
     assert KP_ENTER_KEY.search("RETURN | KP_ENTER => {") and KP_ENTER_KEY.search("sym::RETURN | 0xff8d => {")
     print("self test: ok")
 

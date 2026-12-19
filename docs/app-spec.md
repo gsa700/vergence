@@ -18,7 +18,7 @@ needs the same: what was missed, and how it will be checked. What cannot be
 checked or looked at in a minute belongs in the whitepaper, not here.
 
 Third draft. `tools/app-check.sh` checks APP-1, 5, 8, 10, 20, 22 and 23 by
-running each app, and APP-13, 15, 27, 28 and 31 by reading its code
+running each app, and APP-13, 15, 27, 28, 31 and 32 by reading its code
 (`tools/app-check-source.py`, run first; APP-17's colors, APP-20's file
 writes and APP-30's `eprintln!` and dropped results it counts, to be looked
 at); an exception it allows is in `tools/app-check-allow.txt` with its
@@ -98,12 +98,36 @@ is named in it: review).
 *Why:* one kind of menu, placed, scrolled and themed in one way.
 *How:* review (no popup of the app's own acting as a menu).
 
-**APP-8. The standard keys do the standard things.** Ctrl+Q is the
-server's; Ctrl+W closes the tab or window; Ctrl+, opens the app's settings;
-Ctrl+F finds; Ctrl+Z and Ctrl+Shift+Z undo and redo where there is
-something to undo; Escape cancels what is under way; F1 is not taken.
-*How:* check, for those the app has (Ctrl+, opens a window named
+**APP-8. The standard keys do the standard things.** They are the roles'
+keys, one table for every app (vergence-protocol's commands): an app
+gives a command its role (Close tab, Find, Zoom in) and has the key. Ctrl+Q
+quits and Alt+F4 closes the window: the server's. Ctrl+W closes the tab,
+or the window where there are no tabs; Ctrl+, opens the app's settings;
+Ctrl+F finds; Ctrl+R and F5 read again; Ctrl+0 is the actual size; F11 is
+the whole screen; Alt+Left and Alt+Right go back and forward (APP-9);
+Ctrl+Z and Ctrl+Shift+Z undo and redo where there is something to undo;
+Escape lets go of what is under way; F1 lists the app's keys (the
+toolkit's window, made from the app's table).
+*How:* toolkit (a key that is a command's arrives as the command); check
+(`vctl commands`: every key in the app's table is one a key can be, and
+no two commands answer to the same; Ctrl+, opens a window named
 "<App> Settings").
+
+**APP-32. A command's keys are in its table, never checked in the app's
+code.** An app lists its commands with their keys (`commands`); the
+toolkit sends a key no control used, that the table lists, as the command
+(`command`), the way its menu line does. The app tests no Ctrl or Alt key
+itself. Plain keys that are the app's own (a player's Space, a viewer's R)
+may be read in its code, and are listed in the table all the same.
+*Why:* a key in the menu was only a label, and each app answered it in
+code of its own or forgot to: Ctrl+Q worked nowhere, Ctrl+W in half the
+apps, System Monitor's keys not at all; a command that was off still ran
+from its key; Shift was ignored in one app and not the next. One table
+and one matcher make the menu, the key and the Keyboard Shortcuts window
+say the same thing.
+*How:* toolkit; check (the source scan: no line of an app that tests Ctrl
+or Alt with a letter's key; a chord that is no command is allowed with
+its reason).
 
 **APP-9. Back and Forward wherever there is history.** An app with places
 gone through (folders, pages) answers the mouse's side buttons and

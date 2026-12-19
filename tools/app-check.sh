@@ -8,14 +8,15 @@
 # The rules checked so far (the others are still a person's to look at):
 #   APP-1   the window comes back where it was
 #   APP-5   idle is idle (wakeups in ten seconds left alone)
-#   APP-8   Ctrl+, opens the app's settings (where it has any)
+#   APP-8   its commands' keys are keys, each its own; Ctrl+, opens the app's
+#           settings (where it has any)
 #   APP-10  every control has a name (none empty; names used twice are listed)
 #   APP-20  what the app keeps is the person's alone (files it made: 0600;
 #           and, at the end, everything kept in the test home)
 #   APP-22  a desktop entry and an icon that name each other
 #   APP-23  a scenario in the display suite
 # and, read from the code (tools/app-check-source.py, run first): APP-13,
-# 15, 17, 20, 27, 28, 30 and 31; its exceptions, each with its reason, are in
+# 15, 17, 20, 27, 28, 30, 31 and 32; its exceptions, each with its reason, are in
 # tools/app-check-allow.txt.
 #
 # A line is PASS, FAIL or NOTE (something to look at that is not a failure by
@@ -199,6 +200,17 @@ check_running() {
         said APP-5 FAIL "woke $woke times in ten seconds left alone (at most $IDLE_MOST)"
     fi
 
+    # APP-8: its command table as a table of keys (vctl commands): each key
+    # one a key can be, none answered by two commands. A key written wrong
+    # is a shortcut that silently does nothing.
+    table=$(vctl commands "$(app_line | cut -d' ' -f1)")
+    faults=$(echo "$table" | sed -n 's/^FAULT //p')
+    if [ -n "$faults" ]; then
+        echo "$faults" | while IFS= read -r f; do said APP-8 FAIL "its keys: $f"; done
+    else
+        said APP-8 PASS "its keys: $(echo "$table" | grep -c ' keys "[^"]') commands with keys, each a key of its own"
+    fi
+
     # APP-8: Ctrl+, opens a window named for its settings.
     before=$(vctl windows | grep -c '^[0-9]')
     vctl focus "$(app_line | cut -d' ' -f1)" >/dev/null
@@ -363,7 +375,7 @@ awk '
       else if ($3 == "PASS" && got[cell] == "note") got[cell] = "pass*"
       if ($3 == "FAIL") fails++ }
     END {
-        n = split("APP-1 APP-5 APP-8 APP-10 APP-13 APP-15 APP-17 APP-20 APP-22 APP-23 APP-27 APP-28 APP-30 APP-31 run", order, " ")
+        n = split("APP-1 APP-5 APP-8 APP-10 APP-13 APP-15 APP-17 APP-20 APP-22 APP-23 APP-27 APP-28 APP-30 APP-31 APP-32 run", order, " ")
         printf "%-24s", "app"
         for (i = 1; i <= n; i++) if (order[i] in rules) printf "%-8s", order[i]
         printf "\n"
