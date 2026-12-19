@@ -79,6 +79,8 @@ mod cmd {
     /// The Bookmarks & History window, on the bookmarks or on history.
     pub const LIBRARY: u32 = 23;
     pub const HISTORY: u32 = 24;
+    pub const BACK: u32 = 25;
+    pub const FORWARD: u32 = 26;
     /// The lines of a bookmarks toolbar folder's menu, from here up (an
     /// index into the menu's choices).
     pub const MARK_LINES: u32 = 1000;
@@ -3135,8 +3137,8 @@ impl Program for Navigate {
         std::mem::take(&mut self.let_go).then_some(None)
     }
 
-    /// Its shortcuts while Navigate itself has the keyboard (the address field,
-    /// a button): while a page has it, the server sends them as commands.
+    /// Escape, ahead of the widgets: it lets go of what is under way, the
+    /// innermost first.
     fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
         let Input::Key { sym, pressed: true, modifiers, .. } = input else { return None };
         // Escape leaves a page's fullscreen (when the page did not take it).
@@ -3196,42 +3198,11 @@ impl Program for Navigate {
             t.web.stop();
             return Some(true);
         }
-        // Tabs by keys: Ctrl+Tab and Ctrl+Page Down on, with Shift or Page Up back.
-        if modifiers.ctrl && !modifiers.alt && !modifiers.logo {
-            let id = match *sym {
-                0xff09 | 0xfe20 if modifiers.shift || *sym == 0xfe20 => Some(cmd::PREVIOUS_TAB),
-                0xff09 => Some(cmd::NEXT_TAB),
-                0xff56 if !modifiers.shift => Some(cmd::NEXT_TAB),
-                0xff55 if !modifiers.shift => Some(cmd::PREVIOUS_TAB),
-                _ => None,
-            };
-            if let Some(id) = id {
-                self.command(id, window);
-                return Some(true);
-            }
-        }
-        // The app menu's keys while the window has the keyboard (a page that
-        // has it gets them from the server, by the same menu).
-        if modifiers.ctrl && modifiers.shift && !modifiers.alt && !modifiers.logo && matches!(*sym, 0x4f | 0x6f) {
-            self.command(cmd::LIBRARY, window); // O
-            return Some(true);
-        }
-        if !modifiers.ctrl || modifiers.alt || modifiers.logo || modifiers.shift {
-            return None;
-        }
-        let id = match *sym {
-            0x64 => cmd::BOOKMARK,   // d
-            0x68 => cmd::HISTORY,    // h
-            0x74 => cmd::NEW_TAB,    // t
-            0x77 => cmd::CLOSE_TAB,  // w
-            0x6c => cmd::ADDRESS,    // l
-            0x72 => cmd::RELOAD,     // r
-            0x6e => cmd::NEW_WINDOW, // n
-            0x2c => cmd::SETTINGS,   // ,
-            _ => return None,
-        };
-        self.command(id, window);
-        Some(true)
+        // The commands' keys (Ctrl+T, Ctrl+L, Ctrl+R and F5, the tab keys,
+        // Alt+Left and the rest) come as commands, from the table in
+        // `commands`: from the toolkit while Navigate has the keyboard, from
+        // the server while a page has it.
+        None
     }
 
     fn title(&self) -> String {
@@ -3801,7 +3772,12 @@ impl Program for Navigate {
                 // page does.
                 C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab) },
                 C { keys: "Ctrl+Page Up, Ctrl+Shift+Tab".into(), ..C::role(cmd::PREVIOUS_TAB, Role::PreviousTab) },
-                C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R").featured(),
+                // F5 too, as browsers have it.
+                C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R, F5").featured(),
+                // The toolbar's arrows, by the keys every app with places gone
+                // through has.
+                C::own(cmd::BACK, "Go", "Back", "Alt+Left").enabled(self.can_back()),
+                C::own(cmd::FORWARD, "Go", "Forward", "Alt+Right").enabled(self.can_forward()),
                 C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
                 C::own(cmd::WATCH, "View", "Watch This Page", ""),
                 C::own(cmd::BOOKMARK, "View", "Bookmark This Page", "Ctrl+D"),
@@ -3879,6 +3855,8 @@ impl Program for Navigate {
                 }
             }
             cmd::RELOAD => self.reload_front(),
+            cmd::BACK => self.go_back(),
+            cmd::FORWARD => self.go_forward(),
             // F11 (and Escape's command while a page holds the keyboard): out
             // of a page's fullscreen.
             cmd::FULLSCREEN => {
