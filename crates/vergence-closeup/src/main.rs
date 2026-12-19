@@ -1905,24 +1905,16 @@ impl Program for Viewer {
                 const KP_ENTER: u32 = 0xff8d;
                 const KP_ADD: u32 = 0xffab;
                 const KP_SUB: u32 = 0xffad;
-                const F11: u32 = 0xffc8;
-                if m.ctrl {
-                    match *sym {
-                        0x6f | 0x4f => self.run(cmd::OPEN, window),
-                        0x77 | 0x57 => self.run(cmd::CLOSE_TAB, window),
-                        0x2c => self.run(cmd::SETTINGS, window),
-                        0x3d | 0x2b | KP_ADD => self.run(cmd::ZOOM_IN, window),
-                        0x2d | KP_SUB => self.run(cmd::ZOOM_OUT, window),
-                        0x30 => self.run(cmd::FIT, window),
-                        0x73 | 0x53 => self.run(cmd::SAVE, window),
-                        // Ctrl+K crops, as the Mac's Preview.
-                        0x6b | 0x4b => {
-                            self.crop_apply();
-                            window.redraw();
-                        }
-                        _ => return false,
-                    }
+                // The commands' keys (Ctrl+O, Ctrl+W, Ctrl+S, the zoom keys, F11)
+                // come as commands, from the table in `commands`. Ctrl+K keeps
+                // the crop, as the Mac's Preview: no command of its own (Enter does it).
+                if m.ctrl && !m.alt && !m.logo && matches!(*sym, 0x6b | 0x4b) {
+                    self.crop_apply();
+                    window.redraw();
                     return true;
+                }
+                if m.ctrl || m.alt || m.logo {
+                    return false;
                 }
                 if self.shown.is_none() {
                     return false;
@@ -1943,7 +1935,6 @@ impl Program for Viewer {
                     return true;
                 }
                 match *sym {
-                    F11 => self.run(cmd::FULLSCREEN, window),
                     RIGHT => self.run(cmd::NEXT, window),
                     LEFT => self.run(cmd::PREVIOUS, window),
                     HOME | END => {
@@ -2170,9 +2161,10 @@ impl Program for Viewer {
                 C::role(cmd::ZOOM_IN, Role::ZoomIn).featured(),
                 C::role(cmd::ZOOM_OUT, Role::ZoomOut).featured(),
                 C::own(cmd::FIT, "View", "Fit to the window", "0").checked(fitted),
-                C::own(cmd::ACTUAL, "View", "Actual size", "1")
-                    .checked(self.shown.as_ref().is_some_and(|t| actual(t.zoom))),
-                C::own(cmd::FULLSCREEN, "View", "Whole screen", "F").checked(self.fullscreen),
+                // Ctrl+0 is the actual size, as in every app (1 too, beside
+                // 0 for the fit); F11 the whole screen (F too).
+                C::role(cmd::ACTUAL, Role::ZoomReset).checked(self.shown.as_ref().is_some_and(|t| actual(t.zoom))),
+                C::own(cmd::FULLSCREEN, "View", "Whole screen", "F11").checked(self.fullscreen),
                 C::own(cmd::TURN_RIGHT, "Picture", "Turn right", "R").featured(),
                 C::own(cmd::TURN_LEFT, "Picture", "Turn left", "Shift+R"),
                 C::own(cmd::CROP, "Picture", "Crop", "C")
