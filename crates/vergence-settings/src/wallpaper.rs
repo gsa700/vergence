@@ -163,7 +163,10 @@ impl App {
                     .key(i as u64),
             );
         }
-        items.push(row(tiles_out).spacing(8.0).wrap().width(Length::FILL));
+        // The grid stands in the middle of the page: as wide as its fullest line,
+        // the room left over shared by both sides (a last line that is short
+        // keeps to the columns).
+        items.push(panel(row(tiles_out).spacing(8.0).wrap()).align_x(Align::Center).width(Length::FILL));
         if let Some(more) = self.collections_group() {
             items.push(more);
         }
