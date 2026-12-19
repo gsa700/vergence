@@ -80,7 +80,10 @@ impl Terminal {
         }
     }
 
-    pub(crate) fn on_commands(&mut self) -> Option<(bool, Vec<vergence_ui::AppCommand>)> {
+    /// The app menu's commands, as they stand now. Their keys are the
+    /// terminal's shortcuts: the menu shows them and `on_input` asks the
+    /// one matcher every app's keys go through for them.
+    pub(crate) fn command_list(&self) -> Vec<vergence_ui::AppCommand> {
         use vergence_ui::{AppCommand as C, Role};
         let selected = self.front().is_some_and(|s| lock(&s.screen).selection.is_some());
         let several = self.tabs.len() > 1;
@@ -88,7 +91,7 @@ impl Terminal {
         // a pane's and a tab's commands are on their right click; app
         // settings milestone 1); the rest are listed under Keyboard shortcuts.
         let percent = format!("{}%", (self.zoom * 100.0).round());
-        let list = vec![
+        vec![
             C::role(cmd::SETTINGS, Role::Settings),
             // Its own About window, as Edit's (the server's card for apps with
             // none is only a notification).
@@ -101,13 +104,21 @@ impl Terminal {
             C::role(cmd::COPY, Role::Copy).enabled(selected),
             C::role(cmd::PASTE, Role::Paste),
             C::role(cmd::CLOSE_TAB, Role::CloseTab),
-            C::role(cmd::NEXT_TAB, Role::NextTab).enabled(several),
-            C::role(cmd::PREVIOUS_TAB, Role::PreviousTab).enabled(several),
+            // Both of the usual keys for each.
+            C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab).enabled(several) },
+            C {
+                keys: "Ctrl+Page Up, Ctrl+Shift+Tab".into(),
+                ..C::role(cmd::PREVIOUS_TAB, Role::PreviousTab).enabled(several)
+            },
             C::own(cmd::SPLIT_SIDE, "Tab", "Split side by side", "Ctrl+Shift+R"),
             C::own(cmd::SPLIT_STACK, "Tab", "Split top and bottom", "Ctrl+Shift+D"),
             C::own(cmd::PANE_TO_TAB, "Tab", "Move section to a new tab", ""),
             C::own(cmd::PANE_TO_WINDOW, "Tab", "Move to a new window", ""),
-        ];
+        ]
+    }
+
+    pub(crate) fn on_commands(&mut self) -> Option<(bool, Vec<vergence_ui::AppCommand>)> {
+        let list = self.command_list();
         if self.commands_told.as_ref() == Some(&list) {
             return None;
         }
