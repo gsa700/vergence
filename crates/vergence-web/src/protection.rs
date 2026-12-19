@@ -873,12 +873,14 @@ pub fn blocked_page(url: &str) -> String {
 }
 
 /// The policy our page process extension is told: the table's path, whether
-/// Protection is on, the sites it is off for.
-pub fn table_policy(table: &Path, settings: &Settings) -> String {
+/// Protection is on, the sites it is off for, and the hosts that are not
+/// answering (waiting.rs), refused whether it is on or not.
+pub fn table_policy(table: &Path, settings: &Settings, silent: &[String]) -> String {
     vergence_web_extension::Policy {
         table: table.to_string_lossy().into_owned(),
         on: settings.on,
         sites_off: settings.sites_off.iter().cloned().collect(),
+        silent: silent.to_vec(),
     }
     .to_text()
 }

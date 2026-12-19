@@ -31,6 +31,7 @@ pub mod report;
 pub mod scriptlets;
 pub mod sitedata;
 pub mod trails;
+pub mod waiting;
 pub mod watches;
 
 use std::cell::RefCell;
@@ -211,6 +212,17 @@ pub enum Change {
     /// The mouse's side button asked for back (true) or forward where the
     /// page's history goes no further.
     NoHistory(usize, bool),
+    /// A resource of the page began loading (waiting.rs): WebKit's own
+    /// number for it, its address, and whether it is sent as a form.
+    ResourceBegan(usize, usize, String, bool),
+    /// That resource ended, loaded or failed.
+    ResourceEnded(usize, usize),
+    /// The page's document is parsed (the page process extension's word).
+    Parsed(usize),
+    /// The page's load ended, well or not.
+    LoadEnded(usize),
+    /// A request of the page was refused: its host is not answering.
+    LeftOut(usize, String),
     /// A download waiting for a destination.
     Download(page::Download),
     /// A download's progress, by [`page::Download::id`].

@@ -501,6 +501,9 @@ unsafe extern "C" fn on_load_changed(web: GPointer, event: c_uint, _: GPointer) 
     if event == 0 {
         push_change(Change::LoadStarted(web as usize));
     }
+    if event == 3 {
+        push_change(Change::LoadEnded(web as usize));
+    }
     if event == 2 {
         crate::scriptlets::committed(web as usize);
         // SAFETY: the view WebKit passes; its WPE view, owned by it.
@@ -663,14 +666,23 @@ unsafe extern "C" fn on_user_message(web: GPointer, message: GPointer, _: GPoint
     unsafe {
         let name = c_string(name(message));
         let page = name == vergence_web_extension::BLOCKED_PAGE;
-        if name != vergence_web_extension::BLOCKED && !page {
+        let left_out = name == vergence_web_extension::LEFT_OUT;
+        if name == vergence_web_extension::DOCUMENT_LOADED {
+            push_change(Change::Parsed(web as usize));
+            return 1;
+        }
+        if name != vergence_web_extension::BLOCKED && !page && !left_out {
             return 0;
         }
         let p = params(message);
         if p.is_null() || is(p, c"s".as_ptr()) == 0 {
             return 1;
         }
-        if page {
+        if left_out {
+            let uri = c_string(get(p, std::ptr::null_mut()));
+            crate::debug(&format!("left out {uri} (its host is not answering)"));
+            push_change(Change::LeftOut(web as usize, uri));
+        } else if page {
             let uri = c_string(get(p, std::ptr::null_mut()));
             crate::debug(&format!("blocked the page {uri}"));
             push_change(Change::BlockedPage(web as usize, uri));
@@ -679,6 +691,53 @@ unsafe extern "C" fn on_user_message(web: GPointer, message: GPointer, _: GPoint
         }
     }
     1
+}
+
+/// A resource of the page begins (waiting.rs keeps what has begun and not
+/// ended): told, and its end listened for. The view goes as each handler's
+/// data: its number only, never looked into.
+unsafe extern "C" fn on_resource_started(web: GPointer, resource: GPointer, request: GPointer, _: GPointer) {
+    type C = ffi::Callback;
+    // SAFETY: WebKit's resource and request, alive for this call; the
+    // handlers have their signals' signatures (WebKitWebResource.h).
+    unsafe {
+        let uri = c_string((lib().webkit_uri_request_get_uri)(request));
+        let form = lib()
+            .optional
+            .webkit_uri_request_get_http_method
+            .is_some_and(|method| c_string(method(request)).eq_ignore_ascii_case("POST"));
+        push_change(Change::ResourceBegan(web as usize, resource as usize, uri, form));
+        connect(
+            resource,
+            "finished",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer), C>(on_resource_finished),
+            web,
+        );
+        connect(
+            resource,
+            "failed",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, *const GError, GPointer), C>(on_resource_failed),
+            web,
+        );
+        connect(
+            resource,
+            "failed-with-tls-errors",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, c_uint, GPointer), C>(on_resource_tls),
+            web,
+        );
+    }
+}
+
+unsafe extern "C" fn on_resource_finished(resource: GPointer, web: GPointer) {
+    push_change(Change::ResourceEnded(web as usize, resource as usize));
+}
+
+unsafe extern "C" fn on_resource_failed(resource: GPointer, _error: *const GError, web: GPointer) {
+    push_change(Change::ResourceEnded(web as usize, resource as usize));
+}
+
+unsafe extern "C" fn on_resource_tls(resource: GPointer, _certificate: GPointer, _errors: c_uint, web: GPointer) {
+    push_change(Change::ResourceEnded(web as usize, resource as usize));
 }
 
 thread_local! {
@@ -1041,6 +1100,12 @@ pub(crate) unsafe fn connect_page(web: GPointer) {
             web,
             "load-changed",
             std::mem::transmute::<unsafe extern "C" fn(GPointer, c_uint, GPointer), C>(on_load_changed),
+            null,
+        );
+        connect(
+            web,
+            "resource-load-started",
+            std::mem::transmute::<unsafe extern "C" fn(GPointer, GPointer, GPointer, GPointer), C>(on_resource_started),
             null,
         );
         connect(

@@ -1099,6 +1099,19 @@ fn tool(which: Icon, name: &str, on: Option<Msg>) -> Element<Msg> {
 /// Protection's panel, as wide as this.
 const PANEL_W: f32 = 320.0;
 
+/// The most hosts of a kind the panel lists.
+const PANEL_HOSTS: usize = 8;
+
+/// A host in the panel's lists, and what is said of it at the right.
+fn host_line(host: &str, said: &str, t: &Theme) -> Element<Msg> {
+    row(vec![
+        label(host.to_string()).size(t.text_size - 1.0).elide().width(Length::FILL),
+        label(said.to_string()).size(t.text_size - 1.0).color(t.dim),
+    ])
+    .spacing(10.0)
+    .width(Length::FILL)
+}
+
 /// Protection's panel, opened from the shield over the page: Protection for
 /// every site (off until turned on: its lists are fetched then), and for the
 /// site the front tab shows.
@@ -1143,6 +1156,26 @@ fn protection_panel(facts: &vergence_widgets::Facts, t: &Theme) -> Element<Msg> 
             let loads = if facts.blocked == 1 { "ad or tracker" } else { "ads and trackers" };
             format!("On for this site: {} {loads} blocked on this page.", thousands(facts.blocked))
         }));
+        // Where they were asked of, those most blocked first: a site that
+        // misbehaves can be traced to what was kept from it.
+        if facts.protected {
+            for (host, n) in facts.blocked_hosts.iter().take(PANEL_HOSTS) {
+                lines.push(host_line(host, &thousands(*n), t));
+            }
+            if facts.blocked_hosts.len() > PANEL_HOSTS {
+                lines.push(note(format!("and {} more", thousands((facts.blocked_hosts.len() - PANEL_HOSTS) as u32))));
+            }
+        }
+    }
+    // Hosts that never answered, left out so the page could go on: whether
+    // or not Protection is on (it had no part in it).
+    if !facts.left_out.is_empty() {
+        lines.push(vergence_widgets::rule());
+        lines.push(label("Not answering").weight(600));
+        lines.push(note("Left out of this page so it could go on. Tried again in ten minutes.".into()));
+        for host in facts.left_out.iter().take(PANEL_HOSTS) {
+            lines.push(host_line(host, "", t));
+        }
     }
     // The site's cookies and data, and its remembered permissions: whether or
     // not Protection is on.
@@ -3436,12 +3469,20 @@ impl Program for Navigate {
             })
             .collect();
         // The link under the pointer, in a small card at the page's bottom
-        // left while the pointer is on it (no status bar by default).
-        let hovered = if facts.hovered.is_empty() {
+        // left while the pointer is on it (no status bar by default); with
+        // no link there, the host a page is held up by, while it is.
+        let said = if !facts.hovered.is_empty() {
+            facts.hovered.clone()
+        } else if !facts.waiting.is_empty() {
+            format!("Waiting for {}…", facts.waiting)
+        } else {
+            String::new()
+        };
+        let hovered = if said.is_empty() {
             space().height(Length::Fixed(0.0))
         } else {
             row(vec![
-                panel(label(facts.hovered.clone()).size(12.0).elide())
+                panel(label(said).size(12.0).elide())
                     .color(t.card)
                     .radius(6.0)
                     .padding(Padding::hv(4.0, 8.0))

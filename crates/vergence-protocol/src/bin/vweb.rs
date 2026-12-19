@@ -232,6 +232,23 @@ fn main() {
                         l
                     }
                     WebEvent::Blocked { count, .. } => format!("blocked {count}"),
+                    WebEvent::Waiting { host, .. } => {
+                        if host.is_empty() {
+                            "waiting for nothing".to_string()
+                        } else {
+                            format!("waiting for {host}")
+                        }
+                    }
+                    WebEvent::PageReport { blocked, left_out, .. } => {
+                        let mut l = format!("page report {} {}", blocked.len(), left_out.len());
+                        for (host, n) in blocked {
+                            l.push_str(&format!("\n  blocked {host} {n}"));
+                        }
+                        for host in left_out {
+                            l.push_str(&format!("\n  left out {host}"));
+                        }
+                        l
+                    }
                     WebEvent::MyFilters { text } => {
                         let mut l = "my filters".to_string();
                         for line in text.lines() {
