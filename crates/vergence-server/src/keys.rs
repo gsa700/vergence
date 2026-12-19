@@ -135,10 +135,12 @@ pub fn seat_key(sym: u32, code: u32) -> vergence_seat::keyboard::Key {
         // Shift+Tab is ISO_Left_Tab in most keymaps.
         k::KEY_Tab | k::KEY_ISO_Left_Tab => Key::Tab,
         k::KEY_Alt_L | k::KEY_Alt_R => Key::Alt,
-        k::KEY_Left => Key::Left,
-        k::KEY_Right => Key::Right,
-        k::KEY_Up => Key::Up,
-        k::KEY_Down => Key::Down,
+        // The keypad's arrows (Num Lock off) are the arrows: Super+arrow, the
+        // switcher's steps, the dialogs' buttons.
+        k::KEY_Left | k::KEY_KP_Left => Key::Left,
+        k::KEY_Right | k::KEY_KP_Right => Key::Right,
+        k::KEY_Up | k::KEY_KP_Up => Key::Up,
+        k::KEY_Down | k::KEY_KP_Down => Key::Down,
         k::KEY_space => Key::Space,
         k::KEY_d | k::KEY_D => Key::D,
         k::KEY_l | k::KEY_L => Key::L,

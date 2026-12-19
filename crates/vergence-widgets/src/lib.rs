@@ -468,6 +468,21 @@ const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 const TOOLKIT_TIMER: u64 = 1 << 63;
 
 impl<P: Program> Host<P> {
+    /// Ctrl+Tab (Some(false)) or Ctrl+Shift+Tab (Some(true)) while a text
+    /// area has the keyboard, and no command of the app's has those keys.
+    fn out_of_text_key(&self, input: &Input) -> Option<bool> {
+        use vergence_ui::sym;
+        let Input::Key { sym: key, pressed: true, composing: false, modifiers: m, .. } = input else { return None };
+        let tab = matches!(*key, sym::TAB | sym::BACK_TAB);
+        (tab && m.ctrl && !m.alt && !m.logo && self.ui.in_text_area()).then_some(m.shift || *key == sym::BACK_TAB)
+    }
+
+    /// Escape, alone, in a dialog's window.
+    fn closes_dialog(&self, input: &Input) -> bool {
+        let Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, modifiers: m, .. } = input else { return false };
+        !m.ctrl && !m.alt && !m.logo && !m.shift && matches!(self.program.style().kind, vergence_ui::WinKind::Dialog)
+    }
+
     /// The program's commands and the toolkit's own beside them: Keyboard
     /// Shortcuts (F1), in every app that has commands and no F1 of its own.
     fn all_commands(&self) -> Option<(bool, Vec<vergence_ui::AppCommand>)> {
@@ -833,8 +848,16 @@ impl<P: Program> vergence_ui::App for Host<P> {
             // arrives as that command, as its menu line would.
             if let Some(id) = self.command_key(input) {
                 vergence_ui::App::command(self, id, window);
+            } else if let Some(back) = self.out_of_text_key(input) {
+                // Ctrl+Tab: the keyboard out of a text area, where Tab is the text's.
+                let mut r = ui::Response::default();
+                self.ui.focus_step(back, &mut r);
+                self.respond(r, window);
             } else if self.program.input(input, window) {
                 self.changed(window);
+            } else if self.closes_dialog(input) {
+                // Escape that nothing took, in a dialog: its close button by key.
+                window.close();
             }
         }
         if self.program.saw_changed() {

@@ -2965,9 +2965,44 @@ impl<M: Clone> Ui<M> {
         }
     }
 
+    /// The keyboard to the next control (or the one before): Tab's, and
+    /// Ctrl+Tab's out of a text area, where Tab is the text's own.
+    pub(crate) fn focus_step(&mut self, back: bool, r: &mut Response<M>) {
+        let list = self.focusables();
+        if !list.is_empty() {
+            let at = self.focus.and_then(|f| list.iter().position(|i| *i == f));
+            let next = match (at, back) {
+                (None, false) => 0,
+                (None, true) => list.len() - 1,
+                (Some(i), false) => (i + 1) % list.len(),
+                (Some(i), true) => (i + list.len() - 1) % list.len(),
+            };
+            self.focus = Some(list[next]);
+            self.ring = true;
+            if let Some(i) = self.index(list[next]) {
+                self.reveal(i);
+            }
+            if let Some(f) = self.fields.get_mut(&list[next]) {
+                // A field reached with Tab has all its text chosen.
+                f.anchor = 0;
+                f.caret = f.text.len();
+            }
+            self.caret_moved();
+            r.redraw = true;
+            r.used = true;
+        }
+    }
+
+    /// Whether a text area has the keyboard (Tab is its own there).
+    pub(crate) fn in_text_area(&self) -> bool {
+        self.focus.and_then(|f| self.node(f)).is_some_and(|n| matches!(n.what, What::Area { .. }))
+    }
+
     fn key(&mut self, key: u32, text: Option<&str>, repeat: bool, m: Modifiers, r: &mut Response<M>) {
         // Shift+Tab comes as a symbol of its own: Tab with Shift, to every control.
         let (key, m) = if key == sym::BACK_TAB { (sym::TAB, Modifiers { shift: true, ..m }) } else { (key, m) };
+        // The keypad's arrows, Home, End, Page keys and Delete are the main block's.
+        let key = sym::keypad_twin(key);
         let plain = !m.ctrl && !m.alt && !m.logo;
         let press = (key == sym::RETURN || key == sym::KP_ENTER || key == ' ' as u32) && plain && !m.shift && !repeat;
         // An open list has the keys.
@@ -3022,29 +3057,7 @@ impl<M: Clone> Ui<M> {
             return;
         }
         if key == sym::TAB && plain {
-            let list = self.focusables();
-            if !list.is_empty() {
-                let at = self.focus.and_then(|f| list.iter().position(|i| *i == f));
-                let next = match (at, m.shift) {
-                    (None, false) => 0,
-                    (None, true) => list.len() - 1,
-                    (Some(i), false) => (i + 1) % list.len(),
-                    (Some(i), true) => (i + list.len() - 1) % list.len(),
-                };
-                self.focus = Some(list[next]);
-                self.ring = true;
-                if let Some(i) = self.index(list[next]) {
-                    self.reveal(i);
-                }
-                if let Some(f) = self.fields.get_mut(&list[next]) {
-                    // A field reached with Tab has all its text chosen.
-                    f.anchor = 0;
-                    f.caret = f.text.len();
-                }
-                self.caret_moved();
-                r.redraw = true;
-                r.used = true;
-            }
+            self.focus_step(m.shift, r);
             return;
         }
         let focused = self.focus.and_then(|id| self.index(id));
