@@ -167,7 +167,7 @@ impl Model {
         Line::Item {
             action: Action::Command(c.id),
             label: c.label_shown(&self.app),
-            keys: c.keys_shown(self.terminal),
+            keys: c.keys_shown_in(&self.commands, self.terminal),
             enabled: c.enabled,
             checked: c.checked,
             pin: Some(key),

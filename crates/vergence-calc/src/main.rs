@@ -323,6 +323,7 @@ mod cmd {
     pub const SETTINGS: u32 = 6;
     pub const ABOUT: u32 = 7;
     pub const CLEAR: u32 = 8;
+    pub const CLOSE: u32 = 9;
 }
 
 impl Program for Calc {
@@ -527,6 +528,7 @@ impl Program for Calc {
             false,
             vec![
                 C::role(cmd::NEW_WINDOW, Role::NewWindow).featured(),
+                C::role(cmd::CLOSE, Role::CloseWindow),
                 C::role(cmd::COPY, Role::Copy).featured(),
                 C::role(cmd::PASTE, Role::Paste),
                 C::own(cmd::SCIENTIFIC, "View", "Scientific", "").checked(self.scientific).featured(),
@@ -545,6 +547,7 @@ impl Program for Calc {
                     let _ = std::process::Command::new(me).spawn();
                 }
             }
+            cmd::CLOSE => window.close(),
             cmd::COPY => self.copy(window),
             cmd::PASTE => window.paste(),
             cmd::SCIENTIFIC => self.toggle_scientific(window),

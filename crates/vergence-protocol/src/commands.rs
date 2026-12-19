@@ -68,7 +68,7 @@ pub const ROLES: &[RoleInfo] = &[
     RoleInfo { role: Role::SaveAs, code: 14, menu: "File", label: "Save as…", keys: "Ctrl+Shift+S" },
     RoleInfo { role: Role::Print, code: 15, menu: "File", label: "Print…", keys: "Ctrl+P" },
     RoleInfo { role: Role::CloseTab, code: 16, menu: "File", label: "Close tab", keys: "Ctrl+W" },
-    RoleInfo { role: Role::CloseWindow, code: 17, menu: "File", label: "Close window", keys: "" },
+    RoleInfo { role: Role::CloseWindow, code: 17, menu: "File", label: "Close window", keys: "Ctrl+Shift+W" },
     RoleInfo { role: Role::Undo, code: 20, menu: "Edit", label: "Undo", keys: "Ctrl+Z" },
     RoleInfo { role: Role::Redo, code: 21, menu: "Edit", label: "Redo", keys: "Ctrl+Shift+Z" },
     RoleInfo { role: Role::Cut, code: 22, menu: "Edit", label: "Cut", keys: "Ctrl+X" },
@@ -206,20 +206,52 @@ impl Command {
         }
     }
 
-    /// Its keys as shown: a role's from the table (Shift added in a
-    /// terminal); an app's own keys are dropped if they are a role's (no app
-    /// may give Copy's keys to something else).
-    pub fn keys_shown(&self, terminal: bool) -> String {
-        match self.role.info() {
-            Some(i) => keys_for(i.role, i.keys, terminal),
-            None if ROLES.iter().any(|r| {
-                !r.keys.is_empty() && (keys_for(r.role, r.keys, terminal) == self.keys || r.keys == self.keys)
-            }) =>
-            {
-                String::new()
-            }
-            None => self.keys.clone(),
+    /// Its role's keys among the window's commands `all`, Shift added in a
+    /// terminal. Close window is Ctrl+W where the window has no tabs to
+    /// close with it (no Close tab among its commands), as people expect of
+    /// a window with one thing in it; Ctrl+Shift+W beside Close tab.
+    fn role_keys(&self, all: &[Command], terminal: bool) -> Option<String> {
+        let i = self.role.info()?;
+        let keys = match i.role {
+            Role::CloseWindow if !all.iter().any(|c| c.role == Role::CloseTab) => "Ctrl+W",
+            _ => i.keys,
+        };
+        Some(keys_for(i.role, keys, terminal))
+    }
+
+    /// The keys it answers to, among the window's commands `all`: its own
+    /// if it names any (a role may add to its keys: "Ctrl+Page Down,
+    /// Ctrl+Tab"), else its role's.
+    pub fn keys_in(&self, all: &[Command], terminal: bool) -> String {
+        if self.keys.is_empty() {
+            self.role_keys(all, terminal).unwrap_or_default()
+        } else {
+            keys_for(self.role, &self.keys, terminal)
         }
+    }
+
+    /// Its keys as its menu shows them, among the window's commands `all`:
+    /// a role's from the table; an app's own, unless they are taken: by a
+    /// role this window has (no app gives its own Close tab's keys to
+    /// something else), by the desktop's lines of every menu (Quit,
+    /// Settings), or by the editing keys every field answers. A role the
+    /// window does not have takes nothing: Ctrl+H is History in a browser
+    /// and Hidden files in a file manager, Replace only where there is one.
+    pub fn keys_shown_in(&self, all: &[Command], terminal: bool) -> String {
+        if let Some(keys) = self.role_keys(all, terminal) {
+            return keys;
+        }
+        let everywhere = |r: Role| edits(r) || matches!(r, Role::Quit | Role::Settings);
+        let taken = ROLES.iter().filter(|r| !r.keys.is_empty()).any(|r| {
+            let here = all.iter().find(|c| c.role == r.role);
+            let keys = match here {
+                Some(c) => c.role_keys(all, terminal).unwrap_or_default(),
+                None if everywhere(r.role) => keys_for(r.role, r.keys, terminal),
+                None => return false,
+            };
+            keys == self.keys
+        });
+        if taken { String::new() } else { self.keys.clone() }
     }
 }
 
@@ -248,8 +280,8 @@ pub struct KeyMods {
 /// The window's command these keys are, if one: the one place a key becomes
 /// a command, for the server (a window whose region has the keyboard), the
 /// toolkit (a key no control used) and a terminal alike. Each command's keys
-/// are the ones its app menu shows: its own, else its role's, with Shift
-/// added in a terminal ([`keys_for`]). A command that is off is not found.
+/// are [`Command::keys_in`]: its own, else its role's, with Shift added in a
+/// terminal. A command that is off is not found.
 ///
 /// Only keys with Ctrl, Alt or Super, or a function key, are commands here:
 /// a plain key is typing, or the app's own. `editing`: whether Cut, Copy,
@@ -260,11 +292,10 @@ pub fn command_for_key(commands: &[Command], terminal: bool, sym: u32, mods: Key
     if !(mods.ctrl || mods.alt || mods.logo || key.starts_with('F') && key.len() > 1) {
         return None;
     }
-    commands.iter().filter(|c| c.enabled && (editing || !edits(c.role))).find_map(|c| {
-        let own = if c.keys.is_empty() { c.role.info().map_or("", |i| i.keys) } else { c.keys.as_str() };
-        let keys = keys_for(c.role, own, terminal);
-        keys_match(&keys, &key, mods).then_some(c.id)
-    })
+    commands
+        .iter()
+        .filter(|c| c.enabled && (editing || !edits(c.role)))
+        .find_map(|c| keys_match(&c.keys_in(commands, terminal), &key, mods).then_some(c.id))
 }
 
 /// The roles that act on the text where the keyboard is.
@@ -494,7 +525,7 @@ mod tests {
         assert_eq!(c.key(), "role:23");
         assert_eq!(Command::own(2, "Tab", "Split", "").key(), "Tab/Split");
         assert_eq!(
-            (c.menu_shown(), c.label_shown("Terminal").as_str(), c.keys_shown(false).as_str()),
+            (c.menu_shown(), c.label_shown("Terminal").as_str(), c.keys_shown_in(&[], false).as_str()),
             ("Edit", "Copy", "Ctrl+C")
         );
         assert_eq!(Command::role(2, Role::Quit).label_shown("Terminal"), "Quit Terminal");
@@ -502,20 +533,42 @@ mod tests {
 
     #[test]
     fn a_terminal_shifts_ctrl_letters_but_not_copy_and_paste() {
-        assert_eq!(Command::role(1, Role::NewTab).keys_shown(true), "Ctrl+Shift+T");
-        assert_eq!(Command::role(1, Role::Copy).keys_shown(true), "Ctrl+C");
-        assert_eq!(Command::role(1, Role::Paste).keys_shown(true), "Ctrl+V");
-        assert_eq!(Command::role(1, Role::Settings).keys_shown(true), "Ctrl+,");
+        assert_eq!(Command::role(1, Role::NewTab).keys_shown_in(&[], true), "Ctrl+Shift+T");
+        assert_eq!(Command::role(1, Role::Copy).keys_shown_in(&[], true), "Ctrl+C");
+        assert_eq!(Command::role(1, Role::Paste).keys_shown_in(&[], true), "Ctrl+V");
+        assert_eq!(Command::role(1, Role::Settings).keys_shown_in(&[], true), "Ctrl+,");
         assert_eq!(Command::role(1, Role::About).label_shown("Files"), "About Files");
         assert_eq!(Command::role(1, Role::About).labeled("About Vergence").label_shown("Files"), "About Vergence");
-        assert_eq!(Command::role(1, Role::Redo).keys_shown(true), "Ctrl+Shift+Z");
-        assert_eq!(Command::role(1, Role::NewTab).keys_shown(false), "Ctrl+T");
+        assert_eq!(Command::role(1, Role::Redo).keys_shown_in(&[], true), "Ctrl+Shift+Z");
+        assert_eq!(Command::role(1, Role::NewTab).keys_shown_in(&[], false), "Ctrl+T");
     }
 
     #[test]
-    fn an_app_cannot_take_a_roles_keys() {
-        assert_eq!(Command::own(1, "Tab", "Split", "Ctrl+C").keys_shown(false), "");
-        assert_eq!(Command::own(1, "Tab", "Split", "Ctrl+Shift+T").keys_shown(true), "");
-        assert_eq!(Command::own(1, "Tab", "Split side by side", "Ctrl+Shift+R").keys_shown(true), "Ctrl+Shift+R");
+    fn an_app_cannot_take_the_keys_of_a_role_it_has() {
+        let tabs = [Command::role(9, Role::NewTab), Command::role(8, Role::Replace)];
+        // The editing keys, Quit's and Settings' are taken in every window.
+        assert_eq!(Command::own(1, "Tab", "Split", "Ctrl+C").keys_shown_in(&[], false), "");
+        assert_eq!(Command::own(1, "Tab", "Split", "Ctrl+Q").keys_shown_in(&[], false), "");
+        assert_eq!(Command::own(1, "Tab", "Split", "Ctrl+Shift+T").keys_shown_in(&tabs, true), "");
+        assert_eq!(
+            Command::own(1, "Tab", "Split side by side", "Ctrl+Shift+R").keys_shown_in(&tabs, true),
+            "Ctrl+Shift+R"
+        );
+        // Ctrl+H is Replace's only where there is a Replace.
+        assert_eq!(Command::own(1, "View", "Hidden files", "Ctrl+H").keys_shown_in(&tabs, false), "");
+        assert_eq!(Command::own(1, "View", "Hidden files", "Ctrl+H").keys_shown_in(&[], false), "Ctrl+H");
+    }
+
+    #[test]
+    fn close_window_is_ctrl_w_where_there_are_no_tabs() {
+        let one = [Command::role(1, Role::CloseWindow)];
+        let tabbed = [Command::role(1, Role::CloseWindow), Command::role(2, Role::CloseTab)];
+        let ctrl = KeyMods { ctrl: true, ..KeyMods::default() };
+        let ctrl_shift = KeyMods { ctrl: true, shift: true, ..KeyMods::default() };
+        assert_eq!(one[0].keys_shown_in(&one, false), "Ctrl+W");
+        assert_eq!(command_for_key(&one, false, 0x77, ctrl, false), Some(1));
+        assert_eq!(tabbed[0].keys_shown_in(&tabbed, false), "Ctrl+Shift+W");
+        assert_eq!(command_for_key(&tabbed, false, 0x77, ctrl, false), Some(2));
+        assert_eq!(command_for_key(&tabbed, false, 0x57, ctrl_shift, false), Some(1));
     }
 }
