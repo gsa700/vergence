@@ -143,6 +143,9 @@ impl Viewer {
                     (_, "0") => Some(cmd::FIT),
                     (_, "1") => Some(cmd::ACTUAL),
                     (_, "w" | "W") => Some(cmd::FIT_PAGE),
+                    // R turns right and Shift+R left, as Close-Up's.
+                    (_, "r") => Some(cmd::TURN_RIGHT),
+                    (_, "R") => Some(cmd::TURN_LEFT),
                     _ => return false,
                 };
                 if let Some(c) = command {
@@ -167,41 +170,19 @@ impl Viewer {
             return false;
         }
         if let Input::Key { sym, pressed: true, modifiers: m, .. } = input {
+            // The commands' keys (Ctrl+O, Ctrl+F, Ctrl+G and F3, the zoom keys,
+            // Alt+Left and the rest) come as commands, from the table in
+            // `on_commands`. Escape is no command: it lets go of what is under way.
             const ESCAPE: u32 = 0xff1b;
-            const F3: u32 = 0xffc0;
-            const KP_ADD: u32 = 0xffab;
-            const KP_SUB: u32 = 0xffad;
-            let c = match *sym {
-                0x63 | 0x43 if m.ctrl => Some(cmd::COPY),
-                0x61 | 0x41 if m.ctrl => Some(cmd::SELECT_ALL),
-                0x66 | 0x46 if m.ctrl => Some(cmd::FIND),
-                // Ctrl+Alt+G before Ctrl+G: the first line that fits is taken, and with Find Next
-                // above it Go to Page could never be reached.
-                0x67 | 0x47 if m.ctrl && m.alt => Some(cmd::GO_TO_PAGE),
-                0x67 | 0x47 if m.ctrl => Some(if m.shift { cmd::FIND_PREVIOUS } else { cmd::FIND_NEXT }),
-                0x6f | 0x4f if m.ctrl => Some(cmd::OPEN),
-                0x6e | 0x4e if m.ctrl => Some(cmd::NEW_WINDOW),
-                0x77 | 0x57 if m.ctrl => Some(cmd::CLOSE_TAB),
-                0x2c if m.ctrl => Some(cmd::SETTINGS),
-                0x3d | 0x2b | KP_ADD if m.ctrl => Some(cmd::ZOOM_IN),
-                0x2d | KP_SUB if m.ctrl => Some(cmd::ZOOM_OUT),
-                0x30 if m.ctrl => Some(cmd::FIT),
-                0x72 | 0x52 if m.ctrl => Some(cmd::TURN_RIGHT),
-                0x69 | 0x49 if m.ctrl => Some(cmd::INFO),
-                0x6c | 0x4c if m.ctrl => Some(cmd::TURN_LEFT),
-                0x5b if m.ctrl => Some(cmd::BACK),
-                0x5d if m.ctrl => Some(cmd::FORWARD),
-                0xff51 if m.alt => Some(cmd::BACK),
-                0xff53 if m.alt => Some(cmd::FORWARD),
-                F3 => Some(if m.shift { cmd::FIND_PREVIOUS } else { cmd::FIND_NEXT }),
-                ESCAPE if self.page_focus => {
+            match *sym {
+                ESCAPE if self.page_focus && !m.ctrl && !m.alt => {
                     self.page_key += 1;
                     self.page_focus = false;
                     self.page_field = None;
                     window.redraw();
                     return true;
                 }
-                ESCAPE if self.is_pdf() => {
+                ESCAPE if self.is_pdf() && !m.ctrl && !m.alt => {
                     if self.finding.is_some() {
                         self.update(Msg::FindDone, window);
                     } else if let Some(d) = self.pdf_mut() {
@@ -210,11 +191,7 @@ impl Viewer {
                     }
                     return true;
                 }
-                _ => None,
-            };
-            if let Some(c) = c {
-                self.run(c, window);
-                return true;
+                _ => {}
             }
         }
         if self.pdf_input(input, window) {
