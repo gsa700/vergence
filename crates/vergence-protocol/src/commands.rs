@@ -366,10 +366,72 @@ pub fn keys_match(keys: &str, key: &str, mods: KeyMods) -> bool {
         }
     }
     let last = last.replace('_', " ");
+    // The Enter key is Return by its symbol's name; menus say Enter.
+    let last = if last.eq_ignore_ascii_case("Enter") { "Return".to_string() } else { last };
     if key == "+" && last == "=" {
         return (ctrl, alt, logo) == (mods.ctrl, mods.alt, mods.logo);
     }
     (ctrl, alt, shift, logo) == (mods.ctrl, mods.alt, mods.shift, mods.logo) && last.eq_ignore_ascii_case(key)
+}
+
+/// A key's name as menus write it that some key can be: one printable
+/// character, or one of the named keys ([`key_name`]'s, and Enter).
+fn key_named(name: &str) -> bool {
+    const NAMED: &[&str] = &[
+        "Escape",
+        "Delete",
+        "Return",
+        "Enter",
+        "Tab",
+        "BackSpace",
+        "Backspace",
+        "Home",
+        "End",
+        "Left",
+        "Up",
+        "Right",
+        "Down",
+        "Page Up",
+        "Page Down",
+        "Space",
+    ];
+    let name = name.replace('_', " ");
+    let function = name.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n));
+    function
+        || NAMED.iter().any(|k| k.eq_ignore_ascii_case(&name))
+        || (name.chars().count() == 1 && name.chars().all(|c| c.is_ascii_graphic()))
+}
+
+/// What is wrong with a window's command table as a table of keys, a line
+/// each (none: nothing): keys no key can be ("Ctrl+Retrun", "Hyper+S"), and
+/// keys two commands both answer to (the first in the table would take
+/// them, the other never). For the check that reads every app's table
+/// (`vctl commands`): a key written wrong is a shortcut that silently
+/// does nothing.
+pub fn table_faults(commands: &[Command], terminal: bool) -> Vec<String> {
+    let mut faults = Vec::new();
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for c in commands {
+        let label = c.label_shown("");
+        for keys in c.keys_in(commands, terminal).split(", ").filter(|k| !k.is_empty()) {
+            let (head, last) = match keys.strip_suffix("++") {
+                Some(h) => (h, "+"),
+                None => keys.rsplit_once('+').unwrap_or(("", keys)),
+            };
+            let mods_ok =
+                head.split('+').filter(|m| !m.is_empty()).all(|m| matches!(m, "Ctrl" | "Alt" | "Shift" | "Super"));
+            if !mods_ok || !key_named(last) {
+                faults.push(format!("{label}: no key is \"{keys}\""));
+                continue;
+            }
+            let same = keys.to_ascii_lowercase().replace('_', " ");
+            match seen.iter().find(|(k, _)| *k == same) {
+                Some((_, other)) => faults.push(format!("{label}: {keys} is {other}'s too")),
+                None => seen.push((same, label.clone())),
+            }
+        }
+    }
+    faults
 }
 
 /// The most commands a window may send, and the longest label, menu name and keys.
@@ -565,6 +627,32 @@ mod tests {
         assert_eq!(open[0].keys_shown_in(&open, false), "Enter");
         let alt = KeyMods { alt: true, ..KeyMods::default() };
         assert_eq!(command_for_key(&open, false, 0xff54, alt, true), Some(1));
+    }
+
+    #[test]
+    fn a_table_of_keys_is_checked() {
+        let good = [
+            Command::role(1, Role::NewTab),
+            Command::own(2, "View", "Reload", "Ctrl+R, F5"),
+            Command::own(3, "File", "Open", "Enter, Alt+Down"),
+            Command::own(4, "View", "Zoom in", "Ctrl++"),
+            Command::own(5, "Go", "Next", "Ctrl+Page Down"),
+            Command::own(6, "View", "No keys", ""),
+        ];
+        assert_eq!(table_faults(&good, false), Vec::<String>::new());
+        let bad = [
+            Command::own(1, "View", "Reload", "Ctrl+Retrun"),
+            Command::own(2, "View", "Odd", "Hyper+S"),
+            Command::role(3, Role::NewTab),
+            Command::own(4, "Tab", "Tree", "Ctrl+T"),
+        ];
+        assert_eq!(
+            table_faults(&bad, false),
+            ["Reload: no key is \"Ctrl+Retrun\"", "Odd: no key is \"Hyper+S\"", "Tree: Ctrl+T is New tab's too"]
+        );
+        // Enter is the Return key, whatever the menu calls it.
+        let ctrl = KeyMods { ctrl: true, ..KeyMods::default() };
+        assert!(keys_match("Ctrl+Enter", "Return", ctrl));
     }
 
     #[test]

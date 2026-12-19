@@ -53,6 +53,13 @@ APP-28 crates/vergence-browser/src/main.rs "field(shown, Msg::Address)"  # the a
 # APP-31, Return named where no key is compared.
 APP-31 crates/vergence-term/src/agent.rs "\"Return\" => plain(sym::RETURN),"  # a key's name for an agent to press, not a key answered: both keys are answered in input.rs and keys.rs
 
+# APP-32, a chord that is no command of the menu's.
+APP-32 crates/vergence-term/src/input.rs "if m.ctrl && m.shift && letter('c') {"  # Copy by the key terminals have for it, beside Ctrl+C: Copy is in the table, and what it does depends on what is selected
+APP-32 crates/vergence-term/src/input.rs "if m.ctrl && !m.alt && letter('v') {"  # Paste, with Shift or without: the control character Ctrl+V used to send is given up for it
+APP-32 crates/vergence-term/src/input.rs "letter('c') && self.copy(window)"  # Ctrl+C copies only when something is selected, and is the program's interrupt otherwise
+APP-32 crates/vergence-closeup/src/main.rs "matches!(*sym, 0x6b | 0x4b)"  # Ctrl+K keeps the crop, as the Mac's Preview: no command of its own (Enter does it)
+APP-32 crates/vergence-files/src/desktop.rs "s if m.ctrl && (s == 0x61 || s == 0x41) => {"  # to fix: the desktop's icons get a command table of their own (Select all, Copy, Duplicate with keys)
+
 # APP-30, a failure perhaps said only on stderr (looked at 2026-12-14): each
 # allowed with why the person needs nothing more, or "to fix:" until said
 # in the window. One entry can cover lines of the same text in a file.

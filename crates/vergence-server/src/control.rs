@@ -276,6 +276,33 @@ impl Server {
             // The overview and the dock's picker as they are (overview milestone 1, tests).
             "overview" => self.overview_report(),
             "picker" => self.picker_report(),
+            // A native window's commands and the keys they answer to, as its
+            // menu and the key matcher have them, and what is wrong with the
+            // table (FAULT lines): for the check of every app's shortcuts.
+            "commands" => {
+                let Some(i) = args.first().and_then(|a| a.parse::<usize>().ok()) else { return "commands <i>".into() };
+                let Some(w) = self.space.elements().nth(i).cloned() else { return format!("no window {i}") };
+                let crate::win::Win::Native(n) = &w else { return format!("window {i}: not a native window (only they have commands)") };
+                let (commands, terminal) = n.commands();
+                let mut lines: Vec<String> = commands
+                    .iter()
+                    .map(|c| {
+                        let menu = c.menu_shown();
+                        format!(
+                            "{} {:?} {:?} keys {:?}{}",
+                            c.id,
+                            if menu.is_empty() { "-" } else { menu },
+                            c.label_shown(""),
+                            c.keys_in(&commands, terminal),
+                            if c.enabled { "" } else { " off" }
+                        )
+                    })
+                    .collect();
+                lines.extend(
+                    vergence_protocol::commands::table_faults(&commands, terminal).into_iter().map(|f| format!("FAULT {f}")),
+                );
+                if lines.is_empty() { "no commands".into() } else { lines.join("\n") }
+            }
             // Native windows' meaning (Contract 3, native.rs).
             "tree" => self.native_tree_report(),
             // An action on a widget by its meaning node (meaning milestone 1, step 1).
