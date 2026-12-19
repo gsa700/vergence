@@ -294,7 +294,7 @@ impl Rows for EditRows {
                     Row::new(
                         "complete",
                         "Suggest words as you type",
-                        "The likely rest of a word shows in gray; Tab takes it. Alt+Escape, F5 or Ctrl+Space lists them all.",
+                        "The likely rest of a word shows in gray; Tab takes it. Alt+Escape or Ctrl+Space lists them all.",
                         Control::Switch { default: true },
                     ),
                 ],

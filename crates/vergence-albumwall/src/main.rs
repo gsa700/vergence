@@ -2536,7 +2536,7 @@ impl Program for AlbumWall {
         let mut list = vec![
             C::own(cmd::ADD_FOLDER, "File", "Add a folder…", "Ctrl+O").featured(),
             C::own(cmd::ADD_SERVER, "File", "Add a music server…", ""),
-            C::own(cmd::RESCAN, "File", "Rescan the library", "Ctrl+R").enabled(self.libraries.current().is_some()),
+            C::own(cmd::RESCAN, "File", "Rescan the library", "Ctrl+R, F5").enabled(self.libraries.current().is_some()),
             C::role(cmd::CLOSE, Role::CloseWindow),
             C::role(cmd::PASTE, Role::Paste).enabled(wall),
             C::role(cmd::FIND, Role::Find).enabled(wall).featured(),

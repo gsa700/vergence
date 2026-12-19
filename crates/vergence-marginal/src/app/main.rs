@@ -1646,7 +1646,7 @@ impl Program for Marginal {
             false,
             vec![
                 C::own(cmd::OPEN, "File", "Open folder…", "Ctrl+O").featured(),
-                C::own(cmd::REREAD, "File", "Read the library again", "Ctrl+R").enabled(open),
+                C::own(cmd::REREAD, "File", "Read the library again", "Ctrl+R, F5").enabled(open),
                 C::own(cmd::WRITE, "File", "Write", "Ctrl+S").enabled(writable && !self.pending.is_empty()).featured(),
                 C::role(cmd::CLOSE, Role::CloseWindow),
                 // The last pending change, then the rest of them, then the

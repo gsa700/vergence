@@ -32,7 +32,6 @@ use crate::theme::Theme;
 
 /// The keypad's Enter.
 const KP_ENTER: u32 = 0xff8d;
-const F5: u32 = 0xffc2;
 /// The most words the completion list shows.
 const LIST_ROWS: usize = 12;
 /// How many lines each side of the caret are searched for words.
@@ -117,7 +116,7 @@ pub struct AreaOptions {
     /// Can be edited (false: read-only, still selected and copied from).
     pub editable: bool,
     /// The likely end of a word is shown as it is typed, and Tab takes it
-    /// (step 6, the TextEdit way). The list (Alt+Escape, F5, Ctrl+Space)
+    /// (step 6, the TextEdit way). The list (Alt+Escape, Ctrl+Space)
     /// works either way.
     pub complete: bool,
     /// Words spelled wrong are underlined (step 7); a right click on one
@@ -1713,10 +1712,9 @@ impl Doc {
                 return Effect { used: true, ..Effect::default() };
             }
         }
-        // The list on request: Alt+Escape, F5 (as on a Mac), Ctrl+Space.
-        let asks = (key == sym::ESCAPE && m.alt)
-            || (key == F5 && !m.ctrl && !m.alt)
-            || (key == ' ' as u32 && m.ctrl && !m.alt);
+        // The list on request: Alt+Escape or Ctrl+Space. (Not F5: that
+        // reads again, in the apps that have something to read again.)
+        let asks = (key == sym::ESCAPE && m.alt) || (key == ' ' as u32 && m.ctrl && !m.alt);
         if asks {
             self.open_list();
             return Effect { used: true, ..Effect::default() };
@@ -3502,7 +3500,7 @@ mod tests {
         })));
         d.set_selection(Pos::new(1, 0), Pos::new(1, 0));
         typed(&mut d, "a");
-        d.key(F5, None, Modifiers::default());
+        d.key(' ' as u32, None, Modifiers { ctrl: true, ..Modifiers::default() });
         // The document's words, then the program's, then the dictionary's.
         let first3 = |d: &Doc| d.list.as_ref().map(|l| l.words.iter().take(3).cloned().collect::<Vec<_>>());
         assert_eq!(first3(&d), Some(vec!["apple".to_string(), "apricot".into(), "April".into()]));
