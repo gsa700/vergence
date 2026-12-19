@@ -33,7 +33,7 @@ the checker learns them, and those that wait on a part not built yet say so.
 **APP-1. The window comes back where it was.** The server does it: a
 program's new window opens where its last one was closed, so an app with one
 main window needs nothing of its own. An app that has several windows of one
-kind open at once (Terminal's, Edit's, File Viewer's) keeps each one's place
+kind open at once (Terminal's, Edit's, FileView's) keeps each one's place
 by its token: `token()` gives the one kept from the last run, `token_given`
 keeps what the server gives (empty, the default: the app keeps none, and its
 windows go by order; "new": it keeps tokens and wants a fresh one, as a
@@ -138,7 +138,7 @@ Alt+Left and Alt+Right as its Back and Forward buttons.
 field's submit, a button, a menu line, a dialog's answer, an app's own
 shortcut), the keypad's Enter does the same.
 *Why:* it is a key of its own (KP_Enter, not Return), and code that answered
-Return alone left it out: a path pasted into File Viewer's address field
+Return alone left it out: a path pasted into FileView's address field
 went nowhere when the keypad's Enter was pressed.
 *How:* toolkit (its fields, buttons, menus and dialogs take KP_Enter as
 Return); check (the source scan: no file of an app that compares a key with
@@ -236,7 +236,7 @@ waker, the way every app already does some of it. The window shows at once
 and keeps answering meanwhile, saying what it waits for when the wait
 shows.
 *Why:* principle 9 (the answer before the work). A folder on a network
-mount that never answered left File Viewer and Disks with no window at all,
+mount that never answered left FileView and Disks with no window at all,
 and System Monitor not responding, on the first fault run (2026-12-14); the
 audit of that day found long work on the window's thread in nine apps.
 *How:* check (the faults-* scenarios: a mount that never answers, a slow
@@ -278,7 +278,7 @@ the person saves goes to the password store; the app is given the one entry
 it needs, never the store, and writes no secret into its own files.
 *Why:* a secret in an app's file is read by whatever reads the file, copied
 with every backup and left behind when the app goes; one store is one place
-to lock, look through and empty. Remote and File Viewer both sign in to
+to lock, look through and empty. Remote and FileView both sign in to
 other machines, and each would have kept its own.
 *How:* review until the password store exists; then check (a test entry's
 secret looked for in every file the app kept: not found).

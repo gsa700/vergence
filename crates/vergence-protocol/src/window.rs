@@ -791,7 +791,7 @@ pub enum WinRequest {
     },
     /// Bring this window forward with the keyboard: the program was handed
     /// something to show by a start the person just made (a file opened in
-    /// File Viewer going to the running Text Editor). The server grants it
+    /// FileView going to the running Text Editor). The server grants it
     /// by the rule a new window takes the keyboard by (opened.rs).
     Activate {
         window: u32,
@@ -819,7 +819,7 @@ pub enum WinRequest {
     },
     /// Open the server's menu for this window at (x, y) in it with these
     /// lines (bus v20): a right click on something in the window (a file
-    /// in File Viewer, the ground around them). The window's own menu, not
+    /// in FileView, the ground around them). The window's own menu, not
     /// its app menu's commands; a chosen line comes back as
     /// [`WinEvent::Command`] with its id.
     Menu {

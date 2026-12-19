@@ -1,6 +1,6 @@
 //! Thumbnails by the freedesktop thumbnail spec, so they are shared with other desktops.
 //!
-//! Files milestone 1, step 10 (§5). Used by File Viewer (the icon view
+//! Files milestone 1, step 10 (§5). Used by FileView (the icon view
 //! and the preview pane). Uses vergence-decode (all pixels, decoded apart), vergence-pdf (a
 //! document's first page, through its helper), vergence-types and vergence-scene.
 //!
@@ -8,7 +8,7 @@
 //! carrying `Thumb::URI` and `Thumb::MTime` (the file's modification time in seconds); one whose
 //! time differs is stale and made again. A picture that cannot be made into one is marked in
 //! `fail/vergence/` so it is not tried again until it changes. [`Thumbnailer`] keeps a queue for
-//! two worker threads, in the order the program last asked ([`Thumbnailer::ask`]: File Viewer
+//! two worker threads, in the order the program last asked ([`Thumbnailer::ask`]: FileView
 //! puts the pictures on screen first), so a folder of a thousand photos does not start a
 //! thousand helpers.
 //!

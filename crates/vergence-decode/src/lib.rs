@@ -1,7 +1,7 @@
 //! Pictures decoded apart, in a confined helper process, never in the program that shows them.
 //!
 //! Files milestone 1, step 4; whitepaper §6.10: decoding untrusted input happens in a process
-//! that can do nothing else. Used by every program that shows a picture (Close-Up, File Viewer,
+//! that can do nothing else. Used by every program that shows a picture (Close-Up, FileView,
 //! the settings app, the server's wallpaper, vergence-thumbs, the toolkit's file dialog), and its
 //! confinement ([`confine`]) is shared by the sound helper (vergence-hymie) and the PDF helper
 //! (vergence-pdf). Uses vergence-types to tell formats apart.

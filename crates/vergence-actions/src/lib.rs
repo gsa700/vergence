@@ -147,14 +147,14 @@ pub enum Act {
     Details,
     /// A process: System Monitor opened on it.
     Monitor,
-    /// A process: its program's file shown in Files.
+    /// A process: its program's file shown in FileView.
     ShowProgram,
     /// A process: watched in htop, in a terminal.
     Htop,
     CopyPid,
     CopyName,
     CopyCommand,
-    /// A file with its default application, a folder in Files.
+    /// A file with its default application, a folder in FileView.
     Open,
     /// A file shown in its folder.
     ShowInFiles,
@@ -310,7 +310,7 @@ pub fn process_lines(p: &Proc, place: Place) -> Vec<Line> {
         item(Act::Monitor, "Show in System Monitor")
     });
     if !p.kernel && program_path(p.pid).is_some() {
-        v.push(item(Act::ShowProgram, "Show Program in Files"));
+        v.push(item(Act::ShowProgram, "Show Program in FileView"));
     }
     if place.htop && !p.kernel {
         v.push(item(Act::Htop, "Watch in htop"));
@@ -327,7 +327,7 @@ pub fn process_lines(p: &Proc, place: Place) -> Vec<Line> {
 /// A file's or a folder's menu.
 pub fn path_lines(path: &Path, place: Place) -> Vec<Line> {
     if path.is_dir() {
-        let mut v = vec![item(Act::Open, "Open in Files")];
+        let mut v = vec![item(Act::Open, "Open in FileView")];
         if place.tabs {
             v.push(item(Act::NewTabHere, "New Tab Here"));
         }
@@ -337,7 +337,7 @@ pub fn path_lines(path: &Path, place: Place) -> Vec<Line> {
         v.push(item(Act::CopyPath, "Copy Path"));
         v
     } else {
-        vec![item(Act::Open, "Open"), item(Act::ShowInFiles, "Show in Files"), item(Act::CopyPath, "Copy Path")]
+        vec![item(Act::Open, "Open"), item(Act::ShowInFiles, "Show in FileView"), item(Act::CopyPath, "Copy Path")]
     }
 }
 
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_process_menu_in_system_monitor_and_in_a_terminal() {
-        // Its own pid has a program file, so Show Program in Files is there.
+        // Its own pid has a program file, so Show Program in FileView is there.
         let me = Proc { pid: std::process::id(), ..proc(false, false) };
         let monitor = process_lines(&me, Place { monitor: true, htop: true, ..Place::default() });
         assert_eq!(
@@ -472,7 +472,7 @@ mod tests {
                 "Priority > -20 (first), -10, -5, 0 (normal), 5, 10, 19 (last)",
                 "-",
                 "Show Details",
-                "Show Program in Files",
+                "Show Program in FileView",
                 "Watch in htop",
                 "-",
                 "Copy > Process ID, Name, Command Line",
@@ -503,14 +503,14 @@ mod tests {
     fn files_folders_and_addresses() {
         let dir = std::env::temp_dir();
         let all = Place { at_prompt: true, tabs: true, ..Place::default() };
-        assert_eq!(labels(&path_lines(&dir, all)), ["Open in Files", "New Tab Here", "cd Here", "Copy Path"]);
+        assert_eq!(labels(&path_lines(&dir, all)), ["Open in FileView", "New Tab Here", "cd Here", "Copy Path"]);
         // Not at a prompt: nothing is typed into a running program.
         assert_eq!(
             labels(&path_lines(&dir, Place { tabs: true, ..Place::default() })),
-            ["Open in Files", "New Tab Here", "Copy Path"]
+            ["Open in FileView", "New Tab Here", "Copy Path"]
         );
         let file = std::env::current_exe().unwrap();
-        assert_eq!(labels(&path_lines(&file, all)), ["Open", "Show in Files", "Copy Path"]);
+        assert_eq!(labels(&path_lines(&file, all)), ["Open", "Show in FileView", "Copy Path"]);
         assert_eq!(labels(&url_lines()), ["Open", "Copy Address"]);
         assert_eq!(Thing::Path(dir.clone()).kind(), Kind::Dir);
         assert_eq!(Thing::Path(file.clone()).kind(), Kind::File);

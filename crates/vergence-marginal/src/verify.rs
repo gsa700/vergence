@@ -3,7 +3,7 @@
 //! that differs, and the copy is thrown away.
 //!
 //! The copy is read twice: by this crate's parser ([`crate::flac`]), and by
-//! Hymie's own reader (`vergence_hymie::tags`, what AlbumWall and File Viewer
+//! Hymie's own reader (`vergence_hymie::tags`, what AlbumWall and FileView
 //! read), which shares no code with it. A field must read back as asked in
 //! both, so a mistake in one parser cannot pass for the truth.
 

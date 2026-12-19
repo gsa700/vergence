@@ -6,7 +6,7 @@
 // alone (menus milestone 1). It is the app menu's panel (appmenu.rs) with these lines, and a
 // search field over them that finds an application in any submenu:
 //
-//   Vergence's own applications (File Viewer, Text Editor, Terminal...)
+//   Vergence's own applications (FileView, Text Editor, Terminal...)
 //   ---
 //   Internet ›, Office ›, Graphics ›, ... (each category that has one), Other ›
 //   ---

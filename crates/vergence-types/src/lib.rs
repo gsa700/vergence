@@ -1,6 +1,6 @@
 //! File types: what a file is, and which applications open it.
 //!
-//! Files milestone 1, step 1. Used by every program that handles files: File Viewer, Close-Up,
+//! Files milestone 1, step 1. Used by every program that handles files: FileView, Close-Up,
 //! Reader, the editor, the settings app's Default apps page, the server (Open, the portal),
 //! vergence-shell (`vergence-open`), vergence-widgets (the Open and Save dialog),
 //! vergence-thumbs, vergence-decode and vergence-pdf. No dependencies.

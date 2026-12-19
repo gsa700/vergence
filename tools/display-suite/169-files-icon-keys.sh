@@ -1,4 +1,4 @@
-# File Viewer's icon view: Down moves to the icon directly below, Up back,
+# FileView's icon view: Down moves to the icon directly below, Up back,
 # however wide the sidebar (the icons to a row from the folder's own width,
 # told by the toolkit: Program::scroll_span). Was a 160 pt sidebar assumed:
 # Down went 8 on where 6 fit.

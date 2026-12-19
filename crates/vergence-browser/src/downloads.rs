@@ -124,7 +124,7 @@ pub fn middle_cut(name: &str, most: usize) -> String {
     )
 }
 
-/// Whether a file by this name is a program: shown in Files from the
+/// Whether a file by this name is a program: shown in FileView from the
 /// panel, never run from it (there is no warning before running one yet).
 pub fn is_program(name: &str) -> bool {
     const PROGRAMS: [&str; 20] = [

@@ -1,4 +1,4 @@
-//! File Viewer, Vergence's file manager: folders as lists or icons, Space to preview, file
+//! FileView, Vergence's file manager: folders as lists or icons, Space to preview, file
 //! operations, tabs.
 //!
 //! Files milestone 1, step 7, §5. Named after NeXTSTEP's Workspace
@@ -199,7 +199,7 @@ fn home() -> PathBuf {
     files::home().unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// File Viewer's look (and its Properties windows'), from the desktop file's
+/// FileView's look (and its Properties windows'), from the desktop file's
 /// text. Names and paths are not prose: no spelling marks in the fields.
 fn files_theme(desktop: &str) -> Theme {
     Theme { spell: false, ..Theme::from_desktop(desktop, false, SECTION) }
@@ -364,7 +364,7 @@ fn desktop_text() -> (String, Option<vergence_config::Stamp>) {
     (vergence_config::effective_text_with(p.as_deref()), Some(vergence_config::stamp_with(p.as_deref())))
 }
 
-/// A notification card (the session's, over the bus), as File Viewer.
+/// A notification card (the session's, over the bus), as FileView.
 /// Outside a Vergence session it is only logged.
 pub(crate) fn notify(summary: &str, body: &str) {
     if std::env::var_os(vergence_protocol::BUS_ENV).is_some()

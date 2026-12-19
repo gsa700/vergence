@@ -1,4 +1,4 @@
-# Perception milestone 1, step 5: File Viewer makes the thumbnails on
+# Perception milestone 1, step 5: FileView makes the thumbnails on
 # screen first. A folder of 360 photos in the icon view, scrolled straight
 # to its end: the last row's thumbnails come within the budget, while most
 # of the folder above still waits (asked top to bottom, they came last).

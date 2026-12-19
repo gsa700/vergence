@@ -2,7 +2,7 @@
 //! Windows-style, opened by Get Info. Tabs inside it:
 //!
 //! - **General**: the mark, the name (changed here, undone with Ctrl+Z in
-//!   File Viewer), its kind, where it is, its size (a folder's counted on a
+//!   FileView), its kind, where it is, its size (a folder's counted on a
 //!   worker, with how many items), created, changed and opened, a link's
 //!   target, and what opens it, which can be changed for every file of the
 //!   type (Vergence's own mimeapps list, as `vergence-open --default`).

@@ -1,6 +1,6 @@
 //! Close-Up, the picture viewer: pictures in full, in a standalone app.
 //!
-//! The step after File Viewer's Preview (files milestone 1, step 5
+//! The step after FileView's Preview (files milestone 1, step 5
 //! §4), connected to the file manager by file type association (see the apps roadmap).
 //!
 //! - **Pictures** (decoded apart by vergence-decode's helper, never in this process): fitted to
@@ -11,7 +11,7 @@
 //!   place; a JPEG only turned, in its place by its orientation tag (vergence-decode's helper
 //!   sets it); a JPEG cropped, or any other kind, as a copy beside it. The button says which.
 //! - **A set and a place in it** (set.rs): one picture opened stands for its folder, and Left
-//!   and Right go through the folder's pictures in File Viewer's order; several opened together
+//!   and Right go through the folder's pictures in FileView's order; several opened together
 //!   (or a folder) are the set themselves. The pictures either side of the one shown are
 //!   decoded ahead, so a step shows at once.
 //! - **One window** (hand.rs): started again, Close-Up hands its files to the window there is,
@@ -1219,7 +1219,7 @@ impl Viewer {
         window.open_window(vergence_widgets::window(prefs));
     }
 
-    /// The file shown with the app chosen for it (by the server, as File Viewer will).
+    /// The file shown with the app chosen for it (by the server, as FileView will).
     fn open_with(&self) {
         let Some(t) = self.shown.as_ref() else { return };
         let _ = std::process::Command::new("vergence-open").arg(&t.path).spawn();
@@ -1278,7 +1278,7 @@ impl Viewer {
                     APP_ID,
                     "Close-Up",
                     env!("CARGO_PKG_VERSION"),
-                    "Pictures in full (PNG, JPEG, GIF, WebP, BMP, SVG), decoded apart from the app: one, a folder of them, or the ones you chose. The step after File Viewer's Preview.",
+                    "Pictures in full (PNG, JPEG, GIF, WebP, BMP, SVG), decoded apart from the app: one, a folder of them, or the ones you chose. The step after FileView's Preview.",
                     self.theme(),
                 );
                 window.open_window(vergence_widgets::window(about));
