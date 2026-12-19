@@ -50,6 +50,7 @@ pub mod prefs;
 pub mod region;
 pub mod scrollbar;
 pub mod session;
+pub mod shortcuts;
 pub mod textarea;
 mod theme;
 pub mod toolbar;
@@ -401,6 +402,10 @@ enum FitToContent {
     Done,
 }
 
+/// The id of the toolkit's own command in every app's menu, Keyboard
+/// Shortcuts: just under the ids of the menus the server draws for fields.
+const SHORTCUTS_ID: u32 = ui::MENU_ID_BASE - 1;
+
 struct Host<P: Program> {
     program: P,
     ui: Ui<P::Message>,
@@ -463,11 +468,21 @@ const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 const TOOLKIT_TIMER: u64 = 1 << 63;
 
 impl<P: Program> Host<P> {
+    /// The program's commands and the toolkit's own beside them: Keyboard
+    /// Shortcuts (F1), in every app that has commands and no F1 of its own.
+    fn all_commands(&self) -> Option<(bool, Vec<vergence_ui::AppCommand>)> {
+        let (terminal, mut list) = self.program.commands()?;
+        if !list.iter().any(|c| c.keys.split(", ").any(|k| k == "F1")) {
+            list.push(vergence_ui::AppCommand::own(SHORTCUTS_ID, "Help", "Keyboard Shortcuts", "F1"));
+        }
+        Some((terminal, list))
+    }
+
     /// The window's command a key press is, by the keys its menu shows
     /// (Cut, Copy and the like too: no control took the key).
     fn command_key(&self, input: &Input) -> Option<u32> {
         let Input::Key { sym, pressed: true, composing: false, modifiers: m, .. } = input else { return None };
-        let (terminal, commands) = self.program.commands()?;
+        let (terminal, commands) = self.all_commands()?;
         let mods = vergence_protocol::commands::KeyMods { ctrl: m.ctrl, alt: m.alt, shift: m.shift, logo: m.logo };
         vergence_protocol::commands::command_for_key(&commands, terminal, *sym, mods, true)
     }
@@ -552,7 +567,7 @@ impl<P: Program> vergence_ui::App for Host<P> {
     }
 
     fn commands(&mut self) -> Option<(bool, Vec<vergence_ui::AppCommand>)> {
-        let c = self.program.commands();
+        let c = self.all_commands();
         (c.is_some() && c != self.commands_sent).then(|| {
             self.commands_sent = c.clone();
             c
@@ -573,6 +588,14 @@ impl<P: Program> vergence_ui::App for Host<P> {
         if id >= ui::MENU_ID_BASE {
             let r = self.ui.menu_chosen((id - ui::MENU_ID_BASE) as usize);
             self.respond(r, window);
+            return;
+        }
+        // The toolkit's own: the window that lists the app's commands and their keys.
+        if id == SHORTCUTS_ID {
+            if let Some((terminal, commands)) = self.all_commands() {
+                let list = shortcuts::Shortcuts::new(&self.program.app_id(), &commands, terminal, self.program.theme());
+                window.open_window(crate::window(list));
+            }
             return;
         }
         self.program.command(id, window);
@@ -809,8 +832,7 @@ impl<P: Program> vergence_ui::App for Host<P> {
             // A key no control used that is one of the window's commands
             // arrives as that command, as its menu line would.
             if let Some(id) = self.command_key(input) {
-                self.program.command(id, window);
-                self.changed(window);
+                vergence_ui::App::command(self, id, window);
             } else if self.program.input(input, window) {
                 self.changed(window);
             }
