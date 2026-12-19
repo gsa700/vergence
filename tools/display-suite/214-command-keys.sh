@@ -2,7 +2,7 @@
 # control used arrives as the command, once. Calculator's Ctrl+N (it checks
 # no keys for its commands itself) opens one more window, not two, and
 # System Monitor's Ctrl+2, which no code of its own ever answered, changes
-# the page.
+# the page. Ctrl+W closes a window that has no tabs.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     count() { vctl windows | grep -c "\"$1\""; }
@@ -15,6 +15,10 @@ scenario() {
     check "$(yes_if 'wait_for 8 is vergence-calc 2')" "Ctrl+N opens a Calculator window ($(count vergence-calc) now)"
     sleep 1.5
     check "$(yes_if 'is vergence-calc 2')" "and only one"
+    # Close window is Ctrl+W in a window with no tabs: the one with the
+    # keyboard goes, the other stays.
+    vctl key ctrl+w >/dev/null
+    check "$(yes_if 'wait_for 8 is vergence-calc 1')" "Ctrl+W closes that window ($(count vergence-calc) left)"
     for pid in $(vctl windows | grep '"vergence-calc"' | sed -E 's/.* pid ([0-9]+).*/\1/'); do
         case "$pid" in *[!0-9]* | '') ;; *) kill "$pid" 2>/dev/null ;; esac
     done
