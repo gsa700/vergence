@@ -137,7 +137,7 @@ def main():
                 full.append("Cargo.lock (" + ", ".join(sorted(lock - names)) + ")")
             else:
                 lock_crates = lock
-        elif m := re.match(r"tools/display-suite/(\d\d-[^/]+)\.sh$", f):
+        elif m := re.match(r"tools/display-suite/(\d+-[^/]+)\.sh$", f):
             scenarios.add(m.group(1))
         elif f.startswith(SHELL):
             shell = True
@@ -174,7 +174,7 @@ def main():
 
     known = {b for bs in bins.values() for b in bs} | set(ALIASES)
     for path in sorted(os.listdir(SUITE)):
-        m = re.match(r"(\d\d-.+)\.sh$", path)
+        m = re.match(r"(\d+-.+)\.sh$", path)
         if not m:
             continue
         text = open(os.path.join(SUITE, path), encoding="utf-8").read()
