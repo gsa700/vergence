@@ -1344,12 +1344,24 @@ impl Server {
                     if bar.hidden() && !n.frosted() {
                         self.decor_hides(&w);
                     }
-                    n.state.lock().unwrap().bar = Some(bar);
+                    let first = n.state.lock().unwrap().bar.replace(bar).is_none();
                     // A bar of its own may be taller than the one it was placed under.
-                    if self.bar_h(&w) != was {
+                    let taller = self.bar_h(&w) != was;
+                    if taller {
                         self.keep_bar_on_screen(&w);
                     }
-                    self.redraw_all();
+                    // The window's first bar, or one of another height, moves
+                    // what is under it: every screen in full. What a bar says
+                    // (a tab's title, a program's turning mark once a second)
+                    // changes its own picture alone, which is damaged for it
+                    // (decor.rs): a frame is due, and no more than its strip
+                    // is drawn again. In full each time, a title changing
+                    // every second redrew every screen every second.
+                    if first || taller {
+                        self.redraw_all();
+                    } else {
+                        self.changed = true;
+                    }
                 }
             }
             WinRequest::Cursor { window, shape } => {

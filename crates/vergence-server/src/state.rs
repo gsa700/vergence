@@ -265,6 +265,9 @@ pub struct Server {
     /// Drawing on change (wake.rs): an event-loop source ran since idle
     /// screens were last looked at.
     pub changed: bool,
+    /// How often every screen was asked drawn in full (redraw_all), for
+    /// the tests: what changes one strip of one window should not add to it.
+    pub full_redraws: u64,
     /// The earliest moment something drawn from the clock changes by itself
     /// (wake.rs `redraw_at`), asked while building frames.
     pub redraw_at: Option<std::time::Instant>,
@@ -469,6 +472,7 @@ impl Server {
             loop_handle: event_loop.handle(),
             pointer_image: crate::cursor::Pointer::load(),
             changed: false,
+            full_redraws: 0,
             redraw_at: None,
             redraw_armed: None,
         }
