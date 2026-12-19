@@ -342,9 +342,11 @@ impl EditWindow {
         self.apply_options();
     }
 
-    pub(crate) fn on_input(&mut self, input: &Input, window: &mut Window) -> bool {
-        const PAGE_UP: u32 = 0xff55;
-        const PAGE_DOWN: u32 = 0xff56;
+    /// Keys that are not commands. A command's keys (Ctrl+S, Alt+Up,
+    /// Ctrl+Page Down and the rest) are its line's in `on_commands`: the
+    /// toolkit sends a key no control used, that the table lists, as the
+    /// command (`command`), so none is checked here.
+    pub(crate) fn on_input(&mut self, input: &Input, _window: &mut Window) -> bool {
         const ESCAPE: u32 = 0xff1b;
         let Input::Key { sym, pressed: true, modifiers: m, .. } = input else { return false };
         if *sym == ESCAPE && self.goto.is_some() {
@@ -356,14 +358,6 @@ impl EditWindow {
             self.close_find();
             return true;
         }
-        const UP: u32 = 0xff52;
-        const DOWN: u32 = 0xff54;
-        // Alt+Up/Down move lines (the text area leaves them to us).
-        if m.alt && !(m.ctrl || m.logo) && matches!(*sym, UP | DOWN) {
-            self.run(if *sym == UP { cmd::LINE_UP } else { cmd::LINE_DOWN }, window);
-            self.keep_soon(window);
-            return true;
-        }
         // Alt+R: Pattern on or off in the find bar (as in VS Code).
         if m.alt
             && !(m.ctrl || m.logo)
@@ -373,36 +367,7 @@ impl EditWindow {
             self.update_find_pattern();
             return true;
         }
-        if !(m.ctrl || m.logo) || m.alt {
-            return false;
-        }
-        let letter = char::from_u32(*sym).map(|c| c.to_ascii_lowercase());
-        let id = match (letter, *sym) {
-            (Some('s'), _) if m.shift => cmd::SAVE_AS,
-            (Some('d'), _) if m.shift => cmd::LINE_DUPLICATE,
-            (Some('k'), _) if m.shift => cmd::LINE_DELETE,
-            (Some('j'), _) if !m.shift => cmd::LINE_JOIN,
-            (Some('s'), _) => cmd::SAVE,
-            (Some('n'), _) => cmd::NEW_WINDOW,
-            (Some('o'), _) => cmd::OPEN,
-            (Some('t'), _) => cmd::NEW_TAB,
-            (Some('w'), _) => cmd::CLOSE_TAB,
-            (Some('=' | '+'), _) => cmd::ZOOM_IN,
-            (Some('-'), _) => cmd::ZOOM_OUT,
-            (Some('0'), _) => cmd::ZOOM_RESET,
-            (Some(','), _) => cmd::SETTINGS,
-            (Some('f'), _) => cmd::FIND,
-            (Some('l'), _) => cmd::GO_TO_LINE,
-            (Some('h'), _) => cmd::REPLACE,
-            (Some('g'), _) if m.shift => cmd::FIND_PREV,
-            (Some('g'), _) => cmd::FIND_NEXT,
-            (_, PAGE_DOWN) => cmd::NEXT_TAB,
-            (_, PAGE_UP) => cmd::PREV_TAB,
-            _ => return false,
-        };
-        self.run(id, window);
-        self.keep_soon(window);
-        true
+        false
     }
 }
 
