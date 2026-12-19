@@ -2543,9 +2543,12 @@ impl Service {
                     };
                     view
                 }
-                Change::DownloadProgress(d, fraction) => {
+                Change::DownloadProgress(d, fraction, bytes) => {
                     if let Some(s) = self.downloads.get(d) {
                         out.push((s.program, WebEvent::DownloadProgress { download: s.number, fraction: *fraction }));
+                        if let Some((received, total)) = *bytes {
+                            out.push((s.program, WebEvent::DownloadBytes { download: s.number, received, total }));
+                        }
                     }
                     continue;
                 }

@@ -40,9 +40,11 @@ use vergence_browser::{
 mod dialog;
 mod library;
 mod loadline;
+mod notify;
 mod settings;
 mod start;
 use loadline::LoadLine;
+use vergence_browser::downloads::{self, Vessel};
 
 const APP_ID: &str = "vergence-browser";
 const NAME: &str = "Navigate";
@@ -81,6 +83,13 @@ mod cmd {
     pub const HISTORY: u32 = 24;
     pub const BACK: u32 = 25;
     pub const FORWARD: u32 = 26;
+    /// The downloads' panel (Ctrl+J), and a line of one download's menu.
+    pub const DOWNLOADS: u32 = 27;
+    pub const DL_OPEN: u32 = 28;
+    pub const DL_SHOW: u32 = 29;
+    pub const DL_COPY_PATH: u32 = 30;
+    pub const DL_COPY_ADDRESS: u32 = 31;
+    pub const DL_REMOVE: u32 = 32;
     /// The lines of a bookmarks toolbar folder's menu, from here up (an
     /// index into the menu's choices).
     pub const MARK_LINES: u32 = 1000;
@@ -96,6 +105,17 @@ enum Msg {
     Go,
     /// The shield: Protection's panel opened or closed.
     Shield,
+    /// The downloads' button: its panel opened or closed.
+    Downloads,
+    /// A download's button in the panel: what can be done with it now
+    /// (canceled while it comes, shown in Files once saved, tried again).
+    DownloadAct(u64),
+    /// A saved download's row pressed (opened), and right-clicked (its menu).
+    DownloadOpen(u64),
+    DownloadMenu(u64),
+    /// The panel's foot: the Downloads folder in Files; the list emptied.
+    DownloadsFolder,
+    DownloadsClear,
     /// Settings, at Protection, from the shield's panel.
     ProtectionSettings,
     /// The site icon (the address field's left end): its panel opened or
@@ -406,6 +426,27 @@ struct Navigate {
     /// elsewhere just now (the view made again for it).
     panel: bool,
     panel_closed: bool,
+    /// The downloads (downloads.rs), and their list as last written.
+    downloads: downloads::List,
+    downloads_kept: String,
+    /// The tab each download still coming belongs to: its view hears of it
+    /// and is the one that can cancel it.
+    download_tabs: Vec<(u32, u32)>,
+    /// The addresses of downloads waiting for a Save As dialog's answer.
+    save_as_uris: Vec<(u32, String)>,
+    /// The toolbar's downloads button shows (from the session's first
+    /// download, or its panel first opened); the panel is open; it was
+    /// closed by a press in the toolbar just now (the button's own press
+    /// then doesn't open it again); the download a menu was opened on.
+    downloads_shown: bool,
+    downloads_panel: bool,
+    downloads_closed_at: Option<std::time::Instant>,
+    download_item: Option<u64>,
+    /// Tabs closed while a download of theirs still comes, kept out of sight
+    /// until it ends (park()).
+    parked: Vec<Tab>,
+    /// The window has the keyboard: Navigate is in front.
+    focused: bool,
     /// The star's editor is open, under the toolbar at the right; closed by
     /// a press in the toolbar just now (the star's own press then doesn't
     /// open it again).
@@ -504,6 +545,19 @@ impl Navigate {
             ending: None,
             panel: false,
             panel_closed: false,
+            downloads: downloads_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| downloads::List::parse(&t))
+                .unwrap_or_default(),
+            downloads_kept: String::new(),
+            download_tabs: Vec::new(),
+            save_as_uris: Vec::new(),
+            downloads_shown: false,
+            downloads_panel: false,
+            downloads_closed_at: None,
+            download_item: None,
+            parked: Vec::new(),
+            focused: true,
             editing: None,
             editing_closed_at: None,
             prefs: prefs_path()
@@ -681,8 +735,14 @@ impl Navigate {
             let _ = std::fs::remove_dir_all(dir);
         }
         self.kept_states.clear();
+        // The downloads' list is history too: what began since then goes
+        // (never the files; one still coming stays, it is happening now).
+        self.downloads.clear_since(since);
+        self.keep_downloads();
         if since == 0 {
-            self.tabs.clear();
+            for t in std::mem::take(&mut self.tabs) {
+                self.park(t);
+            }
             self.open_tab(None);
         }
     }
@@ -773,6 +833,7 @@ impl Navigate {
             self.typing = uri.is_none();
             self.panel = false;
             self.site_panel = false;
+            self.downloads_panel = false;
             self.editing = None;
         }
         let at = opener.map_or(self.tabs.len(), |o| {
@@ -832,6 +893,7 @@ impl Navigate {
             self.fullscreen = on;
             self.panel = false;
             self.site_panel = false;
+            self.downloads_panel = false;
             self.editing = None;
             if on {
                 self.fullscreen_tab = self.front;
@@ -862,16 +924,143 @@ impl Navigate {
     /// was the last.
     fn close_tab(&mut self, id: u32, window: &mut Window) {
         let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return };
-        self.tabs.remove(i);
+        let gone = self.tabs.remove(i);
         if self.tabs.is_empty() {
             window.close();
             return;
         }
+        self.park(gone);
         if self.front == id {
             let next = &self.tabs[i.min(self.tabs.len() - 1)];
             next.web.take_keys(true);
             self.front = next.id;
             self.show_front_address();
+        }
+    }
+
+    /// The downloads' list kept for the next start, when it changed.
+    fn keep_downloads(&mut self) {
+        let text = self.downloads.text();
+        if text == self.downloads_kept {
+            return;
+        }
+        if let Some(p) = downloads_path() {
+            let _ = vergence_widgets::session::write_private(&p, &text);
+        }
+        self.downloads_kept = text;
+    }
+
+    /// A tab that is closing while a download of its page's still comes:
+    /// kept out of sight, its page let go, until the download ends. The
+    /// web service stops a download when the view that began it is gone;
+    /// closing a tab is not canceling what it was fetching.
+    fn park(&mut self, tab: Tab) {
+        if self.download_tabs.iter().any(|(_, t)| *t == tab.id) {
+            tab.web.load("about:blank");
+            self.parked.push(tab);
+        }
+    }
+
+    /// The downloads' panel opened or closed (its button, Ctrl+J).
+    fn toggle_downloads(&mut self) {
+        let just_closed = std::time::Duration::from_millis(300);
+        if !self.downloads_panel && self.downloads_closed_at.take().is_some_and(|at| at.elapsed() < just_closed) {
+            return;
+        }
+        self.close_editor(true);
+        self.site_panel = false;
+        self.panel = false;
+        self.downloads_panel = !self.downloads_panel;
+        if self.downloads_panel {
+            // Opened by its key before any download: the button shows from now on.
+            self.downloads_shown = true;
+            self.downloads.look();
+        }
+        // The keyboard to the window while the panel is open (Escape closes
+        // it), and back to the page after (the address field on the start page).
+        let open = self.downloads_panel;
+        if let Some(t) = self.front_tab() {
+            t.web.take_keys(!open && !t.start);
+            if !open {
+                self.to_address = t.start;
+            }
+        }
+    }
+
+    /// A program started on a path; that it could not be is said on the
+    /// front tab.
+    fn start_program(&mut self, program: &str, name: &str, path: &str) {
+        if let Err(e) = std::process::Command::new(program).arg(path).spawn() {
+            let front = self.front;
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) {
+                t.warning = Some((vergence_widgets::words::not_started(name, &e), std::time::Instant::now()));
+            }
+        }
+    }
+
+    /// A download's button in the panel: canceled while it comes, shown in
+    /// Files once saved, asked for again when it did not come (or its file
+    /// is gone).
+    fn download_act(&mut self, id: u64) {
+        let Some(e) = self.downloads.get(id).cloned() else { return };
+        match e.state {
+            downloads::State::Running { .. } => {
+                let Some(number) = e.number else { return };
+                let tab = self.download_tabs.iter().find(|(d, _)| *d == number).map(|(_, t)| *t);
+                if let Some(t) = self.tabs.iter().chain(self.parked.iter()).find(|t| Some(t.id) == tab) {
+                    t.web.save_download(number, "");
+                }
+            }
+            downloads::State::Done { .. } if std::path::Path::new(&e.path).exists() => {
+                self.downloads_panel = false;
+                self.start_program("vergence-files", "File Viewer", &e.path);
+            }
+            _ => {
+                if e.uri.is_empty() {
+                    return;
+                }
+                if let Some(t) = self.front_tab() {
+                    t.web.download(&e.uri);
+                    self.downloads.remove(id);
+                    self.keep_downloads();
+                }
+            }
+        }
+    }
+
+    /// A saved download opened by its own app. A program is shown in Files
+    /// instead: nothing warns before one is run yet, so the panel runs none.
+    fn download_open(&mut self, id: u64) {
+        let Some(e) = self.downloads.get(id).cloned() else { return };
+        if !matches!(e.state, downloads::State::Done { .. }) || !std::path::Path::new(&e.path).exists() {
+            return;
+        }
+        self.downloads_panel = false;
+        if downloads::is_program(&e.name()) {
+            self.start_program("vergence-files", "File Viewer", &e.path);
+        } else {
+            self.start_program("vergence-open", "The app for this file", &e.path);
+        }
+    }
+
+    /// A download ended: looked at already if the panel is open; told by a
+    /// notification when Navigate is not in front, or it took long enough
+    /// that the person has likely looked away.
+    fn download_ended(&mut self, e: &downloads::Entry) {
+        if self.downloads_panel {
+            self.downloads.look();
+        }
+        if self.focused && e.ended.saturating_sub(e.began) < NOTIFY_AFTER {
+            return;
+        }
+        let name = e.name();
+        match &e.state {
+            downloads::State::Done { .. } => {
+                notify::send("Download finished", &name, &e.path, !downloads::is_program(&name));
+            }
+            downloads::State::Failed(why) if why.is_empty() => notify::send("Download failed", &name, "", false),
+            downloads::State::Failed(why) => notify::send("Download failed", &format!("{name}: {why}"), "", false),
+            _ => {}
         }
     }
 
@@ -1694,6 +1883,199 @@ fn bookmark_editor(e: &Editing, t: &Theme) -> Element<Msg> {
     .over_pages()
 }
 
+/// The downloads' panel: wider than the others, for a name and a button a
+/// row; the rows it shows before it scrolls; and how long a download takes
+/// (seconds) before its end is told by a notification even with Navigate
+/// in front.
+const DOWNLOADS_W: f32 = 380.0;
+const DOWNLOADS_ROWS: usize = 6;
+const NOTIFY_AFTER: u64 = 10;
+
+/// Where the downloads' list is kept, beside the session file.
+fn downloads_path() -> Option<std::path::PathBuf> {
+    vergence_widgets::session::state_dir().map(|d| d.join("navigate-downloads"))
+}
+
+/// Now, in seconds since 1970 (as history's times are).
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The downloads' arrow, a vessel (the icons' 16-unit box at `size`
+/// points): an outline at rest, filled from its tip up as the downloads
+/// come, full when one has finished and has not been looked at. It fills by
+/// area, not by height: the head is wide and the shaft thin, and by height
+/// the first half would be gone in a moment.
+fn draw_vessel(scene: &mut vergence_scene::Scene, r: Rect, size: f32, v: Vessel, t: &Theme) {
+    use vergence_scene::Point;
+    // The shaft's sides and top, the head's sides where it meets the shaft,
+    // the tip, the middle; the tray's line under it.
+    const SL: f32 = 5.5;
+    const SR: f32 = 10.5;
+    const TOP: f32 = 1.4;
+    const NECK: f32 = 6.8;
+    const HL: f32 = 2.4;
+    const HR: f32 = 13.6;
+    const TIP: f32 = 12.4;
+    const MID: f32 = 8.0;
+    const TRAY: f32 = 14.7;
+    let k = size / 16.0;
+    let (ox, oy) = (r.x + (r.w - size) / 2.0, r.y + (r.h - size) / 2.0);
+    let p = |x: f32, y: f32| Point::new(ox + x * k, oy + y * k);
+    let w = 1.4f32.max(1.25 * k);
+    let level = match v {
+        // A download just begun shows at once: never less than a little.
+        Vessel::Level(f) => Some((f as f32).clamp(0.08, 1.0)),
+        Vessel::Full => Some(1.0),
+        _ => None,
+    };
+    if let Some(f) = level {
+        let head = (HR - HL) * (TIP - NECK) / 2.0;
+        let shaft = (SR - SL) * (NECK - TOP);
+        let area = f * (head + shaft);
+        // The level that much area reaches, from the tip up.
+        let top = if area <= head {
+            TIP - (2.0 * area * (TIP - NECK) / (HR - HL)).sqrt()
+        } else {
+            NECK - (area - head) / (SR - SL)
+        };
+        // Filled by strokes across, close enough together to leave no gap
+        // at any size, each kept inside the outline.
+        let stroke = 1.0 / k;
+        let mut y = TIP - stroke / 2.0;
+        while y > top {
+            let at = y.max(top + stroke / 2.0);
+            let half = if at <= NECK { (SR - SL) / 2.0 } else { (HR - HL) / 2.0 * (TIP - at) / (TIP - NECK) };
+            let half = half - stroke / 2.0;
+            if half > 0.0 {
+                scene.line(p(MID - half, at), p(MID + half, at), stroke * k, t.accent);
+            }
+            y -= stroke / 2.0;
+        }
+    }
+    let ink = match v {
+        Vessel::Coming | Vessel::Full => t.accent,
+        _ => t.text,
+    };
+    let outline = [(SL, TOP), (SR, TOP), (SR, NECK), (HR, NECK), (MID, TIP), (HL, NECK), (SL, NECK), (SL, TOP)];
+    for pair in outline.windows(2) {
+        scene.line(p(pair[0].0, pair[0].1), p(pair[1].0, pair[1].1), w, ink);
+    }
+    scene.line(p(3.0, TRAY), p(13.0, TRAY), w, ink);
+    // One failed and was not looked at: the status color's dot at its
+    // corner (the panel says which, in words).
+    if v == Vessel::Failed {
+        scene.fill_rounded(Rect::new(ox + 10.8 * k, oy + 0.2 * k, 4.6 * k, 4.6 * k), 2.3 * k, t.red);
+    }
+}
+
+/// The toolbar's downloads button: the indicator and the way into the panel.
+fn downloads_button(v: Vessel, open: bool) -> Element<Msg> {
+    let art = drawing(move |scene, _, r: Rect, t: &Theme| draw_vessel(scene, r, ICON, v, t))
+        .width(Length::Fixed(ICON))
+        .height(Length::Fixed(ICON));
+    let said = match v {
+        Vessel::Empty => String::new(),
+        Vessel::Level(f) => format!("downloading {}%", (f * 100.0).round() as u32),
+        Vessel::Coming => "downloading".to_string(),
+        Vessel::Full => "finished".to_string(),
+        Vessel::Failed => "failed".to_string(),
+    };
+    vergence_widgets::button(art)
+        .look(if open { vergence_widgets::ButtonLook::Chosen } else { vergence_widgets::ButtonLook::Plain })
+        .padding(Padding::all(0.0))
+        .width(Length::Fixed(TOOL))
+        .height(Length::Fixed(TOOL))
+        .name("Downloads")
+        .value(said)
+        .on_press(Msg::Downloads)
+}
+
+/// One download in the panel: its name and how it stands, pressed to open
+/// it once saved; at its right the one thing to do with it now.
+fn download_row(e: &downloads::Entry, now: u64, t: &Theme) -> Element<Msg> {
+    use downloads::State;
+    let name = e.name();
+    let saved = matches!(e.state, State::Done { .. });
+    let there = saved && std::path::Path::new(&e.path).exists();
+    let words = if saved && !there {
+        "Moved or deleted".to_string()
+    } else {
+        e.words(now, |at| vergence_widgets::files::when(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at)))
+    };
+    let act = match e.state {
+        State::Running { .. } => "Cancel",
+        State::Done { .. } if there => "Show in Files",
+        _ => "Try Again",
+    };
+    let failed = matches!(e.state, State::Failed(_));
+    let mut text = vec![
+        label(downloads::middle_cut(&name, 34)).elide().width(Length::FILL),
+        label(words.clone())
+            .size(t.text_size - 1.0)
+            .color(if failed { t.red } else { t.dim })
+            .elide()
+            .width(Length::FILL),
+    ];
+    if let State::Running { fraction, received, total } = e.state {
+        let far = if total > 0 { received.min(total) as f64 / total as f64 } else { fraction };
+        text.push(vergence_widgets::chart::meter(far, 3.0));
+    }
+    let main = vergence_widgets::button(column(text).spacing(3.0).width(Length::FILL))
+        .look(vergence_widgets::ButtonLook::Plain)
+        .padding(Padding::hv(4.0, 6.0))
+        .width(Length::FILL)
+        .name(name.clone())
+        .value(words)
+        .on_menu(Msg::DownloadMenu(e.id));
+    let main = if there { main.on_press(Msg::DownloadOpen(e.id)) } else { main };
+    let b = vergence_widgets::button(label(act)).name(format!("{act}: {name}"));
+    // Nothing to ask again for without its address.
+    let b = if act == "Try Again" && e.uri.is_empty() { b } else { b.on_press(Msg::DownloadAct(e.id)) };
+    row(vec![main, b]).spacing(8.0).align(vergence_widgets::Align::Center).width(Length::FILL)
+}
+
+/// The downloads' panel, opened from their button over the page: each
+/// download a row, newest first, and at the foot the folder they are in.
+fn downloads_panel(list: &downloads::List, t: &Theme) -> Element<Msg> {
+    let now = now_secs();
+    let mut lines = vec![label("Downloads").weight(600)];
+    if list.entries.is_empty() {
+        lines.push(label("Nothing downloaded yet.").size(t.text_size - 1.0).color(t.dim));
+    } else {
+        let rows: Vec<Element<Msg>> = list.entries.iter().map(|e| download_row(e, now, t)).collect();
+        let many = rows.len() > DOWNLOADS_ROWS;
+        let rows = column(rows).spacing(4.0).width(Length::FILL);
+        lines.push(if many {
+            vergence_widgets::scroll(rows).width(Length::FILL).height(Length::Fixed(DOWNLOADS_ROWS as f32 * 50.0))
+        } else {
+            rows
+        });
+    }
+    lines.push(vergence_widgets::rule());
+    let clear = vergence_widgets::button(label("Clear List")).name("Clear List");
+    lines.push(
+        row(vec![
+            vergence_widgets::button(label("Open Downloads Folder"))
+                .name("Open Downloads Folder")
+                .on_press(Msg::DownloadsFolder),
+            space().width(Length::FILL),
+            // What still comes stays: there is nothing to clear with only that.
+            if list.entries.iter().any(|e| !e.running()) { clear.on_press(Msg::DownloadsClear) } else { clear },
+        ])
+        .spacing(10.0)
+        .width(Length::FILL),
+    );
+    panel(column(lines).spacing(10.0).width(Length::FILL))
+        .color(t.card)
+        .edge(t.line, 1.0)
+        .radius(10.0)
+        .padding(Padding::all(14.0))
+        .width(Length::Fixed(DOWNLOADS_W))
+        .name("Downloads panel")
+        .over_pages()
+}
+
 fn shield(blocked: u32, open: bool) -> Element<Msg> {
     let icon = toolbar::icon(Icon::Shield, ICON, false);
     let (child, width) = if blocked == 0 {
@@ -2477,6 +2859,7 @@ impl Navigate {
         self.to_address = true;
         self.panel = false;
         self.site_panel = false;
+        self.downloads_panel = false;
         self.editing = None;
         self.show_front();
     }
@@ -2524,6 +2907,7 @@ impl Navigate {
         self.editing = Some(Editing { id, name: b.name.clone(), folder: b.parent, folders, removable });
         self.panel = false;
         self.site_panel = false;
+        self.downloads_panel = false;
         // Typing goes to the editor's name.
         web.take_keys(false);
     }
@@ -2760,6 +3144,7 @@ impl Navigate {
         self.front = id;
         self.panel = false;
         self.site_panel = false;
+        self.downloads_panel = false;
         self.editing = None;
         self.show_front_address();
         if let Some(t) = self.front_tab() {
@@ -2897,6 +3282,7 @@ impl Navigate {
                 self.let_go = true;
                 self.panel = false;
                 self.site_panel = false;
+                self.downloads_panel = false;
                 self.editing = None;
             }
             // The menu: the server's, with Navigate's commands, at the button.
@@ -2983,6 +3369,7 @@ impl Navigate {
             Msg::SitePanel => {
                 self.close_editor(true);
                 self.site_panel = !self.site_panel;
+                self.downloads_panel = false;
                 self.panel = false;
                 if self.site_panel
                     && let Some(w) = web
@@ -3018,6 +3405,7 @@ impl Navigate {
             Msg::Shield => {
                 self.close_editor(true);
                 self.site_panel = false;
+                self.downloads_panel = false;
                 self.panel = !self.panel;
                 if self.panel {
                     self.count_hint(|h| h.shield = h.shield.saturating_add(1));
@@ -3029,6 +3417,33 @@ impl Navigate {
                 {
                     w.take_keys(false);
                 }
+            }
+            Msg::Downloads => self.toggle_downloads(),
+            Msg::DownloadAct(id) => self.download_act(id),
+            Msg::DownloadOpen(id) => self.download_open(id),
+            Msg::DownloadMenu(id) => {
+                let Some(e) = self.downloads.get(id) else { return };
+                let there = matches!(e.state, downloads::State::Done { .. }) && std::path::Path::new(&e.path).exists();
+                let lines = vec![
+                    MenuLine::item(cmd::DL_OPEN, "Open", "").enabled(there && !downloads::is_program(&e.name())),
+                    MenuLine::item(cmd::DL_SHOW, "Show in Files", "").enabled(there),
+                    MenuLine::item(cmd::DL_COPY_PATH, "Copy Path", "").enabled(there),
+                    MenuLine::item(cmd::DL_COPY_ADDRESS, "Copy Download Address", "").enabled(!e.uri.is_empty()),
+                    MenuLine::item(cmd::DL_REMOVE, "Remove from List", "").enabled(!e.running()),
+                ];
+                self.download_item = Some(id);
+                let (x, y) = self.right_at;
+                window.menu(x, y, lines);
+            }
+            Msg::DownloadsFolder => {
+                self.downloads_panel = false;
+                if let Some(d) = downloads_dir().filter(|d| std::fs::create_dir_all(d).is_ok()) {
+                    self.start_program("vergence-files", "File Viewer", &d.to_string_lossy());
+                }
+            }
+            Msg::DownloadsClear => {
+                self.downloads.clear_since(0);
+                self.keep_downloads();
             }
             Msg::Protect(on) => {
                 web.iter().for_each(|w| w.set_protection(on));
@@ -3318,9 +3733,15 @@ impl Program for Navigate {
             return Some(true);
         }
         // Escape closes Protection's panel.
-        if *sym == 0xff1b && self.panel && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+        if *sym == 0xff1b
+            && (self.panel || self.downloads_panel)
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.logo
+        {
             self.panel = false;
             self.site_panel = false;
+            self.downloads_panel = false;
             // The keyboard back to the page the panel took it from (the
             // address field on the start page).
             if let Some(t) = self.front_tab() {
@@ -3528,7 +3949,7 @@ impl Program for Navigate {
         .padding(Padding { top: 0.0, bottom: 0.0, left: 4.0, right: 4.0 })
         .width(Length::FILL)
         .height(Length::Fixed(FIELD_H));
-        let tools = vec![
+        let mut tools = vec![
             toolbar::group(vec![
                 tool(Icon::Back, "Back", self.can_back().then_some(Msg::Back)),
                 tool(Icon::Forward, "Forward", self.can_forward().then_some(Msg::Forward)),
@@ -3539,10 +3960,15 @@ impl Program for Navigate {
                 },
             ]),
             address,
-            // Protection's shield: its panel, shaded while open; the last
-            // thing (the load line in the field says a page is coming).
-            shield(facts.blocked, self.panel),
         ];
+        // The downloads' button, once there is something to say: its arrow
+        // fills as they come, and its panel is where each is acted on.
+        if self.downloads_shown {
+            tools.push(downloads_button(self.downloads.vessel(), self.downloads_panel));
+        }
+        // Protection's shield: its panel, shaded while open; the last
+        // thing (the load line in the field says a page is coming).
+        tools.push(shield(facts.blocked, self.panel));
         // The glass: the bar and the toolbar, frosted by the server over the
         // page, which scrolls up under them (its top inset the same height).
         self.top.set(t.top);
@@ -3550,7 +3976,7 @@ impl Program for Navigate {
         let glass = if self.fullscreen { 0.0 } else { t.top + self.page_glass_h() };
         // Every tab's page is laid out over the whole window, under the
         // glass; those in back at no size, so they keep their pages hidden.
-        let pages: Vec<Element<Msg>> = self
+        let mut pages: Vec<Element<Msg>> = self
             .tabs
             .iter()
             .map(|tab| {
@@ -3577,6 +4003,10 @@ impl Program for Navigate {
                 }
             })
             .collect();
+        // Tabs closed with a download still coming: their views kept, at no size.
+        pages.extend(
+            self.parked.iter().map(|tab| web_view(&tab.web).width(Length::Fixed(0.0)).height(Length::Fixed(0.0))),
+        );
         // The link under the pointer, in a small card at the page's bottom
         // left while the pointer is on it (no status bar by default); with
         // no link there, the host a page is held up by, while it is.
@@ -3621,6 +4051,17 @@ impl Program for Navigate {
                 space().height(Length::Fixed(6.0)),
                 row(vec![space().width(Length::FILL), protection_panel(&facts, t), space().width(Length::Fixed(10.0))])
                     .width(Length::FILL),
+            ])
+            .width(Length::FILL)
+        } else if self.downloads_panel {
+            column(vec![
+                space().height(Length::Fixed(6.0)),
+                row(vec![
+                    space().width(Length::FILL),
+                    downloads_panel(&self.downloads, t),
+                    space().width(Length::Fixed(10.0)),
+                ])
+                .width(Length::FILL),
             ])
             .width(Length::FILL)
         } else {
@@ -3774,6 +4215,11 @@ impl Program for Navigate {
     /// (a click in the page, another window), as a menu would, and at a
     /// click anywhere in the window but the panel and the shield.
     fn saw(&mut self, input: &Input) {
+        // Whether Navigate is in front: a download that ends while it is
+        // not is told by a notification.
+        if let Input::Focus(on) = input {
+            self.focused = *on;
+        }
         match input {
             // Closed in the state alone, the panel stayed drawn until something
             // else made the view again: it is made again now.
@@ -3788,9 +4234,10 @@ impl Program for Navigate {
             Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } => {
                 self.right_at = (*x, *y);
             }
-            Input::Focus(false) if self.panel => {
+            Input::Focus(false) if self.panel || self.downloads_panel => {
                 self.panel = false;
                 self.site_panel = false;
+                self.downloads_panel = false;
                 self.panel_closed = true;
             }
             Input::Button { pressed: true, x, y, .. } if self.editing.is_some() => {
@@ -3804,6 +4251,17 @@ impl Program for Navigate {
                     self.panel_closed = true;
                 }
             }
+            Input::Button { pressed: true, x, y, .. } if self.downloads_panel => {
+                let (w, bar) = (self.size.0, self.top.get() + self.glass_h());
+                let under = *y >= bar && *x >= w - 10.0 - DOWNLOADS_W && *x <= w - 10.0;
+                if !under {
+                    self.downloads_panel = false;
+                    if *y < bar {
+                        self.downloads_closed_at = Some(std::time::Instant::now());
+                    }
+                    self.panel_closed = true;
+                }
+            }
             Input::Button { pressed: true, x, y, .. } if self.panel => {
                 let (w, bar) = (self.size.0, self.top.get() + BAR_H);
                 let shield_x = w - start::SHIELD_FROM_RIGHT;
@@ -3812,6 +4270,7 @@ impl Program for Navigate {
                 if !on_shield && !under {
                     self.panel = false;
                     self.site_panel = false;
+                    self.downloads_panel = false;
                     self.panel_closed = true;
                 }
             }
@@ -3936,6 +4395,7 @@ impl Program for Navigate {
                 C::own(cmd::BOOKMARK, "View", "Bookmark This Page", "Ctrl+D"),
                 C::own(cmd::LIBRARY, "View", "Bookmarks", "Ctrl+Shift+O").featured(),
                 C::own(cmd::HISTORY, "View", "History", "Ctrl+H").featured(),
+                C::own(cmd::DOWNLOADS, "View", "Downloads", "Ctrl+J"),
                 C::role(cmd::ZOOM_IN, Role::ZoomIn),
                 C::role(cmd::ZOOM_OUT, Role::ZoomOut),
                 C::role(cmd::ZOOM_RESET, Role::ZoomReset),
@@ -3975,6 +4435,23 @@ impl Program for Navigate {
                 }
             }
             cmd::BOOKMARK => self.star(),
+            cmd::DOWNLOADS => self.toggle_downloads(),
+            cmd::DL_OPEN | cmd::DL_SHOW | cmd::DL_COPY_PATH | cmd::DL_COPY_ADDRESS | cmd::DL_REMOVE => {
+                let Some(e) = self.download_item.take().and_then(|i| self.downloads.get(i).cloned()) else { return };
+                match id {
+                    cmd::DL_OPEN => self.download_open(e.id),
+                    cmd::DL_SHOW => {
+                        self.downloads_panel = false;
+                        self.start_program("vergence-files", "File Viewer", &e.path);
+                    }
+                    cmd::DL_COPY_PATH => window.copy(&e.path),
+                    cmd::DL_COPY_ADDRESS => window.copy(&e.uri),
+                    _ => {
+                        self.downloads.remove(e.id);
+                        self.keep_downloads();
+                    }
+                }
+            }
             cmd::MARK_OPEN_TAB => {
                 let uri = self.mark_item.take().and_then(|id| {
                     self.front_tab().and_then(|t| t.web.facts().bookmarks?.get(id).map(|b| b.uri.clone()))
@@ -4115,11 +4592,20 @@ impl Navigate {
         let picked: Vec<(u32, u32, Option<std::path::PathBuf>)> =
             std::mem::take(&mut *self.picked.lock().unwrap_or_else(|e| e.into_inner()));
         for (tab_id, download, path) in picked {
+            let uri = self.save_as_uris.iter().position(|(d, _)| *d == download).map(|i| self.save_as_uris.remove(i).1);
             if let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) {
-                t.web.save_download(download, &path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+                let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                t.web.save_download(download, &path);
+                if !path.is_empty() {
+                    self.downloads.begin(download, &path, &uri.unwrap_or_default(), now_secs());
+                    self.download_tabs.push((download, tab_id));
+                    self.downloads_shown = true;
+                }
             }
         }
-        for tab in &mut self.tabs {
+        // Downloads that ended in this pass (told after the tabs are let go of).
+        let mut ended: Vec<downloads::Entry> = Vec::new();
+        for tab in self.tabs.iter_mut().chain(self.parked.iter_mut()) {
             choices.extend(tab.web.take_page_choices().into_iter().map(|c| (tab.id, c)));
             for e in tab.web.take_events() {
                 match e {
@@ -4164,7 +4650,10 @@ impl Navigate {
                         let i = tab.wanted.iter().position(|(_, u, _)| *u == uri).unwrap_or(tab.wanted.len() - 1);
                         let (want, ..) = tab.wanted.remove(i);
                         match want {
-                            Want::SaveAs => save_as.push((tab.id, download, name)),
+                            Want::SaveAs => {
+                                self.save_as_uris.push((download, uri.clone()));
+                                save_as.push((tab.id, download, name));
+                            }
                             Want::Source => {
                                 let path = source_path(&uri, &saving);
                                 if let Some(p) = &path {
@@ -4341,10 +4830,11 @@ impl Navigate {
                             w.wake();
                         }
                     }
-                    // Saved to Downloads, said in the tab's note; a page that
-                    // downloads file after file is stopped after a few (an
-                    // empty path cancels).
-                    WebEvent::Download { download, name, .. } => {
+                    // Saved to Downloads, said by the toolbar's button (it
+                    // shows from the first one on, and begins to fill); a
+                    // page that downloads file after file is stopped after a
+                    // few (an empty path cancels).
+                    WebEvent::Download { download, uri, name, .. } => {
                         let now = std::time::Instant::now();
                         tab.downloads.retain(|at| now.duration_since(*at) < DOWNLOADS_A_WHILE.1);
                         if tab.downloads.len() >= DOWNLOADS_A_WHILE.0 {
@@ -4362,11 +4852,27 @@ impl Navigate {
                             .map(|d| download_path(&d, &name, &saving));
                         if let Some(p) = &path {
                             saving.push(p.clone());
-                            let shown = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            tab.note = Some(format!("Saving \u{201c}{shown}\u{201d} to Downloads."));
+                            self.downloads.begin(download, &p.to_string_lossy(), &uri, now_secs());
+                            self.download_tabs.push((download, tab.id));
+                            self.downloads_shown = true;
                         }
                         let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
                         tab.web.save_download(download, &path);
+                    }
+                    // How far a download is; a source read for Edit is not
+                    // in the list, and nothing here is about it.
+                    WebEvent::DownloadProgress { download, fraction } => {
+                        self.downloads.progress(download, fraction);
+                    }
+                    WebEvent::DownloadBytes { download, received, total } => {
+                        self.downloads.bytes(download, received, total);
+                    }
+                    WebEvent::DownloadDone { download, path, error } => {
+                        self.download_tabs.retain(|(d, _)| *d != download);
+                        let size = if path.is_empty() { 0 } else { std::fs::metadata(&path).map_or(0, |m| m.len()) };
+                        if let Some(e) = self.downloads.ended(download, &path, &error, size, now_secs()) {
+                            ended.push(e.clone());
+                        }
                     }
                     _ => {}
                 }
@@ -4376,6 +4882,13 @@ impl Navigate {
             self.address = uri;
             self.typing = false;
         }
+        // A tab kept only for its download goes when that has ended.
+        let coming = &self.download_tabs;
+        self.parked.retain(|t| coming.iter().any(|(_, tab)| *tab == t.id));
+        for e in &ended {
+            self.download_ended(e);
+        }
+        self.keep_downloads();
         for (tab_id, download, name) in save_as {
             self.save_as_dialog(tab_id, download, &name, window);
         }

@@ -106,7 +106,7 @@ use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 pub const SELECTED_MAX: usize = 1000;
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 27;
+pub const VERSION: u32 = 28;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -933,6 +933,9 @@ pub enum WebEvent {
     Download { view: u32, download: u32, uri: String, name: String },
     /// How far a download is, 0 to 1.
     DownloadProgress { download: u32, fraction: f64 },
+    /// How much of a download has come, and how much there is in all
+    /// (version 28; 0: the site did not say), told with its progress.
+    DownloadBytes { download: u32, received: u64, total: u64 },
     /// A download ended: saved at `path`, or not (`error` says why; empty
     /// error, empty path: canceled).
     DownloadDone { download: u32, path: String, error: String },
@@ -1133,6 +1136,7 @@ impl WebEvent {
             WebEvent::Media { .. } => 25,
             WebEvent::AreaFound { .. } => 26,
             WebEvent::Waiting { .. } | WebEvent::PageReport { .. } | WebEvent::ClearedSince { .. } => 27,
+            WebEvent::DownloadBytes { .. } => 28,
             _ => OLDEST,
         }
     }
@@ -1305,6 +1309,7 @@ mod op {
     pub const WAITING: u16 = 153;
     pub const PAGE_REPORT: u16 = 154;
     pub const CLEARED_SINCE: u16 = 155;
+    pub const DOWNLOAD_BYTES: u16 = 156;
 }
 
 impl WebRequest {
@@ -1780,6 +1785,11 @@ impl WebEvent {
                 e.u32(*view).u32(*download).str(uri).str(name);
                 e
             }
+            WebEvent::DownloadBytes { download, received, total } => {
+                let mut e = Encoder::frame(op::DOWNLOAD_BYTES);
+                e.u32(*download).u64(*received).u64(*total);
+                e
+            }
             WebEvent::DownloadProgress { download, fraction } => {
                 let mut e = Encoder::frame(op::DOWNLOAD_PROGRESS);
                 e.u32(*download).f64(*fraction);
@@ -2107,6 +2117,7 @@ impl WebEvent {
                 WebEvent::DownloadProgress { download: d.u32()?, fraction: finite(d.f64()?, "progress")? }
             }
             op::DOWNLOAD_DONE => WebEvent::DownloadDone { download: d.u32()?, path: d.str()?, error: d.str()? },
+            op::DOWNLOAD_BYTES => WebEvent::DownloadBytes { download: d.u32()?, received: d.u64()?, total: d.u64()? },
             op::PROTECTION => {
                 let (on, state, error) = (d.bool()?, ProtectionState::from_wire(d.u8()?)?, d.str()?);
                 // Each list is at least its two strings' lengths, its numbers and its error's length.
@@ -2432,6 +2443,7 @@ impl WebEvent {
         match self {
             WebEvent::Welcome { .. }
             | WebEvent::DownloadProgress { .. }
+            | WebEvent::DownloadBytes { .. }
             | WebEvent::DownloadDone { .. }
             | WebEvent::Protection { .. }
             | WebEvent::SiteData { .. }
@@ -2849,6 +2861,8 @@ mod tests {
             WebEvent::Found { view: 1, matches: 4 },
             WebEvent::Download { view: 1, download: 5, uri: "https://example.org/a.zip".into(), name: "a.zip".into() },
             WebEvent::DownloadProgress { download: 5, fraction: 0.5 },
+            WebEvent::DownloadBytes { download: 5, received: 40_000_000, total: 80_000_000 },
+            WebEvent::DownloadBytes { download: 5, received: 12, total: 0 },
             WebEvent::DownloadDone { download: 5, path: "/tmp/a.zip".into(), error: String::new() },
             WebEvent::Protection {
                 on: true,

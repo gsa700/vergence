@@ -822,6 +822,9 @@ impl Settings {
                     "The tabs open now stay, and keep their Back and Forward until they are closed. To clear \
                      those too, choose Everything."
                 }));
+                lines.push(note(
+                    "Also cleared: the list of downloads from that time. The files themselves stay where they are.",
+                ));
                 lines.push(
                     row(vec![
                         space().width(Length::FILL),

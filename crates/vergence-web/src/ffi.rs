@@ -198,6 +198,10 @@ optional_calls! {
     // The user agent: WebKit's own unless a lab says (VERGENCE_WEB_USER_AGENT).
     webkit_settings_set_user_agent: unsafe extern "C" fn(GPointer, *const c_char);
     webkit_settings_get_user_agent: unsafe extern "C" fn(GPointer) -> *const c_char;
+    // A download's bytes so far, and how many its site said there are.
+    webkit_download_get_received_data_length: unsafe extern "C" fn(GPointer) -> u64;
+    webkit_download_get_response: unsafe extern "C" fn(GPointer) -> GPointer;
+    webkit_uri_response_get_content_length: unsafe extern "C" fn(GPointer) -> u64;
     // A request's method: a page that came by a form sent is not loaded
     // again unasked (waiting.rs).
     webkit_uri_request_get_http_method: unsafe extern "C" fn(GPointer) -> *const c_char;

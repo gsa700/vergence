@@ -183,6 +183,9 @@ fn main() {
                     ),
                     WebEvent::Found { matches, .. } => format!("found {matches}"),
                     WebEvent::Download { download, uri, name, .. } => format!("download {download} {uri} {name}"),
+                    WebEvent::DownloadBytes { download, received, total } => {
+                        format!("downloadbytes {download} {received} {total}")
+                    }
                     WebEvent::DownloadProgress { download, fraction } => {
                         format!("downloading {download} {fraction:.2}")
                     }
