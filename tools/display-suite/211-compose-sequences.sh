@@ -13,6 +13,10 @@ scenario() {
     has() { i=0; while ! tree | grep -q "$1" && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; tree | grep -q "$1"; }
     node() { tree | grep -E "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
     check "$(yes_if 'has "button \"Show Compose sequences\""')" "Show Sequences… beside the Compose key"
+    # Its window's number, once it is among the windows: the tree is there a
+    # moment before the window is, and a press sent to no window went nowhere
+    # (the sheet that now and then never came).
+    wait_for 10 win_up vergence-settings
     w=$(vctl windows | grep '"vergence-settings"' | head -1 | cut -d' ' -f1)
     # The server takes the Compose key from desktop.toml a moment after the
     # window shows, and the page is told again then: a press in between

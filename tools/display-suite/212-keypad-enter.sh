@@ -5,6 +5,7 @@ scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     d=$OUT/keypad; rm -rf "$d"; mkdir -p "$d/there"
     : > "$d/there/found-it.txt"
+    : > "$d/at-the-top.txt"
     win() { vctl windows | grep '"vergence-files"' | head -1 | cut -d' ' -f1; }
     shows() { vctl tree "$(win)" | grep -qF "\"$1\""; }
     path_field() { vctl tree "$(win)" | grep -F 'field "Path"' | grep -q focused; }
@@ -23,11 +24,13 @@ scenario() {
     vctl spawn "$TARGET/vergence-files $d" >/dev/null
     wait_for 10 win_up vergence-files; sleep 1.5
     vctl focus "$(win)" >/dev/null; sleep 0.3
-    check "$(yes_if 'wait_for 5 shows there')" "File Viewer shows the folder"
+    # A file of each folder says which is shown: the folder's own name is in
+    # its tab too, before and after.
+    check "$(yes_if 'wait_for 5 shows at-the-top.txt')" "File Viewer shows the folder"
     go "$d/there" KP_Enter
     check "$(yes_if 'wait_for 5 shows found-it.txt')" "the keypad's Enter goes to the path in the field"
     go "$d" Return
-    check "$(yes_if 'wait_for 5 shows there')" "Return goes to it as before"
+    check "$(yes_if 'wait_for 5 shows at-the-top.txt')" "Return goes to it as before"
     pid=$(vctl windows | grep '"vergence-files"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')
     case "$pid" in *[!0-9]* | '') ;; *) kill "$pid" 2>/dev/null ;; esac
 }
