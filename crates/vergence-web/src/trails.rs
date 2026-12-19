@@ -26,6 +26,9 @@ pub const MAX_OPEN: usize = 200;
 pub const MAX_TITLE: usize = 512;
 pub const MAX_URI: usize = 4096;
 
+/// The times a trail was picked up again that are kept: past it, the oldest go.
+pub const MAX_RESUMED: usize = 32;
+
 /// A pause after which a tab's next page starts a new trail (seconds).
 pub const PAUSE: u64 = 30 * 60;
 
@@ -62,6 +65,11 @@ pub struct Trail {
     /// When it last changed (seconds since 1970).
     pub updated: u64,
     pub closed: bool,
+    /// When it was picked up again by a tab given back at a new start
+    /// (seconds since 1970, oldest first, at most [`MAX_RESUMED`]): where
+    /// one sitting ends and the next begins. Its pages keep the times they
+    /// were reached: giving a tab back is not a visit.
+    pub resumed: Vec<u64>,
 }
 
 impl Trail {
@@ -239,9 +247,39 @@ impl Trails {
             last: 0,
             updated: now,
             closed: false,
+            resumed: Vec::new(),
         });
         self.trim();
         id
+    }
+
+    /// The open trail a tab left at `uri` would be on: the one left at that
+    /// page, the most lately changed of them, none of `taken` (the trails
+    /// other tabs are on now).
+    pub fn left_at(&self, uri: &str, taken: &[u64]) -> Option<u64> {
+        self.list
+            .iter()
+            .filter(|t| !t.closed && !taken.contains(&t.id))
+            .filter(|t| t.pages.get(t.last).is_some_and(|p| p.uri == uri))
+            .max_by_key(|t| t.updated)
+            .map(|t| t.id)
+    }
+
+    /// Trail `id` goes on in a tab given back with its history. No page is
+    /// reached by that: its pages keep their times. A trail not changed
+    /// since `sitting` began (this start of the service) is picked up from
+    /// an earlier sitting, and when is kept; one of this sitting (its tab
+    /// was let go of to save memory) only goes on.
+    pub fn pick_up(&mut self, id: u64, now: u64, sitting: u64) -> bool {
+        let Some(t) = self.get_mut(id) else { return false };
+        if t.updated < sitting {
+            t.resumed.push(now);
+            if t.resumed.len() > MAX_RESUMED {
+                t.resumed.remove(0);
+            }
+        }
+        t.updated = now;
+        true
     }
 
     /// `uri` reached on trail `id`: a page it has already (gone back to, or
@@ -466,6 +504,10 @@ impl Trails {
             }
             let at: Vec<String> = t.pages.iter().map(|p| p.at.to_string()).collect();
             out.push_str(&format!("at {}\n", at.join(" ")));
+            if !t.resumed.is_empty() {
+                let resumed: Vec<String> = t.resumed.iter().map(u64::to_string).collect();
+                out.push_str(&format!("resumed {}\n", resumed.join(" ")));
+            }
         }
         out
     }
@@ -492,6 +534,12 @@ impl Trails {
             if line.starts_with("trail ") {
                 read.clear();
             }
+            if let Some(rest) = line.strip_prefix("resumed ")
+                && let Some(t) = list.last_mut()
+            {
+                t.resumed = rest.split_whitespace().filter_map(|t| t.parse().ok()).take(MAX_RESUMED).collect();
+                continue;
+            }
             if let Some(rest) = line.strip_prefix("trail ") {
                 let mut f = rest.splitn(5, ' ');
                 let (Some(id), Some(state), Some(updated), Some(last)) = (f.next(), f.next(), f.next(), f.next())
@@ -509,6 +557,7 @@ impl Trails {
                     last,
                     updated,
                     closed: state == "closed",
+                    resumed: Vec::new(),
                 });
             } else if let Some(rest) = line.strip_prefix("page ")
                 && let Some(t) = list.last_mut()
@@ -688,6 +737,40 @@ mod tests {
         assert_eq!(tr.pages.len(), 1);
         assert_eq!(tr.pages[tr.last].uri, "https://other.example/y");
         assert!(!t.forget_site("news.example"));
+    }
+
+    #[test]
+    fn a_tab_given_back_goes_on_with_its_trail_and_no_page_is_reached() {
+        let mut t = Trails::default();
+        let a = t.start(100, "https://a.example/1", "One");
+        t.visit(a, 110, "https://a.example/2", "Two");
+        let b = t.start(120, "https://b.example/", "B");
+        // The trail left at that page; not one a tab is on already; not a closed one.
+        assert_eq!(t.left_at("https://a.example/2", &[]), Some(a));
+        assert_eq!(t.left_at("https://a.example/1", &[]), None, "left at its second page, not its first");
+        assert_eq!(t.left_at("https://a.example/2", &[a]), None);
+        t.set_closed(b, true, 130);
+        assert_eq!(t.left_at("https://b.example/", &[]), None);
+        // Picked up at a new start (the service began at 1000): when is kept,
+        // the trail is of now, and its pages keep the times they were reached.
+        assert!(t.pick_up(a, 1010, 1000));
+        let trail = t.get(a).unwrap();
+        assert_eq!((trail.resumed.clone(), trail.updated), (vec![1010], 1010));
+        assert_eq!(trail.pages.iter().map(|p| p.at).collect::<Vec<_>>(), vec![100, 110]);
+        // Given back again in the same sitting (let go of to save memory): no new mark.
+        assert!(t.pick_up(a, 1020, 1000));
+        assert_eq!(t.get(a).unwrap().resumed, vec![1010]);
+        // Kept in the file and read back; a file without the line reads as before.
+        let back = Trails::parse(&t.text());
+        assert_eq!(back.get(a).unwrap().resumed, vec![1010]);
+        assert!(back.get(b).unwrap().resumed.is_empty());
+        assert!(!t.pick_up(999, 1, 0));
+        // Only so many are kept.
+        for i in 0..(MAX_RESUMED as u64 + 5) {
+            t.pick_up(a, 2000 + i * 10, 2000 + i * 10 - 1);
+        }
+        let r = &t.get(a).unwrap().resumed;
+        assert_eq!((r.len(), *r.last().unwrap()), (MAX_RESUMED, 2000 + (MAX_RESUMED as u64 + 4) * 10));
     }
 
     #[test]

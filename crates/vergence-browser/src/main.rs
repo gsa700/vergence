@@ -398,6 +398,8 @@ struct Navigate {
     to_address: bool,
     /// The session file as last written (written again only when it changes).
     kept: String,
+    /// Each tab's kept history as last written, by a mark of its bytes.
+    kept_states: Vec<u64>,
     /// The session told us it is ending (the window's close is not the person's).
     ending: Option<std::time::Instant>,
     /// Protection's panel is open, under the shield; closed by a click
@@ -498,6 +500,7 @@ impl Navigate {
             let_go: false,
             to_address: false,
             kept: String::new(),
+            kept_states: Vec::new(),
             ending: None,
             panel: false,
             panel_closed: false,
@@ -559,9 +562,17 @@ impl Navigate {
         if urls.is_empty() {
             n.open_tab(None);
         }
-        // A tab kept while it showed the start page shows it again.
-        for u in &urls {
-            n.open_tab(Some(u.as_str()).filter(|u| *u != "about:blank"));
+        // A tab kept while it showed the start page shows it again; one kept
+        // with its history (its place among the tabs names the file) comes
+        // back with it: Back and Forward as they were.
+        let given_back = front != usize::MAX;
+        for (i, u) in urls.iter().enumerate() {
+            let state =
+                if given_back { states_path().and_then(|d| std::fs::read(d.join(i.to_string())).ok()) } else { None };
+            match (Some(u.as_str()).filter(|u| *u != "about:blank"), state.filter(|s| !s.is_empty())) {
+                (Some(u), Some(state)) => n.open_tab_with(Some(u), true, None, Some(&state)),
+                (u, _) => n.open_tab(u),
+            }
         }
         if let Some(t) = n.tabs.get(front) {
             n.front = t.id;
@@ -581,7 +592,14 @@ impl Navigate {
         let tabs: Vec<String> = self
             .tabs
             .iter()
-            .map(|t| t.unloaded.as_ref().map_or_else(|| t.web.facts().uri, |(u, _)| u.clone()))
+            .map(|t| {
+                // A page still coming (just opened, or given back at this
+                // start) has no address of its own yet: kept as the one it
+                // was opened for, or ended in that moment the tab would be
+                // lost for a blank one.
+                let u = t.unloaded.as_ref().map_or_else(|| t.web.facts().uri, |(u, _)| u.clone());
+                if u.is_empty() && !t.start { t.known.0.clone() } else { u }
+            })
             .map(|u| if u.is_empty() { "about:blank".into() } else { u })
             .collect();
         let front = self.tabs.iter().position(|t| t.id == self.front).unwrap_or(0);
@@ -590,7 +608,65 @@ impl Navigate {
             self.kept = text;
             self.kept_at = Some(std::time::Instant::now());
         }
+        self.keep_states();
         true
+    }
+
+    /// Each tab's history (Back and Forward, as the web service last told
+    /// it) kept beside the session file, in a file named by the tab's place:
+    /// given back with the tab at the next start. Written when it changed.
+    /// They are history: Clear History takes them (history_cleared), and a
+    /// tab whose pages were not kept as history would have none here.
+    fn keep_states(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let Some(dir) = states_path() else { return };
+        let marks: Vec<u64> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                t.state.hash(&mut h);
+                h.finish()
+            })
+            .collect();
+        if marks == self.kept_states {
+            return;
+        }
+        for (i, t) in self.tabs.iter().enumerate() {
+            if self.kept_states.get(i) == Some(&marks[i]) {
+                continue;
+            }
+            let file = dir.join(i.to_string());
+            if t.state.is_empty() {
+                let _ = std::fs::remove_file(file);
+            } else {
+                let _ = vergence_config::write_private(&file, &t.state);
+            }
+        }
+        for i in self.tabs.len()..self.kept_states.len() {
+            let _ = std::fs::remove_file(dir.join(i.to_string()));
+        }
+        self.kept_states = marks;
+    }
+
+    /// History was cleared from `since` on (0: all of it), here or in another
+    /// window: clear means clear. What the tabs kept of their own goes; and
+    /// cleared whole, the open tabs go too, since their Back and Forward are
+    /// history that cannot be taken from a page while it is open. One new
+    /// tab is left.
+    fn history_cleared(&mut self, since: u64) {
+        for t in &mut self.tabs {
+            t.state.clear();
+            t.saving.clear();
+        }
+        if let Some(dir) = states_path() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        self.kept_states.clear();
+        if since == 0 {
+            self.tabs.clear();
+            self.open_tab(None);
+        }
     }
 
     /// A new tab in front, loading `uri` (none: the start page, its address
@@ -630,6 +706,12 @@ impl Navigate {
     /// A new tab, in front or not, opened from tab `opener`'s page (a link
     /// in a new tab): beside it, after the tabs it opened before.
     fn open_tab_from(&mut self, uri: Option<&str>, front: bool, opener: Option<u32>) {
+        self.open_tab_with(uri, front, opener, None);
+    }
+
+    /// As open_tab_from; with `given`, the tab's history kept at the last
+    /// session's end, given back in place of a plain load of `uri`.
+    fn open_tab_with(&mut self, uri: Option<&str>, front: bool, opener: Option<u32>, given: Option<&[u8]>) {
         // A full window says so (the server keeps a region for each tab, up
         // to 256 a window), rather than a tab that never shows its page.
         if self.tabs.len() >= MAX_TABS {
@@ -646,7 +728,10 @@ impl Navigate {
         self.next_id += 1;
         match uri {
             Some(u) => {
-                web.load(u);
+                match given {
+                    Some(state) => web.restore_state(state, u),
+                    None => web.load(u),
+                }
                 if front {
                     self.address = u.to_string();
                 }
@@ -705,9 +790,10 @@ impl Navigate {
                 kept_since: Cell::new(None),
                 seen: Cell::new(false),
                 over_memory: false,
-                known: (String::new(), String::new()),
+                known: (uri.unwrap_or_default().to_string(), String::new()),
                 saving: Vec::new(),
-                state: Vec::new(),
+                // Given back: kept as it is until the page says anew.
+                state: given.map(<[u8]>::to_vec).unwrap_or_default(),
                 picturing: Vec::new(),
                 picture: Vec::new(),
                 showing: None,
@@ -2300,6 +2386,11 @@ fn session_path() -> Option<std::path::PathBuf> {
     vergence_widgets::session::state_dir().map(|d| d.join("navigate-tabs"))
 }
 
+/// Where each kept tab's history is, beside the session file.
+fn states_path() -> Option<std::path::PathBuf> {
+    vergence_widgets::session::state_dir().map(|d| d.join("navigate-tabs.states"))
+}
+
 /// desktop.toml's text (the look the person chose), or nothing.
 /// As every program reads it (vergence-config): what is in effect, the shipped defaults and
 /// the machine's under the person's own, and a stamp that changes when any of them does.
@@ -3775,6 +3866,9 @@ impl Program for Navigate {
             && let Some(p) = session_path()
         {
             let _ = std::fs::remove_file(p);
+            if let Some(d) = states_path() {
+                let _ = std::fs::remove_dir_all(d);
+            }
         }
     }
 
@@ -3989,6 +4083,8 @@ impl Navigate {
         let mut unload = Vec::new();
         let mut crashed = Vec::new();
         let mut pinches = Vec::new();
+        // History cleared by the person, from when on (told to every tab).
+        let mut cleared: Option<u64> = None;
         let mut to_start = Vec::new();
         let front = self.front;
         // The front tab's page refused for its certificate: its address shown.
@@ -4065,6 +4161,8 @@ impl Navigate {
                     // History cleared (here or by another window): a start
                     // page shows its trails as they are now.
                     WebEvent::HistoryCleared if tab.start => tab.web.trails(""),
+                    // Every tab hears it: once is enough, the furthest back.
+                    WebEvent::ClearedSince { since } => cleared = Some(cleared.map_or(since, |c: u64| c.min(since))),
                     WebEvent::Address { uri, .. } => {
                         // Gone elsewhere: a refused page's warning goes.
                         if tab.refused.as_ref().is_some_and(|r| r.uri != uri) {
@@ -4318,6 +4416,9 @@ impl Navigate {
         self.read_watch_pictures();
         for (scale, phase) in pinches {
             self.pinch(scale, phase);
+        }
+        if let Some(since) = cleared {
+            self.history_cleared(since);
         }
         for (id, memory) in crashed {
             self.unload_tab(id);
