@@ -488,7 +488,7 @@ impl Program for Calc {
     }
 
     /// Its keys before the widgets: Enter is =, never the button last clicked.
-    fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
+    fn key_first(&mut self, input: &Input, _window: &mut Window) -> Option<bool> {
         match input {
             Input::Key { sym, text, pressed: true, modifiers, .. } if !modifiers.alt && !modifiers.logo => {
                 self.key(*sym, text.as_deref(), modifiers.ctrl).then_some(true)

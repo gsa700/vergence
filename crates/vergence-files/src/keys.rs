@@ -122,7 +122,6 @@ impl Viewer {
         const BACKSPACE: u32 = 0xff08;
         const SPACE: u32 = 0x20;
         const DELETE: u32 = 0xffff;
-        const F2: u32 = 0xffbf;
         let Input::Key { sym, pressed: true, modifiers: m, .. } = input else { return None };
         self.mods = *m;
         // A name being typed: its field has the keys (Escape cancels it).
@@ -144,25 +143,18 @@ impl Viewer {
             return None;
         }
         let typing = !self.narrow.is_empty();
+        // A key with Ctrl or Alt is a command's (Ctrl+C, Alt+Up, Ctrl+L and
+        // the rest): it comes as the command, from the table in
+        // `command_list`, after the control with the keyboard has had it,
+        // so the search field keeps Ctrl+V for text. Here are the plain
+        // keys, which a focused row must not take first.
+        if m.ctrl || m.alt || m.logo {
+            return None;
+        }
         match *sym {
-            s if m.ctrl && (s == 0x6c || s == 0x4c) && !self.trash_window => {
-                self.path_edit =
-                    Some(self.front_tab().and_then(|t| t.dir()).map(|d| d.display().to_string()).unwrap_or_default());
-            }
             ESCAPE if self.ask.is_some() => self.ask = None,
             DELETE if m.shift && !typing => self.run(cmd::DELETE, window),
             DELETE if !typing => self.run(cmd::TRASH, window),
-            F2 => self.run(cmd::RENAME, window),
-            s if m.ctrl && m.shift && (s == 0x6e || s == 0x4e) => self.run(cmd::NEW_FOLDER, window),
-            s if m.ctrl && (s == 0x78 || s == 0x58) && !typing => self.run(cmd::CUT, window),
-            s if m.ctrl && (s == 0x63 || s == 0x43) && !typing => self.run(cmd::COPY, window),
-            s if m.ctrl && (s == 0x76 || s == 0x56) && !typing => self.run(cmd::PASTE, window),
-            s if m.ctrl && (s == 0x64 || s == 0x44) => self.run(cmd::DUPLICATE, window),
-            s if m.ctrl && (s == 0x7a || s == 0x5a) && !typing => self.run(cmd::UNDO, window),
-            UP if m.alt => self.run(cmd::UP, window),
-            LEFT if m.alt => self.run(cmd::BACK, window),
-            RIGHT if m.alt => self.run(cmd::FORWARD, window),
-            DOWN if m.alt || m.ctrl => self.run(cmd::OPEN, window),
             UP => {
                 self.move_cursor(if self.shown_view() == ViewKind::Icons { -self.per_row() } else { -1 });
                 self.want_picture();
@@ -192,18 +184,6 @@ impl Viewer {
             ESCAPE if typing => self.narrow.clear(),
             SPACE if !typing => self.run(cmd::PREVIEW, window),
             BACKSPACE if !typing => self.run(cmd::UP, window),
-            s if m.ctrl && (s == 0x61 || s == 0x41) && !typing => self.run(cmd::SELECT_ALL, window),
-            s if m.ctrl && !m.shift && (s == 0x6e || s == 0x4e) => self.run(cmd::NEW_WINDOW, window),
-            s if m.ctrl && (s == 0x77 || s == 0x57) => self.run(cmd::CLOSE_TAB, window),
-            s if m.ctrl && (s == 0x74 || s == 0x54) => self.run(cmd::NEW_TAB, window),
-            0xff56 if m.ctrl => self.run(cmd::NEXT_TAB, window),
-            0xff55 if m.ctrl => self.run(cmd::PREV_TAB, window),
-            s if m.ctrl && (s == 0x68 || s == 0x48) => self.run(cmd::HIDDEN, window),
-            s if m.ctrl && (s == 0x69 || s == 0x49) && !typing => self.run(cmd::INFO, window),
-            s if m.ctrl && s == 0x2c => self.run(cmd::SETTINGS, window),
-            s if m.ctrl && (s == 0x31) => self.run(cmd::LIST, window),
-            s if m.ctrl && (s == 0x32) => self.run(cmd::ICONS, window),
-            s if m.ctrl && (s == 0x72 || s == 0x52) => self.run(cmd::RELOAD, window),
             _ => return None,
         }
         window.redraw();
