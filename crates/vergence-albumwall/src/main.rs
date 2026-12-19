@@ -232,6 +232,8 @@ struct AlbumWall {
     mpris: Option<mpris::Service>,
     mpris_cmds: Option<std::sync::mpsc::Receiver<mpris::Cmd>>,
     mpris_said: Option<mpris::State>,
+    /// A cover kept inside the tracks, as a file the bus can name.
+    mpris_art: Option<mpris::ArtFile>,
     /// A problem to show (a folder that could not be kept).
     problem: Option<String>,
     reader: Reader,
@@ -387,6 +389,7 @@ impl AlbumWall {
             mpris: None,
             mpris_cmds: None,
             mpris_said: None,
+            mpris_art: None,
             problem: None,
             reader: Reader::default(),
             reading: None,
@@ -1158,8 +1161,24 @@ impl AlbumWall {
                     s.artist = if t.artist.is_empty() { a.album_artist.clone() } else { t.artist.clone() };
                     s.track_key = t.path.to_string_lossy().into_owned();
                 }
-                if let Some(f) = a.front.as_ref().filter(|f| !f.embedded && f.path.is_absolute()) {
-                    s.art_url = mpris::file_url(&f.path);
+                match a.front.as_ref() {
+                    Some(f) if !f.embedded && f.path.is_absolute() => s.art_url = mpris::file_url(&f.path),
+                    // A cover kept inside the tracks has no file to name: the
+                    // picture the play bar shows is written out as one, once
+                    // it is decoded.
+                    Some(f) if f.embedded => {
+                        let key = covers::Key::of(f, covers::bucket((playbar::COVER * self.scale).ceil()));
+                        if let Some(c) = self.covers.as_ref().and_then(|c| c.get(&key)) {
+                            if self.mpris_art.is_none() {
+                                self.mpris_art = mpris::ArtFile::new(&mpris::WHO);
+                            }
+                            if let Some(file) = self.mpris_art.as_mut() {
+                                let which = format!("{}\n{}\n{}", f.path.display(), f.modified, key.bucket);
+                                s.art_url = file.url(&which, c.image.width, c.image.height, &c.image.rgba);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

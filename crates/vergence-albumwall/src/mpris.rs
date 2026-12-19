@@ -4,7 +4,7 @@
 //! vergence-dbus's (`vergence_dbus::mpris`), shared with Vergence's other players.
 
 use vergence_dbus::client::Client;
-pub use vergence_dbus::mpris::{Cmd, Out, PATH, PLAYER, ROOT, Service, Start, State, Who, file_url};
+pub use vergence_dbus::mpris::{ArtFile, Cmd, Out, PATH, PLAYER, ROOT, Service, Start, State, Who, file_url};
 
 /// AlbumWall on the bus.
 pub const WHO: Who = Who { name: "albumwall", identity: "AlbumWall", desktop_entry: "vergence-albumwall" };

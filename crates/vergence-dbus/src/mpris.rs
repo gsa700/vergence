@@ -54,7 +54,8 @@ pub struct State {
     pub title: String,
     pub artist: String,
     pub album: String,
-    /// `file://` of the album's own cover file; empty when it has none (or only one inside a track).
+    /// `file://` of the cover: the album's own cover file, or the file an
+    /// [`ArtFile`] keeps for a cover held only inside a track; empty when there is none.
     pub art_url: String,
     pub length_us: i64,
     pub position_us: i64,
@@ -386,6 +387,143 @@ pub fn file_url(path: &std::path::Path) -> String {
     out
 }
 
+/// A cover a player holds only as pixels (it is kept inside the music file,
+/// where no other program can be pointed at it), as a picture file for
+/// mpris:artUrl: a PNG of the person's alone in the runtime directory, one
+/// at a time, gone with the player. Each cover gets a name of its own, so a
+/// client that keeps pictures by their address sees a new one.
+pub struct ArtFile {
+    /// The files' path without its number and ".png".
+    stem: std::path::PathBuf,
+    next: u32,
+    /// Which cover is written, and where.
+    held: Option<(String, std::path::PathBuf)>,
+}
+
+impl ArtFile {
+    /// None without a runtime directory (nowhere of the person's alone that
+    /// goes at logout).
+    pub fn new(who: &Who) -> Option<ArtFile> {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|d| d.is_absolute())?;
+        Some(ArtFile::in_dir(&dir, who))
+    }
+
+    fn in_dir(dir: &std::path::Path, who: &Who) -> ArtFile {
+        let stem = dir.join(format!("vergence-art-{}-{}", who.name, std::process::id()));
+        ArtFile { stem, next: 0, held: None }
+    }
+
+    /// The address of the cover `which` names (anything that differs from
+    /// cover to cover), `w` x `h` straight RGBA: written when it is not
+    /// the one already there, the one before removed. Empty if it cannot be
+    /// written.
+    pub fn url(&mut self, which: &str, w: u32, h: u32, rgba: &[u8]) -> String {
+        if let Some((held, file)) = &self.held
+            && held == which
+        {
+            return file_url(file);
+        }
+        self.clear();
+        let Some(bytes) = png(w, h, rgba) else { return String::new() };
+        let file = std::path::PathBuf::from(format!("{}-{}.png", self.stem.display(), self.next));
+        self.next += 1;
+        // Made new and the person's alone: never a file or a link left there.
+        let _ = std::fs::remove_file(&file);
+        let written = (|| {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?;
+            f.write_all(&bytes)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&file);
+            return String::new();
+        }
+        let url = file_url(&file);
+        self.held = Some((which.to_string(), file));
+        url
+    }
+
+    /// No cover now: the file goes.
+    pub fn clear(&mut self) {
+        if let Some((_, file)) = self.held.take() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+impl Drop for ArtFile {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// Straight RGBA as a PNG, not packed: the file lives a track's length in
+/// memory, and a cover is small.
+fn png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || rgba.len() != w as usize * h as usize * 4 {
+        return None;
+    }
+    // Each line with its filter byte (none), in zlib's stored blocks.
+    let mut lines = Vec::with_capacity(rgba.len() + h as usize);
+    for line in rgba.chunks_exact(w as usize * 4) {
+        lines.push(0);
+        lines.extend_from_slice(line);
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut blocks = lines.chunks(0xffff).peekable();
+    while let Some(b) = blocks.next() {
+        z.push(u8::from(blocks.peek().is_none()));
+        z.extend_from_slice(&(b.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(b.len() as u16)).to_le_bytes());
+        z.extend_from_slice(b);
+    }
+    z.extend_from_slice(&adler32(&lines).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8; 4], body: &[u8]| {
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        let at = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        let sum = crc32(&out[at..]);
+        out.extend_from_slice(&sum.to_be_bytes());
+    };
+    let mut head = Vec::with_capacity(13);
+    head.extend_from_slice(&w.to_be_bytes());
+    head.extend_from_slice(&h.to_be_bytes());
+    // 8 bits a channel, RGBA, and PNG's only packing, filter and interlace choices.
+    head.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(b"IHDR", &head);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    Some(out)
+}
+
+fn adler32(bytes: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    // 5552 bytes at most before the sums could pass 32 bits.
+    for part in bytes.chunks(5552) {
+        for &x in part {
+            a += x as u32;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    (b << 16) | a
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &x in bytes {
+        c ^= x as u32;
+        for _ in 0..8 {
+            c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
 const INTROSPECT: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
 <node>
@@ -459,6 +597,67 @@ mod tests {
             volume: 1.0,
             track_key: "/m/a/04 Time.flac".into(),
         }
+    }
+
+    #[test]
+    fn the_sums_a_png_carries() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b"IEND"), 0xAE42_6082);
+        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
+    }
+
+    #[test]
+    fn a_cover_as_a_png() {
+        // 2 x 3: the header, one stored block of three lines (a filter byte and 8 bytes each), the end.
+        let rgba: Vec<u8> = (0..24).collect();
+        let p = png(2, 3, &rgba).unwrap();
+        assert_eq!(&p[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&p[8..16], &[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+        assert_eq!(&p[16..29], &[0, 0, 0, 2, 0, 0, 0, 3, 8, 6, 0, 0, 0]);
+        let idat = &p[33..];
+        let n = u32::from_be_bytes(idat[..4].try_into().unwrap()) as usize;
+        assert_eq!(&idat[4..8], b"IDAT");
+        let z = &idat[8..8 + n];
+        assert_eq!(
+            &z[..7],
+            &[0x78, 0x01, 1, 27, 0, !27u8, 0xff],
+            "zlib's header, then the last block: 27 bytes, stored"
+        );
+        assert_eq!(&z[7..16], &[0, 0, 1, 2, 3, 4, 5, 6, 7], "the first line after its filter byte");
+        assert_eq!(n, 2 + 5 + 27 + 4);
+        assert_eq!(&p[p.len() - 12..], &[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+        // More than one block's worth: 70000 bytes of lines in two blocks, the last marked.
+        let big = png(100, 175, &vec![7u8; 100 * 175 * 4]).unwrap();
+        let n = u32::from_be_bytes(big[33..37].try_into().unwrap()) as usize;
+        assert_eq!(n, 2 + (5 + 0xffff) + (5 + (175 * 401 - 0xffff)) + 4);
+        assert_eq!(big[41 + 2], 0, "the first block is not the last");
+        assert!(png(2, 3, &rgba[..23]).is_none() && png(0, 3, &[]).is_none());
+    }
+
+    #[test]
+    fn a_cover_s_file_one_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("vergence-art-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut art = ArtFile::in_dir(&dir, &WHO);
+        let a = art.url("a", 1, 1, &[1, 2, 3, 255]);
+        assert!(a.starts_with("file://") && a.ends_with("-0.png"), "{a}");
+        let file_a = art.held.as_ref().unwrap().1.clone();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file_a).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(art.url("a", 1, 1, &[1, 2, 3, 255]), a, "the same cover: the same file");
+        let b = art.url("b", 1, 1, &[9, 9, 9, 255]);
+        assert!(b != a && b.ends_with("-1.png"), "another cover: another address ({b})");
+        let file_b = art.held.as_ref().unwrap().1.clone();
+        assert!(!file_a.exists() && file_b.exists(), "the one before is removed");
+        assert_eq!(art.url("c", 2, 2, &[0; 3]), "", "not a picture: no address");
+        assert!(!file_b.exists());
+        let _ = art.url("d", 1, 1, &[0, 0, 0, 255]);
+        let file_d = art.held.as_ref().unwrap().1.clone();
+        drop(art);
+        assert!(!file_d.exists(), "gone with the player");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn call(iface: &str, member: &str, args: &[Value]) -> Message {
