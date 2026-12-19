@@ -2,7 +2,7 @@
 //! one's volume and mute.
 //!
 //! Sound milestone 1. Used by the settings app's Sound page, the server's volume keys
-//! and File Viewer's sound preview (playing, [`stream`]). No dependencies. Its programs
+//! and FileView's sound preview (playing, [`stream`]). No dependencies. Its programs
 //! (src/bin): `vsound` (the outputs from a terminal) and `sound-default` (FreeBSD's root helper).
 //!
 //! One interface, [`Sound`], and a back end per system, chosen at run time ([`open`]): OSS on

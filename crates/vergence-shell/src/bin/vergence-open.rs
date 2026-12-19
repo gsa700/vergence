@@ -1,5 +1,5 @@
 //! `vergence-open`: opens files and links with the applications chosen for
-//! their types (files milestone 1), as File Viewer and the dock do. Also
+//! their types (files milestone 1), as FileView and the dock do. Also
 //! says what a file is and which applications could open it.
 //!
 //! ```text

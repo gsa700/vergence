@@ -12,8 +12,8 @@
 //!   of the desktop (a set of screens, as window memory is kept) in
 //!   ~/.local/state/vergence/desktop-places; a new file takes the next free cell.
 //! - **What they do**: a click chooses (Ctrl+click adds), a double click
-//!   opens (a folder in File Viewer, a file with its app, a launcher starts
-//!   its program); dragged, they go to File Viewer, the dock, an app;
+//!   opens (a folder in FileView, a file with its app, a launcher starts
+//!   its program); dragged, they go to FileView, the dock, an app;
 //!   dropped here, files are moved in; Delete moves to the Trash; F2 renames.
 //! - **Launchers**: a desktop entry that is executable (the dock's "Add to
 //!   desktop" makes them so) starts at once; any other (a download, a copy)
@@ -120,7 +120,7 @@ pub fn arrange(names: &[String], placed: &HashMap<String, (i32, i32)>, cols: i32
 
 /// The icons every desktop has before its files: Home, Trash and the mounted
 /// volumes (files milestone 1). They open in
-/// File Viewer and take drops (into Home or a disk; the Trash trashes), but
+/// FileView and take drops (into Home or a disk; the Trash trashes), but
 /// are not files of the Desktop folder: they cannot be renamed or trashed,
 /// and dragged they only move on the desktop (their drag carries no file
 /// links, so nothing can move Home itself). `[desktop] home`, `trash`,
@@ -535,7 +535,7 @@ impl Desktop {
         }
     }
 
-    /// Opens an icon: a folder in File Viewer, a launcher's program (asking
+    /// Opens an icon: a folder in FileView, a launcher's program (asking
     /// first if it is not trusted), a file with its app.
     fn open(&mut self, i: usize) {
         let Some(e) = self.entries.get(i).cloned() else { return };
@@ -544,7 +544,7 @@ impl Desktop {
             let _ = crate::start(std::process::Command::new("vergence-files").arg("--trash"));
             return;
         }
-        // A folder, Home, a disk: in File Viewer.
+        // A folder, Home, a disk: in FileView.
         if e.dir {
             let _ = crate::start(std::process::Command::new("vergence-files").arg(&e.path));
             return;
@@ -1242,7 +1242,7 @@ impl Program for Desktop {
             cmd::TERMINAL => {
                 let _ = crate::start(std::process::Command::new("vergence-term").current_dir(&self.dir));
             }
-            // Its own window, as File Viewer's (one per item, at most eight);
+            // Its own window, as FileView's (one per item, at most eight);
             // the Desktop folder's own when nothing is chosen.
             cmd::PROPERTIES => {
                 let items = if paths.is_empty() { vec![self.dir.clone()] } else { paths.clone() };

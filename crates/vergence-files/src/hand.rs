@@ -1,4 +1,4 @@
-//! One File Viewer process for all its windows (files milestone 1, as the
+//! One FileView process for all its windows (files milestone 1, as the
 //! editor's hand.rs): the first `vergence-files` listens on a socket of
 //! its own (owner-only, in the runtime directory); starting it again hands
 //! its files to that one, which opens their folders in windows, and exits.
@@ -36,7 +36,7 @@ pub fn decode(line: &str) -> Option<Vec<PathBuf>> {
     Some(f.filter(|p| !p.is_empty() && p.len() <= MAX_PATH).take(MAX_FILES).map(PathBuf::from).collect())
 }
 
-/// Asks a running File Viewer to open `files` (none: a new window). True if one said yes.
+/// Asks a running FileView to open `files` (none: a new window). True if one said yes.
 pub fn hand_over(name: &str, files: &[PathBuf]) -> bool {
     let Some(path) = socket_path(name) else { return false };
     let Ok(mut s) = UnixStream::connect(&path) else { return false };
@@ -48,7 +48,7 @@ pub fn hand_over(name: &str, files: &[PathBuf]) -> bool {
     BufReader::new(s).read_line(&mut reply).is_ok() && reply.trim() == "ok"
 }
 
-/// Becomes the File Viewer others hand over to: each request's files go to
+/// Becomes the FileView others hand over to: each request's files go to
 /// `inbox` and `wake` is called. False if the socket could not be made.
 pub fn listen(name: &str, inbox: Arc<Mutex<Vec<Vec<PathBuf>>>>, wake: impl Fn() + Send + 'static) -> bool {
     let Some(path) = socket_path(name) else { return false };

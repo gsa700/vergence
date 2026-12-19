@@ -7,7 +7,7 @@
 # it stops, and plays it again from the start. A file that is no video says
 # it cannot be played, in the same window: started again, the running player
 # takes the file. On the session bus it is a media player (Now Playing).
-# In File Viewer, Space on the clip opens Preview with
+# In FileView, Space on the clip opens Preview with
 # the video playing in it, and Escape closes it, its helper gone. Sound goes
 # nowhere, at the real rate. Skipped where GStreamer cannot make the clip.
 scenario() {
@@ -126,7 +126,7 @@ scenario() {
     kill "$(win_line broken.mkv | sed -n -E 's/.* pid ([0-9]+).*/\1/p')" 2>/dev/null; sleep 1
     check "$(yes_if "[ \$(helpers) = 0 ]")" "the player gone, its helpers gone with it"
 
-    # Preview: Space on the clip in File Viewer.
+    # Preview: Space on the clip in FileView.
     vctl spawn "$run $TARGET/vergence-files $d" >/dev/null
     i=0; while ! vctl windows | grep -q '"vergence-files"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 50 ] && break; done
     sleep 2

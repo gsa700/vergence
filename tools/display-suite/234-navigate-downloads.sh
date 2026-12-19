@@ -124,7 +124,7 @@ EOF
     wait_for 5 has 'button "Open Downloads Folder"'
     row() { tree | grep -E "button \"$1\"" | head -1; }
     check "$(yes_if "row vg-slow.bin | grep -qE '[KM]B of 3.0 MB'")" "the panel: the row says how much has come of how much ($(row vg-slow.bin | grep -oE '= \"[^\"]*\"'))"
-    check "$(yes_if "has 'button \"Cancel: vg-slow.bin\"' && has 'button \"Show in Files: vg-quick.zip\"' && has 'button \"Open Downloads Folder\"'")" "each row has the one thing to do now: Cancel while it comes, Show in Files once saved; the folder at the foot"
+    check "$(yes_if "has 'button \"Cancel: vg-slow.bin\"' && has 'button \"Show in FileView: vg-quick.zip\"' && has 'button \"Open Downloads Folder\"'")" "each row has the one thing to do now: Cancel while it comes, Show in FileView once saved; the folder at the foot"
     shot MEM-1 panel-coming > /dev/null
     press 'button "Cancel: vg-slow.bin"'
     wait_for 8 eval "row vg-slow.bin | grep -q Canceled"
@@ -134,9 +134,9 @@ EOF
     # Try Again, to its end with the panel open: looked at, so nothing new to say.
     press 'button "Try Again: vg-slow.bin"'
     wait_for 5 has 'button "Cancel: vg-slow.bin"'
-    wait_for 15 has 'button "Show in Files: vg-slow.bin"'
+    wait_for 15 has 'button "Show in FileView: vg-slow.bin"'
     check "$(yes_if "row vg-slow.bin | grep -qE '3.0 MB · Today' && [ \"\$(stat -c %s '$dl/vg-slow.bin' 2>/dev/null)\" = 3000000 ]")" "Try Again fetches it: the row says its size and when ($(row vg-slow.bin | grep -oE '= \"[^\"]*\"')), the file whole"
-    check "$(yes_if "[ \"\$(tree | grep -cE 'button \"(Cancel|Show in Files|Try Again): vg-slow')\" = 1 ]")" "in one row, not two"
+    check "$(yes_if "[ \"\$(tree | grep -cE 'button \"(Cancel|Show in FileView|Try Again): vg-slow')\" = 1 ]")" "in one row, not two"
     shot MEM-1 panel-done > /dev/null
     vctl key Escape > /dev/null; sleep 0.4
     check "$(yes_if "not has 'Open Downloads Folder' && [ -n \"\$(button)\" ] && not says finished")" "Escape closes the panel; the button stays, with nothing new to say"
@@ -205,7 +205,7 @@ EOF
     vctl focus "$(app_index vergence-browser)" > /dev/null; sleep 0.3
     vctl key ctrl+j > /dev/null
     wait_for 5 has 'button "Open Downloads Folder"'
-    check "$(yes_if "has 'button \"Show in Files: vg-quick.zip\"' && has 'button \"Show in Files: vg-slow.bin\"'")" "Ctrl+J opens the panel: the last session's downloads are in it"
+    check "$(yes_if "has 'button \"Show in FileView: vg-quick.zip\"' && has 'button \"Show in FileView: vg-slow.bin\"'")" "Ctrl+J opens the panel: the last session's downloads are in it"
     shot MEM-1 kept > /dev/null
     vctl key Escape > /dev/null; sleep 0.3
 

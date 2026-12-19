@@ -1,6 +1,6 @@
 # Perception milestone 1, step 2: a list scrolled with the wheel answers
 # each notch within 100 ms and misses no frame while it moves (the
-# budgets): File Viewer over a folder of 400 files, twenty notches.
+# budgets): FileView over a folder of 400 files, twenty notches.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     d=$OUT/many; rm -rf "$d"; mkdir -p "$d"

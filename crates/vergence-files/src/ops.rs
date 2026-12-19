@@ -1,4 +1,4 @@
-//! File Viewer's file operations (files milestone 1, step 7): the
+//! FileView's file operations (files milestone 1, step 7): the
 //! freedesktop Trash, names that do not clash, copying a tree with progress
 //! and a way to stop, moving (a rename where it can be, a copy and a delete
 //! where it cannot), and what undo needs to put things back. Plain functions

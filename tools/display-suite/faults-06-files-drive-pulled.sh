@@ -1,4 +1,4 @@
-# File Viewer showing a USB stick that is pulled (hostile input milestone
+# FileView showing a USB stick that is pulled (hostile input milestone
 # 1, B3): the stick's folder empties under it; the window keeps answering
 # and no longer lists what was on it.
 scenario() {
@@ -10,6 +10,6 @@ scenario() {
     wait_for 10 win_up vergence-files
     check "$(yes_if "wait_for 5 says vergence-files holiday.jpg")" "the stick's files are listed"
     unplug
-    check "$(yes_if "responds vergence-files")" "File Viewer keeps answering"
+    check "$(yes_if "responds vergence-files")" "FileView keeps answering"
     check "$(yes_if "wait_for 5 not says vergence-files holiday.jpg")" "its files are no longer listed"
 }

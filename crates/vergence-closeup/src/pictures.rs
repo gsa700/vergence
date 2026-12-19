@@ -2,7 +2,7 @@
 //! halvings (the renderer samples a picture by its nearest pixel, so a
 //! large photo drawn small is drawn from the level just larger than it is
 //! shown, not from every eighth pixel of the whole), quarter turns, and the
-//! pictures of a folder in the order File Viewer lists them.
+//! pictures of a folder in the order FileView lists them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -161,7 +161,7 @@ pub fn write_file(bytes: &[u8], to: &Path) -> std::io::Result<()> {
 }
 
 /// Names in the order people expect: without case, numbers by their value
-/// (as File Viewer and the Open dialog sort).
+/// (as FileView and the Open dialog sort).
 pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
     loop {

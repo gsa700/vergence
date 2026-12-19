@@ -110,12 +110,12 @@ enum Msg {
     /// The downloads' button: its panel opened or closed.
     Downloads,
     /// A download's button in the panel: what can be done with it now
-    /// (canceled while it comes, shown in Files once saved, tried again).
+    /// (canceled while it comes, shown in FileView once saved, tried again).
     DownloadAct(u32),
     /// A saved download's row pressed (opened), and right-clicked (its menu).
     DownloadOpen(u32),
     DownloadMenu(u32),
-    /// The panel's foot: the Downloads folder in Files; the list emptied.
+    /// The panel's foot: the Downloads folder in FileView; the list emptied.
     DownloadsFolder,
     DownloadsClear,
     /// Settings, at Protection, from the shield's panel.
@@ -1051,7 +1051,7 @@ impl Navigate {
             }
             DownloadState::Done if std::path::Path::new(&e.path).exists() => {
                 self.downloads_panel = false;
-                self.start_program("vergence-files", "File Viewer", &e.path);
+                self.start_program("vergence-files", "FileView", &e.path);
             }
             _ => {
                 if e.uri.is_empty() {
@@ -1066,7 +1066,7 @@ impl Navigate {
         }
     }
 
-    /// A saved download opened by its own app. A program is shown in Files
+    /// A saved download opened by its own app. A program is shown in FileView
     /// instead: nothing warns before one is run yet, so the panel runs none.
     fn download_open(&mut self, id: u32) {
         let Some(e) = self.download(id) else { return };
@@ -1075,7 +1075,7 @@ impl Navigate {
         }
         self.downloads_panel = false;
         if downloads::is_program(&downloads::name(&e)) {
-            self.start_program("vergence-files", "File Viewer", &e.path);
+            self.start_program("vergence-files", "FileView", &e.path);
         } else {
             self.start_program("vergence-open", "The app for this file", &e.path);
         }
@@ -2040,7 +2040,7 @@ fn download_row(e: &DownloadInfo, now: u64, t: &Theme) -> Element<Msg> {
     };
     let act = match e.state {
         DownloadState::Running => "Cancel",
-        DownloadState::Done if there => "Show in Files",
+        DownloadState::Done if there => "Show in FileView",
         _ => "Try Again",
     };
     let failed = e.state == DownloadState::Failed;
@@ -3466,7 +3466,7 @@ impl Navigate {
                 let program = downloads::is_program(&downloads::name(&e));
                 let lines = vec![
                     MenuLine::item(cmd::DL_OPEN, "Open", "").enabled(there && !program),
-                    MenuLine::item(cmd::DL_SHOW, "Show in Files", "").enabled(there),
+                    MenuLine::item(cmd::DL_SHOW, "Show in FileView", "").enabled(there),
                     MenuLine::item(cmd::DL_COPY_PATH, "Copy Path", "").enabled(there),
                     MenuLine::item(cmd::DL_COPY_ADDRESS, "Copy Download Address", "").enabled(!e.uri.is_empty()),
                     MenuLine::item(cmd::DL_REMOVE, "Remove from List", "").enabled(e.state != DownloadState::Running),
@@ -3478,7 +3478,7 @@ impl Navigate {
             Msg::DownloadsFolder => {
                 self.downloads_panel = false;
                 if let Some(d) = downloads_dir().filter(|d| std::fs::create_dir_all(d).is_ok()) {
-                    self.start_program("vergence-files", "File Viewer", &d.to_string_lossy());
+                    self.start_program("vergence-files", "FileView", &d.to_string_lossy());
                 }
             }
             Msg::DownloadsClear => {
@@ -4497,7 +4497,7 @@ impl Program for Navigate {
                     cmd::DL_OPEN => self.download_open(e.id),
                     cmd::DL_SHOW => {
                         self.downloads_panel = false;
-                        self.start_program("vergence-files", "File Viewer", &e.path);
+                        self.start_program("vergence-files", "FileView", &e.path);
                     }
                     cmd::DL_COPY_PATH => window.copy(&e.path),
                     cmd::DL_COPY_ADDRESS => window.copy(&e.uri),

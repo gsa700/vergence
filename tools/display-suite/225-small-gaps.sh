@@ -1,5 +1,5 @@
 # Small gaps of the keyboard audit. Escape lets go of a search (Settings,
-# System Monitor); Ctrl+F reaches File Viewer's search, and Space and
+# System Monitor); Ctrl+F reaches FileView's search, and Space and
 # Backspace there are the field's, not Preview and Up a folder; Reader goes
 # round its documents with Ctrl+Tab.
 scenario() {
@@ -29,7 +29,7 @@ scenario() {
     vctl focus "$(first vergence-files)" >/dev/null; sleep 0.3
     vctl key ctrl+f >/dev/null; sleep 0.5
     vctl type "a" >/dev/null; vctl key space >/dev/null; vctl type "b" >/dev/null
-    check "$(yes_if "wait_for 5 is Search 'a b'")" "File Viewer: Ctrl+F, and Space is typed into the search ($(val Search))"
+    check "$(yes_if "wait_for 5 is Search 'a b'")" "FileView: Ctrl+F, and Space is typed into the search ($(val Search))"
     vctl key BackSpace >/dev/null
     check "$(yes_if "wait_for 5 is Search 'a '")" "Backspace rubs out there ($(val Search))"
     check "$(yes_if "vctl tree | grep -qF '\"a b.txt\"'")" "and the folder is still the one shown"

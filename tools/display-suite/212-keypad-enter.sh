@@ -1,4 +1,4 @@
-# The keypad's Enter is Enter (APP-31): a path set in File Viewer's path
+# The keypad's Enter is Enter (APP-31): a path set in FileView's path
 # field is gone to with the keypad's Enter, as with Return. One-line fields
 # answered Return alone, so a pasted path with the keypad's Enter went nowhere.
 scenario() {
@@ -26,7 +26,7 @@ scenario() {
     vctl focus "$(win)" >/dev/null; sleep 0.3
     # A file of each folder says which is shown: the folder's own name is in
     # its tab too, before and after.
-    check "$(yes_if 'wait_for 5 shows at-the-top.txt')" "File Viewer shows the folder"
+    check "$(yes_if 'wait_for 5 shows at-the-top.txt')" "FileView shows the folder"
     go "$d/there" KP_Enter
     check "$(yes_if 'wait_for 5 shows found-it.txt')" "the keypad's Enter goes to the path in the field"
     go "$d" Return

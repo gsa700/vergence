@@ -1,4 +1,4 @@
-# File Viewer's Space preview, stepped through pictures with the arrow keys:
+# FileView's Space preview, stepped through pictures with the arrow keys:
 # each picture shows, however the files' decoding ends. A large picture
 # stepped past is still being decoded when the small one after it is done;
 # done later, it took the small one's place, and the small one stayed three
@@ -26,7 +26,7 @@ for name, big in (("a", True), ("b", False), ("c", True), ("d", False)):
 PY
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     vctl spawn "$TARGET/vergence-files $d" > /dev/null
-    wait_for 12 win_up vergence-files || { check 0 "File Viewer opened"; return; }
+    wait_for 12 win_up vergence-files || { check 0 "FileView opened"; return; }
     sleep 1.5
     w=$(app_index vergence-files)
     n=$(vctl tree "$w" | grep -F 'a-large.png' | grep -oE '#[0-9]+' | head -1 | tr -d '#')

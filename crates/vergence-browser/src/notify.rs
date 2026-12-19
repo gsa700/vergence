@@ -2,7 +2,7 @@
 //! not in front, or a long one). One connection to the session's bus for
 //! the whole process, on a thread of its own: the notification is sent
 //! there, and what the person chooses on it comes back as an event: the
-//! file opened, or shown in Files. Without a Vergence session's bus
+//! file opened, or shown in FileView. Without a Vergence session's bus
 //! (another desktop) it goes nowhere.
 
 use std::collections::HashMap;
@@ -72,9 +72,9 @@ fn run(rx: Receiver<Request>) {
             let actions = match (r.path.is_empty(), r.open) {
                 (true, _) => Vec::new(),
                 (false, true) => {
-                    vec![("default".into(), "Open".into()), ("show".into(), "Show in Files".into())]
+                    vec![("default".into(), "Open".into()), ("show".into(), "Show in FileView".into())]
                 }
-                (false, false) => vec![("default".into(), "Show in Files".into())],
+                (false, false) => vec![("default".into(), "Show in FileView".into())],
             };
             let reply = c.request(|serial| ClientMsg::Notify {
                 serial,

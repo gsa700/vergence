@@ -318,9 +318,9 @@ pub trait Program {
 
     /// A named scroll's size ([`ScrollSpan`]). Told after the frame is laid
     /// out, once for each change and before `scrolled`: with the offset, a
-    /// program knows which part of its content is on screen (File Viewer
+    /// program knows which part of its content is on screen (FileView
     /// makes the thumbnails there first), and from its width how its content
-    /// is laid out (File Viewer's icons to a row, for Up and Down).
+    /// is laid out (FileView's icons to a row, for Up and Down).
     fn scroll_span(&mut self, _name: &str, _span: ScrollSpan) {}
 
     /// True while the program's own picture moves by itself (an album

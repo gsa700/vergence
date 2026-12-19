@@ -1,4 +1,4 @@
-//! Files as the Open/Save dialog and File Viewer show them (files
+//! Files as the Open/Save dialog and FileView show them (files
 //! milestone 1, step 6): a folder's entries with their types, sorted as
 //! people expect; the places (Home and the user's folders by the XDG
 //! user-dirs file, Recent, the computer, mounted disks); the recent files;

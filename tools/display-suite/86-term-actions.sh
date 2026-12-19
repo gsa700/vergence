@@ -63,7 +63,7 @@ scenario() {
     mkdir -p "$deep"
     show "$deep is where" || { check 0 "headless session"; return; }
     choose 2 folder
-    # Its name, Open in Files, New Tab Here, Copy Path (no prompt here: a
+    # Its name, Open in FileView, New Tab Here, Copy Path (no prompt here: a
     # program is running, so nothing offers to type cd), a line, the eleven.
     check "$(yes_if "grep -q 'right-click menu: 16 lines' '$log'")" "a folder in the output heads the menu with its lines (16 lines)"
     sleep 1.5

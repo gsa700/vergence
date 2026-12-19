@@ -199,7 +199,7 @@ fn wait(r: usize) {
 /// scenario wants to know.
 ///
 /// The library is inherited: a helper the app under test starts (System
-/// Monitor's df, File Viewer's) hangs too. When the scenario stops the app
+/// Monitor's df, FileView's) hangs too. When the scenario stops the app
 /// the helper would hang on, orphaned, for good (30 df on a lab machine in
 /// two days), so once its parent is gone it ends: no one waits for the
 /// call any more. The parent is the one it had when the library was loaded

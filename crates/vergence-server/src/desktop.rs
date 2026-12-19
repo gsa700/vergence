@@ -1,11 +1,11 @@
 // The desktop (files milestone 1, step 9, §6:
 // included as Windows does it). The icons of ~/Desktop
-// are drawn by File Viewer in a window of the Desktop kind (bus v17,
+// are drawn by FileView in a window of the Desktop kind (bus v17,
 // `vergence-files --desktop`, app id vergence-desktop), which the server
 // sizes to the main screen's work area and keeps under every other window:
 // never raised, no bar or border, out of the dock, Alt+Tab, window memory
 // and the session's list; a click on it gives it the keyboard as any
-// window. A right press on it File Viewer answers: it asks the server for
+// window. A right press on it FileView answers: it asks the server for
 // its menu (bus v18 WinRequest::ContextMenu), the icon's commands or, on the
 // bare desktop, New folder, Paste... with the desktop menu's own entries.
 //
