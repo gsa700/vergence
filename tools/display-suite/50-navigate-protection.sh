@@ -89,6 +89,7 @@ print(84)")
     if grep -q webkit_web_view_set_content_blocked_callback "$lib" 2>/dev/null; then
         check "$(yes_if 'has "button \"Protection\" = \"1 blocked\""')" "the shield counts the one load blocked"
         check "$(yes_if 'has "1 ad or tracker blocked on this page"')" "and its panel says so"
+        check "$(yes_if 'has "label \"127.0.0.1\""')" "and of which host it was asked"
         sleep 0.4
         shot MEM-1 counted >/dev/null
     else

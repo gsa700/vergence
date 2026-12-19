@@ -132,6 +132,8 @@ struct View {
     waiting_told: String,
     /// Hosts whose requests were refused on this page as not answering.
     left_out: Vec<String>,
+    /// The hosts Protection blocked loads from on this page, and how many.
+    blocked_hosts: Vec<(String, u32)>,
     /// What the page's frames play (each frame's mark): a video that is
     /// watched, sound that is heard.
     media: std::collections::HashMap<String, (bool, bool)>,
@@ -552,6 +554,7 @@ impl Service {
                     waits: Default::default(),
                     waiting_told: String::new(),
                     left_out: Vec::new(),
+                    blocked_hosts: Vec::new(),
                     media: Default::default(),
                     colored_at_load: false,
                     site_color: true,
@@ -1862,8 +1865,9 @@ impl Service {
     /// What each page waits for, looked at again (waiting.rs): the host it
     /// is held up by, a host tried, and the next look set for when the next
     /// thing falls due. No timer runs while no page is held up.
-    fn look_waits(&mut self) {
+    fn look_waits(&mut self) -> Vec<(u64, WebEvent)> {
         let now = Instant::now();
+        let mut out = Vec::new();
         let mut probes = Vec::new();
         let mut next: Option<Duration> = None;
         for v in self.views.values_mut() {
@@ -1874,6 +1878,7 @@ impl Service {
                 } else {
                     format!("view {}: waits for {host}", v.number)
                 });
+                out.push((v.program, WebEvent::Waiting { view: v.number, host: host.clone() }));
                 v.waiting_told = host;
             }
             probes.extend(v.waits.to_probe(now));
@@ -1893,12 +1898,15 @@ impl Service {
                     if let Some(s) = me.upgrade() {
                         let mut s = s.borrow_mut();
                         s.look_due = false;
-                        s.look_waits();
+                        for (program, e) in s.look_waits() {
+                            s.send(program, &e);
+                        }
                     }
                     false
                 }),
             );
         }
+        out
     }
 
     /// Tries a host a page has waited on, on a thread of its own (the try
@@ -2462,6 +2470,8 @@ impl Service {
         let mut out = Vec::new();
         // What some page waits for may have changed: looked at after the batch.
         let mut looked = false;
+        // Views whose page's report changed (blocked, left out): told once.
+        let mut reported: Vec<(u64, u32)> = Vec::new();
         // Views whose address changed: Protection follows the site.
         let mut moved = Vec::new();
         // Views whose blocked count went up: told once, after the batch; the
@@ -2761,13 +2771,22 @@ impl Service {
                         && !v.left_out.contains(&host)
                     {
                         v.left_out.push(host);
+                        if !reported.contains(&(program, view)) {
+                            reported.push((program, view));
+                        }
                     }
                 }
                 Change::LoadStarted(_) => {
                     // A new page: what the last one waited for and was
                     // refused is gone with it, and what it played.
                     v.waits.load_started(&v.web.uri(), false);
-                    v.left_out.clear();
+                    if !v.left_out.is_empty() || !v.blocked_hosts.is_empty() {
+                        v.left_out.clear();
+                        v.blocked_hosts.clear();
+                        if !reported.contains(&(program, view)) {
+                            reported.push((program, view));
+                        }
+                    }
                     looked = true;
                     v.media.clear();
                     if v.told.media != (false, false) {
@@ -2786,6 +2805,15 @@ impl Service {
                 }
                 Change::Blocked(_, uri) => {
                     v.blocked = v.blocked.saturating_add(1);
+                    if let Some((host, _)) = vergence_web::waiting::host_port(&uri) {
+                        match v.blocked_hosts.iter_mut().find(|(h, _)| *h == host) {
+                            Some((_, n)) => *n = n.saturating_add(1),
+                            None => v.blocked_hosts.push((host, 1)),
+                        }
+                        if !reported.contains(&(program, view)) {
+                            reported.push((program, view));
+                        }
+                    }
                     blocked_on.push(protection::host_of(&v.web.uri()));
                     if v.blocked_urls.len() < protection::MAX_COLLAPSE && !uri.is_empty() {
                         v.blocked_urls.push(uri.clone());
@@ -2969,8 +2997,16 @@ impl Service {
                 out.push((program, WebEvent::Blocked { view, count: v.blocked }));
             }
         }
+        for (program, view) in reported {
+            if let Some(v) = self.views.values().find(|v| v.program == program && v.number == view) {
+                // Those most blocked first.
+                let mut blocked = v.blocked_hosts.clone();
+                blocked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                out.push((program, WebEvent::PageReport { view, blocked, left_out: v.left_out.clone() }));
+            }
+        }
         if looked {
-            self.look_waits();
+            out.extend(self.look_waits());
         }
         for (program, e) in out {
             self.send(program, &e);

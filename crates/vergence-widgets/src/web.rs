@@ -116,6 +116,14 @@ pub struct Facts {
     pub page_color: Option<PageColor>,
     /// The link under the pointer (empty: none).
     pub hovered: String,
+    /// The host the page is held up by, its document not yet parsed
+    /// (empty: it waits for none).
+    pub waiting: String,
+    /// What was kept from this page so far, by host: the loads Protection
+    /// blocked, with how many (most first), and the hosts left out because
+    /// they were not answering.
+    pub blocked_hosts: Vec<(String, u32)>,
+    pub left_out: Vec<String>,
     /// The site the page is on (`example.com`; empty: none, a blank page),
     /// and whether Protection blocks on it now.
     pub site: String,
@@ -1096,6 +1104,11 @@ impl WebView {
                 WebEvent::Playing { audio, muted, .. } => (f.playing, f.muted) = (*audio, *muted),
                 WebEvent::Media { video, sound, .. } => (f.video, f.sound) = (*video, *sound),
                 WebEvent::Blocked { count, .. } => f.blocked = *count,
+                WebEvent::Waiting { host, .. } => f.waiting = host.clone(),
+                WebEvent::PageReport { blocked, left_out, .. } => {
+                    f.blocked_hosts = blocked.clone();
+                    f.left_out = left_out.clone();
+                }
                 WebEvent::Watches { watches } => f.watches = Some(watches.clone()),
                 WebEvent::Trails { query, trails, closed } => {
                     if query.is_empty() {

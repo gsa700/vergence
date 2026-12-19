@@ -5,7 +5,9 @@
 # what the page waits for, tries the host itself, finds it not answering
 # (named so here, VERGENCE_WEB_SILENT_HOSTS: on this machine every host
 # answers), has the page processes refuse it, and loads the page again: the
-# page shows, its title read, within seconds and not minutes.
+# page shows, its title read, within seconds and not minutes. Navigate says
+# what the page waits for while it does, and the shield's panel what was
+# left out.
 scenario() {
     site=$OUT/site
     rm -rf "$site"; mkdir -p "$site"
@@ -43,12 +45,24 @@ PY
     check "$(yes_if "not titled")" "held up by the host that says nothing: the page's title is not read yet"
     wait_for 6 said 'waits for 127.0.0.2'
     check "$(yes_if "said 'waits for 127.0.0.2'")" "the service knows which host the page waits for"
+    shows() { vctl tree "$(app_index vergence-browser)" | grep -q "$1"; }
+    wait_for 3 shows 'label "Waiting for 127.0.0.2…"'
+    check "$(yes_if "shows 'label \"Waiting for 127.0.0.2…\"'")" "and Navigate says so, at the page's foot"
+    shot MEM-1 waiting > /dev/null
     wait_for 15 titled
     check "$(yes_if "titled")" "the page went on without it, in seconds"
     check "$(yes_if "said '127.0.0.2 is not answering' && said 'loaded again without 127.0.0.2'")" "the host tried, found not answering, the page loaded again"
     check "$(yes_if "said 'left out http://127.0.0.2:$hang/consent.js'")" "its request refused by the page process on the second load"
     n=$(grep -a -c 'loaded again without' "$log")
     check "$(yes_if "[ '$n' = 1 ]")" "loaded again once ($n)"
+    check "$(yes_if "not shows 'Waiting for'")" "nothing is said to be waited for any more"
+    # The shield's panel says what was left out of the page.
+    w=$(app_index vergence-browser)
+    vctl act "$w" "$(vctl tree "$w" | grep -E 'button "Protection"' | grep -oE '#[0-9]+' | head -1 | tr -d '#')" press > /dev/null
+    wait_for 5 shows 'label "Not answering"'
+    check "$(yes_if "shows 'label \"Not answering\"' && shows 'label \"127.0.0.2\"'")" "the shield's panel lists the host left out as not answering"
+    sleep 0.4
+    shot MEM-1 panel > /dev/null
     shot MEM-1 end > /dev/null
     pid=$(vctl windows | grep '"vergence-browser"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/')
     case "$pid" in *[!0-9]* | '') ;; *) kill "$pid" 2>/dev/null ;; esac

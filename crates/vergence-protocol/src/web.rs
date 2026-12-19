@@ -106,7 +106,7 @@ use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 pub const SELECTED_MAX: usize = 1000;
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 26;
+pub const VERSION: u32 = 27;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -1011,6 +1011,15 @@ pub enum WebEvent {
     /// text as it would be compared; or why there is nothing to watch there
     /// (`error`).
     AreaFound { view: u32, x: f64, y: f64, width: f64, height: f64, part: String, error: String },
+    /// The host the view's page is held up by (version 27): its document
+    /// is not parsed yet and something it asked of that host has not come
+    /// for some seconds. Empty: it waits no more.
+    Waiting { view: u32, host: String },
+    /// What was kept from the view's page so far (version 27), by host:
+    /// the loads Protection blocked, with how many (most first, at most
+    /// [`MAX_PAGE_HOSTS`]), and the hosts left out because they were not
+    /// answering. Both empty when a new page starts.
+    PageReport { view: u32, blocked: Vec<(String, u32)>, left_out: Vec<String> },
     /// Every watch, most recently changed first (version 11): as asked, and
     /// to every program whenever a check finds a change.
     Watches { watches: Vec<WatchInfo> },
@@ -1118,6 +1127,8 @@ impl WebEvent {
             WebEvent::Painted { .. } => 23,
             WebEvent::Pinch { .. } => 24,
             WebEvent::Media { .. } => 25,
+            WebEvent::AreaFound { .. } => 26,
+            WebEvent::Waiting { .. } | WebEvent::PageReport { .. } => 27,
             _ => OLDEST,
         }
     }
@@ -1163,6 +1174,8 @@ pub fn let_go(used: u64, budget: u64, short: bool, pages: u32, mine: u32) -> u32
 
 /// The most sites a [`WebEvent::BlockedReport`] names.
 pub const MAX_REPORT_SITES: usize = 50;
+/// The most hosts of each kind in a [`WebEvent::PageReport`].
+pub const MAX_PAGE_HOSTS: usize = 50;
 
 mod op {
     pub const HELLO: u16 = 1;
@@ -1285,6 +1298,8 @@ mod op {
     pub const PINCH: u16 = 150;
     pub const MEDIA: u16 = 151;
     pub const AREA_FOUND: u16 = 152;
+    pub const WAITING: u16 = 153;
+    pub const PAGE_REPORT: u16 = 154;
 }
 
 impl WebRequest {
@@ -1834,6 +1849,23 @@ impl WebEvent {
                 e.u32(*view).f64(*x).f64(*y).f64(*width).f64(*height).str(part).str(error);
                 e
             }
+            WebEvent::Waiting { view, host } => {
+                let mut e = Encoder::frame(op::WAITING);
+                e.u32(*view).str(host);
+                e
+            }
+            WebEvent::PageReport { view, blocked, left_out } => {
+                let mut e = Encoder::frame(op::PAGE_REPORT);
+                e.u32(*view).count(blocked.len().min(MAX_PAGE_HOSTS));
+                for (host, count) in blocked.iter().take(MAX_PAGE_HOSTS) {
+                    e.str(host).u32(*count);
+                }
+                e.count(left_out.len().min(MAX_PAGE_HOSTS));
+                for host in left_out.iter().take(MAX_PAGE_HOSTS) {
+                    e.str(host);
+                }
+                e
+            }
             WebEvent::MayUnload { view, ok } => {
                 let mut e = Encoder::frame(op::MAY_UNLOAD_ANSWER);
                 e.u32(*view).bool(*ok);
@@ -2248,6 +2280,27 @@ impl WebEvent {
                 part: d.str()?,
                 error: d.str()?,
             },
+            op::WAITING => WebEvent::Waiting { view: d.u32()?, host: d.str()? },
+            op::PAGE_REPORT => {
+                let view = d.u32()?;
+                let n = d.count(8)?;
+                if n > MAX_PAGE_HOSTS {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut blocked = Vec::with_capacity(n);
+                for _ in 0..n {
+                    blocked.push((d.str()?, d.u32()?));
+                }
+                let n = d.count(4)?;
+                if n > MAX_PAGE_HOSTS {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut left_out = Vec::with_capacity(n);
+                for _ in 0..n {
+                    left_out.push(d.str()?);
+                }
+                WebEvent::PageReport { view, blocked, left_out }
+            }
             op::MAY_UNLOAD_ANSWER => WebEvent::MayUnload { view: d.u32()?, ok: d.bool()? },
             op::NO_HISTORY => WebEvent::NoHistory { view: d.u32()?, back: d.bool()? },
             op::BOOKMARKS => {
@@ -2383,6 +2436,8 @@ impl WebEvent {
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Watching { view, .. }
             | WebEvent::AreaFound { view, .. }
+            | WebEvent::Waiting { view, .. }
+            | WebEvent::PageReport { view, .. }
             | WebEvent::MayUnload { view, .. }
             | WebEvent::NoHistory { view, .. }
             | WebEvent::CertificateError { view, .. }
@@ -2889,6 +2944,14 @@ mod tests {
                 part: String::new(),
                 error: "that area is inside a frame".into(),
             },
+            WebEvent::Waiting { view: 1, host: "cdn.consent.example".into() },
+            WebEvent::Waiting { view: 1, host: String::new() },
+            WebEvent::PageReport {
+                view: 1,
+                blocked: vec![("ads.example.net".into(), 12), ("tracker.example.org".into(), 1)],
+                left_out: vec!["cdn.consent.example".into()],
+            },
+            WebEvent::PageReport { view: 1, blocked: Vec::new(), left_out: Vec::new() },
             WebEvent::MayUnload { view: 1, ok: true },
             WebEvent::NoHistory { view: 1, back: true },
             WebEvent::Painted { view: 1 },
