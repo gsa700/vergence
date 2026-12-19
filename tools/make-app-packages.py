@@ -34,9 +34,9 @@ CORE_MIN = "0.5.1pre8"
 
 # An app that needs a newer core than CORE_MIN for something beside the bus.
 CORE_NEEDS = {
-    # Navigate 0.6.10: the web service's protocol 27 (what a page waits
-    # for, what was kept from it, and from when on history was cleared).
-    "vergence-browser": "0.6.1pre29",
+    # Navigate 0.6.11: the web service's protocol 28 (the downloads' list,
+    # one for the session, and what is asked of it).
+    "vergence-browser": "0.6.1pre30",
     # Edit 0.9.0: Open Recent keeps a history, and its off switch is the
     # core's (Settings > Privacy).
     "vergence-edit": "0.6.1pre23",
@@ -79,20 +79,20 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.6.1pre29: Navigate alone has a new version of its own; the
+    # Core 0.6.1pre30: Navigate alone has a new version of its own; the
     # others are rebuilt from the same commit as the core (the toolkit's
-    # web view changed under them).
-    "vergence-term": 2,
-    "vergence-edit": 3,
-    "vergence-calc": 3,
-    "vergence-closeup": 2,
-    "vergence-reader": 2,
-    "vergence-disks": 3,
-    "vergence-hw": 2,
-    "vergence-albumwall": 2,
-    "vergence-player": 2,
-    "vergence-marginal": 3,
-    "vergence-remote-viewer": 11,
+    # web view ends its connection when it is let go of).
+    "vergence-term": 3,
+    "vergence-edit": 4,
+    "vergence-calc": 4,
+    "vergence-closeup": 3,
+    "vergence-reader": 3,
+    "vergence-disks": 4,
+    "vergence-hw": 3,
+    "vergence-albumwall": 3,
+    "vergence-player": 3,
+    "vergence-marginal": 4,
+    "vergence-remote-viewer": 12,
 }
 
 
