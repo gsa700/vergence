@@ -147,6 +147,10 @@ struct View {
     theme_told: bool,
     /// Parts of a saved state given back so far (RestoreState).
     restoring: Vec<u8>,
+    /// Its page was given back with its history (a tab of the last sitting,
+    /// or one let go of to save memory): the page it comes to is not a
+    /// visit, and goes on with the trail it was left on.
+    given_back: bool,
     /// The frame it shows now (its host keeps it), for the page's color.
     shown: Rc<RefCell<vergence_web::host::Shown>>,
     /// The host of the page it shows (for forgetting a site's data once its
@@ -238,6 +242,9 @@ struct Service {
     /// Hosts found not answering (waiting.rs): refused by the page
     /// processes until they are tried again.
     silent: vergence_web::waiting::Silent,
+    /// When this sitting began (the service's start, seconds since 1970): a
+    /// trail not changed since is of an earlier one (trails.rs pick_up).
+    sitting: u64,
     /// Hosts being tried now; a look at what pages wait for is set; the
     /// list's next host is due to be tried again at a time set.
     probing: Vec<String>,
@@ -560,6 +567,7 @@ impl Service {
                     site_color: true,
                     theme_told: false,
                     restoring: Vec::new(),
+                    given_back: false,
                     shown,
                     host: String::new(),
                     trails: policy.trails,
@@ -826,7 +834,7 @@ impl Service {
                     self.guard.settings.history_days = days;
                     self.save_settings();
                     if self.forget_old_history() {
-                        self.history_cleared();
+                        self.history_cleared(None);
                     }
                 }
                 return true;
@@ -837,7 +845,7 @@ impl Service {
                     self.save_trails(true);
                 }
                 // Told whether or not there was any: the program shows it gone.
-                self.history_cleared();
+                self.history_cleared(Some(since));
                 return true;
             }
             WebRequest::Trails { query } => {
@@ -1159,6 +1167,7 @@ impl Service {
                 }
                 if !more {
                     let state = std::mem::take(&mut v.restoring);
+                    v.given_back = true;
                     if !v.web.restore(&state) && !fallback.is_empty() {
                         v.web.load(&fallback);
                     }
@@ -1533,10 +1542,16 @@ impl Service {
 
     /// Every program told history went (its lists of history and trails
     /// are asked for again).
-    fn history_cleared(&mut self) {
+    /// `since`: cleared by the person from then on (0: all of it), so what
+    /// a program keeps of its own of those pages goes too; None: pages gone
+    /// by their age alone.
+    fn history_cleared(&mut self, since: Option<u64>) {
         let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
         for p in programs {
             self.send(p, &WebEvent::HistoryCleared);
+            if let Some(since) = since {
+                self.send(p, &WebEvent::ClearedSince { since });
+            }
         }
     }
 
@@ -1833,11 +1848,26 @@ impl Service {
     /// View `window` reached `uri`: on its trail if a link of the trail's
     /// led there, else on a new one.
     fn reached(&mut self, window: u32, uri: &str) {
+        // The trails other views are on: a tab given back takes none of those.
+        let taken: Vec<u64> = self.views.iter().filter(|(w, _)| **w != window).filter_map(|(_, v)| v.trail).collect();
         let Some(v) = self.views.get_mut(&window) else { return };
         if !v.trails || !trails::kept(uri) {
             return;
         }
         let now = now_secs();
+        // Given back with its history: no page is reached by that. It goes
+        // on with the trail it was left on, whose pages keep their times;
+        // the links followed from here join it.
+        if std::mem::take(&mut v.given_back)
+            && let Some(t) = self.trails.left_at(uri, &taken)
+        {
+            self.trails.pick_up(t, now, self.sitting);
+            v.trail = Some(t);
+            v.asked = false;
+            v.reached = now;
+            self.trails_changed = true;
+            return;
+        }
         let title = v.web.title().unwrap_or_default();
         let go_on =
             v.trail.filter(|t| self.trails.open(*t) && !v.asked && now.saturating_sub(v.reached) < trails::PAUSE);
@@ -2765,6 +2795,18 @@ impl Service {
                 Change::LoadEnded(_) => {
                     v.waits.load_ended();
                     looked = true;
+                    // Its history as it stands now, for its program to keep
+                    // with its tabs (given back at the next start). Only a
+                    // view whose pages are kept as history: where they are
+                    // not, there is nothing to come back to.
+                    if v.trails {
+                        let state = v.web.saved_state();
+                        if state.len() <= web::MAX_STATE {
+                            out.extend(web::state_parts(&state).into_iter().map(|(part, more)| {
+                                (program, WebEvent::SavedState { view, part: part.to_vec(), more })
+                            }));
+                        }
+                    }
                 }
                 Change::LeftOut(_, uri) => {
                     if let Some((host, _)) = vergence_web::waiting::host_port(&uri)
@@ -3443,6 +3485,7 @@ fn main() {
         pressed_at: (0, Instant::now()),
         leaving: Vec::new(),
         silent: Default::default(),
+        sitting: now_secs(),
         probing: Vec::new(),
         look_due: false,
         expiry_due: false,

@@ -1046,6 +1046,10 @@ pub enum WebEvent {
     /// History was cleared (version 16), told to every program: lists of it,
     /// and of trails, are asked for again.
     HistoryCleared,
+    /// From when on history was cleared (version 27; 0: all of it), told
+    /// with HistoryCleared: what a program keeps of its own of the pages
+    /// gone (its tabs' histories for the next start) goes with them.
+    ClearedSince { since: u64 },
     /// The view's page at `uri` was refused for its certificate (version
     /// 17): what is wrong with it (GTlsCertificateFlags: 1 no authority
     /// vouches for it, 2 another site's, 4 not yet good, 8 run out, 16 taken
@@ -1128,7 +1132,7 @@ impl WebEvent {
             WebEvent::Pinch { .. } => 24,
             WebEvent::Media { .. } => 25,
             WebEvent::AreaFound { .. } => 26,
-            WebEvent::Waiting { .. } | WebEvent::PageReport { .. } => 27,
+            WebEvent::Waiting { .. } | WebEvent::PageReport { .. } | WebEvent::ClearedSince { .. } => 27,
             _ => OLDEST,
         }
     }
@@ -1300,6 +1304,7 @@ mod op {
     pub const AREA_FOUND: u16 = 152;
     pub const WAITING: u16 = 153;
     pub const PAGE_REPORT: u16 = 154;
+    pub const CLEARED_SINCE: u16 = 155;
 }
 
 impl WebRequest {
@@ -1904,6 +1909,11 @@ impl WebEvent {
                 e
             }
             WebEvent::HistoryCleared => Encoder::frame(op::HISTORY_CLEARED),
+            WebEvent::ClearedSince { since } => {
+                let mut e = Encoder::frame(op::CLEARED_SINCE);
+                e.u64(*since);
+                e
+            }
             WebEvent::PageColor { view, hue, saturation, highlight, theme } => {
                 let mut e = Encoder::frame(op::PAGE_COLOR);
                 e.u32(*view).f64(*hue).f64(*saturation).f64(*highlight).bool(*theme);
@@ -2330,6 +2340,7 @@ impl WebEvent {
                 WebEvent::Visits { query, from, visits, more, days }
             }
             op::HISTORY_CLEARED => WebEvent::HistoryCleared,
+            op::CLEARED_SINCE => WebEvent::ClearedSince { since: d.u64()? },
             op::PAGE_COLOR => WebEvent::PageColor {
                 view: d.u32()?,
                 hue: d.f64()?,
@@ -2432,6 +2443,7 @@ impl WebEvent {
             | WebEvent::Imported { .. }
             | WebEvent::Visits { .. }
             | WebEvent::HistoryCleared
+            | WebEvent::ClearedSince { .. }
             | WebEvent::Memory { .. }
             | WebEvent::MyFilters { .. } => None,
             WebEvent::Watching { view, .. }
@@ -2993,6 +3005,8 @@ mod tests {
                 days: 365,
             },
             WebEvent::HistoryCleared,
+            WebEvent::ClearedSince { since: 0 },
+            WebEvent::ClearedSince { since: 1_797_700_000 },
             WebEvent::KeysIn { view: 1 },
             WebEvent::Pinch { view: 1, x: 300.5, y: 200.0, scale: 1.25, phase: crate::window::GesturePhase::Update },
             WebEvent::Media { view: 1, video: true, sound: true },

@@ -119,6 +119,24 @@ pub fn session_text(tabs: &[String], front: usize) -> String {
     t
 }
 
+/// A tab's kept history as its file holds it: the address it is for, a line
+/// break, then the history's bytes. The files are named by the tabs' places
+/// alone, so the address says whose it is: one left by another session, or
+/// beside a session file written anew, is not given to another page.
+pub fn state_file(uri: &str, state: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(uri.len() + 1 + state.len());
+    out.extend_from_slice(uri.as_bytes());
+    out.push(b'\n');
+    out.extend_from_slice(state);
+    out
+}
+
+/// The history in a kept file, if it is the one for `uri` and holds any.
+pub fn kept_state<'a>(file: &'a [u8], uri: &str) -> Option<&'a [u8]> {
+    let at = file.iter().position(|b| *b == b'\n')?;
+    (&file[..at] == uri.as_bytes() && at + 1 < file.len()).then(|| &file[at + 1..])
+}
+
 /// The tabs a session file kept, and which was in front (within them).
 pub fn parse_session(text: &str) -> (Vec<String>, usize) {
     let mut lines = text.lines();
@@ -769,6 +787,12 @@ mod tests {
         assert_eq!(parse_session(&t), (tabs, 1));
         assert_eq!(parse_session("front 9\nhttps://a.example/\n"), (vec!["https://a.example/".to_string()], 0));
         assert_eq!(parse_session(""), (vec![], 0));
+        // A tab's kept history: only for the address it was kept with.
+        let f = state_file("https://a.example/x", b"\x00history\nbytes");
+        assert_eq!(kept_state(&f, "https://a.example/x"), Some(&b"\x00history\nbytes"[..]));
+        assert_eq!(kept_state(&f, "https://b.example/"), None, "another page's");
+        assert_eq!(kept_state(&state_file("https://a.example/x", b""), "https://a.example/x"), None, "none kept");
+        assert_eq!(kept_state(b"no line break", "no line break"), None);
     }
 
     #[test]

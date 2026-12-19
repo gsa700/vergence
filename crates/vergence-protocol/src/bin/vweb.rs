@@ -423,6 +423,7 @@ fn main() {
                         l
                     }
                     WebEvent::HistoryCleared => "historycleared".into(),
+                    WebEvent::ClearedSince { since } => format!("clearedsince {since}"),
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
                         say("closed");

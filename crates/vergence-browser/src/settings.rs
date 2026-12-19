@@ -814,6 +814,14 @@ impl Settings {
                     "Trails and history are one record: the pages cleared go from the start page's trails too. \
                      This can't be undone.",
                 ));
+                // What else goes, said before the yes: clear means clear.
+                lines.push(note(if range + 1 == CLEAR_RANGES.len() {
+                    "Clearing everything also closes the tabs open now: their Back and Forward are history too. \
+                     Navigate is left with one new tab."
+                } else {
+                    "The tabs open now stay, and keep their Back and Forward until they are closed. To clear \
+                     those too, choose Everything."
+                }));
                 lines.push(
                     row(vec![
                         space().width(Length::FILL),
