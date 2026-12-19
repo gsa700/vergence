@@ -2014,9 +2014,10 @@ impl<M: Clone> Ui<M> {
                 edited = from != to;
             }
             sym::RETURN | sym::KP_ENTER => {
-                if let Some(m) = submit {
-                    r.messages.push(m);
-                }
+                // A field with nothing to submit leaves Enter to the window
+                // (a dialog's button that takes it).
+                let Some(m) = submit else { return false };
+                r.messages.push(m);
                 moved = false;
             }
             _ if command && !m.alt => match letter {
@@ -3084,7 +3085,8 @@ impl<M: Clone> Ui<M> {
                     r.used = true;
                     return;
                 }
-                What::Choice { .. } if press || key == sym::DOWN && plain => {
+                // Up opens the list as Down does.
+                What::Choice { .. } if press || (key == sym::DOWN || key == sym::UP) && plain => {
                     self.activate(id, r);
                     r.used = true;
                     return;

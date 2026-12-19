@@ -40,6 +40,8 @@ pub(crate) mod cmd {
     pub const INFO: u32 = 29;
     pub const TOOL_TEXT: u32 = 30;
     pub const TOOL_HAND: u32 = 31;
+    pub const NEXT_TAB: u32 = 32;
+    pub const PREVIOUS_TAB: u32 = 33;
     pub const SETTINGS: u32 = 40;
     pub const ABOUT: u32 = 41;
 }
@@ -224,6 +226,17 @@ impl Viewer {
                 window.open_window(vergence_widgets::window(w));
             }
             cmd::OPEN => self.open_dialog(window),
+            // Round the documents open in this window, as every app's tabs.
+            cmd::NEXT_TAB | cmd::PREVIOUS_TAB => {
+                let n = self.tabs.len();
+                if let Some(i) = self.tabs.iter().position(|t| t.id == self.front)
+                    && n > 1
+                {
+                    let to = if id == cmd::NEXT_TAB { (i + 1) % n } else { (i + n - 1) % n };
+                    self.front = self.tabs[to].id;
+                    self.tab_changed();
+                }
+            }
             cmd::CLOSE_TAB => {
                 let id = self.front_tab().map(|t| t.id);
                 match id {
@@ -269,6 +282,12 @@ impl Viewer {
             // window once there is none.
             C::role(cmd::CLOSE_TAB, if self.front_tab().is_some() { Role::CloseTab } else { Role::CloseWindow }),
         ];
+        if self.tabs.len() > 1 {
+            list.extend([
+                C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab) },
+                C { keys: "Ctrl+Page Up, Ctrl+Shift+Tab".into(), ..C::role(cmd::PREVIOUS_TAB, Role::PreviousTab) },
+            ]);
+        }
         if let Some(Content::Pdf(d)) = self.front_tab().map(|t| &t.content) {
             list.extend([
                 C::role(cmd::ZOOM_IN, Role::ZoomIn).featured(),

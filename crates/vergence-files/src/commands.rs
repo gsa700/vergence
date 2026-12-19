@@ -57,6 +57,7 @@ pub(crate) mod cmd {
     pub const SORT_SIZE: u32 = 59;
     pub const SORT_CHANGED: u32 = 60;
     pub const PATH: u32 = 61;
+    pub const FIND: u32 = 62;
     pub const SORT_KIND: u32 = 61;
     pub const ROWS_SMALL: u32 = 62;
     pub const ROWS_MEDIUM: u32 = 63;
@@ -171,6 +172,8 @@ impl Viewer {
                 self.path_edit =
                     Some(self.front_tab().and_then(|t| t.dir()).map(|d| d.display().to_string()).unwrap_or_default());
             }
+            // The keyboard to the search field (in the Trash too).
+            cmd::FIND => self.find_wanted = true,
             cmd::LIST => {
                 self.view = ViewKind::List;
                 self.write_key("view", None);
@@ -580,6 +583,7 @@ impl Viewer {
                     C::own(cmd::EMPTY_TRASH, "File", "Empty Trash…", "").featured(),
                     C::own(cmd::INFO, "File", "Properties", "Ctrl+I"),
                     C::role(cmd::SELECT_ALL, Role::SelectAll),
+                    C::role(cmd::FIND, Role::Find),
                     C::own(cmd::ROWS_SMALL, "View", "Small rows", "").checked(self.list_look().rows == RowSize::Small),
                     C::own(cmd::ROWS_MEDIUM, "View", "Medium rows", "")
                         .checked(self.list_look().rows == RowSize::Medium),
@@ -603,6 +607,7 @@ impl Viewer {
                 C::own(cmd::OPEN, "File", "Open", "Enter, Alt+Down, Ctrl+Down").featured(),
                 C::own(cmd::PREVIEW, "File", "Preview", "Space").checked(self.peek_open()),
                 C::role(cmd::SELECT_ALL, Role::SelectAll),
+                C::role(cmd::FIND, Role::Find),
                 C::role(cmd::UNDO, Role::Undo),
                 C::role(cmd::CUT, Role::Cut),
                 C::role(cmd::COPY, Role::Copy),

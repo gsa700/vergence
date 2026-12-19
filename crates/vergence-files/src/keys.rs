@@ -151,6 +151,12 @@ impl Viewer {
         if m.ctrl || m.alt || m.logo {
             return None;
         }
+        // In the search field the keys that edit its text are the field's:
+        // Space types, Backspace and Delete rub out, Left and Right move in
+        // it. Up, Down and Enter still work the list under it.
+        if self.searching && matches!(*sym, SPACE | BACKSPACE | DELETE | LEFT | RIGHT) {
+            return None;
+        }
         match *sym {
             ESCAPE if self.ask.is_some() => self.ask = None,
             DELETE if m.shift && !typing => self.run(cmd::DELETE, window),
