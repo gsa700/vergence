@@ -538,6 +538,39 @@ impl Server {
         }
     }
 
+    /// A key while the menu is open: Down and Up move the line that is lit
+    /// (round the ends, past the separators), Home and End go to the first
+    /// and the last, Enter or Space does the lit one. The line is the one
+    /// the pointer lights: whichever moved last.
+    pub fn menu_key(&mut self, sym: u32) {
+        use xkbcommon::xkb::keysyms as k;
+        let Some(m) = self.menu.as_mut() else { return };
+        let lines: Vec<usize> = (0..m.entries.len()).filter(|i| m.entries[*i] != Entry::Separator).collect();
+        if lines.is_empty() {
+            return;
+        }
+        let n = lines.len();
+        let at = m.hover.and_then(|h| lines.iter().position(|l| *l == h));
+        let to = match sym {
+            k::KEY_Down | k::KEY_KP_Down => at.map_or(0, |i| (i + 1) % n),
+            k::KEY_Up | k::KEY_KP_Up => at.map_or(n - 1, |i| (i + n - 1) % n),
+            k::KEY_Home | k::KEY_KP_Home => 0,
+            k::KEY_End | k::KEY_KP_End => n - 1,
+            k::KEY_Return | k::KEY_KP_Enter | k::KEY_space => {
+                if let Some(h) = m.hover {
+                    let e = m.entries[h].clone();
+                    self.menu = None;
+                    self.menu_run(&e);
+                    self.redraw_all();
+                }
+                return;
+            }
+            _ => return,
+        };
+        m.hover = Some(lines[to]);
+        self.redraw_all();
+    }
+
     /// A press while the menu is open: run the entry under it, or just close.
     pub fn menu_press(&mut self, pos: Point<f64, Logical>) {
         let Some(m) = self.menu.take() else { return };

@@ -157,6 +157,9 @@ pub enum KeyOut {
     Vt(u8),
     /// Close the menu.
     CloseMenu,
+    /// The open menu's (a right-click menu, a window list): the server gives
+    /// it the key's symbol.
+    MenuKey,
     /// Open or close the apps popup.
     Apps,
     /// The popup's: the server gives it the key's symbol and character.
@@ -422,6 +425,12 @@ impl Seat {
                 Key::Vt(n) if (1..=12).contains(&n) => return KeyOut::Vt(n),
                 _ => {}
             }
+        }
+        // An open menu has the other keys (the arrows, Enter, Home and End):
+        // none goes to the window behind it, which would be typed into
+        // unseen. The volume, the brightness and the rest above still work.
+        if self.menu == Some(Menu::Menu) {
+            return if pressed && !is_super { KeyOut::MenuKey } else { KeyOut::Swallow };
         }
         if self.keyboard.switching.is_some() {
             return self.switching_key(key, pressed, mods);
@@ -814,11 +823,16 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes_a_menu_and_other_keys_still_reach_the_window() {
+    fn a_menu_has_the_keys_and_escape_closes_it() {
         let mut seat = Seat::new();
         seat.focus(Some(W2));
         seat.menu_opened(Menu::Menu);
-        assert_eq!(seat.key(Key::Other, true, none()), KeyOut::Forward(Some(W2)));
+        // Not to the window behind it: the menu's, and the release swallowed.
+        assert_eq!(seat.key(Key::Other, true, none()), KeyOut::MenuKey);
+        assert_eq!(seat.key(Key::Other, false, none()), KeyOut::Swallow);
+        assert_eq!(seat.key(Key::Down, true, none()), KeyOut::MenuKey);
+        // The volume keys still work with a menu open.
+        assert_eq!(seat.key(Key::VolumeUp, true, none()), KeyOut::Volume(5));
         assert_eq!(seat.key(Key::Escape, true, none()), KeyOut::CloseMenu);
         assert_eq!(seat.menu(), None);
         assert_eq!(seat.key(Key::Escape, true, none()), KeyOut::Forward(Some(W2)));
