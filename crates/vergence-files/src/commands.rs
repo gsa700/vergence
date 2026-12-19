@@ -584,7 +584,7 @@ impl Viewer {
                     C::own(cmd::ROWS_MEDIUM, "View", "Medium rows", "")
                         .checked(self.list_look().rows == RowSize::Medium),
                     C::own(cmd::ROWS_LARGE, "View", "Large rows", "").checked(self.list_look().rows == RowSize::Large),
-                    C::own(cmd::RELOAD, "View", "Read again", "Ctrl+R"),
+                    C::own(cmd::RELOAD, "View", "Read again", "Ctrl+R, F5"),
                     C::role(cmd::SETTINGS, Role::Settings),
                     C::role(cmd::ABOUT, Role::About).labeled("About Vergence"),
                 ],
@@ -626,7 +626,7 @@ impl Viewer {
                 C::own(cmd::GROUP_DATE, "View", "Group by date", "").checked(self.list_look().group == GroupBy::Date),
                 C::own(cmd::GROUP_SIZE, "View", "Group by size", "").checked(self.list_look().group == GroupBy::Size),
                 C::own(cmd::GROUP_NONE, "View", "No groups", "").checked(self.list_look().group == GroupBy::None),
-                C::own(cmd::RELOAD, "View", "Read again", "Ctrl+R"),
+                C::own(cmd::RELOAD, "View", "Read again", "Ctrl+R, F5"),
                 C::own(cmd::BACK, "Go", "Back", "Alt+Left"),
                 C::own(cmd::FORWARD, "Go", "Forward", "Alt+Right"),
                 C::own(cmd::UP, "Go", "Up", "Alt+Up"),

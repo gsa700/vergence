@@ -175,6 +175,12 @@ impl Server {
                     self.app_menu_toggle(&w, true);
                 }
             }
+            // Alt+F4: asked to close as its close button asks (unsaved work is asked about).
+            KeyOut::CloseWindow(id) => {
+                if let Some(w) = self.input.window(id) {
+                    self.close_window(&w);
+                }
+            }
             KeyOut::Volume(step) => self.volume_key(step),
             KeyOut::Brightness(step) => self.brightness_key(step),
             KeyOut::Media(m) => self.media_key(m),

@@ -148,6 +148,7 @@ pub fn seat_key(sym: u32, code: u32) -> vergence_seat::keyboard::Key {
         k::KEY_8 | k::KEY_asterisk | k::KEY_KP_Multiply => Key::Eight,
         k::KEY_Delete | k::KEY_KP_Delete => Key::Delete,
         k::KEY_XF86PowerOff => Key::Power,
+        k::KEY_F4 => Key::F4,
         s if (k::KEY_XF86Switch_VT_1..k::KEY_XF86Switch_VT_1 + 12).contains(&s) => {
             Key::Vt((s - k::KEY_XF86Switch_VT_1 + 1) as u8)
         }

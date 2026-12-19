@@ -82,6 +82,8 @@ pub enum Key {
     Delete,
     /// The power key (XF86PowerOff): the session dialog too.
     Power,
+    /// F4 (Alt+F4: close the window with the keyboard).
+    F4,
     Other,
 }
 
@@ -163,6 +165,8 @@ pub enum KeyOut {
     AppMenu,
     /// Alt+Space: open the app menu of the window with the keyboard.
     OpenAppMenu(WinId),
+    /// Alt+F4: close the window with the keyboard, as its close button does.
+    CloseWindow(WinId),
     /// The default output's volume: +5, -5, or 0 to mute or unmute.
     Volume(i8),
     /// The screens' brightness, in percent: 5 a press, 1 with Shift
@@ -445,6 +449,17 @@ impl Seat {
             && let Some(w) = self.keyboard.focus
         {
             return KeyOut::OpenAppMenu(w);
+        }
+        // Alt+F4: the window's close button by key, as Windows and GNOME have it.
+        if pressed
+            && key == Key::F4
+            && mods.alt
+            && !mods.ctrl
+            && !mods.logo
+            && !mods.shift
+            && let Some(w) = self.keyboard.focus
+        {
+            return KeyOut::CloseWindow(w);
         }
         if pressed && mods.alt && !mods.ctrl && !mods.logo {
             let app = match key {
@@ -766,6 +781,19 @@ mod tests {
         assert_eq!(seat.key(Key::Escape, true, m), KeyOut::ForceQuit);
         assert_eq!(seat.menu(), None);
         assert_eq!(seat.key(Key::Escape, true, Mods { ctrl: true, ..none() }), KeyOut::Forward(Some(W1)));
+    }
+
+    #[test]
+    fn alt_f4_closes_the_window_with_the_keyboard() {
+        let mut seat = Seat::new();
+        assert_eq!(seat.key(Key::F4, true, alt()), KeyOut::Forward(None), "no window: nothing to close");
+        seat.focus(Some(W1));
+        assert_eq!(seat.key(Key::F4, true, none()), KeyOut::Forward(Some(W1)), "F4 alone is the window's");
+        assert_eq!(seat.key(Key::F4, true, alt()), KeyOut::CloseWindow(W1));
+        assert_eq!(seat.key(Key::F4, true, Mods { ctrl: true, alt: true, ..none() }), KeyOut::Forward(Some(W1)));
+        // A window that has every key keeps this one too: it is the far machine's.
+        seat.capture_keys(W1, true);
+        assert_eq!(seat.key(Key::F4, true, alt()), KeyOut::Forward(Some(W1)));
     }
 
     #[test]
