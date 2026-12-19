@@ -5,8 +5,8 @@
 //! F1 opens it, and Keyboard Shortcuts in the app menu's Help.
 
 use crate::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Window, button, column, label, panel, row,
-    scroll, space,
+    Align, ButtonLook, Element, Length, Padding, Program, Theme, Window, button, column, label, panel, row, scroll,
+    space,
 };
 use vergence_protocol::commands::{Command, MENUS, Role, keys_for};
 
@@ -120,14 +120,6 @@ impl Program for Shortcuts {
 
     fn update(&mut self, _: Close, window: &mut Window) {
         window.close();
-    }
-
-    /// Escape closes it, as it lets go of anything under way.
-    fn input(&mut self, input: &Input, window: &mut Window) -> bool {
-        if let Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, .. } = input {
-            window.close();
-        }
-        false
     }
 
     fn style(&self) -> vergence_ui::Style {

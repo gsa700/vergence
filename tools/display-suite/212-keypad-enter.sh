@@ -8,7 +8,8 @@ scenario() {
     win() { vctl windows | grep '"vergence-files"' | head -1 | cut -d' ' -f1; }
     shows() { vctl tree "$(win)" | grep -qF "\"$1\""; }
     path_field() { vctl tree "$(win)" | grep -F 'field "Path"' | grep -q focused; }
-    set_to() { vctl tree "$(win)" | grep -F 'field "Path"' | grep -qF "$1"; }
+    # The whole of it: the folder to go back to is the start of the one shown.
+    set_to() { vctl tree "$(win)" | grep -F 'field "Path"' | grep -qF "= \"$1\""; }
     go() { # go <path> <key>: Ctrl+L, the path set as typed, then the key
         vctl key ctrl+l >/dev/null
         # The field itself, there and with the keyboard: a set before it is

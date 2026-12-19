@@ -75,6 +75,24 @@ pub mod sym {
     pub const PAGE_DOWN: u32 = 0xff56;
     pub const END: u32 = 0xff57;
     pub const DELETE: u32 = 0xffff;
+
+    /// The keypad's own symbols for the keys it shares with the main block
+    /// (with Num Lock off: its arrows, Home, End, Page Up, Page Down, Delete)
+    /// as the main block's, so a control answers both; any other key as it is.
+    pub fn keypad_twin(key: u32) -> u32 {
+        match key {
+            0xff95 => HOME,
+            0xff96 => LEFT,
+            0xff97 => UP,
+            0xff98 => RIGHT,
+            0xff99 => DOWN,
+            0xff9a => PAGE_UP,
+            0xff9b => PAGE_DOWN,
+            0xff9c => END,
+            0xff9f => DELETE,
+            k => k,
+        }
+    }
 }
 
 /// The modifier keys held.

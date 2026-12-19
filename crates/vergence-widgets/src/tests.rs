@@ -370,6 +370,37 @@ fn shift_tab_goes_back_as_the_keyboard_sends_it() {
 }
 
 #[test]
+fn the_keypads_arrows_and_home_are_the_main_blocks() {
+    // Num Lock off: the keypad sends symbols of its own for these keys.
+    const KP_HOME: u32 = 0xff95;
+    const KP_RIGHT: u32 = 0xff98;
+    const KP_DELETE: u32 = 0xff9f;
+    let mut ui = laid(form(""), 300.0, 100.0);
+    key(&mut ui, sym::TAB, false);
+    type_text(&mut ui, "abc");
+    ui.layout(form("abc"), 300.0, 100.0, &mut Fixed, 10.0);
+    key(&mut ui, KP_HOME, false);
+    key(&mut ui, KP_RIGHT, false);
+    assert_eq!(key(&mut ui, KP_DELETE, false), vec![Msg::Text("ac".into())], "Home, Right, Delete from the keypad");
+}
+
+#[test]
+fn ctrl_tab_is_the_way_out_of_a_text_area() {
+    let doc = crate::TextDoc::new("a");
+    let mut ui =
+        laid(column(vec![crate::text_area(&doc).on_change(Msg::A), button(label("B")).on_press(Msg::B)]), 300.0, 100.0);
+    key(&mut ui, sym::TAB, false);
+    assert!(ui.in_text_area());
+    // Tab is the text's own there: it goes into the text.
+    key(&mut ui, sym::TAB, false);
+    assert!(ui.in_text_area(), "Tab does not leave it");
+    let mut r = Response::default();
+    ui.focus_step(false, &mut r);
+    assert!(!ui.in_text_area(), "the step Ctrl+Tab takes does");
+    assert_eq!(key(&mut ui, sym::RETURN, false), vec![Msg::B]);
+}
+
+#[test]
 fn the_keypads_enter_is_enter() {
     // A focused button.
     let mut ui = laid(column(vec![two_buttons()]), 300.0, 100.0);

@@ -962,12 +962,13 @@ impl Server {
         let Some(o) = self.app_menu.open.as_mut() else { return };
         use appmenu::Key as K;
         let k = match sym {
-            key::KEY_Up => K::Up,
-            key::KEY_Down => K::Down,
-            key::KEY_Left if mods.shift => K::SelectLeft,
-            key::KEY_Right if mods.shift => K::SelectRight,
-            key::KEY_Left => K::Left,
-            key::KEY_Right => K::Right,
+            // The keypad's arrows too, as its Home, End and Page keys below.
+            key::KEY_Up | key::KEY_KP_Up => K::Up,
+            key::KEY_Down | key::KEY_KP_Down => K::Down,
+            key::KEY_Left | key::KEY_KP_Left if mods.shift => K::SelectLeft,
+            key::KEY_Right | key::KEY_KP_Right if mods.shift => K::SelectRight,
+            key::KEY_Left | key::KEY_KP_Left => K::Left,
+            key::KEY_Right | key::KEY_KP_Right => K::Right,
             key::KEY_Home | key::KEY_KP_Home if mods.shift => K::SelectHome,
             key::KEY_End | key::KEY_KP_End if mods.shift => K::SelectEnd,
             key::KEY_Home | key::KEY_KP_Home => K::Home,
