@@ -80,9 +80,12 @@ impl Terminal {
         let mut t = self.window_for(String::new(), Vec::new(), None, None);
         t.moved = vec![tab];
         t.ask = place;
-        // As large as the window it came from (bar milestone 1).
-        t.ask_size =
-            (self.width > 0.0 && self.height > 0.0).then(|| (self.width.round() as u32, self.height.round() as u32));
+        // As large as the window it came from (bar milestone 1): the window's
+        // own size, without the strip of its picture that lies under a bar the
+        // server draws (asked for with it, the new window was that much taller).
+        let under = if self.own_bar { 0.0 } else { self.bar_h };
+        t.ask_size = (self.width > 0.0 && self.height > under)
+            .then(|| (self.width.round() as u32, (self.height - under).round() as u32));
         window.open_window(Box::new(t));
     }
 
