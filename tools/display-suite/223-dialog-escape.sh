@@ -1,5 +1,6 @@
 # Escape closes a dialog's window, any app's: its close button by key
-# (Calculator's settings window took no key at all). And Ctrl+Tab takes
+# (Calculator's settings window took no key at all); Enter presses the
+# button the dialog marks for it, the safe answer. And Ctrl+Tab takes
 # the keyboard out of a text area, where Tab is the text's own.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
@@ -17,6 +18,14 @@ scenario() {
     vctl key Escape >/dev/null
     check "$(yes_if 'wait_for 5 not titled "Calculator Settings"')" "Escape closes it"
     check "$(yes_if 'win_up vergence-calc')" "and Calculator stays"
+    # Enter presses the button a dialog marks for it: Close, in Keyboard Shortcuts.
+    vctl focus "$(first vergence-calc)" >/dev/null; sleep 0.3
+    vctl key F1 >/dev/null
+    check "$(yes_if 'wait_for 8 titled "Keyboard Shortcuts"')" "F1 opens Keyboard Shortcuts"
+    sleep 0.8
+    vctl focus "$(vctl windows | grep -F '"Keyboard Shortcuts"' | head -1 | cut -d' ' -f1)" >/dev/null; sleep 0.3
+    vctl key Return >/dev/null
+    check "$(yes_if 'wait_for 5 not titled "Keyboard Shortcuts"')" "Enter closes it (its Close takes Enter)"
     stop vergence-calc
 
     vctl spawn "$TARGET/vergence-edit" >/dev/null

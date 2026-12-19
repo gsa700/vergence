@@ -83,15 +83,18 @@ impl Program for CloseDialog {
                 label(self.detail.clone()).dim().wrap().width(Length::FILL),
                 row(vec![
                     space().width(Length::FILL),
-                    button(label("Cancel").size(12.0))
-                        .padding(Padding::hv(4.0, 12.0))
-                        .on_press(CloseMsg::Cancel)
-                        .name("Cancel"),
+                    // The safe answer is the accented one, and Enter's; going
+                    // ahead takes a press of its own.
                     button(label("Close").size(12.0))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(4.0, 14.0))
+                        .padding(Padding::hv(4.0, 12.0))
                         .on_press(CloseMsg::Close)
                         .name("Close"),
+                    button(label("Cancel").size(12.0))
+                        .look(ButtonLook::Accent)
+                        .padding(Padding::hv(4.0, 14.0))
+                        .on_press(CloseMsg::Cancel)
+                        .name("Cancel")
+                        .takes_enter(),
                 ])
                 .spacing(8.0)
                 .align(Align::Center)

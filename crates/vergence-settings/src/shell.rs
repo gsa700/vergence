@@ -943,15 +943,18 @@ impl Program for LoginShellDialog {
                     .width(Length::FILL),
                 row(vec![
                     space().width(Length::FILL),
-                    button(label("Later").size(12.0))
-                        .padding(Padding::hv(4.0, 12.0))
-                        .on_press(LoginShellMsg::Later)
-                        .name("Later"),
+                    // The safe answer is the accented one, and Enter's; going
+                    // ahead takes a press of its own.
                     button(label("Log Out\u{2026}").size(12.0))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(4.0, 14.0))
+                        .padding(Padding::hv(4.0, 12.0))
                         .on_press(LoginShellMsg::LogOut)
                         .name("Log Out"),
+                    button(label("Later").size(12.0))
+                        .look(ButtonLook::Accent)
+                        .padding(Padding::hv(4.0, 14.0))
+                        .on_press(LoginShellMsg::Later)
+                        .name("Later")
+                        .takes_enter(),
                 ])
                 .spacing(8.0)
                 .width(Length::FILL),

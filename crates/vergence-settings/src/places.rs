@@ -176,15 +176,18 @@ impl Program for ForgetDialog {
                 label(detail).dim().wrap().width(Length::FILL),
                 row(vec![
                     space().width(Length::FILL),
-                    button(label("Cancel").size(12.0))
-                        .padding(Padding::hv(4.0, 12.0))
-                        .on_press(ForgetMsg::Cancel)
-                        .name("Cancel"),
+                    // The safe answer is the accented one, and Enter's; going
+                    // ahead takes a press of its own.
                     button(label("Forget").size(12.0))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(4.0, 14.0))
+                        .padding(Padding::hv(4.0, 12.0))
                         .on_press(ForgetMsg::Forget)
                         .name("Forget"),
+                    button(label("Cancel").size(12.0))
+                        .look(ButtonLook::Accent)
+                        .padding(Padding::hv(4.0, 14.0))
+                        .on_press(ForgetMsg::Cancel)
+                        .name("Cancel")
+                        .takes_enter(),
                 ])
                 .spacing(8.0)
                 .width(Length::FILL),

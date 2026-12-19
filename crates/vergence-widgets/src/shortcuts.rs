@@ -102,7 +102,8 @@ impl Program for Shortcuts {
                         .look(ButtonLook::Accent)
                         .padding(Padding::hv(4.0, 14.0))
                         .on_press(Close)
-                        .name("Close"),
+                        .name("Close")
+                        .takes_enter(),
                 ])
                 .align(Align::Center)
                 .width(Length::FILL),

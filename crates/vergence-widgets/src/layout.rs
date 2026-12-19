@@ -179,6 +179,8 @@ pub(crate) struct Node<M> {
     pub reveal: bool,
     /// Shown only while the pointer is on the button around it ([`crate::Element::shown_on_hover`]).
     pub hover_only: bool,
+    /// The button Enter presses in a dialog ([`crate::Element::takes_enter`]).
+    pub takes_enter: bool,
     /// The pointer over it, if not the usual ([`crate::Element::cursor`]).
     pub pointer: Option<vergence_ui::Cursor>,
     /// Its opacity and blur, with everything in it ([`crate::Element::opacity`], [`crate::Element::blur`]).
@@ -624,6 +626,7 @@ impl Layout<'_> {
         let value = e.value;
         let reveal = e.reveal;
         let hover_only = e.hover_only;
+        let takes_enter = e.takes_enter;
         let pointer = e.pointer;
         let on_menu = e.on_menu;
         let (fade, blur) = (e.fade, e.blur);
@@ -639,6 +642,7 @@ impl Layout<'_> {
                 on_menu: None,
                 reveal,
                 hover_only,
+                takes_enter,
                 pointer,
                 fade,
                 blur,

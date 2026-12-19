@@ -2993,6 +2993,20 @@ impl<M: Clone> Ui<M> {
         }
     }
 
+    /// Enter in a dialog with no control using it: the press of the button
+    /// that takes Enter ([`crate::Element::takes_enter`]), if there is one.
+    pub(crate) fn press_enter(&mut self) -> Option<Response<M>> {
+        let id = self
+            .nodes
+            .iter()
+            .find(|n| n.takes_enter && matches!(n.what, What::Button { on_press: Some(_), .. }))
+            .map(|n| n.id)?;
+        let mut r = Response::default();
+        self.activate(id, &mut r);
+        r.used = true;
+        Some(r)
+    }
+
     /// Whether a text area has the keyboard (Tab is its own there).
     pub(crate) fn in_text_area(&self) -> bool {
         self.focus.and_then(|f| self.node(f)).is_some_and(|n| matches!(n.what, What::Area { .. }))

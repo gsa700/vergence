@@ -477,6 +477,18 @@ impl<P: Program> Host<P> {
         (tab && m.ctrl && !m.alt && !m.logo && self.ui.in_text_area()).then_some(m.shift || *key == sym::BACK_TAB)
     }
 
+    /// Enter (the keypad's too), alone, in a dialog's window.
+    fn dialog_enter(&self, input: &Input) -> bool {
+        use vergence_ui::sym;
+        let Input::Key { sym: key, pressed: true, repeat: false, modifiers: m, .. } = input else { return false };
+        matches!(*key, sym::RETURN | sym::KP_ENTER)
+            && !m.ctrl
+            && !m.alt
+            && !m.logo
+            && !m.shift
+            && matches!(self.program.style().kind, vergence_ui::WinKind::Dialog)
+    }
+
     /// Escape, alone, in a dialog's window.
     fn closes_dialog(&self, input: &Input) -> bool {
         let Input::Key { sym: vergence_ui::sym::ESCAPE, pressed: true, modifiers: m, .. } = input else { return false };
@@ -858,6 +870,11 @@ impl<P: Program> vergence_ui::App for Host<P> {
             } else if self.closes_dialog(input) {
                 // Escape that nothing took, in a dialog: its close button by key.
                 window.close();
+            } else if self.dialog_enter(input)
+                && let Some(r) = self.ui.press_enter()
+            {
+                // Enter that nothing took, in a dialog: the button that takes it.
+                self.respond(r, window);
             }
         }
         if self.program.saw_changed() {
