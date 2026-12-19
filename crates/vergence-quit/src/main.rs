@@ -305,10 +305,13 @@ impl Program for ForceQuit {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
-        Some((false, vec![C::role(1, Role::About).labeled("About Vergence")]))
+        Some((false, vec![C::role(1, Role::About).labeled("About Vergence"), C::role(2, Role::CloseWindow)]))
     }
 
-    fn command(&mut self, id: u32, _window: &mut Window) {
+    fn command(&mut self, id: u32, window: &mut Window) {
+        if id == 2 {
+            return window.close();
+        }
         // A core app: its version is Vergence's, in Settings › About.
         if id == 1 {
             vergence_widgets::about::open_vergence_about();
