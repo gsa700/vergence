@@ -189,11 +189,19 @@ struct Native<'a> {
     /// What we put there, and whether the offer echoing our copy is yet to come.
     copied: Option<Arc<str>>,
     own_offer_due: bool,
+    /// What we last put there, kept whatever offers came since: what is sent
+    /// when the server asks for it. The server asks only the clipboard's
+    /// owner, and tells the clipboard again to a window of ours that opens: an
+    /// offer that is our own copy named once more must not leave its owner
+    /// with nothing to send (text copied, a tab torn off, pasted as nothing).
+    copied_last: Option<Arc<str>>,
     /// The same three for the primary selection (bus v61): its kinds, the
     /// text our windows selected, and whether the offer echoing it is due.
     primary_kinds: Vec<String>,
     primary: Option<Arc<str>>,
     own_primary_due: bool,
+    /// As `copied_last`, for the primary selection.
+    primary_last: Option<Arc<str>>,
     /// The paste asked for (its serial and the window that asked), and the text on its way in.
     paste_serial: Option<u32>,
     paste_window: u32,
@@ -300,9 +308,11 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
         clip_kinds: Vec::new(),
         copied: None,
         own_offer_due: false,
+        copied_last: None,
         primary_kinds: Vec::new(),
         primary: None,
         own_primary_due: false,
+        primary_last: None,
         paste_serial: None,
         paste_window: 0,
         paste: None,
@@ -559,7 +569,9 @@ impl<'a> Native<'a> {
                         input_serial: self.input_serial,
                         kinds: TEXT_KINDS.iter().map(|k| k.to_string()).collect(),
                     })?;
-                    self.copied = Some(text.into());
+                    let text: Arc<str> = text.into();
+                    self.copied_last = Some(text.clone());
+                    self.copied = Some(text);
                     self.own_offer_due = true;
                 }
                 Command::Paste => self.start_paste(id)?,
@@ -620,6 +632,7 @@ impl<'a> Native<'a> {
         // without it, sent anyway, the echo expected would be another's offer.
         let speaks = self.client.speaks(61) && self.focus.is_some();
         if text.is_empty() {
+            self.primary_last = None;
             if self.primary.take().is_some() && speaks {
                 self.send(WinRequest::Select { kinds: Vec::new() })?;
             }
@@ -629,7 +642,9 @@ impl<'a> Native<'a> {
             self.send(WinRequest::Select { kinds: TEXT_KINDS.iter().map(|k| k.to_string()).collect() })?;
             self.own_primary_due = true;
         }
-        self.primary = Some(text.into());
+        let text: Arc<str> = text.into();
+        self.primary_last = Some(text.clone());
+        self.primary = Some(text);
         Ok(())
     }
 
@@ -984,7 +999,7 @@ impl<'a> Native<'a> {
                     kinds.into_iter().take(crate::MAX_KINDS).filter(|k| k.len() <= crate::MAX_KIND_NAME).collect();
             }
             WinEvent::ClipboardSend { kind, fd } => {
-                if let Some(text) = &self.copied
+                if let Some(text) = self.copied.as_ref().or(self.copied_last.as_ref())
                     && TEXT_KINDS.contains(&kind.as_str())
                 {
                     let text = text.clone();
@@ -1001,7 +1016,7 @@ impl<'a> Native<'a> {
                     kinds.into_iter().take(crate::MAX_KINDS).filter(|k| k.len() <= crate::MAX_KIND_NAME).collect();
             }
             WinEvent::PrimarySend { kind, fd } => {
-                if let Some(text) = &self.primary
+                if let Some(text) = self.primary.as_ref().or(self.primary_last.as_ref())
                     && TEXT_KINDS.contains(&kind.as_str())
                 {
                     let text = text.clone();
