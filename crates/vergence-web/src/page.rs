@@ -1148,7 +1148,23 @@ unsafe extern "C" fn on_decide_destination(download: GPointer, suggested: *const
 unsafe extern "C" fn on_download_progress(download: GPointer, _: GPointer, _: GPointer) {
     // SAFETY: the download the signal came from.
     let f = unsafe { (lib().webkit_download_get_estimated_progress)(download) };
-    push_change(Change::DownloadProgress(download as usize, f));
+    // Its bytes, where this WebKit says them: so far, and in all (0: the
+    // site gave no length).
+    let o = &lib().optional;
+    let bytes = match (
+        o.webkit_download_get_received_data_length,
+        o.webkit_download_get_response,
+        o.webkit_uri_response_get_content_length,
+    ) {
+        // SAFETY: the download the signal came from; its response, WebKit's
+        // (or null before one came).
+        (Some(received), Some(response), Some(length)) => unsafe {
+            let r = response(download);
+            Some((received(download), if r.is_null() { 0 } else { length(r) }))
+        },
+        _ => None,
+    };
+    push_change(Change::DownloadProgress(download as usize, f, bytes));
 }
 
 unsafe extern "C" fn on_download_failed(download: GPointer, error: *const GError, _: GPointer) {

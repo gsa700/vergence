@@ -18,6 +18,7 @@ pub mod bookmarks;
 pub mod certs;
 pub mod clipboard;
 pub mod color;
+pub mod downloads;
 mod ffi;
 pub mod filters;
 pub mod host;
@@ -226,7 +227,7 @@ pub enum Change {
     /// A download waiting for a destination.
     Download(page::Download),
     /// A download's progress, by [`page::Download::id`].
-    DownloadProgress(usize, f64),
+    DownloadProgress(usize, f64, Option<(u64, u64)>),
     /// A download ended: where it was saved (empty: not), why not.
     DownloadDone(usize, String, String),
 }
@@ -251,7 +252,7 @@ fn push_change(c: Change) {
         let same = q.iter().position(|o| match (o, &c) {
             (Change::State(a), Change::State(b)) => a == b,
             (Change::Hover(a, _), Change::Hover(b, _)) => a == b,
-            (Change::DownloadProgress(a, _), Change::DownloadProgress(b, _)) => a == b,
+            (Change::DownloadProgress(a, ..), Change::DownloadProgress(b, ..)) => a == b,
             _ => false,
         });
         match same {

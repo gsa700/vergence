@@ -183,6 +183,17 @@ fn main() {
                     ),
                     WebEvent::Found { matches, .. } => format!("found {matches}"),
                     WebEvent::Download { download, uri, name, .. } => format!("download {download} {uri} {name}"),
+                    WebEvent::Downloads { downloads, others } => {
+                        let mut t =
+                            format!("downloads {}{}", downloads.len(), if others { " (another window)" } else { "" });
+                        for d in &downloads {
+                            t.push_str(&format!(
+                                "\n  {} {:?} {} of {} {:?} {:?}",
+                                d.id, d.state, d.received, d.total, d.path, d.why
+                            ));
+                        }
+                        t
+                    }
                     WebEvent::DownloadProgress { download, fraction } => {
                         format!("downloading {download} {fraction:.2}")
                     }

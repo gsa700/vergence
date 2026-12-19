@@ -104,6 +104,27 @@ pub fn peer_uid(stream: &UnixStream) -> Option<u32> {
     }
 }
 
+/// The process at the other end of `stream`, where the kernel says which
+/// (Linux's SO_PEERCRED; elsewhere it is not known).
+pub fn peer_pid(stream: &UnixStream) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // struct ucred { pid_t pid; uid_t uid; gid_t gid; }; SOL_SOCKET 1, SO_PEERCRED 17.
+        let mut buf = [0u8; 12];
+        let mut len = buf.len() as u32;
+        // SAFETY: a buffer of the size we pass; the fd is the stream's.
+        let ok = unsafe { getsockopt(stream.as_raw_fd(), 1, 17, buf.as_mut_ptr().cast(), &mut len) } == 0;
+        let pid = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        (ok && len as usize == buf.len() && pid > 0).then_some(pid as u32)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = stream;
+        None
+    }
+}
+
 /// Whether the program at the other end of `stream` is this one's user
 /// (every socket of ours checks it, as well as being owner-only).
 pub fn same_user(stream: &UnixStream) -> bool {

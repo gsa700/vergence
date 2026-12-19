@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod downloads;
+
 /// Where a search goes when the address field holds words, not an address.
 /// DuckDuckGo: Protection's design builds on it (web milestone 1).
 pub const SEARCH: &str = "https://duckduckgo.com/?q=";
