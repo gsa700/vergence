@@ -34,7 +34,8 @@ scenario() {
     asked
     q=$(vctl portal-answer)
     echo "  .. $q"
-    check "$(yes_if "echo '$q' | grep -q 'portal-cast.*ScreenCast'")" "the person is asked about the program"
+    # Asked again, not $q quoted into the test: its words have an apostrophe.
+    check "$(yes_if "vctl portal-answer | grep -q 'portal-cast.*ScreenCast'")" "the person is asked about the program"
     sleep 1.1
     vctl portal-answer once >/dev/null
     said '^remote fds' "$OUT/cast1.txt"

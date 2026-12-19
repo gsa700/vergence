@@ -57,6 +57,10 @@ impl Server {
                 self.lock_request("Super+L");
                 return;
             }
+            // The volume, the brightness and the media keys still work.
+            if self.level_key(key.sym, code.raw(), pressed, mods) {
+                return;
+            }
             return self.elevate_key(key.sym, key.typed, pressed);
         }
         // An agent's question takes every key while it shows (agents.rs).
@@ -65,6 +69,10 @@ impl Server {
                 k.input::<(), _>(self, code, state, SERIAL_COUNTER.next_serial(), time, |_, _, _| {
                     FilterResult::Intercept(())
                 });
+            }
+            // The volume, the brightness and the media keys still work.
+            if self.level_key(key.sym, code.raw(), pressed, mods) {
+                return;
             }
             return self.agent_dialog_key(key.sym, pressed);
         }
@@ -75,6 +83,10 @@ impl Server {
                     FilterResult::Intercept(())
                 });
             }
+            // The volume, the brightness and the media keys still work.
+            if self.level_key(key.sym, code.raw(), pressed, mods) {
+                return;
+            }
             return self.portal_ask_key(key.sym, pressed);
         }
         // The log out dialog takes every key while it is open (session_dialog.rs).
@@ -83,6 +95,10 @@ impl Server {
                 k.input::<(), _>(self, code, state, SERIAL_COUNTER.next_serial(), time, |_, _, _| {
                     FilterResult::Intercept(())
                 });
+            }
+            // The volume, the brightness and the media keys still work.
+            if self.level_key(key.sym, code.raw(), pressed, mods) {
+                return;
             }
             return self.session_dialog_key(key.sym, pressed);
         }
@@ -214,6 +230,23 @@ impl Server {
             KeyOut::Locked => self.lock_key(key.sym, key.typed, pressed),
             KeyOut::Swallow => {}
         }
+    }
+
+    /// A question over the screen has every key but these: the volume, the
+    /// brightness and the media keys do what they do anywhere. True if the
+    /// key was one of them.
+    fn level_key(&mut self, sym: u32, code: u32, pressed: bool, mods: vergence_seat::keyboard::Mods) -> bool {
+        use vergence_seat::keyboard::KeyOut;
+        if !pressed {
+            return false;
+        }
+        match vergence_seat::keyboard::level_key(crate::keys::seat_key(sym, code), mods) {
+            Some(KeyOut::Volume(step)) => self.volume_key(step),
+            Some(KeyOut::Brightness(step)) => self.brightness_key(step),
+            Some(KeyOut::Media(m)) => self.media_key(m),
+            _ => return false,
+        }
+        true
     }
 
     /// Our xkb state, from Smithay's keymap, before the first key (not inside

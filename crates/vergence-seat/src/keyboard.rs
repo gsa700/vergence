@@ -208,6 +208,21 @@ pub enum KeyOut {
     Forward(Option<WinId>),
 }
 
+/// A pressed key that sets a level or works the player (the volume, the
+/// brightness, the media keys): what it does, whatever has the keyboard. In
+/// one place, so a question over the screen answers them as a window does.
+pub fn level_key(key: Key, mods: Mods) -> Option<KeyOut> {
+    Some(match key {
+        Key::VolumeUp => KeyOut::Volume(5),
+        Key::VolumeDown => KeyOut::Volume(-5),
+        Key::Mute => KeyOut::Volume(0),
+        Key::BrightnessUp => KeyOut::Brightness(if mods.shift { 1 } else { 5 }),
+        Key::BrightnessDown => KeyOut::Brightness(if mods.shift { -1 } else { -5 }),
+        Key::Media(m) => KeyOut::Media(m),
+        _ => return None,
+    })
+}
+
 #[derive(Debug)]
 pub(crate) struct Keyboard {
     pub(crate) focus: Option<WinId>,
@@ -394,6 +409,10 @@ impl Seat {
             return KeyOut::Capture { key: k, clip: mods.ctrl };
         }
         if self.menu == Some(Menu::Capture) {
+            // The volume and its like work over the picker and the bar too.
+            if pressed && let Some(out) = level_key(key, mods) {
+                return out;
+            }
             return if pressed && !is_super { KeyOut::CaptureKey } else { KeyOut::Swallow };
         }
         if pressed {
@@ -415,15 +434,13 @@ impl Seat {
                 self.menu = None;
                 return KeyOut::CloseMenu;
             }
-            match key {
-                Key::VolumeUp => return KeyOut::Volume(5),
-                Key::VolumeDown => return KeyOut::Volume(-5),
-                Key::Mute => return KeyOut::Volume(0),
-                Key::BrightnessUp => return KeyOut::Brightness(if mods.shift { 1 } else { 5 }),
-                Key::BrightnessDown => return KeyOut::Brightness(if mods.shift { -1 } else { -5 }),
-                Key::Media(m) => return KeyOut::Media(m),
-                Key::Vt(n) if (1..=12).contains(&n) => return KeyOut::Vt(n),
-                _ => {}
+            if let Some(out) = level_key(key, mods) {
+                return out;
+            }
+            if let Key::Vt(n) = key
+                && (1..=12).contains(&n)
+            {
+                return KeyOut::Vt(n);
             }
         }
         // An open menu has the other keys (the arrows, Enter, Home and End):
@@ -820,6 +837,14 @@ mod tests {
         assert_eq!(seat.key(Key::BackSpace, true, Mods { ctrl: true, alt: true, ..none() }), KeyOut::Quit);
         seat.menu_closed();
         assert_eq!(seat.key(Key::Other, true, none()), KeyOut::Forward(Some(W1)));
+    }
+
+    #[test]
+    fn the_volume_works_over_the_capture_picker() {
+        let mut seat = Seat::new();
+        seat.menu_opened(Menu::Capture);
+        assert_eq!(seat.key(Key::VolumeUp, true, none()), KeyOut::Volume(5));
+        assert_eq!(seat.key(Key::Other, true, none()), KeyOut::CaptureKey);
     }
 
     #[test]
