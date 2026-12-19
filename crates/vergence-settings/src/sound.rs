@@ -95,6 +95,25 @@ impl App {
                         .name(&format!("Mute {}", o.name)),
                 ));
             }
+            // A digital output's own rate: for a receiver that does not
+            // follow the source's (the session's sound server fixes it;
+            // vergence-server's soundserver.rs).
+            if vergence_sound::digital(&o.id) {
+                let rate = self.sound_rates().into_iter().find(|(id, _)| *id == o.id).map(|(_, r)| r);
+                let mut names = vec!["Follow the source".to_string()];
+                names.extend(vergence_sound::FIXED_RATES.iter().map(|r| rate_name(*r)));
+                let chosen =
+                    rate.and_then(|r| vergence_sound::FIXED_RATES.iter().position(|x| *x == r)).map_or(0, |i| i + 1);
+                let rate_id = o.id.clone();
+                rows.push(setting(
+                    "Rate",
+                    "For a receiver that plays only at its own rate. Sound at other rates is converted to the one \
+                     chosen. Changing it stops the sound for a moment.",
+                    choice(names, Some(chosen), move |i| Message::SoundRate(rate_id.clone(), i))
+                        .width(Length::Fixed(180.0))
+                        .name(&format!("{} rate", o.name)),
+                ));
+            }
             rows.push(setting(
                 "Test sound",
                 "A short tone, quiet.",
@@ -138,12 +157,37 @@ impl App {
         self.page_layout(title, about, groups)
     }
 
+    /// The digital outputs given a rate of their own (desktop.toml [sound] rates).
+    fn sound_rates(&self) -> Vec<(String, u32)> {
+        let items = self.desktop.get("sound").and_then(|s| s.get("rates")).and_then(|r| r.as_array());
+        vergence_sound::parse_rates(items.into_iter().flatten().filter_map(|v| v.as_str()))
+    }
+
     /// This page's messages, as main.rs's handle routes them here.
     pub(crate) fn sound_message(&mut self, m: Message) {
         match m {
             Message::SoundVolume(id, v) => self.sound_do(|s| s.set_volume(&id, v.round() as u8)),
             Message::SoundMute(id, on) => self.sound_do(|s| s.set_muted(&id, on)),
             Message::SoundDefault(id) => self.sound_do(|s| s.set_default(&id)),
+            // Kept in desktop.toml; the session's sound server sees the file
+            // change and gives the output its rate.
+            Message::SoundRate(id, choice) => {
+                let mut rates = self.sound_rates();
+                rates.retain(|(i, _)| *i != id);
+                if let Some(rate) = choice.checked_sub(1).and_then(|i| vergence_sound::FIXED_RATES.get(i)) {
+                    rates.push((id, *rate));
+                }
+                self.save(|d| {
+                    let sound = d.entry("sound").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+                    let Some(sound) = sound.as_table_mut() else { return };
+                    if rates.is_empty() {
+                        sound.remove("rates");
+                    } else {
+                        let items = rates.iter().map(|(i, r)| toml::Value::String(format!("{i}={r}"))).collect();
+                        sound.insert("rates".into(), toml::Value::Array(items));
+                    }
+                });
+            }
             Message::SoundTone(id) => {
                 // 1.5 s of tone on its own thread (the window keeps answering),
                 // through a sound system of its own.
@@ -155,5 +199,19 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+/// A rate as people say it: "44.1 kHz", "96 kHz".
+fn rate_name(rate: u32) -> String {
+    if rate % 1000 == 0 { format!("{} kHz", rate / 1000) } else { format!("{:.1} kHz", rate as f64 / 1000.0) }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rates_as_people_say_them() {
+        let names: Vec<String> = vergence_sound::FIXED_RATES.iter().map(|r| super::rate_name(*r)).collect();
+        assert_eq!(names, ["44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz"]);
     }
 }

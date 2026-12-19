@@ -226,6 +226,9 @@ enum Message {
     SoundMute(String, bool),
     SoundDefault(String),
     SoundTone(String),
+    /// A digital output's rate: its id, and the choice (0: follow the
+    /// source; else one of vergence_sound::FIXED_RATES, from 1).
+    SoundRate(String, usize),
     // Appearance.
     Scheme(usize),
     Accent(Option<&'static str>),
@@ -1141,7 +1144,8 @@ impl App {
             m @ (Message::SoundVolume(..)
             | Message::SoundMute(..)
             | Message::SoundDefault(..)
-            | Message::SoundTone(..)) => self.sound_message(m),
+            | Message::SoundTone(..)
+            | Message::SoundRate(..)) => self.sound_message(m),
             m @ (Message::ScreenControls(..)
             | Message::ScreenVrr(..)
             | Message::SameSize(..)

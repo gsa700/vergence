@@ -26,6 +26,37 @@ pub mod oss;
 #[cfg(target_os = "linux")]
 pub mod pulse;
 
+/// The rates a digital output can be fixed at: CD's and DAT's families, as
+/// S/PDIF carries them.
+pub const FIXED_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+
+/// Whether an output is a digital one (optical or coaxial S/PDIF), by its
+/// id: PipeWire names such ALSA sinks *iec958*, or *SPDIF* where the card
+/// is described by a UCM profile.
+pub fn digital(id: &str) -> bool {
+    id.starts_with("alsa_output.") && (id.contains("iec958") || id.contains("SPDIF"))
+}
+
+/// The digital outputs given a rate of their own, from desktop.toml's
+/// `[sound] rates`: each item "output id=rate". An item that names no
+/// digital output, a rate not in [`FIXED_RATES`], or an id with anything
+/// but a name's characters in it (it goes into a rule's text) is left out;
+/// an output named twice keeps its last.
+pub fn parse_rates<'a>(items: impl Iterator<Item = &'a str>) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for item in items {
+        let Some((id, rate)) = item.rsplit_once('=') else { continue };
+        let (id, Ok(rate)) = (id.trim(), rate.trim().parse::<u32>()) else { continue };
+        let plain = id.chars().all(|c| c.is_ascii_alphanumeric() || "._-:+".contains(c));
+        if !plain || !digital(id) || !FIXED_RATES.contains(&rate) {
+            continue;
+        }
+        out.retain(|(i, _)| i != id);
+        out.push((id.to_string(), rate));
+    }
+    out
+}
+
 /// One output, as the page shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Output {
@@ -204,12 +235,18 @@ impl Stream for Paced {
 }
 
 /// Whether PipeWire (or PulseAudio) has the user's sound: its socket is in
-/// the runtime directory.
+/// the runtime directory, or where $PULSE_SERVER says it is (pulse.rs
+/// connects there).
 #[cfg(target_os = "linux")]
 pub fn pipewire_running() -> bool {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .is_some_and(|d| d.join("pipewire-0").exists() || d.join("pulse/native").exists())
+    let named = std::env::var("PULSE_SERVER")
+        .ok()
+        .and_then(|s| s.strip_prefix("unix:").map(std::path::PathBuf::from))
+        .is_some_and(|p| p.exists());
+    named
+        || std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .is_some_and(|d| d.join("pipewire-0").exists() || d.join("pulse/native").exists())
 }
 
 /// An output's name from a codec pin's configuration, as FreeBSD's driver
@@ -374,5 +411,21 @@ mod tests {
         assert_eq!(level_percent(0x3250), 80, "the louder side");
         assert_eq!(level_of(250), level_of(100), "at most 100");
         assert_eq!(level_percent(level_of(37)), 37);
+    }
+
+    #[test]
+    fn rates_for_digital_outputs_alone() {
+        let optical = "alsa_output.pci-0000_00_1f.3.iec958-stereo";
+        assert!(digital(optical) && digital("alsa_output.usb-Generic_USB_Audio-00.HiFi__SPDIF__sink"));
+        assert!(!digital("alsa_output.pci-0000_00_1f.3.analog-stereo") && !digital("iec958"));
+        let items = [
+            format!("{optical}=44100"),
+            format!("{optical} = 96000"),
+            "alsa_output.x.analog-stereo=96000".to_string(),
+            format!("{optical}=97000"),
+            "alsa_output.iec958\" } ] evil=96000".to_string(),
+            "no rate".to_string(),
+        ];
+        assert_eq!(parse_rates(items.iter().map(String::as_str)), vec![(optical.to_string(), 96000)]);
     }
 }

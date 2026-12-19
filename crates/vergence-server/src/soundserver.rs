@@ -43,15 +43,31 @@
 // configuration starts does not get it; the log says so. For tests,
 // VERGENCE_SOUND_SERVER=on starts it in any session (a headless one too) and
 // =off never.
+//
+// A digital output's rate fixed (`[sound] rates = ["<output>=96000"]`, none
+// unless set): a receiver on S/PDIF that does not follow the source's rate
+// (an audio interface slaved to its own clock) plays noise unless what
+// reaches it is at its rate exactly. The same rule file gives that output's
+// sink `audio.rate`: its device runs at that rate whatever plays, sound at
+// other rates converted to it, while every other output goes on following
+// the source. Set in Settings > Sound; when it changes, the WirePlumber
+// started here is started again with the new rule (a moment's silence), so
+// it holds from then on and at every start.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// The server is ending: the keepers start nothing more.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 /// The processes started, by pid, to stop at the end.
 static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// The WirePlumber started here (0: none), started again when its rules change.
+static WIREPLUMBER: AtomicU32 = AtomicU32::new(0);
+/// The rules its WirePlumber was last given: digital outputs' volume fixed,
+/// and each output's own rate. None until the sound server is started here.
+type Rules = (bool, Vec<(String, u32)>);
+static APPLIED: Mutex<Option<Rules>> = Mutex::new(None);
 
 /// PipeWire and its two companions, if this session should have them.
 pub fn start() {
@@ -86,14 +102,18 @@ pub fn start() {
             std::thread::sleep(Duration::from_millis(100));
         }
         std::thread::sleep(Duration::from_millis(1500));
-        let rules = session_rules(&dir, fixed_digital(&text));
+        let wanted: Rules = (fixed_digital(&text), rates(&text));
+        let rules = session_rules(&dir, &wanted);
+        let any = wanted.0 || !wanted.1.is_empty();
+        *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(wanted);
         for program in ["wireplumber", "pipewire-pulse"] {
             if running_for_me(program) {
                 tracing::info!("sound server: {program} runs already (PipeWire's configuration starts it)");
-                if program == "wireplumber" && rules.is_some() {
-                    tracing::info!("sound server: digital outputs' volume not locked (not our WirePlumber)");
+                if program == "wireplumber" && any {
+                    tracing::info!("sound server: digital outputs' volume and rate not set (not our WirePlumber)");
                 }
             } else if which(program).is_some() {
+                // Its rules' folder always, so rules set later reach it too.
                 let env = match (program, &rules) {
                     ("wireplumber", Some(d)) => vec![("XDG_CONFIG_DIRS", config_dirs(d))],
                     _ => Vec::new(),
@@ -170,39 +190,105 @@ fn fixed_digital(text: &str) -> bool {
     text.parse::<toml::Table>().ok().and_then(|t| t.get("sound")?.get("fixed-digital")?.as_bool()).unwrap_or(true)
 }
 
-/// The rule locking digital outputs' volume and mute, in WirePlumber's
-/// configuration language.
-const FIXED_DIGITAL: &str = "\
-# Written by Vergence for this session ([sound] fixed-digital in desktop.toml).
-# Digital outputs (optical S/PDIF) play at full volume, untouched; the
-# receiving device's knob sets the level.
-monitor.alsa.rules = [
-  {
-    matches = [ { node.name = \"~alsa_output.*iec958.*\" }, { node.name = \"~alsa_output.*SPDIF.*\" } ]
-    actions = { update-props = { channelmix.lock-volumes = true } }
-  }
-]
-";
+/// `[sound] rates`: the digital outputs given a rate of their own.
+fn rates(text: &str) -> Vec<(String, u32)> {
+    let table = text.parse::<toml::Table>().ok();
+    let items = table.as_ref().and_then(|t| t.get("sound")?.get("rates")?.as_array());
+    vergence_sound::parse_rates(items.into_iter().flatten().filter_map(|v| v.as_str()))
+}
+
+/// The session's rules in WirePlumber's configuration language (one file:
+/// one list of rules): digital outputs' volume and mute locked, and each
+/// output's own rate. Empty when there is nothing to say.
+fn rules_text((fixed, rates): &Rules) -> String {
+    if !fixed && rates.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from(
+        "# Written by Vergence for this session (desktop.toml [sound]: fixed-digital, rates).\nmonitor.alsa.rules = [\n",
+    );
+    if *fixed {
+        text.push_str(
+            "  # Digital outputs (optical S/PDIF) play at full volume, untouched; the\n  \
+             # receiving device's knob sets the level.\n  {\n    \
+             matches = [ { node.name = \"~alsa_output.*iec958.*\" }, { node.name = \"~alsa_output.*SPDIF.*\" } ]\n    \
+             actions = { update-props = { channelmix.lock-volumes = true } }\n  }\n",
+        );
+    }
+    for (id, rate) in rates {
+        // The id holds a name's characters alone (vergence_sound::parse_rates).
+        text.push_str(&format!(
+            "  # This output's device runs at {rate} Hz whatever plays: its receiver does not\n  \
+             # follow the source's rate.\n  {{\n    \
+             matches = [ {{ node.name = \"{id}\" }} ]\n    \
+             actions = {{ update-props = {{ audio.rate = {rate}, audio.allowed-rates = [ {rate} ] }} }}\n  }}\n"
+        ));
+    }
+    text.push_str("]\n");
+    text
+}
 
 /// The session's own WirePlumber configuration directory, under the runtime
-/// directory, with the rule in it when wanted (and none when not, so an old
-/// session's rule does not linger). None when there is no rule.
-fn session_rules(runtime: &std::path::Path, wanted: bool) -> Option<std::path::PathBuf> {
+/// directory, with the rules in it (and no file when there are none, so an
+/// old session's rules do not linger). None when it cannot be made.
+fn session_rules(runtime: &std::path::Path, rules: &Rules) -> Option<std::path::PathBuf> {
     let dir = runtime.join("vergence/xdg");
     let conf = dir.join("wireplumber/wireplumber.conf.d");
-    let file = conf.join("50-vergence-fixed-digital.conf");
-    if !wanted {
-        let _ = std::fs::remove_file(&file);
+    let file = conf.join("50-vergence-sound.conf");
+    // The file's name before it held the rates too.
+    let _ = std::fs::remove_file(conf.join("50-vergence-fixed-digital.conf"));
+    if !rules.0 {
         tracing::info!("sound server: digital outputs keep their volume ([sound] fixed-digital = false)");
-        return None;
     }
-    match std::fs::create_dir_all(&conf).and_then(|_| std::fs::write(&file, FIXED_DIGITAL)) {
+    for (id, rate) in &rules.1 {
+        tracing::info!("sound server: {id} fixed at {rate} Hz ([sound] rates)");
+    }
+    let text = rules_text(rules);
+    let written = std::fs::create_dir_all(&conf).and_then(|_| {
+        if text.is_empty() {
+            match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        } else {
+            std::fs::write(&file, text)
+        }
+    });
+    match written {
         Ok(()) => Some(dir),
         Err(e) => {
-            tracing::warn!("sound server: the digital outputs' rule not written ({e}); their volume stays free");
+            tracing::warn!("sound server: the digital outputs' rules not written ({e}); they play as any output");
             None
         }
     }
+}
+
+/// desktop.toml changed: if the digital outputs' rules did, they are
+/// written again and the WirePlumber started here is ended, to be started
+/// again with them (its keeper does that at once; a moment's silence).
+/// Nothing when the sound server was not started here.
+pub fn desktop_changed() {
+    let Some(was) = APPLIED.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    let text = vergence_config::effective_text_with(crate::wallpaper::desktop_path().as_deref());
+    let now: Rules = (fixed_digital(&text), rates(&text));
+    if now == was {
+        return;
+    }
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from) else { return };
+    if session_rules(&dir, &now).is_none() {
+        return;
+    }
+    *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+    let pid = WIREPLUMBER.load(Ordering::Relaxed);
+    if pid == 0 {
+        return tracing::info!("sound server: the outputs' rules changed; not our WirePlumber, so at its next start");
+    }
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    tracing::info!("sound server: the outputs' rules changed; WirePlumber started again with them");
+    // SAFETY: kill only sends a signal; the pid is our own child's.
+    unsafe { kill(pid as i32, 15) };
 }
 
 /// XDG_CONFIG_DIRS with ours first, the system's after (the spec's default
@@ -237,6 +323,9 @@ fn keep(program: &'static str, env: Vec<(&'static str, String)>) {
             };
             let pid = child.id();
             RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+            if program == "wireplumber" {
+                WIREPLUMBER.store(pid, Ordering::Relaxed);
+            }
             tracing::info!("sound server: {program} started (pid {pid})");
             let status = child.wait();
             RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != pid);
@@ -328,17 +417,71 @@ mod tests {
         assert!(fixed_digital(""));
         assert!(!fixed_digital("[sound]\nfixed-digital = false\n"));
         let dir = std::env::temp_dir().join(format!("vergence-rules-{}", std::process::id()));
-        let ours = session_rules(&dir, true).unwrap();
-        let file = ours.join("wireplumber/wireplumber.conf.d/50-vergence-fixed-digital.conf");
+        let ours = session_rules(&dir, &(true, Vec::new())).unwrap();
+        let file = ours.join("wireplumber/wireplumber.conf.d/50-vergence-sound.conf");
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("channelmix.lock-volumes = true") && text.contains("iec958"));
         // A UCM card's optical output is named for S/PDIF, not IEC958.
         assert!(text.contains("~alsa_output.*SPDIF.*"));
+        assert!(!text.contains("audio.rate"), "no output has a rate of its own unless given one");
         assert!(config_dirs(&ours).starts_with(&format!("{}:", ours.display())));
-        // Switched off: the old session's rule goes.
-        assert!(session_rules(&dir, false).is_none());
+        // Switched off, and no rate set: the old session's rules go; the
+        // folder stays, for rules set later.
+        assert!(session_rules(&dir, &(false, Vec::new())).is_some());
         assert!(!file.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_digital_output_given_its_own_rate() {
+        let optical = "alsa_output.pci-0000_00_1f.3.iec958-stereo";
+        assert!(rates("").is_empty());
+        let text = format!(
+            "[sound]\nrates = [\"{optical}=96000\", \"alsa_output.usb-x.analog-stereo=96000\", \"{optical}x=12345\"]\n"
+        );
+        assert_eq!(rates(&text), vec![(optical.to_string(), 96000)], "a digital output, a rate S/PDIF carries");
+        let rules = rules_text(&(true, rates(&text)));
+        assert!(rules.contains("channelmix.lock-volumes = true"));
+        assert!(rules.contains(&format!("node.name = \"{optical}\"")));
+        assert!(rules.contains("audio.rate = 96000, audio.allowed-rates = [ 96000 ]"));
+        assert_eq!(rules.matches("monitor.alsa.rules").count(), 1, "one list of rules in the file");
+        // The file whole, as WirePlumber is given it.
+        assert_eq!(
+            rules,
+            concat!(
+                "# Written by Vergence for this session (desktop.toml [sound]: fixed-digital, rates).\n",
+                "monitor.alsa.rules = [\n",
+                "  # Digital outputs (optical S/PDIF) play at full volume, untouched; the\n",
+                "  # receiving device's knob sets the level.\n",
+                "  {\n",
+                "    matches = [ { node.name = \"~alsa_output.*iec958.*\" }, { node.name = \"~alsa_output.*SPDIF.*\" } ]\n",
+                "    actions = { update-props = { channelmix.lock-volumes = true } }\n",
+                "  }\n",
+                "  # This output's device runs at 96000 Hz whatever plays: its receiver does not\n",
+                "  # follow the source's rate.\n",
+                "  {\n",
+                "    matches = [ { node.name = \"alsa_output.pci-0000_00_1f.3.iec958-stereo\" } ]\n",
+                "    actions = { update-props = { audio.rate = 96000, audio.allowed-rates = [ 96000 ] } }\n",
+                "  }\n",
+                "]\n",
+            )
+        );
+        // The rate alone, the volume left free.
+        let rules = rules_text(&(false, rates(&text)));
+        assert!(rules.contains("audio.rate = 96000") && !rules.contains("lock-volumes"));
+        assert_eq!(rules_text(&(false, Vec::new())), "");
+        // Written, changed, and taken away again.
+        let dir = std::env::temp_dir().join(format!("vergence-rates-{}", std::process::id()));
+        let ours = session_rules(&dir, &(false, rates(&text))).unwrap();
+        let file = ours.join("wireplumber/wireplumber.conf.d/50-vergence-sound.conf");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("audio.rate = 96000"));
+        session_rules(&dir, &(false, vec![(optical.to_string(), 44100)])).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("audio.rate = 44100"));
+        session_rules(&dir, &(false, Vec::new())).unwrap();
+        assert!(!file.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Before the sound server is started here, a changed file starts nothing.
+        desktop_changed();
     }
 
     #[test]
