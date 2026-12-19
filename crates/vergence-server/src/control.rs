@@ -420,6 +420,7 @@ impl Server {
             // What the person waits for (latency.rs): per app and kind of
             // input, the time to the VBlank that showed the answer;
             // `latency reset` starts afresh.
+            "redraws" => format!("full redraws {}", self.full_redraws),
             "latency" => match args.first().copied() {
                 Some("reset") => {
                     self.latency.reset();

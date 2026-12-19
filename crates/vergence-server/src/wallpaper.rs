@@ -437,6 +437,7 @@ impl Server {
     pub fn redraw_all(&mut self) {
         // Idle screens too (wake.rs), whatever called it.
         self.changed = true;
+        self.full_redraws += 1;
         if let Some(b) = self.backend.as_mut() {
             b.redraw_all();
         }
