@@ -1582,69 +1582,19 @@ impl Program for Marginal {
         window.redraw();
     }
 
-    fn key_first(&mut self, input: &Input, window: &mut Window) -> Option<bool> {
+    /// Keys before the widgets, for what must come first: tap to time's
+    /// Space and Backspace, and Escape. The commands' keys (Ctrl+S, Ctrl+O,
+    /// Ctrl+Z and the rest) come as commands, from the table in `commands`,
+    /// after the widgets: in a field being typed in, Ctrl+Z is the field's.
+    fn key_first(&mut self, input: &Input, _window: &mut Window) -> Option<bool> {
         use vergence_ui::sym;
         let Input::Key { sym: key, pressed: true, composing: false, modifiers: m, .. } = *input else { return None };
-        let letter = |c: char| key == c as u32 || key == c.to_ascii_uppercase() as u32;
-        let ctrl = m.ctrl && !m.alt && !m.logo;
         let plain = !m.ctrl && !m.alt && !m.logo && !m.shift;
         match key {
             // Tap to time takes Space and Backspace before the editor does.
             0x20 if plain && self.lyrics.on => self.lyrics_stamp().then_some(true),
             sym::BACKSPACE if plain && self.lyrics.on => self.lyrics_back_line().then_some(true),
             sym::ESCAPE if !m.ctrl && !m.alt => self.escape().then_some(true),
-            0x2c if ctrl => {
-                self.open_settings(window);
-                Some(true)
-            }
-            _ if m.ctrl && m.shift && !m.alt && !m.logo && letter('a') => {
-                if self.read_only.is_none() && !self.writing {
-                    self.open_art(art::Slot::Front, window);
-                }
-                Some(true)
-            }
-            _ if ctrl && !m.shift && letter('l') => {
-                if self.read_only.is_none() && !self.writing {
-                    self.open_lookup(window);
-                }
-                Some(true)
-            }
-            _ if ctrl && !m.shift && letter('o') => {
-                self.choose_folder(window);
-                Some(true)
-            }
-            _ if ctrl && !m.shift && letter('f') => {
-                self.focus_wanted = Some(Some("Filter albums".into()));
-                Some(true)
-            }
-            _ if ctrl && !m.shift && letter('s') => {
-                self.commit();
-                self.write();
-                Some(true)
-            }
-            _ if ctrl && !m.shift && letter('r') => {
-                if let Some(r) = self.kept.root.clone() {
-                    self.open_library(r);
-                }
-                Some(true)
-            }
-            _ if ctrl && !m.shift && letter('w') => {
-                window.close();
-                Some(true)
-            }
-            // Undo in the window; in a field being typed in, the field's own.
-            _ if ctrl && !m.shift && letter('z') && self.editing.is_none() => {
-                // The last change made, not a line that only goes along with others.
-                if let Some(i) = self.pending.iter().rposition(|c| c.from.as_deref() != Some(pending::ID3V1_ALONG)) {
-                    self.pending.remove(i);
-                    self.tidy_pending();
-                } else if !self.pending.is_empty() {
-                    self.pending.clear();
-                } else {
-                    self.undo();
-                }
-                Some(true)
-            }
             _ => None,
         }
     }
@@ -1699,9 +1649,9 @@ impl Program for Marginal {
                 C::own(cmd::REREAD, "File", "Read the library again", "Ctrl+R").enabled(open),
                 C::own(cmd::WRITE, "File", "Write", "Ctrl+S").enabled(writable && !self.pending.is_empty()).featured(),
                 C::role(cmd::CLOSE, Role::CloseWindow),
-                C::role(cmd::UNDO, Role::Undo)
-                    .labeled("Undo the last write")
-                    .enabled(writable && self.undoable && self.pending.is_empty()),
+                // The last pending change, then the rest of them, then the
+                // last write.
+                C::role(cmd::UNDO, Role::Undo).enabled(!self.pending.is_empty() || writable && self.undoable),
                 C::own(cmd::DISCARD, "Edit", "Discard pending changes", "").enabled(!self.pending.is_empty()),
                 C::role(cmd::FIND, Role::Find).labeled("Filter albums").enabled(open),
                 C::own(cmd::FIND_ART, "Edit", "Find art…", "Ctrl+Shift+A")
@@ -1734,7 +1684,16 @@ impl Program for Marginal {
                 self.commit();
                 self.write();
             }
-            cmd::UNDO => self.undo(),
+            cmd::UNDO => {
+                // The last change made, not a line that only goes along with others.
+                if let Some(i) = self.pending.iter().rposition(|c| c.from.as_deref() != Some(pending::ID3V1_ALONG)) {
+                    self.pending.remove(i);
+                } else if !self.pending.is_empty() {
+                    self.pending.clear();
+                } else {
+                    self.undo();
+                }
+            }
             cmd::DISCARD => self.pending.clear(),
             cmd::FIND => self.focus_wanted = Some(Some("Filter albums".into())),
             cmd::FIELDS | cmd::RAW => {

@@ -1,6 +1,6 @@
 # Ctrl+F and Ctrl+W where they did nothing: Settings and System Monitor
 # each have a search field, and Find puts the keyboard in it; a window with
-# no tabs closes with Ctrl+W (Settings, System Monitor, Force Quit).
+# no tabs closes with Ctrl+W (Settings, System Monitor, Force Quit, Marginal).
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     first() { vctl windows | grep "\"$1\"" | head -1 | cut -d' ' -f1; }
@@ -23,4 +23,5 @@ scenario() {
     one vergence-settings Settings "Search settings"
     one vergence-hw "System Monitor" "Search processes"
     one vergence-quit "Force Quit" ""
+    one vergence-marginal Marginal ""
 }
