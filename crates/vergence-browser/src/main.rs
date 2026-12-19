@@ -566,10 +566,22 @@ impl Navigate {
         // with its history (its place among the tabs names the file) comes
         // back with it: Back and Forward as they were.
         let given_back = front != usize::MAX;
-        for (i, u) in urls.iter().enumerate() {
-            let state =
-                if given_back { states_path().and_then(|d| std::fs::read(d.join(i.to_string())).ok()) } else { None };
-            match (Some(u.as_str()).filter(|u| *u != "about:blank"), state.filter(|s| !s.is_empty())) {
+        let states: Vec<Option<Vec<u8>>> = urls
+            .iter()
+            .enumerate()
+            .map(|(i, u)| {
+                let kept =
+                    states_path().filter(|_| given_back).and_then(|d| std::fs::read(d.join(i.to_string())).ok())?;
+                vergence_browser::kept_state(&kept, u).map(<[u8]>::to_vec)
+            })
+            .collect();
+        // What is there now is of the last session: none of it outlives this
+        // start (each tab's is written again as its page says it).
+        if let Some(d) = states_path() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        for (u, state) in urls.iter().zip(states) {
+            match (Some(u.as_str()).filter(|u| *u != "about:blank"), state) {
                 (Some(u), Some(state)) => n.open_tab_with(Some(u), true, None, Some(&state)),
                 (u, _) => n.open_tab(u),
             }
@@ -608,7 +620,7 @@ impl Navigate {
             self.kept = text;
             self.kept_at = Some(std::time::Instant::now());
         }
-        self.keep_states();
+        self.keep_states(&tabs);
         true
     }
 
@@ -617,15 +629,18 @@ impl Navigate {
     /// given back with the tab at the next start. Written when it changed.
     /// They are history: Clear History takes them (history_cleared), and a
     /// tab whose pages were not kept as history would have none here.
-    fn keep_states(&mut self) {
+    /// `uris`: each tab's address as the session file has it; a history is
+    /// kept with the address it is for (lib.rs kept_state).
+    fn keep_states(&mut self, uris: &[String]) {
         use std::hash::{Hash, Hasher};
         let Some(dir) = states_path() else { return };
         let marks: Vec<u64> = self
             .tabs
             .iter()
-            .map(|t| {
+            .zip(uris)
+            .map(|(t, uri)| {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                t.state.hash(&mut h);
+                (uri, &t.state).hash(&mut h);
                 h.finish()
             })
             .collect();
@@ -637,10 +652,13 @@ impl Navigate {
                 continue;
             }
             let file = dir.join(i.to_string());
-            if t.state.is_empty() {
-                let _ = std::fs::remove_file(file);
-            } else {
-                let _ = vergence_config::write_private(&file, &t.state);
+            match uris.get(i).filter(|_| !t.state.is_empty()) {
+                Some(uri) => {
+                    let _ = vergence_config::write_private(&file, &vergence_browser::state_file(uri, &t.state));
+                }
+                None => {
+                    let _ = std::fs::remove_file(file);
+                }
             }
         }
         for i in self.tabs.len()..self.kept_states.len() {
