@@ -188,11 +188,18 @@ app_tree() { vctl tree | awk -v a="$1" '/^window / { on = index($0, a) > 0 } on'
 # pattern (grep -E, any case): a failure said where the person is (APP-30).
 says() { app_tree "$1" | grep -qiE "$2"; }
 # wait_for <seconds> <command...>: until the command is true, or the time is up.
+# True as soon as it is true once: it is not asked again after that (asked a
+# second time, something true only in passing, an old title still up, was
+# taken for a failure with no wait at all).
 wait_for() {
     t=$(($1 * 10))
     shift
     i=0
-    while ! "$@" && [ $i -lt $t ]; do sleep 0.1; i=$((i + 1)); done
+    while [ $i -lt $t ]; do
+        "$@" && return 0
+        sleep 0.1
+        i=$((i + 1))
+    done
     "$@"
 }
 # unplug: the drive at $FAULTS/gone pulled, now: its folder empties (the

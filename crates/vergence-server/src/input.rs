@@ -158,6 +158,7 @@ impl Server {
                 }
             }
             KeyOut::CloseMenu => self.close_menu(),
+            KeyOut::MenuKey => self.menu_key(key.sym),
             KeyOut::Vt(n) => {
                 if let Some(session) = self.session.as_mut() {
                     use smithay::backend::session::Session;
