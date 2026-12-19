@@ -183,8 +183,9 @@ fn main() {
                     ),
                     WebEvent::Found { matches, .. } => format!("found {matches}"),
                     WebEvent::Download { download, uri, name, .. } => format!("download {download} {uri} {name}"),
-                    WebEvent::Downloads { downloads } => {
-                        let mut t = format!("downloads {}", downloads.len());
+                    WebEvent::Downloads { downloads, others } => {
+                        let mut t =
+                            format!("downloads {}{}", downloads.len(), if others { " (another window)" } else { "" });
                         for d in &downloads {
                             t.push_str(&format!(
                                 "\n  {} {:?} {} of {} {:?} {:?}",

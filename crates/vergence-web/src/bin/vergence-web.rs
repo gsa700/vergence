@@ -68,6 +68,9 @@ struct Program {
     stream: UnixStream,
     reader: FrameReader,
     app_id: String,
+    /// Its process, where the kernel says: two programs of one app from two
+    /// processes are two windows of it.
+    pid: Option<u32>,
     /// Said hello and agreed a version, and which (events newer than it are
     /// not sent).
     welcomed: bool,
@@ -526,6 +529,11 @@ impl Service {
                         p.app_id = app_id;
                     }
                     self.send(program, &WebEvent::Welcome { version });
+                    // Another window of an app, maybe: whether closing one
+                    // would end the downloads has changed for the others.
+                    if self.list.running() {
+                        self.tell_downloads();
+                    }
                     true
                 }
                 None => {
@@ -611,7 +619,7 @@ impl Service {
         // that comes, take one out, or say the list was looked at.
         match r {
             WebRequest::DownloadsStatus => {
-                let e = self.downloads_event();
+                let e = self.downloads_event(program);
                 self.send(program, &e);
                 return true;
             }
@@ -2350,16 +2358,22 @@ impl Service {
         }
     }
 
-    fn downloads_event(&self) -> WebEvent {
-        WebEvent::Downloads { downloads: self.list.entries.clone() }
+    /// The list as `program` is told it: with whether another process of
+    /// its app is here too (another window, which keeps the downloads coming
+    /// if this one closes).
+    fn downloads_event(&self, program: u64) -> WebEvent {
+        let others = self.programs.get(&program).is_some_and(|me| {
+            self.programs.iter().any(|(id, q)| *id != program && q.welcomed && q.app_id == me.app_id && q.pid != me.pid)
+        });
+        WebEvent::Downloads { downloads: self.list.entries.clone(), others }
     }
 
     /// The downloads' list told to every program.
     fn tell_downloads(&mut self) {
         self.list_told = Instant::now();
-        let e = self.downloads_event();
         let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
         for p in programs {
+            let e = self.downloads_event(p);
             self.send(p, &e);
         }
     }
@@ -2433,6 +2447,9 @@ impl Service {
         }
         if closed {
             self.downloads_changed();
+        } else if self.list.running() {
+            // A window fewer, maybe: told to those left.
+            self.tell_downloads();
         }
     }
 
@@ -3805,6 +3822,7 @@ fn main() {
                     s.programs.insert(
                         id,
                         Program {
+                            pid: vergence_protocol::sock::peer_pid(&stream),
                             stream,
                             reader: FrameReader::new(),
                             app_id: String::new(),

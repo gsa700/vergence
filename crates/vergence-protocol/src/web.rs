@@ -1026,7 +1026,9 @@ pub enum WebEvent {
     /// The downloads' list, newest first (version 28): to a program that
     /// asked, and to every program when it changes (a download began or
     /// ended, one was removed, and a few times a second while any comes).
-    Downloads { downloads: Vec<DownloadInfo> },
+    /// `others`: another process of this program's app is connected too
+    /// (another window of it: this one closing would not end the downloads).
+    Downloads { downloads: Vec<DownloadInfo>, others: bool },
     /// A download ended: saved at `path`, or not (`error` says why; empty
     /// error, empty path: canceled).
     DownloadDone { download: u32, path: String, error: String },
@@ -1906,9 +1908,9 @@ impl WebEvent {
                 e.u32(*view).u32(*download).str(uri).str(name);
                 e
             }
-            WebEvent::Downloads { downloads } => {
+            WebEvent::Downloads { downloads, others } => {
                 let mut e = Encoder::frame(op::DOWNLOADS);
-                e.count(downloads.len().min(MAX_DOWNLOADS));
+                e.bool(*others).count(downloads.len().min(MAX_DOWNLOADS));
                 for i in downloads.iter().take(MAX_DOWNLOADS) {
                     e.u32(i.id).str(&i.path).str(&i.uri).u64(i.began).u64(i.ended).u8(i.state.to_wire());
                     e.f64(i.fraction).u64(i.received).u64(i.total).str(&i.why).bool(i.seen);
@@ -2243,6 +2245,7 @@ impl WebEvent {
             }
             op::DOWNLOAD_DONE => WebEvent::DownloadDone { download: d.u32()?, path: d.str()?, error: d.str()? },
             op::DOWNLOADS => {
+                let others = d.bool()?;
                 let n = d.count(58)?;
                 if n > MAX_DOWNLOADS {
                     return Err(WireError::TooLong(n));
@@ -2267,7 +2270,7 @@ impl WebEvent {
                         seen,
                     });
                 }
-                WebEvent::Downloads { downloads }
+                WebEvent::Downloads { downloads, others }
             }
             op::PROTECTION => {
                 let (on, state, error) = (d.bool()?, ProtectionState::from_wire(d.u8()?)?, d.str()?);
@@ -3024,8 +3027,9 @@ mod tests {
             WebEvent::Found { view: 1, matches: 4 },
             WebEvent::Download { view: 1, download: 5, uri: "https://example.org/a.zip".into(), name: "a.zip".into() },
             WebEvent::DownloadProgress { download: 5, fraction: 0.5 },
-            WebEvent::Downloads { downloads: Vec::new() },
+            WebEvent::Downloads { downloads: Vec::new(), others: false },
             WebEvent::Downloads {
+                others: true,
                 downloads: vec![
                     DownloadInfo {
                         id: 5,

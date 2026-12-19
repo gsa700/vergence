@@ -445,6 +445,15 @@ struct Navigate {
     /// Navigate's is left, and the new tab's is not there at once.
     leaving: Vec<Tab>,
     leaving_at: Option<std::time::Instant>,
+    /// Another Navigate window is open (the web service says): this one
+    /// closing would not end the downloads.
+    downloads_others: bool,
+    /// Closing this window would end downloads, and the person is asked
+    /// first: the question is open; what they said, until taken; they said
+    /// to stop them and close.
+    close_asking: bool,
+    close_said: std::rc::Rc<Cell<Option<vergence_widgets::ask::Said>>>,
+    close_ok: bool,
     /// The window has the keyboard: Navigate is in front.
     focused: bool,
     /// The star's editor is open, under the toolbar at the right; closed by
@@ -552,6 +561,10 @@ impl Navigate {
             download_item: None,
             leaving: Vec::new(),
             leaving_at: None,
+            downloads_others: false,
+            close_asking: false,
+            close_said: Default::default(),
+            close_ok: false,
             focused: true,
             editing: None,
             editing_closed_at: None,
@@ -922,6 +935,10 @@ impl Navigate {
     /// was the last.
     fn close_tab(&mut self, id: u32, window: &mut Window) {
         let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return };
+        // The last tab closes the window: asked first if that ends downloads.
+        if self.tabs.len() == 1 && self.ask_to_stop(window) {
+            return;
+        }
         self.tabs.remove(i);
         if self.tabs.is_empty() {
             window.close();
@@ -976,6 +993,43 @@ impl Navigate {
                 t.warning = Some((vergence_widgets::words::not_started(name, &e), std::time::Instant::now()));
             }
         }
+    }
+
+    /// This window closing would end downloads (some still come, and no
+    /// other Navigate window is open to keep them coming): the person is
+    /// asked first. True: asked, and the window stays for the answer
+    /// (woken() takes it). A session that is ending does not ask.
+    fn ask_to_stop(&mut self, window: &mut Window) -> bool {
+        let coming = self.downloads.iter().filter(|d| d.state == DownloadState::Running).count();
+        if coming == 0 || self.downloads_others || self.close_ok || vergence_widgets::session::ending(self.ending) {
+            return false;
+        }
+        if self.close_asking {
+            return true;
+        }
+        self.close_asking = true;
+        let (said, waker) = (self.close_said.clone(), self.link.borrow().browser.clone());
+        let (words, detail, go) = if coming == 1 {
+            (
+                "1 download is still coming".to_string(),
+                "Closing Navigate stops it. It can be tried again from the Downloads panel.",
+                "Stop and Close",
+            )
+        } else {
+            (
+                format!("{coming} downloads are still coming"),
+                "Closing Navigate stops them. They can be tried again from the Downloads panel.",
+                "Stop and Close",
+            )
+        };
+        let ask = vergence_widgets::ask::Ask::new(APP_ID, &words, detail, go, "Keep Navigate Open").answer(move |s| {
+            said.set(Some(s));
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        });
+        window.open_window(vergence_widgets::window(ask));
+        true
     }
 
     /// A download of the list, by its number.
@@ -4178,6 +4232,15 @@ impl Program for Navigate {
     }
 
     fn woken(&mut self, window: &mut Window) -> bool {
+        // What the person said to closing with downloads still coming.
+        if let Some(said) = self.close_said.take() {
+            self.close_asking = false;
+            if said == vergence_widgets::ask::Said::Go {
+                self.close_ok = true;
+                window.close();
+                return true;
+            }
+        }
         let resized = std::mem::take(&mut self.resized);
         // Addresses another start handed over: each a new tab in front, the window brought forward.
         let handed: Vec<String> = std::mem::take(&mut *self.handed.lock().unwrap_or_else(|e| e.into_inner()));
@@ -4318,6 +4381,11 @@ impl Program for Navigate {
     fn session_ending(&mut self) {
         self.ending = Some(std::time::Instant::now());
         let _ = self.keep(true);
+    }
+
+    /// Closing it would end downloads: asked first (ask_to_stop).
+    fn close_asked(&mut self, window: &mut Window) -> bool {
+        !self.ask_to_stop(window)
     }
 
     /// Closed by the person: the next start is a new tab, not these.
@@ -4587,7 +4655,7 @@ impl Navigate {
         // Downloads that ended in this pass (told after the tabs are let go of).
         let mut ended: Vec<u32> = Vec::new();
         // The downloads' list as told last in this pass (every tab hears it).
-        let mut listed: Option<Vec<DownloadInfo>> = None;
+        let mut listed: Option<(Vec<DownloadInfo>, bool)> = None;
         for tab in &mut self.tabs {
             choices.extend(tab.web.take_page_choices().into_iter().map(|c| (tab.id, c)));
             for e in tab.web.take_events() {
@@ -4838,7 +4906,7 @@ impl Navigate {
                     }
                     // The downloads' list, the web service's: the same in
                     // every tab and every window.
-                    WebEvent::Downloads { downloads } => listed = Some(downloads),
+                    WebEvent::Downloads { downloads, others } => listed = Some((downloads, others)),
                     // One a tab of this window hears the end of: told by a
                     // notification if it should be, once this pass's list
                     // is taken.
@@ -4856,7 +4924,8 @@ impl Navigate {
             self.leaving.clear();
             self.leaving_at = None;
         }
-        if let Some(list) = listed {
+        if let Some((list, others)) = listed {
+            self.downloads_others = others;
             let ended_unseen = list.iter().any(|d| d.state != DownloadState::Running && !d.seen);
             // Something to say: the button shows from now on.
             if ended_unseen || list.iter().any(|d| d.state == DownloadState::Running) {

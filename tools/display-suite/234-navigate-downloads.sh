@@ -36,6 +36,13 @@ class H(BaseHTTPRequestHandler):
             if self.path.startswith('/vg-quick'):
                 self.head('application/zip', 20000, 'vg-quick.zip')
                 self.wfile.write(b'q' * 20000)
+            elif self.path.startswith('/vg-long'):
+                # Long enough to be asked about twice before it ends.
+                self.head('application/octet-stream', SIZE, 'vg-long.bin')
+                for _ in range(300):
+                    self.wfile.write(b'l' * (SIZE // 300))
+                    self.wfile.flush()
+                    time.sleep(0.1)
             elif self.path.startswith('/vg-slow'):
                 # About eight seconds, so it is seen coming (and under the
                 # ten after which its end is told even with Navigate in front).
@@ -60,7 +67,7 @@ EOF
     kept=$HEADLESS_HOME/.local/share/vergence/web/downloads
     rm -rf "$state/navigate-tabs" "$state/navigate-tabs.states"
     rm -f "$kept"
-    rm -f "$dl"/vg-quick*.zip "$dl"/vg-slow*.bin
+    rm -f "$dl"/vg-quick*.zip "$dl"/vg-slow*.bin "$dl"/vg-long*.bin
     nav() { vctl windows | grep '"vergence-browser"' | grep -v '"Navigate Settings"' | head -1 | cut -d' ' -f1; }
     nav_pid() { vctl windows | grep '"vergence-browser"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/'; }
     titled() { vctl windows | grep '"vergence-browser"' | grep -q "\"$1 — Navigate\""; }
@@ -202,12 +209,35 @@ EOF
     shot MEM-1 kept > /dev/null
     vctl key Escape > /dev/null; sleep 0.3
 
-    # The last window closed with one coming: nobody could see it or stop
-    # it, so it ends, and the list says why.
-    click slow
+    # The last window closing with one coming: nobody could see it or stop
+    # it after, so it would end; the person is asked first. (The download is
+    # an address handed to the running Navigate: a tab of its own, closed
+    # again, which does not stop it.)
+    main=$(nav)
+    vctl spawn "$TARGET/vergence-browser http://127.0.0.1:$port/vg-long.bin" > /dev/null
     wait_for 10 says 'downloading'
-    end
-    check "$(yes_if "head -1 '$kept' | grep -q '^failed .*Navigate was closed before it finished'")" "the last window closed with one coming: it is stopped, and the list says why"
+    vctl focus "$main" > /dev/null; sleep 0.3
+    vctl key ctrl+w > /dev/null; sleep 0.6
+    check "$(yes_if "[ \"\$(vctl bar '$main' | grep -c '^tab ')\" = 1 ] && says downloading")" "its tab closed: the download goes on"
+    asked() { vctl windows | grep '"1 download is still coming"' | head -1 | cut -d' ' -f1; }
+    answer() { vctl act "$(asked)" "$(vctl tree "$(asked)" | grep -E "button \"$1\"" | grep -oE '#[0-9]+' | head -1 | tr -d '#')" press > /dev/null; }
+    vctl key ctrl+w > /dev/null
+    wait_for 5 eval '[ -n "$(asked)" ]'
+    check "$(yes_if "[ -n \"\$(asked)\" ] && vctl tree \"\$(asked)\" | grep -q 'Closing Navigate stops it'")" "closing the last window with a download coming asks first, and says what closing does"
+    sleep 0.4
+    shot MEM-1 ask > /dev/null
+    answer "Keep Navigate Open"
+    wait_for 5 eval '[ -z "$(asked)" ]'
+    sleep 0.4
+    check "$(yes_if "titled 'Downloads Page' && says downloading")" "Keep Navigate Open: the window stays, and the download goes on"
+    vctl focus "$main" > /dev/null; sleep 0.3
+    vctl key ctrl+w > /dev/null
+    wait_for 5 eval '[ -n "$(asked)" ]'
+    answer "Stop and Close"
+    wait_for 10 not win_up vergence-browser
+    wait_for 20 not spgrep -x vergence-web
+    sleep 0.5
+    check "$(yes_if "not win_up vergence-browser && head -1 '$kept' | grep -q '^failed .*Navigate was closed before it finished'")" "Stop and Close: the window closes, the download is stopped, and the list says why"
     start "http://127.0.0.1:$port/"
     wait_for 15 titled "Downloads Page"
     vctl focus "$(app_index vergence-browser)" > /dev/null; sleep 0.3
@@ -230,6 +260,6 @@ EOF
     vctl focus "$(nav)" > /dev/null 2>&1; sleep 0.3
     check "$(yes_if "[ -e '$dl/vg-quick.zip' ] && [ -e '$dl/vg-slow.bin' ]")" "and the files are where they were"
     end
-    rm -f "$dl"/vg-quick*.zip "$dl"/vg-slow*.bin
+    rm -f "$dl"/vg-quick*.zip "$dl"/vg-slow*.bin "$dl"/vg-long*.bin
     kill $site_pid 2>/dev/null
 }
