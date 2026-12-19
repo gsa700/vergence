@@ -227,6 +227,9 @@ struct Service {
     /// Hosts whose pages went away (closed, or moved to another site), and
     /// when: their data is forgotten after FORGET_GRACE if so set.
     leaving: Vec<(String, Instant)>,
+    /// Hosts found not answering (waiting.rs): refused by the page
+    /// processes until they are tried again.
+    silent: vergence_web::waiting::Silent,
     /// The trails, changed since last written, and when that was (at most a
     /// minute apart, and as the service ends).
     trails: Trails,
@@ -1853,7 +1856,11 @@ impl Service {
     /// after a refresh: they look at the table file anew).
     fn table_policy(&self) {
         if let Some(table) = self.platform.table() {
-            self.platform.set_protection_policy(&protection::table_policy(table, &self.guard.settings));
+            self.platform.set_protection_policy(&protection::table_policy(
+                table,
+                &self.guard.settings,
+                &self.silent.list(),
+            ));
             protection::set_popups(table, &self.guard.settings);
         }
     }
@@ -3215,6 +3222,7 @@ fn main() {
         repeat: KeyRepeat::default(),
         pressed_at: (0, Instant::now()),
         leaving: Vec::new(),
+        silent: Default::default(),
         trails: Paths::home().map(|p| Trails::load(&p.trails)).unwrap_or_default(),
         trails_changed: false,
         closed_at: Vec::new(),

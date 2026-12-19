@@ -10,7 +10,10 @@
 //! names, with the policy as initialization data; the service sends the
 //! policy again whenever it or the table changes. The policy is lines: the
 //! table's path, "1" or "0" (Protection on or off), then the sites
-//! Protection is off for. The table is mapped read-only and shared by every
+//! Protection is off for, and, each after a "!", the hosts that are not
+//! answering: a request to one of those is refused at once, Protection on
+//! or not, so a page does not wait minutes for a connection nobody takes
+//! (the service finds them, and forgets them after a while). The table is mapped read-only and shared by every
 //! page process; a new one is written beside it and renamed over it, so a
 //! process still reading the old one reads it whole.
 
@@ -33,6 +36,11 @@ unsafe extern "C" {
 pub const POLICY: &str = "vergence-protection-policy";
 pub const BLOCKED: &str = "vergence-protection-blocked";
 pub const BLOCKED_PAGE: &str = "vergence-protection-blocked-page";
+/// A request refused because its host is not answering (the policy's list):
+/// the request's address.
+pub const LEFT_OUT: &str = "vergence-host-left-out";
+/// The page's document is parsed (what it still loads no longer holds it up).
+pub const DOCUMENT_LOADED: &str = "vergence-document-loaded";
 
 macro_rules! calls {
     ($($name:ident : $ty:ty;)*) => {
@@ -124,15 +132,21 @@ pub struct Policy {
     pub table: String,
     pub on: bool,
     pub sites_off: Vec<String>,
+    /// Hosts that are not answering: requests to them are refused.
+    pub silent: Vec<String>,
 }
 
 impl Policy {
     pub fn parse(text: &str) -> Policy {
         let mut lines = text.lines();
+        let (table, on) = (lines.next().unwrap_or("").to_string(), lines.next() == Some("1"));
+        let (silent, sites_off): (Vec<&str>, Vec<&str>) =
+            lines.filter(|l| !l.is_empty()).partition(|l| l.starts_with('!'));
         Policy {
-            table: lines.next().unwrap_or("").to_string(),
-            on: lines.next() == Some("1"),
-            sites_off: lines.filter(|l| !l.is_empty()).map(str::to_ascii_lowercase).collect(),
+            table,
+            on,
+            sites_off: sites_off.into_iter().map(str::to_ascii_lowercase).collect(),
+            silent: silent.into_iter().map(|l| l[1..].to_ascii_lowercase()).filter(|h| !h.is_empty()).collect(),
         }
     }
 
@@ -140,6 +154,11 @@ impl Policy {
         let mut s = format!("{}\n{}\n", self.table, if self.on { 1 } else { 0 });
         for site in &self.sites_off {
             s.push_str(site);
+            s.push('\n');
+        }
+        for host in &self.silent {
+            s.push('!');
+            s.push_str(host);
             s.push('\n');
         }
         s
@@ -152,6 +171,16 @@ impl Policy {
         }
         let host = host_of(page);
         !self.sites_off.iter().any(|s| host == *s || host.ends_with(&format!(".{s}")))
+    }
+
+    /// Whether a request to `url` is refused because its host is not
+    /// answering: that very host, not the ones under it.
+    pub fn left_out(&self, url: &str) -> bool {
+        if self.silent.is_empty() {
+            return false;
+        }
+        let host = host_of(url);
+        !host.is_empty() && self.silent.contains(&host)
     }
 }
 
@@ -297,7 +326,6 @@ unsafe extern "C" fn on_send_request(page: GPointer, request: GPointer, _redirec
             // SAFETY: as below.
             unsafe { dump_headers(&s.calls, page, request) };
         }
-        let Some(map) = &s.map else { return 0 };
         // SAFETY: WebKit's page and request, alive for this call.
         let (url, page_uri, (dest, mode, site)) = unsafe {
             (
@@ -310,6 +338,16 @@ unsafe extern "C" fn on_send_request(page: GPointer, request: GPointer, _redirec
         // A page's own load is judged on its own site (the page's address
         // may still be the one it leaves).
         let own = kind == Some(vergence_filter::Types::DOCUMENT);
+        // A host that is not answering: what a page takes from it is
+        // refused at once. A page of its own is still tried: the person
+        // asked for it, and is told in the ordinary way if it cannot load.
+        if !own && s.policy.left_out(url) {
+            debug(&format!("left out {url} (its host is not answering)"));
+            // SAFETY: WebKit's page, alive for this call.
+            unsafe { tell_view(&s.calls, page, LEFT_OUT, url) };
+            return 1;
+        }
+        let Some(map) = &s.map else { return 0 };
         let page_uri = if own { url } else { page_uri };
         if !s.policy.applies(page_uri) {
             return 0;
@@ -333,24 +371,42 @@ unsafe extern "C" fn on_send_request(page: GPointer, request: GPointer, _redirec
             return 0;
         }
         debug(&format!("blocked {url}{}", if own { " (the page itself)" } else { "" }));
-        if let Ok(u) = CString::new(url) {
-            // The page itself blocked: the service shows why in its place.
-            let name = CString::new(if own { BLOCKED_PAGE } else { BLOCKED }).expect("name");
-            // SAFETY: a new message (its floating parameter taken by it, it
-            // floating and taken by the send), to the page's view; no reply.
-            unsafe {
-                let m = (s.calls.webkit_user_message_new)(name.as_ptr(), (s.calls.g_variant_new_string)(u.as_ptr()));
-                (s.calls.webkit_web_page_send_message_to_view)(
-                    page,
-                    m,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                );
-            }
-        }
+        // The page itself blocked: the service shows why in its place.
+        // SAFETY: WebKit's page, alive for this call.
+        unsafe { tell_view(&s.calls, page, if own { BLOCKED_PAGE } else { BLOCKED }, url) };
         1
     })
+}
+
+/// A message to the page's view in the service: its name and one string.
+unsafe fn tell_view(c: &Calls, page: GPointer, name: &str, what: &str) {
+    let (Ok(name), Ok(what)) = (CString::new(name), CString::new(what)) else { return };
+    // SAFETY: a new message (its floating parameter taken by it, it
+    // floating and taken by the send), to the page's view; no reply.
+    unsafe {
+        let m = (c.webkit_user_message_new)(name.as_ptr(), (c.g_variant_new_string)(what.as_ptr()));
+        (c.webkit_web_page_send_message_to_view)(
+            page,
+            m,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+/// The page's document is parsed: told to the service, which no longer
+/// takes the page for held up by what it still loads.
+unsafe extern "C" fn on_document_loaded(page: GPointer, _: GPointer) {
+    STATE.with(|s| {
+        let s = s.borrow();
+        let Some(s) = s.as_ref() else { return };
+        // SAFETY: WebKit's page, alive for this call.
+        unsafe {
+            let uri = text((s.calls.webkit_web_page_get_uri)(page));
+            tell_view(&s.calls, page, DOCUMENT_LOADED, uri);
+        }
+    });
 }
 
 unsafe extern "C" fn on_page_created(_ext: GPointer, page: GPointer, _: GPointer) {
@@ -366,6 +422,15 @@ unsafe extern "C" fn on_page_created(_ext: GPointer, page: GPointer, _: GPointer
                 page,
                 name.as_ptr(),
                 on_send_request as *const () as GPointer,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            );
+            // (page, data), when the document is parsed.
+            (s.calls.g_signal_connect_data)(
+                page,
+                c"document-loaded".as_ptr(),
+                on_document_loaded as *const () as GPointer,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 0,
@@ -429,7 +494,7 @@ mod tests {
 
     #[test]
     fn the_policy_round_trips_and_decides_by_the_pages_host() {
-        let p = Policy { table: "/x/table".into(), on: true, sites_off: vec!["claude.ai".into()] };
+        let p = Policy { table: "/x/table".into(), on: true, sites_off: vec!["claude.ai".into()], silent: vec![] };
         assert_eq!(Policy::parse(&p.to_text()), p);
         assert!(p.applies("https://news.example/"));
         assert!(!p.applies("https://claude.ai/chat"));
@@ -437,5 +502,24 @@ mod tests {
         assert!(p.applies("https://notclaude.ai/"));
         assert!(!Policy { on: false, ..Policy::default() }.applies("https://news.example/"));
         assert_eq!(Policy::parse(""), Policy::default());
+    }
+
+    #[test]
+    fn hosts_not_answering_are_left_out_whatever_protection_says() {
+        let p = Policy {
+            table: "/x/table".into(),
+            on: false,
+            sites_off: vec!["claude.ai".into()],
+            silent: vec!["cdn.consent.example".into()],
+        };
+        assert_eq!(p.to_text(), "/x/table\n0\nclaude.ai\n!cdn.consent.example\n");
+        assert_eq!(Policy::parse(&p.to_text()), p);
+        assert!(p.left_out("https://cdn.consent.example/consent/a.js"));
+        assert!(p.left_out("https://CDN.consent.example:443/a.js"));
+        assert!(!p.left_out("https://consent.example/a.js"), "that very host, not the one above it");
+        assert!(!p.left_out("https://x.cdn.consent.example/a.js"), "nor the ones under it");
+        assert!(!p.left_out("about:blank") && !Policy::default().left_out("https://cdn.consent.example/"));
+        // A line of only "!" names nobody.
+        assert!(Policy::parse("/t\n1\n!\n").silent.is_empty());
     }
 }

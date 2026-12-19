@@ -31,6 +31,7 @@ pub mod report;
 pub mod scriptlets;
 pub mod sitedata;
 pub mod trails;
+pub mod waiting;
 pub mod watches;
 
 use std::cell::RefCell;
