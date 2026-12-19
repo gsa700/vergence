@@ -497,7 +497,8 @@ mod tests {
     fn long_names_cut_in_the_middle() {
         assert_eq!(middle_cut("short.zip", 20), "short.zip");
         assert_eq!(middle_cut("void-live-x86_64-20250202-xfce.iso", 21), "void-live-…2-xfce.iso");
-        assert_eq!(middle_cut("naïve résumé of everything.pdf", 12).chars().count(), 12);
+        // Counted in characters, not bytes; a space at the cut is not kept.
+        assert_eq!(middle_cut("naïve résumé of everything.pdf", 12), "naïve…g.pdf");
     }
 
     #[test]
