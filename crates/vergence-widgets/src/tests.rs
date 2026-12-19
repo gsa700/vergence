@@ -385,6 +385,20 @@ fn the_keypads_arrows_and_home_are_the_main_blocks() {
 }
 
 #[test]
+fn enter_in_a_dialog_presses_the_button_marked_for_it() {
+    // Going ahead (A) and the safe answer (B), which takes Enter.
+    let mut ui = laid(
+        row(vec![button(label("Forget")).on_press(Msg::A), button(label("Cancel")).on_press(Msg::B).takes_enter()]),
+        300.0,
+        100.0,
+    );
+    assert_eq!(ui.press_enter().map(|r| r.messages), Some(vec![Msg::B]));
+    // None marked: Enter presses nothing.
+    let mut ui = laid(row(vec![button(label("Forget")).on_press(Msg::A)]), 300.0, 100.0);
+    assert!(ui.press_enter().is_none());
+}
+
+#[test]
 fn ctrl_tab_is_the_way_out_of_a_text_area() {
     let doc = crate::TextDoc::new("a");
     let mut ui =

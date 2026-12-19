@@ -693,7 +693,7 @@ impl Program for SaveQuestion {
                     b("Don't save", Answer::Discard, ButtonLook::Normal),
                     vergence_widgets::space().width(Length::FILL),
                     b("Cancel", Answer::Cancel, ButtonLook::Normal),
-                    b(save, Answer::Save, ButtonLook::Accent),
+                    b(save, Answer::Save, ButtonLook::Accent).takes_enter(),
                 ])
                 .spacing(8.0)
                 .align(Align::Center)

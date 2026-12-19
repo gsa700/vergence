@@ -408,6 +408,8 @@ pub struct Element<M> {
     /// Drawn and taking the pointer only while the pointer is on the button
     /// it sits in ([`Element::shown_on_hover`]).
     pub(crate) hover_only: bool,
+    /// The button Enter presses in a dialog ([`Element::takes_enter`]).
+    pub(crate) takes_enter: bool,
     /// The pointer over it, if not the usual (a button that is a link: the hand).
     pub(crate) pointer: Option<vergence_ui::Cursor>,
     /// Sent on a right click (or a touch held) on it or on anything inside it
@@ -542,6 +544,7 @@ impl<M: 'static> Element<M> {
             value: self.value,
             reveal: self.reveal,
             hover_only: self.hover_only,
+            takes_enter: self.takes_enter,
             pointer: self.pointer,
             on_menu: one(self.on_menu),
             fade: self.fade,
@@ -563,6 +566,7 @@ impl<M> Element<M> {
             value: None,
             reveal: false,
             hover_only: false,
+            takes_enter: false,
             pointer: None,
             on_menu: None,
             fade: 1.0,
@@ -612,6 +616,15 @@ impl<M> Element<M> {
     /// screen has no hover: show it always on the row that is chosen.
     pub fn shown_on_hover(mut self) -> Self {
         self.hover_only = true;
+        self
+    }
+
+    /// The button Enter presses in a dialog when no control has the
+    /// keyboard: the safe answer (Cancel, Keep editing, Close) or Save,
+    /// never the one that loses work or ends something; that one takes a
+    /// press of its own. It is the accented button.
+    pub fn takes_enter(mut self) -> Self {
+        self.takes_enter = true;
         self
     }
 

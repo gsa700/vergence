@@ -217,15 +217,18 @@ impl Program for KeepDialog {
                     .width(Length::FILL),
                 row(vec![
                     space().width(Length::FILL),
-                    button(label("Go back").size(12.0))
-                        .padding(Padding::hv(4.0, 12.0))
-                        .on_press(KeepMsg::Revert)
-                        .name("Go back"),
+                    // The safe answer is the accented one, and Enter's; going
+                    // ahead takes a press of its own.
                     button(label("Keep").size(12.0))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(4.0, 14.0))
+                        .padding(Padding::hv(4.0, 12.0))
                         .on_press(KeepMsg::Keep)
                         .name("Keep"),
+                    button(label("Go back").size(12.0))
+                        .look(ButtonLook::Accent)
+                        .padding(Padding::hv(4.0, 14.0))
+                        .on_press(KeepMsg::Revert)
+                        .name("Go back")
+                        .takes_enter(),
                 ])
                 .spacing(8.0)
                 .width(Length::FILL),
