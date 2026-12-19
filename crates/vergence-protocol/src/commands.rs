@@ -237,10 +237,13 @@ impl Command {
     /// Settings), or by the editing keys every field answers. A role the
     /// window does not have takes nothing: Ctrl+H is History in a browser
     /// and Hidden files in a file manager, Replace only where there is one.
+    /// An own command with several keys shows its first; the others work.
     pub fn keys_shown_in(&self, all: &[Command], terminal: bool) -> String {
         if let Some(keys) = self.role_keys(all, terminal) {
             return keys;
         }
+        // Of several keys ("Enter, Alt+Down") the first is the one shown.
+        let first = self.keys.split(", ").next().unwrap_or_default();
         let everywhere = |r: Role| edits(r) || matches!(r, Role::Quit | Role::Settings);
         let taken = ROLES.iter().filter(|r| !r.keys.is_empty()).any(|r| {
             let here = all.iter().find(|c| c.role == r.role);
@@ -249,9 +252,9 @@ impl Command {
                 None if everywhere(r.role) => keys_for(r.role, r.keys, terminal),
                 None => return false,
             };
-            keys == self.keys
+            keys == first
         });
-        if taken { String::new() } else { self.keys.clone() }
+        if taken { String::new() } else { first.to_string() }
     }
 }
 
@@ -557,6 +560,11 @@ mod tests {
         // Ctrl+H is Replace's only where there is a Replace.
         assert_eq!(Command::own(1, "View", "Hidden files", "Ctrl+H").keys_shown_in(&tabs, false), "");
         assert_eq!(Command::own(1, "View", "Hidden files", "Ctrl+H").keys_shown_in(&[], false), "Ctrl+H");
+        // Several keys: the first is shown, each one works.
+        let open = [Command::own(1, "File", "Open", "Enter, Alt+Down, Ctrl+Down")];
+        assert_eq!(open[0].keys_shown_in(&open, false), "Enter");
+        let alt = KeyMods { alt: true, ..KeyMods::default() };
+        assert_eq!(command_for_key(&open, false, 0xff54, alt, true), Some(1));
     }
 
     #[test]

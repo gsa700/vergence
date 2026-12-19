@@ -56,6 +56,7 @@ pub(crate) mod cmd {
     pub const SORT_NAME: u32 = 58;
     pub const SORT_SIZE: u32 = 59;
     pub const SORT_CHANGED: u32 = 60;
+    pub const PATH: u32 = 61;
     pub const SORT_KIND: u32 = 61;
     pub const ROWS_SMALL: u32 = 62;
     pub const ROWS_MEDIUM: u32 = 63;
@@ -165,6 +166,11 @@ impl Viewer {
             cmd::BACK => self.back(),
             cmd::FORWARD => self.forward(),
             cmd::UP => self.up(),
+            // The path in the tab becomes a field to type one in (view.rs).
+            cmd::PATH if !self.trash_window => {
+                self.path_edit =
+                    Some(self.front_tab().and_then(|t| t.dir()).map(|d| d.display().to_string()).unwrap_or_default());
+            }
             cmd::LIST => {
                 self.view = ViewKind::List;
                 self.write_key("view", None);
@@ -593,7 +599,8 @@ impl Viewer {
                 C::role(cmd::CLOSE, Role::CloseWindow),
                 C::role(cmd::NEXT_TAB, Role::NextTab),
                 C::role(cmd::PREV_TAB, Role::PreviousTab),
-                C::own(cmd::OPEN, "File", "Open", "Enter").featured(),
+                // Its first key is the one shown; Alt+Down and Ctrl+Down open too.
+                C::own(cmd::OPEN, "File", "Open", "Enter, Alt+Down, Ctrl+Down").featured(),
                 C::own(cmd::PREVIEW, "File", "Preview", "Space").checked(self.peek_open()),
                 C::role(cmd::SELECT_ALL, Role::SelectAll),
                 C::role(cmd::UNDO, Role::Undo),
@@ -623,6 +630,7 @@ impl Viewer {
                 C::own(cmd::BACK, "Go", "Back", "Alt+Left"),
                 C::own(cmd::FORWARD, "Go", "Forward", "Alt+Right"),
                 C::own(cmd::UP, "Go", "Up", "Alt+Up"),
+                C::own(cmd::PATH, "Go", "Go to a path…", "Ctrl+L"),
                 C::role(cmd::SETTINGS, Role::Settings),
                 C::role(cmd::ABOUT, Role::About).labeled("About Vergence"),
             ],
