@@ -58,8 +58,10 @@ pub(crate) mod cmd {
     pub const SORT_CHANGED: u32 = 60;
     pub const PATH: u32 = 61;
     pub const FIND: u32 = 62;
-    pub const SORT_KIND: u32 = 61;
-    pub const ROWS_SMALL: u32 = 62;
+    // (61 and 62 are the path field's and the search's: with those numbers
+    // Sort By Kind went to the path field, and small rows to the search.)
+    pub const SORT_KIND: u32 = 85;
+    pub const ROWS_SMALL: u32 = 86;
     pub const ROWS_MEDIUM: u32 = 63;
     pub const ROWS_LARGE: u32 = 64;
     // Group by (files milestone 3, step 4).
@@ -78,6 +80,17 @@ pub(crate) mod cmd {
     pub const EXTRACT_TO: u32 = 77;
     /// Sound and video files added to what the media player plays.
     pub const ADD_TO_QUEUE: u32 = 78;
+    /// A chosen folder opened beside this one, or in a window of its own.
+    pub const OPEN_NEW_TAB: u32 = 79;
+    pub const OPEN_IN_WINDOW: u32 = 80;
+    /// What is copied or cut, pasted into the chosen folder.
+    pub const PASTE_INTO: u32 = 81;
+    /// The chosen picture as the desktop's wallpaper.
+    pub const SET_WALLPAPER: u32 = 82;
+    /// The chosen folder kept in the sidebar.
+    pub const ADD_TO_SIDEBAR: u32 = 83;
+    /// The chosen items moved into a new folder beside them.
+    pub const NEW_FOLDER_WITH: u32 = 84;
     /// Open With's applications: this, plus their place in the list.
     pub const OPEN_WITH: u32 = 1000;
     pub const MAX_OPEN_WITH: usize = 16;
@@ -211,6 +224,43 @@ impl Viewer {
                 }
             }
             cmd::PASTE => self.paste(),
+            cmd::PASTE_INTO => {
+                if let [dir] = self.chosen_paths().as_slice()
+                    && dir.is_dir()
+                {
+                    self.paste_into(dir.clone());
+                }
+            }
+            cmd::OPEN_NEW_TAB | cmd::OPEN_IN_WINDOW => {
+                if let [dir] = self.chosen_paths().as_slice()
+                    && dir.is_dir()
+                {
+                    if id == cmd::OPEN_NEW_TAB {
+                        self.new_tab(Showing::Folder(dir.clone()));
+                    } else {
+                        let mut w = Viewer::new(self.shared.clone());
+                        w.new_tab(Showing::Folder(dir.clone()));
+                        window.open_window(vergence_widgets::window(w));
+                    }
+                }
+            }
+            cmd::ADD_TO_SIDEBAR => {
+                if let [dir] = self.chosen_paths().as_slice()
+                    && dir.is_dir()
+                {
+                    let mut favs = sidebar::favorites(&self.side_setup());
+                    if !favs.contains(dir) {
+                        favs.push(dir.clone());
+                        self.set_favorites(&favs);
+                    }
+                }
+            }
+            cmd::SET_WALLPAPER => {
+                if let [picture] = self.chosen_paths().as_slice() {
+                    self.set_wallpaper(picture);
+                }
+            }
+            cmd::NEW_FOLDER_WITH => self.new_folder_with_chosen(),
             cmd::DUPLICATE => {
                 let paths = self.chosen_paths();
                 if let Some(dir) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) {
@@ -450,33 +500,22 @@ impl Viewer {
             })
     }
 
-    /// A chosen item's menu, a blend of macOS's and Windows' with a Linux flavor
-    /// (the apps roadmap): every line always there, faint when it cannot be done.
+    /// A chosen item's menu (menu.rs has what it holds and why): what is
+    /// chosen looked at, and the lines for it.
     pub(crate) fn item_menu(&mut self) -> Vec<MenuLine> {
         let chosen = self.chosen_paths();
         let one = chosen.len() == 1;
-        let any = !chosen.is_empty();
         let trash = self.in_trash();
-        let results = self.search.is_some() || self.front_tab().is_some_and(|t| t.showing == Showing::Recent);
-        let mut lines = vec![MenuLine::item(cmd::OPEN, "Open", "Enter")];
-        // A disk image: mounted, as a drive plugged in (step 7).
-        let image =
-            one && !trash && self.visible().iter().any(|e| Some(&e.path) == chosen.first() && files::is_disk_image(e));
-        if image {
-            lines.push(MenuLine::item(cmd::MOUNT_IMAGE, "Mount Disk Image", ""));
-        }
-        // Sound and video: after what the media player plays, not in its place.
-        if !trash && self.chosen_media() {
-            lines.push(MenuLine::item(cmd::ADD_TO_QUEUE, "Add to Queue", "Shift+Enter"));
-        }
+        let folders = chosen.iter().filter(|p| p.is_dir()).count();
         // Open With: the applications for the files' type, when they share one.
         self.open_with.clear();
-        let files: Vec<&PathBuf> = chosen.iter().filter(|p| !p.is_dir()).collect();
-        let mimes: Vec<String> = files.iter().map(|p| vergence_types::of_file(p).to_string()).collect();
-        if !files.is_empty() && files.len() == chosen.len() && mimes.iter().all(|m| *m == mimes[0]) {
+        let mut open_with = None;
+        let mimes: Vec<String> =
+            chosen.iter().filter(|p| !p.is_dir()).map(|p| vergence_types::of_file(p).to_string()).collect();
+        if !trash && !mimes.is_empty() && mimes.len() == chosen.len() && mimes.iter().all(|m| *m == mimes[0]) {
             let entries = vergence_shell::apps::installed();
             let ids = vergence_shell::open::apps_for(&mimes[0], &entries, &vergence_types::lists());
-            let mut subs = Vec::new();
+            let mut names = Vec::new();
             for id in ids.into_iter().take(cmd::MAX_OPEN_WITH) {
                 let name = entries
                     .iter()
@@ -484,50 +523,30 @@ impl Viewer {
                     .map(|e| e.name.clone())
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| id.trim_end_matches(".desktop").to_string());
-                subs.push(MenuLine::item(
-                    cmd::OPEN_WITH + self.open_with.len() as u32,
-                    &name.chars().take(60).collect::<String>(),
-                    "",
-                ));
+                names.push(name.chars().take(60).collect::<String>());
                 self.open_with.push(id);
             }
-            if subs.is_empty() {
-                subs.push(
-                    MenuLine::item(cmd::OPEN_WITH + cmd::MAX_OPEN_WITH as u32, "No applications for this type", "")
-                        .enabled(false),
-                );
-            }
-            lines.push(MenuLine::Sub { label: "Open With".into(), lines: subs });
+            open_with = Some(names);
         }
-        if results {
-            lines.push(MenuLine::item(cmd::SHOW_IN_FOLDER, "Show in Folder", "").enabled(one));
-        }
-        lines.push(MenuLine::Separator);
-        lines.push(MenuLine::item(cmd::CUT, "Cut", "Ctrl+X").enabled(any));
-        lines.push(MenuLine::item(cmd::COPY, "Copy", "Ctrl+C").enabled(any));
-        lines.push(MenuLine::item(cmd::PASTE, "Paste", "Ctrl+V").enabled(self.here().is_some()));
-        lines.push(MenuLine::item(cmd::DUPLICATE, "Duplicate", "Ctrl+D").enabled(any && !trash));
-        lines.push(MenuLine::item(cmd::MAKE_LINK, "Make Link", "").enabled(one && !trash));
-        lines.push(MenuLine::Separator);
-        lines.push(MenuLine::item(cmd::RENAME, "Rename…", "F2").enabled(one && !trash));
-        if trash {
-            lines.push(MenuLine::item(cmd::RESTORE, "Put Back", "").enabled(any));
-            lines.push(MenuLine::item(cmd::DELETE, "Delete Forever…", "Delete").enabled(any));
-        } else {
-            lines.push(MenuLine::item(cmd::TRASH, "Move to the Trash", "Delete").enabled(any));
-        }
-        lines.push(MenuLine::Separator);
-        let archives = !trash && !self.chosen_archives().is_empty();
-        lines.push(MenuLine::item(cmd::EXTRACT_HERE, "Extract Here", "").enabled(archives));
-        lines.push(MenuLine::item(cmd::EXTRACT_TO, "Extract To…", "").enabled(archives));
-        lines.push(MenuLine::item(cmd::COMPRESS, "Compress", "").enabled(any && !trash));
-        lines.push(MenuLine::item(cmd::INFO, "Properties", "Ctrl+I").enabled(any));
-        // Backup milestone 1, step 4: versions from snapshots and the backup copy.
-        lines.push(MenuLine::item(cmd::VERSIONS, "Earlier Versions…", "").enabled(false));
-        lines.push(MenuLine::Separator);
-        lines.push(MenuLine::item(cmd::COPY_PATH, "Copy Path", "").enabled(any));
-        lines.push(MenuLine::item(cmd::TERMINAL, "Open in Terminal", "").enabled(one));
-        lines
+        let first = chosen.first();
+        let c = crate::menu::Chosen {
+            count: chosen.len(),
+            folders,
+            trash,
+            results: self.search.is_some() || self.front_tab().is_some_and(|t| t.showing == Showing::Recent),
+            open_with,
+            picture: one && folders == 0 && mimes.first().is_some_and(|m| m.starts_with("image/")),
+            // A disk image: mounted, as a drive plugged in.
+            disk_image: one
+                && !trash
+                && self.visible().iter().any(|e| Some(&e.path) == first && files::is_disk_image(e)),
+            // Sound and video: after what the media player plays, not in its place.
+            media: !trash && self.chosen_media(),
+            archives: self.chosen_archives().len(),
+            clip: self.shared.borrow().clip.is_some(),
+            in_sidebar: first.is_some_and(|p| sidebar::favorites(&self.side_setup()).contains(p)),
+        };
+        crate::menu::item_lines(&c)
     }
 
     /// The menu of the ground around the rows: the folder's own.
@@ -538,7 +557,12 @@ impl Viewer {
         let mut lines = vec![
             MenuLine::item(cmd::NEW_FOLDER, "New Folder", "Ctrl+Shift+N").enabled(here && !trash),
             MenuLine::item(cmd::NEW_FILE, "New File", "").enabled(here && !trash),
-            MenuLine::item(cmd::PASTE, "Paste", "Ctrl+V").enabled(here && !trash),
+        ];
+        // Only when there is something to paste, and somewhere for it.
+        if here && !trash && self.shared.borrow().clip.is_some() {
+            lines.push(MenuLine::item(cmd::PASTE, "Paste", "Ctrl+V"));
+        }
+        lines.extend([
             MenuLine::Separator,
             MenuLine::Sub {
                 label: "Sort By".into(),
@@ -559,7 +583,7 @@ impl Viewer {
                 ],
             },
             MenuLine::item(cmd::HIDDEN, "Show Hidden Files", "Ctrl+H").checked(self.hidden),
-        ];
+        ]);
         if trash {
             lines.push(MenuLine::Separator);
             lines.push(MenuLine::item(cmd::EMPTY_TRASH, "Empty Trash…", ""));

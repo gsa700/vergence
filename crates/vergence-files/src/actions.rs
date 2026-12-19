@@ -77,6 +77,12 @@ impl Viewer {
 
     pub(crate) fn paste(&mut self) {
         let Some(dir) = self.here() else { return };
+        self.paste_into(dir);
+    }
+
+    /// What is copied or cut, pasted into `dir` (the folder shown, or one
+    /// chosen in it).
+    pub(crate) fn paste_into(&mut self, dir: PathBuf) {
         let Some((sources, cut)) = self.shared.borrow().clip.clone() else { return };
         let names = ops::clashes(&sources, &dir);
         if names.is_empty() {
@@ -200,6 +206,46 @@ impl Viewer {
     /// A new folder made at once in the folder shown ("New folder", or
     /// "New folder 2" when that is taken), chosen, its name a field in its row
     /// ready to type over, as Finder and Explorer do; Escape keeps the name.
+    /// The chosen items moved into a new folder beside them (macOS's New
+    /// Folder with Selection), the folder chosen after. What is copied or
+    /// cut for a paste is left as it is.
+    pub(crate) fn new_folder_with_chosen(&mut self) {
+        let chosen = self.chosen_paths();
+        let Some(dir) = chosen.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
+        if self.job.is_some() {
+            self.notice = Some("A copy is still going on.".into());
+            return;
+        }
+        let to = dir.join(ops::free_name("New folder", |x| dir.join(x).symlink_metadata().is_ok()));
+        if let Err(e) = std::fs::create_dir(&to) {
+            self.notice = Some(format!("It could not be done: {}", files::plain(&e)));
+            return;
+        }
+        let clip = self.shared.borrow().clip.clone();
+        self.start_paste(chosen, to.clone(), true, ops::Clash::KeepBoth);
+        self.shared.borrow_mut().clip = clip;
+        self.read_all();
+        if let Some(t) = self.front_mut() {
+            t.chosen = vec![to.clone()];
+            t.cursor = Some(to);
+            t.turn += 1;
+        }
+    }
+
+    /// A picture made the desktop's wallpaper (desktop.toml [wallpaper]
+    /// image: every screen's, but one that was given a picture of its own
+    /// in Settings keeps it).
+    pub(crate) fn set_wallpaper(&mut self, picture: &Path) {
+        let Some(path) = vergence_widgets::prefs::desktop_path() else { return };
+        let escaped = picture.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        let value = format!("\"{escaped}\"");
+        if let Err(e) = vergence_config::change_text(&path, |text| {
+            Some(vergence_config::set_key(text, "wallpaper", "image", Some(&value)))
+        }) {
+            self.notice = Some(vergence_widgets::words::not_kept(&e));
+        }
+    }
+
     pub(crate) fn new_folder_in_place(&mut self) {
         let Some(dir) = self.here() else { return };
         let to = dir.join(ops::free_name("New folder", |x| dir.join(x).symlink_metadata().is_ok()));
