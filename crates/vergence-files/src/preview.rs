@@ -131,6 +131,11 @@ pub struct Peek {
     entry: Option<Entry>,
     shows: Shows,
     picture: Decoded,
+    /// The file whose picture is wanted now. Each file stepped to is decoded
+    /// on a thread of its own and they end in any order: only the wanted
+    /// one's picture is kept (a larger file stepped past, done after the one
+    /// shown, took its place, and the one shown stayed three dots).
+    wanted: Arc<Mutex<Option<PathBuf>>>,
     pages: Arc<Mutex<Pages>>,
     /// The app chosen for the file's type: its desktop id and name.
     app: Option<(String, String)>,
@@ -172,6 +177,7 @@ impl Peek {
             entry: None,
             shows: Shows::Facts,
             picture: Arc::default(),
+            wanted: Arc::default(),
             pages: Arc::default(),
             app: None,
             waker: None,
@@ -273,7 +279,8 @@ impl Peek {
     }
 
     fn decode(&self, path: PathBuf) {
-        let (out, waker) = (self.picture.clone(), self.waker.clone());
+        *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+        let (out, wanted, waker) = (self.picture.clone(), self.wanted.clone(), self.waker.clone());
         if out.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(p, _)| *p == path) {
             return;
         }
@@ -282,7 +289,14 @@ impl Peek {
                 let f = p.frames.into_iter().next()?;
                 Some(Arc::new(Image { width: p.width, height: p.height, rgba: f.rgba }))
             });
+            // Kept only if it is still the one wanted (held while it is put
+            // there, so a step in between cannot be overtaken).
+            let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
+            if wanted.as_ref() != Some(&path) {
+                return;
+            }
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, img));
+            drop(wanted);
             if let Some(w) = waker {
                 w.wake();
             }
