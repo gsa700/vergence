@@ -131,6 +131,9 @@ struct Device {
 }
 
 struct Surface {
+    /// The next frame is drawn in full (redraw_in_full): asked through that
+    /// frame's own damage, see render_with.
+    full_due: bool,
     /// Where its frames' time goes (VERGENCE_FRAME_TIMES).
     times: FrameTimes,
     output: Output,
@@ -264,7 +267,20 @@ impl Surface {
         }
     }
 
-    /// Draw it in full next time.
+    /// Draw it in full next time: something changed that no element of the
+    /// scene tells of. The scan-out buffers stay. Dropping them (reset_buffers)
+    /// also draws in full, but each new buffer's first frame costs the driver
+    /// its mapping: about 20 ms for a 5K buffer on integrated graphics, the
+    /// server held meanwhile, and this is asked for at every step of a drag.
+    fn redraw_in_full(&mut self) {
+        if self.drm().is_some() {
+            self.full_due = true;
+        }
+    }
+
+    /// The scan-out buffers let go, made anew as frames need them: only where
+    /// the ones held may no longer be good (a VBlank lost, the displays or
+    /// the renderer set up again). Drawn in full after, as any new buffer is.
     fn reset_buffers(&mut self) {
         if let Some(out) = self.drm() {
             out.reset_buffers();
@@ -1258,6 +1274,7 @@ fn connect(state: &mut Server, gpu: usize, conn: connector::Info, crtc: crtc::Ha
     b.surfaces.insert(
         (gpu, crtc),
         Surface {
+            full_due: false,
             output,
             present: Present::Drm { out: drm_output, handle: conn.handle() },
             connector: name,
@@ -1469,7 +1486,7 @@ fn reset_displays(b: &mut Backend) {
             tracing::error!("displays: {} could not be set up again: {e:?}", d.path);
         }
     }
-    b.redraw_all();
+    b.reset_buffers();
     tracing::warn!("displays: set up again from scratch (modeset)");
 }
 
@@ -1501,7 +1518,7 @@ fn renew_renderer(b: &mut Backend) {
                     Err(e) => tracing::error!("GPU renewed: {} has no texture to draw in: {e}", s.connector),
                 }
             }
-            b.redraw_all();
+            b.reset_buffers();
             tracing::warn!("GPU renewed: drawing with a new GL context");
         }
         Err(e) => tracing::error!("GPU hang: cannot make a new renderer: {e:?}"),
@@ -1543,6 +1560,33 @@ fn render_with(state: &mut Server, b: &mut Backend, crtc: Key) {
             state.zoom_frame(front, back, geo, scale, ground).into_iter().map(OutputElements::Zoomed).collect()
         }
     };
+
+    // A frame asked to be drawn in full (redraw_in_full): said through its
+    // own damage, by an element no frame has had before, over the whole
+    // screen, above the scene and under the pointer. It is see-through and
+    // in this one frame only; the damage tracking counts where it came, and
+    // in the next frame where it went, so that frame is drawn in full too
+    // (once more than asked, and nothing to what a dropped buffer cost).
+    let mut elements = elements;
+    if std::mem::take(&mut s.full_due) {
+        use smithay::backend::renderer::element::{Id, Kind, solid::SolidColorRenderElement};
+        let under_pointer = elements
+            .iter()
+            .position(|e| !matches!(e, OutputElements::PointerTheme(_) | OutputElements::PointerSurface(_)))
+            .unwrap_or(elements.len());
+        // Square on the longer side: the whole screen whichever way it is turned.
+        let side = s.px.0.max(s.px.1) as i32;
+        elements.insert(
+            under_pointer,
+            OutputElements::Scene(crate::decor::SceneElement::Solid(SolidColorRenderElement::new(
+                Id::new(),
+                Rectangle::from_size((side, side).into()),
+                smithay::backend::renderer::utils::CommitCounter::default(),
+                [0.0, 0.0, 0.0, 0.0],
+                Kind::Unspecified,
+            ))),
+        );
+    }
 
     // The control socket's `shot`: this monitor's frame, rendered once more
     // offscreen; for a screen on another GPU, the very buffer copied to it last
@@ -2258,6 +2302,7 @@ pub fn add_memory_screen(
     b.surfaces.insert(
         (MEMORY, crtc),
         Surface {
+            full_due: false,
             output,
             present: Present::Memory(MemoryScreen { tex, damage, interval }),
             connector: name.clone(),
@@ -2669,7 +2714,7 @@ pub fn screens_on(state: &mut Server) {
         .backend
         .as_mut()
         .map(|b| {
-            b.redraw_all();
+            b.reset_buffers();
             b.surfaces.keys().copied().collect()
         })
         .unwrap_or_default();
@@ -2701,6 +2746,13 @@ impl Backend {
 
     /// Draw every monitor in full on its next frame (wallpaper or settings changed).
     pub fn redraw_all(&mut self) {
+        for s in self.surfaces.values_mut() {
+            s.redraw_in_full();
+        }
+    }
+
+    /// Every monitor's scan-out buffers let go (Surface::reset_buffers).
+    fn reset_buffers(&mut self) {
         for s in self.surfaces.values_mut() {
             s.reset_buffers();
         }
