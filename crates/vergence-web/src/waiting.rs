@@ -108,6 +108,11 @@ impl Waits {
         }
     }
 
+    /// The page came by a form sent: it is not loaded again unasked.
+    pub fn form_sent(&mut self) {
+        self.form = true;
+    }
+
     /// The load ended, well or not.
     pub fn load_ended(&mut self) {
         self.loading = false;

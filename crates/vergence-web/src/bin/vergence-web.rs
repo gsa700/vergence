@@ -126,6 +126,12 @@ struct View {
     /// they were for; and whether that was done again once the page loaded.
     blocked_urls: Vec<String>,
     collapsed_at_load: bool,
+    /// What its page has begun and not ended, and what holds it up (waiting.rs).
+    waits: vergence_web::waiting::Waits,
+    /// The host its page was last found waiting for ("": none).
+    waiting_told: String,
+    /// Hosts whose requests were refused on this page as not answering.
+    left_out: Vec<String>,
     /// What the page's frames play (each frame's mark): a video that is
     /// watched, sound that is heard.
     media: std::collections::HashMap<String, (bool, bool)>,
@@ -230,6 +236,11 @@ struct Service {
     /// Hosts found not answering (waiting.rs): refused by the page
     /// processes until they are tried again.
     silent: vergence_web::waiting::Silent,
+    /// Hosts being tried now; a look at what pages wait for is set; the
+    /// list's next host is due to be tried again at a time set.
+    probing: Vec<String>,
+    look_due: bool,
+    expiry_due: bool,
     /// The trails, changed since last written, and when that was (at most a
     /// minute apart, and as the service ends).
     trails: Trails,
@@ -538,6 +549,9 @@ impl Service {
                     blocked: 0,
                     blocked_urls: Vec::new(),
                     collapsed_at_load: false,
+                    waits: Default::default(),
+                    waiting_told: String::new(),
+                    left_out: Vec::new(),
                     media: Default::default(),
                     colored_at_load: false,
                     site_color: true,
@@ -1845,6 +1859,135 @@ impl Service {
         }
     }
 
+    /// What each page waits for, looked at again (waiting.rs): the host it
+    /// is held up by, a host tried, and the next look set for when the next
+    /// thing falls due. No timer runs while no page is held up.
+    fn look_waits(&mut self) {
+        let now = Instant::now();
+        let mut probes = Vec::new();
+        let mut next: Option<Duration> = None;
+        for v in self.views.values_mut() {
+            let host = v.waits.waiting_for(now).unwrap_or("").to_string();
+            if host != v.waiting_told {
+                vergence_web::debug(&if host.is_empty() {
+                    format!("view {}: waits no more", v.number)
+                } else {
+                    format!("view {}: waits for {host}", v.number)
+                });
+                v.waiting_told = host;
+            }
+            probes.extend(v.waits.to_probe(now));
+            if let Some(d) = v.waits.next_look(now) {
+                next = Some(next.map_or(d, |n| n.min(d)));
+            }
+        }
+        for (host, port) in probes {
+            self.probe(host, port);
+        }
+        if let (Some(d), false) = (next, self.look_due) {
+            self.look_due = true;
+            let me = self.me.clone();
+            vergence_web::every(
+                d.as_millis().clamp(50, 60_000) as u32 + 20,
+                Box::new(move || {
+                    if let Some(s) = me.upgrade() {
+                        let mut s = s.borrow_mut();
+                        s.look_due = false;
+                        s.look_waits();
+                    }
+                    false
+                }),
+            );
+        }
+    }
+
+    /// Tries a host a page has waited on, on a thread of its own (the try
+    /// waits); the answer is heard in [`Service::probed`].
+    fn probe(&mut self, host: String, port: u16) {
+        use vergence_web::waiting;
+        if self.probing.contains(&host) || self.silent.list().contains(&host) {
+            return;
+        }
+        let (Ok((wake_r, mut wake_w)), (tx, rx)) = (UnixStream::pair(), std::sync::mpsc::channel()) else { return };
+        vergence_web::debug(&format!("trying {host}:{port}: a page has waited on it"));
+        self.probing.push(host.clone());
+        let tried = host.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(waiting::probe(&tried, port, waiting::PROBE_FOR));
+            let _ = std::io::Write::write_all(&mut wake_w, b"1");
+        });
+        let me = self.me.clone();
+        let fd = wake_r.as_raw_fd();
+        vergence_web::watch(
+            fd,
+            Box::new(move |_| {
+                let _keep = &wake_r;
+                let Ok(answered) = rx.try_recv() else { return true };
+                if let Some(s) = me.upgrade() {
+                    s.borrow_mut().probed(&host, answered);
+                }
+                false
+            }),
+        );
+    }
+
+    /// A tried host's answer. One that is not answering is refused by the
+    /// page processes from now on, and the pages it held up are loaded
+    /// again to go on without it (where they did not come by a form sent).
+    fn probed(&mut self, host: &str, answered: bool) {
+        use vergence_web::waiting::Outcome;
+        self.probing.retain(|h| h != host);
+        vergence_web::debug(&format!(
+            "{host} {}",
+            if answered { "answers: left to its page" } else { "is not answering" }
+        ));
+        // Without the extension nothing would refuse it: a page loaded
+        // again would only wait again.
+        if answered || self.platform.table().is_none() {
+            return;
+        }
+        self.silent.add(host, Instant::now());
+        self.table_policy();
+        self.silent_expiry();
+        for v in self.views.values_mut() {
+            match v.waits.not_answering(host) {
+                Outcome::Reload => {
+                    vergence_web::debug(&format!("view {}: loaded again without {host}", v.number));
+                    v.web.reload();
+                }
+                Outcome::Offer => {
+                    vergence_web::debug(&format!("view {}: came by a form sent; not loaded again unasked", v.number))
+                }
+                Outcome::Nothing => {}
+            }
+        }
+    }
+
+    /// Hosts whose time on the list is up are tried again by whatever page
+    /// asks for them next; looked at when the first of them is due.
+    fn silent_expiry(&mut self) {
+        if self.expiry_due {
+            return;
+        }
+        let Some(d) = self.silent.next_expiry(Instant::now()) else { return };
+        self.expiry_due = true;
+        let me = self.me.clone();
+        vergence_web::every(
+            d.as_millis().min(3_600_000) as u32 + 100,
+            Box::new(move || {
+                if let Some(s) = me.upgrade() {
+                    let mut s = s.borrow_mut();
+                    s.expiry_due = false;
+                    if s.silent.expire(Instant::now()) {
+                        s.table_policy();
+                    }
+                    s.silent_expiry();
+                }
+                false
+            }),
+        );
+    }
+
     /// Where the scriptlets run: whether Protection is on, the sites it is off for.
     fn scriptlets_policy(&self) {
         let s = &self.guard.settings;
@@ -2317,6 +2460,8 @@ impl Service {
     /// What WebKit said changed or asks, told to the views' programs.
     fn changes(&mut self, changes: Vec<Change>) {
         let mut out = Vec::new();
+        // What some page waits for may have changed: looked at after the batch.
+        let mut looked = false;
         // Views whose address changed: Protection follows the site.
         let mut moved = Vec::new();
         // Views whose blocked count went up: told once, after the batch; the
@@ -2427,6 +2572,11 @@ impl Service {
                 | Change::NoHistory(id, _)
                 | Change::WatchText(id, _)
                 | Change::PageColor(id, _)
+                | Change::ResourceBegan(id, ..)
+                | Change::ResourceEnded(id, _)
+                | Change::Parsed(id)
+                | Change::LoadEnded(id)
+                | Change::LeftOut(id, _)
                 | Change::Committed(id)
                 | Change::Painted(id)
                 | Change::Stepped(id) => *id,
@@ -2586,8 +2736,39 @@ impl Service {
                     v.reached = now_secs();
                 }
                 Change::Painted(_) => out.push((program, WebEvent::Painted { view })),
+                // What the page has begun and not ended (waiting.rs).
+                Change::ResourceBegan(_, resource, uri, form) => {
+                    if form && uri == v.web.uri() {
+                        v.waits.form_sent();
+                    }
+                    v.waits.began(resource, &uri, Instant::now());
+                    looked = true;
+                }
+                Change::ResourceEnded(_, resource) => {
+                    v.waits.ended(resource);
+                    looked = true;
+                }
+                Change::Parsed(_) => {
+                    v.waits.parsed();
+                    looked = true;
+                }
+                Change::LoadEnded(_) => {
+                    v.waits.load_ended();
+                    looked = true;
+                }
+                Change::LeftOut(_, uri) => {
+                    if let Some((host, _)) = vergence_web::waiting::host_port(&uri)
+                        && !v.left_out.contains(&host)
+                    {
+                        v.left_out.push(host);
+                    }
+                }
                 Change::LoadStarted(_) => {
-                    // A new page: what the last one played is gone with it.
+                    // A new page: what the last one waited for and was
+                    // refused is gone with it, and what it played.
+                    v.waits.load_started(&v.web.uri(), false);
+                    v.left_out.clear();
+                    looked = true;
                     v.media.clear();
                     if v.told.media != (false, false) {
                         v.told.media = (false, false);
@@ -2787,6 +2968,9 @@ impl Service {
             if let Some(v) = self.views.values().find(|v| v.program == program && v.number == view) {
                 out.push((program, WebEvent::Blocked { view, count: v.blocked }));
             }
+        }
+        if looked {
+            self.look_waits();
         }
         for (program, e) in out {
             self.send(program, &e);
@@ -3223,6 +3407,9 @@ fn main() {
         pressed_at: (0, Instant::now()),
         leaving: Vec::new(),
         silent: Default::default(),
+        probing: Vec::new(),
+        look_due: false,
+        expiry_due: false,
         trails: Paths::home().map(|p| Trails::load(&p.trails)).unwrap_or_default(),
         trails_changed: false,
         closed_at: Vec::new(),

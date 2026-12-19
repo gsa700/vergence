@@ -198,6 +198,9 @@ optional_calls! {
     // The user agent: WebKit's own unless a lab says (VERGENCE_WEB_USER_AGENT).
     webkit_settings_set_user_agent: unsafe extern "C" fn(GPointer, *const c_char);
     webkit_settings_get_user_agent: unsafe extern "C" fn(GPointer) -> *const c_char;
+    // A request's method: a page that came by a form sent is not loaded
+    // again unasked (waiting.rs).
+    webkit_uri_request_get_http_method: unsafe extern "C" fn(GPointer) -> *const c_char;
     // Each page process's memory: caches dropped as it grows, ended past a
     // limit (navigate memory milestone 1); given to a web context of ours,
     // the property being construct-only.
