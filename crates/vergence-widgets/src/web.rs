@@ -47,6 +47,8 @@ struct Shared {
     incoming: Mutex<Vec<WebEvent>>,
     /// Why there is no connection (the service could not start, or went away).
     failed: Mutex<Option<String>>,
+    /// The view was let go of: a connection made after that is ended at once.
+    gone: std::sync::atomic::AtomicBool,
 }
 
 /// A page's certificate, in words (web protocol 19).
@@ -310,6 +312,19 @@ pub struct Protection {
     /// Scriptlets the lists call that the web service lacks, with how many
     /// rules call each, most first.
     pub missing: Vec<(String, u32)>,
+}
+
+/// The view let go of (a tab closed): its connection ends with it. The
+/// thread reading it returns, and the service lets go of what it kept for
+/// the view: left open, a closed tab's connection stayed until the program
+/// ended, and what the service told it (a download's end) reached nobody.
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.shared.gone.store(true, Ordering::Relaxed);
+        if let Some(c) = self.shared.conn.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            c.shutdown();
+        }
+    }
 }
 
 struct Inner {
@@ -813,6 +828,39 @@ impl WebView {
         self.ask(WebRequest::SaveDownload { download, path: path.into() });
     }
 
+    /// As [`Self::save_download`], for a download that is the program's
+    /// own business (a page's source read for an editor): it is not put in
+    /// the downloads' list.
+    pub fn save_unlisted(&self, download: u32, path: &str) {
+        self.ask(WebRequest::SaveUnlisted { download, path: path.into() });
+    }
+
+    /// The session's downloads asked for: told as `WebEvent::Downloads`
+    /// now, and again whenever the list changes.
+    pub fn downloads_status(&self) {
+        self.ask(WebRequest::DownloadsStatus);
+    }
+
+    /// A download of the list stopped while it comes (whichever view began it).
+    pub fn cancel_download(&self, id: u32) {
+        self.ask(WebRequest::CancelDownload { id });
+    }
+
+    /// One that has ended taken out of the list; never its file.
+    pub fn remove_download(&self, id: u32) {
+        self.ask(WebRequest::RemoveDownload { id });
+    }
+
+    /// Every one that has ended taken out of the list.
+    pub fn clear_downloads(&self) {
+        self.ask(WebRequest::ClearDownloads);
+    }
+
+    /// The list was looked at: what has ended is seen, in every program.
+    pub fn downloads_seen(&self) {
+        self.ask(WebRequest::DownloadsSeen);
+    }
+
     /// The window's keyboard to the page (a browser after its address is
     /// entered), or back to the window (`false`: its own field takes it).
     pub fn take_keys(&self, to_page: bool) {
@@ -906,7 +954,19 @@ impl WebView {
                 Ok((c, r))
             }) {
                 Ok((c, r)) => {
+                    // Let go of while it was being made: ended here.
+                    if shared.gone.load(Ordering::Relaxed) {
+                        c.shutdown();
+                        return;
+                    }
                     *shared.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+                    // (Let go of between the two: the same.)
+                    if shared.gone.load(Ordering::Relaxed)
+                        && let Some(c) = shared.conn.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    {
+                        c.shutdown();
+                        return;
+                    }
                     waker.wake();
                     r
                 }

@@ -18,6 +18,7 @@ pub mod bookmarks;
 pub mod certs;
 pub mod clipboard;
 pub mod color;
+pub mod downloads;
 mod ffi;
 pub mod filters;
 pub mod host;

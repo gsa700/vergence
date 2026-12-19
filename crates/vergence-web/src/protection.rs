@@ -169,6 +169,8 @@ pub struct Paths {
     pub bookmarks: PathBuf,
     /// The certificates the person accepted (certs.rs).
     pub certificates: PathBuf,
+    /// The downloads' list (downloads.rs).
+    pub downloads: PathBuf,
 }
 
 impl Paths {
@@ -187,6 +189,7 @@ impl Paths {
             watches: data.join("watches"),
             bookmarks: data.join("bookmarks"),
             certificates: data.join("certificates"),
+            downloads: data.join("downloads"),
             cookies: data.join("cookies.sqlite"),
         })
     }
@@ -991,6 +994,7 @@ mod tests {
             watches: d.join("watches"),
             bookmarks: d.join("bookmarks"),
             certificates: d.join("certificates"),
+            downloads: d.join("downloads"),
             cookies: d.join("cookies.sqlite"),
         }
     }

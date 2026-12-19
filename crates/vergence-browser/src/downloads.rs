@@ -1,86 +1,43 @@
-//! Navigate's downloads: the list behind the toolbar's button and its panel.
+//! Navigate's downloads, as their button and panel say them.
 //!
 //! One button says it all (as Firefox's does): the arrow is a vessel that
 //! fills as the downloads come, stays full when one has finished and has
 //! not been looked at, and opens the panel, where each download is a row
 //! with the one thing to do with it now.
 //!
-//! The list is history: kept between sessions where history is (the last
-//! [`KEPT`], in Navigate's state), and taken by Clear History from the time
-//! cleared on, as the tabs' kept histories are. Clearing never touches the
-//! files.
+//! The list itself is the web service's (vergence_web::downloads): one
+//! for the session, so every Navigate window shows the same downloads.
+//! Here is only how it reads.
 
-/// Downloads kept in the list at most: past it, the oldest ended ones go.
-pub const KEPT: usize = 50;
+use vergence_protocol::web::{DownloadInfo, DownloadState};
 
-/// How a download stands.
-#[derive(Debug, Clone, PartialEq)]
-pub enum State {
-    /// Coming: how far (0 to 1), its bytes so far and in all (0: not said).
-    Running {
-        fraction: f64,
-        received: u64,
-        total: u64,
-    },
-    /// Saved: its size.
-    Done {
-        size: u64,
-    },
-    Canceled,
-    /// Why not.
-    Failed(String),
+/// A download's file name.
+pub fn name(d: &DownloadInfo) -> String {
+    std::path::Path::new(&d.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Entry {
-    /// The list's own number for it.
-    pub id: u64,
-    /// The web service's number, while it runs.
-    pub number: Option<u32>,
-    /// Where it is saved (its name is the path's last part) and from where.
-    pub path: String,
-    pub uri: String,
-    /// When it began and ended (seconds since 1970; 0: not ended).
-    pub began: u64,
-    pub ended: u64,
-    pub state: State,
-    /// Ended, and the panel opened since.
-    pub seen: bool,
-}
-
-impl Entry {
-    /// Its file's name.
-    pub fn name(&self) -> String {
-        std::path::Path::new(&self.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    }
-
-    pub fn running(&self) -> bool {
-        matches!(self.state, State::Running { .. })
-    }
-
-    /// The line under its name: how far it is, or how it ended.
-    /// `clock` gives a time of day for seconds since 1970.
-    pub fn words(&self, now: u64, clock: impl Fn(u64) -> String) -> String {
-        match &self.state {
-            State::Running { received, total, .. } => {
-                let mut w = match (*received, *total) {
-                    (r, t) if t > 0 => format!("{} of {}", size_words(r), size_words(t)),
-                    (r, _) if r > 0 => size_words(r),
-                    _ => "Starting…".to_string(),
-                };
-                // How long is left, once there is something to go by.
-                let took = now.saturating_sub(self.began);
-                if *total > *received && *received > 0 && took >= 3 {
-                    let left = (*total - *received) as f64 / (*received as f64 / took as f64);
-                    w.push_str(&format!(" · {}", left_words(left as u64)));
-                }
-                w
+/// The line under a download's name: how far it is, or how it ended.
+/// `clock` gives a time of day for seconds since 1970.
+pub fn words(d: &DownloadInfo, now: u64, clock: impl Fn(u64) -> String) -> String {
+    match d.state {
+        DownloadState::Running => {
+            let mut w = match (d.received, d.total) {
+                (r, t) if t > 0 => format!("{} of {}", size_words(r), size_words(t)),
+                (r, _) if r > 0 => size_words(r),
+                _ => "Starting…".to_string(),
+            };
+            // How long is left, once there is something to go by.
+            let took = now.saturating_sub(d.began);
+            if d.total > d.received && d.received > 0 && took >= 3 {
+                let left = (d.total - d.received) as f64 / (d.received as f64 / took as f64);
+                w.push_str(&format!(" · {}", left_words(left as u64)));
             }
-            State::Done { size } => format!("{} · {}", size_words(*size), clock(self.ended)),
-            State::Canceled => "Canceled".to_string(),
-            State::Failed(why) if why.is_empty() => "Failed".to_string(),
-            State::Failed(why) => format!("Failed: {why}"),
+            w
         }
+        DownloadState::Done => format!("{} · {}", size_words(d.total), clock(d.ended)),
+        DownloadState::Canceled => "Canceled".to_string(),
+        DownloadState::Failed if d.why.is_empty() => "Failed".to_string(),
+        DownloadState::Failed => format!("Failed: {}", d.why),
     }
 }
 
@@ -97,6 +54,32 @@ pub enum Vessel {
     Full,
     /// One failed and was not looked at.
     Failed,
+}
+
+/// What the arrow shows for these downloads.
+pub fn vessel(list: &[DownloadInfo]) -> Vessel {
+    let running: Vec<&DownloadInfo> = list.iter().filter(|d| d.state == DownloadState::Running).collect();
+    if !running.is_empty() {
+        // By their bytes where every one says how many there are; else by
+        // how far each says it is, each counted alike.
+        if running.iter().all(|d| d.total > 0) {
+            let (got, all) = running.iter().fold((0u64, 0u64), |a, d| (a.0 + d.received.min(d.total), a.1 + d.total));
+            return Vessel::Level(got as f64 / all as f64);
+        }
+        return if running.iter().all(|d| d.fraction == 0.0) {
+            Vessel::Coming
+        } else {
+            Vessel::Level(running.iter().map(|d| d.fraction).sum::<f64>() / running.len() as f64)
+        };
+    }
+    let unseen = |d: &&DownloadInfo| !d.seen;
+    if list.iter().filter(unseen).any(|d| d.state == DownloadState::Failed) {
+        Vessel::Failed
+    } else if list.iter().filter(unseen).any(|d| d.state == DownloadState::Done) {
+        Vessel::Full
+    } else {
+        Vessel::Empty
+    }
 }
 
 /// A size in words: "812 bytes", "3.4 KB", "12.4 MB", "1.2 GB" (thousands,
@@ -155,238 +138,32 @@ pub fn is_program(name: &str) -> bool {
     }
 }
 
-/// The downloads, newest first.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct List {
-    pub entries: Vec<Entry>,
-    next: u64,
-}
-
-impl List {
-    /// A download begins, saved to `path`: its number in the list.
-    pub fn begin(&mut self, number: u32, path: &str, uri: &str, now: u64) -> u64 {
-        // The service counts from one each time it starts: an old entry by
-        // that number is not this one.
-        for e in &mut self.entries {
-            if e.number == Some(number) {
-                e.number = None;
-            }
-        }
-        self.next += 1;
-        self.entries.insert(
-            0,
-            Entry {
-                id: self.next,
-                number: Some(number),
-                path: path.into(),
-                uri: uri.into(),
-                began: now,
-                ended: 0,
-                state: State::Running { fraction: 0.0, received: 0, total: 0 },
-                seen: false,
-            },
-        );
-        self.trim();
-        self.next
-    }
-
-    fn running_mut(&mut self, number: u32) -> Option<&mut Entry> {
-        self.entries.iter_mut().find(|e| e.number == Some(number) && e.running())
-    }
-
-    /// How far download `number` is. True if that changed what is shown.
-    pub fn progress(&mut self, number: u32, to: f64) -> bool {
-        let Some(e) = self.running_mut(number) else { return false };
-        let State::Running { fraction, .. } = &mut e.state else { return false };
-        let to = to.clamp(0.0, 1.0);
-        let changed = (to - *fraction).abs() >= 0.002;
-        if changed {
-            *fraction = to;
-        }
-        changed
-    }
-
-    /// Its bytes so far and in all. True if that changed.
-    pub fn bytes(&mut self, number: u32, got: u64, all: u64) -> bool {
-        let Some(e) = self.running_mut(number) else { return false };
-        let State::Running { received, total, .. } = &mut e.state else { return false };
-        let changed = (*received, *total) != (got, all);
-        (*received, *total) = (got, all);
-        changed
-    }
-
-    /// Download `number` ended: saved at `path` (`size` bytes), or not
-    /// (`error` says why; neither: canceled). The entry, the first time it
-    /// is told (every tab hears it).
-    pub fn ended(&mut self, number: u32, path: &str, error: &str, size: u64, now: u64) -> Option<&Entry> {
-        let e = self.running_mut(number)?;
-        e.ended = now;
-        e.number = None;
-        e.state = if !path.is_empty() {
-            e.path = path.into();
-            State::Done { size }
-        } else if error.is_empty() {
-            State::Canceled
-        } else {
-            State::Failed(error.into())
-        };
-        // One the person canceled needs no looking at.
-        e.seen = e.state == State::Canceled;
-        let id = e.id;
-        self.entries.iter().find(|e| e.id == id)
-    }
-
-    pub fn get(&self, id: u64) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.id == id)
-    }
-
-    /// The panel was opened: what has ended is looked at.
-    pub fn look(&mut self) {
-        for e in &mut self.entries {
-            if !e.running() {
-                e.seen = true;
-            }
-        }
-    }
-
-    /// What the arrow shows now.
-    pub fn vessel(&self) -> Vessel {
-        let running: Vec<&Entry> = self.entries.iter().filter(|e| e.running()).collect();
-        if !running.is_empty() {
-            // By their bytes where every one says how many there are; else
-            // by how far each says it is, each counted alike.
-            let sizes: Vec<(u64, u64)> = running
-                .iter()
-                .filter_map(|e| match e.state {
-                    State::Running { received, total, .. } if total > 0 => Some((received.min(total), total)),
-                    _ => None,
-                })
-                .collect();
-            if sizes.len() == running.len() {
-                let (got, all) = sizes.iter().fold((0u64, 0u64), |a, s| (a.0 + s.0, a.1 + s.1));
-                return Vessel::Level(got as f64 / all as f64);
-            }
-            let fractions: Vec<f64> = running
-                .iter()
-                .filter_map(|e| match e.state {
-                    State::Running { fraction, .. } => Some(fraction),
-                    _ => None,
-                })
-                .collect();
-            return if fractions.iter().all(|f| *f == 0.0) {
-                Vessel::Coming
-            } else {
-                Vessel::Level(fractions.iter().sum::<f64>() / fractions.len() as f64)
-            };
-        }
-        let unseen = |e: &&Entry| !e.seen;
-        if self.entries.iter().filter(unseen).any(|e| matches!(e.state, State::Failed(_))) {
-            Vessel::Failed
-        } else if self.entries.iter().filter(unseen).any(|e| matches!(e.state, State::Done { .. })) {
-            Vessel::Full
-        } else {
-            Vessel::Empty
-        }
-    }
-
-    /// Entry `id` out of the list (not one that runs). True if it went.
-    pub fn remove(&mut self, id: u64) -> bool {
-        let before = self.entries.len();
-        self.entries.retain(|e| e.id != id || e.running());
-        self.entries.len() != before
-    }
-
-    /// History cleared from `since` on (0: all of it), or the list cleared
-    /// by the person (0): what began then and has ended goes. What runs
-    /// stays: it is happening now. The files are not touched.
-    pub fn clear_since(&mut self, since: u64) -> bool {
-        let before = self.entries.len();
-        self.entries.retain(|e| e.running() || e.began < since);
-        self.entries.len() != before
-    }
-
-    /// The oldest ended ones go past [`KEPT`].
-    fn trim(&mut self) {
-        while self.entries.len() > KEPT {
-            match self.entries.iter().rposition(|e| !e.running()) {
-                Some(i) => {
-                    self.entries.remove(i);
-                }
-                None => break,
-            }
-        }
-    }
-
-    /// As the state file keeps it: a line for each ended download, newest
-    /// first: its state (done, canceled, failed), when it began and ended,
-    /// its size, and tab-separated its path, its address and why it failed.
-    /// One still running when Navigate ends is kept as failed: it was cut off.
-    pub fn text(&self) -> String {
-        let one = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for e in &self.entries {
-            let (state, size, why) = match &e.state {
-                State::Done { size } => ("done", *size, String::new()),
-                State::Canceled => ("canceled", 0, String::new()),
-                State::Failed(why) => ("failed", 0, why.clone()),
-                State::Running { .. } => ("failed", 0, "Navigate was closed before it finished".to_string()),
-            };
-            out.push_str(&format!(
-                "{state} {} {} {size}\t{}\t{}\t{}\n",
-                e.began,
-                if e.ended == 0 { e.began } else { e.ended },
-                one(&e.path),
-                one(&e.uri),
-                one(&why)
-            ));
-        }
-        out
-    }
-
-    /// Read from the state file's text; what makes no sense is skipped.
-    /// Everything read has been looked at: it is of an earlier session.
-    pub fn parse(text: &str) -> List {
-        let mut list = List::default();
-        for line in text.lines() {
-            let mut tabs = line.split('\t');
-            let (Some(head), Some(path), Some(uri)) = (tabs.next(), tabs.next(), tabs.next()) else { continue };
-            let why = tabs.next().unwrap_or("");
-            let mut f = head.split(' ');
-            let (Some(state), Some(began), Some(ended), Some(size)) = (f.next(), f.next(), f.next(), f.next()) else {
-                continue;
-            };
-            let (Ok(began), Ok(ended), Ok(size)) = (began.parse(), ended.parse(), size.parse()) else { continue };
-            let state = match state {
-                "done" => State::Done { size },
-                "canceled" => State::Canceled,
-                "failed" => State::Failed(why.into()),
-                _ => continue,
-            };
-            if path.is_empty() || list.entries.len() >= KEPT {
-                continue;
-            }
-            list.next += 1;
-            list.entries.push(Entry {
-                id: list.next,
-                number: None,
-                path: path.into(),
-                uri: uri.into(),
-                began,
-                ended,
-                state,
-                seen: true,
-            });
-        }
-        list
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn clock(t: u64) -> String {
         format!("at {t}")
+    }
+
+    fn coming(id: u32, fraction: f64, received: u64, total: u64) -> DownloadInfo {
+        DownloadInfo {
+            id,
+            path: format!("/home/me/Downloads/file{id}.iso"),
+            uri: "https://example.org/file.iso".into(),
+            began: 1000,
+            ended: 0,
+            state: DownloadState::Running,
+            fraction,
+            received,
+            total,
+            why: String::new(),
+            seen: false,
+        }
+    }
+
+    fn ended(id: u32, state: DownloadState, seen: bool) -> DownloadInfo {
+        DownloadInfo { state, seen, ended: 1040, fraction: 0.0, ..coming(id, 0.0, 80_000_000, 80_000_000) }
     }
 
     #[test]
@@ -404,93 +181,36 @@ mod tests {
     }
 
     #[test]
-    fn a_download_from_its_start_to_its_end() {
-        let mut l = List::default();
-        let id = l.begin(1, "/home/me/Downloads/big.iso", "https://example.org/big.iso", 1000);
-        assert_eq!(l.vessel(), Vessel::Coming, "nothing known yet");
-        assert_eq!(l.get(id).unwrap().words(1000, clock), "Starting…");
-        assert!(l.progress(1, 0.25));
-        assert!(!l.progress(1, 0.2501), "too little to show");
-        assert!(l.bytes(1, 20_000_000, 80_000_000));
-        assert!(!l.bytes(1, 20_000_000, 80_000_000));
-        assert_eq!(l.vessel(), Vessel::Level(0.25));
+    fn a_row_says_how_it_stands() {
+        assert_eq!(words(&coming(1, 0.0, 0, 0), 1000, clock), "Starting…");
         // 20 MB in 10 s: 60 MB left is 30 s.
-        assert_eq!(l.get(id).unwrap().words(1010, clock), "20.0 MB of 80.0 MB · about 30 s left");
-        assert_eq!(l.get(id).unwrap().words(1001, clock), "20.0 MB of 80.0 MB", "too soon to say how long");
-        let e = l.ended(1, "/home/me/Downloads/big.iso", "", 80_000_000, 1040).unwrap();
-        assert_eq!((e.state.clone(), e.seen, e.number), (State::Done { size: 80_000_000 }, false, None));
-        assert_eq!(e.words(2000, clock), "80.0 MB · at 1040");
-        assert_eq!(e.name(), "big.iso");
-        assert!(l.ended(1, "/x", "", 1, 1041).is_none(), "told once: every tab hears it");
-        assert_eq!(l.vessel(), Vessel::Full, "finished, not looked at");
-        l.look();
-        assert_eq!(l.vessel(), Vessel::Empty);
+        let d = coming(1, 0.25, 20_000_000, 80_000_000);
+        assert_eq!(words(&d, 1010, clock), "20.0 MB of 80.0 MB · about 30 s left");
+        assert_eq!(words(&d, 1001, clock), "20.0 MB of 80.0 MB", "too soon to say how long");
+        assert_eq!(words(&coming(1, 0.0, 5_000, 0), 1010, clock), "5.0 KB", "the site did not say how much");
+        assert_eq!(words(&ended(1, DownloadState::Done, false), 2000, clock), "80.0 MB · at 1040");
+        assert_eq!(words(&ended(1, DownloadState::Canceled, true), 2000, clock), "Canceled");
+        let mut f = ended(1, DownloadState::Failed, false);
+        assert_eq!(words(&f, 2000, clock), "Failed");
+        f.why = "The connection was lost".into();
+        assert_eq!(words(&f, 2000, clock), "Failed: The connection was lost");
+        assert_eq!(name(&f), "file1.iso");
     }
 
     #[test]
     fn the_vessel_is_all_of_them_together() {
-        let mut l = List::default();
-        l.begin(1, "/d/a", "https://e/a", 10);
-        l.begin(2, "/d/b", "https://e/b", 10);
-        l.bytes(1, 10, 100);
-        l.bytes(2, 150, 300);
-        assert_eq!(l.vessel(), Vessel::Level(0.4), "by their bytes: 160 of 400");
+        assert_eq!(vessel(&[]), Vessel::Empty);
+        assert_eq!(vessel(&[coming(1, 0.0, 0, 0)]), Vessel::Coming, "nothing known yet");
+        assert_eq!(vessel(&[coming(1, 0.1, 10, 100), coming(2, 0.5, 150, 300)]), Vessel::Level(0.4), "160 of 400");
         // One does not say how large it is: each counted alike, by how far it says.
-        l.bytes(2, 150, 0);
-        l.progress(1, 0.1);
-        l.progress(2, 0.5);
-        assert_eq!(l.vessel(), Vessel::Level(0.3));
-        // One failed, one canceled: the failure is what there is to look at.
-        l.ended(1, "", "The connection was lost", 0, 20);
-        l.ended(2, "", "", 0, 21);
-        assert_eq!(l.vessel(), Vessel::Failed);
-        assert_eq!(l.entries[1].words(30, clock), "Failed: The connection was lost");
-        assert_eq!(l.entries[0].words(30, clock), "Canceled");
-        assert!(l.entries[0].seen, "canceled by the person: nothing to look at");
-        l.look();
-        assert_eq!(l.vessel(), Vessel::Empty);
-    }
-
-    #[test]
-    fn cleared_with_history_but_not_what_runs() {
-        let mut l = List::default();
-        l.begin(1, "/d/old", "https://e/old", 100);
-        l.ended(1, "/d/old", "", 5, 110);
-        l.begin(2, "/d/new", "https://e/new", 500);
-        l.ended(2, "/d/new", "", 5, 510);
-        let run = l.begin(3, "/d/now", "https://e/now", 600);
-        // The last while cleared: what began then goes, what runs stays.
-        assert!(l.clear_since(400));
-        assert_eq!(l.entries.iter().map(|e| e.name()).collect::<Vec<_>>(), ["now", "old"]);
-        // All of it.
-        assert!(l.clear_since(0));
-        assert_eq!(l.entries.len(), 1);
-        assert!(!l.remove(run), "one that runs is canceled, not removed");
-        assert!(!l.clear_since(0));
-    }
-
-    #[test]
-    fn kept_between_sessions_the_last_fifty() {
-        let mut l = List::default();
-        for i in 0..(KEPT as u32 + 5) {
-            l.begin(i, &format!("/d/f{i}"), "https://e/f", 100 + i as u64);
-            l.ended(i, &format!("/d/f{i}"), "", 9, 200 + i as u64);
-        }
-        assert_eq!(l.entries.len(), KEPT);
-        assert_eq!(l.entries[0].name(), format!("f{}", KEPT + 4), "the newest first, the oldest gone");
-        l.begin(900, "/d/cut off.zip", "https://e/c", 999);
-        l.entries[1].state = State::Failed("The disk is full".into());
-        l.entries[2].state = State::Canceled;
-        let back = List::parse(&l.text());
-        assert_eq!(back.entries.len(), KEPT);
-        assert_eq!(back.entries[0].state, State::Failed("Navigate was closed before it finished".into()));
-        assert_eq!(back.entries[0].path, "/d/cut off.zip");
-        assert_eq!(back.entries[1].state, State::Failed("The disk is full".into()));
-        assert_eq!(back.entries[2].state, State::Canceled);
-        assert_eq!(back.entries[3].state, State::Done { size: 9 });
-        assert!(back.entries.iter().all(|e| e.seen && e.number.is_none()));
-        assert_eq!(back.vessel(), Vessel::Empty, "an earlier session's: nothing new to say");
-        assert!(List::parse("nonsense\ndone x y z\t/p\tu\n\n").entries.is_empty());
+        assert_eq!(vessel(&[coming(1, 0.1, 10, 100), coming(2, 0.5, 150, 0)]), Vessel::Level(0.3));
+        // What still comes is what the arrow shows, whatever has ended.
+        assert_eq!(vessel(&[coming(1, 0.5, 1, 2), ended(2, DownloadState::Done, false)]), Vessel::Level(0.5));
+        assert_eq!(vessel(&[ended(1, DownloadState::Done, false)]), Vessel::Full, "finished, not looked at");
+        assert_eq!(vessel(&[ended(1, DownloadState::Done, true)]), Vessel::Empty);
+        let both = [ended(1, DownloadState::Done, false), ended(2, DownloadState::Failed, false)];
+        assert_eq!(vessel(&both), Vessel::Failed, "the failure is what there is to look at");
+        assert_eq!(vessel(&[ended(1, DownloadState::Canceled, true)]), Vessel::Empty);
     }
 
     #[test]

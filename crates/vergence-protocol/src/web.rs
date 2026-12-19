@@ -257,6 +257,67 @@ impl Every {
     }
 }
 
+/// How a download stands (version 28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadState {
+    /// Still coming.
+    Running,
+    /// Saved.
+    Done,
+    /// Stopped by the person.
+    Canceled,
+    /// It did not come (`why` says so).
+    Failed,
+}
+
+impl DownloadState {
+    pub fn to_wire(self) -> u8 {
+        match self {
+            DownloadState::Running => 0,
+            DownloadState::Done => 1,
+            DownloadState::Canceled => 2,
+            DownloadState::Failed => 3,
+        }
+    }
+
+    pub fn from_wire(v: u8) -> Result<DownloadState, WireError> {
+        Ok(match v {
+            0 => DownloadState::Running,
+            1 => DownloadState::Done,
+            2 => DownloadState::Canceled,
+            3 => DownloadState::Failed,
+            _ => return Err(WireError::BadValue("download state")),
+        })
+    }
+}
+
+/// A download in the service's list (version 28): the one list every
+/// program of the session shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DownloadInfo {
+    /// Its number: the `download` of the events about it while it comes.
+    pub id: u32,
+    /// Where it is saved (its name is the path's last part), and from where.
+    pub path: String,
+    pub uri: String,
+    /// When it began and ended (seconds since 1970; 0: not ended).
+    pub began: u64,
+    pub ended: u64,
+    pub state: DownloadState,
+    /// While it comes: how far (0 to 1), its bytes so far and in all (0:
+    /// the site did not say). Saved: both are its size.
+    pub fraction: f64,
+    pub received: u64,
+    pub total: u64,
+    /// Why it failed.
+    pub why: String,
+    /// It has ended, and the list was looked at since.
+    pub seen: bool,
+}
+
+/// The most downloads told in one list.
+pub const MAX_DOWNLOADS: usize = 100;
+
 /// A watched page, or part of one (version 11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchInfo {
@@ -575,6 +636,29 @@ pub enum WebRequest {
         download: u32,
         path: String,
     },
+    /// As `SaveDownload`, for a download that is the program's own
+    /// business (a page's source read for an editor): it is not put in the
+    /// downloads' list (version 28).
+    SaveUnlisted {
+        download: u32,
+        path: String,
+    },
+    /// The downloads' list, answered by [`WebEvent::Downloads`], which is
+    /// told to every program again whenever the list changes (version 28).
+    DownloadsStatus,
+    /// A download of the list stopped while it comes, by any program of
+    /// the session (version 28).
+    CancelDownload {
+        id: u32,
+    },
+    /// One that has ended taken out of the list; never its file (version 28).
+    RemoveDownload {
+        id: u32,
+    },
+    /// Every one that has ended taken out of the list (version 28).
+    ClearDownloads,
+    /// The list was looked at: what has ended is seen (version 28).
+    DownloadsSeen,
     /// Protection's state, answered by [`WebEvent::Protection`] (version 2).
     ProtectionStatus,
     /// Protection on or off for every site; on for the first time, its lists
@@ -854,6 +938,12 @@ impl WebRequest {
             WebRequest::SiteColor { .. } => 21,
             WebRequest::Memory | WebRequest::RestoreState { .. } => 22,
             WebRequest::ResumeTrailAt { .. } => 23,
+            WebRequest::SaveUnlisted { .. }
+            | WebRequest::DownloadsStatus
+            | WebRequest::CancelDownload { .. }
+            | WebRequest::RemoveDownload { .. }
+            | WebRequest::ClearDownloads
+            | WebRequest::DownloadsSeen => 28,
             _ => OLDEST,
         }
     }
@@ -933,9 +1023,10 @@ pub enum WebEvent {
     Download { view: u32, download: u32, uri: String, name: String },
     /// How far a download is, 0 to 1.
     DownloadProgress { download: u32, fraction: f64 },
-    /// How much of a download has come, and how much there is in all
-    /// (version 28; 0: the site did not say), told with its progress.
-    DownloadBytes { download: u32, received: u64, total: u64 },
+    /// The downloads' list, newest first (version 28): to a program that
+    /// asked, and to every program when it changes (a download began or
+    /// ended, one was removed, and a few times a second while any comes).
+    Downloads { downloads: Vec<DownloadInfo> },
     /// A download ended: saved at `path`, or not (`error` says why; empty
     /// error, empty path: canceled).
     DownloadDone { download: u32, path: String, error: String },
@@ -1136,7 +1227,7 @@ impl WebEvent {
             WebEvent::Media { .. } => 25,
             WebEvent::AreaFound { .. } => 26,
             WebEvent::Waiting { .. } | WebEvent::PageReport { .. } | WebEvent::ClearedSince { .. } => 27,
-            WebEvent::DownloadBytes { .. } => 28,
+            WebEvent::Downloads { .. } => 28,
             _ => OLDEST,
         }
     }
@@ -1252,6 +1343,12 @@ mod op {
     pub const RESTORE_STATE: u16 = 64;
     pub const RESUME_TRAIL_AT: u16 = 65;
     pub const WATCH_AREA: u16 = 66;
+    pub const SAVE_UNLISTED: u16 = 67;
+    pub const DOWNLOADS_STATUS: u16 = 68;
+    pub const CANCEL_DOWNLOAD: u16 = 69;
+    pub const REMOVE_DOWNLOAD: u16 = 70;
+    pub const CLEAR_DOWNLOADS: u16 = 71;
+    pub const DOWNLOADS_SEEN: u16 = 72;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1309,7 +1406,7 @@ mod op {
     pub const WAITING: u16 = 153;
     pub const PAGE_REPORT: u16 = 154;
     pub const CLEARED_SINCE: u16 = 155;
-    pub const DOWNLOAD_BYTES: u16 = 156;
+    pub const DOWNLOADS: u16 = 156;
 }
 
 impl WebRequest {
@@ -1375,6 +1472,24 @@ impl WebRequest {
                 e.u32(*download).str(path);
                 e
             }
+            WebRequest::SaveUnlisted { download, path } => {
+                let mut e = Encoder::frame(op::SAVE_UNLISTED);
+                e.u32(*download).str(path);
+                e
+            }
+            WebRequest::DownloadsStatus => Encoder::frame(op::DOWNLOADS_STATUS),
+            WebRequest::CancelDownload { id } => {
+                let mut e = Encoder::frame(op::CANCEL_DOWNLOAD);
+                e.u32(*id);
+                e
+            }
+            WebRequest::RemoveDownload { id } => {
+                let mut e = Encoder::frame(op::REMOVE_DOWNLOAD);
+                e.u32(*id);
+                e
+            }
+            WebRequest::ClearDownloads => Encoder::frame(op::CLEAR_DOWNLOADS),
+            WebRequest::DownloadsSeen => Encoder::frame(op::DOWNLOADS_SEEN),
             WebRequest::ProtectionStatus => Encoder::frame(op::PROTECTION_STATUS),
             WebRequest::Memory => Encoder::frame(op::MEMORY_ASK),
             WebRequest::SetProtection { on } => {
@@ -1620,6 +1735,12 @@ impl WebRequest {
                 WebRequest::Answer { view, ask, yes, text, remember }
             }
             op::SAVE_DOWNLOAD => WebRequest::SaveDownload { download: d.u32()?, path: d.str()? },
+            op::SAVE_UNLISTED => WebRequest::SaveUnlisted { download: d.u32()?, path: d.str()? },
+            op::DOWNLOADS_STATUS => WebRequest::DownloadsStatus,
+            op::CANCEL_DOWNLOAD => WebRequest::CancelDownload { id: d.u32()? },
+            op::REMOVE_DOWNLOAD => WebRequest::RemoveDownload { id: d.u32()? },
+            op::CLEAR_DOWNLOADS => WebRequest::ClearDownloads,
+            op::DOWNLOADS_SEEN => WebRequest::DownloadsSeen,
             op::PROTECTION_STATUS => WebRequest::ProtectionStatus,
             op::MEMORY_ASK => WebRequest::Memory,
             op::SET_PROTECTION => WebRequest::SetProtection { on: d.bool()? },
@@ -1785,9 +1906,13 @@ impl WebEvent {
                 e.u32(*view).u32(*download).str(uri).str(name);
                 e
             }
-            WebEvent::DownloadBytes { download, received, total } => {
-                let mut e = Encoder::frame(op::DOWNLOAD_BYTES);
-                e.u32(*download).u64(*received).u64(*total);
+            WebEvent::Downloads { downloads } => {
+                let mut e = Encoder::frame(op::DOWNLOADS);
+                e.count(downloads.len().min(MAX_DOWNLOADS));
+                for i in downloads.iter().take(MAX_DOWNLOADS) {
+                    e.u32(i.id).str(&i.path).str(&i.uri).u64(i.began).u64(i.ended).u8(i.state.to_wire());
+                    e.f64(i.fraction).u64(i.received).u64(i.total).str(&i.why).bool(i.seen);
+                }
                 e
             }
             WebEvent::DownloadProgress { download, fraction } => {
@@ -2117,7 +2242,33 @@ impl WebEvent {
                 WebEvent::DownloadProgress { download: d.u32()?, fraction: finite(d.f64()?, "progress")? }
             }
             op::DOWNLOAD_DONE => WebEvent::DownloadDone { download: d.u32()?, path: d.str()?, error: d.str()? },
-            op::DOWNLOAD_BYTES => WebEvent::DownloadBytes { download: d.u32()?, received: d.u64()?, total: d.u64()? },
+            op::DOWNLOADS => {
+                let n = d.count(58)?;
+                if n > MAX_DOWNLOADS {
+                    return Err(WireError::TooLong(n));
+                }
+                let mut downloads = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let (id, path, uri, began, ended) = (d.u32()?, d.str()?, d.str()?, d.u64()?, d.u64()?);
+                    let state = DownloadState::from_wire(d.u8()?)?;
+                    let (fraction, received, total) = (finite(d.f64()?, "progress")?, d.u64()?, d.u64()?);
+                    let (why, seen) = (d.str()?, d.bool()?);
+                    downloads.push(DownloadInfo {
+                        id,
+                        path,
+                        uri,
+                        began,
+                        ended,
+                        state,
+                        fraction,
+                        received,
+                        total,
+                        why,
+                        seen,
+                    });
+                }
+                WebEvent::Downloads { downloads }
+            }
             op::PROTECTION => {
                 let (on, state, error) = (d.bool()?, ProtectionState::from_wire(d.u8()?)?, d.str()?);
                 // Each list is at least its two strings' lengths, its numbers and its error's length.
@@ -2443,7 +2594,7 @@ impl WebEvent {
         match self {
             WebEvent::Welcome { .. }
             | WebEvent::DownloadProgress { .. }
-            | WebEvent::DownloadBytes { .. }
+            | WebEvent::Downloads { .. }
             | WebEvent::DownloadDone { .. }
             | WebEvent::Protection { .. }
             | WebEvent::SiteData { .. }
@@ -2650,6 +2801,12 @@ impl Connection {
         }
     }
 
+    /// Ends the connection, for every clone of it: one blocked reading it
+    /// returns at once, and the service lets go of what it kept for it.
+    pub fn shutdown(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
     pub fn raw_fd(&self) -> std::os::fd::RawFd {
         std::os::fd::AsRawFd::as_raw_fd(&self.stream)
     }
@@ -2750,6 +2907,12 @@ mod tests {
             WebRequest::LeaveFullscreen { view: 1 },
             WebRequest::SetSiteAutoplay { site: "video.example".into(), allow: true },
             WebRequest::SaveDownload { download: 3, path: "/home/u/Downloads/a b.zip".into() },
+            WebRequest::SaveUnlisted { download: 4, path: "/run/user/1000/source.html".into() },
+            WebRequest::DownloadsStatus,
+            WebRequest::CancelDownload { id: 3 },
+            WebRequest::RemoveDownload { id: 3 },
+            WebRequest::ClearDownloads,
+            WebRequest::DownloadsSeen,
             WebRequest::ProtectionStatus,
             WebRequest::SetProtection { on: true },
             WebRequest::UpdateLists,
@@ -2861,8 +3024,37 @@ mod tests {
             WebEvent::Found { view: 1, matches: 4 },
             WebEvent::Download { view: 1, download: 5, uri: "https://example.org/a.zip".into(), name: "a.zip".into() },
             WebEvent::DownloadProgress { download: 5, fraction: 0.5 },
-            WebEvent::DownloadBytes { download: 5, received: 40_000_000, total: 80_000_000 },
-            WebEvent::DownloadBytes { download: 5, received: 12, total: 0 },
+            WebEvent::Downloads { downloads: Vec::new() },
+            WebEvent::Downloads {
+                downloads: vec![
+                    DownloadInfo {
+                        id: 5,
+                        path: "/home/u/Downloads/a.zip".into(),
+                        uri: "https://example.org/a.zip".into(),
+                        began: 1_800_000_000,
+                        ended: 0,
+                        state: DownloadState::Running,
+                        fraction: 0.5,
+                        received: 40_000_000,
+                        total: 80_000_000,
+                        why: String::new(),
+                        seen: false,
+                    },
+                    DownloadInfo {
+                        id: 4,
+                        path: "/home/u/Downloads/b.iso".into(),
+                        uri: "https://example.org/b.iso".into(),
+                        began: 1_799_999_000,
+                        ended: 1_799_999_100,
+                        state: DownloadState::Failed,
+                        fraction: 0.0,
+                        received: 0,
+                        total: 0,
+                        why: "The connection was lost".into(),
+                        seen: true,
+                    },
+                ],
+            },
             WebEvent::DownloadDone { download: 5, path: "/tmp/a.zip".into(), error: String::new() },
             WebEvent::Protection {
                 on: true,

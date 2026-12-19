@@ -4,8 +4,12 @@
 # lists each download with the one thing to do with it now (Cancel, Show in
 # Files, Try Again) and the Downloads folder at its foot. Closing the tab a
 # download began in does not stop it. One that ends with Navigate not in
-# front is told by a notification. The list is history: kept for the next
-# start, and gone with Clear History (never the files).
+# front is told by a notification. The list is the web service's, one for
+# every Navigate window: a download begun in a second window shows in the
+# first, goes on when the second closes, and is canceled from the first.
+# With the last window closed nobody could see one or stop it: it ends, and
+# the list says why. The list is history: kept for the next start, and gone
+# with Clear History (never the files).
 scenario() {
     site=$OUT/site
     rm -rf "$site"; mkdir -p "$site"
@@ -53,7 +57,9 @@ EOF
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $site_pid 2>/dev/null; return; }
     state=$HEADLESS_HOME/.local/state/vergence
     dl=$HEADLESS_HOME/Downloads
-    rm -rf "$state/navigate-tabs" "$state/navigate-tabs.states" "$state/navigate-downloads"
+    kept=$HEADLESS_HOME/.local/share/vergence/web/downloads
+    rm -rf "$state/navigate-tabs" "$state/navigate-tabs.states"
+    rm -f "$kept"
     rm -f "$dl"/vg-quick*.zip "$dl"/vg-slow*.bin
     nav() { vctl windows | grep '"vergence-browser"' | grep -v '"Navigate Settings"' | head -1 | cut -d' ' -f1; }
     nav_pid() { vctl windows | grep '"vergence-browser"' | head -1 | sed -E 's/.* pid ([0-9]+).*/\1/'; }
@@ -146,10 +152,44 @@ EOF
     vctl notes > "$OUT/notes.txt"
     check "$(yes_if "grep -q 'Download finished' '$OUT/notes.txt'")" "ended with Navigate not in front: a notification says so"
     shot MEM-1 notified > /dev/null
+    # Looked at, so there is nothing new to say of it later.
+    vctl focus "$(nav)" > /dev/null; sleep 0.3
+    vctl key ctrl+j > /dev/null
+    wait_for 5 has 'button "Open Downloads Folder"'
+    vctl key Escape > /dev/null; sleep 0.4
+
+    # One list for every window. A second window begins a download (its
+    # address is one): the first window's button says so.
+    first=$(nav)
+    wins() { vctl windows | grep '"vergence-browser"' | grep -v '"Navigate Settings"'; }
+    in_first() { vctl tree "$first" | grep -E 'button "Downloads"' | head -1; }
+    vctl spawn "env VERGENCE_WEB_LINGER=1 $TARGET/vergence-browser --new-window http://127.0.0.1:$port/vg-slow.bin" > /dev/null
+    wait_for 15 eval '[ "$(wins | wc -l)" = 2 ]'
+    other=$(wins | cut -d' ' -f1 | grep -vx "$first" | head -1)
+    other_pid=$(wins | grep "^$other " | sed -E 's/.* pid ([0-9]+).*/\1/')
+    wait_for 10 eval 'in_first | grep -q downloading'
+    check "$(yes_if "in_first | grep -q downloading")" "a download begun in a second window shows in the first's button ($(in_first | sed -E 's/^ *//'))"
+    # The second window ended from outside: its download goes on.
+    case "$other_pid" in *[!0-9]* | '') ;; *) kill -9 "$other_pid" 2>/dev/null ;; esac
+    wait_for 10 eval '[ "$(wins | wc -l)" = 1 ]'
+    sleep 0.8
+    one=$(in_first | grep -oE 'downloading [0-9]+' | grep -oE '[0-9]+')
+    sleep 1.2
+    two=$(in_first | grep -oE 'downloading [0-9]+' | grep -oE '[0-9]+')
+    echo "  .. after the second window closed: $one% then $two%" >&2
+    check "$(yes_if "[ -n '$one' ] && [ -n '$two' ] && [ '$two' -gt '$one' ]")" "the second window closed: its download goes on, seen from the first ($one% then $two%)"
+    # And any window can stop it.
+    vctl focus "$first" > /dev/null; sleep 0.3
+    press 'button "Downloads"'
+    wait_for 5 has 'button "Open Downloads Folder"'
+    press 'button "Cancel: vg-slow'
+    wait_for 8 has 'button "Try Again: vg-slow'
+    check "$(yes_if "has 'button \"Try Again: vg-slow' && not has 'button \"Cancel: '")" "and is canceled from the first: any window can"
+    vctl key Escape > /dev/null; sleep 0.4
 
     # Kept for the next start, the person's alone; the button is not there
-    # until asked for (Ctrl+J) or a download begins.
-    check "$(yes_if "[ \"\$(grep -c '^done ' '$state/navigate-downloads')\" = 3 ] && [ \"\$(stat -c %a '$state/navigate-downloads')\" = 600 ]")" "the list is kept beside the session file, the person's alone ($(grep -c . "$state/navigate-downloads" 2>/dev/null) lines)"
+    # until asked for (Ctrl+J) or there is something new to say.
+    check "$(yes_if "[ \"\$(grep -c '^done ' '$kept')\" = 3 ] && [ \"\$(grep -c '^canceled ' '$kept')\" = 1 ] && [ \"\$(stat -c %a '$kept')\" = 600 ]")" "the list is kept by the web service, the person's alone ($(grep -c . "$kept" 2>/dev/null) lines)"
     end
     start "http://127.0.0.1:$port/"
     wait_for 15 titled "Downloads Page"
@@ -162,6 +202,18 @@ EOF
     shot MEM-1 kept > /dev/null
     vctl key Escape > /dev/null; sleep 0.3
 
+    # The last window closed with one coming: nobody could see it or stop
+    # it, so it ends, and the list says why.
+    click slow
+    wait_for 10 says 'downloading'
+    end
+    check "$(yes_if "head -1 '$kept' | grep -q '^failed .*Navigate was closed before it finished'")" "the last window closed with one coming: it is stopped, and the list says why"
+    start "http://127.0.0.1:$port/"
+    wait_for 15 titled "Downloads Page"
+    vctl focus "$(app_index vergence-browser)" > /dev/null; sleep 0.3
+    wait_for 5 says failed
+    check "$(yes_if "says failed")" "at the next start the button says one failed ($(button | sed -E 's/^ *//'))"
+
     # Clear History, everything: the list goes with it, the files stay.
     vctl key ctrl+, > /dev/null
     wait_for 8 win_up "Navigate Settings"
@@ -173,8 +225,8 @@ EOF
     wait_for 5 has 'the list of downloads'
     check "$(yes_if "has 'the list of downloads'")" "the Clear dialog says the list of downloads goes too, and not the files"
     vctl act "$sw" "$(node 'button "Clear History now"')" press > /dev/null
-    wait_for 10 eval "[ ! -s '$state/navigate-downloads' ]"
-    check "$(yes_if "[ ! -s '$state/navigate-downloads' ]")" "Clear History: the kept list is empty"
+    wait_for 10 eval "[ ! -s '$kept' ]"
+    check "$(yes_if "[ ! -s '$kept' ]")" "Clear History: the kept list is empty"
     vctl focus "$(nav)" > /dev/null 2>&1; sleep 0.3
     check "$(yes_if "[ -e '$dl/vg-quick.zip' ] && [ -e '$dl/vg-slow.bin' ]")" "and the files are where they were"
     end

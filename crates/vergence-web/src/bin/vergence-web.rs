@@ -203,9 +203,17 @@ struct Guard {
 }
 
 /// A download, told to the program whose view it came from.
+/// How often at most the downloads' list is told while a download comes.
+const LIST_EVERY: Duration = Duration::from_millis(250);
+
 struct Saving {
     number: u32,
+    /// The program that hears of it: the one whose view began it, or, that
+    /// one gone, another of the same app.
     program: u64,
+    /// Saved where the program said, and in the downloads' list (a page's
+    /// source read for an editor is saved and not listed).
+    listed: bool,
     download: Download,
     /// Where it came from, and the page that led to it: the file's mark
     /// once it is saved (vergence_types::origin).
@@ -224,6 +232,11 @@ struct Service {
     /// Downloads, by WebKit's id for them.
     downloads: HashMap<usize, Saving>,
     next_download: u32,
+    /// The downloads' list (downloads.rs): one for every program. As last
+    /// written, and when it was last told.
+    list: vergence_web::downloads::List,
+    list_kept: Option<String>,
+    list_told: Instant,
     /// Said once: this WebKit lacks the inset patch.
     no_inset_said: bool,
     next_program: u64,
@@ -587,8 +600,46 @@ impl Service {
             return true;
         }
         if let WebRequest::SaveDownload { download, path } = r {
-            self.save_download(program, download, &path);
+            self.save_download(program, download, &path, true);
             return true;
+        }
+        if let WebRequest::SaveUnlisted { download, path } = r {
+            self.save_download(program, download, &path, false);
+            return true;
+        }
+        // The downloads' list is every program's: any of them may stop one
+        // that comes, take one out, or say the list was looked at.
+        match r {
+            WebRequest::DownloadsStatus => {
+                let e = self.downloads_event();
+                self.send(program, &e);
+                return true;
+            }
+            WebRequest::CancelDownload { id } => {
+                if let Some(s) = self.downloads.values().find(|s| s.listed && s.number == id) {
+                    s.download.cancel();
+                }
+                return true;
+            }
+            WebRequest::RemoveDownload { id } => {
+                if self.list.remove(id) {
+                    self.downloads_changed();
+                }
+                return true;
+            }
+            WebRequest::ClearDownloads => {
+                if self.list.clear_since(0) {
+                    self.downloads_changed();
+                }
+                return true;
+            }
+            WebRequest::DownloadsSeen => {
+                if self.list.look() {
+                    self.downloads_changed();
+                }
+                return true;
+            }
+            _ => {}
         }
         match r {
             WebRequest::ProtectionStatus => {
@@ -1071,6 +1122,12 @@ impl Service {
             WebRequest::Hello { .. }
             | WebRequest::Open { .. }
             | WebRequest::SaveDownload { .. }
+            | WebRequest::SaveUnlisted { .. }
+            | WebRequest::DownloadsStatus
+            | WebRequest::CancelDownload { .. }
+            | WebRequest::RemoveDownload { .. }
+            | WebRequest::ClearDownloads
+            | WebRequest::DownloadsSeen
             | WebRequest::ProtectionStatus
             | WebRequest::Memory
             | WebRequest::SetProtection { .. }
@@ -1247,6 +1304,12 @@ impl Service {
             | WebRequest::Hello { .. }
             | WebRequest::Open { .. }
             | WebRequest::SaveDownload { .. }
+            | WebRequest::SaveUnlisted { .. }
+            | WebRequest::DownloadsStatus
+            | WebRequest::CancelDownload { .. }
+            | WebRequest::RemoveDownload { .. }
+            | WebRequest::ClearDownloads
+            | WebRequest::DownloadsSeen
             | WebRequest::ProtectionStatus
             | WebRequest::Memory
             | WebRequest::SetProtection { .. }
@@ -1546,6 +1609,13 @@ impl Service {
     /// a program keeps of its own of those pages goes too; None: pages gone
     /// by their age alone.
     fn history_cleared(&mut self, since: Option<u64>) {
+        // The downloads' list is history too: what began in the time cleared
+        // goes with it (never the files; one still coming stays).
+        if let Some(since) = since
+            && self.list.clear_since(since)
+        {
+            self.downloads_changed();
+        }
         let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
         for p in programs {
             self.send(p, &WebEvent::HistoryCleared);
@@ -2262,13 +2332,51 @@ impl Service {
 
     /// The program's answer to a download: saved at `path`, or canceled
     /// (empty, or not a full path).
-    fn save_download(&mut self, program: u64, number: u32, path: &str) {
-        let Some(s) = self.downloads.values().find(|s| s.program == program && s.number == number) else { return };
+    /// `listed`: it goes in the downloads' list, from now on.
+    fn save_download(&mut self, program: u64, number: u32, path: &str, listed: bool) {
+        let Some(s) = self.downloads.values_mut().find(|s| s.program == program && s.number == number) else {
+            return;
+        };
         if path.starts_with('/') {
             s.download.save(path);
+            if listed {
+                s.listed = true;
+                let url = s.url.clone();
+                self.list.begin(number, path, &url, now_secs());
+                self.downloads_changed();
+            }
         } else {
             s.download.cancel();
         }
+    }
+
+    fn downloads_event(&self) -> WebEvent {
+        WebEvent::Downloads { downloads: self.list.entries.clone() }
+    }
+
+    /// The downloads' list told to every program.
+    fn tell_downloads(&mut self) {
+        self.list_told = Instant::now();
+        let e = self.downloads_event();
+        let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
+        for p in programs {
+            self.send(p, &e);
+        }
+    }
+
+    /// The downloads' list changed in more than how far one is: kept (the
+    /// person's alone), and told.
+    fn downloads_changed(&mut self) {
+        let text = self.list.text();
+        if self.list_kept.as_deref() != Some(text.as_str()) {
+            if let Some(paths) = &self.guard.paths
+                && let Err(e) = vergence_config::write_private(&paths.downloads, text.as_bytes())
+            {
+                eprintln!("vergence-web: the downloads' list could not be kept: {e}");
+            }
+            self.list_kept = Some(text);
+        }
+        self.tell_downloads();
     }
 
     /// The view is gone; `ours`: we end its region's window (else the
@@ -2294,16 +2402,37 @@ impl Service {
 
     /// The program went away: its views with it.
     fn drop_program(&mut self, program: u64) {
+        let mut app_id = None;
         if let Some(p) = self.programs.remove(&program) {
             eprintln!("vergence-web: {} left", if p.app_id.is_empty() { "a program" } else { &p.app_id });
+            app_id = Some(p.app_id);
         }
         let windows: Vec<u32> = self.views.iter().filter(|(_, v)| v.program == program).map(|(w, _)| *w).collect();
         for w in windows {
             self.close(w, true);
         }
-        // Nobody left to say where they go, or to show them.
-        for s in self.downloads.values().filter(|s| s.program == program) {
-            s.download.cancel();
+        // Its downloads in the list go on with another program of the same
+        // app, which hears of their end and shows the same list: closing a
+        // tab is not canceling what it was fetching. With none left, nobody
+        // could see them or stop them: they end, and the list says why. One
+        // not in the list (never answered, or a page's source) has nobody
+        // left it was for.
+        let heir =
+            app_id.and_then(|a| self.programs.iter().find(|(_, q)| q.welcomed && q.app_id == a).map(|(id, _)| *id));
+        let mut closed = false;
+        for s in self.downloads.values_mut().filter(|s| s.program == program) {
+            match heir {
+                Some(h) if s.listed => s.program = h,
+                _ => {
+                    if s.listed {
+                        closed |= self.list.ended(s.number, "", vergence_web::downloads::CLOSED, 0, now_secs());
+                    }
+                    s.download.cancel();
+                }
+            }
+        }
+        if closed {
+            self.downloads_changed();
         }
     }
 
@@ -2546,8 +2675,9 @@ impl Service {
                 Change::DownloadProgress(d, fraction, bytes) => {
                     if let Some(s) = self.downloads.get(d) {
                         out.push((s.program, WebEvent::DownloadProgress { download: s.number, fraction: *fraction }));
-                        if let Some((received, total)) = *bytes {
-                            out.push((s.program, WebEvent::DownloadBytes { download: s.number, received, total }));
+                        let number = s.number;
+                        if self.list.progress(number, *fraction, *bytes) && self.list_told.elapsed() >= LIST_EVERY {
+                            self.tell_downloads();
                         }
                     }
                     continue;
@@ -2585,6 +2715,16 @@ impl Service {
                         }
                     }
                     if let Some(s) = self.downloads.remove(d) {
+                        // The list first: the program that hears of the end
+                        // finds it there as it ended.
+                        if s.listed {
+                            let saved = error.is_empty() && !path.is_empty();
+                            let size = if saved { std::fs::metadata(path).map_or(0, |m| m.len()) } else { 0 };
+                            let at = if saved { path.as_str() } else { "" };
+                            if self.list.ended(s.number, at, error, size, now_secs()) {
+                                self.downloads_changed();
+                            }
+                        }
                         out.push((
                             s.program,
                             WebEvent::DownloadDone { download: s.number, path: path.clone(), error: error.clone() },
@@ -3001,14 +3141,16 @@ impl Service {
                 }
                 Change::Found(_, matches) => out.push((program, WebEvent::Found { view, matches })),
                 Change::Download(d) => {
-                    self.next_download = self.next_download.wrapping_add(1).max(1);
+                    // Above every number in the list (those kept from before
+                    // this start too): a download's number is its own there.
+                    self.next_download = self.next_download.max(self.list.top()).wrapping_add(1).max(1);
                     let number = self.next_download;
                     out.push((
                         program,
                         WebEvent::Download { view, download: number, uri: d.uri(), name: d.name.clone() },
                     ));
                     let (url, page) = (d.uri(), v.web.uri());
-                    self.downloads.insert(d.id(), Saving { number, program, download: d, url, page });
+                    self.downloads.insert(d.id(), Saving { number, program, listed: false, download: d, url, page });
                 }
                 Change::DownloadProgress(..) | Change::DownloadDone(..) | Change::WatchText(..) => {}
             }
@@ -3446,6 +3588,9 @@ fn main() {
         views: HashMap::new(),
         joining: HashMap::new(),
         downloads: HashMap::new(),
+        list: Paths::home().map(|p| vergence_web::downloads::List::load(&p.downloads)).unwrap_or_default(),
+        list_kept: None,
+        list_told: Instant::now(),
         next_download: 0,
         no_inset_said: false,
         next_program: 0,
