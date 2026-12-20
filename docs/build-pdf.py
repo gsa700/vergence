@@ -1,14 +1,20 @@
-"""Render the whitepaper Markdown to print-ready HTML (then Edge prints it to PDF)."""
+"""Render one of the docs' Markdown to print-ready HTML (then WebKit or Edge prints it to PDF):
+
+    build-pdf.py <doc.md> <out.html> [cover label]
+
+The title block is what comes before the first "## " heading; the label over
+the title on the cover is "Whitepaper · Draft" unless one is given."""
 import re
 import sys
 import markdown
 
 src, out = sys.argv[1], sys.argv[2]
+label = sys.argv[3] if len(sys.argv) > 3 else "Whitepaper · Draft"
 text = open(src, encoding="utf-8").read()
 text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)  # drop YAML front matter
 
-# Split the title block (everything before the Abstract) from the body.
-head, body = text.split("## Abstract", 1)
+# Split the title block (everything before the first section) from the body.
+head, body = re.split(r"(?m)^(?=## )", text, maxsplit=1)
 head_lines = [l for l in head.strip().splitlines() if l.strip() and l.strip() != "---"]
 title = head_lines[0].lstrip("# ").strip()
 subtitle = head_lines[1].strip("* ").strip()
@@ -16,7 +22,7 @@ byline = head_lines[2].strip()
 
 md = markdown.Markdown(extensions=["tables", "toc", "sane_lists", "smarty"],
                        extension_configs={"toc": {"toc_depth": "2-2"}})
-html_body = md.convert("## Abstract" + body)
+html_body = md.convert(body)
 toc = md.toc
 
 css = """
@@ -56,7 +62,7 @@ em { color: #2b333c; }
 html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>{title}</title><style>{css}</style></head><body>
 <section class="cover">
-  <div class="label">Whitepaper · Draft</div>
+  <div class="label">{label}</div>
   <h1>{title}</h1>
   <div class="sub">{subtitle}</div>
   <div class="byline">{byline}</div>
