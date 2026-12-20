@@ -44,8 +44,8 @@
 # would bind unpredictably. Both go into one archive, so the linker
 # resolves libxslt's calls into libxml2 whatever the link order.
 pkgname=wpewebkit
-version=2.54.4
-revision=2
+version=2.54.5
+revision=1
 _xml2_version=2.15.4
 _xslt_version=1.1.45
 build_style=cmake
@@ -92,7 +92,7 @@ homepage="https://wpewebkit.org/"
 distfiles="https://wpewebkit.org/releases/wpewebkit-${version}.tar.xz
  ${GNOME_SITE}/libxml2/${_xml2_version%.*}/libxml2-${_xml2_version}.tar.xz
  ${GNOME_SITE}/libxslt/${_xslt_version%.*}/libxslt-${_xslt_version}.tar.xz"
-checksum="1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7
+checksum="f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c
  98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821
  9acfe68419c4d06a45c550321b3212762d92f41465062ca4ea19e632ee5d216e"
 make_check=no # WebKit's own test suites need its developer mode
