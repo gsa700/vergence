@@ -99,6 +99,10 @@ mod cmd {
     pub const STOP: u32 = 35;
     /// The tab closed last, back (Ctrl+Shift+T, and a tab's menu).
     pub const REOPEN_TAB: u32 = 36;
+    /// Find in Page (Ctrl+F), and its next and previous match.
+    pub const FIND: u32 = 37;
+    pub const FIND_NEXT: u32 = 38;
+    pub const FIND_PREVIOUS: u32 = 39;
     /// The lines of a bookmarks toolbar folder's menu, from here up (an
     /// index into the menu's choices).
     pub const MARK_LINES: u32 = 1000;
@@ -114,6 +118,13 @@ enum Msg {
     Go,
     /// The shield: Protection's panel opened or closed.
     Shield,
+    /// Find in Page's bar: its words typed, the next and the previous
+    /// match, capitals told apart or not, and the bar closed.
+    FindTyped(String),
+    FindNext,
+    FindPrevious,
+    FindCase,
+    FindClose,
     /// The downloads' button: its panel opened or closed.
     Downloads,
     /// A download's button in the panel: what can be done with it now
@@ -429,6 +440,8 @@ struct Navigate {
     kept: String,
     /// Each tab's kept history as last written, by a mark of its bytes.
     kept_states: Vec<u64>,
+    /// Find in Page's bar, while it is open (find_open()).
+    finding: Option<Finding>,
     /// The tabs closed in this window, the last closed last: each one's
     /// address and its history as last kept, for Reopen Closed Tab. Gone
     /// with the window, and with Clear History.
@@ -563,6 +576,7 @@ impl Navigate {
             kept: String::new(),
             kept_states: Vec::new(),
             closed: Vec::new(),
+            finding: None,
             ending: None,
             panel: false,
             panel_closed: false,
@@ -954,6 +968,9 @@ impl Navigate {
             return;
         }
         let gone = self.tabs.remove(i);
+        if self.finding.as_ref().is_some_and(|f| f.tab == id) {
+            self.finding = None;
+        }
         self.remember_closed(gone);
         if self.tabs.is_empty() {
             window.close();
@@ -964,6 +981,58 @@ impl Navigate {
             next.web.take_keys(true);
             self.front = next.id;
             self.show_front_address();
+        }
+    }
+
+    /// Find in Page (Ctrl+F): its bar over the front page, its field with
+    /// the keyboard. Asked again with the bar there, the field takes the
+    /// keyboard again. The start page has nothing to find in.
+    fn find_open(&mut self) {
+        let Some((id, web)) = self.front_tab().filter(|t| !t.start).map(|t| (t.id, t.web.clone())) else { return };
+        // Open on another tab: that one's is done with.
+        if self.finding.as_ref().is_some_and(|f| f.tab != id) {
+            self.find_close();
+        }
+        web.take_keys(false);
+        match &mut self.finding {
+            Some(f) => f.turn += 1,
+            None => self.finding = Some(Finding { tab: id, text: String::new(), case: false, matches: None, turn: 1 }),
+        }
+    }
+
+    /// The bar closed: the page's marks go, and the keyboard is the page's again.
+    fn find_close(&mut self) {
+        let Some(f) = self.finding.take() else { return };
+        let front = self.front;
+        if let Some(t) = self.tabs.iter().find(|t| t.id == f.tab) {
+            t.web.find("", false, false);
+            if t.id == front {
+                t.web.take_keys(!t.start);
+            }
+        }
+    }
+
+    /// What is looked for, asked of the page afresh (new words, or capitals
+    /// told apart or not): the page answers with how many it found.
+    fn find_again(&mut self) {
+        let Some(f) = &mut self.finding else { return };
+        f.matches = None;
+        let (tab, text, case) = (f.tab, f.text.clone(), f.case);
+        if let Some(t) = self.tabs.iter().find(|t| t.id == tab) {
+            // Ended first: the same words asked again are the next match,
+            // not a new search.
+            t.web.find("", false, false);
+            if !text.is_empty() {
+                t.web.find(&text, case, false);
+            }
+        }
+    }
+
+    /// The next match, or the one before.
+    fn find_step(&mut self, backwards: bool) {
+        let Some(f) = self.finding.as_ref().filter(|f| !f.text.is_empty()) else { return };
+        if let Some(t) = self.tabs.iter().find(|t| t.id == f.tab) {
+            t.web.find(&f.text, f.case, backwards);
         }
     }
 
@@ -1962,6 +2031,72 @@ fn bookmark_editor(e: &Editing, t: &Theme) -> Element<Msg> {
 const DOWNLOADS_W: f32 = 380.0;
 const DOWNLOADS_ROWS: usize = 6;
 const NOTIFY_AFTER: u64 = 10;
+/// Find in Page, open on a tab: what is looked for, whether capitals are
+/// told apart, and how many matches the page said (None: not said yet).
+#[derive(Debug, Clone)]
+struct Finding {
+    tab: u32,
+    text: String,
+    case: bool,
+    matches: Option<u32>,
+    /// Counted up each time the bar is asked for: its field takes the
+    /// keyboard again (Ctrl+F with the bar already there).
+    turn: u64,
+}
+
+/// How wide Find in Page's bar is: it stands at the page's top right, over
+/// as little of the page as it can.
+const FIND_W: f32 = 440.0;
+
+/// The most matches WebKit counts in a page (vergence-web's find).
+const FIND_MOST: u32 = 1000;
+
+/// Find in Page's bar, under the toolbar: the words, how many were found,
+/// the match before and after, capitals, and its close.
+fn find_bar(f: &Finding, t: &Theme) -> Element<Msg> {
+    let small = |text: &str, m: Msg, on: bool, name: &str| -> Element<Msg> {
+        vergence_widgets::button(label(text.to_string()).size(12.0))
+            .look(if on { vergence_widgets::ButtonLook::Chosen } else { vergence_widgets::ButtonLook::Plain })
+            .padding(Padding::hv(3.0, 8.0))
+            .on_press(m)
+            .name(name)
+    };
+    let count = match (f.text.is_empty(), f.matches) {
+        (true, _) | (_, None) => String::new(),
+        (_, Some(0)) => "Not found".to_string(),
+        (_, Some(1)) => "1 found".to_string(),
+        (_, Some(n)) if n >= FIND_MOST => format!("{}+ found", thousands(FIND_MOST)),
+        (_, Some(n)) => format!("{} found", thousands(n)),
+    };
+    panel(
+        row(vec![
+            field(f.text.clone(), Msg::FindTyped)
+                .placeholder("Find in page")
+                .search()
+                .on_submit(Msg::FindNext)
+                .key(f.turn)
+                .autofocus()
+                .width(Length::FILL)
+                .name("Find in page"),
+            label(count).size(12.0).color(t.dim).width(Length::Fixed(96.0)),
+            small("‹", Msg::FindPrevious, false, "Previous match"),
+            small("›", Msg::FindNext, false, "Next match"),
+            small("Aa", Msg::FindCase, f.case, "Match case"),
+            small("×", Msg::FindClose, false, "Close Find"),
+        ])
+        .spacing(4.0)
+        .align(vergence_widgets::Align::Center)
+        .width(Length::FILL),
+    )
+    .color(t.card)
+    .edge(t.line, 1.0)
+    .radius(10.0)
+    .padding(Padding::hv(6.0, 10.0))
+    .width(Length::Fixed(FIND_W))
+    .name("Find bar")
+    .over_pages()
+}
+
 /// How many closed tabs a window keeps for Reopen Closed Tab.
 const CLOSED_KEPT: usize = 10;
 /// Reopen Closed Tab among a tab's own menu's entries.
@@ -3212,6 +3347,10 @@ impl Navigate {
 
     /// Tab `id` brought to the front.
     fn choose_tab(&mut self, id: u32) {
+        // Find in Page is of the page it was opened on.
+        if id != self.front {
+            self.find_close();
+        }
         // An unloaded page loaded again, where it was.
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
             && let Some((uri, _)) = t.unloaded.take()
@@ -3496,6 +3635,21 @@ impl Navigate {
                     w.take_keys(false);
                 }
             }
+            Msg::FindTyped(text) => {
+                if let Some(f) = &mut self.finding {
+                    f.text = text;
+                }
+                self.find_again();
+            }
+            Msg::FindNext => self.find_step(false),
+            Msg::FindPrevious => self.find_step(true),
+            Msg::FindCase => {
+                if let Some(f) = &mut self.finding {
+                    f.case = !f.case;
+                }
+                self.find_again();
+            }
+            Msg::FindClose => self.find_close(),
             Msg::Downloads => self.toggle_downloads(),
             Msg::DownloadAct(id) => self.download_act(id),
             Msg::DownloadOpen(id) => self.download_open(id),
@@ -3805,6 +3959,11 @@ impl Program for Navigate {
             && !modifiers.logo
         {
             self.show_front_address();
+            return Some(true);
+        }
+        // Escape closes Find in Page.
+        if *sym == 0xff1b && self.finding.is_some() && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+            self.find_close();
             return Some(true);
         }
         // Escape closes the star's editor, keeping nothing typed in it.
@@ -4243,8 +4402,16 @@ impl Program for Navigate {
             None if self.marks_shown() => Some(space().height(Length::Fixed(MARKS_H - 1.0))),
             None => None,
         };
+        // Find in Page's bar, for the tab it was opened on.
+        let finding = match self.finding.as_ref().filter(|f| f.tab == self.front) {
+            Some(f) => panel(row(vec![space().width(Length::FILL), find_bar(f, t)]).width(Length::FILL))
+                .padding(Padding { top: 6.0, bottom: 0.0, left: 10.0, right: 10.0 })
+                .width(Length::FILL),
+            None => space().height(Length::Fixed(0.0)),
+        };
         let over = column(vec![
             nav_toolbar(tools, marks, tones.as_ref(), t),
+            finding,
             asking,
             codec_note,
             watch_note,
@@ -4490,6 +4657,9 @@ impl Program for Navigate {
                 C::role(cmd::CLOSE_TAB, Role::CloseTab),
                 C::own(cmd::REOPEN_TAB, "File", "Reopen closed tab", "Ctrl+Shift+T").enabled(!self.closed.is_empty()),
                 C::own(cmd::SAVE_PAGE, "File", "Save Page As…", "Ctrl+S").enabled(page),
+                C::role(cmd::FIND, Role::Find).enabled(page),
+                C { keys: "Ctrl+G, F3".into(), ..C::role(cmd::FIND_NEXT, Role::FindNext).enabled(page) },
+                C::own(cmd::FIND_PREVIOUS, "Edit", "Find previous", "Ctrl+Shift+G, Shift+F3").enabled(page),
                 // Both of the usual keys, where Navigate has the keyboard or a
                 // page does.
                 C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab) },
@@ -4525,6 +4695,15 @@ impl Program for Navigate {
             cmd::NEW_TAB => self.open_tab(None),
             cmd::CLOSE_TAB => self.close_tab(self.front, window),
             cmd::REOPEN_TAB => self.reopen_tab(),
+            cmd::FIND => self.find_open(),
+            // With no bar yet, the bar; with one, the match after or before.
+            cmd::FIND_NEXT | cmd::FIND_PREVIOUS => {
+                if self.finding.as_ref().is_some_and(|f| f.tab == self.front) {
+                    self.find_step(id == cmd::FIND_PREVIOUS);
+                } else {
+                    self.find_open();
+                }
+            }
             cmd::SAVE_PAGE => self.page_choice(self.front, vergence_widgets::PageChoice::SavePage, window),
             cmd::VIEW_SOURCE => self.page_choice(self.front, vergence_widgets::PageChoice::ViewSource, window),
             // The menu's Stop (Escape itself is a plain key, never a command's:
@@ -4977,6 +5156,12 @@ impl Navigate {
                     // The downloads' list, the web service's: the same in
                     // every tab and every window.
                     WebEvent::Downloads { downloads, others } => listed = Some((downloads, others)),
+                    // How many matches Find in Page's words have in this tab's page.
+                    WebEvent::Found { matches, .. } => {
+                        if let Some(f) = self.finding.as_mut().filter(|f| f.tab == tab.id) {
+                            f.matches = Some(matches);
+                        }
+                    }
                     // One a tab of this window hears the end of: told by a
                     // notification if it should be, once this pass's list
                     // is taken.
