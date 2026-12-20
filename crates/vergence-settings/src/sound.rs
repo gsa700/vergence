@@ -5,6 +5,12 @@
 
 use super::*;
 
+/// The settings window's timer for reading the outputs again while a new
+/// default output is on its way.
+pub const SOUND_TIMER: u64 = 0x736e6466;
+pub const SOUND_SETTLE_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+const SOUND_SETTLE_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl App {
     /// The sound system and its outputs, read again.
     pub(crate) fn sound_read(&mut self) {
@@ -163,12 +169,40 @@ impl App {
         vergence_sound::parse_rates(items.into_iter().flatten().filter_map(|v| v.as_str()))
     }
 
+    /// The default shown is id, or another than before (a card's port
+    /// chosen becomes an output of another name).
+    fn sound_default_is(&self, id: &str, before: Option<&str>) -> bool {
+        let now = self.sound_outputs.iter().find(|o| o.default).map(|o| o.id.as_str());
+        now == Some(id) || now != before
+    }
+
+    /// The outputs read again while a new default is on its way; true while
+    /// it is still awaited (read again after SOUND_SETTLE_EVERY), up to
+    /// SOUND_SETTLE_FOR.
+    pub(crate) fn sound_settle(&mut self) -> bool {
+        let Some((id, before, at)) = self.sound_wanted.take() else { return false };
+        self.sound_read();
+        if !self.sound_default_is(&id, before.as_deref()) && at.elapsed() < SOUND_SETTLE_FOR {
+            self.sound_wanted = Some((id, before, at));
+        }
+        self.sound_wanted.is_some()
+    }
+
     /// This page's messages, as main.rs's handle routes them here.
     pub(crate) fn sound_message(&mut self, m: Message) {
         match m {
             Message::SoundVolume(id, v) => self.sound_do(|s| s.set_volume(&id, v.round() as u8)),
             Message::SoundMute(id, on) => self.sound_do(|s| s.set_muted(&id, on)),
-            Message::SoundDefault(id) => self.sound_do(|s| s.set_default(&id)),
+            Message::SoundDefault(id) => {
+                let before = self.sound_outputs.iter().find(|o| o.default).map(|o| o.id.clone());
+                self.sound_do(|s| s.set_default(&id));
+                // PipeWire's session manager makes the choice the default a
+                // moment after the sound server answers: until the list
+                // shows it, it is read again on a timer (sound_settle).
+                if !self.sound_default_is(&id, before.as_deref()) {
+                    self.sound_wanted = Some((id, before, std::time::Instant::now()));
+                }
+            }
             // Kept in desktop.toml; the session's sound server sees the file
             // change and gives the output its rate.
             Message::SoundRate(id, choice) => {
