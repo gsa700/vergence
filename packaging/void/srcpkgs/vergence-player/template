@@ -4,7 +4,7 @@ pkgname=vergence-player
 version=0.1.4
 revision=7
 # Built from the same commit as vergence-core, alone.
-_commit=9e06c1573920a6c6c8bd0828bd9c4341022ceccf
+_commit=de07906627b0a8b4eda1cd33ca608e946e3d843f
 build_style=cargo
 make_build_args="-p vergence-player"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=0e44925c64b0f47d2b76d3ef9da356b517fdf2398362ab95364c5ad6c8cd1b0b
+checksum=0dd11cf96f1af802ac1e27c6589dd241e10e61837194eaaa7a8ee6d1ce8665c8
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-player
