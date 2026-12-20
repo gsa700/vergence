@@ -121,8 +121,34 @@ impl Server {
             return tracing::warn!("applets: {e}");
         }
         let live = self.tiles.live.clone();
+        // The Bluetooth tile, on a thread of its own (bluetooth_tile.rs): it
+        // waits on the server's word between its looks.
+        let (asks, asked) = std::sync::mpsc::channel();
+        let bluetooth = tx.clone();
+        let started = std::thread::Builder::new().name("bluetooth".into()).spawn(move || {
+            let (rfkill, socket) = crate::bluetooth_tile::places();
+            crate::bluetooth_tile::watch(&rfkill, &socket, asked, |now| {
+                let found = match now {
+                    Some(n) => Found::Set(Box::new(crate::bluetooth_tile::tile(&n))),
+                    None => Found::Gone(crate::bluetooth_tile::TILE),
+                };
+                bluetooth.send(found).is_ok()
+            })
+        });
+        match started {
+            Ok(_) => self.tiles.bluetooth = Some(asks),
+            Err(e) => tracing::warn!("applets: the Bluetooth tile's thread: {e}"),
+        }
         if let Err(e) = std::thread::Builder::new().name("applets".into()).spawn(move || read(tx, live)) {
             tracing::warn!("applets: can't start reading: {e}");
+        }
+    }
+
+    /// The Bluetooth tile's card opened or closed: its thread follows the
+    /// devices while it is open.
+    pub fn bluetooth_card(&mut self, open: bool) {
+        if let Some(tx) = &self.tiles.bluetooth {
+            let _ = tx.send(crate::bluetooth_tile::Ask::Card(open));
         }
     }
 
@@ -145,6 +171,25 @@ impl Server {
                     tracing::warn!("applets: sound on {}: {e}", out.id);
                 }
                 self.sound_tile_now();
+            }
+            // Bluetooth's card (bluetooth_tile.rs): the radio's switch is the
+            // setting's, which network.rs carries out; a device's button is
+            // the tile's thread's to ask of the helper.
+            (crate::bluetooth_tile::TILE, crate::bluetooth_tile::POWER) => {
+                let word = if value >= 0.5 { "\"on\"" } else { "\"off\"" };
+                let Some(path) = crate::wallpaper::desktop_path() else { return };
+                if let Err(e) = vergence_config::change_text(&path, |text| {
+                    Some(vergence_config::set_key(text, "network", "bluetooth", Some(word)))
+                }) {
+                    tracing::warn!("applets: the Bluetooth setting was not kept: {e}");
+                }
+            }
+            (crate::bluetooth_tile::TILE, device) => {
+                if let (Some(path), Some(tx)) =
+                    (device.strip_prefix(crate::bluetooth_tile::DEVICE), &self.tiles.bluetooth)
+                {
+                    let _ = tx.send(crate::bluetooth_tile::Ask::Device(path.to_string()));
+                }
             }
             // Now Playing's card (nowplaying.rs).
             (crate::nowplaying::TILE, _) => self.nowplaying_action(control, value),

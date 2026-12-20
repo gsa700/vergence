@@ -102,6 +102,8 @@ pub struct Tiles {
     minute: Option<i64>,
     /// Whether the network card is open, for the reading thread (applets.rs).
     pub live: crate::applets::Live,
+    /// The Bluetooth tile's thread, told of its card and its buttons (bluetooth_tile.rs).
+    pub bluetooth: Option<std::sync::mpsc::Sender<crate::bluetooth_tile::Ask>>,
     /// The drawer, when it is open, and a tile being dragged (drawer.rs).
     pub drawer: Option<crate::drawer::DrawerOpen>,
     pub lift: Option<crate::drawer::TileLift>,
@@ -282,6 +284,7 @@ impl Server {
                 self.tiles.list.sort_by_key(|p| match (p.owner, p.tile.id.as_str()) {
                     (Owner::Desktop, "sound") => 0,
                     (Owner::Desktop, "network") => 1,
+                    (Owner::Desktop, crate::bluetooth_tile::TILE) => 1,
                     (Owner::Desktop, "power") => 2,
                     (Owner::Desktop, "nowplaying") => 3,
                     (Owner::Desktop, "display") => 3,
@@ -402,6 +405,7 @@ impl Server {
             (Owner::Desktop, "clock") => "Clock".to_string(),
             (Owner::Desktop, "sound") => "Sound".to_string(),
             (Owner::Desktop, "network") => "Network".to_string(),
+            (Owner::Desktop, crate::bluetooth_tile::TILE) => "Bluetooth".to_string(),
             (Owner::Desktop, "power") => "Battery".to_string(),
             (Owner::Desktop, "nowplaying") => "Now Playing".to_string(),
             (Owner::Desktop, "display") => "Display".to_string(),
@@ -601,12 +605,14 @@ impl Server {
             sliding: None,
         });
         self.tiles.live.set(id == "network");
+        self.bluetooth_card(id == crate::bluetooth_tile::TILE);
         self.tile_tell(id, |id| vergence_protocol::bus::ServerMsg::CardOpened { id });
         self.redraw_all();
     }
 
     pub fn card_close(&mut self) {
         self.tiles.live.set(false);
+        self.bluetooth_card(false);
         if let Some(c) = self.tiles.card.take() {
             tracing::info!("tiles: card {} closed", c.id);
             self.tile_tell(&c.id, |id| vergence_protocol::bus::ServerMsg::CardClosed { id });
