@@ -415,6 +415,10 @@ struct Navigate {
     /// The toolbar's tones as last drawn (None: the gray) and the tab they
     /// were for, and a fade under way: from, to, the tab, when it began.
     drawn_tones: Cell<Option<Tones>>,
+    /// What the web service was last told of the pages' style (dark or
+    /// not), and with how many tabs open (a new one may be the first view
+    /// of a service started again): told again when either changes.
+    pages_told: Cell<Option<(bool, usize)>>,
     drawn_for: Cell<Option<u32>>,
     fade: Cell<Option<Fade>>,
     /// The address field has the keyboard: it shows the whole address (else
@@ -564,6 +568,7 @@ impl Navigate {
             site_panel: false,
             page_tone: Cell::new(None),
             drawn_tones: Cell::new(None),
+            pages_told: Cell::new(None),
             drawn_for: Cell::new(None),
             fade: Cell::new(None),
             size: (0.0, 0.0),
@@ -640,6 +645,7 @@ impl Navigate {
             (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site) =
                 (n.prefs.page_color, n.prefs.page_color_level, n.prefs.page_color_transition, n.prefs.page_color_site);
             l.trails_shown = n.prefs.trails_shown;
+            l.pages_follow = n.prefs.pages_follow;
         }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -1305,6 +1311,26 @@ impl Navigate {
                 }
                 false
             }
+            settings::Ask::PagesFollow(on) => {
+                self.prefs.pages_follow = *on;
+                if let Some(p) = prefs_path() {
+                    let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
+                }
+                let mut l = self.link.borrow_mut();
+                l.pages_follow = *on;
+                if let Some(w) = &l.settings {
+                    w.wake();
+                }
+                drop(l);
+                // The web service told at once (the view, for what changes
+                // later: the desktop's style, a new tab).
+                let pages = (self.theme().dark && *on, self.tabs.len());
+                if let Some(t) = self.front_tab() {
+                    t.web.set_pages_dark(pages.0);
+                    self.pages_told.set(Some(pages));
+                }
+                false
+            }
             settings::Ask::TrailsShown(n) => {
                 self.prefs.trails_shown = (*n).clamp(1, 50);
                 self.all_trails = false;
@@ -1359,6 +1385,7 @@ impl Navigate {
                     | settings::Ask::PageColorLevel(_)
                     | settings::Ask::PageColorTransition(_)
                     | settings::Ask::PageColorSite(_)
+                    | settings::Ask::PagesFollow(_)
                     | settings::Ask::TrailsShown(_) => {}
                 }
             }
@@ -4204,6 +4231,14 @@ impl Program for Navigate {
                 .on_press(Msg::ZoomReset),
             None => space().width(Length::Fixed(0.0)),
         };
+        // The pages' style: dark while Navigate is, if they follow it.
+        let pages = (t.dark && self.prefs.pages_follow, self.tabs.len());
+        if self.pages_told.get() != Some(pages)
+            && let Some(tab) = self.front_tab()
+        {
+            tab.web.set_pages_dark(pages.0);
+            self.pages_told.set(Some(pages));
+        }
         // The toolbar's tones, light or dark: the accent's, shaded by the
         // page in front's color (not the start page's or a warning's).
         let tones = self.front_tab().map(|tab| {

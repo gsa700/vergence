@@ -719,6 +719,11 @@ impl Service {
                 }
                 return true;
             }
+            // Every view's pages, dark or light, as the browser says.
+            WebRequest::SetPagesDark { dark } => {
+                vergence_web::set_pages_dark(dark);
+                return true;
+            }
             WebRequest::SetExtra { name, on } => {
                 if let Some((key, id, ..)) = protection::EXTRAS.iter().find(|e| e.0 == name) {
                     let changed = if on {
@@ -1146,6 +1151,7 @@ impl Service {
             | WebRequest::RemoveDownload { .. }
             | WebRequest::ClearDownloads
             | WebRequest::DownloadsSeen
+            | WebRequest::SetPagesDark { .. }
             | WebRequest::ProtectionStatus
             | WebRequest::Memory
             | WebRequest::SetProtection { .. }
@@ -1328,6 +1334,7 @@ impl Service {
             | WebRequest::RemoveDownload { .. }
             | WebRequest::ClearDownloads
             | WebRequest::DownloadsSeen
+            | WebRequest::SetPagesDark { .. }
             | WebRequest::ProtectionStatus
             | WebRequest::Memory
             | WebRequest::SetProtection { .. }

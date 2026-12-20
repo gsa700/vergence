@@ -193,6 +193,9 @@ pub struct Prefs {
     /// A site's own color (its theme-color) taken when it sets one (on
     /// until turned off); off, the colors in view alone.
     pub page_color_site: bool,
+    /// Pages dark while Navigate is (a site that has a dark style shows it:
+    /// prefers-color-scheme), else always light (navigate look milestone 2).
+    pub pages_follow: bool,
     /// The start page: how many trails it shows at most before "Show all"
     /// (fewer in a short window: as many as fit), which of its sections are
     /// folded away (What changed, Trails, the Privacy Report).
@@ -261,6 +264,7 @@ impl Default for Prefs {
             page_color_level: 40,
             page_color_transition: MOOD_TRANSITION,
             page_color_site: true,
+            pages_follow: true,
             trails_shown: 6,
             hide_changes: false,
             hide_trails: false,
@@ -292,6 +296,9 @@ impl Prefs {
         }
         if self.page_color_site != d.page_color_site {
             t.push_str(&format!("page-color-site {}\n", on(self.page_color_site)));
+        }
+        if self.pages_follow != d.pages_follow {
+            t.push_str(&format!("page-style {}\n", if self.pages_follow { "follow" } else { "light" }));
         }
         if self.trails_shown != d.trails_shown {
             t.push_str(&format!("trails-shown {}\n", self.trails_shown));
@@ -328,6 +335,8 @@ impl Prefs {
                 if let Some(i) = MOOD_TRANSITIONS.iter().position(|(_, key, _)| *key == v.trim()) {
                     p.page_color_transition = i;
                 }
+            } else if let Some(v) = line.strip_prefix("page-style ") {
+                p.pages_follow = v.trim() != "light";
             } else if let Some(v) = line.strip_prefix("page-color-site ") {
                 p.page_color_site = v.trim() != "off";
             } else if let Some(v) = line.strip_prefix("page-color ") {
@@ -631,6 +640,7 @@ mod tests {
             page_color_level: 70,
             page_color_transition: 3,
             page_color_site: false,
+            pages_follow: false,
             trails_shown: 9,
             hide_changes: true,
             hide_trails: false,
@@ -645,6 +655,8 @@ mod tests {
         assert!(Prefs::parse("start-hide trails").hide_trails && !Prefs::parse("start-hide trails").hide_changes);
         assert!(Prefs::default().page_color_site && !Prefs::default().text().contains("page-color-site"));
         assert!(!Prefs::parse("page-color-site off\npage-color on").page_color_site);
+        assert!(Prefs::default().pages_follow && !Prefs::default().text().contains("page-style"));
+        assert!(!Prefs::parse("page-style light").pages_follow && Prefs::parse("page-style follow").pages_follow);
         assert_eq!(p.page_color_strength(), 0.0);
         assert_eq!(Prefs::parse("page-color-level 900\npage-color-level x").page_color_level, 100);
         assert_eq!(Prefs { page_color_level: 60, ..Prefs::default() }.page_color_strength(), 0.6);

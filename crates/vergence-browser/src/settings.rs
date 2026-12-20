@@ -55,6 +55,8 @@ pub enum Ask {
     PageColorTransition(usize),
     /// A site's own color taken for Mood Lighting, or the colors in view alone.
     PageColorSite(bool),
+    /// Pages dark while Navigate is, or always light.
+    PagesFollow(bool),
     /// How many trails the start page shows at most.
     TrailsShown(u32),
     /// A certificate the person accepted taken back.
@@ -135,6 +137,7 @@ pub struct Link {
     pub page_color_level: u32,
     pub page_color_transition: usize,
     pub page_color_site: bool,
+    pub pages_follow: bool,
     pub trails_shown: u32,
     /// How many days history is kept, as last told (0: all of it).
     pub history_days: Option<u32>,
@@ -165,6 +168,7 @@ impl Link {
             page_color_level: 40,
             page_color_transition: vergence_browser::MOOD_TRANSITION,
             page_color_site: true,
+            pages_follow: true,
             trails_shown: vergence_browser::Prefs::default().trails_shown,
             history_days: None,
             open: false,
@@ -244,6 +248,7 @@ pub enum Msg {
     PageColorLevel(f32),
     PageColorTransition(usize),
     PageColorSite(bool),
+    PagesFollow(bool),
     /// How many trails the start page shows at most.
     TrailsShown(u32),
     ForgetCertificate(String),
@@ -645,10 +650,27 @@ impl Settings {
                 .width(Length::FILL),
             );
         }
-        let (on, level, transition, site) = {
+        let (on, level, transition, site, follow) = {
             let l = self.link.borrow();
-            (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site)
+            (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site, l.pages_follow)
         };
+        // Pages in the dark style while Navigate is dark (navigate look
+        // milestone 2): sites that have one show it.
+        lines.heading("Dark style");
+        lines.push(
+            row(vec![
+                label("Dark pages when Navigate is dark").width(Length::FILL),
+                vergence_widgets::switch(follow, Msg::PagesFollow).name("Dark pages"),
+            ])
+            .spacing(10.0)
+            .align(vergence_widgets::Align::Center)
+            .width(Length::FILL),
+        );
+        lines.push(
+            label("Sites that have a dark version show it while Navigate is dark. Off, pages stay light.")
+                .size(12.0)
+                .width(Length::FILL),
+        );
         lines.heading("Mood Lighting");
         lines.push(
             row(vec![
@@ -877,6 +899,7 @@ impl Settings {
             Msg::PageColor(on) => Link::ask(&self.link, Ask::PageColor(on)),
             Msg::PageColorTransition(i) => Link::ask(&self.link, Ask::PageColorTransition(i)),
             Msg::PageColorSite(on) => Link::ask(&self.link, Ask::PageColorSite(on)),
+            Msg::PagesFollow(on) => Link::ask(&self.link, Ask::PagesFollow(on)),
             Msg::TrailsShown(n) => Link::ask(&self.link, Ask::TrailsShown(n)),
             // In steps of 5: the toolbar follows the slider, and the file is
             // written at most twenty times across it.

@@ -724,6 +724,39 @@ fn browser_cache(context: GPointer) {
     }
 }
 
+/// Pages in the dark style or the light one (prefers-color-scheme: what a
+/// site that has both shows): WPE's dark-mode setting on the primary display,
+/// ours, which WebKit follows in every view as it changes. Nothing where this
+/// WPE has no settings (before 2.48).
+pub fn set_pages_dark(dark: bool) {
+    let style = if dark { "dark" } else { "light" };
+    let o = &lib().optional;
+    let (Some(primary), Some(settings_of), Some(set)) =
+        (o.wpe_display_get_primary, o.wpe_display_get_settings, o.wpe_settings_set_boolean)
+    else {
+        eprintln!("vergence-web: pages {style}: this WPE has no settings");
+        return;
+    };
+    // SAFETY: WPE's primary display (ours, set when it connected) and its
+    // own settings object; a C string; no error asked for.
+    let done = unsafe {
+        let display = primary();
+        let settings = if display.is_null() { std::ptr::null_mut() } else { settings_of(display) };
+        !settings.is_null()
+            && set(
+                settings,
+                c"/wpe-platform/dark-mode".as_ptr(),
+                dark as Gboolean,
+                WPE_SETTINGS_SOURCE_APPLICATION,
+                std::ptr::null_mut(),
+            ) != 0
+    };
+    eprintln!("vergence-web: pages {style}{}", if done { "" } else { ": not set" });
+}
+
+/// WPESettingsSource's value for a setting the application makes.
+const WPE_SETTINGS_SOURCE_APPLICATION: c_uint = 1;
+
 /// Looks up `host`'s address ahead of a visit, into WebKit's own cache.
 pub fn prefetch_dns(host: &str) {
     let Some(prefetch) = lib().optional.webkit_network_session_prefetch_dns else { return };
