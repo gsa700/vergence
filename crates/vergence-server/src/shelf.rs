@@ -457,7 +457,7 @@ pub struct Shelf {
     /// The items' names as last drawn, and the name's picture for a scale.
     pub names: Vec<String>,
     label: Option<((String, u64, bool), MemoryRenderBuffer, i32)>,
-    /// The orb's picture (orb.rs) for a thickness in pixels and a dark dock,
+    /// The orb's picture (orb.rs) for its size across in pixels and a dark dock,
     /// and its side in pixels.
     orb: Option<((u32, bool), MemoryRenderBuffer, u32)>,
     /// Minimized windows, each with the place it goes back to. They are on no
@@ -2356,13 +2356,13 @@ impl Server {
             return elements;
         }
         // The orb, the apps button, over the dock's head: centered on its
-        // first place, a tenth larger across than the dock is thick, in
+        // first place, a point larger across than the dock is thick, in
         // front of the dock's picture (its shadow sets it on the dock).
         let thick = strip.size.w.min(strip.size.h);
-        let thick_px = (thick as f64 * scale).round() as u32;
+        let across_px = ((thick as f64 + crate::orb::OVER) * scale).round() as u32;
         let dark = !light;
-        if self.shelf.orb.as_ref().map(|(k, ..)| *k) != Some((thick_px, dark)) {
-            let (side, pixels) = crate::orb::picture(thick_px as f64, dark);
+        if self.shelf.orb.as_ref().map(|(k, ..)| *k) != Some((across_px, dark)) {
+            let (side, pixels) = crate::orb::picture(across_px as f64, dark);
             let buffer = MemoryRenderBuffer::from_slice(
                 &pixels,
                 Fourcc::Abgr8888,
@@ -2371,7 +2371,7 @@ impl Server {
                 Transform::Normal,
                 None,
             );
-            self.shelf.orb = Some(((thick_px, dark), buffer, side));
+            self.shelf.orb = Some(((across_px, dark), buffer, side));
         }
         if let Some((_, orb, side)) = &self.shelf.orb {
             let middle = (

@@ -1,19 +1,20 @@
 //! The dock's orb (dock milestone, 0.7): the apps button built into the
-//! dock's head, round and a little larger than the dock is thick, so it
+//! dock's head, round and a point larger than the dock is thick, so it
 //! reads as the place the menu is and not as one more application. Drawn
 //! here pixel by pixel: a navy ground lit from above, a thin light rim, a
 //! soft shadow under it that sets it on the dock, and Vergence's mark, the
 //! V whose two lines meet at a glowing point (the convergence).
 
-/// How much larger across the orb is than the dock is thick.
-pub const ACROSS: f64 = 1.1;
+/// How much larger across the orb is than the dock is thick, in points:
+/// just past the dock's edges (Dave, 12-20: a tenth larger was too big).
+pub const OVER: f64 = 1.0;
 
-/// The orb's picture for a dock `thick` pixels thick: its side in pixels
+/// The orb's picture, `across` pixels across: its side in pixels
 /// (the orb and the room round it its shadow takes; the orb in its middle)
 /// and its pixels, RGBA premultiplied, row by row. `dark_dock`: a stronger
 /// rim, where a dark dock over a dark wallpaper leaves the orb's edge to it.
-pub fn picture(thick: f64, dark_dock: bool) -> (u32, Vec<u8>) {
-    let r = (thick * ACROSS / 2.0).max(4.0);
+pub fn picture(across: f64, dark_dock: bool) -> (u32, Vec<u8>) {
+    let r = (across / 2.0).max(4.0);
     let margin = (r * 0.18 + 2.0).ceil();
     let side = (2.0 * (r + margin)).ceil() as u32;
     let c = side as f64 / 2.0;
@@ -95,8 +96,8 @@ mod tests {
     }
 
     #[test]
-    fn the_orb_is_round_a_tenth_larger_than_the_dock_and_set_on_its_shadow() {
-        let p = picture(60.0, true);
+    fn the_orb_is_round_and_set_on_its_shadow() {
+        let p = picture(66.0, true);
         let c = p.0 / 2;
         assert!(p.0 >= 66 && p.0 < 90, "side {}", p.0);
         assert_eq!(p.1.len(), (p.0 * p.0 * 4) as usize);
@@ -121,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_dark_dock_gets_a_stronger_rim() {
-        let (light, dark) = (picture(60.0, false), picture(60.0, true));
+        let (light, dark) = (picture(66.0, false), picture(66.0, true));
         let c = light.0 / 2;
         let rim = |p: &(u32, Vec<u8>)| at(p, c, c - 32)[0];
         assert!(rim(&dark) > rim(&light));
