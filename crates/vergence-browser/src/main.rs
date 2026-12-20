@@ -92,6 +92,13 @@ mod cmd {
     pub const DL_COPY_PATH: u32 = 30;
     pub const DL_COPY_ADDRESS: u32 = 31;
     pub const DL_REMOVE: u32 = 32;
+    /// The page saved, and its source shown (the page's own menu has them too).
+    pub const SAVE_PAGE: u32 = 33;
+    pub const VIEW_SOURCE: u32 = 34;
+    /// The page's loading stopped (Escape).
+    pub const STOP: u32 = 35;
+    /// The tab closed last, back (Ctrl+Shift+T, and a tab's menu).
+    pub const REOPEN_TAB: u32 = 36;
     /// The lines of a bookmarks toolbar folder's menu, from here up (an
     /// index into the menu's choices).
     pub const MARK_LINES: u32 = 1000;
@@ -422,6 +429,10 @@ struct Navigate {
     kept: String,
     /// Each tab's kept history as last written, by a mark of its bytes.
     kept_states: Vec<u64>,
+    /// The tabs closed in this window, the last closed last: each one's
+    /// address and its history as last kept, for Reopen Closed Tab. Gone
+    /// with the window, and with Clear History.
+    closed: Vec<(String, Vec<u8>)>,
     /// The session told us it is ending (the window's close is not the person's).
     ending: Option<std::time::Instant>,
     /// Protection's panel is open, under the shield; closed by a click
@@ -551,6 +562,7 @@ impl Navigate {
             to_address: false,
             kept: String::new(),
             kept_states: Vec::new(),
+            closed: Vec::new(),
             ending: None,
             panel: false,
             panel_closed: false,
@@ -735,6 +747,8 @@ impl Navigate {
     /// history that cannot be taken from a page while it is open. One new
     /// tab is left.
     fn history_cleared(&mut self, since: u64) {
+        // The tabs closed are history too.
+        self.closed.clear();
         for t in &mut self.tabs {
             t.state.clear();
             t.saving.clear();
@@ -939,7 +953,8 @@ impl Navigate {
         if self.tabs.len() == 1 && self.ask_to_stop(window) {
             return;
         }
-        self.tabs.remove(i);
+        let gone = self.tabs.remove(i);
+        self.remember_closed(gone);
         if self.tabs.is_empty() {
             window.close();
             return;
@@ -950,6 +965,26 @@ impl Navigate {
             self.front = next.id;
             self.show_front_address();
         }
+    }
+
+    /// A tab that was closed, kept for Reopen Closed Tab: the last
+    /// [`CLOSED_KEPT`], those that showed a page.
+    fn remember_closed(&mut self, t: Tab) {
+        let uri = t.unloaded.as_ref().map_or_else(|| t.web.facts().uri, |(u, _)| u.clone());
+        if t.start || uri.is_empty() || uri == "about:blank" {
+            return;
+        }
+        self.closed.push((uri, t.state));
+        if self.closed.len() > CLOSED_KEPT {
+            self.closed.remove(0);
+        }
+    }
+
+    /// The tab closed last comes back, in front, with its Back and Forward
+    /// where they were kept.
+    fn reopen_tab(&mut self) {
+        let Some((uri, state)) = self.closed.pop() else { return };
+        self.open_tab_with(Some(&uri), true, None, (!state.is_empty()).then_some(state.as_slice()));
     }
 
     /// The downloads' panel opened or closed (its button, Ctrl+J).
@@ -1927,6 +1962,10 @@ fn bookmark_editor(e: &Editing, t: &Theme) -> Element<Msg> {
 const DOWNLOADS_W: f32 = 380.0;
 const DOWNLOADS_ROWS: usize = 6;
 const NOTIFY_AFTER: u64 = 10;
+/// How many closed tabs a window keeps for Reopen Closed Tab.
+const CLOSED_KEPT: usize = 10;
+/// Reopen Closed Tab among a tab's own menu's entries.
+const TAB_MENU_REOPEN: u32 = 1;
 /// How long Clear History holds the tabs it closed while a download comes.
 const LEAVING_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -3855,7 +3894,12 @@ impl Program for Navigate {
             front: self.front,
             plus: true,
             accent: self.page_tone.get(),
-            menu: Vec::new(),
+            // A tab's menu, after the server's own lines.
+            menu: if self.closed.is_empty() {
+                Vec::new()
+            } else {
+                vec![vergence_ui::BarMenuEntry { id: TAB_MENU_REOPEN, label: "Reopen Closed Tab".into() }]
+            },
         })
     }
 
@@ -3871,7 +3915,12 @@ impl Program for Navigate {
             TabEvent::Chosen(id) => self.choose_tab(id),
             TabEvent::Close(id) => self.close_tab(id, window),
             TabEvent::CloseOthers(id) => {
-                self.tabs.retain(|t| t.id == id);
+                let (keep, gone): (Vec<Tab>, Vec<Tab>) =
+                    std::mem::take(&mut self.tabs).into_iter().partition(|t| t.id == id);
+                self.tabs = keep;
+                for t in gone {
+                    self.remember_closed(t);
+                }
                 self.front = id;
                 self.show_front_address();
             }
@@ -3885,6 +3934,7 @@ impl Program for Navigate {
             }
             // Tabs between windows wait for Navigate's own windows (a page's
             // region belongs to one window).
+            TabEvent::Menu { entry: TAB_MENU_REOPEN, .. } => self.reopen_tab(),
             TabEvent::Out { .. } | TabEvent::Join { .. } | TabEvent::Menu { .. } => {}
         }
         self.check_fullscreen(window);
@@ -4429,18 +4479,27 @@ impl Program for Navigate {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
+        // A page in front (not the start page), and whether it is still coming.
+        let page = self.front_tab().is_some_and(|t| !t.on_start());
+        let loading = self.front_tab().is_some_and(|t| t.web.facts().progress.1);
         Some((
             false,
             vec![
                 C::role(cmd::NEW_TAB, Role::NewTab).featured(),
                 C::role(cmd::NEW_WINDOW, Role::NewWindow).featured(),
                 C::role(cmd::CLOSE_TAB, Role::CloseTab),
+                C::own(cmd::REOPEN_TAB, "File", "Reopen closed tab", "Ctrl+Shift+T").enabled(!self.closed.is_empty()),
+                C::own(cmd::SAVE_PAGE, "File", "Save Page As…", "Ctrl+S").enabled(page),
                 // Both of the usual keys, where Navigate has the keyboard or a
                 // page does.
                 C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab) },
                 C { keys: "Ctrl+Page Up, Ctrl+Shift+Tab".into(), ..C::role(cmd::PREVIOUS_TAB, Role::PreviousTab) },
                 // F5 too, as browsers have it.
                 C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R, F5").featured(),
+                // Its key is shown, not matched here: Escape is a plain key
+                // (key_first, and the web service, stop the page for it).
+                C::own(cmd::STOP, "View", "Stop", "Escape").enabled(loading),
+                C::own(cmd::VIEW_SOURCE, "View", "Page Source", "Ctrl+U").enabled(page),
                 // The toolbar's arrows, by the keys every app with places gone
                 // through has.
                 C::own(cmd::BACK, "Go", "Back", "Alt+Left").enabled(self.can_back()),
@@ -4465,6 +4524,17 @@ impl Program for Navigate {
         match id {
             cmd::NEW_TAB => self.open_tab(None),
             cmd::CLOSE_TAB => self.close_tab(self.front, window),
+            cmd::REOPEN_TAB => self.reopen_tab(),
+            cmd::SAVE_PAGE => self.page_choice(self.front, vergence_widgets::PageChoice::SavePage, window),
+            cmd::VIEW_SOURCE => self.page_choice(self.front, vergence_widgets::PageChoice::ViewSource, window),
+            // The menu's Stop (Escape itself is a plain key, never a command's:
+            // key_first stops the page for it, or the web service while the
+            // page has the keyboard).
+            cmd::STOP => {
+                if let Some(t) = self.front_tab() {
+                    t.web.stop();
+                }
+            }
             cmd::OPEN_PAGE => {
                 if let Some((_, uri)) = self.page_menu.take() {
                     let front = self.front;
