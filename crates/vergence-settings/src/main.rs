@@ -469,6 +469,9 @@ struct App {
     /// and its outputs as last read.
     sound: Option<Box<dyn vergence_sound::Sound>>,
     sound_outputs: Vec<vergence_sound::Output>,
+    /// A default output chosen and not yet shown as the default: its id,
+    /// the default before it, when (sound.rs sound_settle).
+    sound_wanted: Option<(String, Option<String>, std::time::Instant)>,
     desktop: toml::Table,
     xsettings: vergence_xsettings::Settings,
     status: String,
@@ -637,6 +640,7 @@ impl App {
             sleep_cmd: energy_cmd(&desktop),
             sound: None,
             sound_outputs: Vec::new(),
+            sound_wanted: None,
             desktop,
             xsettings: theme::read(),
             status: String::new(),
@@ -1420,6 +1424,9 @@ impl Program for App {
         }
         self.login_shell_dialog(window);
         self.places_dialog(window);
+        if self.sound_wanted.is_some() {
+            window.wake_after(sound::SOUND_TIMER, sound::SOUND_SETTLE_EVERY);
+        }
         // The window is named after its page (Alt+Tab, the dock; the bar draws no title).
         if self.page != was {
             window.set_title(&self.title());
@@ -1523,7 +1530,14 @@ impl Program for App {
         any
     }
 
-    fn timer(&mut self, id: u64, _: &mut Window) -> bool {
+    fn timer(&mut self, id: u64, window: &mut Window) -> bool {
+        // A new default output, read again until the list shows it.
+        if id == sound::SOUND_TIMER {
+            if self.sound_settle() {
+                window.wake_after(sound::SOUND_TIMER, sound::SOUND_SETTLE_EVERY);
+            }
+            return true;
+        }
         // 15 s and not kept (the dialog closed, or no answer): back it goes.
         if id == modes::REVERT_TIMER && self.mode_pending.is_some() {
             self.settle_mode(false);
