@@ -9,6 +9,9 @@ scenario() {
     cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     mkdir -p "$(dirname "$cfg")"
     kept=$(cat "$cfg" 2>/dev/null)
+    # The wallpaper's table is in the file already, as in a person's who has
+    # chosen one: Set as Wallpaper changes a table that is there.
+    grep -q '^\[wallpaper\]' "$cfg" 2>/dev/null || printf '\n[wallpaper]\nmode = "fill"\n' >> "$cfg"
     rm -f "$HEADLESS_HOME/.local/state/vergence/files-session"
     d=$OUT/menu
     rm -rf "$d"; mkdir -p "$d/inner"
@@ -60,6 +63,7 @@ open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(
     vctl key Escape > /dev/null; sleep 0.4
     menu pic.png 3
     wait_for 5 grep -qF "$d/pic.png" "$cfg"
+    check "$(yes_if "[ \"\$(grep -c '^\\[wallpaper\\]' \"$cfg\")\" = 1 ] && ! grep -qx 'wallpaper' \"$cfg\"")" "and it is kept in the wallpaper's table, under its one header"
     check "$(yes_if "grep -E '^image *=' '$cfg' | grep -qF '$d/pic.png'")" "a picture's menu: Set as Wallpaper makes it the desktop's ($(grep -E '^image *=' "$cfg" | head -1 | cut -c1-60))"
 
     # Several chosen: New Folder with Selection, above Copy Path and Properties.

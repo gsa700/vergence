@@ -88,9 +88,74 @@ pub fn change_text(path: &Path, change: impl FnOnce(&str) -> Option<String>) -> 
         .map_err(|e| format!("{} could not be changed ({e})", path.display()))?;
     lock.lock().map_err(|e| format!("{} could not be changed ({e})", path.display()))?;
     let old = read(path)?;
-    let Some(new) = change(&old).filter(|new| *new != old) else { return Ok(None) };
+    let old_reads = reads(&old);
+    // A file that no longer reads (a line that is not TOML's) is changed from its last copy
+    // that did, where there is one; the file as it was found is kept beside it.
+    let last_good = if old_reads { None } else { std::fs::read_to_string(good_path(path)).ok().filter(|t| reads(t)) };
+    let base = last_good.as_deref().unwrap_or(&old);
+    let Some(new) = change(base).filter(|new| *new != old) else { return Ok(None) };
+    // Nothing is written that could not be read again: every program reads this file, and one
+    // line that is not TOML's leaves all of it unused.
+    if !reads(&new) {
+        return Err(format!(
+            "{} was not changed: it would not be valid TOML afterwards ({})",
+            path.display(),
+            why_not(&new)
+        ));
+    }
+    if last_good.is_some() {
+        replace(&beside(path, "damaged"), &old)?;
+    } else if old_reads && !old.is_empty() {
+        replace(&good_path(path), &old)?;
+    }
     replace(path, &new)?;
     Ok(Some(new))
+}
+
+/// Whether this text is valid TOML: what every reader of the file needs of it.
+fn reads(text: &str) -> bool {
+    text.parse::<Table>().is_ok()
+}
+
+/// Why this text is not valid TOML, in a line.
+fn why_not(text: &str) -> String {
+    match text.parse::<Table>() {
+        Ok(_) => String::new(),
+        Err(e) => e.to_string().lines().next().unwrap_or_default().to_string(),
+    }
+}
+
+/// Where the last copy of the file at `path` that read is kept: `.desktop.toml.good` beside
+/// it. Written before each change ([`change_text`]) and by [`remember_good`]; read in the
+/// file's place while the file itself does not read ([`good_instead`]).
+pub fn good_path(path: &Path) -> PathBuf {
+    beside(path, "good")
+}
+
+/// The file at `path` reads now: kept as its last good copy, unless that is what the copy
+/// already holds. For a program that reads the file again whenever it changes, so that a
+/// change made by hand is a good copy too.
+pub fn remember_good(path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    if text.is_empty() || !reads(&text) {
+        return;
+    }
+    let good = good_path(path);
+    if std::fs::read_to_string(&good).is_ok_and(|g| g == text) {
+        return;
+    }
+    let _ = replace(&good, &text);
+}
+
+/// What is read in place of the file at `path`: nothing else while it reads (or is not
+/// there), else its last good copy where there is one that reads.
+pub fn good_instead(path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(path).ok()?;
+    if reads(&text) {
+        return None;
+    }
+    let good = good_path(path);
+    std::fs::read_to_string(&good).is_ok_and(|g| reads(&g)).then_some(good)
 }
 
 /// One change to the file's parsed table. A file that is not valid TOML is not replaced. The
@@ -304,10 +369,48 @@ mod tests {
         assert_eq!(t["lock"]["after"].as_integer(), Some(5));
         let read: Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
         assert_eq!(read["lock"]["screens-off"].as_bool(), Some(true));
+        // Not TOML, and no copy of it that was: left alone.
+        let p = file("table-alone");
         std::fs::write(&p, "[lock\nafter = 5\n").unwrap();
         let why = change_table(&p, |t| t.clear()).unwrap_err();
         assert!(why.contains("not valid TOML") && why.contains("not overwriting"), "{why}");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "[lock\nafter = 5\n");
+    }
+
+    /// The fault this guards against: a word that is no table's header added at the file's
+    /// end. Nothing of it is written.
+    #[test]
+    fn a_change_that_would_not_read_is_not_written() {
+        let p = file("refused");
+        let was = "[network]\nbluetooth = \"off\"\n";
+        std::fs::write(&p, was).unwrap();
+        let said = change_text(&p, |old| Some(format!("{old}\nnetwork\nbluetooth = \"on\"\n")));
+        assert!(said.unwrap_err().contains("would not be valid TOML"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), was);
+    }
+
+    /// A file damaged from outside: read as its last good copy, and the next change is made to
+    /// that copy; the damaged file is kept beside it.
+    #[test]
+    fn a_damaged_file_is_changed_from_its_last_good_copy() {
+        let p = file("healed");
+        std::fs::write(&p, "[displays]\nsize = 1.5\n").unwrap();
+        assert_eq!(good_instead(&p), None);
+        change_text(&p, |old| Some(set_key(old, "[network]", "bluetooth", Some("\"off\"")))).unwrap();
+        let good = "[displays]\nsize = 1.5\n\n[network]\nbluetooth = \"off\"\n";
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), good);
+        // Read again by a program that watches it: this is the good copy now.
+        remember_good(&p);
+        assert_eq!(std::fs::read_to_string(good_path(&p)).unwrap(), good);
+        let damaged = format!("{good}\nnetwork\nbluetooth = \"on\"\n");
+        std::fs::write(&p, &damaged).unwrap();
+        remember_good(&p);
+        assert_eq!(std::fs::read_to_string(good_path(&p)).unwrap(), good, "a damaged file is no good copy");
+        assert_eq!(good_instead(&p), Some(good_path(&p)));
+        change_text(&p, |old| Some(set_key(old, "[network]", "bluetooth", Some("\"on\"")))).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "[displays]\nsize = 1.5\n\n[network]\nbluetooth = \"on\"\n");
+        assert_eq!(std::fs::read_to_string(p.with_file_name(".desktop.toml.damaged")).unwrap(), damaged);
+        assert_eq!(good_instead(&p), None);
     }
 
     #[test]
