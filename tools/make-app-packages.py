@@ -79,22 +79,21 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.6.1pre38: Navigate has a new version of its own (Ctrl+L chooses
-    # the whole address, Cancel in the bookmark editor); the others are
-    # rebuilt from the same commit as the core, for the toolkit they share
-    # (a field whose text the program changes while all of it is chosen
-    # keeps all of it chosen).
-    "vergence-term": 3,
-    "vergence-edit": 7,
-    "vergence-calc": 7,
-    "vergence-closeup": 6,
-    "vergence-reader": 6,
-    "vergence-disks": 7,
-    "vergence-hw": 6,
-    "vergence-albumwall": 6,
-    "vergence-player": 6,
-    "vergence-marginal": 7,
-    "vergence-remote-viewer": 15,
+    # Core 0.6.1pre39: Navigate has a new version of its own (the title bar
+    # in Mood Lighting, the dark style, dark pages); the others are rebuilt
+    # from the same commit as the core, for the toolkit and the web protocol
+    # they share (version 29).
+    "vergence-term": 4,
+    "vergence-edit": 8,
+    "vergence-calc": 8,
+    "vergence-closeup": 7,
+    "vergence-reader": 7,
+    "vergence-disks": 8,
+    "vergence-hw": 7,
+    "vergence-albumwall": 7,
+    "vergence-player": 7,
+    "vergence-marginal": 8,
+    "vergence-remote-viewer": 16,
 }
 
 
