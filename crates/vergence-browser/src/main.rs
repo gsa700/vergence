@@ -2044,15 +2044,21 @@ struct Finding {
     turn: u64,
 }
 
-/// How wide Find in Page's bar is: it stands at the page's top right, over
-/// as little of the page as it can.
-const FIND_W: f32 = 440.0;
+/// How tall Find in Page's bar is: a strip the window's whole width under
+/// the toolbar. Its page is laid out below it while it is open.
+const FIND_H: f32 = 40.0;
+/// How wide its count is: the field and the keys beside it stay where they
+/// are whatever it says.
+const FIND_COUNT_W: f32 = 96.0;
+/// How wide its field is.
+const FIND_FIELD_W: f32 = 320.0;
 
 /// The most matches WebKit counts in a page (vergence-web's find).
 const FIND_MOST: u32 = 1000;
 
-/// Find in Page's bar, under the toolbar: the words, how many were found,
-/// the match before and after, capitals, and its close.
+/// Find in Page's bar, a strip across the window under the toolbar: the
+/// its close at the left, as a tab's and the window's are; in its middle
+/// the words, the match before and after, capitals, and how many were found.
 fn find_bar(f: &Finding, t: &Theme) -> Element<Msg> {
     let small = |text: &str, m: Msg, on: bool, name: &str| -> Element<Msg> {
         vergence_widgets::button(label(text.to_string()).size(12.0))
@@ -2068,33 +2074,37 @@ fn find_bar(f: &Finding, t: &Theme) -> Element<Msg> {
         (_, Some(n)) if n >= FIND_MOST => format!("{}+ found", thousands(FIND_MOST)),
         (_, Some(n)) => format!("{} found", thousands(n)),
     };
-    panel(
+    let strip = panel(
         row(vec![
+            // Its close where a tab's and the window's are: at the left.
+            toolbar::tool(Icon::Remove, "Close Find", Some(Msg::FindClose)),
+            space().width(Length::FILL),
             field(f.text.clone(), Msg::FindTyped)
                 .placeholder("Find in page")
                 .search()
                 .on_submit(Msg::FindNext)
                 .key(f.turn)
                 .autofocus()
-                .width(Length::FILL)
+                .width(Length::Fixed(FIND_FIELD_W))
                 .name("Find in page"),
-            label(count).size(12.0).color(t.dim).width(Length::Fixed(96.0)),
             small("‹", Msg::FindPrevious, false, "Previous match"),
             small("›", Msg::FindNext, false, "Next match"),
             small("Aa", Msg::FindCase, f.case, "Match case"),
-            small("×", Msg::FindClose, false, "Close Find"),
+            label(count).size(12.0).color(t.dim).width(Length::Fixed(FIND_COUNT_W)),
+            space().width(Length::FILL),
         ])
         .spacing(4.0)
         .align(vergence_widgets::Align::Center)
-        .width(Length::FILL),
+        .width(Length::FILL)
+        .height(Length::FILL),
     )
     .color(t.card)
-    .edge(t.line, 1.0)
-    .radius(10.0)
-    .padding(Padding::hv(6.0, 10.0))
-    .width(Length::Fixed(FIND_W))
-    .name("Find bar")
-    .over_pages()
+    .radius(0.0)
+    .padding(Padding::hv(0.0, 10.0))
+    .width(Length::FILL)
+    .height(Length::Fixed(FIND_H - 1.0));
+    let line = panel(space().height(Length::Fixed(1.0)).width(Length::FILL)).color(t.line).radius(0.0);
+    panel(column(vec![strip, line]).width(Length::FILL)).radius(0.0).width(Length::FILL).name("Find bar").over_pages()
 }
 
 /// How many closed tabs a window keeps for Reopen Closed Tab.
@@ -4230,6 +4240,10 @@ impl Program for Navigate {
             .tabs
             .iter()
             .map(|tab| {
+                // Find in Page's strip stands over its tab's page too: that
+                // page is laid out below it while it is open.
+                let finding = !self.fullscreen && self.finding.as_ref().is_some_and(|f| f.tab == tab.id);
+                let glass = glass + if finding { FIND_H } else { 0.0 };
                 if tab.inset.get() != glass {
                     tab.web.top_inset(glass as f64);
                     tab.inset.set(glass);
@@ -4404,9 +4418,7 @@ impl Program for Navigate {
         };
         // Find in Page's bar, for the tab it was opened on.
         let finding = match self.finding.as_ref().filter(|f| f.tab == self.front) {
-            Some(f) => panel(row(vec![space().width(Length::FILL), find_bar(f, t)]).width(Length::FILL))
-                .padding(Padding { top: 6.0, bottom: 0.0, left: 10.0, right: 10.0 })
-                .width(Length::FILL),
+            Some(f) => find_bar(f, t),
             None => space().height(Length::Fixed(0.0)),
         };
         let over = column(vec![
