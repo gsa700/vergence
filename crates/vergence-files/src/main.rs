@@ -46,6 +46,7 @@ mod drives;
 mod hand;
 mod keep;
 mod keys;
+mod menu;
 mod ops;
 mod pane;
 mod preview;
