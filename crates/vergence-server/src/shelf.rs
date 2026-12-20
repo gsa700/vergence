@@ -457,7 +457,7 @@ pub struct Shelf {
     /// The items' names as last drawn, and the name's picture for a scale.
     pub names: Vec<String>,
     label: Option<((String, u64, bool), MemoryRenderBuffer, i32)>,
-    /// The orb's picture (orb.rs) for a thickness in pixels and a dark dock,
+    /// The orb's picture (orb.rs) for its size across in pixels and a dark dock,
     /// and its side in pixels.
     orb: Option<((u32, bool), MemoryRenderBuffer, u32)>,
     /// Minimized windows, each with the place it goes back to. They are on no
@@ -1952,17 +1952,13 @@ impl Server {
             let (w, h) = (strip.size.w as f32, strip.size.h as f32);
             let mut scene = Scene::new(w, h);
             let panel = s.dock;
-            scene.fill_rounded(
-                SceneRect::new(0.0, 0.0, w, h),
-                vergence_look::RADIUS,
-                Color::rgba(panel.0, panel.1, panel.2, glass),
-            );
-            scene.stroke(
-                SceneRect::new(0.0, 0.0, w, h),
-                vergence_look::RADIUS,
-                vergence_look::EDGE,
-                color(s.dock_edge),
-            );
+            // The panel starts under the orb's middle (orb.rs): its head end
+            // tucked under the orb, no corner of it showing beside it.
+            let tuck = w.min(h) / 2.0;
+            let body =
+                if upright { SceneRect::new(0.0, tuck, w, h - tuck) } else { SceneRect::new(tuck, 0.0, w - tuck, h) };
+            scene.fill_rounded(body, vergence_look::RADIUS, Color::rgba(panel.0, panel.1, panel.2, glass));
+            scene.stroke(body, vergence_look::RADIUS, vergence_look::EDGE, color(s.dock_edge));
             let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
             let face = fonts.face("sans-serif", 700, false).or_else(|| fonts.face("sans-serif", 400, false));
             // The apps button at its head is the orb, drawn over the dock's
@@ -2360,13 +2356,13 @@ impl Server {
             return elements;
         }
         // The orb, the apps button, over the dock's head: centered on its
-        // first place, a tenth larger across than the dock is thick, in
+        // first place, a point larger across than the dock is thick, in
         // front of the dock's picture (its shadow sets it on the dock).
         let thick = strip.size.w.min(strip.size.h);
-        let thick_px = (thick as f64 * scale).round() as u32;
+        let across_px = ((thick as f64 + crate::orb::OVER) * scale).round() as u32;
         let dark = !light;
-        if self.shelf.orb.as_ref().map(|(k, ..)| *k) != Some((thick_px, dark)) {
-            let (side, pixels) = crate::orb::picture(thick_px as f64, dark);
+        if self.shelf.orb.as_ref().map(|(k, ..)| *k) != Some((across_px, dark)) {
+            let (side, pixels) = crate::orb::picture(across_px as f64, dark);
             let buffer = MemoryRenderBuffer::from_slice(
                 &pixels,
                 Fourcc::Abgr8888,
@@ -2375,7 +2371,7 @@ impl Server {
                 Transform::Normal,
                 None,
             );
-            self.shelf.orb = Some(((thick_px, dark), buffer, side));
+            self.shelf.orb = Some(((across_px, dark), buffer, side));
         }
         if let Some((_, orb, side)) = &self.shelf.orb {
             let middle = (
@@ -2417,6 +2413,9 @@ impl Server {
         }
         // Behind it, the frost of what is behind the dock.
         if let Some(program) = frost {
+            // Under the panel alone, from the orb's middle (as the panel is).
+            let tuck = (strip.size.w.min(strip.size.h) as f64 / 2.0 * scale).round() as i32;
+            let a = if upright { (a.x, a.y + tuck).into() } else { (a.x + tuck, a.y).into() };
             let dst = Rectangle::<i32, smithay::utils::Physical>::new(a, (b.x - a.x, b.y - a.y).into());
             let s = vergence_look::shelf_look(self.light_style());
             // The dock's own opacity (Settings > Dock) is the frost's strength, at
