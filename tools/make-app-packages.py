@@ -79,20 +79,22 @@ EXTRA_PROGRAMS = {
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.6.1pre32: Terminal and Navigate have new versions of their own
-    # (they say FileView); the others are rebuilt from the same commit as
-    # the core (the old name is out of them too, and the sound library they
-    # share changed).
-    "vergence-edit": 5,
-    "vergence-calc": 5,
-    "vergence-closeup": 4,
-    "vergence-reader": 4,
-    "vergence-disks": 5,
-    "vergence-hw": 4,
-    "vergence-albumwall": 4,
-    "vergence-player": 4,
-    "vergence-marginal": 5,
-    "vergence-remote-viewer": 13,
+    # Core 0.6.1pre37: no app has a new version of its own; all are rebuilt
+    # from the same commit as the core, for the settings library they share
+    # (nothing unreadable written to the settings file, its last good copy
+    # read in its place, the screens' settings in a file of their own).
+    "vergence-term": 2,
+    "vergence-browser": 2,
+    "vergence-edit": 6,
+    "vergence-calc": 6,
+    "vergence-closeup": 5,
+    "vergence-reader": 5,
+    "vergence-disks": 6,
+    "vergence-hw": 5,
+    "vergence-albumwall": 5,
+    "vergence-player": 5,
+    "vergence-marginal": 6,
+    "vergence-remote-viewer": 14,
 }
 
 
