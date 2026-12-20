@@ -4,7 +4,7 @@ pkgname=vergence-edit
 version=0.9.1
 revision=5
 # Built from the same commit as vergence-core, alone.
-_commit=2e57665a75920885e52d79b458e5789e4046cea0
+_commit=2d5836332c56e8dd82b289ea5f6c4133db031a2d
 build_style=cargo
 make_build_args="-p vergence-edit"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=d24fff92c112a4a353807e7aada56de2343c0d12d34a20378072d1db39d624fc
+checksum=239009c7be3889366dc673a18e3224af4d828a488d5286caebdb1c61b40ec945
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-edit
