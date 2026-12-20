@@ -139,6 +139,15 @@ pub fn gap_at(dock: Rect, count: usize, upright: bool, x: i32, y: i32) -> usize 
     at.min(count.saturating_sub(1))
 }
 
+/// Where the dock's line before the running applications that are not
+/// pinned stands: the place of the first of them (each place pinned or not,
+/// None for an empty one, as while an icon is dragged), only while one runs
+/// and a pinned one comes before it.
+pub fn apart(places: &[Option<bool>]) -> Option<usize> {
+    let first = places.iter().position(|p| *p == Some(false))?;
+    places[..first].contains(&Some(true)).then_some(first)
+}
+
 /// The pinned list after the item at `from` in `items` (the dock's keys in
 /// order, each with whether it is pinned; pinned ones come first) is dropped
 /// at place `to`. A pinned item moves among the pinned; one that is not
@@ -210,6 +219,19 @@ mod tests {
         e.push(entry("vergence-settings", "Settings", "vergence-settings", ""));
         assert_eq!(owner(&e, "vergence-settin").map(|e| e.id.as_str()), Some("vergence-settings"));
         assert_eq!(owner(&e, "vergence-setti").map(|e| e.id.as_str()), None, "only at exactly fifteen");
+    }
+
+    #[test]
+    fn the_line_stands_before_running_apps_not_pinned_only_while_one_runs() {
+        let (p, u) = (Some(true), Some(false));
+        assert_eq!(apart(&[p, p, u, u]), Some(2));
+        // None running that is not pinned: no line.
+        assert_eq!(apart(&[p, p]), None);
+        // Nothing pinned before them: no line (the apps button has none after it).
+        assert_eq!(apart(&[u, u]), None);
+        assert_eq!(apart(&[]), None);
+        // An empty place while an icon is dragged does not move it.
+        assert_eq!(apart(&[p, None, u]), Some(2));
     }
 
     #[test]

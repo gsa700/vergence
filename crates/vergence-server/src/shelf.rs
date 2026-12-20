@@ -1738,13 +1738,14 @@ impl Server {
                 .map_or("no room".to_string(), |s| format!("{},{}", s.x, s.y));
             let away = windows.iter().filter(|w| self.is_minimized(w)).count();
             out.push_str(&format!(
-                "\n{i} {:?} \"{}\" icon \"{}\" windows {}{}{} at {place}",
+                "\n{i} {:?} \"{}\" icon \"{}\" windows {}{}{}{} at {place}",
                 item.key,
                 item.name,
                 item.icon,
                 windows.len(),
                 if away > 0 { format!(" ({away} minimized)") } else { String::new() },
                 if item.focused { " focused" } else { "" },
+                if item.pinned { " pinned" } else { "" },
             ));
             if self.shelf_pressed_item() == Some(i) {
                 out.push_str(" pressed");
@@ -1754,6 +1755,13 @@ impl Server {
             {
                 out.push_str(&format!(" badge {letter}"));
             }
+        }
+        // The line before the running applications that are not pinned.
+        let pinned: Vec<Option<bool>> = items.iter().map(|(item, _)| Some(item.pinned)).collect();
+        if let Some(i) = running::apart(&pinned) {
+            let place = running::slot(rect(dock), i, at.upright())
+                .map_or("no room".to_string(), |s| format!("{},{}", s.x, s.y));
+            out.push_str(&format!("\napart before {i} at {place}"));
         }
         // The tiles on the dock and where each sits (a test hovers one to open its card).
         for (i, place) in self.dock_places().iter().enumerate() {
@@ -1872,7 +1880,7 @@ impl Server {
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for (((item, _), icon), count) in items.iter().zip(&icons).zip(&marks) {
-            (&item.key, &item.name, item.focused, icon.is_some(), count).hash(&mut hasher);
+            (&item.key, &item.name, item.focused, item.pinned, icon.is_some(), count).hash(&mut hasher);
         }
         starting.hash(&mut hasher);
         asking.hash(&mut hasher);
@@ -1981,8 +1989,26 @@ impl Server {
                 }
             }
             let local = Rect::new(0, 0, strip.size.w, strip.size.h);
+            // Running applications that are not pinned stand apart: the
+            // dock's line before the first of them, only while one runs and
+            // pinned ones come before it (the tiles' line, the same).
+            let apart = running::apart(&order.iter().map(|s| s.map(|i| items[i].0.pinned)).collect::<Vec<_>>());
             for (place, shown) in order.iter().enumerate() {
                 let Some(slot) = running::slot(local, place, upright) else { break };
+                if apart == Some(place) {
+                    let (a, b) = if upright {
+                        (
+                            ScenePoint::new(slot.x as f32 + 10.0, slot.y as f32 + 0.5),
+                            ScenePoint::new((slot.x + slot.w) as f32 - 10.0, slot.y as f32 + 0.5),
+                        )
+                    } else {
+                        (
+                            ScenePoint::new(slot.x as f32 + 0.5, slot.y as f32 + 10.0),
+                            ScenePoint::new(slot.x as f32 + 0.5, (slot.y + slot.h) as f32 - 10.0),
+                        )
+                    };
+                    scene.line(a, b, 1.0, color(s.separator));
+                }
                 let Some(index) = *shown else { continue };
                 let ((item, _), icon) = (&items[index], &icons[index]);
                 let at = running::icon_in(slot);
