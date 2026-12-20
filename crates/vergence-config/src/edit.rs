@@ -178,8 +178,17 @@ pub fn value(written: &str) -> String {
 /// desktop.toml's text with `key` in table `section` ("`[terminal]`") set to `value` (as
 /// written after `= `), or taken away (None). Line by line: every other line, the person's
 /// comments and their order stay as they are. The table is found by its name however its
-/// line is spaced or commented; a table that is not there is added at the end.
+/// line is spaced or commented; a table that is not there is added at the end. A table
+/// named without its brackets ("terminal") is the same table: its header is never written
+/// as a bare word, which would not be a table's.
 pub fn set_key(text: &str, section: &str, key: &str, value: Option<&str>) -> String {
+    let bracketed;
+    let section = if header(section).is_some() {
+        section
+    } else {
+        bracketed = format!("[{}]", section.trim());
+        &bracketed
+    };
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.iter().position(|l| header_is(l, section));
     let Some(start) = start else {
@@ -395,5 +404,21 @@ mod tests {
         t.insert("k".into(), "say \"hi\"".into());
         let written = toml::to_string(&t).unwrap();
         assert_eq!(value(written.trim().strip_prefix("k = ").unwrap()), "say \"hi\"");
+    }
+
+    /// A table named without its brackets is found where it is, and written
+    /// with them where it is not: never a bare word at the file's end.
+    #[test]
+    fn a_table_named_bare_is_the_same_table() {
+        let text = "[network]\nbluetooth = \"off\"\n\n[wallpaper]\nmode = \"fill\"\n";
+        assert_eq!(
+            set_key(text, "network", "bluetooth", Some("\"on\"")),
+            "[network]\nbluetooth = \"on\"\n\n[wallpaper]\nmode = \"fill\"\n"
+        );
+        assert_eq!(
+            set_key(text, "network", "bluetooth", Some("\"on\"")),
+            set_key(text, "[network]", "bluetooth", Some("\"on\""))
+        );
+        assert_eq!(set_key("", "sound", "lock", Some("true")), "[sound]\nlock = true\n");
     }
 }

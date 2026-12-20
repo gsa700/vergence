@@ -58,6 +58,8 @@ scenario() {
 
     # The switch keeps the setting (the radio itself is turned from it, by root).
     vctl tile-action bluetooth power 0 > /dev/null
+    wait_for 5 grep -q 'bluetooth = "off"' "$cfg"
+    check "$(yes_if "[ \"\$(grep -c '^\\[network\\]' \"$cfg\")\" = 1 ] && ! grep -qx 'network' \"$cfg\"")" "the switch is kept in the settings' network table, under its header"
     wait_for 5 grep -q '^bluetooth = "off"' "$cfg"
     check "$(yes_if "grep -q '^bluetooth = \"off\"' '$cfg'")" "the card's switch keeps the radio's setting ($(grep '^bluetooth' "$cfg"))"
 

@@ -179,7 +179,7 @@ impl Server {
                 let word = if value >= 0.5 { "\"on\"" } else { "\"off\"" };
                 let Some(path) = crate::wallpaper::desktop_path() else { return };
                 if let Err(e) = vergence_config::change_text(&path, |text| {
-                    Some(vergence_config::set_key(text, "network", "bluetooth", Some(word)))
+                    Some(vergence_config::set_key(text, "[network]", "bluetooth", Some(word)))
                 }) {
                     tracing::warn!("applets: the Bluetooth setting was not kept: {e}");
                 }
