@@ -457,6 +457,9 @@ pub struct Shelf {
     /// The items' names as last drawn, and the name's picture for a scale.
     pub names: Vec<String>,
     label: Option<((String, u64, bool), MemoryRenderBuffer, i32)>,
+    /// The orb's picture (orb.rs) for a thickness in pixels and a dark dock,
+    /// and its side in pixels.
+    orb: Option<((u32, bool), MemoryRenderBuffer, u32)>,
     /// Minimized windows, each with the place it goes back to. They are on no
     /// screen (the server's space does not hold them); their application's icon
     /// on the shelf is where they are.
@@ -1738,13 +1741,14 @@ impl Server {
                 .map_or("no room".to_string(), |s| format!("{},{}", s.x, s.y));
             let away = windows.iter().filter(|w| self.is_minimized(w)).count();
             out.push_str(&format!(
-                "\n{i} {:?} \"{}\" icon \"{}\" windows {}{}{} at {place}",
+                "\n{i} {:?} \"{}\" icon \"{}\" windows {}{}{}{} at {place}",
                 item.key,
                 item.name,
                 item.icon,
                 windows.len(),
                 if away > 0 { format!(" ({away} minimized)") } else { String::new() },
                 if item.focused { " focused" } else { "" },
+                if item.pinned { " pinned" } else { "" },
             ));
             if self.shelf_pressed_item() == Some(i) {
                 out.push_str(" pressed");
@@ -1754,6 +1758,13 @@ impl Server {
             {
                 out.push_str(&format!(" badge {letter}"));
             }
+        }
+        // The line before the running applications that are not pinned.
+        let pinned: Vec<Option<bool>> = items.iter().map(|(item, _)| Some(item.pinned)).collect();
+        if let Some(i) = running::apart(&pinned) {
+            let place = running::slot(rect(dock), i, at.upright())
+                .map_or("no room".to_string(), |s| format!("{},{}", s.x, s.y));
+            out.push_str(&format!("\napart before {i} at {place}"));
         }
         // The tiles on the dock and where each sits (a test hovers one to open its card).
         for (i, place) in self.dock_places().iter().enumerate() {
@@ -1811,8 +1822,6 @@ impl Server {
         let Some(strip) = self.shelf_dock(items.len()).filter(|r| r.overlaps(out)) else { return Vec::new() };
         let pixels = (running::icon_for(self.shelf_size()) as f64 * scale).round() as u32;
         let icons: Vec<Option<Arc<Icon>>> = items.iter().map(|(item, _)| self.shelf_icon(&item.icon, pixels)).collect();
-        // The apps button's: the Vergence tile (data/icons/vergence-apps.svg).
-        let apps_icon = self.shelf_icon("vergence-apps", pixels);
         let accent = self.accent();
         // Each application's windows: a mark for each under its icon, hollow
         // for a minimized one (overview milestone 1, step 2): as on the Mac
@@ -1872,7 +1881,7 @@ impl Server {
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for (((item, _), icon), count) in items.iter().zip(&icons).zip(&marks) {
-            (&item.key, &item.name, item.focused, icon.is_some(), count).hash(&mut hasher);
+            (&item.key, &item.name, item.focused, item.pinned, icon.is_some(), count).hash(&mut hasher);
         }
         starting.hash(&mut hasher);
         asking.hash(&mut hasher);
@@ -1898,7 +1907,6 @@ impl Server {
             _ => (0..items.len()).map(Some).collect(),
         };
         order.hash(&mut hasher);
-        apps_icon.is_some().hash(&mut hasher);
         // The live tiles after the applications (tiles.rs).
         let tiles = self.tiles_on_dock();
         tiles.hash(&mut hasher);
@@ -1957,32 +1965,29 @@ impl Server {
             );
             let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
             let face = fonts.face("sans-serif", 700, false).or_else(|| fonts.face("sans-serif", 400, false));
-            // The apps button at its head: the Vergence tile, the project's
-            // mark on its violet tile, an icon as the
-            // applications' are. Until it has come, or where its file is
-            // missing, the drawing it replaced, in the dock's own colors: a
-            // search field and six apps in a window's outline.
-            let r = |x: f32, y: f32, w: f32, h: f32| SceneRect::new(x * k, y * k, w * k, h * k);
-            match &apps_icon {
-                Some(icon) => {
-                    let (iw, ih) = (icon.width as f32 / scale as f32, icon.height as f32 / scale as f32);
-                    let side = running::SLOT as f32 * k;
-                    let picture =
-                        scene.image(Image { width: icon.width, height: icon.height, rgba: icon.rgba.clone() });
-                    scene.draw_image(picture, SceneRect::new((side - iw) / 2.0, (side - ih) / 2.0, iw, ih), 1.0);
-                }
-                None => {
-                    scene.stroke(r(7.5, 7.5, 33.0, 33.0), 6.0 * k, 1.3 * k.sqrt(), color(s.mark));
-                    scene.stroke(r(13.0, 13.0, 22.0, 4.5), 2.25 * k, 1.1 * k.sqrt(), color(s.mark));
-                    for i in 0..6 {
-                        let (column, row) = ((i % 3) as f32, (i / 3) as f32);
-                        scene.fill_rounded(r(13.0 + column * 8.5, 21.5 + row * 8.0, 5.0, 5.0), 1.4 * k, color(s.mark));
-                    }
-                }
-            }
+            // The apps button at its head is the orb, drawn over the dock's
+            // head (orb.rs; shelf_elements).
             let local = Rect::new(0, 0, strip.size.w, strip.size.h);
+            // Running applications that are not pinned stand apart: the
+            // dock's line before the first of them, only while one runs and
+            // pinned ones come before it (the tiles' line, the same).
+            let apart = running::apart(&order.iter().map(|s| s.map(|i| items[i].0.pinned)).collect::<Vec<_>>());
             for (place, shown) in order.iter().enumerate() {
                 let Some(slot) = running::slot(local, place, upright) else { break };
+                if apart == Some(place) {
+                    let (a, b) = if upright {
+                        (
+                            ScenePoint::new(slot.x as f32 + 10.0, slot.y as f32 + 0.5),
+                            ScenePoint::new((slot.x + slot.w) as f32 - 10.0, slot.y as f32 + 0.5),
+                        )
+                    } else {
+                        (
+                            ScenePoint::new(slot.x as f32 + 0.5, slot.y as f32 + 10.0),
+                            ScenePoint::new(slot.x as f32 + 0.5, (slot.y + slot.h) as f32 - 10.0),
+                        )
+                    };
+                    scene.line(a, b, 1.0, color(s.separator));
+                }
                 let Some(index) = *shown else { continue };
                 let ((item, _), icon) = (&items[index], &icons[index]);
                 let at = running::icon_in(slot);
@@ -2350,6 +2355,49 @@ impl Server {
         // The lifted item under the pointer, in front of everything.
         if let Some(e) = self.shelf_ghost(renderer, out, scale, light) {
             elements.insert(0, e);
+        }
+        if self.shelf.picture.is_none() {
+            return elements;
+        }
+        // The orb, the apps button, over the dock's head: centered on its
+        // first place, a tenth larger across than the dock is thick, in
+        // front of the dock's picture (its shadow sets it on the dock).
+        let thick = strip.size.w.min(strip.size.h);
+        let thick_px = (thick as f64 * scale).round() as u32;
+        let dark = !light;
+        if self.shelf.orb.as_ref().map(|(k, ..)| *k) != Some((thick_px, dark)) {
+            let (side, pixels) = crate::orb::picture(thick_px as f64, dark);
+            let buffer = MemoryRenderBuffer::from_slice(
+                &pixels,
+                Fourcc::Abgr8888,
+                (side as i32, side as i32),
+                1,
+                Transform::Normal,
+                None,
+            );
+            self.shelf.orb = Some(((thick_px, dark), buffer, side));
+        }
+        if let Some((_, orb, side)) = &self.shelf.orb {
+            let middle = (
+                (strip.loc.x - out.loc.x) as f64 + thick as f64 / 2.0,
+                (strip.loc.y - out.loc.y) as f64 + thick as f64 / 2.0,
+            );
+            let at = Point::<f64, smithay::utils::Physical>::from((
+                (middle.0 * scale - *side as f64 / 2.0).round(),
+                (middle.1 * scale - *side as f64 / 2.0).round(),
+            ));
+            let logical = (*side as f64 / scale).round() as i32;
+            if let Ok(el) = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                at,
+                orb,
+                None,
+                Some(Rectangle::<f64, Logical>::from_size((*side as f64, *side as f64).into())),
+                Some((logical, logical).into()),
+                Kind::Unspecified,
+            ) {
+                elements.push(SceneElement::Memory(el));
+            }
         }
         let Some((_, buffer)) = &self.shelf.picture else { return elements };
         // Placed on whole pixels, as everything the server draws is.
