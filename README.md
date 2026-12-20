@@ -98,6 +98,8 @@ from the checkout or headless, the tests, and removing Vergence.
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, running, testing, and the
   rules the code keeps.
 - [STATUS.md](STATUS.md): where things stand.
+- [CHANGELOG.md](CHANGELOG.md): what each release brought, and what is new
+  since the last one.
 - [docs/Vergence-Whitepaper.md](docs/Vergence-Whitepaper.md): the design
   (a PDF beside it).
 - [docs/Vergence-17-Days.pdf](docs/Vergence-17-Days.pdf): how Vergence went
