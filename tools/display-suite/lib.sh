@@ -76,12 +76,6 @@ headless() {
     cfg=$HEADLESS_HOME/.config/vergence/desktop.toml
     mkdir -p "$(dirname "$cfg")"
     grep -q '^\[remote\]' "$cfg" 2>/dev/null || printf '\n[remote]\nenabled = true\n' >> "$cfg"
-    # The tables a setting is most often written into are in the file already,
-    # as they are in a person's who has used the desktop a while: a change is
-    # then made to a table that is there, not only to one that is added.
-    for table in appearance files network sound terminal wallpaper; do
-        grep -q "^\\[$table\\]" "$cfg" 2>/dev/null || printf '\n[%s]\n' "$table" >> "$cfg"
-    done
     # The Wayland layer off, as our own apps need it: a scenario that starts a
     # program of another desktop sets WAYLAND=on before this (130). The table
     # is written anew each time, whatever an earlier scenario left.

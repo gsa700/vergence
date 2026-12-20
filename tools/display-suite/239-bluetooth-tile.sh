@@ -22,6 +22,9 @@ scenario() {
     cfg=$(cfg_of)
     mkdir -p "$(dirname "$cfg")"
     kept=$(cat "$cfg" 2>/dev/null)
+    # The network table is in the file already, as in a person's who has
+    # set anything in it: the switch changes a table that is there.
+    grep -q '^\[network\]' "$cfg" 2>/dev/null || printf '\n[network]\nbluetooth = "off"\n' >> "$cfg"
     line() { vctl tiles | grep '^bluetooth '; }
     says() { line | grep -q "$1"; }
     wait_for 10 says '"Off" "Bluetooth"'
