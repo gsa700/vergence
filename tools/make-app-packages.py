@@ -34,9 +34,9 @@ CORE_MIN = "0.5.1pre8"
 
 # An app that needs a newer core than CORE_MIN for something beside the bus.
 CORE_NEEDS = {
-    # Navigate 0.6.11: the web service's protocol 28 (the downloads' list,
-    # one for the session, and what is asked of it).
-    "vergence-browser": "0.6.1pre30",
+    # Navigate 0.6.16: the web service's protocol 29 (pages in the dark
+    # style: SetPagesDark).
+    "vergence-browser": "0.6.1pre39",
     # Edit 0.9.0: Open Recent keeps a history, and its off switch is the
     # core's (Settings > Privacy).
     "vergence-edit": "0.6.1pre23",
