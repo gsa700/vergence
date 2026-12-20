@@ -106,7 +106,7 @@ use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 pub const SELECTED_MAX: usize = 1000;
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 28;
+pub const VERSION: u32 = 29;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -661,6 +661,12 @@ pub enum WebRequest {
     ClearDownloads,
     /// The list was looked at: what has ended is seen (version 28).
     DownloadsSeen,
+    /// Pages in the dark style or the light one (prefers-color-scheme), for
+    /// every view of the service: the browser's choice, its own style when
+    /// its pages follow it (version 29).
+    SetPagesDark {
+        dark: bool,
+    },
     /// Protection's state, answered by [`WebEvent::Protection`] (version 2).
     ProtectionStatus,
     /// Protection on or off for every site; on for the first time, its lists
@@ -946,6 +952,7 @@ impl WebRequest {
             | WebRequest::RemoveDownload { .. }
             | WebRequest::ClearDownloads
             | WebRequest::DownloadsSeen => 28,
+            WebRequest::SetPagesDark { .. } => 29,
             _ => OLDEST,
         }
     }
@@ -1353,6 +1360,7 @@ mod op {
     pub const REMOVE_DOWNLOAD: u16 = 70;
     pub const CLEAR_DOWNLOADS: u16 = 71;
     pub const DOWNLOADS_SEEN: u16 = 72;
+    pub const SET_PAGES_DARK: u16 = 73;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1494,6 +1502,11 @@ impl WebRequest {
             }
             WebRequest::ClearDownloads => Encoder::frame(op::CLEAR_DOWNLOADS),
             WebRequest::DownloadsSeen => Encoder::frame(op::DOWNLOADS_SEEN),
+            WebRequest::SetPagesDark { dark } => {
+                let mut e = Encoder::frame(op::SET_PAGES_DARK);
+                e.bool(*dark);
+                e
+            }
             WebRequest::ProtectionStatus => Encoder::frame(op::PROTECTION_STATUS),
             WebRequest::Memory => Encoder::frame(op::MEMORY_ASK),
             WebRequest::SetProtection { on } => {
@@ -1745,6 +1758,7 @@ impl WebRequest {
             op::REMOVE_DOWNLOAD => WebRequest::RemoveDownload { id: d.u32()? },
             op::CLEAR_DOWNLOADS => WebRequest::ClearDownloads,
             op::DOWNLOADS_SEEN => WebRequest::DownloadsSeen,
+            op::SET_PAGES_DARK => WebRequest::SetPagesDark { dark: d.bool()? },
             op::PROTECTION_STATUS => WebRequest::ProtectionStatus,
             op::MEMORY_ASK => WebRequest::Memory,
             op::SET_PROTECTION => WebRequest::SetProtection { on: d.bool()? },
@@ -2918,6 +2932,7 @@ mod tests {
             WebRequest::RemoveDownload { id: 3 },
             WebRequest::ClearDownloads,
             WebRequest::DownloadsSeen,
+            WebRequest::SetPagesDark { dark: true },
             WebRequest::ProtectionStatus,
             WebRequest::SetProtection { on: true },
             WebRequest::UpdateLists,

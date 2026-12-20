@@ -246,6 +246,10 @@ optional_calls! {
     // What a person can point and type with (WPE 2.46 and later): told to
     // pages through (pointer: fine), (hover: hover) and the like.
     wpe_display_set_available_input_devices: unsafe extern "C" fn(GPointer, c_uint);
+    // WPE's settings (2.48 and later): the pages' dark style.
+    wpe_display_get_primary: unsafe extern "C" fn() -> GPointer;
+    wpe_display_get_settings: unsafe extern "C" fn(GPointer) -> GPointer;
+    wpe_settings_set_boolean: unsafe extern "C" fn(GPointer, *const c_char, Gboolean, c_uint, *mut *mut GError) -> Gboolean;
     // A certificate's names and end (GLib 2.70 and later): shown on the
     // warning page, else left out.
     g_tls_certificate_get_subject_name: unsafe extern "C" fn(GPointer) -> *mut c_char;

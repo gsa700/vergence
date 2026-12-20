@@ -813,6 +813,12 @@ impl WebView {
         self.ask(WebRequest::SetExtra { name: name.into(), on });
     }
 
+    /// Every view's pages in the dark style or the light one
+    /// (prefers-color-scheme), for the whole service (web protocol 29).
+    pub fn set_pages_dark(&self, dark: bool) {
+        self.ask(WebRequest::SetPagesDark { dark });
+    }
+
     /// Asks for the person's own filters: they come as a `MyFilters` event.
     pub fn my_filters(&self) {
         self.ask(WebRequest::MyFilters);

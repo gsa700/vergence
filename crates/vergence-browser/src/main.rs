@@ -415,6 +415,10 @@ struct Navigate {
     /// The toolbar's tones as last drawn (None: the gray) and the tab they
     /// were for, and a fade under way: from, to, the tab, when it began.
     drawn_tones: Cell<Option<Tones>>,
+    /// What the web service was last told of the pages' style (dark or
+    /// not), and with how many tabs open (a new one may be the first view
+    /// of a service started again): told again when either changes.
+    pages_told: Cell<Option<(bool, usize)>>,
     drawn_for: Cell<Option<u32>>,
     fade: Cell<Option<Fade>>,
     /// The address field has the keyboard: it shows the whole address (else
@@ -564,6 +568,7 @@ impl Navigate {
             site_panel: false,
             page_tone: Cell::new(None),
             drawn_tones: Cell::new(None),
+            pages_told: Cell::new(None),
             drawn_for: Cell::new(None),
             fade: Cell::new(None),
             size: (0.0, 0.0),
@@ -640,6 +645,7 @@ impl Navigate {
             (l.page_color, l.page_color_level, l.page_color_transition, l.page_color_site) =
                 (n.prefs.page_color, n.prefs.page_color_level, n.prefs.page_color_transition, n.prefs.page_color_site);
             l.trails_shown = n.prefs.trails_shown;
+            l.pages_follow = n.prefs.pages_follow;
         }
         // Nothing asked: the tabs of the last session, if it ended from
         // outside (a logout, a crash), else one new tab.
@@ -1305,6 +1311,26 @@ impl Navigate {
                 }
                 false
             }
+            settings::Ask::PagesFollow(on) => {
+                self.prefs.pages_follow = *on;
+                if let Some(p) = prefs_path() {
+                    let _ = vergence_widgets::session::write_private(&p, &self.prefs.text());
+                }
+                let mut l = self.link.borrow_mut();
+                l.pages_follow = *on;
+                if let Some(w) = &l.settings {
+                    w.wake();
+                }
+                drop(l);
+                // The web service told at once (the view, for what changes
+                // later: the desktop's style, a new tab).
+                let pages = (self.theme().dark && *on, self.tabs.len());
+                if let Some(t) = self.front_tab() {
+                    t.web.set_pages_dark(pages.0);
+                    self.pages_told.set(Some(pages));
+                }
+                false
+            }
             settings::Ask::TrailsShown(n) => {
                 self.prefs.trails_shown = (*n).clamp(1, 50);
                 self.all_trails = false;
@@ -1359,6 +1385,7 @@ impl Navigate {
                     | settings::Ask::PageColorLevel(_)
                     | settings::Ask::PageColorTransition(_)
                     | settings::Ask::PageColorSite(_)
+                    | settings::Ask::PagesFollow(_)
                     | settings::Ask::TrailsShown(_) => {}
                 }
             }
@@ -2681,6 +2708,9 @@ struct Tones {
     line: vergence_scene::Color,
     /// The tab in front (the server's bar): the strip's tone.
     tab: vergence_scene::Color,
+    /// The title bar around the tabs (navigate look milestone 2): a lighter
+    /// step of the strip, so bar, front tab and toolbar read as one piece.
+    bar: vergence_scene::Color,
 }
 
 impl Tones {
@@ -2697,6 +2727,7 @@ impl Tones {
             marks: m(a.marks, b.marks),
             line: m(a.line, b.line),
             tab: m(a.tab, b.tab),
+            bar: m(a.bar, b.bar),
         }
     }
 }
@@ -2710,14 +2741,19 @@ const GRAY_TONES: Tones = Tones {
     marks: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
     line: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
     tab: vergence_scene::Color::rgb(0xFA, 0xFA, 0xFB),
+    bar: vergence_scene::Color::rgb(0xDC, 0xDF, 0xE5),
 };
 
 /// The tones of a page's color, mixed by `level` from `ground` (the
 /// toolbar's own color, the accent's: [`accent_ground`]); a page with no
 /// color (white or gray, the start page, a warning) or no level has the
 /// ground's tones. (Not AlbumWall's warm neutral for a colorless page: it
-/// would tint every plain page.)
-fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64, ground: vergence_look::Rgb) -> Tones {
+/// would tint every plain page.) In the dark style (navigate look milestone
+/// 2) the page's tone is the palette's dark surface, as AlbumWall's track
+/// list is, mixed from the dark ground (accent_ground_dark): the field a
+/// deeper step, the bookmarks bar a deeper one, the bar a lighter one, all
+/// under the dark style's light text.
+fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64, ground: vergence_look::Rgb, dark: bool) -> Tones {
     use vergence_look::Rgb;
     use vergence_look::palette::{Analysis, Palette, REFERENCE_LIGHT};
     let mix = |a: Rgb, b: Rgb, k: f64| {
@@ -2727,21 +2763,57 @@ fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64, ground: ve
     let strip = match color.filter(|c| c.saturation > 0.02 && level > 0.0) {
         Some(c) => {
             let a = Analysis { hue: c.hue, saturation: c.saturation, highlight: c.highlight, ..Analysis::default() };
-            mix(ground, Palette::of(&a, REFERENCE_LIGHT).light, level.clamp(0.0, 1.0))
+            let p = Palette::of(&a, REFERENCE_LIGHT);
+            mix(ground, if dark { p.surface } else { p.light }, level.clamp(0.0, 1.0))
         }
         None => ground,
     };
     let color = |c: Rgb| vergence_scene::Color::rgb(c.0, c.1, c.2);
+    let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+    if dark {
+        let marks = mix(strip, black, DARK_MARKS_DEEPER);
+        return Tones {
+            strip: color(strip),
+            field: color(mix(strip, black, DARK_FIELD_DEEPER)),
+            marks: color(marks),
+            line: color(mix(marks, black, 0.30)),
+            tab: color(strip),
+            bar: color(mix(strip, white, DARK_BAR_LIGHTER)),
+        };
+    }
     let marks = marks_tone(strip);
-    let black = Rgb(0, 0, 0);
     Tones {
         strip: color(strip),
-        field: color(mix(strip, Rgb(255, 255, 255), 0.62)),
+        field: color(mix(strip, white, 0.62)),
         marks: color(marks),
         line: color(mix(marks, black, 0.18)),
         tab: color(strip),
+        bar: color(mix(strip, white, BAR_LIGHTER)),
     }
 }
+
+/// The dark style's ground when a page gives no color: the accent's hue,
+/// faint (at most DARK_ACCENT_SATURATION), at DARK_ACCENT_LIGHTNESS: the
+/// dark strip's depth (#2B3142's), the person's color in it.
+fn accent_ground_dark(accent: vergence_scene::Color) -> vergence_look::Rgb {
+    use vergence_look::palette::{from_hsl, to_hsl};
+    let (h, s, _) = to_hsl(vergence_look::Rgb(accent.r, accent.g, accent.b));
+    from_hsl(h, s.min(DARK_ACCENT_SATURATION), DARK_ACCENT_LIGHTNESS)
+}
+
+/// The toolbar's ground for a style: accent_ground, or accent_ground_dark.
+fn style_ground(accent: vergence_scene::Color, dark: bool) -> vergence_look::Rgb {
+    if dark { accent_ground_dark(accent) } else { accent_ground(accent) }
+}
+
+const DARK_ACCENT_SATURATION: f64 = 0.22;
+const DARK_ACCENT_LIGHTNESS: f64 = 0.20;
+/// How much lighter than the strip the title bar is (toward white).
+const BAR_LIGHTER: f64 = 0.40;
+const DARK_BAR_LIGHTER: f64 = 0.07;
+/// The dark style's field and bookmarks bar, deeper than its strip (toward black).
+const DARK_FIELD_DEEPER: f64 = 0.40;
+const DARK_MARKS_DEEPER: f64 = 0.18;
 
 /// The toolbar's own color, when a page gives none: a soft tone of the
 /// accent the person chose (its hue, at most ACCENT_SATURATION, at
@@ -4047,7 +4119,8 @@ impl Program for Navigate {
     }
 
     fn bar(&self) -> Option<Bar> {
-        Some(Bar::Tabs {
+        // The tabs, in the middle of the bar's row.
+        let middle = vergence_ui::BarMiddle::Tabs {
             tabs: self
                 .tabs
                 .iter()
@@ -4074,7 +4147,24 @@ impl Program for Navigate {
             } else {
                 vec![vergence_ui::BarMenuEntry { id: TAB_MENU_REOPEN, label: "Reopen Closed Tab".into() }]
             },
-        })
+        };
+        // The title bar in the toolbar's tones (navigate look milestone 2):
+        // its ground the bar's step, its rule the strip's (no line where the
+        // toolbar begins), the ink that reads on it. Mood Lighting off, the
+        // desktop's own frosted bar, as every window has.
+        let hex = |c: vergence_scene::Color| (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32;
+        let look = self.drawn_tones.get().filter(|_| self.prefs.page_color).map(|x| {
+            let ink = vergence_look::ink_on(vergence_look::Rgb(x.bar.r, x.bar.g, x.bar.b));
+            vergence_ui::BrandLook {
+                ground: hex(x.bar),
+                rule: hex(x.strip),
+                ink: (ink.0 as u32) << 16 | (ink.1 as u32) << 8 | ink.2 as u32,
+                height: 0,
+                mark: String::new(),
+                lead: None,
+            }
+        });
+        Some(Bar::Row { lead: Vec::new(), middle, trail: Vec::new(), from: 0.0, look, hidden: false, height: 0 })
     }
 
     fn tab(&mut self, event: TabEvent, window: &mut Window) {
@@ -4141,12 +4231,19 @@ impl Program for Navigate {
                 .on_press(Msg::ZoomReset),
             None => space().width(Length::Fixed(0.0)),
         };
-        // The toolbar's tones (light style; dark style keeps its strip for
-        // now): the accent's, shaded by the page in front's color (not the
-        // start page's or a warning's).
-        let tones = self.front_tab().filter(|_| !t.dark).map(|tab| {
+        // The pages' style: dark while Navigate is, if they follow it.
+        let pages = (t.dark && self.prefs.pages_follow, self.tabs.len());
+        if self.pages_told.get() != Some(pages)
+            && let Some(tab) = self.front_tab()
+        {
+            tab.web.set_pages_dark(pages.0);
+            self.pages_told.set(Some(pages));
+        }
+        // The toolbar's tones, light or dark: the accent's, shaded by the
+        // page in front's color (not the start page's or a warning's).
+        let tones = self.front_tab().map(|tab| {
             let page = (!tab.start && tab.refused.is_none()).then_some(facts.page_color).flatten();
-            page_tones(page, self.prefs.page_color_strength(), accent_ground(t.accent))
+            page_tones(page, self.prefs.page_color_strength(), style_ground(t.accent, t.dark), t.dark)
         });
         // Faded to at the person's speed, never jumped to (subtle: not to
         // draw the eye): a new page, its first color, a look again once
@@ -4404,10 +4501,9 @@ impl Program for Navigate {
                 // wallpaper behind the window let down into the page, as the
                 // desktop looks (the accent's, the toolbar's own, where the
                 // server tells none: an older one, or the tint switched off).
-                // Light style; the dark one keeps its plain ground, as its
-                // strip does.
-                let lit = (self.prefs.page_color && !t.dark).then(|| {
-                    let g = accent_ground(t.wallpaper.unwrap_or(t.accent));
+                // In the dark style, the dark ground's tone.
+                let lit = self.prefs.page_color.then(|| {
+                    let g = style_ground(t.wallpaper.unwrap_or(t.accent), t.dark);
                     let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * START_WASH).round() as u8;
                     vergence_scene::Color::rgb(m(t.page.r, g.0), m(t.page.g, g.1), m(t.page.b, g.2))
                 });
@@ -5514,11 +5610,44 @@ mod tests {
             assert!(ratio(TOOLBAR_INK, g) >= TEXT && ratio(TOOLBAR_INK, marks_tone(g)) >= TEXT, "hue {hue}: {g:?}");
         }
         // No page color, or no strength: the accent's tone itself.
-        let t = page_tones(None, 0.75, blue);
+        let t = page_tones(None, 0.75, blue, false);
         assert_eq!(t.strip, Color::rgb(blue.0, blue.1, blue.2));
         assert_eq!(t.tab, t.strip);
         let page = vergence_widgets::PageColor { hue: 15.0, saturation: 0.6, highlight: 0.5, theme: true };
-        assert_eq!(page_tones(Some(page), 0.0, blue).strip, t.strip);
-        assert_ne!(page_tones(Some(page), 0.75, blue).strip, t.strip);
+        assert_eq!(page_tones(Some(page), 0.0, blue, false).strip, t.strip);
+        assert_ne!(page_tones(Some(page), 0.75, blue, false).strip, t.strip);
+        // The title bar a lighter step of the strip, its text the toolbar's.
+        assert!(luminance(rgb(t.bar)) > luminance(rgb(t.strip)));
+        assert!(ratio(TOOLBAR_INK, rgb(t.bar)) >= TEXT);
+    }
+
+    fn rgb(c: vergence_scene::Color) -> Rgb {
+        Rgb(c.r, c.g, c.b)
+    }
+
+    #[test]
+    fn the_dark_style_has_its_own_tones_under_light_text() {
+        use vergence_scene::Color;
+        // The dark style's text (the theme's) on every tone it may stand on.
+        let ink = Rgb(0xEE, 0xEE, 0xF0);
+        for hue in (0..360).step_by(10) {
+            let c = vergence_look::palette::from_hsl(hue as f64, 1.0, 0.5);
+            let g = accent_ground_dark(Color::rgb(c.0, c.1, c.2));
+            let page = vergence_widgets::PageColor { hue: hue as f64, saturation: 0.7, highlight: 0.5, theme: true };
+            for tones in [page_tones(None, 0.4, g, true), page_tones(Some(page), 1.0, g, true)] {
+                for (what, x) in
+                    [("strip", tones.strip), ("field", tones.field), ("marks", tones.marks), ("bar", tones.bar)]
+                {
+                    assert!(ratio(ink, rgb(x)) >= TEXT, "hue {hue}: {what} {x:?}");
+                }
+                assert!(luminance(rgb(tones.field)) < luminance(rgb(tones.strip)), "hue {hue}: field deeper");
+                assert!(luminance(rgb(tones.marks)) < luminance(rgb(tones.strip)), "hue {hue}: marks deeper");
+                assert!(luminance(rgb(tones.bar)) > luminance(rgb(tones.strip)), "hue {hue}: bar lighter");
+                assert_eq!(tones.tab, tones.strip);
+            }
+        }
+        // Near the dark strip it replaces (#2B3142) for the default accent.
+        let blue = accent_ground_dark(Color::rgb(0x72, 0x9f, 0xcf));
+        assert!(blue.2 > blue.0 && luminance(blue) < 0.06, "{blue:?}");
     }
 }
