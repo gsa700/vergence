@@ -2,14 +2,14 @@
 title: "Vergence"
 subtitle: "A display architecture for right-sized, right-placed, accessible applications on Linux and FreeBSD"
 author: "David Erickson (AB0R), with Claude"
-date: "December 17, 2026 — Draft 0.30"
+date: "December 20, 2026 — Draft 0.31"
 ---
 
 # Vergence
 
 **A display architecture for right-sized, right-placed, accessible applications on Linux and FreeBSD**
 
-David Erickson (AB0R), with Claude · Draft 0.30 · December 17, 2026
+David Erickson (AB0R), with Claude · Draft 0.31 · December 20, 2026
 
 ---
 
@@ -195,7 +195,7 @@ Nothing in the design limits the number of monitors. A monitor setup is a list o
 
 ### 6.2 One authority
 
-A single display server owns all outputs and all input, like NeXT's Window Server. It knows each panel from its EDID: physical size, subpixel layout, color gamut, refresh capabilities. It composes **each monitor in its own buffer**, at that panel's native resolution, so no single picture of the whole desktop exists and X's desktop-size limit (§5) does not apply.
+A single display server owns all outputs and all input, like NeXT's Window Server. It knows each panel from its EDID: its physical size, its maker, model and serial number, and the timings it offers (its color gamut and subpixel layout are not read yet: §6.7). It composes **each monitor in its own buffer**, at that panel's native resolution, so no single picture of the whole desktop exists and X's desktop-size limit (§5) does not apply.
 
 ### 6.3 Contract 1: geometry in visual size
 
@@ -244,11 +244,20 @@ Built in display lists milestone 1 (November 20, 2026): every window of the proj
 
 ### 6.7 Other display problems addressed
 
-- **Color:** per-monitor color management from EDID colorimetry, so the same color looks the same on every monitor; HDR where the panel supports it; color-blindness filters and night light applied per output.
-- **Timing:** each monitor on its own refresh timing (mixed 60/144 Hz, variable refresh rate); tear-free by default, with a low-latency mode for games.
-- **Text rendering per panel:** subpixel layout per panel (RGB, BGR, OLED), and hinting decided by density: hinted at low density, unhinted at high density.
-- **Pointer:** a cursor that is the same physical size on every monitor, and pointer speed consistent in physical distance across mixed-density monitors.
-- **Accessibility settings in one place:** reduced motion, high contrast, reduced transparency, large cursor, sticky keys, all honored by the server.
+Built:
+
+- **Timing:** each monitor on its own mode and refresh rate, set through DRM per output; variable refresh for full-screen apps; each screen's picture flipped at that screen's own vertical blank.
+- **Brightness:** each screen's own, built-in panels through the login manager's helper and external monitors over DDC/CI, with the brightness keys and a Display tile.
+- **Pointer size:** the pointer is the same size in points on every monitor, so it keeps its size from screen to screen as everything else does.
+- **Small text:** the help a hinting interpreter gives elsewhere, decided by the size in pixels a letter gets: the x-height on a whole pixel, and stems darkened by the size in points, so text has the same weight on every screen.
+- **Accessibility settings in one place:** high contrast, reduce transparency, a size for everything on top of each screen's own scale, reduce motion, and the server's magnifier, all on one settings page and honored by the server and the toolkit.
+
+Not built yet:
+
+- **Color:** per-monitor color management from EDID colorimetry, HDR, color-blindness filters, and night light per output.
+- **Subpixel rendering per panel** (RGB, BGR, OLED layouts).
+- **Pointer speed** consistent in physical distance across mixed-density monitors (today one speed setting for each kind of pointer), and a larger pointer as its own setting.
+- **Sticky keys**, and a low-latency mode for games.
 
 ### 6.8 The session bus: our own core, D-Bus at the edge
 
@@ -287,14 +296,14 @@ The contracts above are where Vergence is new. The shell, the part of the deskto
 
 **What it borrows, and from where.** Window Maker (1997), the free descendant of NeXTSTEP's desktop, had three ideas worth keeping: one icon for each running application, small live tiles ("dockapps") instead of a tray of unrelated icons, and a menu on the bare desktop. It aged badly because its tiles were a fixed 64 pixels, dockapps were ordinary windows drawn by whatever program supplied them, and nothing showed what was installed. From current desktops Vergence takes the macOS habits of a floating dock and a launcher that searches as you type.
 
-**The dock** holds everything a top bar and a dock would hold between them, drawn by the server with the toolkit's drawing code (§6.10), sized in reference units so it is the same physical size on every monitor. It is a rounded panel as tall as what it holds, floating a small gap in from the edge; it starts on the right edge of the main monitor, and moved by Alt+drag or "Move dock" in its menu it settles along any edge of any screen, or floats where it was put. Whether windows keep clear of it, and whether it hides until the pointer reaches the edge, are settings. If the main monitor is unplugged, it moves with the primary role to another screen. From top to bottom:
+**The dock** holds everything a top bar and a dock would hold between them, drawn by the server with the toolkit's drawing code (§6.10), sized in reference units so it is the same physical size on every monitor. It is a rounded panel as tall as what it holds, floating a small gap in from the edge; it starts along the bottom edge of the main monitor, and moved by Alt+drag or "Move dock" in its menu it settles along any edge of any screen, or floats where it was put. Whether windows keep clear of it, and whether it hides until the pointer reaches the edge, are settings. If the main monitor is unplugged, it moves with the primary role to another screen. From its head (its left end along the bottom, its top end upright):
 
-- **The apps button** opens the **launcher**, also opened by tapping Super: a frosted panel in the middle of the pointer's screen. Its search field is ready at once and finds an application by name, by kind ("browser" finds Firefox), keywords and description, then **named desktop actions** (mute, screens off, show the desktop, each settings page, each switch on a tile's card): one list of what the desktop can be asked to do by name, the same list voice and agents will use under permission, so there is one command surface for hands, voice and agents. Under the field, category tabs filled from the categories every application's desktop entry already declares.
-- **Applications**: pinned and running, one icon each, with a mark beside those that are running; icons are dragged to reorder, pin and remove. Resting on an icon opens a card of its windows as small live pictures, grouped by screen; resting on a picture brings that window forward for a moment (a **peek**). A minimized window goes to its application's icon.
+- **The orb**, the apps button: round, set into the dock's head and a point larger than the dock is thick, so it reads as the way in and not as one more application. It opens the **launcher**, also opened by tapping Super: a frosted panel in the middle of the pointer's screen. Its search field is ready at once and finds an application by name, by kind ("browser" finds Firefox), keywords and description, then **named desktop actions** (mute, screens off, show the desktop, each settings page, each switch on a tile's card): one list of what the desktop can be asked to do by name, the same list voice and agents will use under permission, so there is one command surface for hands, voice and agents. Under the field, category tabs filled from the categories every application's desktop entry already declares.
+- **Applications**: the pinned ones, then, after a line shown only while there are any, the running ones that are not pinned; one icon each, with a mark for each of its windows (up to three); icons are dragged to reorder, pin and remove. Resting on an icon opens a card of its windows as small live pictures, grouped by screen; resting on a picture brings that window forward for a moment (a **peek**). A minimized window goes to its application's icon.
 - **Live tiles**: clock, sound, network, battery, and anything else that publishes one. A tile is not a small window: its owner **publishes a value and a set of actions on the session bus, and the server draws it** in the desktop's style, so tiles are sharp at any scale, look alike whoever supplies them, are readable by a screen reader, and cannot draw anything misleading. At rest a tile shows one value; resting on it opens its **card** (detail, a short chart, the everyday controls); a click goes to where the item lives, usually its page in the settings app. **Anyone may publish a tile** (`vtile` from a script): a home lab's UPS through NUT, rack temperatures, a NAS. Tiles not chosen for the dock wait in a **drawer**, and **a tile in trouble comes out by itself** while the problem lasts, so a drawer of fifty cannot hide the one that matters.
 - **The Dockworker** is the dock's own tile for whoever is acting on the desktop besides the user: it shows when an agent or a remote viewer is at work, and ends either with one click.
 
-**What the dock knows that others don't.** Because the server owns placement and remembers it per monitor setup (Contract 2): when a monitor is unplugged its windows are shown as **away** and go back to their places when it returns; an application started from the dock opens where it last was on this setup; and **session restore** starts again the applications that were running, so after a kernel update and a restart the desktop is as it was left. The list survives a crash; the project's own tools are told they are being restored (the terminal reopens its tabs); only applications known by a desktop entry are started, never a remembered command line; and a session that ends twice soon after being restored starts clean.
+**What the dock knows that others don't.** Because the server owns placement and remembers it per monitor setup (Contract 2): when a monitor is unplugged its windows move to the nearest remaining screen, fitted and centered, and when that setup returns every window goes back to the place it had on it; an application started from the dock opens where it last was on this setup; and **session restore** starts again the applications that were running, so after a kernel update and a restart the desktop is as it was left. The list survives a crash; the project's own tools are told they are being restored (the terminal reopens its tabs); only applications known by a desktop entry are started, never a remembered command line; and a session that ends twice soon after being restored starts clean.
 
 **Turned down, with the reasons.** A top bar in the manner of macOS: a second strip on another edge, and a global menu far from its window on a desk of several monitors. Workspaces: monitors and placement memory do that job, and window memory stays keyed to the monitor setup alone. Automatic tiling, which would move windows the user had placed. Everything in the settings app, as phones do: too slow for the time or a mute. **Open:** other programs' tray icons (StatusNotifierItem over D-Bus), which the edge could draw as plain tiles.
 
