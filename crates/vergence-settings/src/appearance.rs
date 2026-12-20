@@ -45,6 +45,22 @@ impl App {
         });
     }
 
+    /// The title bars' color: #rrggbb kept, or none (the style's own).
+    fn save_bar_color(&mut self) {
+        let c = self.bar_color_text.trim().to_string();
+        if !c.is_empty() && vergence_look::parse_hex_color(&c).is_none() {
+            self.status = "Title bar color: write it as #rrggbb, or leave it empty".into();
+            return;
+        }
+        self.save_appearance(|t| {
+            if c.is_empty() {
+                t.remove("bar-color");
+            } else {
+                t.insert("bar-color".into(), c.into());
+            }
+        });
+    }
+
     pub(crate) fn appearance(&self) -> Element<Message> {
         let scheme = SCHEMES.iter().position(|s| *s == appearance_text(&self.desktop, "color-scheme")).unwrap_or(0);
         let accent = appearance_text(&self.desktop, "accent");
@@ -122,6 +138,31 @@ impl App {
                             choice(names, SHADE_CHOICES.iter().position(|(_, s)| *s == shade), Message::BarShade).width(Length::Fixed(160.0)).name("Title bar shade")
                         },
                     ),
+                    setting(
+                        "Title bar color",
+                        "A color of your own for window bars, as #rrggbb; Enter applies it. Titles take the ink that \
+                         reads on it, and a color they would not read on is taken a little darker or lighter. Apps with \
+                         a bar of their own keep it.",
+                        row(vec![
+                            field(&self.bar_color_text, Message::BarColorText)
+                                .placeholder("#rrggbb")
+                                .on_submit(Message::BarColorSubmit)
+                                .width(Length::Fixed(120.0))
+                                .name("Title bar color"),
+                            {
+                                let b = button(label("Style's own").size(12.0))
+                                    .padding(Padding::hv(4.0, 12.0))
+                                    .name("Title bar color: the style's own");
+                                if appearance_text(&self.desktop, "bar-color").is_empty() {
+                                    b
+                                } else {
+                                    b.on_press(Message::BarColorNone)
+                                }
+                            },
+                        ])
+                        .spacing(8.0)
+                        .align(Align::Center),
+                    ),
                     setting("Frost", "How much of a window shows through its bar. Titles stay readable whatever is under them.", choice(frost_names, Some(frost), Message::Frost).width(Length::Fixed(160.0)).name("Frost")),
                     setting(
                         "Under the bar",
@@ -166,6 +207,12 @@ impl App {
             }
             Message::AccentText(t) => self.accent_text = t,
             Message::AccentSubmit => self.save_accent(),
+            Message::BarColorText(t) => self.bar_color_text = t,
+            Message::BarColorSubmit => self.save_bar_color(),
+            Message::BarColorNone => {
+                self.bar_color_text.clear();
+                self.save_bar_color();
+            }
             Message::BarShade(i) => self.save_appearance(|t| {
                 t.insert("bar-shade".into(), SHADE_CHOICES[i.min(SHADE_CHOICES.len() - 1)].1.into());
             }),

@@ -217,6 +217,80 @@ pub fn bar_look_shaded(light: bool, shade: i32) -> BarLook {
     l
 }
 
+/// The bar look on a color of the person's own (Settings > Appearance >
+/// Title bar color, desktop.toml `[appearance] bar-color`), at a shade step.
+/// The style under it is the one whose ink reads on the color: a dark
+/// color takes the dark style's light titles and shapes, a light one the
+/// light style's. The bars' contrast rule holds whatever is chosen: a color
+/// its titles would not read on (the middle tones) is taken darker, or
+/// lighter, step by step until they do, so the bar is the nearest readable
+/// color to the one asked for. The bar of a window without the keyboard is
+/// the same color drawn halfway back to gray; the tab in front a step toward
+/// white; the alarm colors stay the style's.
+pub fn bar_look_colored(color: Rgb, shade: i32) -> BarLook {
+    let light = ink_on(color) == BAR_LIGHT.ink;
+    let mut l = *bar_look(light);
+    let s = shade.clamp(if light { BAR_SHADE_MIN } else { 0 }, BAR_SHADE_MAX);
+    let mut ground = match s {
+        0 => color,
+        s if s > 0 => over(color, Rgb(0, 0, 0), (s * SHADE_STEP) as u8),
+        s => over(color, Rgb(255, 255, 255), (-s * SHADE_STEP) as u8),
+    };
+    // Toward the style's own end until the titles read on the ground, on a
+    // tab behind and under the pointer (the rule's 4.5:1, a little over).
+    let toward = if light { Rgb(255, 255, 255) } else { Rgb(0, 0, 0) };
+    let reads = |g: Rgb, ink: Rgb, need: f32| {
+        [g, over(g, l.shape, l.tab_rest), over(g, l.shape, l.shape_hover)].iter().all(|x| contrast(ink, *x) >= need)
+    };
+    for _ in 0..64 {
+        if reads(ground, l.ink, 4.6) {
+            break;
+        }
+        ground = over(ground, toward, 12);
+    }
+    l.ground = ground;
+    // The tab in front: a step toward white, as far as the title still reads.
+    let mut front = over(ground, Rgb(255, 255, 255), if light { 170 } else { 36 });
+    for _ in 0..12 {
+        if contrast(l.ink, front) >= 4.6 {
+            break;
+        }
+        front = over(front, ground, 96);
+    }
+    l.front = front;
+    l.edge = over(ground, l.ink, 72);
+    // Without the keyboard: halfway back to the gray of its own lightness.
+    let y = (luminance(ground).powf(1.0 / 2.2) * 255.0).round() as u8;
+    let mut off = over(ground, Rgb(y, y, y), 128);
+    for _ in 0..64 {
+        if reads(off, l.ink_off, 3.1) {
+            break;
+        }
+        off = over(off, toward, 12);
+    }
+    l.ground_off = off;
+    let mut front_off = over(off, Rgb(255, 255, 255), if light { 150 } else { 24 });
+    for _ in 0..12 {
+        if contrast(l.ink_off, front_off) >= 3.1 {
+            break;
+        }
+        front_off = over(front_off, off, 96);
+    }
+    l.front_off = front_off;
+    l.edge_off = over(off, l.ink_off, 48);
+    l
+}
+
+/// "#rrggbb" as a color.
+pub fn parse_hex_color(s: &str) -> Option<Rgb> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some(Rgb(c(0)?, c(2)?, c(4)?))
+}
+
 /// `top` laid over `base` at `alpha` of 255, as a renderer blends it.
 pub const fn over(base: Rgb, top: Rgb, alpha: u8) -> Rgb {
     const fn mix(b: u8, t: u8, a: u8) -> u8 {
@@ -687,6 +761,59 @@ mod tests {
     /// 4.5:1 on all they stand on while the window has the keyboard, 3:1
     /// when it has not; the buttons' marks 3:1 on their shapes; the close
     /// button's white mark on its red.
+    /// The same rule on any color a person may choose for the bars, at
+    /// every shade step: the color is moved until it holds.
+    #[test]
+    fn bar_text_is_readable_on_a_color_of_ones_own() {
+        let mut moved = 0;
+        for r in (0..=255).step_by(17) {
+            for g in (0..=255).step_by(17) {
+                for b in (0..=255).step_by(51) {
+                    let color = Rgb(r as u8, g as u8, b as u8);
+                    for shade in [BAR_SHADE_MIN, 0, BAR_SHADE_MAX] {
+                        let l = bar_look_colored(color, shade);
+                        for focused in [true, false] {
+                            let (ground, ink, front) = if focused {
+                                (l.ground, l.ink, l.front)
+                            } else {
+                                (l.ground_off, l.ink_off, l.front_off)
+                            };
+                            let need = if focused { 4.5 } else { 3.0 };
+                            for (what, x) in [
+                                ("ground", ground),
+                                ("tab behind", over(ground, l.shape, l.tab_rest)),
+                                ("under the pointer", over(ground, l.shape, l.shape_hover)),
+                                ("tab in front", front),
+                            ] {
+                                let c = contrast(ink, x);
+                                assert!(
+                                    c >= need,
+                                    "{color:?} shade {shade}, focused {focused}: title on {what} {c:.2}"
+                                );
+                            }
+                        }
+                        if shade == 0 && l.ground != color {
+                            moved += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // A dark color and a light one are taken as they are; the middle is moved.
+        assert_eq!(bar_look_colored(Rgb(30, 40, 60), 0).ground, Rgb(30, 40, 60));
+        assert_eq!(bar_look_colored(Rgb(240, 236, 220), 0).ground, Rgb(240, 236, 220));
+        assert_ne!(bar_look_colored(Rgb(128, 128, 128), 0).ground, Rgb(128, 128, 128));
+        assert!(moved > 0);
+        // Darker steps darken it; its style follows the color, not the desktop's.
+        assert!(luminance(bar_look_colored(Rgb(30, 40, 60), 3).ground) < luminance(Rgb(30, 40, 60)));
+        assert_eq!(bar_look_colored(Rgb(30, 40, 60), 0).ink, BAR_DARK.ink);
+        assert_eq!(bar_look_colored(Rgb(240, 236, 220), 0).ink, BAR_LIGHT.ink);
+        assert_eq!(parse_hex_color(" #1E283c "), Some(Rgb(30, 40, 60)));
+        assert_eq!(parse_hex_color("1e283c"), None);
+        assert_eq!(parse_hex_color("#1e283"), None);
+        assert_eq!(parse_hex_color("#1e283g"), None);
+    }
+
     #[test]
     fn bar_text_is_readable_in_both_styles() {
         let looks: Vec<(String, BarLook)> = (BAR_SHADE_MIN..=BAR_SHADE_MAX)

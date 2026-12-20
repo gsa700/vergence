@@ -1164,6 +1164,15 @@ impl Server {
         }
     }
 
+    /// The title bars' color of the person's own (Settings > Appearance >
+    /// Title bar color), if one is set.
+    pub fn bar_color(&self) -> Option<vergence_look::Rgb> {
+        match self.look_setting("bar-color") {
+            0 => None,
+            v => Some(vergence_look::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)),
+        }
+    }
+
     /// Whether the desktop is in its light style (org.freedesktop.appearance
     /// color-scheme 2, from desktop.toml's `color-scheme = "light"`), which
     /// the bars, borders and notification cards follow.
@@ -1454,7 +1463,11 @@ impl Server {
             let mut bar_look: Option<crate::backdrop::Look> = None;
             // This window's own bar style (bar_light).
             let light = self.bar_light(&w, light);
-            let shaded = vergence_look::bar_look_shaded(light, self.bar_shade());
+            // A color of the person's own for the bars, else the style's.
+            let shaded = match self.bar_color() {
+                Some(c) => vergence_look::bar_look_colored(c, self.bar_shade()),
+                None => vergence_look::bar_look_shaded(light, self.bar_shade()),
+            };
             // A program's own bar (Bar::Brand's look): its ground and ink.
             let brand = brand_look(&w);
             let branded = brand.as_ref().map(|l| brand_style(&shaded, l));
