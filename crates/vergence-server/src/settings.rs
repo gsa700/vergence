@@ -177,6 +177,12 @@ pub fn build(desktop: Option<&str>, xsettings: Option<&str>, cursor_points: u32)
         .unwrap_or(0)
         .clamp(vergence_look::BAR_SHADE_MIN as i64, vergence_look::BAR_SHADE_MAX as i64);
     put(LOOK, "bar-shade", SettingValue::U32((100 + shade) as u32));
+    // The title bars' color of the person's own (vergence-look
+    // bar_look_colored): its red, green and blue under a set bit, a u32 (0 is
+    // none: the style's own).
+    let color = text("bar-color").as_deref().and_then(vergence_look::parse_hex_color);
+    let packed = color.map_or(0, |c| 1 << 24 | (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32);
+    put(LOOK, "bar-color", SettingValue::U32(packed));
     put(
         LOOK,
         "reduce-transparency",

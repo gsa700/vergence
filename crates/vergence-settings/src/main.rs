@@ -234,6 +234,10 @@ enum Message {
     Accent(Option<&'static str>),
     AccentText(String),
     AccentSubmit,
+    /// The title bar color's field: typed, entered, and cleared (the style's own).
+    BarColorText(String),
+    BarColorSubmit,
+    BarColorNone,
     Contrast(bool),
     Motion(bool),
     /// The desktop's own look (look milestone 1): how much shows through
@@ -469,6 +473,8 @@ struct App {
     xsettings: vergence_xsettings::Settings,
     status: String,
     accent_text: String,
+    /// The title bar color's field as typed.
+    bar_color_text: String,
     // Energy: the sleep command as typed, saved on Enter.
     sleep_cmd: String,
     // Theme and fonts: what is installed.
@@ -626,6 +632,7 @@ impl App {
             ending: None,
             keep_waiting: false,
             accent_text: appearance_text(&desktop, "accent"),
+            bar_color_text: appearance_text(&desktop, "bar-color"),
             size: disp::size(&desktop) as f32,
             sleep_cmd: energy_cmd(&desktop),
             sound: None,
@@ -1079,6 +1086,9 @@ impl App {
             | Message::Accent(..)
             | Message::AccentText(..)
             | Message::AccentSubmit
+            | Message::BarColorText(..)
+            | Message::BarColorSubmit
+            | Message::BarColorNone
             | Message::BarShade(..)
             | Message::Frost(..)
             | Message::FrontTab(..)
