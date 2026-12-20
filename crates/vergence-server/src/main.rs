@@ -89,6 +89,7 @@ mod network;
 mod notify;
 mod nowplaying;
 mod opened;
+mod orb;
 mod overview;
 mod picker;
 mod place;
