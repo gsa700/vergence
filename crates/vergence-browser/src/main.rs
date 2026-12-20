@@ -201,6 +201,7 @@ enum Msg {
     BookmarkName(String),
     BookmarkFolder(usize),
     BookmarkRemove,
+    BookmarkCancel,
     BookmarkDone,
     /// The bookmarks toolbar: a bookmark opened here, a folder's menu, the
     /// menu of those that don't fit, an item's right-click menu.
@@ -1986,7 +1987,7 @@ fn star(bookmarked: bool) -> Element<Msg> {
         .on_press(Msg::Star)
 }
 
-/// The star's editor: the bookmark's name, its folder, Remove and Done.
+/// The star's editor: the bookmark's name, its folder, Remove, Cancel and Done.
 fn bookmark_editor(e: &Editing, t: &Theme) -> Element<Msg> {
     let selected = e.folders.iter().position(|(id, _)| *id == e.folder);
     let names = e.folders.iter().map(|(_, n)| n.clone()).collect();
@@ -2005,11 +2006,14 @@ fn bookmark_editor(e: &Editing, t: &Theme) -> Element<Msg> {
                     vergence_widgets::button(label("Remove")).name("Remove")
                 },
                 space().width(Length::FILL),
+                // Closed, nothing typed or chosen in it kept (as Escape).
+                vergence_widgets::button(label("Cancel")).name("Cancel").on_press(Msg::BookmarkCancel),
                 vergence_widgets::button(label("Done"))
                     .look(vergence_widgets::ButtonLook::Accent)
                     .name("Done")
                     .on_press(Msg::BookmarkDone),
             ])
+            .spacing(8.0)
             .width(Length::FILL),
         ])
         .spacing(8.0)
@@ -3534,6 +3538,7 @@ impl Navigate {
                 }
                 self.close_editor(false);
             }
+            Msg::BookmarkCancel => self.close_editor(false),
             Msg::BookmarkDone => self.close_editor(true),
             Msg::MarkOpen(uri) => self.open_here(&uri),
             Msg::CertAdvanced => {

@@ -974,9 +974,20 @@ impl<M: Clone> Ui<M> {
                 What::Field { value, .. } => {
                     let f = self.fields.entry(n.id).or_default();
                     if *value != f.sent {
+                        // Everything was chosen (the keyboard just came, or
+                        // Select All): the program's new text is chosen whole
+                        // too. A field that shows less until it has the
+                        // keyboard (Navigate's address: the site, then the
+                        // whole address) otherwise keeps only the short
+                        // text's length chosen.
+                        let all =
+                            !f.text.is_empty() && f.anchor.min(f.caret) == 0 && f.anchor.max(f.caret) == f.text.len();
                         f.text = value.clone();
                         f.sent = value.clone();
                         f.history.clear();
+                        if all {
+                            (f.anchor, f.caret) = (0, f.text.len());
+                        }
                     }
                     f.caret = boundary(&f.text, f.caret);
                     f.anchor = boundary(&f.text, f.anchor);

@@ -1431,6 +1431,34 @@ fn a_program_puts_the_keyboard_in_a_named_field_and_takes_it_out() {
 }
 
 #[test]
+fn a_field_whose_text_grows_when_it_takes_the_keyboard_keeps_it_all_chosen() {
+    // Shown short until it has the keyboard, whole then (Navigate's address).
+    let page = |text: &str| column(vec![field(text.to_string(), Msg::Text).name("address")]);
+    let mut ui = laid(page("example.org"), 300.0, 100.0);
+    ui.set_focus_place(Some("address"));
+    ui.layout(page("example.org"), 300.0, 100.0, &mut Fixed, 10.0);
+    assert_eq!(ui.field_text(), Some(("example.org".into(), 0, 11)));
+    let whole = "https://example.org/a/long/path?q=1";
+    ui.layout(page(whole), 300.0, 100.0, &mut Fixed, 10.0);
+    assert_eq!(ui.field_text(), Some((whole.into(), 0, whole.len())), "the whole address chosen");
+    // A caret alone stays where it was (at most the text's end).
+    ui.input(&Input::Key {
+        sym: 0xff50,
+        code: 0,
+        text: None,
+        pressed: true,
+        repeat: false,
+        composing: false,
+        modifiers: Default::default(),
+    });
+    let (_, a, c) = ui.field_text().unwrap();
+    assert_eq!(a, c, "Home: nothing chosen");
+    ui.layout(page("https://example.org/"), 300.0, 100.0, &mut Fixed, 10.0);
+    let (_, a, c) = ui.field_text().unwrap();
+    assert_eq!(a, c, "new text with nothing chosen chooses nothing");
+}
+
+#[test]
 fn an_element_fades_and_blurs_with_everything_in_it() {
     use vergence_render::Cpu;
     use vergence_scene::Command;

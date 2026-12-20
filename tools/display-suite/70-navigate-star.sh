@@ -1,8 +1,8 @@
 # Navigate's star: a page bookmarked with one press (into Other Bookmarks,
 # the star then filled), its editor opened by a second press (name, folder,
-# Remove, Done), the change kept by the web service in its file; Escape
-# closes the editor keeping nothing; Remove takes the bookmark away and the
-# star empties again. Skipped where WebKit is not installed.
+# Remove, Cancel, Done), the change kept by the web service in its file;
+# Escape and Cancel close the editor keeping nothing; Remove takes the
+# bookmark away and the star empties again. Skipped where WebKit is not installed.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
         echo "  skip WebKit is not installed (the wpewebkit package)"
@@ -49,6 +49,15 @@ scenario() {
     check "$(yes_if 'gone "choice \"Folder\""')" "Escape: the editor closed"
     sleep 0.5
     check "$(yes_if "! grep -q 'Not kept' '$marks'")" "nothing kept from it"
+
+    # Cancel, the same with a press.
+    press 'button "Edit This Bookmark"'
+    has "choice \"Folder\"" >/dev/null
+    vctl act "$(w)" "$(node 'field "Name"')" set "Not kept either" >/dev/null
+    press 'button "Cancel"'
+    check "$(yes_if 'gone "choice \"Folder\""')" "Cancel: the editor closed"
+    sleep 0.5
+    check "$(yes_if "! grep -q 'Not kept either' '$marks'")" "nothing kept from it"
 
     # Remove: the star empty again, the file without it.
     press 'button "Edit This Bookmark"'
