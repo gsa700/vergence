@@ -644,7 +644,9 @@ pub enum WebRequest {
         path: String,
     },
     /// The downloads' list, answered by [`WebEvent::Downloads`], which is
-    /// told to every program again whenever the list changes (version 28).
+    /// told to this program again whenever the list changes (version 28).
+    /// A program that asks shows the list, so its downloads go in it from
+    /// then on; one that never asks saves its downloads unlisted.
     DownloadsStatus,
     /// A download of the list stopped while it comes, by any program of
     /// the session (version 28).
