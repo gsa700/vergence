@@ -2047,6 +2047,9 @@ struct Finding {
 /// How tall Find in Page's bar is: a strip the window's whole width under
 /// the toolbar. Its page is laid out below it while it is open.
 const FIND_H: f32 = 40.0;
+/// How wide its count is: the field and the keys beside it stay where they
+/// are whatever it says.
+const FIND_COUNT_W: f32 = 96.0;
 /// How wide its field is.
 const FIND_FIELD_W: f32 = 320.0;
 
@@ -2054,8 +2057,8 @@ const FIND_FIELD_W: f32 = 320.0;
 const FIND_MOST: u32 = 1000;
 
 /// Find in Page's bar, a strip across the window under the toolbar: the
-/// words, how many were found, the match before and after, capitals, and
-/// its close at the far end.
+/// its close at the left, as a tab's and the window's are; in its middle
+/// the words, the match before and after, capitals, and how many were found.
 fn find_bar(f: &Finding, t: &Theme) -> Element<Msg> {
     let small = |text: &str, m: Msg, on: bool, name: &str| -> Element<Msg> {
         vergence_widgets::button(label(text.to_string()).size(12.0))
@@ -2073,6 +2076,9 @@ fn find_bar(f: &Finding, t: &Theme) -> Element<Msg> {
     };
     let strip = panel(
         row(vec![
+            // Its close where a tab's and the window's are: at the left.
+            toolbar::tool(Icon::Remove, "Close Find", Some(Msg::FindClose)),
+            space().width(Length::FILL),
             field(f.text.clone(), Msg::FindTyped)
                 .placeholder("Find in page")
                 .search()
@@ -2084,9 +2090,8 @@ fn find_bar(f: &Finding, t: &Theme) -> Element<Msg> {
             small("‹", Msg::FindPrevious, false, "Previous match"),
             small("›", Msg::FindNext, false, "Next match"),
             small("Aa", Msg::FindCase, f.case, "Match case"),
-            label(count).size(12.0).color(t.dim),
+            label(count).size(12.0).color(t.dim).width(Length::Fixed(FIND_COUNT_W)),
             space().width(Length::FILL),
-            small("×", Msg::FindClose, false, "Close Find"),
         ])
         .spacing(4.0)
         .align(vergence_widgets::Align::Center)
