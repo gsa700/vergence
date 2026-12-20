@@ -109,7 +109,7 @@ fn config(name: &str) -> Option<PathBuf> {
 }
 
 fn stamps() -> Vec<Option<SystemTime>> {
-    ["desktop.toml", "settings.toml"]
+    ["desktop.toml", "displays.toml", "settings.toml"]
         .iter()
         .map(|n| config(n).and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok()))
         .collect()
@@ -205,10 +205,8 @@ pub fn build(desktop: Option<&str>, xsettings: Option<&str>, cursor_points: u32)
             s => s,
         }),
     );
-    let screens = desktop
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .and_then(|t| t.get("displays").and_then(|d| d.get("screen")).and_then(|s| s.as_array()).cloned())
-        .unwrap_or_default();
+    // The screens' own settings, from their own file (displays.rs).
+    let screens = crate::displays::screens_written();
     for screen in &screens {
         if let Some(id) = screen.get("id").and_then(|v| v.as_str()) {
             put(LOOK, &format!("size:{id}"), SettingValue::U32(step(screen.get("controls").and_then(|v| v.as_str()))));
@@ -509,6 +507,7 @@ impl Server {
                     // Every program told (bus v64), so none looks on a timer of its own.
                     state.bus_desktop_changed();
                     // Screens' scale and arrangement (displays.rs), when they changed.
+                    crate::displays::settle();
                     let displays = crate::displays::load();
                     if displays != state.displays {
                         state.displays = displays;

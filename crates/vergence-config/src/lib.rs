@@ -33,7 +33,10 @@ use std::path::{Path, PathBuf};
 pub use toml::Table;
 
 mod edit;
-pub use edit::{change_table, change_text, good_instead, good_path, header, header_is, remember_good, set_key, value};
+pub use edit::{
+    change_table, change_text, good_instead, good_path, header, header_is, remember_good, set_key, split_displays,
+    value,
+};
 
 /// The person's own desktop.toml: `$XDG_CONFIG_HOME` when set and absolute,
 /// else `~/.config`.
@@ -43,6 +46,36 @@ pub fn user_path() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("vergence/desktop.toml"))
+}
+
+/// The screens' settings' own file, beside the person's desktop.toml: `displays.toml`. What
+/// desktop.toml's `[displays]` table holds is kept here, its keys at the file's top
+/// (`primary`, `[[screen]]`, `[[arrangement]]`): the modes and sizes of the screens are of
+/// this machine, and a fault in the other settings' file does not reach them.
+pub fn displays_path(user: &Path) -> PathBuf {
+    user.with_file_name("displays.toml")
+}
+
+/// The screens' settings from their own file, as desktop.toml's `[displays]` table: None
+/// where there is no such file, it is empty, or neither it nor its last good copy reads.
+pub fn displays_table(user: &Path) -> Option<Table> {
+    let path = displays_path(user);
+    let path = match good_instead(&path) {
+        Some(good) => {
+            skipped(&path, "it is not valid TOML; its last good copy is read in its place");
+            good
+        }
+        None => path,
+    };
+    let text = std::fs::read_to_string(&path).ok()?;
+    match text.parse::<Table>() {
+        Ok(t) => (!t.is_empty()).then_some(t),
+        Err(e) => {
+            let first = e.to_string().lines().next().unwrap_or_default().to_string();
+            skipped(&path, &format!("it is not valid TOML: {first}"));
+            None
+        }
+    }
 }
 
 /// The shipped defaults file in use, if there is one.
@@ -80,7 +113,15 @@ pub fn layer_paths() -> Vec<PathBuf> {
 /// What is in effect, with the person's file at `user` (each program keeps
 /// its own idea of where that is; `user_path()` is the usual one).
 pub fn effective_with(user: Option<&Path>) -> Table {
-    let mut paths = layer_paths();
+    let mut out = merge_files(&layer_paths());
+    // The screens' settings from their own file, under what the person's desktop.toml still
+    // says of them (a `[displays]` written there since: [`split_displays`] moves it).
+    if let Some(screens) = user.and_then(displays_table) {
+        let mut table = Table::new();
+        table.insert("displays".into(), toml::Value::Table(screens));
+        merge(&mut out, table);
+    }
+    let mut paths = Vec::new();
     // The person's file while it reads; its last good copy while it does not (a line that is
     // not TOML's would leave every setting in it unused: the screens' modes, the wallpaper).
     paths.extend(user.map(|u| match good_instead(u) {
@@ -90,7 +131,8 @@ pub fn effective_with(user: Option<&Path>) -> Table {
         }
         None => u.to_path_buf(),
     }));
-    merge_files(&paths)
+    merge(&mut out, merge_files(&paths));
+    out
 }
 
 /// What is in effect, with the person's file at `user_path()`.
@@ -120,7 +162,8 @@ pub struct Stamp(u64);
 pub fn stamp_with(user: Option<&Path>) -> Stamp {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for p in layer_paths().iter().map(PathBuf::as_path).chain(user) {
+    let screens = user.map(displays_path);
+    for p in layer_paths().iter().map(PathBuf::as_path).chain(user).chain(screens.as_deref()) {
         p.hash(&mut h);
         std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok())).hash(&mut h);
     }
