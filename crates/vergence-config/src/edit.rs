@@ -160,14 +160,40 @@ pub fn good_instead(path: &Path) -> Option<PathBuf> {
 
 /// One change to the file's parsed table. A file that is not valid TOML is not replaced. The
 /// table as written.
+///
+/// The screens' settings (`[displays]`) are in the table as they always were, and are kept in
+/// their own file beside this one ([`crate::displays_path`]): read from there under what the
+/// file itself says of them, and written there whole, so the file is left without them.
 pub fn change_table(path: &Path, change: impl FnOnce(&mut Table)) -> Result<Table, String> {
     let mut wrong = None;
     let mut table = Table::new();
     change_text(path, |old| match old.parse::<Table>() {
         Ok(t) => {
-            table = t;
+            table = with_screens(path, t);
             change(&mut table);
-            toml::to_string(&table).ok()
+            let mut kept = table.clone();
+            match kept.remove("displays") {
+                Some(toml::Value::Table(screens)) => {
+                    if let Err(e) = write_screens(path, &screens) {
+                        wrong = Some(e);
+                        return None;
+                    }
+                }
+                // Not a table: nothing this knows how to keep apart.
+                Some(other) => {
+                    kept.insert("displays".into(), other);
+                }
+                // Taken away whole: their own file says nothing either.
+                None => {
+                    if crate::displays_path(path).exists()
+                        && let Err(e) = write_screens(path, &Table::new())
+                    {
+                        wrong = Some(e);
+                        return None;
+                    }
+                }
+            }
+            toml::to_string(&kept).ok()
         }
         Err(e) => {
             wrong = Some(format!("{} is not valid TOML ({e}); not overwriting it", path.display()));
@@ -178,6 +204,33 @@ pub fn change_table(path: &Path, change: impl FnOnce(&mut Table)) -> Result<Tabl
         Some(why) => Err(why),
         None => Ok(table),
     }
+}
+
+/// The person's table with the screens' settings from their own file under its own
+/// `[displays]`, as [`crate::effective_with`] reads them.
+fn with_screens(path: &Path, own: Table) -> Table {
+    let Some(screens) = crate::displays_table(path) else { return own };
+    let mut table = Table::new();
+    table.insert("displays".into(), toml::Value::Table(screens));
+    crate::merge(&mut table, own);
+    table
+}
+
+/// The screens' settings written to their own file, whole.
+fn write_screens(path: &Path, screens: &Table) -> Result<(), String> {
+    let text = toml::to_string(screens).map_err(|e| format!("the screens' settings could not be written ({e})"))?;
+    change_text(&crate::displays_path(path), |_| Some(text)).map(|_| ())
+}
+
+/// The screens' settings moved out of the person's desktop.toml into their own file, where
+/// the file has any (an older file, or a `[displays]` written there since). True: moved.
+/// A file that is not valid TOML is left as it is.
+pub fn split_displays(path: &Path) -> Result<bool, String> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Ok(false) };
+    if !text.parse::<Table>().is_ok_and(|t| t.get("displays").is_some_and(toml::Value::is_table)) {
+        return Ok(false);
+    }
+    change_table(path, |_| {}).map(|_| true)
 }
 
 /// A table's header line as its name alone, in one spelling: `[ terminal ]  # mine` is
@@ -375,6 +428,47 @@ mod tests {
         let why = change_table(&p, |t| t.clear()).unwrap_err();
         assert!(why.contains("not valid TOML") && why.contains("not overwriting"), "{why}");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "[lock\nafter = 5\n");
+    }
+
+    /// The screens' settings are kept in their own file: moved there from an older file, read
+    /// from there into the table a change is made to, and written there, not here.
+    #[test]
+    fn the_screens_settings_are_kept_in_their_own_file() {
+        let p = file("screens");
+        let d = crate::displays_path(&p);
+        std::fs::write(&p, "[displays]\nprimary = \"a\"\n\n[[displays.screen]]\nid = \"a\"\nscale = 2.0\n\n[wallpaper]\nmode = \"fill\"\n")
+            .unwrap();
+        assert_eq!(split_displays(&p), Ok(true));
+        let own: Table = std::fs::read_to_string(&d).unwrap().parse().unwrap();
+        assert_eq!(own["primary"].as_str(), Some("a"));
+        assert_eq!(own["screen"][0]["scale"].as_float(), Some(2.0));
+        let left: Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
+        assert!(left.get("displays").is_none() && left["wallpaper"]["mode"].as_str() == Some("fill"));
+        assert_eq!(split_displays(&p), Ok(false), "nothing left to move");
+        // In effect as they were.
+        let now = crate::effective_with(Some(&p));
+        assert_eq!(now["displays"]["screen"][0]["id"].as_str(), Some("a"));
+        // A change sees them in the table and they are written to their own file.
+        let t = change_table(&p, |t| {
+            assert_eq!(t["displays"]["primary"].as_str(), Some("a"));
+            t["displays"].as_table_mut().unwrap().insert("primary".into(), "b".into());
+        })
+        .unwrap();
+        assert_eq!(t["displays"]["primary"].as_str(), Some("b"));
+        let own: Table = std::fs::read_to_string(&d).unwrap().parse().unwrap();
+        assert_eq!(own["primary"].as_str(), Some("b"));
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("displays"));
+        // The other file damaged: the screens' settings are still read.
+        std::fs::write(&p, "[wallpaper]\nmode = \"fill\"\n\nnetwork\n").unwrap();
+        std::fs::remove_file(good_path(&p)).ok();
+        assert_eq!(crate::effective_with(Some(&p))["displays"]["primary"].as_str(), Some("b"));
+        // A [displays] written into desktop.toml since is over them, and is moved in turn.
+        std::fs::write(&p, "[displays]\nprimary = \"c\"\n").unwrap();
+        assert_eq!(crate::effective_with(Some(&p))["displays"]["primary"].as_str(), Some("c"));
+        assert_eq!(crate::effective_with(Some(&p))["displays"]["screen"][0]["id"].as_str(), Some("a"));
+        assert_eq!(split_displays(&p), Ok(true));
+        let own: Table = std::fs::read_to_string(&d).unwrap().parse().unwrap();
+        assert!(own["primary"].as_str() == Some("c") && own["screen"][0]["id"].as_str() == Some("a"));
     }
 
     /// The fault this guards against: a word that is no table's header added at the file's

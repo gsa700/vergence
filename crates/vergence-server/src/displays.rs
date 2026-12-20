@@ -1,7 +1,13 @@
 // Scale and position of each screen (the settings app's Screens
 // overview and each screen's Display section write them).
 //
-// ~/.config/vergence/desktop.toml:
+// ~/.config/vergence/displays.toml, a file of their own (vergence-config's
+// displays_path): what a fault in desktop.toml does to the other settings does
+// not reach the screens' modes and sizes. It holds what is shown here as
+// desktop.toml's [displays] table, its keys at the file's top ("primary",
+// "[[screen]]", "[[arrangement]]"); every reader is given it as that table,
+// and a [displays] written into desktop.toml is read over it and moved there
+// (settle()).
 //
 //     [displays]
 //     primary = "<id>"        # the main screen: the dock's, and the default wallpaper's
@@ -114,6 +120,29 @@ pub struct Place {
 struct DesktopFile {
     #[serde(default)]
     displays: DisplaysConfig,
+}
+
+/// The screens' settings moved to their own file, where desktop.toml has any
+/// (an older file, or one written into since): at the session's start and
+/// whenever the settings change.
+pub fn settle() {
+    let Some(path) = crate::wallpaper::desktop_path() else { return };
+    match vergence_config::split_displays(&path) {
+        Ok(true) => tracing::info!("displays: the screens' settings moved to their own file"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("displays: the screens' settings were not moved to their own file: {e}"),
+    }
+}
+
+/// Each screen's settings as written (a key this file has no field for too).
+pub fn screens_written() -> Vec<toml::Value> {
+    let path = crate::wallpaper::desktop_path();
+    vergence_config::effective_with(path.as_deref())
+        .get("displays")
+        .and_then(|d| d.get("screen"))
+        .and_then(|s| s.as_array())
+        .cloned()
+        .unwrap_or_default()
 }
 
 pub fn load() -> DisplaysConfig {

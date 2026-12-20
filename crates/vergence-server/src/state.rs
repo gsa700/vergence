@@ -439,7 +439,10 @@ impl Server {
             greeter: Default::default(),
             elevate: Default::default(),
             scale_notes: Default::default(),
-            displays: crate::displays::load(),
+            displays: {
+                crate::displays::settle();
+                crate::displays::load()
+            },
             shelf: crate::shelf::Shelf::load(),
             resume: Default::default(),
             launcher: Default::default(),

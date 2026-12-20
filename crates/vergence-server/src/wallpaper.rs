@@ -470,6 +470,7 @@ impl Wallpaper {
                 // Read whole: the copy to fall back on if the file is ever damaged.
                 if let Some(path) = desktop_path() {
                     vergence_config::remember_good(&path);
+                    vergence_config::remember_good(&vergence_config::displays_path(&path));
                 }
                 (f.wallpaper.found(), f.lock.wallpaper.as_deref() == Some("login"))
             }
