@@ -71,6 +71,10 @@ struct Program {
     /// Its process, where the kernel says: two programs of one app from two
     /// processes are two windows of it.
     pid: Option<u32>,
+    /// It asked for the downloads' list: it shows one, so what it saves goes
+    /// in it. A program that shows none (a viewer, a test's tool) saves its
+    /// downloads unlisted, or they would turn up in another program's list.
+    lists: bool,
     /// Said hello and agreed a version, and which (events newer than it are
     /// not sent).
     welcomed: bool,
@@ -619,6 +623,9 @@ impl Service {
         // that comes, take one out, or say the list was looked at.
         match r {
             WebRequest::DownloadsStatus => {
+                if let Some(p) = self.programs.get_mut(&program) {
+                    p.lists = true;
+                }
                 let e = self.downloads_event(program);
                 self.send(program, &e);
                 return true;
@@ -2342,6 +2349,8 @@ impl Service {
     /// (empty, or not a full path).
     /// `listed`: it goes in the downloads' list, from now on.
     fn save_download(&mut self, program: u64, number: u32, path: &str, listed: bool) {
+        // Listed only for a program that shows the list.
+        let listed = listed && self.programs.get(&program).is_some_and(|p| p.lists);
         let Some(s) = self.downloads.values_mut().find(|s| s.program == program && s.number == number) else {
             return;
         };
@@ -2371,7 +2380,8 @@ impl Service {
     /// The downloads' list told to every program.
     fn tell_downloads(&mut self) {
         self.list_told = Instant::now();
-        let programs: Vec<u64> = self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, _)| *id).collect();
+        let programs: Vec<u64> =
+            self.programs.iter().filter(|(_, p)| p.welcomed && p.lists).map(|(id, _)| *id).collect();
         for p in programs {
             let e = self.downloads_event(p);
             self.send(p, &e);
@@ -3823,6 +3833,7 @@ fn main() {
                         id,
                         Program {
                             pid: vergence_protocol::sock::peer_pid(&stream),
+                            lists: false,
                             stream,
                             reader: FrameReader::new(),
                             app_id: String::new(),

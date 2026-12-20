@@ -189,7 +189,12 @@ impl Paths {
             watches: data.join("watches"),
             bookmarks: data.join("bookmarks"),
             certificates: data.join("certificates"),
-            downloads: data.join("downloads"),
+            // Elsewhere for a test that downloads (VERGENCE_WEB_DOWNLOADS): the
+            // list is shown by every Navigate of the home folder, and tests
+            // share one.
+            downloads: std::env::var_os("VERGENCE_WEB_DOWNLOADS")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data.join("downloads")),
             cookies: data.join("cookies.sqlite"),
         })
     }

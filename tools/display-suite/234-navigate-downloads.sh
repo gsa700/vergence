@@ -64,7 +64,10 @@ EOF
     headless "1920x1080 531x299@60" || { check 0 "headless session"; kill $site_pid 2>/dev/null; return; }
     state=$HEADLESS_HOME/.local/state/vergence
     dl=$HEADLESS_HOME/Downloads
-    kept=$HEADLESS_HOME/.local/share/vergence/web/downloads
+    # The list in a file of this scenario's own (VERGENCE_WEB_DOWNLOADS): in
+    # the home folder the scenarios share, every other Navigate would show
+    # these downloads' button while this one runs.
+    kept=$OUT/downloads-list
     rm -rf "$state/navigate-tabs" "$state/navigate-tabs.states"
     rm -f "$kept"
     rm -f "$dl"/vg-quick*.zip "$dl"/vg-slow*.bin "$dl"/vg-long*.bin
@@ -78,7 +81,7 @@ EOF
         wait_for 20 not spgrep -x vergence-web
         sleep 0.5
     }
-    start() { vctl spawn "env VERGENCE_WEB_LINGER=1 $TARGET/vergence-browser $1" > /dev/null; wait_for 15 win_up vergence-browser; }
+    start() { vctl spawn "env VERGENCE_WEB_LINGER=1 VERGENCE_WEB_DOWNLOADS=$kept $TARGET/vergence-browser $1" > /dev/null; wait_for 15 win_up vergence-browser; }
     tree() { vctl tree | sed -n '/vergence-browser/,$p'; }
     has() { tree | grep -q "$1"; }
     node() { tree | grep -E "$1" | grep -oE '#[0-9]+' | head -1 | tr -d '#'; }
@@ -170,7 +173,7 @@ EOF
     first=$(nav)
     wins() { vctl windows | grep '"vergence-browser"' | grep -v '"Navigate Settings"'; }
     in_first() { vctl tree "$first" | grep -E 'button "Downloads"' | head -1; }
-    vctl spawn "env VERGENCE_WEB_LINGER=1 $TARGET/vergence-browser --new-window http://127.0.0.1:$port/vg-slow.bin" > /dev/null
+    vctl spawn "env VERGENCE_WEB_LINGER=1 VERGENCE_WEB_DOWNLOADS=$kept $TARGET/vergence-browser --new-window http://127.0.0.1:$port/vg-slow.bin" > /dev/null
     wait_for 15 eval '[ "$(wins | wc -l)" = 2 ]'
     other=$(wins | cut -d' ' -f1 | grep -vx "$first" | head -1)
     other_pid=$(wins | grep "^$other " | sed -E 's/.* pid ([0-9]+).*/\1/')
