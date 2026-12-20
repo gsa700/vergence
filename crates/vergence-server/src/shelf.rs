@@ -1952,17 +1952,13 @@ impl Server {
             let (w, h) = (strip.size.w as f32, strip.size.h as f32);
             let mut scene = Scene::new(w, h);
             let panel = s.dock;
-            scene.fill_rounded(
-                SceneRect::new(0.0, 0.0, w, h),
-                vergence_look::RADIUS,
-                Color::rgba(panel.0, panel.1, panel.2, glass),
-            );
-            scene.stroke(
-                SceneRect::new(0.0, 0.0, w, h),
-                vergence_look::RADIUS,
-                vergence_look::EDGE,
-                color(s.dock_edge),
-            );
+            // The panel starts under the orb's middle (orb.rs): its head end
+            // tucked under the orb, no corner of it showing beside it.
+            let tuck = w.min(h) / 2.0;
+            let body =
+                if upright { SceneRect::new(0.0, tuck, w, h - tuck) } else { SceneRect::new(tuck, 0.0, w - tuck, h) };
+            scene.fill_rounded(body, vergence_look::RADIUS, Color::rgba(panel.0, panel.1, panel.2, glass));
+            scene.stroke(body, vergence_look::RADIUS, vergence_look::EDGE, color(s.dock_edge));
             let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
             let face = fonts.face("sans-serif", 700, false).or_else(|| fonts.face("sans-serif", 400, false));
             // The apps button at its head is the orb, drawn over the dock's
@@ -2417,6 +2413,9 @@ impl Server {
         }
         // Behind it, the frost of what is behind the dock.
         if let Some(program) = frost {
+            // Under the panel alone, from the orb's middle (as the panel is).
+            let tuck = (strip.size.w.min(strip.size.h) as f64 / 2.0 * scale).round() as i32;
+            let a = if upright { (a.x, a.y + tuck).into() } else { (a.x + tuck, a.y).into() };
             let dst = Rectangle::<i32, smithay::utils::Physical>::new(a, (b.x - a.x, b.y - a.y).into());
             let s = vergence_look::shelf_look(self.light_style());
             // The dock's own opacity (Settings > Dock) is the frost's strength, at
