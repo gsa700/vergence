@@ -1014,9 +1014,44 @@ pub fn run(fd: std::os::fd::RawFd, mut on_fd: Box<dyn FnMut(bool) -> bool>) {
     run_loop();
 }
 
+/// The name a download is offered under. WebKit suggests one from what the
+/// site says, and where the site says no name it takes the address's and
+/// gives it the ending it knows for the content's type: a disk image
+/// served as `application/x-iso9660-image` comes out as "name.iso9660". Where
+/// the suggestion is the address's own file name with only its ending
+/// changed, the address's name is the one the person clicked: kept.
+pub fn download_name(suggested: &str, uri: &str) -> String {
+    let path = uri.split(['?', '#']).next().unwrap_or("");
+    let last = path.rsplit('/').next().unwrap_or("");
+    // Left alone where the address's name is written in escapes: WebKit has read those.
+    if last.is_empty() || last.contains('%') || last == suggested {
+        return suggested.to_string();
+    }
+    match (last.rsplit_once('.'), suggested.rsplit_once('.')) {
+        (Some((stem, ext)), Some((offered, _))) if !stem.is_empty() && !ext.is_empty() && stem == offered => {
+            last.to_string()
+        }
+        _ => suggested.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_download_keeps_the_name_in_its_address() {
+        // WebKit's ending for the type, in place of the one clicked: the address's.
+        assert_eq!(download_name("void-live.iso9660", "https://example.org/live/void-live.iso"), "void-live.iso");
+        assert_eq!(download_name("a.b.tgz", "https://example.org/a.b.tar?x=1#top"), "a.b.tar");
+        // The same, or a name of the site's own saying: as suggested.
+        assert_eq!(download_name("void-live.iso", "https://example.org/void-live.iso"), "void-live.iso");
+        assert_eq!(download_name("report-2026.pdf", "https://example.org/download?id=3"), "report-2026.pdf");
+        assert_eq!(download_name("report.pdf", "https://example.org/files/other.bin"), "report.pdf");
+        // No ending in the address, or escapes in it: as suggested.
+        assert_eq!(download_name("latest.zip", "https://example.org/latest"), "latest.zip");
+        assert_eq!(download_name("my file.zip", "https://example.org/my%20file.zip"), "my file.zip");
+        assert_eq!(download_name("", "https://example.org/x.iso"), "");
+    }
 
     #[test]
     fn buttons() {

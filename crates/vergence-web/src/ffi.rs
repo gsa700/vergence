@@ -96,6 +96,7 @@ pub const USER_SCRIPT_INJECT_AT_DOCUMENT_END: c_uint = 1;
 
 /// WebKitPolicyDecisionType's NAVIGATION_ACTION.
 pub const POLICY_DECISION_NAVIGATION: c_uint = 0;
+pub const POLICY_DECISION_RESPONSE: c_uint = 2;
 /// WebKitNavigationType: a link clicked.
 pub const NAVIGATION_TYPE_LINK_CLICKED: c_uint = 0;
 
@@ -202,6 +203,11 @@ optional_calls! {
     webkit_download_get_received_data_length: unsafe extern "C" fn(GPointer) -> u64;
     webkit_download_get_response: unsafe extern "C" fn(GPointer) -> GPointer;
     webkit_uri_response_get_content_length: unsafe extern "C" fn(GPointer) -> u64;
+    // What came for a page's own address and cannot be shown (an archive, a
+    // program, any type WebKit has no way to draw) is a file to save.
+    webkit_response_policy_decision_is_mime_type_supported: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_response_policy_decision_is_main_frame_main_resource: unsafe extern "C" fn(GPointer) -> Gboolean;
+    webkit_policy_decision_download: unsafe extern "C" fn(GPointer);
     // A request's method: a page that came by a form sent is not loaded
     // again unasked (waiting.rs).
     webkit_uri_request_get_http_method: unsafe extern "C" fn(GPointer) -> *const c_char;

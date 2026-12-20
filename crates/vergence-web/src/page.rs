@@ -765,6 +765,29 @@ pub(crate) fn autoplay_policies(uri: &str) -> GPointer {
 }
 
 unsafe extern "C" fn on_decide_policy(web: GPointer, decision: GPointer, kind: c_uint, _: GPointer) -> Gboolean {
+    // What came in answer, before it is shown: a type WebKit cannot show,
+    // come for the page's own address (a link to an archive, a disk image, a
+    // program), is a download. WebKit makes one by itself only of what the
+    // site marks as an attachment; left to it, any other file's link did
+    // nothing at all. A frame's is left as it is (a page's embedded thing it
+    // cannot show is not a file the person asked for).
+    if kind == ffi::POLICY_DECISION_RESPONSE {
+        let o = &lib().optional;
+        if let (Some(supported), Some(main), Some(download)) = (
+            o.webkit_response_policy_decision_is_mime_type_supported,
+            o.webkit_response_policy_decision_is_main_frame_main_resource,
+            o.webkit_policy_decision_download,
+        ) {
+            // SAFETY: the decision WebKit passes, alive for this call.
+            unsafe {
+                if main(decision) != 0 && supported(decision) == 0 {
+                    download(decision);
+                    return 1;
+                }
+            }
+        }
+        return 0;
+    }
     // Only a page's own loads carry autoplay rules; the rest as WebKit would.
     if kind != ffi::POLICY_DECISION_NAVIGATION {
         return 0;
@@ -1140,7 +1163,9 @@ unsafe extern "C" fn on_decide_destination(download: GPointer, suggested: *const
         (lib().g_object_ref)(download);
         c_string(suggested)
     };
-    push_change(Change::Download(Download { download, name }));
+    let d = Download { download, name };
+    let name = crate::download_name(&d.name, &d.uri());
+    push_change(Change::Download(Download { name, ..d }));
     // The destination comes later, from the program's answer.
     1
 }
