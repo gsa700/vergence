@@ -210,6 +210,9 @@ struct Guard {
 }
 
 /// A download, told to the program whose view it came from.
+/// Escape, as the server names keys (Linux's input codes).
+const KEY_ESCAPE: u32 = 1;
+
 /// How often at most the downloads' list is told while a download comes.
 const LIST_EVERY: Duration = Duration::from_millis(250);
 
@@ -2516,6 +2519,16 @@ impl Service {
                 let Some(window) = window_of_event(&ev) else { return };
                 match ev {
                     WinEvent::Key { key, pressed: true, time_ms, .. } => {
+                        // Escape stops a page that is still coming, as the
+                        // toolbar's Stop does: the page has the keyboard, so
+                        // its program never sees the key. The page is given
+                        // it all the same (its own use of Escape stands).
+                        if key == KEY_ESCAPE
+                            && let Some(v) = self.views.get(&window)
+                            && v.web.progress().1
+                        {
+                            v.web.stop();
+                        }
                         if let Some(n) = self.repeat.press(window, key) {
                             self.pressed_at = (time_ms, Instant::now());
                             self.start_repeat(n);
