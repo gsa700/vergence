@@ -345,13 +345,23 @@ mod tests {
         assert_eq!(names, ["amp", "Bee", "zed"], "the paired ones, the connected first, then by name");
     }
 
-    /// The kernel's folder with one Bluetooth radio, on or off.
+    /// The kernel's folder with one Bluetooth radio, on or off. Each file
+    /// is put in place whole (the kernel's are never seen half written; a
+    /// file written in place can be, by the thread reading beside the test).
     fn radio(dir: &Path, on: bool) {
         let d = dir.join("rfkill0");
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("type"), "bluetooth\n").unwrap();
-        std::fs::write(d.join("soft"), if on { "0\n" } else { "1\n" }).unwrap();
-        std::fs::write(d.join("hard"), "0\n").unwrap();
+        let put = |name: &str, text: &str| {
+            let new = dir.join(format!("{name}.new"));
+            std::fs::write(&new, text).unwrap();
+            std::fs::rename(&new, d.join(name)).unwrap();
+        };
+        if !d.join("type").exists() {
+            put("hard", "0\n");
+            put("soft", "1\n");
+            put("type", "bluetooth\n");
+        }
+        put("soft", if on { "0\n" } else { "1\n" });
     }
 
     /// The thread against a stand-in for the helper: one paired speaker that
