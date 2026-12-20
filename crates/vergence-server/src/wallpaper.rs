@@ -466,7 +466,13 @@ impl Wallpaper {
         // The sound server's rules are of this file too (a digital output's rate).
         crate::soundserver::desktop_changed();
         let (config, lock_login) = match toml::from_str::<DesktopFile>(&desktop_text()) {
-            Ok(f) => (f.wallpaper.found(), f.lock.wallpaper.as_deref() == Some("login")),
+            Ok(f) => {
+                // Read whole: the copy to fall back on if the file is ever damaged.
+                if let Some(path) = desktop_path() {
+                    vergence_config::remember_good(&path);
+                }
+                (f.wallpaper.found(), f.lock.wallpaper.as_deref() == Some("login"))
+            }
             Err(e) => {
                 tracing::warn!("desktop.toml: {e}");
                 (self.config.clone(), self.lock_image.is_some())

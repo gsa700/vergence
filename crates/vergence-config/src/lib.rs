@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 pub use toml::Table;
 
 mod edit;
-pub use edit::{change_table, change_text, header, header_is, set_key, value};
+pub use edit::{change_table, change_text, good_instead, good_path, header, header_is, remember_good, set_key, value};
 
 /// The person's own desktop.toml: `$XDG_CONFIG_HOME` when set and absolute,
 /// else `~/.config`.
@@ -81,7 +81,15 @@ pub fn layer_paths() -> Vec<PathBuf> {
 /// its own idea of where that is; `user_path()` is the usual one).
 pub fn effective_with(user: Option<&Path>) -> Table {
     let mut paths = layer_paths();
-    paths.extend(user.map(Path::to_path_buf));
+    // The person's file while it reads; its last good copy while it does not (a line that is
+    // not TOML's would leave every setting in it unused: the screens' modes, the wallpaper).
+    paths.extend(user.map(|u| match good_instead(u) {
+        Some(good) => {
+            skipped(u, "it is not valid TOML; its last good copy is read in its place");
+            good
+        }
+        None => u.to_path_buf(),
+    }));
     merge_files(&paths)
 }
 
@@ -130,6 +138,10 @@ fn skipped(path: &Path, why: &str) {
     }
     said.retain(|(p, _)| p != path);
     said.push((path.to_path_buf(), written));
+    if why.contains("in its place") {
+        eprintln!("vergence: {} is not used ({why})", path.display());
+        return;
+    }
     eprintln!("vergence: {} is not used ({why}); every setting in it is as if it were not there", path.display());
 }
 
@@ -253,6 +265,25 @@ sleep = 10
         std::fs::remove_file(&user).unwrap();
         assert_eq!(stamp_with(Some(&user)), none);
         assert_ne!(stamp_with(Some(&d.join("another.toml"))), none, "another file is another stamp");
+    }
+
+    /// The person's file with a line that is not TOML's: what is in effect is its last good
+    /// copy, not the layers under it alone (the screens' modes went with the whole file).
+    #[test]
+    fn a_damaged_file_of_the_persons_is_read_as_its_last_good_copy() {
+        let d = dir("damaged");
+        let user = write(&d, "desktop.toml", "[displays]\nsize = 1.5\n\n[wallpaper]\nmode = \"fill\"\n");
+        remember_good(&user);
+        assert_eq!(effective_with(Some(&user))["displays"]["size"].as_float(), Some(1.5));
+        let mut text = std::fs::read_to_string(&user).unwrap();
+        text.push_str("\nnetwork\nbluetooth = \"on\"\n");
+        std::fs::write(&user, text).unwrap();
+        let now = effective_with(Some(&user));
+        assert_eq!(now["displays"]["size"].as_float(), Some(1.5));
+        assert_eq!(now["wallpaper"]["mode"].as_str(), Some("fill"));
+        // With no copy to read, as before: the file is not used.
+        std::fs::remove_file(good_path(&user)).unwrap();
+        assert!(effective_with(Some(&user)).get("displays").and_then(|x| x.get("size")).is_none());
     }
 
     #[test]
