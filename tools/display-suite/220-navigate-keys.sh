@@ -1,7 +1,7 @@
 # Navigate's keys from its command table, while a page has the keyboard
 # (the server sends them) and while Navigate has it (the toolkit does):
 # Alt+Left and Alt+Right go back and forward, as the toolbar's arrows, and
-# F5 reloads, as Ctrl+R. A local server counts how often each page is asked
+# F5 reloads, as Ctrl+R; Ctrl+L chooses the whole address. A local server counts how often each page is asked
 # for. Skipped where WebKit is not installed.
 scenario() {
     if [ -z "$WEBKIT_LIB" ]; then
@@ -62,6 +62,15 @@ s.serve_forever()" >"$OUT/http.log" 2>&1 &
     was=$(hits /b)
     vctl key ctrl+r >/dev/null
     check "$(yes_if "wait_for 10 more_b $was")" "Ctrl+R too"
+    # Ctrl+L chooses the whole address, not only the site shown before the
+    # field had the keyboard: what is typed then replaces all of it.
+    sleep 0.5
+    vctl key ctrl+l >/dev/null; sleep 0.3
+    vctl type "zq" >/dev/null; sleep 0.3
+    addr() { vctl tree "$w" | grep -F 'field "Address"' | head -1; }
+    typed_alone() { addr | grep -q zq && ! addr | grep -qF /b; }
+    check "$(yes_if typed_alone)" "Ctrl+L chooses the whole address ($(addr | grep -oE '"[^"]*zq[^"]*"' | head -1))"
+    vctl key Escape >/dev/null
     pid=$(nav_line | sed -E 's/.* pid ([0-9]+).*/\1/')
     case "$pid" in *[!0-9]* | '') ;; *) kill "$pid" 2>/dev/null ;; esac
     kill $srv 2>/dev/null
