@@ -295,8 +295,9 @@ pub fn power(p: &vergence_power::Power) -> Option<Tile> {
 /// Vergence's own tiles stand on the dock (Dockworkers principle 6); Now
 /// Playing among them, there only while something plays or is paused, and
 /// Display, there only where a screen's brightness can be set (brightness
-/// milestone 1, question 1 a).
-pub const DOCKED: [&str; 6] = ["sound", "network", "power", "display", "nowplaying", "clock"];
+/// milestone 1, question 1 a); Bluetooth, there only on a machine with a
+/// Bluetooth radio.
+pub const DOCKED: [&str; 7] = ["sound", "network", "bluetooth", "power", "display", "nowplaying", "clock"];
 
 /// Whether a tile stands on the dock: the user put it there (`docked`,
 /// desktop.toml `[shelf]` tiles, else [`DOCKED`]), or it is in trouble and

@@ -2587,6 +2587,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vergence-bar",
+ "vergence-bluetooth",
  "vergence-config",
  "vergence-dbus",
  "vergence-decode",

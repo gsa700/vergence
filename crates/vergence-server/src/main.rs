@@ -46,6 +46,7 @@ mod appmenu;
 mod aside;
 mod backdrop;
 mod battery;
+mod bluetooth_tile;
 mod brightness;
 mod bus;
 mod control;
