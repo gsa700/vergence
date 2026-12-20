@@ -240,7 +240,7 @@ impl Viewer {
         let escaped = picture.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
         let value = format!("\"{escaped}\"");
         if let Err(e) = vergence_config::change_text(&path, |text| {
-            Some(vergence_config::set_key(text, "wallpaper", "image", Some(&value)))
+            Some(vergence_config::set_key(text, "[wallpaper]", "image", Some(&value)))
         }) {
             self.notice = Some(vergence_widgets::words::not_kept(&e));
         }
