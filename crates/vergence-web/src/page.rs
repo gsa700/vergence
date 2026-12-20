@@ -1163,9 +1163,11 @@ unsafe extern "C" fn on_decide_destination(download: GPointer, suggested: *const
         (lib().g_object_ref)(download);
         c_string(suggested)
     };
-    let d = Download { download, name };
-    let name = crate::download_name(&d.name, &d.uri());
-    push_change(Change::Download(Download { name, ..d }));
+    // (Changed in place: a second Download made from this one would let go
+    // of WebKit's object twice.)
+    let mut d = Download { download, name };
+    d.name = crate::download_name(&d.name, &d.uri());
+    push_change(Change::Download(d));
     // The destination comes later, from the program's answer.
     1
 }
