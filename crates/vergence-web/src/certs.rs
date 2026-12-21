@@ -299,7 +299,12 @@ mod tests {
                     not_after: 1_900_000_000,
                     pem: PEM.into(),
                 },
-                Accepted { host: "router.home.arpa".into(), fingerprint: "EF:01".into(), not_after: 0, pem: PEM.into() },
+                Accepted {
+                    host: "router.home.arpa".into(),
+                    fingerprint: "EF:01".into(),
+                    not_after: 0,
+                    pem: PEM.into(),
+                },
             ],
         };
         assert_eq!(Accepteds::parse(&a.text()), a);
