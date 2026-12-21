@@ -4,9 +4,9 @@
 //! encoder, so a picture never crosses the processor.
 //!
 //! - [`offer`]: what the chosen encoder's device imports, read from its
-//!   postproc's input caps at run time (hawking's Intel takes RGB only in
+//!   postproc's input caps at run time (an Intel chip's takes RGB only in
 //!   its own tiled layout, not linear), for Ready. None where there is no
-//!   postproc (Hubble's chip has none): the pictures then go through
+//!   postproc (some laptop chips have none): the pictures then go through
 //!   shared memory as before.
 //! - [`receive`]: the Buffers message on descriptor 5, its dmabufs with it
 //!   (SCM_RIGHTS).
@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn rgb32_entries_are_read_from_the_caps() {
-        // As hawking's vapostproc writes its DMABuf input.
+        // As an Intel chip's vapostproc writes its DMABuf input.
         let caps = "video/x-raw(memory:DMABuf), format=(string)DMA_DRM, drm-format=(string){ NV12:0x0100000000000002, YU12, AB24:0x0100000000000002, AR24:0x0100000000000002, XB24:0x0100000000000002, P010:0x0100000000000002 }";
         let f = rgb32_formats(caps);
         let ar24 = u32::from_le_bytes(*b"AR24");

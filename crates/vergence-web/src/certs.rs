@@ -294,12 +294,17 @@ mod tests {
         let a = Accepteds {
             list: vec![
                 Accepted {
-                    host: "10.0.1.6".into(),
+                    host: "10.44.0.6".into(),
                     fingerprint: "AB:CD".into(),
                     not_after: 1_900_000_000,
                     pem: PEM.into(),
                 },
-                Accepted { host: "pve.home.arpa".into(), fingerprint: "EF:01".into(), not_after: 0, pem: PEM.into() },
+                Accepted {
+                    host: "router.home.arpa".into(),
+                    fingerprint: "EF:01".into(),
+                    not_after: 0,
+                    pem: PEM.into(),
+                },
             ],
         };
         assert_eq!(Accepteds::parse(&a.text()), a);
@@ -318,7 +323,7 @@ mod tests {
 
     #[test]
     fn hosts_kept_one_word_lower_case() {
-        assert_eq!(clean_host("PVE.Home.Arpa."), Some("pve.home.arpa".into()));
+        assert_eq!(clean_host("Router.Home.Arpa."), Some("router.home.arpa".into()));
         assert_eq!(clean_host("[fe80::1]"), Some("[fe80::1]".into()));
         assert_eq!(clean_host("a b"), None);
         assert_eq!(clean_host(""), None);
@@ -327,11 +332,11 @@ mod tests {
     #[test]
     fn forgotten_by_host_and_by_site() {
         let mut a = Accepteds::default();
-        for h in ["pve.home.arpa", "calendar.home.arpa", "10.0.1.6"] {
+        for h in ["router.home.arpa", "calendar.home.arpa", "10.44.0.6"] {
             a.list.push(Accepted { host: h.into(), fingerprint: String::new(), not_after: 0, pem: PEM.into() });
         }
-        assert!(a.forget("10.0.1.6"));
-        assert!(!a.forget("10.0.1.6"));
+        assert!(a.forget("10.44.0.6"));
+        assert!(!a.forget("10.44.0.6"));
         assert!(a.forget_site("home.arpa"));
         assert!(a.list.is_empty());
     }

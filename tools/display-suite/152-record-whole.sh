@@ -1,5 +1,5 @@
 # A 5K screen is recorded at its own pixels where the encoder Best
-# available chooses takes them on the graphics chip (HEVC on kepler's
+# available chooses takes them on the graphics chip (HEVC on a
 # Radeon), else at most H.264's 4096 x 2304 (as 147). The server asks the
 # helper (--fit) the first time and remembers: the first recording may be
 # the smaller while it asks, the next is whole. Without GStreamer's

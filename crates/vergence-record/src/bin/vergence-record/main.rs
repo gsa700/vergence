@@ -97,7 +97,7 @@ fn ways(formats: Formats) -> Vec<Way> {
         // 2880 and 60 a second), and in it qpi and qpp count for nothing. An
         // encoder with no rate-control, or none called cqp, refuses the
         // setting when the pipeline is parsed, and the same encoder is tried
-        // without it (Hubble's low-power one has constant quality alone).
+        // without it (a laptop chip's low-power one has constant quality alone).
         names
             .into_iter()
             .flat_map(|encoder| ["rate-control=cqp ", ""].map(|mode| (encoder.clone(), mode)))
@@ -105,9 +105,9 @@ fn ways(formats: Formats) -> Vec<Way> {
                 encoder,
                 codec,
                 hardware: true,
-                // Hubble's chip has no va converter: the processor converts,
+                // Where the chip has no va converter the processor converts,
                 // on every core (about 200 pictures a second at 2560 x 1600
-                // there).
+                // on a laptop).
                 before: "videoconvert n-threads=0 ! video/x-raw,format=NV12",
                 settings: format!("{mode}qpi=24 qpp=26 key-int-max=240"),
                 parse,

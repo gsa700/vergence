@@ -1,5 +1,5 @@
-# Notifications that are seen (Dave, 2026-11-27: "I have had notifications go
-# unseen for a while because it just gets lost in the desktop"): cards 400
+# Notifications that are seen (a small card in a corner goes unseen,
+# lost in the desktop): cards 400
 # points wide with the app's name, a semibold title and an accent stripe (the
 # alarm red for a critical one), sent as any app sends them, over D-Bus
 # (org.freedesktop.Notifications, with gdbus); stacked in the middle of the

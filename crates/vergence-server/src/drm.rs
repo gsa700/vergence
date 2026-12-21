@@ -2039,21 +2039,21 @@ mod tests {
         use smithay::backend::allocator::Modifier;
         const Y: u64 = 0x0100_0000_0000_0002;
         let (xr, ar, xb) = (Fourcc::Xrgb8888 as u32, Fourcc::Argb8888 as u32, Fourcc::Xbgr8888 as u32);
-        // hawking: the encoder offers no XR24 and nothing linear.
-        let hawking = [(ar, Y), (xb, Y), (Fourcc::Abgr8888 as u32, Y)];
+        // An Intel chip: the encoder offers no XR24 and nothing linear.
+        let intel = [(ar, Y), (xb, Y), (Fourcc::Abgr8888 as u32, Y)];
         let draws = [
             (Fourcc::Xrgb8888, Modifier::Linear),
             (Fourcc::Argb8888, Modifier::from(Y)),
             (Fourcc::Xbgr8888, Modifier::from(Y)),
         ];
         assert_eq!(
-            ring_choices(&hawking, &draws, true),
+            ring_choices(&intel, &draws, true),
             vec![(Fourcc::Argb8888, Modifier::from(Y)), (Fourcc::Xbgr8888, Modifier::from(Y))]
         );
         // The offer's order wins over the chip's.
         assert_eq!(ring_choices(&[(xb, Y), (ar, Y)], &draws, true)[0], (Fourcc::Xbgr8888, Modifier::from(Y)));
-        // Another chip: only linear; hawking's offer then has nothing.
-        assert!(ring_choices(&hawking, &draws, false).is_empty());
+        // Another chip: only linear; the Intel offer then has nothing.
+        assert!(ring_choices(&intel, &draws, false).is_empty());
         assert_eq!(ring_choices(&[(xr, 0), (ar, Y)], &draws, false), vec![(Fourcc::Xrgb8888, Modifier::Linear)]);
         // Not drawable, unknown layouts, Invalid, other formats: skipped.
         assert!(
@@ -2061,7 +2061,7 @@ mod tests {
                 .is_empty()
         );
         assert!(ring_choices(&[], &draws, true).is_empty());
-        assert_eq!(offer_words(&hawking[..2]), "AR24:0x100000000000002, XB24:0x100000000000002");
+        assert_eq!(offer_words(&intel[..2]), "AR24:0x100000000000002, XB24:0x100000000000002");
         assert_eq!(offer_words(&[]), "nothing");
     }
 

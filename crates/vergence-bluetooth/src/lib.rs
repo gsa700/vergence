@@ -711,7 +711,7 @@ mod tests {
     fn machine() -> Vec<(String, Value)> {
         let adapter = props(vec![
             entry("Address", s("00:11:22:33:44:55")),
-            entry("Alias", s("Hubble")),
+            entry("Alias", s("Laptop")),
             entry("Powered", Value::Bool(true)),
             entry("Discovering", Value::Bool(true)),
         ]);
@@ -743,7 +743,7 @@ mod tests {
     fn the_machine_as_bluez_tells_it() {
         let st = parse(&machine());
         assert_eq!(st.adapters.len(), 1);
-        assert_eq!((st.adapters[0].name.as_str(), st.powered(), st.discovering()), ("Hubble", true, true));
+        assert_eq!((st.adapters[0].name.as_str(), st.powered(), st.discovering()), ("Laptop", true, true));
         // Ours first, the connected one before the other; then those in range, strongest first.
         let order: Vec<&str> = st.devices.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(order, vec!["Ears", "Old Mouse", "AA-BB-CC-00-11-22", "Near Keys", "Far Speaker"]);

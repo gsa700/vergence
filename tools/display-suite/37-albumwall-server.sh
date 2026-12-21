@@ -35,7 +35,7 @@ scenario() {
     # (a secret field cannot be set through the agent interface).
     sign_in() {
         vctl act "$s" "$(node "$s" 'field "Server"')" set "$1" >/dev/null
-        vctl act "$s" "$(node "$s" 'field "User name"')" set dave >/dev/null
+        vctl act "$s" "$(node "$s" 'field "User name"')" set sam >/dev/null
         vctl focus "$s" >/dev/null
         vctl act "$s" "$(node "$s" 'field "Password"')" set "" >/dev/null 2>&1
         vctl act "$s" "$(node "$s" 'field "Password"')" focus >/dev/null; sleep 0.3
@@ -46,9 +46,9 @@ scenario() {
         vctl tree "$s" > "$OUT/signin-$3.txt"
     }
     sign_in "127.0.0.1:$port" wrong refused
-    check "$(yes_if "grep -q 'would not sign dave in' '$OUT/signin-refused.txt'")" "a wrong password refused, in the server's words"
+    check "$(yes_if "grep -q 'would not sign sam in' '$OUT/signin-refused.txt'")" "a wrong password refused, in the server's words"
     sign_in "127.0.0.1:$((port + 1))" sesame garbage
-    check "$(yes_if "grep -qE 'would not sign dave in|not answering' '$OUT/signin-garbage.txt' && vctl windows | grep -q '\"AlbumWall\" \"vergence-albumwall\"'")" \
+    check "$(yes_if "grep -qE 'would not sign sam in|not answering' '$OUT/signin-garbage.txt' && vctl windows | grep -q '\"AlbumWall\" \"vergence-albumwall\"'")" \
         "a server answering garbage: an error, and AlbumWall still there"
     sign_in "127.0.0.1:$port" sesame signed
     check "$(yes_if "grep -q 'checkbox \"Lossless\"' '$OUT/signin-signed.txt' && grep -q 'checkbox \"Lossy\"' '$OUT/signin-signed.txt'")" "signed in: its music folders to tick"

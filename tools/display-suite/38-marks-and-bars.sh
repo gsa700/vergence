@@ -38,7 +38,7 @@ scenario() {
     i=0; while ! vctl windows | grep -q '"Add a Music Server"'; do sleep 0.2; i=$((i + 1)); [ $i -gt 25 ] && break; done
     s=$(vctl windows | grep '"Add a Music Server"' | head -1 | cut -d' ' -f1)
     vctl act "$s" "$(node "$s" 'field "Server"')" set "127.0.0.1:$port" >/dev/null
-    vctl act "$s" "$(node "$s" 'field "User name"')" set dave >/dev/null
+    vctl act "$s" "$(node "$s" 'field "User name"')" set sam >/dev/null
     vctl focus "$s" >/dev/null; vctl act "$s" "$(node "$s" 'field "Password"')" focus >/dev/null; sleep 0.3
     vctl type sesame >/dev/null; sleep 0.3
     press "$s" 'button "Sign in"'

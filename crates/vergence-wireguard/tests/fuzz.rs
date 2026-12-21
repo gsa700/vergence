@@ -19,7 +19,7 @@ const PUBLIC2: &str = "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 
 fn sample() -> String {
     format!(
-        "# A provider's file\n[Interface]\nPrivateKey = {PRIVATE}\nAddress = 10.6.210.2/24, fd00:6:210::2/64\nDNS = 10.0.1.1\nMTU = 1420\nListenPort = 51820\n\n[Peer]\nPublicKey = {PUBLIC}\nPresharedKey = {SHARED}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = vpn.example.net:51820\nPersistentKeepalive = 25\n\n[Peer]\nPublicKey = {PUBLIC2}\nAllowedIPs = 10.0.1.7/24\nEndpoint = [2001:db8::1]:443\n"
+        "# A provider's file\n[Interface]\nPrivateKey = {PRIVATE}\nAddress = 10.45.0.2/24, fd00:45::2/64\nDNS = 10.44.0.1\nMTU = 1420\nListenPort = 51820\n\n[Peer]\nPublicKey = {PUBLIC}\nPresharedKey = {SHARED}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = vpn.example.net:51820\nPersistentKeepalive = 25\n\n[Peer]\nPublicKey = {PUBLIC2}\nAllowedIPs = 10.44.0.7/24\nEndpoint = [2001:db8::1]:443\n"
     )
 }
 

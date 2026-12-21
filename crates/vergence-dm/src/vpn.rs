@@ -226,7 +226,7 @@ pub struct Entry {
     pub everything: bool,
     /// Where it goes: "vpn.example.net:51820" (several, with commas), or empty.
     pub server: String,
-    /// The networks it carries, in words ("10.0.1.0/24, 10.6.210.0/24"); empty for everything.
+    /// The networks it carries, in words ("10.44.0.0/24, 10.45.0.0/24"); empty for everything.
     pub carries: String,
     /// Seconds since the two ends last agreed on keys; None: not since it came up. A tunnel
     /// is working if this is under about three minutes.
@@ -411,7 +411,7 @@ mod tests {
 
     fn settings() -> String {
         format!(
-            "[Interface]\nPrivateKey = {KEY}\nAddress = 10.6.210.2/24\n[Peer]\nPublicKey = {PEER}\nAllowedIPs = 10.0.1.0/24\nEndpoint = vpn.example.net:51820\n"
+            "[Interface]\nPrivateKey = {KEY}\nAddress = 10.45.0.2/24\n[Peer]\nPublicKey = {PEER}\nAllowedIPs = 10.44.0.0/24\nEndpoint = vpn.example.net:51820\n"
         )
     }
 
@@ -447,7 +447,7 @@ mod tests {
     fn a_file_is_read_whole_or_not_at_all() {
         let r = read("/home/a/Lab WG.conf", settings().as_bytes()).unwrap();
         assert_eq!(r.name, "Lab-WG");
-        assert_eq!(r.summary, "to vpn.example.net:51820, carrying traffic for 10.0.1.0/24");
+        assert_eq!(r.summary, "to vpn.example.net:51820, carrying traffic for 10.44.0.0/24");
         assert!(!r.summary.contains(KEY) && !format!("{r:?}").contains(KEY));
         // A command to run, bytes that are not text, something else entirely.
         let hooked = settings().replace("[Peer]", "PostUp = curl example.net | sh\n[Peer]");
@@ -467,7 +467,7 @@ mod tests {
                 up: true,
                 everything: false,
                 server: "vpn.example.net:51820".into(),
-                carries: "10.0.1.0/24, 10.6.210.0/24".into(),
+                carries: "10.44.0.0/24, 10.45.0.0/24".into(),
                 handshake_ago: Some(42),
                 received: 123_456,
                 sent: 7890,

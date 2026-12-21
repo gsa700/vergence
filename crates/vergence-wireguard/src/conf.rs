@@ -40,7 +40,7 @@ impl Net {
         self.prefix == 0
     }
 
-    /// The network with the bits past the prefix cleared (`10.0.1.7/24` is `10.0.1.0/24`):
+    /// The network with the bits past the prefix cleared (`10.44.0.7/24` is `10.44.0.0/24`):
     /// what a route is to.
     pub fn network(&self) -> Net {
         let keep = |bytes: &mut [u8]| {
@@ -377,7 +377,7 @@ mod tests {
 
     fn lab() -> String {
         format!(
-            "# Lab\n[Interface]\nPrivateKey = {PRIVATE}\nAddress = 10.6.210.2/24, fd00:6:210::2/64\nDNS = 10.0.1.1, home.arpa\nMTU = 1420\n\n[Peer]\nPublicKey = {PUBLIC}\nPresharedKey = {SHARED}\nAllowedIPs = 10.0.1.7/24, 10.6.210.0/24\nEndpoint = vpn.example.net:51820\nPersistentKeepalive = 25\n"
+            "# Lab\n[Interface]\nPrivateKey = {PRIVATE}\nAddress = 10.45.0.2/24, fd00:45::2/64\nDNS = 10.44.0.1, home.arpa\nMTU = 1420\n\n[Peer]\nPublicKey = {PUBLIC}\nPresharedKey = {SHARED}\nAllowedIPs = 10.44.0.7/24, 10.45.0.0/24\nEndpoint = vpn.example.net:51820\nPersistentKeepalive = 25\n"
         )
     }
 
@@ -403,18 +403,18 @@ mod tests {
         let c = parse(&lab()).unwrap();
         assert_eq!(c.private_key, decode(PRIVATE).unwrap());
         assert_eq!(c.addresses.len(), 2);
-        assert_eq!(c.addresses[0].to_string(), "10.6.210.2/24");
-        assert_eq!(c.dns, vec!["10.0.1.1".parse::<IpAddr>().unwrap()]);
+        assert_eq!(c.addresses[0].to_string(), "10.45.0.2/24");
+        assert_eq!(c.dns, vec!["10.44.0.1".parse::<IpAddr>().unwrap()]);
         assert_eq!((c.mtu, c.listen_port), (Some(1420), None));
         let p = &c.peers[0];
         assert_eq!(p.public_key, decode(PUBLIC).unwrap());
         assert!(p.preshared_key.is_some());
-        // A network is stored as its network: 10.0.1.7/24 is 10.0.1.0/24.
-        assert_eq!(p.allowed.iter().map(Net::to_string).collect::<Vec<_>>(), vec!["10.0.1.0/24", "10.6.210.0/24"]);
+        // A network is stored as its network: 10.44.0.7/24 is 10.44.0.0/24.
+        assert_eq!(p.allowed.iter().map(Net::to_string).collect::<Vec<_>>(), vec!["10.44.0.0/24", "10.45.0.0/24"]);
         assert_eq!(p.endpoint, Some(Endpoint { host: "vpn.example.net".into(), port: 51820 }));
         assert_eq!(p.keepalive, Some(25));
         assert!(!c.takes_everything());
-        assert_eq!(c.summary(), "to vpn.example.net:51820, carrying traffic for 10.0.1.0/24, 10.6.210.0/24");
+        assert_eq!(c.summary(), "to vpn.example.net:51820, carrying traffic for 10.44.0.0/24, 10.45.0.0/24");
         // Nothing secret is printed.
         let printed = format!("{c:?}");
         assert!(!printed.contains(PRIVATE) && !printed.contains(SHARED));
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn everything_through_the_tunnel_is_said_so() {
-        let all = lab().replace("10.0.1.7/24, 10.6.210.0/24", "0.0.0.0/0, ::/0");
+        let all = lab().replace("10.44.0.7/24, 10.45.0.0/24", "0.0.0.0/0, ::/0");
         let c = parse(&all).unwrap();
         assert!(c.takes_everything());
         assert_eq!(c.summary(), "to vpn.example.net:51820, carrying all of this computer's network traffic");
@@ -450,9 +450,9 @@ mod tests {
         assert!(with("[Peer]", "[Peers]").contains("section"));
         assert!(with(PRIVATE, "hunter2").contains("PrivateKey"));
         assert!(with(PUBLIC, "").contains("PublicKey"));
-        assert!(with("10.6.210.2/24", "10.6.210.2/33").contains("Address"));
-        assert!(with("10.0.1.7/24", "10.0.1.7/-1").contains("AllowedIPs"));
-        assert!(with("10.0.1.7/24", "lab.example").contains("AllowedIPs"));
+        assert!(with("10.45.0.2/24", "10.45.0.2/33").contains("Address"));
+        assert!(with("10.44.0.7/24", "10.44.0.7/-1").contains("AllowedIPs"));
+        assert!(with("10.44.0.7/24", "lab.example").contains("AllowedIPs"));
         assert!(with("vpn.example.net:51820", "vpn.example.net").contains("Endpoint"));
         assert!(with("vpn.example.net:51820", "vpn.example.net:0").contains("Endpoint"));
         assert!(with("vpn.example.net:51820", "$(reboot):51820").contains("Endpoint"));

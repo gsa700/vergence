@@ -32,7 +32,7 @@ pub struct Source {
 /// EasyPrivacy, uBlock's filters, privacy, badware, quick-fix and unbreak
 /// lists, Peter Lowe's server list and the malicious URL list), then the
 /// person's own (`own`: name and address). With them all WebKit compiles
-/// about 262,000 rules in two filters, about 9 s on techbench, off the main
+/// about 262,000 rules in two filters, about 9 s on a desktop machine, off the main
 /// loop and only when a list changed; the filters in use stay until then.
 /// `VERGENCE_PROTECTION_LISTS` names others in place of the four (`name=address`
 /// each, `;` between), for tests with lists of their own.
