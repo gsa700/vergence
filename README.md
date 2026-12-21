@@ -1,6 +1,6 @@
 # Vergence
 
-![Vergence out of the box: the Dusk wallpaper and each app in its own style (App default): Settings on Appearance, FileView on Pictures, Terminal, and Reader on the story of the first 17 days, with the frosted dock below](docs/screenshots/desktop.jpg)
+![A desktop in use, planning a trip: Navigate on NOAA's aurora forecast, Edit with the trip's notes in Markdown, and FileView on Pictures, over a photo wallpaper, with the dock and its orb below](docs/screenshots/desktop.jpg)
 
 Vergence is the movement of both eyes converging on one point so that you see
 one clear image. This project does the same for a desktop: every monitor and
@@ -49,17 +49,17 @@ STATUS.md says what is built and what comes next.
 
 <table>
 <tr>
-<td><a href="docs/screenshots/overview.jpg"><img src="docs/screenshots/overview.jpg" alt="The overview, Super+Tab: every window at a glance, with a field to find one by typing"></a><br>The overview (Super+Tab): every window at a glance.</td>
-<td><a href="docs/screenshots/dark-tint.jpg"><img src="docs/screenshots/dark-tint.jpg" alt="Settings and FileView in dark style over the Tide wallpaper, taking on its teal"></a><br>Dark style: windows take on the wallpaper's color.</td>
+<td><a href="docs/screenshots/overview.jpg"><img src="docs/screenshots/overview.jpg" alt="The overview, Super+Tab: Edit, FileView, Navigate, Calculator, Terminal and Reader at a glance, with a field to find a window by typing"></a><br>The overview (Super+Tab): every window at a glance.</td>
+<td><a href="docs/screenshots/dark-tint.jpg"><img src="docs/screenshots/dark-tint.jpg" alt="Dark style in the evening: Navigate showing the Rust book in its own dark theme, System Monitor on the processors, and Terminal after a release build"></a><br>Dark style: pages that have a dark look show it.</td>
 </tr>
 <tr>
-<td><a href="docs/screenshots/reader.jpg"><img src="docs/screenshots/reader.jpg" alt="Reader showing a whole page of a PDF about how Vergence was made, with a chart of commits per day"></a><br>Reader, on its own PDF engine: the story of Vergence's first 17 days.</td>
-<td><a href="docs/screenshots/edit-terminal.jpg"><img src="docs/screenshots/edit-terminal.jpg" alt="Edit with the workspace's Cargo.toml beside Terminal building Vergence"></a><br>Edit beside Terminal, building Vergence itself.</td>
+<td><a href="docs/screenshots/reader.jpg"><img src="docs/screenshots/reader.jpg" alt="Reader on a photography club's field card about photographing the aurora, beside Edit with trip notes"></a><br>Reader, on its own PDF engine, beside Edit.</td>
+<td><a href="docs/screenshots/edit-terminal.jpg"><img src="docs/screenshots/edit-terminal.jpg" alt="A small Rust project: Edit with syntax colors on its source, Navigate on the standard library's documentation, and Terminal with its tests passing"></a><br>Edit, Navigate and Terminal on a small Rust project.</td>
 </tr>
 </table>
 
-All made by `tools/lab/showcase.sh` in fresh sessions with the shipped
-defaults.
+Each staged in a fresh session with the shipped defaults: a made-up
+person's files and public web pages, nobody's own.
 
 ## Try it
 
