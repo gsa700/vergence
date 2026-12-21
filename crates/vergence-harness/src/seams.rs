@@ -2,7 +2,11 @@
 // testpattern example) shown whole, on the pixels it should be? Testing
 // method, layer 2, for tools/display-check.sh.
 //
-//     vergence-harness seams <shot.png> --scale S --window X Y W H [--bar H]
+//     vergence-harness seams <shot.png> --scale S --window X Y W H [--bar H] [--part]
+//
+// --part: the window is only partly on this screen (across two); what of
+// it falls outside the shot is left out, and an edge wholly outside is
+// skipped, said so.
 //
 // X Y W H are the window's body in points from the screen's corner (as
 // `vctl windows` gives them, less the screen's place), S the screen's
@@ -114,8 +118,14 @@ fn along(shot: &Shot, points: impl Iterator<Item = (i32, i32)>, want: Rgb) -> (u
     (good, all, first_bad)
 }
 
+/// The points that fall on the shot (--part: a window across two screens).
+fn on_shot(shot: &Shot, points: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+    points.into_iter().filter(|(x, y)| shot.at(*x, *y).is_some()).collect()
+}
+
 pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
-    let usage = || "seams <shot.png> --scale S --window X Y W H [--bar H]".to_string();
+    let usage = || "seams <shot.png> --scale S --window X Y W H [--bar H] [--part]".to_string();
+    let part = args.iter().any(|a| a == "--part");
     let path = args.first().ok_or_else(usage)?;
     let num = |name: &str, k: usize| -> Option<f64> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1 + k)).and_then(|v| v.parse().ok())
@@ -143,6 +153,11 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
         println!("scale {scale:.4} is off the grid: edge lines not counted");
     }
     let line = |c: &mut Checks, name: &str, points: Vec<(i32, i32)>, want: Rgb| {
+        let points = if part { on_shot(&shot, points) } else { points };
+        if points.is_empty() {
+            println!("skip {name}: off this screen");
+            return;
+        }
         let (good, all, bad) = along(&shot, points.into_iter(), want);
         let note = bad.map_or(String::new(), |(x, y, c)| format!("; first wrong at {x},{y}: {c:?}"));
         c.on_grid(good == all, &format!("{name}: {good}/{all}{note}"));
@@ -239,5 +254,16 @@ mod tests {
         assert_eq!(along(&whole, (12..48).map(|x| (x, b - 1)), BOTTOM).0, 36);
         let cropped = pattern(1);
         assert_eq!(along(&cropped, (12..48).map(|x| (x, b - 1)), BOTTOM).0, 0);
+    }
+
+    #[test]
+    fn a_window_partly_on_the_screen_keeps_what_is_on_it() {
+        // A pattern from x -40 to 30: its left line wholly off the shot, its
+        // top line half on it.
+        let shot = picture(80, 80, |_, _| BODY);
+        assert!(on_shot(&shot, (22..58).map(|y| (-40, y)).collect()).is_empty());
+        let top = on_shot(&shot, (-32..22).map(|x| (x, 20)).collect());
+        assert_eq!(top.len(), 22);
+        assert_eq!(top.first(), Some(&(0, 20)));
     }
 }
