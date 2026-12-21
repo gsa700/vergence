@@ -566,6 +566,10 @@ impl Recording {
             self.frames = Some(Frames::map(self.size.0, self.size.1)?);
         }
         let Some(frames) = self.frames.as_ref() else { return Err("no pictures".into()) };
+        // The shared pictures are SLOTS long, fewer than a ring may have.
+        if slot >= proto::SLOTS {
+            return Err(format!("no shared slot {slot}"));
+        }
         if !push(self.more, self.src, frames.slot(slot), frames.slot_len, ns, Some(slot)) {
             return Err("the encoder took no more pictures".into());
         }

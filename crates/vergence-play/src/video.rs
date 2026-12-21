@@ -132,6 +132,19 @@ fn subtitles_beside(path: &Path) -> Option<std::fs::File> {
     })
 }
 
+/// The environment the playing helper is given: where things are (paths,
+/// the user, the language), the Vergence bus it joins the window by, and
+/// what GStreamer, the sound server and the graphics drivers are told
+/// through it. Not the session's D-Bus, ssh or gpg agents, display
+/// servers or anything else.
+fn helper_keeps(key: &std::ffi::OsStr) -> bool {
+    let Some(k) = key.to_str() else { return false };
+    matches!(k, "PATH" | "HOME" | "USER" | "LOGNAME" | "LANG" | "LANGUAGE" | "TZ" | "LD_LIBRARY_PATH" | "LD_PRELOAD")
+        || ["LC_", "XDG_", "VERGENCE_", "GST_", "PIPEWIRE_", "PULSE_", "LIBVA_", "MESA_", "VDPAU_", "FONTCONFIG_"]
+            .iter()
+            .any(|p| k.starts_with(p))
+}
+
 impl Video {
     /// Opens `path` and starts a helper playing it, paused at its start;
     /// `wake` is called (from another thread) whenever the state changed.
@@ -148,6 +161,9 @@ impl Video {
         let (fd, sub) = (file.as_raw_fd(), subtitles.as_ref().map(|f| f.as_raw_fd()));
         let mut command = Command::new(program);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        // Only what playing needs of the environment: a decoder gone wrong
+        // finds no session bus, agent or other socket named there.
+        command.env_clear().envs(std::env::vars_os().filter(|(k, _)| helper_keeps(k)));
         if sub.is_some() {
             command.arg("--subtitles");
         }
@@ -212,5 +228,21 @@ impl Video {
     /// The helper's process id (tests stop only what they started).
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+}
+
+#[cfg(test)]
+mod helper_env_tests {
+    use super::helper_keeps;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_helper_gets_what_playing_needs_and_no_agents() {
+        for k in ["XDG_RUNTIME_DIR", "VERGENCE_BUS", "GST_DEBUG", "PIPEWIRE_RUNTIME_DIR", "LANG", "HOME"] {
+            assert!(helper_keeps(OsStr::new(k)), "{k}");
+        }
+        for k in ["DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "DISPLAY", "WAYLAND_DISPLAY"] {
+            assert!(!helper_keeps(OsStr::new(k)), "{k}");
+        }
     }
 }

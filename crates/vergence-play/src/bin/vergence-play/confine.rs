@@ -6,7 +6,7 @@
 //!
 //! - **The person's files** (Linux: Landlock, the kernel's own, by three
 //!   system calls): the helper may read the system (/usr, /etc and the
-//!   like), use devices and its runtime directory, and write GStreamer's
+//!   like), use devices, read its runtime directory, and write GStreamer's
 //!   registry cache; nothing else under the home, /tmp, or any mounted
 //!   drive can be opened. The file it plays was opened by the program and
 //!   handed over as a descriptor, so it needs no path. [`files`], once
@@ -15,7 +15,9 @@
 //!   enters it and those started after, so it refuses if there are more.
 //! - **The network and other programs** (Linux: a seccomp filter): no
 //!   internet, netlink or packet socket, no program started, no other
-//!   process traced. [`calls`], once GStreamer has started (it may run its
+//!   process traced, no io_uring (its sockets never pass socket()), no other
+//!   process's memory or descriptors, no BPF, userfaultfd or performance
+//!   counters. [`calls`], once GStreamer has started (it may run its
 //!   plugin scanner while starting), set on every thread.
 //!
 //! A kernel without Landlock (before 5.13, or with it turned off) still
@@ -83,7 +85,7 @@ mod linux {
     }
 
     /// What the helper may do, and where: read and run the system; use
-    /// devices; read, write and make files in its runtime directory and
+    /// devices; read its runtime directory; read, write and make files in
     /// GStreamer's own cache; read the person's fonts (subtitles), sound
     /// settings and own plugins.
     fn rules(home: Option<PathBuf>, runtime: Option<PathBuf>, cache: Option<PathBuf>) -> Vec<(PathBuf, u64)> {
@@ -100,8 +102,11 @@ mod linux {
         }
         out.push(("/dev".into(), read | WRITE_FILE));
         out.push(("/dev/shm".into(), write));
+        // The runtime directory read only: its sockets (the sound server's,
+        // the bus) are reached by connecting, which needs no right here, and
+        // nothing in it is the helper's to change or remove.
         if let Some(r) = runtime {
-            out.push((r, write));
+            out.push((r, read));
         }
         let cache = cache.or_else(|| home.as_ref().map(|h| h.join(".cache")));
         if let Some(c) = &cache {
@@ -253,6 +258,11 @@ mod linux {
         pub const EXECVEAT: u32 = 322;
         pub const PTRACE: u32 = 101;
         pub const SECCOMP: i64 = 317;
+        /// Calls a decoder gone wrong would use to reach past the filter or
+        /// into other processes: io_uring (its own sockets, never through
+        /// socket()), other processes' memory and descriptors, BPF programs,
+        /// userfaultfd, performance counters.
+        pub const REFUSED: [u32; 9] = [425, 426, 427, 310, 311, 438, 321, 323, 298];
     }
     #[cfg(target_arch = "aarch64")]
     mod nr {
@@ -262,6 +272,10 @@ mod linux {
         pub const EXECVEAT: u32 = 281;
         pub const PTRACE: u32 = 117;
         pub const SECCOMP: i64 = 277;
+        /// As on x86-64, by the generic numbers: io_uring_setup, _enter,
+        /// _register; process_vm_readv, _writev; pidfd_getfd; bpf;
+        /// userfaultfd; perf_event_open.
+        pub const REFUSED: [u32; 9] = [425, 426, 427, 270, 271, 438, 280, 282, 241];
     }
 
     /// The socket families refused: IPv4, IPv6, netlink, packet.
@@ -280,7 +294,7 @@ mod linux {
             f(JGE, 0, 1, 0x4000_0000),
             f(RET, 0, 0, REFUSE),
         ];
-        for call in [nr::EXECVE, nr::EXECVEAT, nr::PTRACE] {
+        for call in [nr::EXECVE, nr::EXECVEAT, nr::PTRACE].into_iter().chain(nr::REFUSED) {
             p.push(f(JEQ, 0, 1, call));
             p.push(f(RET, 0, 0, REFUSE));
         }
@@ -336,7 +350,9 @@ mod linux {
             assert!(cache & WRITE_FILE != 0 && cache & MAKE_REG != 0);
             assert_eq!(of("/usr").map(|r| r & WRITE_FILE), Some(0), "the system is read, never written");
             assert!(of("/usr").is_some_and(|r| r & EXECUTE != 0), "plugins are loaded from it");
-            assert!(of("/run/user/1000").is_some_and(|r| r & WRITE_FILE != 0));
+            // The runtime directory is read (its sockets are connected to), never changed.
+            let run = of("/run/user/1000").expect("the runtime directory");
+            assert!(run & READ_FILE != 0 && run & (WRITE_FILE | MAKE_REG | REMOVE_FILE | TRUNCATE) == 0);
             // Every rule under the home is one of the few named, none writable but the cache.
             for (p, r) in all.iter().filter(|(p, _)| p.starts_with("/home/a")) {
                 let cache = p.ends_with(".cache/gstreamer-1.0");
@@ -358,7 +374,10 @@ mod linux {
                 }
             }
             assert_eq!(p.last().map(|f| (f.code, f.k)), Some((RET, ALLOW)));
-            assert_eq!(p.iter().filter(|f| f.code == RET && f.k == REFUSE).count(), 1 + 3 + FAMILIES.len());
+            assert_eq!(
+                p.iter().filter(|f| f.code == RET && f.k == REFUSE).count(),
+                1 + 3 + nr::REFUSED.len() + FAMILIES.len()
+            );
         }
     }
 }

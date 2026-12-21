@@ -342,6 +342,11 @@ enum Relayed {
 
 pub struct Backend {
     renderer: GlesRenderer,
+    /// The renderer a GPU reset replaced (renew_renderer), kept until the
+    /// next reset: a recording's readbacks already handed to its worker
+    /// thread map that renderer's memory, which dropping it would unmap
+    /// under them.
+    retired: Option<GlesRenderer>,
     /// The primary GPU's buffers, for the frames of screens on other GPUs
     /// (None headless: no monitors, so no relays).
     gbm: Option<GbmDevice<DrmDeviceFd>>,
@@ -578,6 +583,7 @@ pub fn run(event_loop: &mut EventLoop<Server>, state: &mut Server) -> Result<(),
         sleeping,
         probed,
         remotes: Vec::new(),
+        retired: None,
         refused: 0,
     });
     state.session = Some(session.clone());
@@ -1501,7 +1507,14 @@ fn renew_renderer(b: &mut Backend) {
     };
     match unsafe { GlesRenderer::new(context) } {
         Ok(r) => {
-            b.renderer = r;
+            // A recording's readbacks not taken yet are the old renderer's:
+            // let go of them while it still lives (the next ones are read
+            // whole by the new one), and keep the old one for what the
+            // worker may still be reading.
+            for v in &mut b.remotes {
+                v.reads.clear();
+            }
+            b.retired = Some(std::mem::replace(&mut b.renderer, r));
             // Remote views make their texture again at their next frame.
             for r in &mut b.remotes {
                 (r.tex, r.damage) = (None, None);
@@ -1965,6 +1978,7 @@ pub fn run_headless(
         sleeping: Vec::new(),
         probed,
         remotes: Vec::new(),
+        retired: None,
         refused: 0,
     });
     state.session = None;
@@ -3152,7 +3166,8 @@ pub struct RecordRead {
 
 // SAFETY: the bytes are the mapping's, which this value owns and nothing
 // unmaps while it lives (the renderer unmaps a mapping only once it is
-// dropped); they are only read.
+// dropped, and a renderer a GPU reset replaced is kept, Backend::retired,
+// until the next reset); they are only read.
 unsafe impl Send for RecordRead {}
 
 impl RecordRead {
