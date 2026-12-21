@@ -73,6 +73,8 @@ The release where the desktop gets its finish: a dock with an apps button that s
 - **Fuzzing**: every parser of untrusted input (sound files and their tags, AAC, pictures, archives, WireGuard files) and both sides of the remote protocol.
 - The media and unpack helpers load what they need before they are confined. [pre22]
 - Each app is checked against the written app spec (app-check), in parallel, as the display suite now runs too.
+- **The playing and recording helpers are shut in tighter**: io_uring, other processes' memory and descriptors, BPF and the like refused; the session's runtime folder read only; the playing helper started with only what playing needs of the environment, and taken on the bus only to join and draw its window, so a decoder taken over by a crafted file cannot open links or start programs. [rc3]
+- A recording through a graphics reset, Wayland turned on mid-session, and a sound server restarted after a crash no longer risk reading freed memory or signaling the wrong program. [rc3]
 
 ### Documents
 
