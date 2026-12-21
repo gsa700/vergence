@@ -126,13 +126,9 @@ fn mixed(c: Rgb, want: Rgb) -> bool {
         })
 }
 
-/// Of the pixels along a line, how many are `want`, and the first that is not.
-fn along(shot: &Shot, points: impl Iterator<Item = (i32, i32)>, want: Rgb) -> (usize, usize, Option<(i32, i32, Rgb)>) {
-    along_as(shot, points, want, false)
-}
-
-/// As `along`, a line shrunk to part of a pixel counted with `blend`.
-fn along_as(
+/// Of the pixels along a line, how many are `want` (or, with `blend`, its
+/// color mixed with the body's), and the first that is not.
+fn along(
     shot: &Shot,
     points: impl Iterator<Item = (i32, i32)>,
     want: Rgb,
@@ -195,7 +191,7 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
             println!("skip {name}: off this screen");
             return;
         }
-        let (good, all, bad) = along_as(&shot, points.into_iter(), want, blend);
+        let (good, all, bad) = along(&shot, points.into_iter(), want, blend);
         let note = bad.map_or(String::new(), |(x, y, c)| format!("; first wrong at {x},{y}: {c:?}"));
         c.on_grid(good == all, &format!("{name}: {good}/{all}{note}"));
     };
@@ -288,9 +284,9 @@ mod tests {
             })
         };
         let whole = pattern(0);
-        assert_eq!(along(&whole, (12..48).map(|x| (x, b - 1)), BOTTOM).0, 36);
+        assert_eq!(along(&whole, (12..48).map(|x| (x, b - 1)), BOTTOM, false).0, 36);
         let cropped = pattern(1);
-        assert_eq!(along(&cropped, (12..48).map(|x| (x, b - 1)), BOTTOM).0, 0);
+        assert_eq!(along(&cropped, (12..48).map(|x| (x, b - 1)), BOTTOM, false).0, 0);
     }
 
     #[test]
