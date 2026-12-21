@@ -15,7 +15,10 @@ use vergence_wireguard::conf::{self, ADDRESSES_MOST, ALLOWED_MOST, FILE_MOST, PE
 const PRIVATE: &str = "YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
 const PUBLIC: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
 const SHARED: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
-const PUBLIC2: &str = "BAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+// Unlike the secret keys in every place: one byte from SHARED (as it was),
+// a mutation spelled the preshared key as peer 2's public key, which is
+// printed, and the check below took it for a leak.
+const PUBLIC2: &str = "QENGSUxPUlVYW15hZGdqbXBzdnl8f4KFiIuOkZSXmp0=";
 
 fn sample() -> String {
     format!(
@@ -74,6 +77,14 @@ fn has_command(text: &str) -> bool {
     })
 }
 
+/// Whether `text` gives `key` as a PublicKey, read as parse reads keys.
+fn declared_public(text: &str, key: &str) -> bool {
+    text.lines().any(|raw| {
+        let line = raw.split('#').next().unwrap_or_default().trim();
+        line.split_once('=').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("publickey") && v.trim() == key)
+    })
+}
+
 fn check(text: &str, i: usize) {
     match conf::parse(text) {
         Ok(c) => {
@@ -91,9 +102,15 @@ fn check(text: &str, i: usize) {
                     assert!(!e.host.is_empty() && e.port > 0, "iteration {i}: {e:?}");
                 }
             }
-            // What was taken says itself without its keys.
+            // What was taken says itself without its secret keys. A file that
+            // gives one of them as a peer's public key (printed, as public
+            // keys are) has made that text public itself.
             let said = format!("{c:?}") + &c.summary();
-            assert!(!said.contains(PRIVATE) && !said.contains(SHARED), "iteration {i}: a key printed");
+            for secret in [PRIVATE, SHARED] {
+                if !declared_public(text, secret) {
+                    assert!(!said.contains(secret), "iteration {i}: a key printed");
+                }
+            }
         }
         Err(why) => assert!(!why.is_empty(), "iteration {i}: refused without a word"),
     }
@@ -113,6 +130,16 @@ fn damaged_files_are_read_strictly_or_refused() {
         trying("wireguard-file", text.as_bytes());
         check(&text, i);
     }
+}
+
+/// The long run's find (try 604,554 of 2,000,000, 2026-12-20): peer 2's
+/// public key damaged into the preshared key's text. Taken, and printed as
+/// the public key it is given as: not a key leaked.
+#[test]
+fn a_public_key_spelling_the_preshared_one_is_no_leak() {
+    let text = include_str!("data/public-key-equal-to-preshared.conf");
+    assert!(declared_public(text, SHARED));
+    check(text, 0);
 }
 
 #[test]
