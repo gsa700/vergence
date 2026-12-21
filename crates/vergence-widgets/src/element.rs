@@ -113,6 +113,10 @@ pub(crate) const MONO: Weight = 0x8000;
 /// Set in a weight: its text is italic (a [rich] text's span).
 pub(crate) const ITALIC: Weight = 0x4000;
 
+/// Set in a label's weight: its digits are the font's tabular figures
+/// ([`Element::figures`]).
+pub(crate) const FIGURES: Weight = 0x2000;
+
 /// A run of [rich] text and how it looks: the words of a paragraph in one
 /// style (bold, italic, code, a link's).
 #[derive(Debug, Clone, PartialEq)]
@@ -738,8 +742,8 @@ impl<M> Element<M> {
 
     pub fn weight(mut self, weight: Weight) -> Self {
         if let Some(l) = self.label_mut() {
-            // Monospace stays monospace whatever its weight.
-            l.weight = (l.weight & MONO) | (weight & !MONO);
+            // Monospace stays monospace, and figures tabular, whatever its weight.
+            l.weight = (l.weight & (MONO | FIGURES)) | (weight & !(MONO | FIGURES));
         }
         self
     }
@@ -781,6 +785,17 @@ impl<M> Element<M> {
     pub fn mono(mut self) -> Self {
         if let Some(l) = self.label_mut() {
             l.weight |= MONO;
+        }
+        self
+    }
+
+    /// A label whose digits are all one width (the font's tabular figures),
+    /// for numbers read one under another or that change in place: a column
+    /// of track times lines up, a counting clock keeps still. The rest of the
+    /// text as any label's.
+    pub fn figures(mut self) -> Self {
+        if let Some(l) = self.label_mut() {
+            l.weight |= FIGURES;
         }
         self
     }

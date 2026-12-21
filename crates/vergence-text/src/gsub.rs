@@ -5,6 +5,9 @@
 //! any other the font lists: what emoji fonts use. Text is not shaped with it (whitepaper §10,
 //! question 8); a terminal asks for one cluster's glyph.
 //!
+//! Single substitutions (lookup type 1) are read for one feature at a time: `tnum`, the
+//! tabular figures, every digit as wide as the others, so numbers in a column line up.
+//!
 //! **A font file is untrusted input**, as in kern.rs: every offset and count is checked against
 //! the bytes there, counts are bounded, and nothing here can panic.
 
@@ -76,12 +79,50 @@ impl Ligatures {
     }
 }
 
+/// A feature's single substitutions: one glyph for another (lookup type 1), the subtables'
+/// offsets in lookup order.
+pub struct Singles {
+    gsub: Vec<u8>,
+    subtables: Vec<usize>,
+}
+
+impl Singles {
+    /// The single substitutions of `feature` in face `index`; None if it has none.
+    pub fn read(file: &[u8], index: u32, feature: &[u8; 4]) -> Option<Singles> {
+        let gsub = table(file, index, b"GSUB")?;
+        let subtables: Vec<usize> = lookups_of(gsub, &[feature], 1)?.into_iter().flatten().collect();
+        (!subtables.is_empty()).then(|| Singles { gsub: gsub.to_vec(), subtables })
+    }
+
+    /// The glyph that takes `glyph`'s place, if a subtable has one.
+    pub fn get(&self, glyph: u16) -> Option<u16> {
+        let g = &self.gsub;
+        self.subtables.iter().find_map(|&st| {
+            let index = covered(g, st + u16_at(g, st + 2)? as usize, glyph)?;
+            match u16_at(g, st)? {
+                // A difference added to the glyph's number, modulo 65536.
+                1 => Some(glyph.wrapping_add(u16_at(g, st + 4)?)),
+                // A list of substitutes in the coverage's order.
+                2 if index < u16_at(g, st + 4)? as usize => u16_at(g, st + 6 + 2 * index),
+                _ => None,
+            }
+        })
+    }
+}
+
 /// The ligature subtables of the features' lookups.
 fn ligature_lookups(g: &[u8]) -> Option<Vec<Vec<usize>>> {
+    lookups_of(g, &FEATURES, 4)
+}
+
+/// The subtables of lookup type `kind` (1 single, 4 ligature) that the `wanted_features` use,
+/// per lookup, in lookup order.
+fn lookups_of(g: &[u8], wanted_features: &[&[u8; 4]], kind_wanted: u16) -> Option<Vec<Vec<usize>>> {
     let (scripts, features, lookups) = (u16_at(g, 4)? as usize, u16_at(g, 6)? as usize, u16_at(g, 8)? as usize);
     let feature_count = (u16_at(g, features)? as usize).min(4096);
     let wanted = |i: usize| {
-        g.get(features + 2 + 6 * i..features + 6 + 6 * i).is_some_and(|t| FEATURES.iter().any(|f| f.as_slice() == t))
+        g.get(features + 2 + 6 * i..features + 6 + 6 * i)
+            .is_some_and(|t| wanted_features.iter().any(|f| f.as_slice() == t))
     };
     // The features any script's default language system uses.
     let mut chosen: Vec<usize> = Vec::new();
@@ -126,12 +167,16 @@ fn ligature_lookups(g: &[u8]) -> Option<Vec<Vec<usize>>> {
             }
             let st = lookup + u16_at(g, lookup + 6 + 2 * k)? as usize;
             let st = match kind {
-                4 => st,
+                k if k == kind_wanted => st,
                 // An extension lookup: format 1, the real type, a 32-bit offset.
-                7 if u16_at(g, st) == Some(1) && u16_at(g, st + 2) == Some(4) => st + u32_at(g, st + 4)? as usize,
+                7 if u16_at(g, st) == Some(1) && u16_at(g, st + 2) == Some(kind_wanted) => {
+                    st + u32_at(g, st + 4)? as usize
+                }
                 _ => continue,
             };
-            if u16_at(g, st) == Some(1) {
+            // Ligatures have one format; single substitutions two.
+            let format = u16_at(g, st);
+            if format == Some(1) || (kind_wanted == 1 && format == Some(2)) {
                 subtables.push(st);
                 total += 1;
             }
@@ -229,5 +274,91 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A GSUB whose `tnum` feature has two lookups: single substitution format 1 (glyph 10
+    /// -> 110 by a difference of 100), and an extension lookup leading to format 2 (20 -> 200,
+    /// 21 -> 201).
+    fn singles_gsub() -> Vec<u8> {
+        let mut b = Vec::new();
+        let w = |b: &mut Vec<u8>, values: &[u16]| values.iter().for_each(|v| b.extend_from_slice(&v.to_be_bytes()));
+        // Header, script list and its default language system as in gsub() above.
+        w(&mut b, &[1, 0, 10, 30, 46]);
+        w(&mut b, &[1]);
+        b.extend_from_slice(b"DFLT");
+        w(&mut b, &[8, 4, 0, 0, 0xffff, 1, 0]);
+        // Feature list (30): tnum at +8 (38), lookups 0 and 1.
+        w(&mut b, &[1]);
+        b.extend_from_slice(b"tnum");
+        w(&mut b, &[8, 0, 2, 0, 1]);
+        // Lookup list (46): lookups at 52 and 60; their subtables at 68 and 80.
+        assert_eq!(b.len(), 46);
+        w(&mut b, &[2, 6, 14]);
+        w(&mut b, &[1, 0, 1, 16]);
+        w(&mut b, &[7, 0, 1, 20]);
+        // Format 1 (68): coverage at +6 (glyph 10), difference 100.
+        assert_eq!(b.len(), 68);
+        w(&mut b, &[1, 6, 100, 1, 1, 10]);
+        // Extension (80): format 1, type 1, the subtable at +8 (88): format 2, coverage at
+        // +10 (glyphs 20, 21), substitutes 200, 201.
+        assert_eq!(b.len(), 80);
+        w(&mut b, &[1, 1]);
+        b.extend_from_slice(&8u32.to_be_bytes());
+        w(&mut b, &[2, 10, 2, 200, 201, 1, 2, 20, 21]);
+        b
+    }
+
+    #[test]
+    fn single_substitutions_of_a_feature() {
+        let g = singles_gsub();
+        let s = Singles { subtables: lookups_of(&g, &[b"tnum"], 1).unwrap().into_iter().flatten().collect(), gsub: g };
+        assert_eq!(s.subtables.len(), 2);
+        assert_eq!(s.get(10), Some(110), "format 1: a difference");
+        assert_eq!(s.get(20), Some(200), "format 2, through an extension lookup");
+        assert_eq!(s.get(21), Some(201));
+        assert_eq!(s.get(11), None, "not covered");
+        assert!(lookups_of(&singles_gsub(), &[b"liga"], 1).unwrap().is_empty(), "another feature's lookups");
+        assert!(lookups_of(&singles_gsub(), &[b"tnum"], 4).unwrap().is_empty(), "no ligatures there");
+    }
+
+    /// Damaged single substitutions find nothing, or less, and never panic.
+    #[test]
+    fn damaged_singles_are_harmless() {
+        let good = singles_gsub();
+        let try_all = |g: Vec<u8>| {
+            if let Some(found) = lookups_of(&g, &[b"tnum"], 1) {
+                let s = Singles { subtables: found.into_iter().flatten().collect(), gsub: g };
+                for glyph in [0, 10, 20, 21, 0xffff] {
+                    let _ = s.get(glyph);
+                }
+            }
+        };
+        for cut in 0..good.len() {
+            try_all(good[..cut].to_vec());
+        }
+        for at in 0..good.len() {
+            for v in [0u8, 0x7f, 0xff] {
+                let mut g = good.clone();
+                g[at] = v;
+                try_all(g);
+            }
+        }
+    }
+
+    /// Inter, as shipped: its proportional digits differ in width, its tabular ones do not.
+    #[test]
+    fn inter_has_tabular_figures() {
+        use ab_glyph::Font;
+        let file =
+            std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/fonts/InterVariable.ttf"))
+                .expect("the shipped fonts");
+        let font = ab_glyph::FontRef::try_from_slice(&file).unwrap();
+        let s = Singles::read(&file, 0, b"tnum").expect("Inter's tnum");
+        let digits: Vec<u16> = ('0'..='9').map(|c| font.glyph_id(c).0).collect();
+        let width = |g: u16| font.h_advance_unscaled(ab_glyph::GlyphId(g));
+        let own: Vec<f32> = digits.iter().map(|g| width(*g)).collect();
+        assert!(own.iter().any(|w| *w != own[0]), "proportional digits differ (else this test shows nothing)");
+        let tabular: Vec<f32> = digits.iter().map(|g| width(s.get(*g).unwrap_or(*g))).collect();
+        assert!(tabular.iter().all(|w| *w == tabular[0]), "tabular digits are one width: {tabular:?}");
     }
 }

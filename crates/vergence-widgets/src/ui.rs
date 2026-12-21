@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use vergence_render::text;
+use vergence_render::{text, text_figures};
 use vergence_scene::{Color, Point, Rect, Scene};
 use vergence_text::{FaceId, Fonts};
 use vergence_ui::{Button as MouseButton, Cursor, Input, Modifiers, sym, touch::Phase};
@@ -3312,8 +3312,9 @@ impl<M: Clone> Ui<M> {
                 What::Label { lines, size, weight, color, dim } => {
                     let col = color.unwrap_or(if *dim { theme.dim } else { inherited });
                     if let Some(f) = face(fonts, *weight) {
+                        let put = if *weight & crate::element::FIGURES != 0 { text_figures } else { text };
                         for l in lines {
-                            text(scene, fonts, f, *size, col, Point::new(r.x + l.x, r.y + l.baseline), &l.text);
+                            put(scene, fonts, f, *size, col, Point::new(r.x + l.x, r.y + l.baseline), &l.text);
                         }
                     }
                 }

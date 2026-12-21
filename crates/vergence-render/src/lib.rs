@@ -211,7 +211,32 @@ pub fn text(
     origin: Point,
     text: &str,
 ) -> f32 {
-    let (runs, width) = fonts.layout(face, size, text);
+    let laid = fonts.layout(face, size, text);
+    put(scene, fonts, size, color, origin, laid)
+}
+
+/// As [`text`], the digits in the face's tabular figures (Fonts::layout_figures).
+pub fn text_figures(
+    scene: &mut Scene,
+    fonts: &mut Fonts,
+    face: FaceId,
+    size: f32,
+    color: Color,
+    origin: Point,
+    text: &str,
+) -> f32 {
+    let laid = fonts.layout_figures(face, size, text);
+    put(scene, fonts, size, color, origin, laid)
+}
+
+fn put(
+    scene: &mut Scene,
+    fonts: &mut Fonts,
+    size: f32,
+    color: Color,
+    origin: Point,
+    (runs, width): (Vec<vergence_text::Run>, f32),
+) -> f32 {
     for run in runs {
         let name = fonts.name(run.face);
         let font = scene.font(&name.family, name.weight, name.italic);

@@ -198,7 +198,8 @@ fn line(
                         .color(color(p.text))
                         .elide()
                         .width(Length::FILL),
-                    label(panel::duration(t.millis)).size(12.0).color(color(p.text_dim)),
+                    // Tabular figures: the times line up down the column.
+                    label(panel::duration(t.millis)).figures().size(12.0).color(color(p.text_dim)),
                 ])
                 .align(Align::Center)
                 .width(Length::FILL)
