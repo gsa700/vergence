@@ -4,7 +4,7 @@ pkgname=vergence-disks
 version=0.2.3
 revision=8
 # Built from the same commit as vergence-core, alone.
-_commit=4b24be32d621d706f0808a64d58fc7ad9be26f77
+_commit=b19920498043961a164db42a534dfebfea2519e4
 build_style=cargo
 make_build_args="-p vergence-disks"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=19af7724cf898daef40aa29b976f9263820b5853efd99501f4b81ce41f87ba4e
+checksum=3e7d79a105931918237736fae7ff64103e57d9e8e9ddbbc9d1cfeca4ee906012
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-disks
