@@ -55,6 +55,13 @@ fn budget() -> u64 {
     static B: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *B.get_or_init(|| std::env::var("VERGENCE_SCENES_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(COST_BUDGET))
 }
+/// VERGENCE_SCENES_ALTS=0, for tests: no window drawn again for another
+/// screen's scale, as when its copies were too slow; its own picture is
+/// shown there instead, shrunk or enlarged to its place.
+fn alts_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("VERGENCE_SCENES_ALTS").is_ok_and(|v| v.trim() == "0"))
+}
 /// A draw slower than this is a strike; this many strikes, scenes off.
 const SLOW: Duration = Duration::from_millis(100);
 const STRIKES: u32 = 3;
@@ -401,7 +408,7 @@ impl Server {
         use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
         use smithay::backend::renderer::ImportDma;
         let scene = n.scene()?;
-        if self.scenes.no_alts.contains(&(n.client, n.id)) {
+        if alts_off() || self.scenes.no_alts.contains(&(n.client, n.id)) {
             return None;
         }
         let now = Instant::now();
@@ -456,6 +463,10 @@ impl Server {
         }
         let b = &entry.bufs[entry.next];
         let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
+        // Timed from here: starting the renderer and reading the fonts, done
+        // once, are not this window's draw (counted, they switched the first
+        // window drawn again off for good on a busy machine).
+        let drawing = Instant::now();
         if let Err(e) = gpu.draw_into(b, &scene, fonts, scale as f32, Color::rgba(0, 0, 0, 0)) {
             tracing::warn!("scenes: drawing at another screen's scale failed: {e:?}");
             return None;
@@ -490,12 +501,12 @@ impl Server {
         entry.scene = at;
         entry.alt = Some(alt.clone());
         self.scenes.drawn_alt += 1;
-        if now.elapsed() >= SLOW {
+        if drawing.elapsed() >= SLOW {
             tracing::warn!(
-                "scenes: client {} window {} took {} ms to draw at {scale:.2}: enlarged from now",
+                "scenes: client {} window {} took {} ms to draw at {scale:.2}: its own picture from now",
                 n.client,
                 n.id,
-                now.elapsed().as_millis()
+                drawing.elapsed().as_millis()
             );
             self.scenes.no_alts.insert((n.client, n.id));
         }

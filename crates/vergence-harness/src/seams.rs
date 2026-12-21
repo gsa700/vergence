@@ -2,7 +2,14 @@
 // testpattern example) shown whole, on the pixels it should be? Testing
 // method, layer 2, for tools/display-check.sh.
 //
-//     vergence-harness seams <shot.png> --scale S --window X Y W H [--bar H]
+//     vergence-harness seams <shot.png> --scale S --window X Y W H [--bar H] [--part]
+//
+// --part: the window is only partly on this screen (across two); what of
+// it falls outside the shot is left out, and an edge wholly outside is
+// skipped, said so. --blend: the picture was drawn denser than the shot and
+// shrunk into it, so its one-pixel lines cover part of a pixel: a line
+// counts where its pixel is its color mixed with the body's, a quarter of
+// it or more (a picture cut instead of shrunk shows the body alone there).
 //
 // X Y W H are the window's body in points from the screen's corner (as
 // `vctl windows` gives them, less the screen's place), S the screen's
@@ -96,13 +103,42 @@ pub fn grid_step(scale: f64) -> Option<i64> {
     (q <= 8).then_some(q)
 }
 
-/// Of the pixels along a line, how many are `want`, and the first that is not.
-fn along(shot: &Shot, points: impl Iterator<Item = (i32, i32)>, want: Rgb) -> (usize, usize, Option<(i32, i32, Rgb)>) {
+/// A line's color mixed with the body's, `want` a quarter of it or more
+/// (--blend: a line shrunk to part of a pixel).
+fn mixed(c: Rgb, want: Rgb) -> bool {
+    // How much of the line, from the channels where it differs from the body.
+    let (mut sum, mut n) = (0.0, 0.0);
+    for i in 0..3 {
+        let d = want[i] as f64 - BODY[i] as f64;
+        if d.abs() > 50.0 {
+            sum += (c[i] as f64 - BODY[i] as f64) / d;
+            n += 1.0;
+        }
+    }
+    if n == 0.0 {
+        return near(c, want, SLACK);
+    }
+    let t = sum / n;
+    (0.25..=1.05).contains(&t)
+        && (0..3).all(|i| {
+            let m = t * want[i] as f64 + (1.0 - t) * BODY[i] as f64;
+            (c[i] as f64 - m).abs() <= 2.0 * SLACK as f64
+        })
+}
+
+/// Of the pixels along a line, how many are `want` (or, with `blend`, its
+/// color mixed with the body's), and the first that is not.
+fn along(
+    shot: &Shot,
+    points: impl Iterator<Item = (i32, i32)>,
+    want: Rgb,
+    blend: bool,
+) -> (usize, usize, Option<(i32, i32, Rgb)>) {
     let (mut good, mut all, mut first_bad) = (0, 0, None);
     for (x, y) in points {
         all += 1;
         match shot.at(x, y) {
-            Some(c) if near(c, want, SLACK) => good += 1,
+            Some(c) if near(c, want, SLACK) || (blend && want != BODY && mixed(c, want)) => good += 1,
             Some(c) => {
                 first_bad.get_or_insert((x, y, c));
             }
@@ -114,8 +150,15 @@ fn along(shot: &Shot, points: impl Iterator<Item = (i32, i32)>, want: Rgb) -> (u
     (good, all, first_bad)
 }
 
+/// The points that fall on the shot (--part: a window across two screens).
+fn on_shot(shot: &Shot, points: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+    points.into_iter().filter(|(x, y)| shot.at(*x, *y).is_some()).collect()
+}
+
 pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
-    let usage = || "seams <shot.png> --scale S --window X Y W H [--bar H]".to_string();
+    let usage = || "seams <shot.png> --scale S --window X Y W H [--bar H] [--part]".to_string();
+    let part = args.iter().any(|a| a == "--part");
+    let blend = args.iter().any(|a| a == "--blend");
     let path = args.first().ok_or_else(usage)?;
     let num = |name: &str, k: usize| -> Option<f64> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1 + k)).and_then(|v| v.parse().ok())
@@ -143,7 +186,12 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
         println!("scale {scale:.4} is off the grid: edge lines not counted");
     }
     let line = |c: &mut Checks, name: &str, points: Vec<(i32, i32)>, want: Rgb| {
-        let (good, all, bad) = along(&shot, points.into_iter(), want);
+        let points = if part { on_shot(&shot, points) } else { points };
+        if points.is_empty() {
+            println!("skip {name}: off this screen");
+            return;
+        }
+        let (good, all, bad) = along(&shot, points.into_iter(), want, blend);
         let note = bad.map_or(String::new(), |(x, y, c)| format!("; first wrong at {x},{y}: {c:?}"));
         c.on_grid(good == all, &format!("{name}: {good}/{all}{note}"));
     };
@@ -236,8 +284,30 @@ mod tests {
             })
         };
         let whole = pattern(0);
-        assert_eq!(along(&whole, (12..48).map(|x| (x, b - 1)), BOTTOM).0, 36);
+        assert_eq!(along(&whole, (12..48).map(|x| (x, b - 1)), BOTTOM, false).0, 36);
         let cropped = pattern(1);
-        assert_eq!(along(&cropped, (12..48).map(|x| (x, b - 1)), BOTTOM).0, 0);
+        assert_eq!(along(&cropped, (12..48).map(|x| (x, b - 1)), BOTTOM, false).0, 0);
+    }
+
+    #[test]
+    fn a_shrunk_line_is_its_color_mixed_with_the_body() {
+        // Half red, half body; the body alone; a quarter of the way.
+        assert!(mixed([228, 20, 80], TOP));
+        assert!(!mixed(BODY, TOP));
+        assert!(mixed([100, 148, 208], RIGHT));
+        assert!(!mixed([200, 40, 160], RIGHT));
+        // Another color altogether is not a mix.
+        assert!(!mixed([20, 200, 20], RIGHT));
+    }
+
+    #[test]
+    fn a_window_partly_on_the_screen_keeps_what_is_on_it() {
+        // A pattern from x -40 to 30: its left line wholly off the shot, its
+        // top line half on it.
+        let shot = picture(80, 80, |_, _| BODY);
+        assert!(on_shot(&shot, (22..58).map(|y| (-40, y)).collect()).is_empty());
+        let top = on_shot(&shot, (-32..22).map(|x| (x, 20)).collect());
+        assert_eq!(top.len(), 22);
+        assert_eq!(top.first(), Some(&(0, 20)));
     }
 }

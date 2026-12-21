@@ -2183,12 +2183,14 @@ impl Server {
                     let at_f = (top - out.loc).to_f64().to_physical(scale);
                     let body_px = edges_px(top - out.loc, p.logical, scale);
                     let px = alt.as_ref().map_or(p.px, |a| a.px);
-                    // Drawn denser than the screen (magnified): all of it, into the body.
-                    let whole = if sharp > 1.0 && alt.is_some() {
-                        Rectangle::from_size((px.w as f64, px.h as f64).into())
-                    } else {
-                        shown_px((px.w, px.h), body_px.size)
-                    };
+                    // The window's size in the picture's own pixels: the copy's
+                    // density (this screen's, times the magnifier's level), else
+                    // the scale its window drew it at, which on another screen
+                    // is not this one's. Measured in this screen's pixels, a
+                    // picture denser than the screen was cut to its top left
+                    // part and shown at its own size instead of shrunk.
+                    let drawn_at = if alt.is_some() { density } else { n.scale() };
+                    let whole = shown_px((px.w, px.h), edges_px(top - out.loc, p.logical, drawn_at).size);
                     // A window whose glass is its own: the picture's own strip under the
                     // bar left out (glass_cut), `cut` pixels from its top.
                     let below = edges_px(loc - out.loc, (p.logical.w, (p.logical.h - n.inset()).max(1)).into(), scale);
@@ -2197,9 +2199,12 @@ impl Server {
                     } else {
                         0.0
                     };
+                    // The cut in the picture's pixels, which on another screen
+                    // or magnified are not this screen's.
+                    let cut_src = (cut * whole.size.h / body_px.size.h.max(1) as f64).min(whole.size.h - 1.0);
                     let src_cut = Rectangle::<f64, smithay::utils::Buffer>::new(
-                        (0.0, cut).into(),
-                        (whole.size.w, whole.size.h - cut).into(),
+                        (0.0, cut_src).into(),
+                        (whole.size.w, whole.size.h - cut_src).into(),
                     );
                     let at_cut = Point::<f64, Physical>::from((at_f.x, at_f.y + cut));
                     let size_cut = if cut > 0.0 {
