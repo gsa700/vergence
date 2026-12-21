@@ -14,6 +14,8 @@
 
 use std::path::Path;
 
+mod unreaped;
+
 pub mod drm;
 pub mod procs;
 
@@ -730,6 +732,10 @@ pub fn file_systems() -> Option<Vec<FileSystem>> {
     let pid = child.id();
     let mut stdout = child.stdout.take();
     let (tx, rx) = std::sync::mpsc::channel();
+    // Set, under its lock, once df's end is seen and it is about to be
+    // reaped: a stop sent after that could reach another process given its pid.
+    let reaping = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let r = reaping.clone();
     std::thread::spawn(move || {
         let mut text = String::new();
         if let Some(o) = stdout.as_mut() {
@@ -737,19 +743,19 @@ pub fn file_systems() -> Option<Vec<FileSystem>> {
         }
         let _ = tx.send(text);
         // Ended (or stopped): another df may start.
+        unreaped::ended_unreaped(pid);
+        *r.lock().unwrap_or_else(|e| e.into_inner()) = true;
         let _ = child.wait();
         OUT.store(false, Ordering::SeqCst);
     });
     match rx.recv_timeout(DF_WAIT) {
         Ok(text) => Some(parse_df(&text)),
         Err(_) => {
-            // Not answering: stopped. Its thread above reaps it when it ends;
-            // until then it has not been waited for, so the pid is still its.
-            unsafe extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
+            // Not answering: stopped, unless its thread is already reaping it.
+            let reaping = reaping.lock().unwrap_or_else(|e| e.into_inner());
+            if !*reaping {
+                unreaped::kill_unreaped(pid);
             }
-            // SAFETY: kill(2) on our own child, signal 9; no memory passed.
-            unsafe { kill(pid as i32, 9) };
             None
         }
     }
