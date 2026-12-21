@@ -6,7 +6,10 @@
 //
 // --part: the window is only partly on this screen (across two); what of
 // it falls outside the shot is left out, and an edge wholly outside is
-// skipped, said so.
+// skipped, said so. --blend: the picture was drawn denser than the shot and
+// shrunk into it, so its one-pixel lines cover part of a pixel: a line
+// counts where its pixel is its color mixed with the body's, a quarter of
+// it or more (a picture cut instead of shrunk shows the body alone there).
 //
 // X Y W H are the window's body in points from the screen's corner (as
 // `vctl windows` gives them, less the screen's place), S the screen's
@@ -100,13 +103,46 @@ pub fn grid_step(scale: f64) -> Option<i64> {
     (q <= 8).then_some(q)
 }
 
+/// A line's color mixed with the body's, `want` a quarter of it or more
+/// (--blend: a line shrunk to part of a pixel).
+fn mixed(c: Rgb, want: Rgb) -> bool {
+    // How much of the line, from the channels where it differs from the body.
+    let (mut sum, mut n) = (0.0, 0.0);
+    for i in 0..3 {
+        let d = want[i] as f64 - BODY[i] as f64;
+        if d.abs() > 50.0 {
+            sum += (c[i] as f64 - BODY[i] as f64) / d;
+            n += 1.0;
+        }
+    }
+    if n == 0.0 {
+        return near(c, want, SLACK);
+    }
+    let t = sum / n;
+    (0.25..=1.05).contains(&t)
+        && (0..3).all(|i| {
+            let m = t * want[i] as f64 + (1.0 - t) * BODY[i] as f64;
+            (c[i] as f64 - m).abs() <= 2.0 * SLACK as f64
+        })
+}
+
 /// Of the pixels along a line, how many are `want`, and the first that is not.
 fn along(shot: &Shot, points: impl Iterator<Item = (i32, i32)>, want: Rgb) -> (usize, usize, Option<(i32, i32, Rgb)>) {
+    along_as(shot, points, want, false)
+}
+
+/// As `along`, a line shrunk to part of a pixel counted with `blend`.
+fn along_as(
+    shot: &Shot,
+    points: impl Iterator<Item = (i32, i32)>,
+    want: Rgb,
+    blend: bool,
+) -> (usize, usize, Option<(i32, i32, Rgb)>) {
     let (mut good, mut all, mut first_bad) = (0, 0, None);
     for (x, y) in points {
         all += 1;
         match shot.at(x, y) {
-            Some(c) if near(c, want, SLACK) => good += 1,
+            Some(c) if near(c, want, SLACK) || (blend && want != BODY && mixed(c, want)) => good += 1,
             Some(c) => {
                 first_bad.get_or_insert((x, y, c));
             }
@@ -126,6 +162,7 @@ fn on_shot(shot: &Shot, points: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
 pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
     let usage = || "seams <shot.png> --scale S --window X Y W H [--bar H] [--part]".to_string();
     let part = args.iter().any(|a| a == "--part");
+    let blend = args.iter().any(|a| a == "--blend");
     let path = args.first().ok_or_else(usage)?;
     let num = |name: &str, k: usize| -> Option<f64> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1 + k)).and_then(|v| v.parse().ok())
@@ -158,7 +195,7 @@ pub fn run(args: &[String]) -> Result<bool, Box<dyn std::error::Error>> {
             println!("skip {name}: off this screen");
             return;
         }
-        let (good, all, bad) = along(&shot, points.into_iter(), want);
+        let (good, all, bad) = along_as(&shot, points.into_iter(), want, blend);
         let note = bad.map_or(String::new(), |(x, y, c)| format!("; first wrong at {x},{y}: {c:?}"));
         c.on_grid(good == all, &format!("{name}: {good}/{all}{note}"));
     };
@@ -254,6 +291,17 @@ mod tests {
         assert_eq!(along(&whole, (12..48).map(|x| (x, b - 1)), BOTTOM).0, 36);
         let cropped = pattern(1);
         assert_eq!(along(&cropped, (12..48).map(|x| (x, b - 1)), BOTTOM).0, 0);
+    }
+
+    #[test]
+    fn a_shrunk_line_is_its_color_mixed_with_the_body() {
+        // Half red, half body; the body alone; a quarter of the way.
+        assert!(mixed([228, 20, 80], TOP));
+        assert!(!mixed(BODY, TOP));
+        assert!(mixed([100, 148, 208], RIGHT));
+        assert!(!mixed([200, 40, 160], RIGHT));
+        // Another color altogether is not a mix.
+        assert!(!mixed([20, 200, 20], RIGHT));
     }
 
     #[test]
