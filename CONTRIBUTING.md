@@ -130,6 +130,9 @@ which sound needs (`50-vergence-realtime.rules` beside it).
 
 ## Test
 
+What the tests are and why, how to run them and how to write a display
+scenario: [docs/Testing.md](docs/Testing.md).
+
 - `cargo test --workspace`: unit tests, geometry tests at every clean scale
   (crates/vergence-server/src/geometry_tests.rs), and fuzz tests of
   everything read from outside: the protocols, pictures, sound files,
