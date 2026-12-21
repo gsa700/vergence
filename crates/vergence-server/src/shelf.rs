@@ -1711,13 +1711,10 @@ impl Server {
         let w = self.work_area(s);
         let items = self.shelf_items();
         let hidden = if self.shelf_hides() && self.shelf_shown() <= 0.0 { " (away now)" } else { "" };
-        let Some(dock) = self
-            .shelf_dock(items.len())
-            .or_else(|| {
-                let tiles = self.dock_places().len();
-                vergence_shell::dock_holding(rect(s), &at, items.len() + tiles, tiles).map(rectangle)
-            })
-        else {
+        let Some(dock) = self.shelf_dock(items.len()).or_else(|| {
+            let tiles = self.dock_places().len();
+            vergence_shell::dock_holding(rect(s), &at, items.len() + tiles, tiles).map(rectangle)
+        }) else {
             return "no shelf: its screen is too small for it".into();
         };
         let mut out = format!(
