@@ -579,9 +579,10 @@ impl Server {
             return;
         }
         if let Some(name) = Self::open_wayland_socket(&self.loop_handle) {
-            // SAFETY: as DISPLAY for X11 (start_xwayland): what is started
-            // after this reads it.
-            unsafe { std::env::set_var("WAYLAND_DISPLAY", &name) };
+            // Told to each program started from now on (main.rs
+            // spawn_child): the server's own environment is left as it is,
+            // its other threads may be reading it.
+            crate::wayland_for_children(&name);
             tracing::info!("Wayland: turned on in the settings");
             self.socket_name = name;
             // Its "turn them on" card has been answered.

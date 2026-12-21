@@ -69,6 +69,11 @@ struct Conn {
     uid: u32,
     /// The client's process id, from the socket's peer credentials.
     pid: Option<u32>,
+    /// One of Vergence's own confined helpers (HELPERS), known by the
+    /// program the kernel says it runs: it may only join the window that
+    /// started it and draw there (`helper_may`), so a decoder taken over by
+    /// a crafted file cannot ask the desktop to open links or start programs.
+    helper: bool,
     /// Agent requests allowed now (a bucket refilled at AGENT_RATE a
     /// second, up to AGENT_BURST) and when it was last filled.
     agent_tokens: (f64, std::time::Instant),
@@ -141,6 +146,30 @@ pub fn listen(state: &mut Server) {
     }
 }
 
+/// Vergence's confined helpers that join a window on the bus: the program
+/// names they run as (the kernel's, not what they say).
+const HELPERS: [&str; 1] = ["vergence-play"];
+
+/// Whether process `pid` runs one of HELPERS.
+fn is_helper(pid: u32) -> bool {
+    std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| HELPERS.iter().any(|h| n == *h)))
+        .unwrap_or(false)
+}
+
+/// What a helper may ask: its Hello and Ping, and to join its window and
+/// draw there; nothing that reaches past that window.
+fn helper_may(m: &ClientMsg) -> bool {
+    use vergence_protocol::window::WinRequest as W;
+    matches!(
+        m,
+        ClientMsg::Hello { .. }
+            | ClientMsg::Ping { .. }
+            | ClientMsg::Window(W::EmbedJoin { .. } | W::AckConfigure { .. } | W::Attach { .. })
+    )
+}
+
 /// Agent requests a second, and how many may come at once.
 const AGENT_RATE: f64 = 40.0;
 const AGENT_BURST: f64 = 80.0;
@@ -166,6 +195,7 @@ impl Server {
             return tracing::warn!("bus: {e}");
         }
         let pid = crate::control::peer_pid(&write_half);
+        let helper = pid.is_some_and(is_helper);
         self.bus.clients.insert(
             id,
             Conn {
@@ -178,6 +208,7 @@ impl Server {
                 agent_tokens: (AGENT_BURST, std::time::Instant::now()),
                 uid,
                 pid,
+                helper,
                 topics: HashSet::new(),
                 outbox: Default::default(),
                 outbox_len: 0,
@@ -267,6 +298,10 @@ impl Server {
 
     fn bus_handle(&mut self, id: u32, m: ClientMsg) {
         let Some(c) = self.bus.clients.get_mut(&id) else { return };
+        if c.helper && !helper_may(&m) {
+            tracing::warn!("bus: client {id}, a confined helper (pid {:?}), asked for more than drawing its part: closed", c.pid);
+            return self.bus_close(id);
+        }
         let hello = c.app_id.is_some();
         match m {
             ClientMsg::Hello { version, app_id, oldest } => {
@@ -908,5 +943,24 @@ impl Server {
                 ServerMsg::Outputs { serial: 0, outputs: outputs.clone(), setup: self.memory.setup.clone() },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vergence_protocol::window::WinRequest as W;
+
+    #[test]
+    fn a_helper_may_only_join_and_draw() {
+        assert!(helper_may(&ClientMsg::Ping { serial: 1 }));
+        assert!(helper_may(&ClientMsg::Window(W::AckConfigure { window: 1, serial: 2 })));
+        assert!(!helper_may(&ClientMsg::Open { serial: 1, items: vec!["https://example.com".into()], app: String::new() }));
+        assert!(!helper_may(&ClientMsg::GetSettings { serial: 1 }));
+    }
+
+    #[test]
+    fn this_test_is_no_helper() {
+        assert!(!is_helper(std::process::id()));
     }
 }

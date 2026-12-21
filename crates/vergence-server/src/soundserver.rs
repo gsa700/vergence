@@ -280,14 +280,19 @@ pub fn desktop_changed() {
     }
     *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
     let pid = WIREPLUMBER.load(Ordering::Relaxed);
-    if pid == 0 {
+    // Ours and still running: the keeper clears the number once it has
+    // waited for its WirePlumber, and the name is checked as well, so a
+    // number the system has given to another program since is left alone.
+    let ours = pid != 0
+        && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim_end() == "wireplumber");
+    if !ours {
         return tracing::info!("sound server: the outputs' rules changed; not our WirePlumber, so at its next start");
     }
     unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
     tracing::info!("sound server: the outputs' rules changed; WirePlumber started again with them");
-    // SAFETY: kill only sends a signal; the pid is our own child's.
+    // SAFETY: kill only sends a signal; the pid is our own running child's (above).
     unsafe { kill(pid as i32, 15) };
 }
 
@@ -328,6 +333,9 @@ fn keep(program: &'static str, env: Vec<(&'static str, String)>) {
             }
             tracing::info!("sound server: {program} started (pid {pid})");
             let status = child.wait();
+            if program == "wireplumber" {
+                let _ = WIREPLUMBER.compare_exchange(pid, 0, Ordering::Relaxed, Ordering::Relaxed);
+            }
             RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != pid);
             if STOPPING.load(Ordering::Relaxed) {
                 return;

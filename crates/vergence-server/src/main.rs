@@ -354,11 +354,25 @@ pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<u32> {
 
 /// As [`spawn`], the child handed back to be waited on by the caller (the
 /// desktop's icons, started again when they exit).
+/// The Wayland socket opened after start (Settings > Windows turned the
+/// layer on): given to each program started from then on, rather than put
+/// in the server's own environment, which other threads (the GPU's, the
+/// sound server's) may be reading while it would change.
+static WAYLAND_LATER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Programs started from now on are told Wayland's socket is `name`.
+pub fn wayland_for_children(name: &str) {
+    *WAYLAND_LATER.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
+}
+
 pub fn spawn_child(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
     // The login screen starts nothing, whatever asks (review C3).
     if greeter() {
         tracing::warn!("greeter: refused to start {:?}", cmd.get_program());
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the login screen starts no program"));
+    }
+    if let Some(name) = WAYLAND_LATER.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
+        cmd.env("WAYLAND_DISPLAY", name);
     }
     no_terminal(cmd);
     cmd.stdin(std::process::Stdio::null()).spawn()
