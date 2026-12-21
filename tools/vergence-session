@@ -64,11 +64,14 @@ if [ -n "$VERGENCE_SERVER" ]; then
 elif [ -x "$here/vergence-server" ]; then
     BIN=$here/vergence-server                        # installed: beside this script
     installed=1
+    # Programs' xdg-open goes to vergence-open (tools/session-bin/xdg-open);
+    # kept out of bin/, where xdg-utils' own would clash with it.
+    [ -d "$here/../libexec/vergence/bin" ] && PATH=$(cd "$here/../libexec/vergence/bin" && pwd):$PATH && export PATH
 elif [ -x "$here/../target/release/vergence-server" ]; then
     BIN=$here/../target/release/vergence-server     # a checkout
     # Its programs first on PATH, so the shelf's desktop entries
     # (Exec=vergence-term) and `vergence-term -e` find this build's.
-    PATH=$(cd "$here/../target/release" && pwd):$PATH
+    PATH=$here/session-bin:$(cd "$here/../target/release" && pwd):$PATH
     export PATH
     # Its desktop entries and icons too, ahead of any installed ones (an
     # older install lacks the newer apps, which then miss from the launcher):

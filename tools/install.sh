@@ -34,6 +34,8 @@
 #   share/vergence/icons/{places,kinds}/     Vergence's own icons for places and files (data/icons)
 #   share/icons/Vergence/                    the Vergence icon theme: our apps, places, kinds of files, and the pointers (drawn at install)
 #   libexec/vergence/ups-tile, vtile-demo  lab tiles on the dock from scripts (tools/lab; not with --no-lab, as packages)
+#   libexec/vergence/bin/xdg-open            xdg-open for programs in the session, on to vergence-open (first on the session's PATH;
+#                                            here, not bin/, so it never clashes with xdg-utils')
 #   libexec/vergence/vergence-choose         the Open/Save dialog the portal shows for apps not ours
 #   libexec/vergence/vergence-decode         pictures decoded apart, limited (Capsicum on FreeBSD)
 #   libexec/vergence/vergence-hymie          sound files decoded apart (Hymie), confined the same way
@@ -157,7 +159,8 @@ if [ -n "$uninstall" ]; then
     rm -f "$defaults/desktop.toml"; rmdir "$defaults" 2>/dev/null || true
     rm -f "$destdir$prefix/share/vergence/zshrc" "$destdir$prefix/share/vergence/bashrc" "$destdir$prefix/share/vergence/version"
     rmdir "$words" "$fonts" "$destdir$prefix/share/vergence" 2>/dev/null || true
-    rmdir "$libexec/web-extension" "$libexec" 2>/dev/null || true
+    rm -f "$libexec/bin/xdg-open"
+    rmdir "$libexec/bin" "$libexec/web-extension" "$libexec" 2>/dev/null || true
     rmdir "$docs" 2>/dev/null || true
     echo "removed Vergence from $destdir$prefix (user settings and logs kept)"
     exit 0
@@ -382,6 +385,9 @@ install -m 755 "$release/vergence-web" "$libexec/vergence-web"
 install -d -m 755 "$libexec/web-extension"
 install -m 644 "$release/libvergence_web_extension.so" "$libexec/web-extension/libvergence_web_extension.so"
 install -m 755 "$here/vergence-session" "$bin/vergence-session"
+# xdg-open for the session's programs (vergence-session puts its folder first on PATH).
+install -d -m 755 "$libexec/bin"
+install -m 755 "$here/session-bin/xdg-open" "$libexec/bin/xdg-open"
 # The system setup, run once as root after installing (packaging milestone 1):
 # a package enables nothing, this does, asking first; install.sh runs it with
 # --yes below.
