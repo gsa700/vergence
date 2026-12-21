@@ -192,3 +192,33 @@ fn a_prefix_is_whole_parts_and_rules_are_read_strictly() {
     assert!(!vergence_faults::under("/xy", "/x"));
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// A rule not understood is said on standard error while the rules are being
+/// read, through a write the library takes itself: the program goes on with
+/// the rule left out, rather than waiting forever on its own first look.
+#[test]
+fn a_rule_not_understood_is_said_without_hanging() {
+    let d = scratch("bogus");
+    let mut child = Command::new(PROBE)
+        .args(["list", &d.to_string_lossy()])
+        .env("LD_PRELOAD", library())
+        .env("VERGENCE_FAULTS", format!("{}=bogus", d.display()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let since = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if since.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the probe hung reading its rules");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not understood: bogus"));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok 0");
+    std::fs::remove_dir_all(&d).unwrap();
+}

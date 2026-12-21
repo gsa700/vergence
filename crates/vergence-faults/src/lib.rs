@@ -125,6 +125,17 @@ const MOST_FDS: usize = 65536;
 
 fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
+    static MAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Some(r) = RULES.get() {
+        return r;
+    }
+    // Making the rules can itself make a call taken here (an effect not
+    // understood is said on standard error, through write): such a call,
+    // or another thread's meanwhile, passes untouched rather than waiting
+    // on a OnceLock its own thread is filling (which never returns).
+    if MAKING.swap(true, Ordering::SeqCst) {
+        return &[];
+    }
     RULES.get_or_init(|| {
         let mut r = std::env::var("VERGENCE_FAULTS").map(|t| parse(&t)).unwrap_or_default();
         r.truncate(MOST_RULES);
