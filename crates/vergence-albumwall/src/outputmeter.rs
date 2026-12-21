@@ -90,7 +90,7 @@ const RIM: Color = Color::rgb(0x1C, 0x4C, 0x76);
 
 /// The face's light: pale at its center low on the face to a deeper blue at its edge.
 fn glow(t: f32) -> Color {
-    let stops = [(0.0, (0xCF, 0xF1, 0xFF)), (0.55, (0x72, 0xCB, 0xF4)), (1.0, (0x2F, 0x93, 0xD6))];
+    let stops = [(0.0, (0x8C, 0xD8, 0xFC)), (0.55, (0x3C, 0xB0, 0xF0)), (1.0, (0x17, 0x7E, 0xD2))];
     let t = t.clamp(0.0, 1.0);
     let (a, b) = if t > stops[1].0 { (stops[1], stops[2]) } else { (stops[0], stops[1]) };
     let u = (t - a.0) / (b.0 - a.0);
