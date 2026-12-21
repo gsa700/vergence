@@ -1,6 +1,6 @@
 # AlbumWall's right-click menu on albums and tracks (itemmenu.rs): a
 # track's menu is Play, then Show in Files, Copy File Path and Edit in
-# Marginal…; Edit in Marginal opens the album's folder in Marginal (its
+# Marginal…, then Properties… (249-albumwall-properties); Edit in Marginal opens the album's folder in Marginal (its
 # library list holds that album, not "No library open"), and Show in Files
 # opens FileView on the track's folder. What cannot
 # be done (a server's album, Marginal not installed) is greyed with its
@@ -92,19 +92,19 @@ PY
     vctl focus "$w" >/dev/null; sleep 0.3
     menu 'button "2 Two' look
     shot MEM-1 track-menu >/dev/null
-    check "$(yes_if "grep -q 'right-click menu: 5 lines' '$HEADLESS/server.log'")" "a track's menu: Play, a line, then three for its file"
+    check "$(yes_if "grep -q 'right-click menu: 7 lines' '$HEADLESS/server.log'")" "a track's menu: Play, a line, three for its file, a line, Properties"
     vctl key Escape >/dev/null; sleep 0.5
-    # Edit in Marginal… is the last line.
-    menu 'button "2 Two' 0
+    # Edit in Marginal… is the last line but one.
+    menu 'button "2 Two' 1
     wait_for 15 win_up vergence-marginal
     check "$(yes_if "win_up vergence-marginal")" "Edit in Marginal…: Marginal opens"
     sleep 2
     section vergence-marginal | grep -E 'Deep Water|No library|album' | head -5 | sed 's/^/  .. marginal: /' >&2
     check "$(yes_if "section vergence-marginal | grep -q 'Deep Water' && ! section vergence-marginal | grep -q 'No library open'")" "on the album's folder: Deep Water"
     shot MEM-1 marginal >/dev/null
-    # Show in Files: two up from the end.
+    # Show in Files: three up from the end (the line above Properties counts as none).
     w=$(win_index AlbumWall); vctl focus "$w" >/dev/null; sleep 0.3
-    menu 'button "2 Two' 2
+    menu 'button "2 Two' 3
     wait_for 15 win_up vergence-files
     section vergence-files | grep -F 'Two.flac' | sed 's/^/  .. files: /' >&2
     check "$(yes_if "section vergence-files | grep -q '\"02 Two.flac\" \[selected\]'")" "Show in Files: FileView on the track's folder, the track chosen"
