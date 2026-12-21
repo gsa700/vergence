@@ -20,6 +20,44 @@ fn side_of(dock: Rect, upright: bool) -> i32 {
     if upright { dock.w } else { dock.h }
 }
 
+/// How much wider than the dock is thick the apps button's orb stands, in
+/// points (the server's orb.rs draws it so).
+pub const ORB_OVER: i32 = 1;
+
+/// The room after the apps button's place: the orb fills its place and a
+/// point more, where an icon fills two thirds of one, so the first icon
+/// after it would stand that much closer to it than icons stand to each
+/// other. Given back here: half the orb's width less an icon's.
+pub fn head_gap(side: i32) -> i32 {
+    (side + ORB_OVER - icon_for(side)).max(0) / 2
+}
+
+/// The room before the tiles: their line stands in its middle, so the
+/// first tile's text (wider than an icon, as "recording") never meets it.
+pub fn tile_gap(side: i32) -> i32 {
+    side / 8
+}
+
+/// Place `index` (after the apps button's), `extra` points further along.
+fn place(dock: Rect, index: usize, upright: bool, extra: i32) -> Option<Rect> {
+    let side = side_of(dock, upright);
+    if side <= 0 {
+        return None;
+    }
+    let along = side * (index as i32 + 1) + head_gap(side) + extra;
+    if upright {
+        (dock.y + along + side <= dock.bottom()).then(|| Rect::new(dock.x, dock.y + along, side, side))
+    } else {
+        (dock.x + along + side <= dock.right()).then(|| Rect::new(dock.x + along, dock.y, side, side))
+    }
+}
+
+/// A tile's place, `index` counted with the applications before it: past
+/// the tiles' gap.
+pub fn tile_slot(dock: Rect, index: usize, upright: bool) -> Option<Rect> {
+    place(dock, index, upright, tile_gap(side_of(dock, upright)))
+}
+
 /// The application a window belongs to, by the class the window carries
 /// (a Wayland app_id or an X11 WM_CLASS): the entry whose id is that class,
 /// else whose StartupWMClass is, else whose program is named so; case is
@@ -105,16 +143,7 @@ pub fn items(entries: &[Entry], pinned: &[String], windows: &[(String, bool)]) -
 /// all its items shows the first of them; scrolling it comes with the
 /// popup's).
 pub fn slot(dock: Rect, index: usize, upright: bool) -> Option<Rect> {
-    let side = side_of(dock, upright);
-    if side <= 0 {
-        return None;
-    }
-    let along = side * (index as i32 + 1);
-    if upright {
-        (dock.y + along + side <= dock.bottom()).then(|| Rect::new(dock.x, dock.y + along, side, side))
-    } else {
-        (dock.x + along + side <= dock.right()).then(|| Rect::new(dock.x + along, dock.y, side, side))
-    }
+    place(dock, index, upright, 0)
 }
 
 /// The icon's square in a place: in its middle, two thirds of it.
@@ -134,7 +163,7 @@ pub fn item_at(dock: Rect, count: usize, upright: bool, x: i32, y: i32) -> Optio
 /// point along the dock, the apps button's place counting as the first.
 pub fn gap_at(dock: Rect, count: usize, upright: bool, x: i32, y: i32) -> usize {
     let side = side_of(dock, upright).max(1);
-    let along = if upright { y - dock.y } else { x - dock.x } - side;
+    let along = if upright { y - dock.y } else { x - dock.x } - side - head_gap(side);
     let at = along.div_euclid(side).max(0) as usize;
     at.min(count.saturating_sub(1))
 }

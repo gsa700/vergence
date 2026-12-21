@@ -174,10 +174,18 @@ pub fn column(screen: Rect, at: &Placement) -> Option<Rect> {
 /// small for all its items it is as long as the screen allows, and holds
 /// the items that fit.
 pub fn dock(screen: Rect, at: &Placement, items: usize) -> Option<Rect> {
+    dock_holding(screen, at, items, 0)
+}
+
+/// As [`dock`], with `tiles` of its `items` the live tiles (the last
+/// ones): the room after the apps button and, with tiles, before them
+/// (running::head_gap, tile_gap) count in its length.
+pub fn dock_holding(screen: Rect, at: &Placement, items: usize, tiles: usize) -> Option<Rect> {
     let (upright, gap, side) = (at.upright(), at.gap(), at.size());
     let along = if upright { screen.h } else { screen.w };
-    let places = (items as i32 + 1).min(((along - 2 * gap) / side).max(1));
-    let long = places * side;
+    let extra = running::head_gap(side) + if tiles > 0 { running::tile_gap(side) } else { 0 };
+    let places = (items as i32 + 1).min(((along - 2 * gap - extra) / side).max(1));
+    let long = places * side + extra;
     let (w, h) = if upright { (side, long) } else { (long, side) };
     match at.place {
         Place::Edge(edge) => {
@@ -296,28 +304,42 @@ mod tests {
 
     #[test]
     fn the_dock_is_as_long_as_what_it_holds() {
-        // The apps button's place and three items: four places, in the middle of the edge.
-        assert_eq!(dock(LARGE, &RIGHT, 3), Some(Rect::new(1280 + 1920 - 54, (1080 - 192) / 2, 48, 192)));
-        assert_eq!(dock(LARGE, &at(Edge::Left), 3), Some(Rect::new(1280 + 6, (1080 - 192) / 2, 48, 192)));
+        // The apps button's place and three items: four places and the room
+        // after the orb (8 points at 48), in the middle of the edge.
+        assert_eq!(running::head_gap(48), 8);
+        assert_eq!(dock(LARGE, &RIGHT, 3), Some(Rect::new(1280 + 1920 - 54, (1080 - 200) / 2, 48, 200)));
+        assert_eq!(dock(LARGE, &at(Edge::Left), 3), Some(Rect::new(1280 + 6, (1080 - 200) / 2, 48, 200)));
         // Level along the top and the bottom.
-        assert_eq!(dock(LARGE, &at(Edge::Top), 3), Some(Rect::new(1280 + (1920 - 192) / 2, 6, 192, 48)));
-        assert_eq!(dock(LARGE, &at(Edge::Bottom), 3), Some(Rect::new(1280 + (1920 - 192) / 2, 1080 - 54, 192, 48)));
-        // Nothing running: the apps button's place alone.
-        assert_eq!(dock(SMALL, &RIGHT, 0), Some(Rect::new(1280 - 54, 180 + (720 - 48) / 2, 48, 48)));
+        assert_eq!(dock(LARGE, &at(Edge::Top), 3), Some(Rect::new(1280 + (1920 - 200) / 2, 6, 200, 48)));
+        assert_eq!(dock(LARGE, &at(Edge::Bottom), 3), Some(Rect::new(1280 + (1920 - 200) / 2, 1080 - 54, 200, 48)));
+        // Nothing running: the apps button's place alone, and its room.
+        assert_eq!(dock(SMALL, &RIGHT, 0), Some(Rect::new(1280 - 54, 180 + (720 - 56) / 2, 48, 56)));
         // More than the screen can hold: as long as it allows, a gap from both ends.
         let full = dock(SMALL, &RIGHT, 40).unwrap();
-        assert_eq!(full.h, 14 * 48);
+        assert_eq!(full.h, 14 * 48 + 8);
         assert!(full.y >= SMALL.y + T_GAP && full.bottom() <= SMALL.bottom() - T_GAP);
         // It stands inside its band, a gap from the screen's edge and from the windows.
         let (d, band) = (dock(LARGE, &RIGHT, 5).unwrap(), column(LARGE, &RIGHT).unwrap());
         assert!(band.holds(&d) && d.x - band.x == T_GAP && band.right() - d.right() == T_GAP);
         assert_eq!(dock(Rect::new(0, 0, 100, 500), &RIGHT, 3), None);
         // The places of its items are the ones `running` gives for it.
-        assert_eq!(running::slot(d, 0, true), Some(Rect::new(d.x, d.y + 48, 48, 48)));
+        assert_eq!(running::slot(d, 0, true), Some(Rect::new(d.x, d.y + 48 + 8, 48, 48)));
         assert!(running::slot(d, 4, true).is_some() && running::slot(d, 5, true).is_none());
         let level = dock(LARGE, &at(Edge::Bottom), 3).unwrap();
-        assert_eq!(running::slot(level, 0, false), Some(Rect::new(level.x + 48, level.y, 48, 48)));
+        assert_eq!(running::slot(level, 0, false), Some(Rect::new(level.x + 48 + 8, level.y, 48, 48)));
         assert!(running::slot(level, 2, false).is_some() && running::slot(level, 3, false).is_none());
+    }
+
+    #[test]
+    fn tiles_stand_past_a_gap_and_the_dock_holds_it() {
+        // Two applications and two tiles at 48: the tiles 6 points further on.
+        let d = dock_holding(LARGE, &at(Edge::Bottom), 4, 2).unwrap();
+        assert_eq!(d.w, 5 * 48 + 8 + 6);
+        let app = running::slot(d, 1, false).unwrap();
+        let tile = tiles::slot(d, 2, 0, false).unwrap();
+        assert_eq!(tile.x - app.right(), 6);
+        assert_eq!(tiles::slot(d, 2, 1, false).map(|t| t.right()), Some(d.right()));
+        assert_eq!(tiles::slot(d, 2, 2, false), None);
     }
 
     #[test]
@@ -325,20 +347,20 @@ mod tests {
         // 64 points: thicker, each place as long, the band as deep, icons two thirds.
         let big = Placement { size: 64, ..RIGHT };
         let d = dock(LARGE, &big, 3).unwrap();
-        assert_eq!((d.w, d.h), (64, 4 * 64));
+        assert_eq!((d.w, d.h), (64, 4 * 64 + 11));
         assert_eq!(column(LARGE, &big).unwrap().w, 64 + 2 * T_GAP);
         let s = running::slot(d, 0, true).unwrap();
-        assert_eq!(s, Rect::new(d.x, d.y + 64, 64, 64));
+        assert_eq!(s, Rect::new(d.x, d.y + 64 + 11, 64, 64));
         assert_eq!(running::icon_in(s).w, 42);
-        assert_eq!(running::item_at(d, 3, true, d.x + 10, d.y + 64 * 2 + 5), Some(1));
-        assert_eq!(running::gap_at(d, 3, true, d.x + 10, d.y + 64 * 3 + 5), 2);
+        assert_eq!(running::item_at(d, 3, true, d.x + 10, d.y + 64 * 2 + 11 + 5), Some(1));
+        assert_eq!(running::gap_at(d, 3, true, d.x + 10, d.y + 64 * 3 + 11 + 5), 2);
         // The usual size gives the usual icon; the limits hold.
         assert_eq!(running::icon_in(Rect::new(0, 0, 48, 48)).w, running::ICON);
         assert_eq!(Placement { size: 4, ..RIGHT }.size(), MIN_SIZE);
         assert_eq!(Placement { size: 500, ..RIGHT }.size(), MAX_SIZE);
         // Level, along the bottom.
         let level = dock(LARGE, &Placement { size: 64, ..at(Edge::Bottom) }, 2).unwrap();
-        assert_eq!((level.w, level.h), (3 * 64, 64));
+        assert_eq!((level.w, level.h), (3 * 64 + 11, 64));
     }
 
     #[test]

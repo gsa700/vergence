@@ -1349,7 +1349,9 @@ impl Server {
         };
         let tile = Tile {
             id: "recording".into(),
-            value: format!("\u{25CF} {time}"),
+            // The time alone: with a dot before it, it did not fit a tile's
+            // place ("0:…"); the tile's red and its label say it records.
+            value: time.clone(),
             label: if rec.stopping { "saving".into() } else { "recording".into() },
             state: TileState::Problem,
             group: "System".into(),
