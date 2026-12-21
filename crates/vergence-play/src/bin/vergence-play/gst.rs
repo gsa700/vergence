@@ -34,6 +34,19 @@ pub struct MapInfo {
 }
 
 impl MapInfo {
+    /// The mapped bytes. An empty buffer may be mapped with no data at all
+    /// (a null pointer), which no slice may be made from: none then.
+    ///
+    /// # Safety
+    /// `self` filled by a successful gst_buffer_map and not unmapped yet.
+    pub unsafe fn bytes(&self) -> &[u8] {
+        if self.data.is_null() || self.size == 0 {
+            return &[];
+        }
+        // SAFETY: GStreamer's mapping, `size` bytes at `data`, alive until unmapped.
+        unsafe { std::slice::from_raw_parts(self.data, self.size) }
+    }
+
     pub fn empty() -> MapInfo {
         MapInfo {
             memory: std::ptr::null_mut(),
