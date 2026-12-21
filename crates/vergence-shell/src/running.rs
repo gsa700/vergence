@@ -314,22 +314,24 @@ mod tests {
     #[test]
     fn items_stand_after_the_apps_button() {
         let strip = Rect::new(1232, 0, 48, 720);
-        assert_eq!(slot(strip, 0, true), Some(Rect::new(1232, 48, 48, 48)));
-        assert_eq!(slot(strip, 2, true), Some(Rect::new(1232, 144, 48, 48)));
-        assert_eq!(icon_in(slot(strip, 0, true).unwrap()), Rect::new(1240, 56, 32, 32));
-        // 720 points hold the button and fourteen items; a fifteenth does not fit.
-        assert!(slot(strip, 13, true).is_some() && slot(strip, 14, true).is_none());
+        // After the button's place and the room the orb takes (8 points at 48).
+        assert_eq!(slot(strip, 0, true), Some(Rect::new(1232, 56, 48, 48)));
+        assert_eq!(slot(strip, 2, true), Some(Rect::new(1232, 152, 48, 48)));
+        assert_eq!(icon_in(slot(strip, 0, true).unwrap()), Rect::new(1240, 64, 32, 32));
+        // 720 points hold the button, its room and thirteen items; a fourteenth does not fit.
+        assert!(slot(strip, 12, true).is_some() && slot(strip, 13, true).is_none());
         assert_eq!(item_at(strip, 3, true, 1250, 60), Some(0));
-        assert_eq!(item_at(strip, 3, true, 1250, 150), Some(2));
+        assert_eq!(item_at(strip, 3, true, 1250, 160), Some(2));
         assert_eq!(item_at(strip, 3, true, 1250, 200), None, "below the last item");
         assert_eq!(item_at(strip, 3, true, 1250, 20), None, "the apps button's place");
         assert_eq!(item_at(strip, 3, true, 1200, 60), None, "left of the strip");
         // A dock that lies level: side by side.
-        let level = Rect::new(100, 1026, 192, 48);
-        assert_eq!(slot(level, 0, false), Some(Rect::new(148, 1026, 48, 48)));
-        assert_eq!(icon_in(slot(level, 1, false).unwrap()), Rect::new(204, 1034, 32, 32));
+        let level = Rect::new(100, 1026, 200, 48);
+        assert_eq!(slot(level, 0, false), Some(Rect::new(156, 1026, 48, 48)));
+        assert_eq!(icon_in(slot(level, 1, false).unwrap()), Rect::new(212, 1034, 32, 32));
         assert!(slot(level, 2, false).is_some() && slot(level, 3, false).is_none());
-        assert_eq!(item_at(level, 3, false, 150, 1040), Some(0));
+        assert_eq!(item_at(level, 3, false, 160, 1040), Some(0));
+        assert_eq!(item_at(level, 3, false, 150, 1040), None, "the room after the orb");
         assert_eq!(item_at(level, 3, false, 120, 1040), None, "the apps button's place");
         assert_eq!(item_at(level, 3, false, 150, 1000), None, "above it");
     }
@@ -339,10 +341,10 @@ mod tests {
         let strip = Rect::new(1232, 0, 48, 720);
         assert_eq!(gap_at(strip, 4, true, 1250, 60), 0);
         assert_eq!(gap_at(strip, 4, true, 1250, 10), 0, "over the apps button: the first place");
-        assert_eq!(gap_at(strip, 4, true, 1250, 150), 2);
+        assert_eq!(gap_at(strip, 4, true, 1250, 160), 2);
         assert_eq!(gap_at(strip, 4, true, 1250, 600), 3, "past the end: the last");
         let level = Rect::new(100, 1026, 240, 48);
-        assert_eq!(gap_at(level, 4, false, 200, 1040), 1);
+        assert_eq!(gap_at(level, 4, false, 210, 1040), 1);
     }
 
     #[test]

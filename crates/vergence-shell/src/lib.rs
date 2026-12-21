@@ -366,11 +366,11 @@ mod tests {
     #[test]
     fn a_floating_dock_is_where_it_was_put_and_whole_on_its_screen() {
         let free = |x: i32, y: i32, upright: bool| Placement { place: Place::Free { x, y, upright }, ..RIGHT };
-        assert_eq!(dock(LARGE, &free(300, 200, true), 2), Some(Rect::new(1280 + 300, 200, 48, 144)));
-        assert_eq!(dock(LARGE, &free(300, 200, false), 2), Some(Rect::new(1280 + 300, 200, 144, 48)));
+        assert_eq!(dock(LARGE, &free(300, 200, true), 2), Some(Rect::new(1280 + 300, 200, 48, 152)));
+        assert_eq!(dock(LARGE, &free(300, 200, false), 2), Some(Rect::new(1280 + 300, 200, 152, 48)));
         // Put past the screen's far corner, or before its near one: brought back whole.
-        assert_eq!(dock(LARGE, &free(5000, 5000, true), 2), Some(Rect::new(1280 + 1920 - 48, 1080 - 144, 48, 144)));
-        assert_eq!(dock(LARGE, &free(-50, -50, true), 2), Some(Rect::new(1280, 0, 48, 144)));
+        assert_eq!(dock(LARGE, &free(5000, 5000, true), 2), Some(Rect::new(1280 + 1920 - 48, 1080 - 152, 48, 152)));
+        assert_eq!(dock(LARGE, &free(-50, -50, true), 2), Some(Rect::new(1280, 0, 48, 152)));
         // It reserves nothing: windows have the whole screen.
         assert_eq!(work_area(LARGE, &free(300, 200, true)), LARGE);
         let window = Rect::new(1280 + 250, 150, 400, 300);
