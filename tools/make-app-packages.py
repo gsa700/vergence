@@ -91,7 +91,7 @@ REVISIONS = {
     "vergence-disks": 8,
     "vergence-hw": 7,
     "vergence-albumwall": 7,
-    "vergence-player": 7,
+    "vergence-player": 8,
     "vergence-marginal": 8,
     "vergence-remote-viewer": 16,
 }
