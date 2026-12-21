@@ -463,6 +463,10 @@ impl Server {
         }
         let b = &entry.bufs[entry.next];
         let fonts = self.shelf.fonts.get_or_insert_with(vergence_text::Fonts::system);
+        // Timed from here: starting the renderer and reading the fonts, done
+        // once, are not this window's draw (counted, they switched the first
+        // window drawn again off for good on a busy machine).
+        let drawing = Instant::now();
         if let Err(e) = gpu.draw_into(b, &scene, fonts, scale as f32, Color::rgba(0, 0, 0, 0)) {
             tracing::warn!("scenes: drawing at another screen's scale failed: {e:?}");
             return None;
@@ -497,12 +501,12 @@ impl Server {
         entry.scene = at;
         entry.alt = Some(alt.clone());
         self.scenes.drawn_alt += 1;
-        if now.elapsed() >= SLOW {
+        if drawing.elapsed() >= SLOW {
             tracing::warn!(
-                "scenes: client {} window {} took {} ms to draw at {scale:.2}: enlarged from now",
+                "scenes: client {} window {} took {} ms to draw at {scale:.2}: its own picture from now",
                 n.client,
                 n.id,
-                now.elapsed().as_millis()
+                drawing.elapsed().as_millis()
             );
             self.scenes.no_alts.insert((n.client, n.id));
         }
