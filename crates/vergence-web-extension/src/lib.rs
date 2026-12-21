@@ -283,7 +283,7 @@ unsafe extern "C" fn one_header(name: *const c_char, value: *const c_char, out: 
     // SAFETY: soup's name and value for this call; out is the String handed below.
     unsafe {
         let out = &mut *out.cast::<String>();
-        out.push_str(&shown_header(&text(name), &text(value)));
+        out.push_str(&shown_header(text(name), text(value)));
     }
 }
 
