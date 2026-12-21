@@ -64,6 +64,54 @@ impl AfterAlbum {
     }
 }
 
+/// Which meters the play bar shows: a click on them moves on round the
+/// four (the Avalonia app's MeterStyle, and the blue output meters).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeterStyle {
+    Vu,
+    Led,
+    Rta,
+    Output,
+}
+
+impl MeterStyle {
+    pub const ALL: [MeterStyle; 4] = [MeterStyle::Vu, MeterStyle::Led, MeterStyle::Rta, MeterStyle::Output];
+
+    /// As written in desktop.toml.
+    pub fn key(self) -> &'static str {
+        match self {
+            MeterStyle::Vu => "vu",
+            MeterStyle::Led => "led",
+            MeterStyle::Rta => "rta",
+            MeterStyle::Output => "output",
+        }
+    }
+
+    fn from_key(k: &str) -> Option<MeterStyle> {
+        MeterStyle::ALL.into_iter().find(|m| m.key() == k)
+    }
+
+    /// The next on a click.
+    pub fn next(self) -> MeterStyle {
+        match self {
+            MeterStyle::Vu => MeterStyle::Led,
+            MeterStyle::Led => MeterStyle::Rta,
+            MeterStyle::Rta => MeterStyle::Output,
+            MeterStyle::Output => MeterStyle::Vu,
+        }
+    }
+
+    /// What shows for a moment as it is chosen, and the meters' name.
+    pub fn name(self) -> &'static str {
+        match self {
+            MeterStyle::Vu => "VU",
+            MeterStyle::Led => "LED",
+            MeterStyle::Rta => "31-BAND",
+            MeterStyle::Output => "OUTPUT",
+        }
+    }
+}
+
 /// Every choice, read from desktop.toml's text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -78,6 +126,9 @@ pub struct Settings {
     /// An index into colors::CHROMES.
     pub bars: usize,
     pub meters: bool,
+    pub meter: MeterStyle,
+    /// The held peaks on the LED bars and the analyzer's caps.
+    pub peak_hold: bool,
 }
 
 impl Default for Settings {
@@ -92,6 +143,8 @@ impl Default for Settings {
             tint: colors::DEFAULT_TINT,
             bars: colors::DEFAULT_CHROME,
             meters: true,
+            meter: MeterStyle::Vu,
+            peak_hold: true,
         }
     }
 }
@@ -125,6 +178,8 @@ impl Settings {
             tint: number("tint").map_or(d.tint, |t| t.min(colors::MAX_TINT)),
             bars: get("bars").and_then(|v| colors::CHROMES.iter().position(|c| c.name == v)).unwrap_or(d.bars),
             meters: flag("meters", d.meters),
+            meter: get("meter").and_then(|v| MeterStyle::from_key(&v)).unwrap_or(d.meter),
+            peak_hold: flag("peak-hold", d.peak_hold),
         }
     }
 
@@ -152,6 +207,8 @@ impl Settings {
             ("tint", differs(self.tint != d.tint, self.tint.to_string())),
             ("bars", differs(self.bars != d.bars, format!("\"{}\"", colors::CHROMES[self.bars].name))),
             ("meters", differs(self.meters != d.meters, self.meters.to_string())),
+            ("meter", differs(self.meter != d.meter, format!("\"{}\"", self.meter.key()))),
+            ("peak-hold", differs(self.peak_hold != d.peak_hold, self.peak_hold.to_string())),
         ]
     }
 
@@ -190,6 +247,8 @@ mod tests {
             tint: 9,
             bars: 0,
             meters: false,
+            meter: MeterStyle::Output,
+            peak_hold: false,
         };
         let text = s.write_into("[appearance]\naccent = \"#123456\"\n");
         assert_eq!(Settings::from_text(&text), s);

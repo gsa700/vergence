@@ -24,7 +24,7 @@ use crate::wallview::color;
 /// The bar's height and its cover's size.
 pub const HEIGHT: f32 = 82.0;
 pub const COVER: f32 = 58.0;
-/// The meters' width.
+/// The meters' width: the VU pair's, whichever style shows.
 const METERS: f32 = 214.0;
 
 /// What happens when an album ends (the settings' choice).
@@ -131,10 +131,12 @@ pub struct Shown<'a> {
     pub length: f64,
     pub paused: bool,
     pub ending: Ending,
-    /// The meters' needles (0 to about 1.05 of their arcs), and whether
-    /// they are shown (Appearance › Show meters in the play controls).
-    pub needles: std::rc::Rc<std::cell::Cell<[f32; 2]>>,
+    /// What the meters show, read as they are drawn; whether they are
+    /// shown (Appearance › Show meters in the play controls); the wall's
+    /// hue, which the analyzer's green leans toward.
+    pub readout: crate::meters::Shared,
     pub meters: bool,
+    pub hue: f64,
     /// The seek bar while it is dragged (seconds).
     pub scrub: Option<f64>,
 }
@@ -229,7 +231,8 @@ pub fn bar(s: &Shown, p: &Palette, covers: Option<&Arc<Covers>>, scale: f32) -> 
     .width(Length::FILL);
     let mut parts = vec![face, words, controls, seek];
     if s.meters {
-        parts.push(crate::vumeter::pair(s.needles.clone(), METERS, HEIGHT - 20.0));
+        let ink = crate::meters::Ink::on_light(p, s.hue);
+        parts.push(crate::meters::strip(s.readout.clone(), ink, METERS, HEIGHT - 20.0));
     }
     boxed(row(parts).spacing(18.0).align(Align::Center).width(Length::FILL).height(Length::FILL))
         .padding(Padding::hv(12.0, 18.0))
