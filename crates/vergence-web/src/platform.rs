@@ -613,8 +613,7 @@ fn extension_dir() -> Option<std::path::PathBuf> {
     if !built.is_file() {
         return None;
     }
-    let run = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = run.join("vergence-web-extension");
+    let dir = runtime_dir()?.join("vergence-web-extension");
     std::fs::create_dir_all(&dir).ok()?;
     // A copy, not a link: the page processes' sandbox has this folder, not
     // the build's.
@@ -627,9 +626,21 @@ fn extension_dir() -> Option<std::path::PathBuf> {
 /// The folder the page processes read Protection's table from: the
 /// session's runtime folder (made at start, so the sandbox has it whatever
 /// Protection does later; the kept table is copied in).
-fn table_dir() -> std::path::PathBuf {
-    let run = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    run.join("vergence-web-table")
+fn table_dir() -> Option<std::path::PathBuf> {
+    Some(runtime_dir()?.join("vergence-web-table"))
+}
+
+/// The session's runtime folder, the only place the extension and its table
+/// go: none, and there is no extension (Protection off). Never a shared
+/// folder such as /tmp, where another user could make the folder first and
+/// put a library of their own in it for the page processes to load.
+fn runtime_dir() -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    if dir.is_none() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("vergence-web: no XDG_RUNTIME_DIR: pages without our extension (Protection off)"));
+    }
+    dir
 }
 
 /// Our extension given to `context`, with the table's folder let through
@@ -645,7 +656,7 @@ fn with_extension(context: GPointer) -> Option<std::path::PathBuf> {
         return None;
     };
     let dir = extension_dir()?;
-    let tables = table_dir();
+    let tables = table_dir()?;
     std::fs::create_dir_all(&tables).ok()?;
     let (Ok(d), Ok(t)) =
         (CString::new(dir.as_os_str().as_encoded_bytes()), CString::new(tables.as_os_str().as_encoded_bytes()))
