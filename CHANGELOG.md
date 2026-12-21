@@ -76,6 +76,7 @@ The release where the desktop gets its finish: a dock with an apps button that s
 ### Documents
 
 - **Why Vergence**, the why told through situations, with its PDF; the whitepaper brought to Draft 0.31, saying plainly what is built and what is not.
+- **How Vergence Is Tested** (docs/Testing.md, with its PDF), for people working on the project: headless screens, the layers of tests, how to run them and how to write a display scenario.
 
 ## 0.6.0, December 10, 2026
 
