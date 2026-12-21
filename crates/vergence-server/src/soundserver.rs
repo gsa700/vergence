@@ -283,8 +283,8 @@ pub fn desktop_changed() {
     // Ours and still running: the keeper clears the number once it has
     // waited for its WirePlumber, and the name is checked as well, so a
     // number the system has given to another program since is left alone.
-    let ours = pid != 0
-        && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim_end() == "wireplumber");
+    let ours =
+        pid != 0 && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim_end() == "wireplumber");
     if !ours {
         return tracing::info!("sound server: the outputs' rules changed; not our WirePlumber, so at its next start");
     }

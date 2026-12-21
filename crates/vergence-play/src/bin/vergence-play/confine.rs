@@ -374,7 +374,10 @@ mod linux {
                 }
             }
             assert_eq!(p.last().map(|f| (f.code, f.k)), Some((RET, ALLOW)));
-            assert_eq!(p.iter().filter(|f| f.code == RET && f.k == REFUSE).count(), 1 + 3 + nr::REFUSED.len() + FAMILIES.len());
+            assert_eq!(
+                p.iter().filter(|f| f.code == RET && f.k == REFUSE).count(),
+                1 + 3 + nr::REFUSED.len() + FAMILIES.len()
+            );
         }
     }
 }

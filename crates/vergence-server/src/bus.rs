@@ -299,7 +299,10 @@ impl Server {
     fn bus_handle(&mut self, id: u32, m: ClientMsg) {
         let Some(c) = self.bus.clients.get_mut(&id) else { return };
         if c.helper && !helper_may(&m) {
-            tracing::warn!("bus: client {id}, a confined helper (pid {:?}), asked for more than drawing its part: closed", c.pid);
+            tracing::warn!(
+                "bus: client {id}, a confined helper (pid {:?}), asked for more than drawing its part: closed",
+                c.pid
+            );
             return self.bus_close(id);
         }
         let hello = c.app_id.is_some();
@@ -955,7 +958,11 @@ mod tests {
     fn a_helper_may_only_join_and_draw() {
         assert!(helper_may(&ClientMsg::Ping { serial: 1 }));
         assert!(helper_may(&ClientMsg::Window(W::AckConfigure { window: 1, serial: 2 })));
-        assert!(!helper_may(&ClientMsg::Open { serial: 1, items: vec!["https://example.com".into()], app: String::new() }));
+        assert!(!helper_may(&ClientMsg::Open {
+            serial: 1,
+            items: vec!["https://example.com".into()],
+            app: String::new()
+        }));
         assert!(!helper_may(&ClientMsg::GetSettings { serial: 1 }));
     }
 

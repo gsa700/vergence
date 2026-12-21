@@ -358,11 +358,11 @@ pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<u32> {
 /// layer on): given to each program started from then on, rather than put
 /// in the server's own environment, which other threads (the GPU's, the
 /// sound server's) may be reading while it would change.
-static WAYLAND_LATER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static WAYLAND_LATER: std::sync::Mutex<Option<std::ffi::OsString>> = std::sync::Mutex::new(None);
 
 /// Programs started from now on are told Wayland's socket is `name`.
-pub fn wayland_for_children(name: &str) {
-    *WAYLAND_LATER.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
+pub fn wayland_for_children(name: &std::ffi::OsStr) {
+    *WAYLAND_LATER.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_os_string());
 }
 
 pub fn spawn_child(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
