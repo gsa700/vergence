@@ -235,6 +235,15 @@ impl Gst {
         let core = Core::resolve(open("libgstreamer-1.0.so.0").map_err(missing)?)?;
         let app = App::resolve(open("libgstapp-1.0.so.0").map_err(missing)?)?;
         let pbutils = open("libgstpbutils-1.0.so.0").ok().and_then(|h| Pbutils::resolve(h).ok());
+        // The helpers' own registry (confine.rs registry_dir), the only one
+        // they may write: never the person's, which other programs trust.
+        let (home, cache) = crate::confine::home_and_cache();
+        if let Some(dir) = crate::confine::registry_dir(home, cache) {
+            let _ = std::fs::create_dir_all(&dir);
+            // SAFETY: the helper's first step, before GStreamer or anything
+            // else has started a thread that could read the environment.
+            unsafe { std::env::set_var("GST_REGISTRY", dir.join(format!("registry.{}.bin", std::env::consts::ARCH))) };
+        }
         let mut err: *mut GError = std::ptr::null_mut();
         // SAFETY: no arguments to take; the error is read and freed below.
         if unsafe { (core.gst_init_check)(std::ptr::null_mut(), std::ptr::null_mut(), &mut err) } == 0 {
