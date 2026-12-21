@@ -216,7 +216,7 @@ mod tests {
         // 16 GB, the usual: about 6.4 GB.
         let mid = budget(m(16, 12), 0);
         assert_eq!(mid, 16 * GB / 5 * 2);
-        // kepler: 123 GB holds 104 tabs (~12 GB) and far more.
+        // A large workstation: 123 GB holds 104 tabs (~12 GB) and far more.
         assert!(budget(m(123, 110), 12 * GB) > 40 * GB);
         // A full machine: what the pages hold counts as theirs to keep, and
         // the floor stays.

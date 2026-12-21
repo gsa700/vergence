@@ -21,7 +21,7 @@ def summarize(readings, limit=1_500):
     return None
 PY
     cat > "$files/notes.md" <<'MD'
-# Lookout notes
+# Server notes
 
 Runs **Ollama** and *Open WebUI* on a [fixed address](https://example.com).
 

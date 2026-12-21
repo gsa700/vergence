@@ -397,23 +397,23 @@ mod tests {
         Entry {
             name: "Lab-WG".into(),
             server: "vpn.example.net:51820".into(),
-            carries: "10.0.1.0/24".into(),
+            carries: "10.44.0.0/24".into(),
             ..Default::default()
         }
     }
 
     #[test]
     fn a_tunnels_line() {
-        assert_eq!(entry_words(&lab()), "Off. To vpn.example.net:51820, carrying traffic for 10.0.1.0/24.");
+        assert_eq!(entry_words(&lab()), "Off. To vpn.example.net:51820, carrying traffic for 10.44.0.0/24.");
         let waiting = Entry { up: true, ..lab() };
         assert_eq!(
             entry_words(&waiting),
-            "On, waiting for vpn.example.net:51820 to answer. Carrying traffic for 10.0.1.0/24."
+            "On, waiting for vpn.example.net:51820 to answer. Carrying traffic for 10.44.0.0/24."
         );
         let on = Entry { up: true, handshake_ago: Some(42), received: 1_240_000, sent: 840, ..lab() };
         assert_eq!(
             entry_words(&on),
-            "Connected to vpn.example.net:51820, carrying traffic for 10.0.1.0/24. Last heard from 42 seconds ago; 1.2 MB received, 840 bytes sent."
+            "Connected to vpn.example.net:51820, carrying traffic for 10.44.0.0/24. Last heard from 42 seconds ago; 1.2 MB received, 840 bytes sent."
         );
         let gone = Entry { up: true, handshake_ago: Some(600), ..lab() };
         assert!(entry_words(&gone).starts_with("On, but vpn.example.net:51820 has not answered for 10 minutes."));
@@ -464,13 +464,13 @@ mod tests {
         let good = dir.join("Lab WG.conf");
         std::fs::write(
             &good,
-            "[Interface]\nPrivateKey = YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress = 10.6.210.2/24\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nAllowedIPs = 10.0.1.0/24\nEndpoint = vpn.example.net:51820\n",
+            "[Interface]\nPrivateKey = YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\nAddress = 10.45.0.2/24\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nAllowedIPs = 10.44.0.0/24\nEndpoint = vpn.example.net:51820\n",
         )
         .unwrap();
         let c = chosen(&good, std::iter::empty());
         assert_eq!(
             c.read,
-            Ok(("Lab-WG".to_string(), "to vpn.example.net:51820, carrying traffic for 10.0.1.0/24".to_string()))
+            Ok(("Lab-WG".to_string(), "to vpn.example.net:51820, carrying traffic for 10.44.0.0/24".to_string()))
         );
         // The same name kept already; a file that is not one; no file at all.
         assert!(chosen(&good, ["Lab-WG"].into_iter()).read.unwrap_err().contains("kept here already"));

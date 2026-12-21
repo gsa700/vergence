@@ -683,7 +683,7 @@ mod tests {
         }
         let key = "YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
         let good = format!(
-            "[Interface]\nPrivateKey = {key}\nAddress = 10.6.210.2/24\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.net:51820\n"
+            "[Interface]\nPrivateKey = {key}\nAddress = 10.45.0.2/24\n[Peer]\nPublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.net:51820\n"
         );
         let read = add.clone().with_file(|p| {
             assert_eq!(p, "/home/a/Lab WG.conf");

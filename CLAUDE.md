@@ -38,7 +38,7 @@ A maintainer's local notes, when present, are loaded from `CLAUDE.local.md`
   own (`VERGENCE_HEADLESS_DIR`); scenarios find their session's processes
   with `spgrep`/`spkill` (lib.sh), never by name alone. Never run another
   headless test in the same folder while it runs. Full runs use `-j 8`
-  (about 4.5 min on hawking, clean); `-j 16` is a stress run that finds a
+  (about 4.5 min on a development machine, clean); `-j 16` is a stress run that finds a
   scenario's waits too short: fix the scenario, never back off. A scenario
   sets up what it needs (hints, ~/.zshrc, prefs) instead of counting on one
   run before it: the order changes run to run. `tools/app-check.sh -j N`

@@ -16,7 +16,7 @@ scenario() {
     # y: a tile's top, from vctl find's place.
     y() { vctl find "* > $1" | grep -v '^nothing at' | head -1 | sed -nE 's/.* at -?[0-9.]+,(-?[0-9.]+).*/\1/p'; }
     if ! grep -q '"P8"' "$OUT/tree.txt"; then
-        echo "  no eight Performance cores here: the row is checked on such a chip (hawking)"
+        echo "  no eight Performance cores here: the row is checked on such a chip"
         check "$(yes_if "grep -qE '\"(Core 1|Cores 1|P1|E1)' '$OUT/tree.txt'")" "the Processors page shows its core tiles"
         return
     fi

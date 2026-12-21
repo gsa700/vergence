@@ -669,9 +669,9 @@ mod tests {
         assert!(has(&v, "edition", Kind::Attribute), "{v:?}");
         assert!(has(&v, "\"2024\"", Kind::String));
         assert!(has(&v, "# the newest", Kind::Comment));
-        let v = spans("json", &mut State::default(), r#"{"name": "Lookout", "watts": 170, "on": true}"#);
+        let v = spans("json", &mut State::default(), r#"{"name": "Rack PDU", "watts": 170, "on": true}"#);
         assert!(has(&v, "\"name\"", Kind::Attribute), "{v:?}");
-        assert!(has(&v, "\"Lookout\"", Kind::String));
+        assert!(has(&v, "\"Rack PDU\"", Kind::String));
         assert!(has(&v, "170", Kind::Number));
         assert!(has(&v, "true", Kind::Constant));
         let v = spans("yaml", &mut State::default(), "  image: \"nginx:1.27\"  # pinned");

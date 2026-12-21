@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # A stand-in Subsonic (Navidrome) server for the display suite (AlbumWall
-# milestone 2, step 7): user "dave", password "sesame"; two music folders,
+# milestone 2, step 7): user "sam", password "sesame"; two music folders,
 # 24 albums of 3 songs in "Lossless", 6 in "Lossy"; covers as PNGs (album 0
 # wide, album 1 nearly square); song 1 has timed lyrics, song 2 plain ones;
 # songs are WAV_SECONDS long and each stream answers half a second late.
@@ -43,7 +43,7 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if MODE == "garbage":
             return self.send(b"<html><body><h1>Welcome to nginx!</h1></body></html>", "text/html")
-        if q.get("u") != "dave" or q.get("t") != hashlib.md5(("sesame" + q.get("s", "")).encode()).hexdigest():
+        if q.get("u") != "sam" or q.get("t") != hashlib.md5(("sesame" + q.get("s", "")).encode()).hexdigest():
             return self.send(json.dumps({"subsonic-response": {"status": "failed", "error": {"code": 40, "message": "Wrong username or password"}}}).encode())
         call = u.path.rsplit("/", 1)[-1]
         folders = [q["musicFolderId"]] if "musicFolderId" in q else ["1", "2"]

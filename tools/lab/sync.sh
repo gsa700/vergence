@@ -32,8 +32,8 @@ fi
 #
 # Files are compared by content (--checksum) and sent without their times:
 # one that changed takes the box's time now, so cargo there rebuilds it. With
-# kepler's times kept, a branch's change older than the box's last build of
-# that crate looked built already (a stale vergence-seat, 2026-12-12). An
+# the sending side's times kept, a branch's change older than the box's last
+# build of that crate looked built already (a stale vergence-seat). An
 # rsync without --checksum (an old openrsync) copies as before, times kept.
 how=(-a)
 if rsync --help 2>&1 | grep -q -- '--checksum'; then

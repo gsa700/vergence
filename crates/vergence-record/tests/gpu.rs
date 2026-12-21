@@ -3,7 +3,7 @@
 //! buffers in the first format it named goes to it on descriptor 5; it
 //! says Imported(Ok); pictures painted into the buffers become a whole
 //! file. Skipped where the helper offers no GPU path (no postproc on the
-//! encoder's device, as on Hubble) or GBM is not installed.
+//! encoder's device, as on some laptop chips) or GBM is not installed.
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::io::Read;
