@@ -1,8 +1,8 @@
 # LIVE, by hand (not in a full run): where the time goes between
-# asking Navigate for a page and the page showing. Dave's most-visited
-# public sites (from his trails on kepler; signed-in and private ones left
-# out), each typed in the address bar twice: a first visit, then a return
-# visit. The web service's trace (VERGENCE_WEB_DEBUG=1: requests, load
+# asking Navigate for a page and the page showing. A dozen busy public
+# sites of different kinds (news, forums, code, video, search; none that
+# needs signing in), each typed in the address bar twice: a first visit,
+# then a return visit. The web service's trace (VERGENCE_WEB_DEBUG=1: requests, load
 # steps, frames, the page's own Navigation and Paint Timing) is kept with
 # the moment of each Enter, for tools/lab/navi-timing.py to read.
 SITES="slashdot.org phoronix.com techpowerup.com github.com reddit.com duckduckgo.com youtube.com quantamagazine.org 9to5linux.com servethehome.com phys.org linuxinsider.com"
