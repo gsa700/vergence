@@ -215,8 +215,9 @@ pub fn text(
     put(scene, fonts, size, color, origin, laid)
 }
 
-/// As [`text`], the digits in the face's tabular figures (Fonts::layout_figures).
-pub fn text_figures(
+/// As [`text`], with the font's proportional digits (Fonts::layout_proportional):
+/// long-form text, a document's paragraphs, an editor's lines.
+pub fn text_proportional(
     scene: &mut Scene,
     fonts: &mut Fonts,
     face: FaceId,
@@ -225,7 +226,7 @@ pub fn text_figures(
     origin: Point,
     text: &str,
 ) -> f32 {
-    let laid = fonts.layout_figures(face, size, text);
+    let laid = fonts.layout_proportional(face, size, text);
     put(scene, fonts, size, color, origin, laid)
 }
 

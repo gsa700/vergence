@@ -202,9 +202,7 @@ pub fn bar(s: &Shown, p: &Palette, covers: Option<&Arc<Covers>>, scale: f32) -> 
     let seek = row(vec![
         // Fixed places for the times (46 and 52, as in the Avalonia bar): a
         // label as wide as its digits moved the seek bar every second.
-        // Tabular figures: the digits keep still as the time counts.
         label(panel::duration((at * 1000.0) as u64))
-            .figures()
             .size(11.0)
             .color(color(p.on_light_dim))
             .align(Align::End)
@@ -222,7 +220,6 @@ pub fn bar(s: &Shown, p: &Palette, covers: Option<&Arc<Covers>>, scale: f32) -> 
             })
             .width(Length::FILL),
         label(format!("-{}", panel::duration(((length - at).max(0.0) * 1000.0) as u64)))
-            .figures()
             .size(11.0)
             .color(color(p.on_light_dim))
             .width(Length::Fixed(52.0)),

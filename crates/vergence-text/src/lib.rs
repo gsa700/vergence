@@ -143,8 +143,8 @@ struct Loaded {
     /// make one glyph of a sequence (read for those fonts only).
     color: bool,
     ligatures: Option<gsub::Ligatures>,
-    /// Its tabular figures (`tnum`): digits all of one width, for
-    /// [`Fonts::layout_figures`].
+    /// Its tabular figures (`tnum`): digits all of one width, which
+    /// [`Fonts::layout`] sets.
     figures: Option<gsub::Singles>,
 }
 
@@ -470,16 +470,20 @@ impl Fonts {
     }
 
     /// One line of text set in `face` at `size`: its runs, and its width.
-    /// Control characters are left out.
+    /// Control characters are left out. The digits are the face's tabular
+    /// figures where it has them (`tnum`): each as wide as the others, so
+    /// numbers set one under another line up (a column of times, a counting
+    /// clock): the desktop's interface text. Long-form text (a document, a
+    /// page) is set with [`Fonts::layout_proportional`].
     pub fn layout(&mut self, face: FaceId, size: f32, text: &str) -> (Vec<Run>, f32) {
-        self.layout_with(face, size, text, false)
+        self.layout_with(face, size, text, true)
     }
 
-    /// As [`Fonts::layout`], with the digits in the face's tabular figures
-    /// where it has them (`tnum`): each as wide as the others, so numbers
-    /// set one under another line up (a column of times, a counting clock).
-    pub fn layout_figures(&mut self, face: FaceId, size: f32, text: &str) -> (Vec<Run>, f32) {
-        self.layout_with(face, size, text, true)
+    /// As [`Fonts::layout`], with the font's own proportional digits: for
+    /// text read as prose (an editor's text, a document's paragraphs), where
+    /// a number sits among words.
+    pub fn layout_proportional(&mut self, face: FaceId, size: f32, text: &str) -> (Vec<Run>, f32) {
+        self.layout_with(face, size, text, false)
     }
 
     fn layout_with(&mut self, face: FaceId, size: f32, text: &str, figures: bool) -> (Vec<Run>, f32) {
@@ -722,12 +726,12 @@ mod tests {
             return;
         }
         let w = |fonts: &mut Fonts, t: &str, tab: bool| {
-            if tab { fonts.layout_figures(face, 12.0, t).1 } else { fonts.layout(face, 12.0, t).1 }
+            if tab { fonts.layout(face, 12.0, t).1 } else { fonts.layout_proportional(face, 12.0, t).1 }
         };
         let (a, b) = (w(&mut fonts, "7:11", true), w(&mut fonts, "6:08", true));
         assert!((a - b).abs() < 0.01, "tabular: {a} and {b}");
         assert!((w(&mut fonts, "7:11", false) - w(&mut fonts, "6:08", false)).abs() > 0.01, "proportional differ");
-        assert_eq!(fonts.layout_figures(face, 12.0, "Abc").1, fonts.layout(face, 12.0, "Abc").1, "letters as before");
+        assert_eq!(fonts.layout(face, 12.0, "Abc").1, fonts.layout_proportional(face, 12.0, "Abc").1, "letters alike");
     }
 
     #[test]

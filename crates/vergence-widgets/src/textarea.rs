@@ -20,7 +20,7 @@ use std::{
     time::Instant,
 };
 
-use vergence_render::text;
+use vergence_render::{text, text_proportional};
 use vergence_scene::{Color, Point, Rect, Scene};
 use vergence_syntax as syntax;
 use vergence_text::{FaceId, Fonts};
@@ -337,7 +337,7 @@ fn shape_line(
         while a < end {
             let (b, face) = face_run(spans, faces, a, end);
             let seg = &s[a..b];
-            let (runs, w) = fonts.layout(face, size, seg);
+            let (runs, w) = fonts.layout_proportional(face, size, seg);
             let mut xs = runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.x)).peekable();
             for (k, c) in seg.char_indices() {
                 // Control characters have no glyph: they sit where the next one does.
@@ -2578,7 +2578,8 @@ impl Doc {
             fonts.advance(f, g, size)
         };
         let char_w = adv(fonts, ' ').max(1.0);
-        let digit_w = adv(fonts, '0').max(1.0);
+        // The line numbers' digits, tabular (as they are drawn): each this wide.
+        let digit_w = fonts.layout(face, size, "0").1.max(1.0);
         let n = self.buffer.line_count();
         let digits = n.to_string().len().max(3);
         let gutter = if self.options.line_numbers { (digits as f32 * digit_w + 2.0 * GUTTER_PAD).ceil() } else { 0.0 };
@@ -2760,7 +2761,15 @@ impl Doc {
                             };
                             if b > a {
                                 let f = faces.of(kind);
-                                text(scene, fonts, f, size, c, Point::new(x0 + s.x_of(a), base), &line[a..b]);
+                                text_proportional(
+                                    scene,
+                                    fonts,
+                                    f,
+                                    size,
+                                    c,
+                                    Point::new(x0 + s.x_of(a), base),
+                                    &line[a..b],
+                                );
                             }
                             a = b;
                         }
@@ -2773,6 +2782,7 @@ impl Doc {
                     let w = label.len() as f32 * digit_w;
                     let base = y + ((line_h - (m.ascent + m.descent)) / 2.0 + m.ascent).round();
                     let c = if i == self.caret.line { text_c } else { num_c };
+                    // Line numbers are interface: tabular, one under another.
                     text(scene, fonts, face, size, c, Point::new(r.x + gutter - GUTTER_PAD - w, base), &label);
                 }
             }
@@ -2799,7 +2809,7 @@ impl Doc {
         if focused && !selected && caret_seen {
             if let Some(g) = &self.ghost {
                 scene.push_clip(text_clip, 0.0);
-                text(scene, fonts, face, size, num_c, Point::new(cx, base(cy)), g);
+                text_proportional(scene, fonts, face, size, num_c, Point::new(cx, base(cy)), g);
                 scene.pop_clip();
             }
             if caret_on {

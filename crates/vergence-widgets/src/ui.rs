@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use vergence_render::{text, text_figures};
+use vergence_render::{text, text_proportional};
 use vergence_scene::{Color, Point, Rect, Scene};
 use vergence_text::{FaceId, Fonts};
 use vergence_ui::{Button as MouseButton, Cursor, Input, Modifiers, sym, touch::Phase};
@@ -3294,8 +3294,9 @@ impl<M: Clone> Ui<M> {
                             } else {
                                 inherited
                             });
+                            // Rich text is prose: the font's own digits (Span::face marks it).
                             if let Some(f) = face(fonts, s.face()) {
-                                text(scene, fonts, f, *size, col, Point::new(x, base), &p.text);
+                                text_proportional(scene, fonts, f, *size, col, Point::new(x, base), &p.text);
                             }
                             let thin = (*size / 14.0).max(1.0);
                             if let Some(k) = s.link {
@@ -3312,7 +3313,7 @@ impl<M: Clone> Ui<M> {
                 What::Label { lines, size, weight, color, dim } => {
                     let col = color.unwrap_or(if *dim { theme.dim } else { inherited });
                     if let Some(f) = face(fonts, *weight) {
-                        let put = if *weight & crate::element::FIGURES != 0 { text_figures } else { text };
+                        let put = if *weight & crate::element::PROSE != 0 { text_proportional } else { text };
                         for l in lines {
                             put(scene, fonts, f, *size, col, Point::new(r.x + l.x, r.y + l.baseline), &l.text);
                         }

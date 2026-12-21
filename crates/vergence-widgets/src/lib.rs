@@ -368,7 +368,7 @@ impl FontsMeasure<'_> {
 /// monospace mark in the weight, its monospace family.
 pub(crate) fn face_for(fonts: &mut Fonts, family: &str, mono: &str, weight: Weight) -> Option<FaceId> {
     let italic = weight & element::ITALIC != 0;
-    let w = weight & !(element::MONO | element::ITALIC | element::FIGURES);
+    let w = weight & !(element::MONO | element::ITALIC | element::PROSE);
     if weight & element::MONO != 0 {
         return fonts.face(mono, w, italic).or_else(|| fonts.face("monospace", w, italic));
     }
@@ -378,7 +378,7 @@ pub(crate) fn face_for(fonts: &mut Fonts, family: &str, mono: &str, weight: Weig
 impl Measure for FontsMeasure<'_> {
     fn width(&mut self, size: f32, weight: Weight, text: &str) -> f32 {
         match self.face(weight) {
-            Some(f) if weight & element::FIGURES != 0 => self.fonts.layout_figures(f, size, text).1,
+            Some(f) if weight & element::PROSE != 0 => self.fonts.layout_proportional(f, size, text).1,
             Some(f) => self.fonts.layout(f, size, text).1,
             None => text.chars().count() as f32 * size * 0.55,
         }

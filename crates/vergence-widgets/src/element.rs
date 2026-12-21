@@ -113,9 +113,11 @@ pub(crate) const MONO: Weight = 0x8000;
 /// Set in a weight: its text is italic (a [rich] text's span).
 pub(crate) const ITALIC: Weight = 0x4000;
 
-/// Set in a label's weight: its digits are the font's tabular figures
-/// ([`Element::figures`]).
-pub(crate) const FIGURES: Weight = 0x2000;
+/// Set in a weight: its digits are the font's own proportional ones, for
+/// text read as prose ([rich] text, [`Element::proportional`]). Without it
+/// they are its tabular figures, each as wide as the others, as all the
+/// desktop's interface text is (Fonts::layout).
+pub(crate) const PROSE: Weight = 0x2000;
 
 /// A run of [rich] text and how it looks: the words of a paragraph in one
 /// style (bold, italic, code, a link's).
@@ -162,7 +164,11 @@ impl Span {
 
     /// Its weight with the face marks measuring and drawing read.
     pub(crate) fn face(&self) -> Weight {
-        (self.weight & !(MONO | ITALIC)) | if self.mono { MONO } else { 0 } | if self.italic { ITALIC } else { 0 }
+        // Rich text is prose (a document's paragraphs): proportional digits.
+        (self.weight & !(MONO | ITALIC | PROSE))
+            | PROSE
+            | if self.mono { MONO } else { 0 }
+            | if self.italic { ITALIC } else { 0 }
     }
 }
 
@@ -742,8 +748,8 @@ impl<M> Element<M> {
 
     pub fn weight(mut self, weight: Weight) -> Self {
         if let Some(l) = self.label_mut() {
-            // Monospace stays monospace, and figures tabular, whatever its weight.
-            l.weight = (l.weight & (MONO | FIGURES)) | (weight & !(MONO | FIGURES));
+            // Monospace stays monospace, and prose prose, whatever its weight.
+            l.weight = (l.weight & (MONO | PROSE)) | (weight & !(MONO | PROSE));
         }
         self
     }
@@ -789,13 +795,13 @@ impl<M> Element<M> {
         self
     }
 
-    /// A label whose digits are all one width (the font's tabular figures),
-    /// for numbers read one under another or that change in place: a column
-    /// of track times lines up, a counting clock keeps still. The rest of the
-    /// text as any label's.
-    pub fn figures(mut self) -> Self {
+    /// A label read as prose: its digits the font's own proportional ones,
+    /// where a number sits among words in a paragraph. Every other label's
+    /// are tabular, so numbers one under another line up and a counting
+    /// clock keeps still.
+    pub fn proportional(mut self) -> Self {
         if let Some(l) = self.label_mut() {
-            l.weight |= FIGURES;
+            l.weight |= PROSE;
         }
         self
     }
