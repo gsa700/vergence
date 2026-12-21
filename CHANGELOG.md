@@ -17,6 +17,7 @@ The release where the desktop gets its finish: a dock with an apps button that s
 - **A press on a dock icon is answered at once**: it shows pressed from the next frame. [pre26]
 - **Title bars in a color of your own** (Settings › Appearance), the bars' text kept readable on it. [pre33]
 - **Windows keep their places** across a logout, and a window a program opens from another goes back where it was. [pre10, pre11]
+- **A window across two screens of different scale** shows its part on the less dense screen whole and shrunk to it, where it showed its corner at twice the size when the window wasn't drawn again for that screen (an app drawing pixels, or a busy machine). [rc2]
 - **Something can keep the screens on**: Navigate while a video plays, Media Player, AlbumWall, and other programs through D-Bus; Settings › Energy names what is holding them.
 - **Gestures**: a trackpad's pinch zooms in Reader, Navigate and Close-Up, and the desktop has swipes of its own.
 - **No Wayland for Vergence's own apps**: they speak only Vergence's protocol. Settings › Windows has a switch for the Wayland layer (on unless turned off), with X11 under it; with it off, no Wayland socket is opened at all. [pre20]
