@@ -708,11 +708,11 @@ impl Server {
         // The live tiles stand after the applications (tiles.rs); an
         // application dragged from the launcher over the dock has a place too.
         let new = self.shelf.lift.as_ref().is_some_and(|l| l.from == FROM_LAUNCHER && l.to.is_some());
-        let items = items + self.dock_places().len() + usize::from(new);
-        let mut dock = self
-            .shelf
-            .dragged
-            .or_else(|| self.shelf_screen().and_then(|s| vergence_shell::dock(rect(s), &at, items)).map(rectangle));
+        let tiles = self.dock_places().len();
+        let items = items + tiles + usize::from(new);
+        let mut dock = self.shelf.dragged.or_else(|| {
+            self.shelf_screen().and_then(|s| vergence_shell::dock_holding(rect(s), &at, items, tiles)).map(rectangle)
+        });
         // Hidden: moved out past its edge as far as it is slid away.
         // Out or away as the mode says, judged where the dock stands when out.
         if self.shelf_hides()
@@ -1711,10 +1711,10 @@ impl Server {
         let w = self.work_area(s);
         let items = self.shelf_items();
         let hidden = if self.shelf_hides() && self.shelf_shown() <= 0.0 { " (away now)" } else { "" };
-        let Some(dock) = self
-            .shelf_dock(items.len())
-            .or_else(|| vergence_shell::dock(rect(s), &at, items.len() + self.dock_places().len()).map(rectangle))
-        else {
+        let Some(dock) = self.shelf_dock(items.len()).or_else(|| {
+            let tiles = self.dock_places().len();
+            vergence_shell::dock_holding(rect(s), &at, items.len() + tiles, tiles).map(rectangle)
+        }) else {
             return "no shelf: its screen is too small for it".into();
         };
         let mut out = format!(
@@ -2119,15 +2119,17 @@ impl Server {
             for (j, shown) in tiles.iter().enumerate() {
                 let Some(slot) = vergence_shell::tiles::slot(local, order.len(), j, upright) else { break };
                 if j == 0 {
+                    // In the middle of the room before the tiles (running::tile_gap).
+                    let back = (running::tile_gap(slot.w.min(slot.h)) / 2) as f32;
                     let (a, b) = if upright {
                         (
-                            ScenePoint::new(slot.x as f32 + 10.0, slot.y as f32 + 0.5),
-                            ScenePoint::new((slot.x + slot.w) as f32 - 10.0, slot.y as f32 + 0.5),
+                            ScenePoint::new(slot.x as f32 + 10.0, slot.y as f32 - back + 0.5),
+                            ScenePoint::new((slot.x + slot.w) as f32 - 10.0, slot.y as f32 - back + 0.5),
                         )
                     } else {
                         (
-                            ScenePoint::new(slot.x as f32 + 0.5, slot.y as f32 + 10.0),
-                            ScenePoint::new(slot.x as f32 + 0.5, (slot.y + slot.h) as f32 - 10.0),
+                            ScenePoint::new(slot.x as f32 - back + 0.5, slot.y as f32 + 10.0),
+                            ScenePoint::new(slot.x as f32 - back + 0.5, (slot.y + slot.h) as f32 - 10.0),
                         )
                     };
                     scene.line(a, b, 1.0, color(s.separator));

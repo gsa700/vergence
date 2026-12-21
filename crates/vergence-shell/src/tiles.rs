@@ -8,7 +8,7 @@ use vergence_protocol::tile::{Card, Control, ControlKind, Tile, TileState};
 /// The place of tile `index` on a dock with `items` applications: after
 /// them (applications and tiles keep their own parts; dock milestone 1).
 pub fn slot(dock: Rect, items: usize, index: usize, upright: bool) -> Option<Rect> {
-    running::slot(dock, items + index, upright)
+    running::tile_slot(dock, items + index, upright)
 }
 
 /// Which of `count` tiles is at a point, if any.
@@ -434,11 +434,13 @@ mod tests {
     #[test]
     fn tiles_stand_after_the_applications() {
         let strip = Rect::new(1232, 0, 48, 720);
-        assert_eq!(slot(strip, 3, 0, true), Some(Rect::new(1232, 192, 48, 48)));
-        assert_eq!(tile_at(strip, 3, 2, true, 1250, 200), Some(0));
-        assert_eq!(tile_at(strip, 3, 2, true, 1250, 250), Some(1));
+        // After three applications, the orb's room (8) and the tiles' gap (6).
+        assert_eq!(slot(strip, 3, 0, true), Some(Rect::new(1232, 206, 48, 48)));
+        assert_eq!(tile_at(strip, 3, 2, true, 1250, 210), Some(0));
+        assert_eq!(tile_at(strip, 3, 2, true, 1250, 260), Some(1));
+        assert_eq!(tile_at(strip, 3, 2, true, 1250, 202), None, "the gap before the tiles");
         assert_eq!(tile_at(strip, 3, 2, true, 1250, 150), None, "an application's place");
-        assert_eq!(tile_at(strip, 3, 2, true, 1250, 300), None, "past the last tile");
+        assert_eq!(tile_at(strip, 3, 2, true, 1250, 310), None, "past the last tile");
     }
 
     #[test]

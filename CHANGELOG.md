@@ -12,6 +12,7 @@ The release where the desktop gets its finish: a dock with an apps button that s
 
 - **The orb.** The apps button is a round button built into the dock's head, a point larger than the dock is thick, with the mark whose two lines meet at a glowing point; the dock's panel tucks under it. [pre40, pre41]
 - **Running apps that aren't pinned stand apart** on the dock, after a line that shows only while one runs. [pre40]
+- **Room around the orb and before the tiles**: the first icon stands as far from the orb as icons stand from each other, the tiles' line has room on both sides, and a recording's time fits its tile. [rc4]
 - **A Bluetooth tile** on the dock: the radio's switch, and the paired devices with Connect, Disconnect and their charge. [pre34]
 - **Another desktop's program is marked** with an amber W (Wayland) or X (X11) on its dock icon, and its window pictures say so. [pre27]
 - **A press on a dock icon is answered at once**: it shows pressed from the next frame. [pre26]

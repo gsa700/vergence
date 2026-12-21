@@ -7,7 +7,7 @@
 
 /// How much larger across the orb is than the dock is thick, in points:
 /// just past the dock's edges (Dave, 12-20: a tenth larger was too big).
-pub const OVER: f64 = 1.0;
+pub const OVER: f64 = vergence_shell::running::ORB_OVER as f64;
 
 /// The orb's picture, `across` pixels across: its side in pixels
 /// (the orb and the room round it its shadow takes; the orb in its middle)

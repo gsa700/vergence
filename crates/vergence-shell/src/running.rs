@@ -20,6 +20,44 @@ fn side_of(dock: Rect, upright: bool) -> i32 {
     if upright { dock.w } else { dock.h }
 }
 
+/// How much wider than the dock is thick the apps button's orb stands, in
+/// points (the server's orb.rs draws it so).
+pub const ORB_OVER: i32 = 1;
+
+/// The room after the apps button's place: the orb fills its place and a
+/// point more, where an icon fills two thirds of one, so the first icon
+/// after it would stand that much closer to it than icons stand to each
+/// other. Given back here: half the orb's width less an icon's.
+pub fn head_gap(side: i32) -> i32 {
+    (side + ORB_OVER - icon_for(side)).max(0) / 2
+}
+
+/// The room before the tiles: their line stands in its middle, so the
+/// first tile's text (wider than an icon, as "recording") never meets it.
+pub fn tile_gap(side: i32) -> i32 {
+    side / 8
+}
+
+/// Place `index` (after the apps button's), `extra` points further along.
+fn place(dock: Rect, index: usize, upright: bool, extra: i32) -> Option<Rect> {
+    let side = side_of(dock, upright);
+    if side <= 0 {
+        return None;
+    }
+    let along = side * (index as i32 + 1) + head_gap(side) + extra;
+    if upright {
+        (dock.y + along + side <= dock.bottom()).then(|| Rect::new(dock.x, dock.y + along, side, side))
+    } else {
+        (dock.x + along + side <= dock.right()).then(|| Rect::new(dock.x + along, dock.y, side, side))
+    }
+}
+
+/// A tile's place, `index` counted with the applications before it: past
+/// the tiles' gap.
+pub fn tile_slot(dock: Rect, index: usize, upright: bool) -> Option<Rect> {
+    place(dock, index, upright, tile_gap(side_of(dock, upright)))
+}
+
 /// The application a window belongs to, by the class the window carries
 /// (a Wayland app_id or an X11 WM_CLASS): the entry whose id is that class,
 /// else whose StartupWMClass is, else whose program is named so; case is
@@ -105,16 +143,7 @@ pub fn items(entries: &[Entry], pinned: &[String], windows: &[(String, bool)]) -
 /// all its items shows the first of them; scrolling it comes with the
 /// popup's).
 pub fn slot(dock: Rect, index: usize, upright: bool) -> Option<Rect> {
-    let side = side_of(dock, upright);
-    if side <= 0 {
-        return None;
-    }
-    let along = side * (index as i32 + 1);
-    if upright {
-        (dock.y + along + side <= dock.bottom()).then(|| Rect::new(dock.x, dock.y + along, side, side))
-    } else {
-        (dock.x + along + side <= dock.right()).then(|| Rect::new(dock.x + along, dock.y, side, side))
-    }
+    place(dock, index, upright, 0)
 }
 
 /// The icon's square in a place: in its middle, two thirds of it.
@@ -134,7 +163,7 @@ pub fn item_at(dock: Rect, count: usize, upright: bool, x: i32, y: i32) -> Optio
 /// point along the dock, the apps button's place counting as the first.
 pub fn gap_at(dock: Rect, count: usize, upright: bool, x: i32, y: i32) -> usize {
     let side = side_of(dock, upright).max(1);
-    let along = if upright { y - dock.y } else { x - dock.x } - side;
+    let along = if upright { y - dock.y } else { x - dock.x } - side - head_gap(side);
     let at = along.div_euclid(side).max(0) as usize;
     at.min(count.saturating_sub(1))
 }
@@ -285,22 +314,24 @@ mod tests {
     #[test]
     fn items_stand_after_the_apps_button() {
         let strip = Rect::new(1232, 0, 48, 720);
-        assert_eq!(slot(strip, 0, true), Some(Rect::new(1232, 48, 48, 48)));
-        assert_eq!(slot(strip, 2, true), Some(Rect::new(1232, 144, 48, 48)));
-        assert_eq!(icon_in(slot(strip, 0, true).unwrap()), Rect::new(1240, 56, 32, 32));
-        // 720 points hold the button and fourteen items; a fifteenth does not fit.
-        assert!(slot(strip, 13, true).is_some() && slot(strip, 14, true).is_none());
+        // After the button's place and the room the orb takes (8 points at 48).
+        assert_eq!(slot(strip, 0, true), Some(Rect::new(1232, 56, 48, 48)));
+        assert_eq!(slot(strip, 2, true), Some(Rect::new(1232, 152, 48, 48)));
+        assert_eq!(icon_in(slot(strip, 0, true).unwrap()), Rect::new(1240, 64, 32, 32));
+        // 720 points hold the button, its room and thirteen items; a fourteenth does not fit.
+        assert!(slot(strip, 12, true).is_some() && slot(strip, 13, true).is_none());
         assert_eq!(item_at(strip, 3, true, 1250, 60), Some(0));
-        assert_eq!(item_at(strip, 3, true, 1250, 150), Some(2));
+        assert_eq!(item_at(strip, 3, true, 1250, 160), Some(2));
         assert_eq!(item_at(strip, 3, true, 1250, 200), None, "below the last item");
         assert_eq!(item_at(strip, 3, true, 1250, 20), None, "the apps button's place");
         assert_eq!(item_at(strip, 3, true, 1200, 60), None, "left of the strip");
         // A dock that lies level: side by side.
-        let level = Rect::new(100, 1026, 192, 48);
-        assert_eq!(slot(level, 0, false), Some(Rect::new(148, 1026, 48, 48)));
-        assert_eq!(icon_in(slot(level, 1, false).unwrap()), Rect::new(204, 1034, 32, 32));
+        let level = Rect::new(100, 1026, 200, 48);
+        assert_eq!(slot(level, 0, false), Some(Rect::new(156, 1026, 48, 48)));
+        assert_eq!(icon_in(slot(level, 1, false).unwrap()), Rect::new(212, 1034, 32, 32));
         assert!(slot(level, 2, false).is_some() && slot(level, 3, false).is_none());
-        assert_eq!(item_at(level, 3, false, 150, 1040), Some(0));
+        assert_eq!(item_at(level, 3, false, 160, 1040), Some(0));
+        assert_eq!(item_at(level, 3, false, 150, 1040), None, "the room after the orb");
         assert_eq!(item_at(level, 3, false, 120, 1040), None, "the apps button's place");
         assert_eq!(item_at(level, 3, false, 150, 1000), None, "above it");
     }
@@ -310,10 +341,10 @@ mod tests {
         let strip = Rect::new(1232, 0, 48, 720);
         assert_eq!(gap_at(strip, 4, true, 1250, 60), 0);
         assert_eq!(gap_at(strip, 4, true, 1250, 10), 0, "over the apps button: the first place");
-        assert_eq!(gap_at(strip, 4, true, 1250, 150), 2);
+        assert_eq!(gap_at(strip, 4, true, 1250, 160), 2);
         assert_eq!(gap_at(strip, 4, true, 1250, 600), 3, "past the end: the last");
         let level = Rect::new(100, 1026, 240, 48);
-        assert_eq!(gap_at(level, 4, false, 200, 1040), 1);
+        assert_eq!(gap_at(level, 4, false, 210, 1040), 1);
     }
 
     #[test]
