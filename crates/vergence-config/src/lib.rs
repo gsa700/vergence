@@ -381,9 +381,89 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// How long a write may take before what it left is taken for abandoned,
+/// though a process of its number runs (numbers are used again).
+const WRITE_TAKES: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The file and the process a name [`write_private`] writes under is for
+/// (`trails.12.3.part`: `trails`, 12); None: not one of its names.
+fn part_of(name: &str) -> Option<(&str, u32)> {
+    let (rest, n) = name.strip_suffix(".part")?.rsplit_once('.')?;
+    let (file, pid) = rest.rsplit_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if file.is_empty() || !digits(n) || !digits(pid) {
+        return None;
+    }
+    Some((file, pid.parse().ok()?))
+}
+
+/// Removes what a [`write_private`] cut short left in `dir` (its program
+/// killed, the power gone), for the files `of` says yes to: a whole copy of
+/// what the file was to hold, which nothing would read or remove again, so
+/// what a person clears would stay on the disk in it. A write still going on
+/// is left alone. How many were removed.
+pub fn remove_unfinished(dir: &Path, of: impl Fn(&str) -> bool) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut removed = 0;
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some((file, pid)) = name.to_str().and_then(part_of) else { continue };
+        // Not through a link: the entry's own.
+        let Ok(m) = e.metadata() else { continue };
+        if !m.is_file() || !of(file) {
+            continue;
+        }
+        let old = m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > WRITE_TAKES);
+        let runs = Path::new("/proc").join(pid.to_string()).exists();
+        if (old || !runs) && std::fs::remove_file(e.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod write_private_tests {
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn only_what_an_unfinished_write_left_is_removed() {
+        let dir = std::env::temp_dir().join(format!("vergence-config-unfinished-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("trails.4294967295.9.part")).unwrap();
+        // No process has this number (past the most there can be).
+        let gone = u32::MAX;
+        let me = std::process::id();
+        let put = |name: &str| std::fs::write(dir.join(name), b"x").unwrap();
+        let stays = [
+            "trails".to_string(),
+            "trails.part".into(),
+            "trails.7.part".into(),
+            "trails.a.1.part".into(),
+            format!(".{gone}.1.part"),
+            format!("other.{gone}.1.part"),
+        ];
+        stays.iter().for_each(|n| put(n));
+        put(&format!("trails.{gone}.23.part"));
+        put(&format!("trails.old.{gone}.0.part"));
+        // This process runs: its write now is left, one long ago is not.
+        put(&format!("trails.{me}.1.part"));
+        put(&format!("trails.{me}.2.part"));
+        let long_ago = std::time::SystemTime::now() - 2 * super::WRITE_TAKES;
+        let f = std::fs::File::options().write(true).open(dir.join(format!("trails.{me}.2.part"))).unwrap();
+        f.set_modified(long_ago).unwrap();
+        let removed = super::remove_unfinished(&dir, |file| file.starts_with("trails"));
+        // (Without /proc no writer is known to run: its write now goes too.)
+        let proc = std::path::Path::new("/proc/self").exists();
+        assert_eq!(removed, if proc { 3 } else { 4 });
+        assert_eq!(dir.join(format!("trails.{me}.1.part")).exists(), proc);
+        for n in &stays {
+            assert!(dir.join(n).exists(), "{n} stays");
+        }
+        assert!(dir.join("trails.4294967295.9.part").is_dir(), "a folder is not a write's");
+        assert_eq!(super::remove_unfinished(&dir.join("none"), |_| true), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn owner_only_folders_and_file_replaced_whole() {

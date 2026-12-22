@@ -777,6 +777,7 @@ impl Navigate {
         if let Some(dir) = states_path() {
             let _ = std::fs::remove_dir_all(dir);
         }
+        remove_unfinished();
         self.kept_states.clear();
         // (The downloads' list goes by the same word: the web service clears it.)
         if since == 0 {
@@ -3073,6 +3074,17 @@ fn hints_path() -> Option<std::path::PathBuf> {
 /// Where Navigate keeps its tabs for the next start.
 fn session_path() -> Option<std::path::PathBuf> {
     vergence_widgets::session::state_dir().map(|d| d.join("navigate-tabs"))
+}
+
+/// What writes cut short left of Navigate's own files (the tabs' addresses,
+/// the sites zoomed) removed; another window's write going on is left alone.
+fn remove_unfinished() {
+    if let Some(dir) = vergence_widgets::session::state_dir() {
+        vergence_config::remove_unfinished(&dir, |file| file.starts_with("navigate-"));
+    }
+    if let Some(dir) = states_path() {
+        vergence_config::remove_unfinished(&dir, |_| true);
+    }
 }
 
 /// Where each kept tab's history is, beside the session file.
@@ -5421,6 +5433,7 @@ fn main() -> std::io::Result<()> {
     if !new_window && !urls.is_empty() && handoff::hand_over(&urls) {
         return Ok(());
     }
+    remove_unfinished();
     let mut navigate = Navigate::new(urls);
     navigate.listener = handoff::claim();
     navigate.holds_handoff = navigate.listener.is_some();
