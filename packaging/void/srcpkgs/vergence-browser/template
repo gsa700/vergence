@@ -4,7 +4,7 @@ pkgname=vergence-browser
 version=0.6.16
 revision=1
 # Built from the same commit as vergence-core, alone.
-_commit=3ed7b37a43820e00f33c9f2b832f4eccef89058b
+_commit=e157c3761c9f290526e826a4c4cd4710af490ccf
 build_style=cargo
 make_build_args="-p vergence-browser"
 hostmakedepends="pkg-config"
@@ -18,7 +18,7 @@ maintainer="David Erickson <gsa700@gmail.com>"
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage="https://github.com/gsa700/vergence"
 distfiles="https://github.com/gsa700/vergence/archive/${_commit}.tar.gz"
-checksum=c38429b8c1a97f6a88192317e5581bc1ba499298e130bbf159988cd7ff6ffb91
+checksum=5322e9dec743078f0d236b98c680642c2f45b1fcb4b1d14376a6e71321f85578
 
 do_install() {
 	vbin target/${RUST_TARGET}/release/vergence-browser
