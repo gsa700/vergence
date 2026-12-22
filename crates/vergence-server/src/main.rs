@@ -352,28 +352,47 @@ pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<u32> {
     Ok(pid)
 }
 
-/// As [`spawn`], the child handed back to be waited on by the caller (the
-/// desktop's icons, started again when they exit).
-/// The Wayland socket opened after start (Settings > Windows turned the
-/// layer on): given to each program started from then on, rather than put
-/// in the server's own environment, which other threads (the GPU's, the
-/// sound server's) may be reading while it would change.
-static WAYLAND_LATER: std::sync::Mutex<Option<std::ffi::OsString>> = std::sync::Mutex::new(None);
+/// What the server learns after it starts and every program it starts from
+/// then on must be told: Wayland's socket once the layer is turned on, X's
+/// display once Xwayland is up, the pointer's theme. Set on each child
+/// rather than in the server's own environment, which other threads (the
+/// GPU's, the sound server's) may be reading while it would change. A
+/// variable with no value is taken out of the child's environment.
+static FOR_CHILDREN: std::sync::Mutex<Vec<(&'static str, Option<std::ffi::OsString>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Programs started from now on get `key` set to `value`, or, with None,
+/// taken out of their environment.
+pub fn env_for_children(key: &'static str, value: Option<&std::ffi::OsStr>) {
+    let mut all = FOR_CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(k, _)| *k != key);
+    all.push((key, value.map(std::ffi::OsStr::to_os_string)));
+}
 
 /// Programs started from now on are told Wayland's socket is `name`.
 pub fn wayland_for_children(name: &std::ffi::OsStr) {
-    *WAYLAND_LATER.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_os_string());
+    env_for_children("WAYLAND_DISPLAY", Some(name));
 }
 
+/// `cmd` given what [`env_for_children`] holds.
+fn with_child_env(cmd: &mut std::process::Command) {
+    for (key, value) in FOR_CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        match value {
+            Some(v) => cmd.env(key, v),
+            None => cmd.env_remove(key),
+        };
+    }
+}
+
+/// As [`spawn`], the child handed back to be waited on by the caller (the
+/// desktop's icons, started again when they exit).
 pub fn spawn_child(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
     // The login screen starts nothing, whatever asks (review C3).
     if greeter() {
         tracing::warn!("greeter: refused to start {:?}", cmd.get_program());
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the login screen starts no program"));
     }
-    if let Some(name) = WAYLAND_LATER.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
-        cmd.env("WAYLAND_DISPLAY", name);
-    }
+    with_child_env(cmd);
     no_terminal(cmd);
     cmd.stdin(std::process::Stdio::null()).spawn()
 }
@@ -489,5 +508,26 @@ mod runtime_dir_tests {
         assert!(runtime_dir_fault(false, true, 1001, 0o40700, 1000).unwrap().contains("user 1001"));
         assert!(runtime_dir_fault(false, true, 1000, 0o40755, 1000).unwrap().contains("755"));
         assert!(runtime_dir_fault(false, true, 1000, 0o41777, 1000).is_some(), "a shared /tmp-like folder");
+    }
+}
+
+#[cfg(test)]
+mod child_env_tests {
+    use std::ffi::OsStr;
+
+    /// What the server learns later reaches the programs it starts: the last
+    /// value set wins, and a variable taken out is removed from theirs.
+    #[test]
+    fn children_get_what_the_server_learned_later() {
+        super::env_for_children("VERGENCE_TEST_LATER", Some(OsStr::new("a")));
+        super::env_for_children("VERGENCE_TEST_LATER", Some(OsStr::new("b")));
+        super::env_for_children("VERGENCE_TEST_GONE", None);
+        let mut cmd = std::process::Command::new("true");
+        super::with_child_env(&mut cmd);
+        let ours: Vec<(&OsStr, Option<&OsStr>)> =
+            cmd.get_envs().filter(|(k, _)| k.to_string_lossy().starts_with("VERGENCE_TEST_")).collect();
+        assert_eq!(ours.len(), 2, "{ours:?}");
+        assert!(ours.contains(&(OsStr::new("VERGENCE_TEST_LATER"), Some(OsStr::new("b")))));
+        assert!(ours.contains(&(OsStr::new("VERGENCE_TEST_GONE"), None)));
     }
 }

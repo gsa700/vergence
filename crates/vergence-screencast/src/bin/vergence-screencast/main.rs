@@ -37,7 +37,7 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// What the stream's callbacks (on PipeWire's thread, under its lock) and
 /// the main thread share.
 struct Shared {
-    pw: pw::Pw,
+    pw: &'static pw::Pw,
     stream: *mut c_void,
     width: u32,
     height: u32,
@@ -46,6 +46,9 @@ struct Shared {
     newest: Option<u8>,
     ready: bool,
 }
+
+/// The largest side taken (twice an 8K screen's width).
+const MAX_SIDE: u32 = 16384;
 
 /// Standard output, told from the main thread and PipeWire's.
 static OUT: Mutex<()> = Mutex::new(());
@@ -70,7 +73,13 @@ fn main() {
     let mut stdin = std::io::stdin();
     let (width, height) = match proto::read_frame(&mut stdin) {
         Ok(Some((k, body))) => match Ask::decode(k, &body) {
-            Some(Ask::Start { width, height }) if width > 0 && height > 0 => (width, height),
+            // Within what a screen can be: the sizes below (the buffers', the
+            // stride PipeWire is told as an i32) then cannot overflow.
+            Some(Ask::Start { width, height })
+                if (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height) =>
+            {
+                (width, height)
+            }
             _ => std::process::exit(2),
         },
         _ => std::process::exit(0),
@@ -89,7 +98,12 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let shared = Box::leak(Box::new(Shared {
+    let pw: &'static pw::Pw = Box::leak(Box::new(pw));
+    // Shared with PipeWire's callbacks, which make their own `&mut` of it
+    // under the loop's lock: so this thread keeps only the pointer, and
+    // touches it in short steps under the same lock, never holding a
+    // reference while a callback may run.
+    let shared: *mut Shared = Box::into_raw(Box::new(Shared {
         pw,
         stream: std::ptr::null_mut(),
         width,
@@ -98,11 +112,11 @@ fn main() {
         newest: None,
         ready: false,
     }));
-    let data = shared as *mut Shared as *mut c_void;
+    let data = shared as *mut c_void;
     // SAFETY: the library was loaded whole; `data` lives for the process.
     let tl = match unsafe {
         pw::start(
-            &shared.pw,
+            pw,
             data,
             &EVENTS,
             &pod::video_format(width, height),
@@ -113,9 +127,10 @@ fn main() {
         )
     } {
         Ok((tl, stream)) => {
-            shared.stream = stream;
+            // SAFETY: no callback runs before the loop does (pw::run, next).
+            unsafe { (*shared).stream = stream };
             // SAFETY: the loop start made; the stream is in Shared first.
-            if let Err(e) = unsafe { pw::run(&shared.pw, tl) } {
+            if let Err(e) = unsafe { pw::run(pw, tl) } {
                 tell(&Told::Failed(e));
                 std::process::exit(1);
             }
@@ -151,10 +166,10 @@ fn main() {
             Ok(Some(Ask::Frame { slot })) if slot < proto::SLOTS => {
                 // SAFETY: the loop's lock held while the callbacks' data changes.
                 let older = unsafe {
-                    shared.pw.lock(tl);
-                    let older = shared.newest.replace(slot);
-                    (shared.pw.trigger)(shared.stream);
-                    shared.pw.unlock(tl);
+                    pw.lock(tl);
+                    let older = (*shared).newest.replace(slot);
+                    (pw.trigger)((*shared).stream);
+                    pw.unlock(tl);
                     older
                 };
                 // Once the lock is ours no copy of the older one is under way.
@@ -167,11 +182,11 @@ fn main() {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // SAFETY: as above.
                 unsafe {
-                    shared.pw.lock(tl);
-                    if shared.newest.is_some() {
-                        (shared.pw.trigger)(shared.stream);
+                    pw.lock(tl);
+                    if (*shared).newest.is_some() {
+                        (pw.trigger)((*shared).stream);
                     }
-                    shared.pw.unlock(tl);
+                    pw.unlock(tl);
                 }
             }
         }

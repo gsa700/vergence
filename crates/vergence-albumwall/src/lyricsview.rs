@@ -143,7 +143,15 @@ pub fn view(s: Shown, motion: Rc<Motion>, reduced: bool) -> Element<Msg> {
         let heavy = fonts.face(&theme.font, 600, false).or(regular);
         let edge = (r.h * FADE_SHARE).max(1.0);
         let ellipsis_w = regular.map_or(0.0, |f| {
-            vergence_render::text(scene, fonts, f, size, Color::rgba(0, 0, 0, 0), Point::new(-1e5, -1e5), "…")
+            vergence_render::text_proportional(
+                scene,
+                fonts,
+                f,
+                size,
+                Color::rgba(0, 0, 0, 0),
+                Point::new(-1e5, -1e5),
+                "…",
+            )
         });
         scene.push_clip(r, 0.0);
         for (i, line) in s.lyrics.lines.iter().enumerate() {
@@ -170,19 +178,27 @@ pub fn view(s: Shown, motion: Rc<Motion>, reduced: bool) -> Element<Msg> {
             let off = Point::new(-1e5, -1e5);
             // One line each, centered; too long for the window, cut with "…".
             let mut shown = words.to_string();
-            let mut w = vergence_render::text(scene, fonts, face, size, hidden, off, &shown);
+            let mut w = vergence_render::text_proportional(scene, fonts, face, size, hidden, off, &shown);
             if w > r.w {
                 let mut chars: Vec<char> = words.chars().collect();
                 while !chars.is_empty() && w + ellipsis_w > r.w {
                     chars.pop();
                     shown = chars.iter().collect::<String>().trim_end().to_string();
-                    w = vergence_render::text(scene, fonts, face, size, hidden, off, &shown);
+                    w = vergence_render::text_proportional(scene, fonts, face, size, hidden, off, &shown);
                 }
                 shown.push('…');
                 w += ellipsis_w;
             }
             let baseline = r.y + middle + size * 0.35;
-            vergence_render::text(scene, fonts, face, size, color, Point::new(r.x + (r.w - w) / 2.0, baseline), &shown);
+            vergence_render::text_proportional(
+                scene,
+                fonts,
+                face,
+                size,
+                color,
+                Point::new(r.x + (r.w - w) / 2.0, baseline),
+                &shown,
+            );
         }
         scene.pop_clip();
     })

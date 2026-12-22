@@ -46,6 +46,7 @@ pub mod bmp;
 mod fuzz;
 pub mod jpegturn;
 mod preview;
+mod unreaped;
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -202,29 +203,15 @@ fn run_on_file(path: &Path, args: &[String]) -> Result<Vec<u8>, Error> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(Error::Io)?;
-    let pid = child.id();
     // A watchman: kills the helper if it runs past the time.
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-    let watchman = std::thread::spawn(move || {
-        if done_rx.recv_timeout(TIMEOUT).is_err() {
-            unsafe extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
-            // SAFETY: kill(2) on our own child; no memory passed.
-            unsafe { kill(pid as i32, 9) };
-            return true;
-        }
-        false
-    });
+    let watchman = Watchman::start(child.id());
     let mut out = Vec::new();
     let read = child.stdout.take().map(|so| so.take(MAX_PIXEL_BYTES as u64 + 64).read_to_end(&mut out));
     let mut why = String::new();
     if let Some(mut se) = child.stderr.take() {
         let _ = se.by_ref().take(4096).read_to_string(&mut why);
     }
-    let status = child.wait().map_err(Error::Io)?;
-    let _ = done_tx.send(());
-    let timed_out = watchman.join().unwrap_or(false);
+    let (status, timed_out) = watchman.wait(&mut child)?;
     if timed_out {
         return Err(Error::TimedOut);
     }
@@ -245,6 +232,44 @@ enum Feed {
     Bytes(Vec<u8>),
 }
 
+/// A helper's watchman: past TIMEOUT it kills the helper, but never once the helper's end has
+/// been seen and it is about to be reaped (its pid could then be another process's).
+struct Watchman {
+    pid: u32,
+    reaping: std::sync::Arc<std::sync::Mutex<bool>>,
+    done: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<bool>,
+}
+
+impl Watchman {
+    fn start(pid: u32) -> Watchman {
+        let reaping = std::sync::Arc::new(std::sync::Mutex::new(false));
+        let (done, done_rx) = std::sync::mpsc::channel::<()>();
+        let r = reaping.clone();
+        let thread = std::thread::spawn(move || {
+            if done_rx.recv_timeout(TIMEOUT).is_err() {
+                let reaping = r.lock().unwrap_or_else(|e| e.into_inner());
+                if !*reaping {
+                    unreaped::kill_unreaped(pid);
+                    return true;
+                }
+            }
+            false
+        });
+        Watchman { pid, reaping, done, thread }
+    }
+
+    /// The helper waited for and reaped: its status, and whether the watchman killed it.
+    fn wait(self, child: &mut std::process::Child) -> Result<(std::process::ExitStatus, bool), Error> {
+        unreaped::ended_unreaped(self.pid);
+        *self.reaping.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let status = child.wait().map_err(Error::Io);
+        let _ = self.done.send(());
+        let killed = self.thread.join().unwrap_or(false);
+        Ok((status?, killed))
+    }
+}
+
 /// The helper run with `args` over `feed`, its answer's bytes as they are
 /// (at most `most`), under the same watchman as a decode.
 fn ask(args: &[String], feed: Feed, most: usize) -> Result<Vec<u8>, Error> {
@@ -262,19 +287,7 @@ fn ask(args: &[String], feed: Feed, most: usize) -> Result<Vec<u8>, Error> {
         }
     };
     let mut child = cmd.spawn().map_err(Error::Io)?;
-    let pid = child.id();
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-    let watchman = std::thread::spawn(move || {
-        if done_rx.recv_timeout(TIMEOUT).is_err() {
-            unsafe extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
-            // SAFETY: kill(2) on our own child; no memory passed.
-            unsafe { kill(pid as i32, 9) };
-            return true;
-        }
-        false
-    });
+    let watchman = Watchman::start(child.id());
     // Written from a thread of its own: the helper may answer before it has
     // read everything only by ending, and a full pipe must not hold us.
     let writer = bytes.and_then(|b| {
@@ -290,9 +303,7 @@ fn ask(args: &[String], feed: Feed, most: usize) -> Result<Vec<u8>, Error> {
     if let Some(mut se) = child.stderr.take() {
         let _ = se.by_ref().take(4096).read_to_string(&mut why);
     }
-    let status = child.wait().map_err(Error::Io)?;
-    let _ = done_tx.send(());
-    let timed_out = watchman.join().unwrap_or(false);
+    let (status, timed_out) = watchman.wait(&mut child)?;
     if let Some(w) = writer {
         let _ = w.join();
     }

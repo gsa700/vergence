@@ -13,9 +13,12 @@
 //! (question 3: the covers are the point); its bar is the server's, dark.
 
 mod lyricsview;
+mod meters;
+mod outputmeter;
 mod panelview;
 mod playbar;
 mod prefswin;
+mod propwin;
 mod reading;
 mod serverwin;
 mod vumeter;
@@ -42,9 +45,9 @@ use vergence_albumwall::library::Album;
 use vergence_albumwall::mpris;
 use vergence_albumwall::player::{Command, SHUFFLE};
 use vergence_albumwall::scan::Unreachable;
-use vergence_albumwall::settings::{AfterAlbum, Settings};
+use vergence_albumwall::settings::{AfterAlbum, MeterStyle, Settings};
 use vergence_albumwall::stats::{self, Stats};
-use vergence_albumwall::{panel, wall};
+use vergence_albumwall::{itemmenu, panel, wall};
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::{
     Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, column, label, panel, row,
@@ -59,6 +62,17 @@ pub fn tls() -> Option<Arc<dyn vergence_http::Connector>> {
     vergence_tls::Tls::system().map(|t| Arc::new(t) as Arc<dyn vergence_http::Connector>)
 }
 const APP_ID: &str = "vergence-albumwall";
+
+/// Starts another program, waited for on a thread of its own so it leaves
+/// nothing behind when it ends.
+fn start(program: &str, args: &[&std::ffi::OsStr]) {
+    match std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).spawn() {
+        Ok(mut child) => {
+            let _ = std::thread::Builder::new().name("started".into()).spawn(move || child.wait());
+        }
+        Err(e) => eprintln!("vergence-albumwall: {program}: {e}"),
+    }
+}
 /// A library that cannot be reached is looked for again this often.
 const RETRY: Duration = Duration::from_secs(30);
 
@@ -87,6 +101,9 @@ mod cmd {
     pub const STATISTICS: u32 = 50;
     /// The library menu's "Libraries…": Settings › Library.
     pub const LIBRARIES: u32 = 13;
+    /// An album's or a track's right-click menu: ITEM + its line's place
+    /// in itemmenu::Action::ALL.
+    pub const ITEM: u32 = 60;
     /// The libraries: LIBRARY + its place in the list.
     pub const LIBRARY: u32 = 100;
 }
@@ -133,6 +150,10 @@ pub enum Msg {
     Previous,
     /// The play mode: what happens when the album ends (cycled).
     Ending,
+    /// The meters clicked: the next style.
+    CycleMeters,
+    /// A right click on an album or a track: its menu.
+    Menu(itemmenu::Target),
     /// The seek bar dragged to (seconds), and let go.
     Scrub(f64),
     SeekDone,
@@ -285,12 +306,12 @@ struct AlbumWall {
     keeping: bool,
     /// A word for the status line for a moment (the play mode just chosen).
     said: Option<(String, std::time::Instant)>,
-    /// The meters' needles and when they last moved. They move while music
-    /// plays, in front or not, and rest, asking for nothing, when it stops or pauses.
-    needles: [vumeter::Needle; 2],
-    /// Where the needles are drawn: read by the meters' drawing as it is
-    /// drawn, so their tick redraws without building the view again.
-    needles_at: Rc<std::cell::Cell<[f32; 2]>>,
+    /// The meters, whichever style shows. They move while music plays, in
+    /// front or not, and rest, asking for nothing, when it stops or pauses.
+    meters: meters::Meters,
+    /// What they show: read by the meters' drawing as it is drawn, so
+    /// their tick redraws without building the view again.
+    meters_at: meters::Shared,
     /// The playing song's words, the next one's read ahead.
     words: Words,
     /// Show Lyrics pressed and not Show Tracks since: kept as songs and
@@ -302,6 +323,10 @@ struct AlbumWall {
     lyrics_pressed: Option<std::time::Instant>,
     /// Where the pointer was last pressed (the library menu opens there).
     pressed_at: (f32, f32),
+    /// The album or track whose right-click menu is open: what its line does it to.
+    menu_for: Option<itemmenu::Target>,
+    /// The Properties window, when one is open, and what it is asked to show.
+    props: propwin::Link,
     /// When music was last asked for: the play bar is coming up, so an album
     /// opened now is centered above it (otherwise the wall comes
     /// back off by about the play bar).
@@ -413,13 +438,15 @@ impl AlbumWall {
             playing: None,
             played: std::collections::HashSet::new(),
             scrub: None,
-            needles: [vumeter::Needle::default(); 2],
-            needles_at: Rc::default(),
+            meters: meters::Meters::default(),
+            meters_at: Rc::default(),
             words: Words::default(),
             lyrics_on: false,
             lyrics_motion: Rc::default(),
             lyrics_pressed: None,
             pressed_at: (0.0, 0.0),
+            menu_for: None,
+            props: Rc::default(),
             bar_coming: std::cell::Cell::new(None),
             last_browse: None,
             strayed: false,
@@ -773,8 +800,9 @@ impl AlbumWall {
                         length,
                         paused,
                         ending: self.settings.after,
-                        needles: self.needles_at.clone(),
+                        readout: self.meters_at.clone(),
                         meters: self.settings.meters,
+                        hue: self.ground().hue,
                         scrub: self.scrub,
                     };
                     playbar::bar(&shown, &self.palette_of(album), self.covers.as_ref(), self.scale)
@@ -1258,6 +1286,8 @@ impl AlbumWall {
         if before.meters_after_gain != self.settings.meters_after_gain {
             self.send(Command::MetersAfterGain(self.settings.meters_after_gain));
         }
+        // Another style or peak hold, from Settings or another copy: drawn so.
+        self.show_meters();
         // A mode that stops the shuffle takes effect when this song ends.
         if before.after != self.settings.after {
             self.played.clear();
@@ -1482,6 +1512,72 @@ impl AlbumWall {
             .then_some(now.track)
     }
 
+    /// The meters' readout as they are now, for their drawing.
+    fn show_meters(&self) {
+        *self.meters_at.borrow_mut() = self.meters.readout(self.settings.meter, self.settings.peak_hold);
+    }
+
+    /// A line of an album's or a track's right-click menu chosen.
+    fn item_action(&mut self, target: itemmenu::Target, action: itemmenu::Action, window: &mut Window) {
+        use itemmenu::{Action, Target};
+        if action == Action::Properties {
+            return self.properties(target, window);
+        }
+        let (path, folder) = {
+            let Some((_, albums, _)) = &self.shown else { return };
+            let Some(album) = albums.get(target.album()) else { return };
+            let path = itemmenu::path_of(album, target);
+            let folder = itemmenu::marginal_folder(&album.folders).filter(|_| path.is_some());
+            (path, folder)
+        };
+        match action {
+            Action::Play => match target {
+                Target::Album(a) => self.play(a, 0),
+                Target::Track(a, t) => self.play(a, t),
+            },
+            // FileView opens a file's folder with the file chosen.
+            Action::ShowInFiles => {
+                if let Some(p) = path {
+                    start("vergence-files", &[p.as_os_str()]);
+                }
+            }
+            Action::CopyPath => {
+                if let Some(p) = path {
+                    window.copy(&p.to_string_lossy());
+                }
+            }
+            // Marginal itself, the folder its argument: not through the
+            // desktop's entry for it, which drops the folder where an older
+            // package's entry takes no file.
+            Action::Marginal => {
+                if let Some(f) = folder {
+                    start(itemmenu::MARGINAL, &[f.as_os_str()]);
+                }
+            }
+            Action::Properties => {}
+        }
+    }
+
+    /// Properties for an album or a track: the window filled again if it is
+    /// open (one at a time), else opened.
+    fn properties(&mut self, target: itemmenu::Target, window: &mut Window) {
+        let Some((_, albums, _)) = &self.shown else { return };
+        let Some(album) = albums.get(target.album()) else { return };
+        let library = self.libraries.current().map(|l| l.name.clone()).unwrap_or_default();
+        let ask = propwin::Ask { album: album.clone(), target, library };
+        let mut link = self.props.borrow_mut();
+        if link.open {
+            link.ask = Some(ask);
+            if let Some(w) = &link.waker {
+                w.wake();
+            }
+            return;
+        }
+        drop(link);
+        let props = propwin::PropsWindow::new(self.props.clone(), ask, self.covers.clone(), self.theme());
+        window.open_window(vergence_widgets::window(props));
+    }
+
     /// The meters stepped on to now, toward the levels being heard; true
     /// while a needle still moves or music plays.
     fn step_meters(&mut self) -> bool {
@@ -1490,13 +1586,15 @@ impl AlbumWall {
         self.stepped = now;
         let state = self.player.as_ref().map(|p| p.state()).unwrap_or_default();
         let playing = state.now.as_ref().is_some_and(|n| !n.paused);
-        let db = state.meter.dbfs(now);
-        for (n, d) in self.needles.iter_mut().zip(db) {
-            n.level(d);
-            n.step(dt);
-        }
-        self.needles_at.set([self.needles[0].x as f32, self.needles[1].x as f32]);
-        playing || self.needles.iter().any(|n| !n.resting())
+        let style = self.settings.meter;
+        let levels = state.meter.levels(now);
+        // The analyzer's bands only while it shows: nothing is cheaper than a
+        // transform not made.
+        let mut bands = [0.0; vergence_albumwall::spectrum::BANDS];
+        let read = style == MeterStyle::Rta && playing && state.meter.bands(now, &mut bands);
+        let moving = self.meters.step(style, levels, read.then_some(&bands), dt);
+        self.show_meters();
+        playing || moving
     }
 
     /// Whether the playing track's mark breathes now: music playing, its album
@@ -2327,6 +2425,14 @@ impl Program for AlbumWall {
             }
             Msg::Next => self.send(Command::Next),
             Msg::Previous => self.send(Command::Previous),
+            Msg::CycleMeters => {
+                let meter = self.settings.meter.next();
+                self.write_settings(Settings { meter, ..self.settings.clone() });
+                self.meters.flash();
+                self.show_meters();
+                // The name shows a moment, and fades: the tick draws it.
+                self.meters_wanted = self.seen;
+            }
             Msg::Ending => {
                 let after = self.settings.after.next();
                 self.write_settings(Settings { after, ..self.settings.clone() });
@@ -2376,6 +2482,27 @@ impl Program for AlbumWall {
                     enabled: true,
                     checked: None,
                 });
+                window.menu(self.pressed_at.0, self.pressed_at.1, lines);
+            }
+            Msg::Menu(target) => {
+                let Some((_, albums, _)) = &self.shown else { return };
+                let Some(album) = albums.get(target.album()) else { return };
+                let marginal = itemmenu::installed(itemmenu::MARGINAL);
+                let lines = itemmenu::lines(album, target, marginal)
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(|(k, l)| {
+                        let gap = l.action.after_gap().then_some(vergence_ui::MenuLine::Separator);
+                        gap.into_iter().chain([vergence_ui::MenuLine::Item {
+                            id: cmd::ITEM + k as u32,
+                            label: l.label,
+                            keys: String::new(),
+                            enabled: l.enabled,
+                            checked: None,
+                        }])
+                    })
+                    .collect();
+                self.menu_for = Some(target);
                 window.menu(self.pressed_at.0, self.pressed_at.1, lines);
             }
             Msg::Lyrics => {
@@ -2477,7 +2604,7 @@ impl Program for AlbumWall {
         // Music keeps the machine awake while it plays, never the screens
         // (screen hold milestone 1); the toolkit tells the server only a change.
         window.hold(if playing { vergence_ui::Hold::Machine } else { vergence_ui::Hold::None }, "playing music");
-        if playing && self.seen && self.needles.iter().all(|n| n.resting()) {
+        if playing && self.seen && self.meters.resting(self.settings.meter) {
             self.meters_wanted = true;
         }
         if self.library_changed() {
@@ -2633,6 +2760,11 @@ impl Program for AlbumWall {
                 use vergence_albumwall::player::Loudness;
                 let gain = [Loudness::Album, Loudness::Track, Loudness::Off][(id - cmd::GAIN) as usize];
                 self.write_settings(Settings { gain: Some(gain), ..self.settings.clone() });
+            }
+            id if (cmd::ITEM..cmd::ITEM + itemmenu::Action::ALL.len() as u32).contains(&id) => {
+                if let Some(target) = self.menu_for.take() {
+                    self.item_action(target, itemmenu::Action::ALL[(id - cmd::ITEM) as usize], window);
+                }
             }
             id if id >= cmd::LIBRARY => self.update(Msg::Library((id - cmd::LIBRARY) as usize), window),
             cmd::ABOUT => {

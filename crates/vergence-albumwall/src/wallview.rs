@@ -224,6 +224,7 @@ fn tile(
         .look(ButtonLook::Plain)
         .padding(0.0)
         .on_press(Msg::Open(i))
+        .on_menu(Msg::Menu(vergence_albumwall::itemmenu::Target::Album(i)))
         .key(i as u64)
         .name(format!("{}, {}", album.title, album.album_artist))
 }

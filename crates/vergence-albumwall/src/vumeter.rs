@@ -20,9 +20,6 @@
 
 use vergence_scene::{Color, Point, Rect, Scene};
 use vergence_text::Fonts;
-use vergence_widgets::{Element, Length, drawing};
-
-use crate::Msg;
 
 const FACE_W: f32 = 190.0;
 const FACE_H: f32 = 124.0;
@@ -143,7 +140,7 @@ fn glow(t: f32) -> Color {
 }
 
 /// Draws one meter with its needle at `x`, scaled into `r`.
-fn draw(scene: &mut Scene, fonts: &mut Fonts, r: Rect, x: f32, mono: &str, sans: &str) {
+pub fn draw(scene: &mut Scene, fonts: &mut Fonts, r: Rect, x: f32, mono: &str, sans: &str) {
     let k = (r.w / FACE_W).min(r.h / FACE_H);
     let (ox, oy) = (r.x + (r.w - FACE_W * k) / 2.0, r.y + (r.h - FACE_H * k) / 2.0);
     let p = |(fx, fy): (f32, f32)| Point::new(ox + fx * k, oy + fy * k);
@@ -202,22 +199,6 @@ fn draw(scene: &mut Scene, fonts: &mut Fonts, r: Rect, x: f32, mono: &str, sans:
     scene.fill(Rect::new(ox + 0.5 * k, oy + 106.0 * k, (FACE_W - 1.0) * k, (FACE_H - 106.0) * k), LIP);
     scene.pop_clip();
     scene.stroke(face, 10.0 * k, 1.0, RIM);
-}
-
-/// The pair of meters, `w` x `h`, the needles where `x` says when drawn:
-/// the window moves them thirty times a second by redrawing alone, not by
-/// building and laying out the whole window again (that cost AlbumWall 40%
-/// of a core while music played).
-pub fn pair(x: std::rc::Rc<std::cell::Cell<[f32; 2]>>, w: f32, h: f32) -> Element<Msg> {
-    drawing(move |scene, fonts, r: Rect, theme| {
-        let x = x.get();
-        let gap = 8.0;
-        let each = (r.w - gap) / 2.0;
-        draw(scene, fonts, Rect::new(r.x, r.y, each, r.h), x[0], &theme.mono, &theme.font);
-        draw(scene, fonts, Rect::new(r.x + each + gap, r.y, each, r.h), x[1], &theme.mono, &theme.font);
-    })
-    .width(Length::Fixed(w))
-    .height(Length::Fixed(h))
 }
 
 #[cfg(test)]

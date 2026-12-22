@@ -540,7 +540,8 @@ unsafe extern "C" fn navt_done(web: GPointer, result: GPointer, _: GPointer) {
     unsafe {
         let value = (lib.webkit_web_view_evaluate_javascript_finish)(web, result, &mut error);
         if value.is_null() {
-            crate::platform::debug("NAVTIMING error");
+            // The error is ours to free (take_error does).
+            crate::platform::debug(&format!("NAVTIMING error: {}", lib.take_error(error)));
             return;
         }
         let p = (lib.jsc_value_to_string)(value);
@@ -611,6 +612,8 @@ unsafe extern "C" fn eval_done(web: GPointer, result: GPointer, _: GPointer) {
     unsafe {
         let value = (lib.webkit_web_view_evaluate_javascript_finish)(web, result, &mut error);
         if value.is_null() {
+            // The error is ours to free (take_error does).
+            crate::platform::debug(&format!("PAGEEVAL error: {}", lib.take_error(error)));
             return;
         }
         let p = (lib.jsc_value_to_string)(value);

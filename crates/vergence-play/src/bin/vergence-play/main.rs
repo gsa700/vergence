@@ -394,7 +394,7 @@ impl Player {
                 if let Some(join) = self.join.as_mut().filter(|j| j.px.0 > 0 && j.px.1 > 0) {
                     let mut map = gst::MapInfo::empty();
                     if (core.gst_buffer_map)(buffer, &mut map, gst::MAP_READ) != 0 {
-                        let bytes = std::slice::from_raw_parts(map.data, map.size);
+                        let bytes = map.bytes();
                         // Rows may be further apart than the picture is wide.
                         let stride = (map.size / h as usize).max(w as usize * 4);
                         attach(join, bytes, size, stride);
@@ -530,7 +530,7 @@ impl Player {
             let mut map = gst::MapInfo::empty();
             if !buffer.is_null() && (core.gst_buffer_map)(buffer, &mut map, gst::MAP_READ) != 0 {
                 if map.size > 0 && map.size <= vergence_play::proto::MAX_BODY {
-                    out.push(Told::Cover(std::slice::from_raw_parts(map.data, map.size).to_vec()));
+                    out.push(Told::Cover(map.bytes().to_vec()));
                     self.cover_told = true;
                 }
                 (core.gst_buffer_unmap)(buffer, &mut map);
