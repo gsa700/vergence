@@ -2,7 +2,9 @@
 //!
 //! It accepts every subframe type, both Rice codings and escapes, wasted bits,
 //! and every channel assignment. Both CRCs are checked on every frame, and the
-//! MD5 at the end when STREAMINFO gives one. It decodes; it does not play.
+//! MD5 at the end when STREAMINFO gives one. A reconstructed sample that does
+//! not fit the subframe is refused: the frame is damaged, and the next
+//! predictor product would not fit in a 64-bit sum. It decodes; it does not play.
 
 use super::bits::{BitReader, crc8, crc16};
 
@@ -298,15 +300,7 @@ fn subframe(r: &mut BitReader<'_>, s: &mut [i64], n: usize, mut bits: i32) -> Re
             *sample = r.read_signed(bits)?;
         }
         residual(r, s, n, order)?;
-        for i in order..n {
-            s[i] += match order {
-                0 => 0,
-                1 => s[i - 1],
-                2 => 2 * s[i - 1] - s[i - 2],
-                3 => 3 * s[i - 1] - 3 * s[i - 2] + s[i - 3],
-                _ => 4 * s[i - 1] - 6 * s[i - 2] + 4 * s[i - 3] - s[i - 4],
-            };
-        }
+        restore_fixed(s, n, order, bits)?;
     } else if kind >= 32 {
         let order = (kind - 31) as usize;
         if order > n {
@@ -328,13 +322,7 @@ fn subframe(r: &mut BitReader<'_>, s: &mut [i64], n: usize, mut bits: i32) -> Re
             *c = r.read_signed(precision)?;
         }
         residual(r, s, n, order)?;
-        for i in order..n {
-            let mut sum = 0i64;
-            for (j, &c) in coef.iter().enumerate() {
-                sum += c * s[i - 1 - j];
-            }
-            s[i] += sum >> shift;
-        }
+        restore_lpc(s, n, order, bits, shift, &coef)?;
     } else {
         return Err(format!("A reserved subframe type ({kind})."));
     }
@@ -342,6 +330,69 @@ fn subframe(r: &mut BitReader<'_>, s: &mut [i64], n: usize, mut bits: i32) -> Re
         for v in s.iter_mut().take(n) {
             *v <<= wasted;
         }
+    }
+    Ok(())
+}
+
+fn wide_sample() -> String {
+    "A sample past the subframe's bit width.".to_string()
+}
+
+/// Signed `bits`-wide range. `bits` is at most 33 (a 32-bit side channel).
+fn in_width(sample: i64, bits: i32) -> bool {
+    let Ok(shift) = u32::try_from(bits - 1) else {
+        return false;
+    };
+    let Some(limit) = 1i64.checked_shl(shift) else {
+        return false;
+    };
+    (-limit..limit).contains(&sample)
+}
+
+/// The residual plus the prediction. Outside the subframe width the frame is
+/// damaged, and the next coefficient times that sample would not fit in i64.
+fn apply_prediction(residual: i64, prediction: i64, bits: i32) -> Result<i64, String> {
+    residual.checked_add(prediction).filter(|&sample| in_width(sample, bits)).ok_or_else(wide_sample)
+}
+
+fn fixed_prediction(order: usize, s: &[i64], i: usize) -> Option<i64> {
+    match order {
+        0 => Some(0),
+        1 => Some(s[i - 1]),
+        2 => s[i - 1].checked_mul(2)?.checked_sub(s[i - 2]),
+        3 => {
+            let first = s[i - 1].checked_mul(3)?;
+            let second = s[i - 2].checked_mul(3)?;
+            first.checked_sub(second)?.checked_add(s[i - 3])
+        }
+        4 => {
+            let first = s[i - 1].checked_mul(4)?;
+            let second = s[i - 2].checked_mul(6)?;
+            let third = s[i - 3].checked_mul(4)?;
+            first.checked_sub(second)?.checked_add(third)?.checked_sub(s[i - 4])
+        }
+        _ => None,
+    }
+}
+
+fn restore_fixed(s: &mut [i64], n: usize, order: usize, bits: i32) -> Result<(), String> {
+    for i in order..n {
+        let prediction = fixed_prediction(order, s, i).ok_or_else(wide_sample)?;
+        s[i] = apply_prediction(s[i], prediction, bits)?;
+    }
+    Ok(())
+}
+
+fn restore_lpc(s: &mut [i64], n: usize, order: usize, bits: i32, shift: i64, coef: &[i64]) -> Result<(), String> {
+    debug_assert_eq!(coef.len(), order);
+    for i in order..n {
+        let mut sum = 0i64;
+        for (j, &c) in coef.iter().enumerate() {
+            // Checked so a sample that somehow escaped the width check returns
+            // an error. A sample inside the width cannot overflow this product.
+            sum = sum.checked_add(c.checked_mul(s[i - 1 - j]).ok_or_else(wide_sample)?).ok_or_else(wide_sample)?;
+        }
+        s[i] = apply_prediction(s[i], sum >> shift, bits)?;
     }
     Ok(())
 }
@@ -376,4 +427,45 @@ fn residual(r: &mut BitReader<'_>, s: &mut [i64], n: usize, order: usize) -> Res
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_inside_the_width_decodes() {
+        // Fixed order 1 is residual plus the previous sample.
+        let mut s = vec![2_000, 1_000];
+        restore_fixed(&mut s, 2, 1, 16).unwrap();
+        assert_eq!(s[1], 3_000);
+        // The lowest signed 16-bit sample is inside the width.
+        let mut s = vec![-32_768, 0];
+        restore_fixed(&mut s, 2, 1, 16).unwrap();
+        assert_eq!(s[1], -32_768);
+        // LPC order 1, coefficient 2, shift 1: (2 * 2000) >> 1, plus the residual.
+        let mut s = vec![2_000, 1_000];
+        restore_lpc(&mut s, 2, 1, 16, 1, &[2]).unwrap();
+        assert_eq!(s[1], 3_000);
+    }
+
+    #[test]
+    fn a_sample_past_the_width_is_refused() {
+        // 20000 + 20000 does not fit in 16 bits. The next product is not reached.
+        let mut s = vec![20_000, 20_000, 0];
+        assert!(restore_fixed(&mut s, 3, 1, 16).is_err());
+        assert_eq!(s[2], 0);
+        let mut s = vec![20_000, 20_000];
+        assert!(restore_lpc(&mut s, 2, 1, 16, 0, &[1]).is_err());
+    }
+
+    #[test]
+    fn a_product_that_would_overflow_is_refused() {
+        // The reported panic: a coefficient times a sample, and the fixed
+        // predictor's `4 * s[i - 1]`, once that sample is past the subframe.
+        let mut s = vec![i64::MAX, 0];
+        assert!(restore_lpc(&mut s, 2, 1, 16, 0, &[2]).is_err());
+        let mut s = vec![0, 0, 0, i64::MAX, 0];
+        assert!(restore_fixed(&mut s, 5, 4, 16).is_err());
+    }
 }
