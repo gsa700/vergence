@@ -167,7 +167,7 @@ impl Link {
             page_color: true,
             page_color_level: 40,
             page_color_transition: vergence_browser::MOOD_TRANSITION,
-            page_color_site: true,
+            page_color_site: false,
             pages_follow: true,
             trails_shown: vergence_browser::Prefs::default().trails_shown,
             history_days: None,
@@ -716,9 +716,9 @@ impl Settings {
         }
         lines.push(
             label(
-                "The toolbar and the tab in front take a soft tone of the page's own color: the color the site \
-                 names for itself (unless you turn that off), or the colors of what is in view, changing as you \
-                 scroll at the speed chosen. Plain white pages, the start page and warnings take a soft tone of \
+                "The toolbar and the tab in front take a soft tone of the page's own color: the colors of what is \
+                 in view, changing as you scroll at the speed chosen, or the color the site names for itself if \
+                 you turn that on. Plain white pages, the start page and warnings take a soft tone of \
                  your accent color.",
             )
             .size(t.text_size - 1.0)
