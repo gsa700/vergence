@@ -459,6 +459,12 @@ impl Trails {
         self.remove_pages(|t, p| p.at >= since && !(keep_named && !t.named.is_empty()))
     }
 
+    /// The page at `uri` gone from every trail, named ones too, and trails
+    /// left with none; true if any went.
+    pub fn remove_page(&mut self, uri: &str) -> bool {
+        self.remove_pages(|_, p| p.uri == uri)
+    }
+
     fn remove_pages(&mut self, gone: impl Fn(&Trail, &Page) -> bool) -> bool {
         let mut any = false;
         for i in 0..self.list.len() {
@@ -752,6 +758,33 @@ mod tests {
         assert_eq!(tr.pages.len(), 1);
         assert_eq!(tr.pages[tr.last].uri, "https://other.example/y");
         assert!(!t.forget_site("news.example"));
+    }
+
+    #[test]
+    fn a_page_removed_leaves_every_trail_and_history() {
+        let mut t = Trails::default();
+        let a = t.start(10, "https://a.example/1", "One");
+        t.visit(a, 11, "https://a.example/2", "Two");
+        t.visit(a, 12, "https://a.example/3", "Three");
+        let b = t.start(20, "https://b.example/", "B");
+        t.visit(b, 21, "https://a.example/2", "Two again");
+        t.rename(b, "Kept by name");
+        let c = t.start(30, "https://a.example/2", "Alone");
+        t.set_closed(c, true, 31);
+        assert!(t.remove_page("https://a.example/2"));
+        assert!(t.get(c).is_none(), "a trail left with no pages goes");
+        // The pages after it are reached from the one before it now.
+        let tr = t.get(a).unwrap();
+        assert_eq!(
+            tr.pages.iter().map(|p| (p.uri.as_str(), p.from)).collect::<Vec<_>>(),
+            [("https://a.example/1", None), ("https://a.example/3", Some(0))]
+        );
+        assert_eq!(t.get(b).unwrap().pages.len(), 1, "a named trail's too");
+        let (all, _) = t.history("", 0, 10);
+        assert!(all.iter().all(|v| v.uri != "https://a.example/2"));
+        assert_eq!(all.len(), 3);
+        assert!(!t.remove_page("https://a.example/2"));
+        assert!(!t.remove_page("https://a.example/"), "the address whole, not its start");
     }
 
     #[test]

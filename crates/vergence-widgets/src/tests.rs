@@ -234,6 +234,20 @@ fn a_press_says_where_its_button_is() {
 }
 
 #[test]
+fn pages_removed_are_the_one_named_or_a_sites() {
+    let gone = |page| crate::removed(page, "", "example.org");
+    assert!(
+        gone("https://example.org/a") && gone("http://www.Example.org:8080/") && gone("https://me@a.example.org?q")
+    );
+    assert!(!gone("https://notexample.org/") && !gone("https://example.org.evil.example/"));
+    assert!(!gone("https://a.example/example.org") && !gone("file:///example.org"));
+    assert!(crate::removed("http://[::1]:80/", "", "::1"));
+    assert!(crate::removed("https://a.example/1", "https://a.example/1", ""));
+    assert!(!crate::removed("https://a.example/12", "https://a.example/1", "a.example"));
+    assert!(!crate::removed("https://a.example/", "", ""), "neither named: none");
+}
+
+#[test]
 fn a_button_held_or_right_clicked_opens_its_menu() {
     let page = || {
         row(vec![

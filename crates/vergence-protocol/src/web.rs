@@ -108,7 +108,7 @@ use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 pub const SELECTED_MAX: usize = 1000;
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 30;
+pub const VERSION: u32 = 31;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -906,6 +906,11 @@ pub enum WebRequest {
         since: u64,
         keep_named: bool,
     },
+    /// Every visit to the page at `uri` gone from history and every trail
+    /// (version 31), told with [`WebEvent::PagesRemoved`].
+    RemovePage {
+        uri: String,
+    },
     /// Whether the view's page color may be its site's theme-color (`on`,
     /// as a view starts) or is only ever the colors in view (version 21).
     SiteColor {
@@ -972,6 +977,7 @@ impl WebRequest {
             | WebRequest::DownloadsSeen => 28,
             WebRequest::SetPagesDark { .. } => 29,
             WebRequest::Places { .. } | WebRequest::GoTo { .. } => 30,
+            WebRequest::RemovePage { .. } => 31,
             _ => OLDEST,
         }
     }
@@ -1174,6 +1180,10 @@ pub enum WebEvent {
     /// with HistoryCleared: what a program keeps of its own of the pages
     /// gone (its tabs' histories for the next start) goes with them.
     ClearedSince { since: u64 },
+    /// Pages the person took out of history (version 31), told to every
+    /// program: the one at `uri`, or, that empty, every page of `site` and
+    /// the sites under it. An older program is told HistoryCleared.
+    PagesRemoved { uri: String, site: String },
     /// The view's page at `uri` was refused for its certificate (version
     /// 17): what is wrong with it (GTlsCertificateFlags: 1 no authority
     /// vouches for it, 2 another site's, 4 not yet good, 8 run out, 16 taken
@@ -1264,6 +1274,7 @@ impl WebEvent {
             WebEvent::Waiting { .. } | WebEvent::PageReport { .. } | WebEvent::ClearedSince { .. } => 27,
             WebEvent::Downloads { .. } => 28,
             WebEvent::Places { .. } => 30,
+            WebEvent::PagesRemoved { .. } => 31,
             _ => OLDEST,
         }
     }
@@ -1388,6 +1399,7 @@ mod op {
     pub const SET_PAGES_DARK: u16 = 73;
     pub const PLACES_ASK: u16 = 74;
     pub const GO_TO: u16 = 75;
+    pub const REMOVE_PAGE: u16 = 76;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1447,6 +1459,7 @@ mod op {
     pub const CLEARED_SINCE: u16 = 155;
     pub const DOWNLOADS: u16 = 156;
     pub const PLACES: u16 = 157;
+    pub const PAGES_REMOVED: u16 = 158;
 }
 
 impl WebRequest {
@@ -1588,6 +1601,11 @@ impl WebRequest {
             WebRequest::SetDataDefault { keep } => {
                 let mut e = Encoder::frame(op::SET_DATA_DEFAULT);
                 e.u8(keep.to_wire());
+                e
+            }
+            WebRequest::RemovePage { uri } => {
+                let mut e = Encoder::frame(op::REMOVE_PAGE);
+                e.str(uri);
                 e
             }
             WebRequest::ForgetSite { site } => {
@@ -1818,6 +1836,7 @@ impl WebRequest {
                 WebRequest::SetSiteData { site, keep }
             }
             op::SET_DATA_DEFAULT => WebRequest::SetDataDefault { keep: Keep::from_wire(d.u8()?)? },
+            op::REMOVE_PAGE => WebRequest::RemovePage { uri: d.str()? },
             op::FORGET_SITE => WebRequest::ForgetSite { site: d.str()? },
             op::FORGET_PERMISSION => WebRequest::ForgetPermission { site: d.str()?, kind: d.str()? },
             op::SITE_DATA_STATUS => WebRequest::SiteDataStatus,
@@ -2102,6 +2121,11 @@ impl WebEvent {
                 e
             }
             WebEvent::HistoryCleared => Encoder::frame(op::HISTORY_CLEARED),
+            WebEvent::PagesRemoved { uri, site } => {
+                let mut e = Encoder::frame(op::PAGES_REMOVED);
+                e.str(uri).str(site);
+                e
+            }
             WebEvent::ClearedSince { since } => {
                 let mut e = Encoder::frame(op::CLEARED_SINCE);
                 e.u64(*since);
@@ -2570,6 +2594,7 @@ impl WebEvent {
                 WebEvent::Visits { query, from, visits, more, days }
             }
             op::HISTORY_CLEARED => WebEvent::HistoryCleared,
+            op::PAGES_REMOVED => WebEvent::PagesRemoved { uri: d.str()?, site: d.str()? },
             op::CLEARED_SINCE => WebEvent::ClearedSince { since: d.u64()? },
             op::PAGE_COLOR => WebEvent::PageColor {
                 view: d.u32()?,
@@ -2686,6 +2711,7 @@ impl WebEvent {
             | WebEvent::Imported { .. }
             | WebEvent::Visits { .. }
             | WebEvent::HistoryCleared
+            | WebEvent::PagesRemoved { .. }
             | WebEvent::ClearedSince { .. }
             | WebEvent::Memory { .. }
             | WebEvent::MyFilters { .. } => None,
@@ -2981,6 +3007,7 @@ mod tests {
             WebRequest::SetSiteData { site: "example.org".into(), keep: None },
             WebRequest::SetDataDefault { keep: Keep::UntilQuit },
             WebRequest::ForgetSite { site: "example.org".into() },
+            WebRequest::RemovePage { uri: "https://example.org/a".into() },
             WebRequest::ForgetPermission { site: "example.org".into(), kind: "geolocation".into() },
             WebRequest::SiteDataStatus,
             WebRequest::BlockedReport,
@@ -3307,6 +3334,8 @@ mod tests {
                 days: 365,
             },
             WebEvent::HistoryCleared,
+            WebEvent::PagesRemoved { uri: "https://example.org/a".into(), site: String::new() },
+            WebEvent::PagesRemoved { uri: String::new(), site: "example.org".into() },
             WebEvent::ClearedSince { since: 0 },
             WebEvent::ClearedSince { since: 1_797_700_000 },
             WebEvent::KeysIn { view: 1 },

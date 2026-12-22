@@ -1259,6 +1259,8 @@ impl Navigate {
                         library::Ask::Import(path) => t.web.import_bookmarks(&path),
                         library::Ask::History(q) => t.web.history(&q),
                         library::Ask::MoreHistory => t.web.more_history(),
+                        library::Ask::RemovePage(uri) => t.web.remove_page(&uri),
+                        library::Ask::ForgetSite(site) => t.web.forget_site(&site),
                         library::Ask::Bookmarks => t.web.bookmarks(),
                         library::Ask::Open(_) | library::Ask::OpenTab(_) => {}
                     }
@@ -5205,6 +5207,14 @@ impl Navigate {
                     // History cleared (here or by another window): a start
                     // page shows its trails as they are now.
                     WebEvent::HistoryCleared if tab.start => tab.web.trails(""),
+                    // Pages taken out of history: out of the start page's
+                    // trails, and not to be had back by Reopen Closed Tab.
+                    WebEvent::PagesRemoved { uri, site } => {
+                        if tab.start {
+                            tab.web.trails("");
+                        }
+                        self.closed.retain(|(at, _)| !vergence_widgets::removed(at, &uri, &site));
+                    }
                     // Every tab hears it: once is enough, the furthest back.
                     WebEvent::ClearedSince { since } => cleared = Some(cleared.map_or(since, |c: u64| c.min(since))),
                     WebEvent::Address { uri, .. } => {

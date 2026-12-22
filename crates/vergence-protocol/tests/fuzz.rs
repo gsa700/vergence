@@ -441,7 +441,8 @@ mod web {
 
     fn request(rng: &mut Rng) -> WebRequest {
         let view = rng.next() as u32;
-        match rng.below(66) {
+        match rng.below(67) {
+            66 => WebRequest::RemovePage { uri: rng.string(80) },
             58 => WebRequest::AcceptCertificate { view },
             59 => WebRequest::ForgetCertificate { host: rng.string(40) },
             60 => WebRequest::Download { view, uri: rng.string(80) },
@@ -557,7 +558,8 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(52) {
+        match rng.below(53) {
+            52 => WebEvent::PagesRemoved { uri: rng.string(80), site: rng.string(40) },
             51 => WebEvent::Places {
                 view,
                 back: rng.below(2) == 0,
