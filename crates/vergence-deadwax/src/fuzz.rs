@@ -1,6 +1,7 @@
-//! AccurateRip files are fetched over plain HTTP, so a damaged or crafted
-//! body is tried here. A short `cargo test` run, longer with `FUZZ_ITERS`.
-//! A failure names the input when `FUZZ_KEEP` is set.
+//! Damaged input is tried here. AccurateRip files arrive over plain HTTP, and
+//! a FLAC from anywhere is decoded in this process. A short `cargo test` run
+//! (overflow checks on), longer with `FUZZ_ITERS`. A failure names the input
+//! when `FUZZ_KEEP` is set.
 
 use vergence_fuzz::{Rng, iters, mutate, trying};
 
@@ -28,4 +29,42 @@ fn fuzz_accuraterip_files() {
     }
     let over = vec![0u8; MAX_BYTES + 1];
     assert!(accuraterip::parse(&over).is_err());
+}
+
+#[test]
+fn fuzz_flac_files() {
+    // A short stream the encoder really writes, so the mutators start from
+    // frames rather than from random bytes that die on the first check.
+    let mut pcm = Vec::with_capacity(512 * 4);
+    let mut state = 2026u32;
+    for i in 0..512i32 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = ((state >> 8) % 300) as i32 - 150;
+        let left = (i.wrapping_mul(40) % 8_000 - 4_000 + noise) as i16;
+        let right = (i.wrapping_mul(27) % 6_000 - 3_000 - noise) as i16;
+        pcm.extend_from_slice(&left.to_le_bytes());
+        pcm.extend_from_slice(&right.to_le_bytes());
+    }
+    let seed = crate::flac::encode(&pcm, "Deadwax test").expect("a short seed encodes");
+    let (audio, info) = crate::flac::decode_pcm(&seed).expect("the seed decodes");
+    assert_eq!(audio, pcm);
+    assert_eq!(info.channels, 2);
+    assert_eq!(info.bits_per_sample, 16);
+
+    let mut rng = Rng::new(0x464c_4143);
+    for _ in 0..iters(4_000) {
+        let random = rng.one_in(5);
+        let data = if random {
+            let n = rng.below(80);
+            rng.bytes(n)
+        } else {
+            mutate(&mut rng, &seed)
+        };
+        trying("deadwax-flac", &data);
+        if let Ok((audio, info)) = crate::flac::decode_pcm(&data) {
+            let width = info.bits_per_sample.div_ceil(8) as usize;
+            let row = info.channels as usize * width;
+            assert!(row > 0 && audio.len().is_multiple_of(row), "decoded PCM is whole samples");
+        }
+    }
 }
