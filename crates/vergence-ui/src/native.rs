@@ -208,6 +208,9 @@ struct Native<'a> {
     paste: Option<Paste>,
     /// Input made here rather than read from the server, for a window next.
     inbox: Vec<(u32, Input)>,
+    /// While an app is told a tab left its window (TabOut): the window, and
+    /// where the tab was let go. The window the app opens for the tab takes both.
+    torn: Option<(u32, crate::BarPlace)>,
     wake: std::fs::File,
     wake_pending: Arc<AtomicBool>,
     waker: Waker,
@@ -317,6 +320,7 @@ pub(crate) fn run(app: &mut dyn App, size: (u32, u32)) -> io::Result<()> {
         paste_window: 0,
         paste: None,
         inbox: Vec::new(),
+        torn: None,
         wake: wake_read.into(),
         wake_pending,
         waker,
@@ -406,6 +410,12 @@ impl<'a> Win<'a> {
 
 /// A new window's size before the server says (the first window's is the program's).
 pub(crate) const OPENED_SIZE: (u32, u32) = (820, 520);
+
+/// The size to ask for: the app's own wish, else that of the window a tab was
+/// torn off (`left`), else the toolkit's.
+fn opened_size(asked: Option<(u32, u32)>, left: Option<(u32, u32)>) -> (u32, u32) {
+    asked.or(left).map_or(OPENED_SIZE, |(w, h)| (w.clamp(64, 16_384), h.clamp(48, 16_384)))
+}
 
 impl<'a> Native<'a> {
     fn send(&mut self, r: WinRequest) -> io::Result<()> {
@@ -592,10 +602,20 @@ impl<'a> Native<'a> {
         let id = self.next_window;
         self.next_window += 1;
         let serial = self.client.next_serial();
-        let size = app.opening_size().map_or(OPENED_SIZE, |(w, h)| (w.clamp(64, 16_384), h.clamp(48, 16_384)));
+        // A torn-off tab's window: as large as the one it left and where the
+        // tab was let go, whichever app it is, unless the app asks otherwise.
+        let torn = self.torn.take_if(|(from, _)| *from == opener);
+        let left =
+            torn.as_ref().and_then(|_| self.index(opener)).map(|i| (self.windows[i].width, self.windows[i].height));
+        let size = opened_size(app.opening_size(), left);
         let (bar_by_server, mut request) = create_request(app.as_ref(), id, serial, size);
-        if let WinRequest::Create { parent, .. } = &mut request {
+        if let WinRequest::Create { parent, place, .. } = &mut request {
             *parent = if app.style().alone { 0 } else { opener };
+            if let Some((_, dropped)) = torn
+                && matches!(place, crate::BarPlace::Anywhere)
+            {
+                *place = dropped;
+            }
         }
         app.opened(id);
         app.waker(self.waker.clone());
@@ -1149,7 +1169,11 @@ impl<'a> Native<'a> {
                 self.with_window(window, |app, w| app.tab(TabEvent::Moved { tab, to }, w))?
             }
             WinEvent::TabOut { window, tab, place } => {
-                self.with_window(window, |app, w| app.tab(TabEvent::Out { tab, place }, w))?
+                self.torn = Some((window, place.clone()));
+                let told = self.with_window(window, |app, w| app.tab(TabEvent::Out { tab, place }, w));
+                // Not left for a window opened later, if the app opened none.
+                self.torn = None;
+                told?
             }
             WinEvent::TabJoin { window, tab, into, to } => {
                 self.with_window(window, |app, w| app.tab(TabEvent::Join { tab, into, to }, w))?
@@ -1693,6 +1717,13 @@ mod tests {
             h: 1.0,
             items: vec![],
         }
+    }
+
+    #[test]
+    fn a_torn_off_tabs_window_is_as_large_as_the_one_it_left() {
+        assert_eq!(opened_size(None, Some((860, 620))), (860, 620));
+        assert_eq!(opened_size(Some((400, 300)), Some((860, 620))), (400, 300), "the app's own wish wins");
+        assert_eq!(opened_size(None, None), OPENED_SIZE);
     }
 
     #[test]

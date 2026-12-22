@@ -1005,8 +1005,8 @@ pub trait App {
     }
 
     /// The content size, in reference units, a window opened with
-    /// [`Window::open_window`] asks for (a torn-off tab's window: the size of
-    /// the one it left). None: the toolkit's own. Window memory still wins.
+    /// [`Window::open_window`] asks for. None: for a tab torn off, the size
+    /// of the window it left; else the toolkit's own. Window memory still wins.
     fn opening_size(&self) -> Option<(u32, u32)> {
         None
     }
