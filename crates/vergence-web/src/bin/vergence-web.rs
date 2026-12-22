@@ -173,6 +173,29 @@ struct View {
     /// The certificate its page was last refused for, with the address and
     /// host: the person may accept it.
     refused: Option<(String, String, certs::Cert)>,
+    /// The places last listed for its program.
+    listed: Option<Listed>,
+    /// How many lists it was told.
+    lists: u32,
+}
+
+/// The places Back or Forward could reach, as told to a program: its number,
+/// where the view was, and how each is reached.
+struct Listed {
+    list: u32,
+    back: bool,
+    at: (usize, String),
+    places: Vec<(String, vergence_web::places::Reach)>,
+}
+
+impl Listed {
+    /// The list read now is the one told: the view still where it was, and
+    /// the same pages reached the same way (their titles may have come since).
+    fn holds(&self, at: &(usize, String), now: &[vergence_web::places::Place]) -> bool {
+        self.at == *at
+            && self.places.len() == now.len()
+            && self.places.iter().zip(now).all(|(a, b)| a.0 == b.uri && a.1 == b.reach)
+    }
 }
 
 /// Protection: the person's settings, its lists' state, and the filters
@@ -382,6 +405,10 @@ fn fit(e: WebEvent) -> WebEvent {
         WebEvent::HoveredLink { view, uri } => WebEvent::HoveredLink { view, uri: cut(&uri, 4096) },
         WebEvent::LoadFailed { view, uri, message } => {
             WebEvent::LoadFailed { view, uri: cut(&uri, 8192), message: cut(&message, 1024) }
+        }
+        WebEvent::Places { view, back, list, places, more } => {
+            let places = places.iter().map(|(u, t)| (cut(u, 2048), cut(t, 200))).collect();
+            WebEvent::Places { view, back, list, places, more }
         }
         WebEvent::NewViewRequested { view, uri, user, behind } => {
             WebEvent::NewViewRequested { view, uri: cut(&uri, 8192), user, behind }
@@ -603,6 +630,8 @@ impl Service {
                     asked: false,
                     reached: 0,
                     refused: None,
+                    listed: None,
+                    lists: 0,
                 },
             );
             let serial = {
@@ -988,6 +1017,41 @@ impl Service {
                 }
                 return true;
             }
+            WebRequest::Places { view, back } => {
+                let window = self.window_of(program, view);
+                let Some(v) = window.and_then(|w| self.views.get_mut(&w)) else { return true };
+                let trail = v.trail.and_then(|t| self.trails.get(t));
+                let found = v.web.places(back, trail, web::MAX_PLACES);
+                v.lists = v.lists.wrapping_add(1);
+                let list = v.lists;
+                let more = found.len() > web::MAX_PLACES;
+                let places =
+                    found.iter().take(web::MAX_PLACES).map(|p| (p.uri.clone(), p.title.clone())).collect::<Vec<_>>();
+                v.listed = Some(Listed {
+                    list,
+                    back,
+                    at: v.web.at(),
+                    places: found.into_iter().map(|p| (p.uri, p.reach)).collect(),
+                });
+                self.send(program, &WebEvent::Places { view, back, list, places, more });
+                return true;
+            }
+            WebRequest::GoTo { view, list, index } => {
+                let window = self.window_of(program, view);
+                let Some(v) = window.and_then(|w| self.views.get_mut(&w)) else { return true };
+                let trail = v.trail.and_then(|t| self.trails.get(t));
+                // One list, one choice; and only while it still says how
+                // things are (a page may have gone elsewhere by itself).
+                if let Some(l) = v.listed.take_if(|l| l.list == list) {
+                    let now = v.web.places(l.back, trail, web::MAX_PLACES);
+                    if l.holds(&v.web.at(), &now)
+                        && let Some(p) = now.get(index as usize).filter(|_| (index as usize) < web::MAX_PLACES)
+                    {
+                        v.web.go_to(&p.reach);
+                    }
+                }
+                return true;
+            }
             WebRequest::Watch { view, part } => {
                 let Some(v) = self.window_of(program, view).and_then(|w| self.views.get(&w)) else { return true };
                 let (uri, title) = (v.web.uri(), v.web.title().unwrap_or_default());
@@ -1181,6 +1245,8 @@ impl Service {
             | WebRequest::SetHistoryDays { .. }
             | WebRequest::ClearHistory { .. }
             | WebRequest::ResumeTrail { .. }
+            | WebRequest::Places { .. }
+            | WebRequest::GoTo { .. }
             | WebRequest::ResumeTrailAt { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }
@@ -1364,6 +1430,8 @@ impl Service {
             | WebRequest::SetHistoryDays { .. }
             | WebRequest::ClearHistory { .. }
             | WebRequest::ResumeTrail { .. }
+            | WebRequest::Places { .. }
+            | WebRequest::GoTo { .. }
             | WebRequest::ResumeTrailAt { .. }
             | WebRequest::RenameTrail { .. }
             | WebRequest::RemoveBranch { .. }
@@ -2856,6 +2924,9 @@ impl Service {
                         out.push((program, WebEvent::Progress { view, fraction: progress.0, loading: progress.1 }));
                         v.told.progress = Some(progress);
                     }
+                    // A page of the trail chosen from further on: at the
+                    // resumed page without a load (an entry of its own making).
+                    v.web.go_on();
                     let history = v.web.history();
                     if v.told.history != Some(history) {
                         out.push((program, WebEvent::History { view, back: history.0, forward: history.1 }));

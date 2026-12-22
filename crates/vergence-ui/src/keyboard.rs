@@ -74,6 +74,8 @@ pub mod sym {
     pub const PAGE_UP: u32 = 0xff55;
     pub const PAGE_DOWN: u32 = 0xff56;
     pub const END: u32 = 0xff57;
+    /// The key between the right Super and Ctrl: the menu of what has the focus.
+    pub const MENU: u32 = 0xff67;
     pub const DELETE: u32 = 0xffff;
 
     /// The keypad's own symbols for the keys it shares with the main block

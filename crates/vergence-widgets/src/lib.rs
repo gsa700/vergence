@@ -463,6 +463,8 @@ struct Host<P: Program> {
 const HOLD_TIMER: u64 = (1 << 63) + 1;
 /// A scroll bar's settle time is up: the pointer looked at again.
 const BAR_TIMER: u64 = (1 << 63) + 2;
+/// A button held whose menu then opens (Element::menu_on_hold).
+const MENU_TIMER: u64 = (1 << 63) + 3;
 const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The toolkit's own timer (the caret's blink).
@@ -854,6 +856,13 @@ impl<P: Program> vergence_ui::App for Host<P> {
             return;
         }
         let r = self.ui.input(input);
+        if let Input::Button { button: vergence_ui::Button::Left, pressed, .. } = input {
+            if *pressed && self.ui.menu_waits() {
+                window.wake_after(MENU_TIMER, HOLD);
+            } else if !*pressed {
+                window.cancel_timer(MENU_TIMER);
+            }
+        }
         let used = r.used;
         self.respond(r, window);
         if !used {
@@ -948,6 +957,12 @@ impl<P: Program> vergence_ui::App for Host<P> {
                     window,
                 );
             }
+            return;
+        }
+        if id == MENU_TIMER {
+            let r = self.ui.hold_menu();
+            self.respond(r, window);
+            self.rearm(window);
             return;
         }
         if id == BAR_TIMER {

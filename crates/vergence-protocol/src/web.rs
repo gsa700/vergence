@@ -90,6 +90,8 @@
 //! Version 25 (screen hold milestone 1): a program is told when a view's
 //! page starts or stops playing a video that is watched, or sound that is
 //! heard (`WebEvent::Media`), to keep the screens or the machine awake.
+//! Version 30: the pages Back and Forward can reach are listed, and one of
+//! them gone to at once.
 //!
 //! Frames are the bus's ([`crate::wire`]); every frame from the peer is
 //! untrusted and decoding never panics (tests/fuzz.rs).
@@ -106,7 +108,7 @@ use crate::wire::{Decoder, Encoder, Frame, FrameReader, WireError};
 pub const SELECTED_MAX: usize = 1000;
 
 /// The newest version this side speaks, and the oldest it still accepts.
-pub const VERSION: u32 = 29;
+pub const VERSION: u32 = 30;
 pub const OLDEST: u32 = 1;
 
 /// The service's socket: `$XDG_RUNTIME_DIR/vergence-web.sock`.
@@ -924,7 +926,23 @@ pub enum WebRequest {
         more: bool,
         fallback: String,
     },
+    /// The pages Back (or Forward) can reach asked for (version 30): told
+    /// as [`WebEvent::Places`].
+    Places {
+        view: u32,
+        back: bool,
+    },
+    /// To the `index`th page of list `list`, the last told of the view
+    /// (version 30). Nothing is done if its history is no longer as listed.
+    GoTo {
+        view: u32,
+        list: u32,
+        index: u32,
+    },
 }
+
+/// The most pages listed under Back or Forward.
+pub const MAX_PLACES: usize = 15;
 
 impl WebRequest {
     /// The oldest version of the service that understands this request
@@ -953,6 +971,7 @@ impl WebRequest {
             | WebRequest::ClearDownloads
             | WebRequest::DownloadsSeen => 28,
             WebRequest::SetPagesDark { .. } => 29,
+            WebRequest::Places { .. } | WebRequest::GoTo { .. } => 30,
             _ => OLDEST,
         }
     }
@@ -1215,6 +1234,11 @@ pub enum WebEvent {
     /// sound that is heard (playing and not muted; [`WebEvent::Playing`]'s
     /// `audio` counts a muted video too).
     Media { view: u32, video: bool, sound: bool },
+    /// The pages Back (or Forward) can reach (version 30), nearest first, at
+    /// most [`MAX_PLACES`]: each one's address (cut short if long: to show,
+    /// not to load) and title; `more` past them. `list` names it for
+    /// [`WebRequest::GoTo`].
+    Places { view: u32, back: bool, list: u32, places: Vec<(String, String)>, more: bool },
 }
 
 impl WebEvent {
@@ -1239,6 +1263,7 @@ impl WebEvent {
             WebEvent::AreaFound { .. } => 26,
             WebEvent::Waiting { .. } | WebEvent::PageReport { .. } | WebEvent::ClearedSince { .. } => 27,
             WebEvent::Downloads { .. } => 28,
+            WebEvent::Places { .. } => 30,
             _ => OLDEST,
         }
     }
@@ -1361,6 +1386,8 @@ mod op {
     pub const CLEAR_DOWNLOADS: u16 = 71;
     pub const DOWNLOADS_SEEN: u16 = 72;
     pub const SET_PAGES_DARK: u16 = 73;
+    pub const PLACES_ASK: u16 = 74;
+    pub const GO_TO: u16 = 75;
 
     pub const WELCOME: u16 = 100;
     pub const OPENED: u16 = 101;
@@ -1419,6 +1446,7 @@ mod op {
     pub const PAGE_REPORT: u16 = 154;
     pub const CLEARED_SINCE: u16 = 155;
     pub const DOWNLOADS: u16 = 156;
+    pub const PLACES: u16 = 157;
 }
 
 impl WebRequest {
@@ -1446,6 +1474,16 @@ impl WebRequest {
             }
             WebRequest::Back { view } => view_only(op::BACK, *view),
             WebRequest::Forward { view } => view_only(op::FORWARD, *view),
+            WebRequest::Places { view, back } => {
+                let mut e = Encoder::frame(op::PLACES_ASK);
+                e.u32(*view).bool(*back);
+                e
+            }
+            WebRequest::GoTo { view, list, index } => {
+                let mut e = Encoder::frame(op::GO_TO);
+                e.u32(*view).u32(*list).u32(*index);
+                e
+            }
             WebRequest::Reload { view } => view_only(op::RELOAD, *view),
             WebRequest::Stop { view } => view_only(op::STOP, *view),
             WebRequest::Zoom { view, level, text_only } => {
@@ -1732,6 +1770,8 @@ impl WebRequest {
             op::LOAD_HTML => WebRequest::LoadHtml { view: d.u32()?, html: d.str()?, base: d.str()? },
             op::BACK => WebRequest::Back { view: d.u32()? },
             op::FORWARD => WebRequest::Forward { view: d.u32()? },
+            op::PLACES_ASK => WebRequest::Places { view: d.u32()?, back: d.bool()? },
+            op::GO_TO => WebRequest::GoTo { view: d.u32()?, list: d.u32()?, index: d.u32()? },
             op::RELOAD => WebRequest::Reload { view: d.u32()? },
             op::STOP => WebRequest::Stop { view: d.u32()? },
             op::ZOOM => {
@@ -2092,6 +2132,15 @@ impl WebEvent {
                 e
             }
             WebEvent::OverMemory { view } => view_only(op::OVER_MEMORY, *view),
+            WebEvent::Places { view, back, list, places, more } => {
+                let mut e = Encoder::frame(op::PLACES);
+                e.u32(*view).bool(*back).u32(*list).bool(*more);
+                e.count(places.len().min(MAX_PLACES));
+                for (uri, title) in places.iter().take(MAX_PLACES) {
+                    e.str(uri).str(title);
+                }
+                e
+            }
             WebEvent::SavedState { view, part, more } => {
                 let mut e = Encoder::frame(op::SAVED_STATE);
                 e.u32(*view).bytes(part).bool(*more);
@@ -2548,6 +2597,18 @@ impl WebEvent {
                 WebEvent::Pinch { view, x, y, scale, phase }
             }
             op::OVER_MEMORY => WebEvent::OverMemory { view: d.u32()? },
+            op::PLACES => {
+                let (view, back, list, more) = (d.u32()?, d.bool()?, d.u32()?, d.bool()?);
+                let n = d.count(8)?;
+                if n > MAX_PLACES {
+                    return Err(WireError::BadValue("places"));
+                }
+                let mut places = Vec::with_capacity(n);
+                for _ in 0..n {
+                    places.push((d.str()?, d.str()?));
+                }
+                WebEvent::Places { view, back, list, places, more }
+            }
             op::MEDIA => WebEvent::Media { view: d.u32()?, video: d.bool()?, sound: d.bool()? },
             op::SAVED_STATE => WebEvent::SavedState { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
             op::PICTURE => WebEvent::Picture { view: d.u32()?, part: d.bytes()?.to_vec(), more: d.bool()? },
@@ -2634,6 +2695,7 @@ impl WebEvent {
             | WebEvent::PageReport { view, .. }
             | WebEvent::MayUnload { view, .. }
             | WebEvent::NoHistory { view, .. }
+            | WebEvent::Places { view, .. }
             | WebEvent::CertificateError { view, .. }
             | WebEvent::Certificate { view, .. }
             | WebEvent::PageColor { view, .. }
@@ -2902,6 +2964,8 @@ mod tests {
             WebRequest::LoadHtml { view: 2, html: "<p>Hi</p>".into(), base: "about:blank".into() },
             WebRequest::Back { view: 1 },
             WebRequest::Forward { view: 1 },
+            WebRequest::Places { view: 1, back: true },
+            WebRequest::GoTo { view: 1, list: 7, index: 14 },
             WebRequest::Reload { view: 1 },
             WebRequest::Stop { view: 1 },
             WebRequest::Zoom { view: 1, level: 1.25, text_only: false },
@@ -3193,6 +3257,17 @@ mod tests {
             WebEvent::PageReport { view: 1, blocked: Vec::new(), left_out: Vec::new() },
             WebEvent::MayUnload { view: 1, ok: true },
             WebEvent::NoHistory { view: 1, back: true },
+            WebEvent::Places {
+                view: 1,
+                back: true,
+                list: 7,
+                places: vec![
+                    ("https://example.org/a".into(), "A".into()),
+                    ("https://example.org/b".into(), String::new()),
+                ],
+                more: true,
+            },
+            WebEvent::Places { view: 1, back: false, list: 8, places: Vec::new(), more: false },
             WebEvent::Painted { view: 1 },
             WebEvent::Bookmarks {
                 revision: 7,
