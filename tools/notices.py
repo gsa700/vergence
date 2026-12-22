@@ -43,6 +43,10 @@ VENDORED = [
      "data/fonts/JetBrainsMono-Variable.ttf and JetBrainsMono-Variable-Italic.ttf, JetBrains Mono 2.304's variable fonts from JetBrains/JetBrainsMono's release, unchanged but for the file names; installed in share/vergence/fonts."),
     ("Liberation Sans, Serif and Mono, the PDF reader's stand-ins for Helvetica, Times and Courier (SIL Open Font License 1.1)", "data/fonts/Liberation-OFL.txt",
      "data/fonts/Liberation{Sans,Serif,Mono}-{Regular,Bold,Italic,BoldItalic}.ttf, Liberation 2.1.5 from liberationfonts/liberation-fonts's release (liberation-fonts-ttf-2.1.5.tar.gz), unchanged; installed in share/vergence/fonts."),
+    ("Apple Lossless (ALAC), the decoder for Apple Lossless files (Apache-2.0)", "crates/vergence-hymie/licenses/alac-LICENSE.txt",
+     "crates/vergence-hymie/src/alac.rs is ported from Apple's decoder (github.com/macosforge/alac at c38887c), copyright (c) 2011 Apple Inc., by way of Hymie's Alac.cs; changed in the porting, as the file says."),
+    ("FAAD2, the decoder for AAC files (GPL-2.0-or-later)", "crates/vergence-hymie-aac/licenses/faad2-COPYING.txt",
+     "crates/vergence-hymie-aac/src/aac.rs and tables.rs are ported from FAAD2's libfaad (github.com/knik0/faad2 at 521d105), its AAC-LC path only, by way of Hymie's Aac.cs. Code from FAAD2 is copyright (c) Nero AG, www.nero.com. That crate is GPL-2.0-or-later, unlike the rest of Vergence, and only its own helper program, libexec/vergence/vergence-hymie-aac, uses it."),
 ]
 
 
