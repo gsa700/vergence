@@ -6,7 +6,7 @@ milestone 1, step 4):
     python3 tools/make-app-packages.py
 
 - packaging/void/srcpkgs/<app>/template for each app: built alone from the
-  same commit as the core (`cargo build -p <crate>`), with the app's own
+  same commit as the core, or its own (OWN_COMMITS) (`cargo build -p <crate>`), with the app's own
   version (its crate's) and revision; it installs the app's program, desktop
   entry and icon, and needs vergence-core at CORE_MIN or later (the first
   core whose bus takes it: the one number).
@@ -77,6 +77,18 @@ EXTRA_PROGRAMS = {
     "vergence-term": ["vergence-term-keeper"],
 }
 
+# An app released between cores: its own commit and that tarball's checksum,
+# and the core's commit it was released beside. Once the core moves on, the
+# entry no longer counts (the app is built from the core's commit again) and
+# can go.
+OWN_COMMITS = {
+    "vergence-browser": (
+        "4a10c9bf88f1eeedbe45be0a042f0e67ee2f9865",
+        "394936550f381dc91fee9d35296b905760cdbe5663d3c0803e1b1449ce6f7026",
+        "eb05c9f6e70a719cfa1b2dd5f2e537545f10eea0",
+    ),
+}
+
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
     # Core 0.7.1rc1: every app is rebuilt from the same commit as the core,
@@ -125,6 +137,10 @@ makedepends = re.search(r'^makedepends="[^"]*"', core, re.M | re.S).group(0)
 
 for pkg, desc, extra in APPS:
     version = crate_version(pkg)
+    app_commit, app_checksum, built_from = commit, checksum, "Built from the same commit as vergence-core, alone."
+    if pkg in OWN_COMMITS and OWN_COMMITS[pkg][2] == commit:
+        app_commit, app_checksum, _ = OWN_COMMITS[pkg]
+        built_from = "Built from a commit of its own, later than vergence-core's."
     programs = [pkg] + EXTRA_PROGRAMS.get(pkg, [])
     build_args = " ".join(f"-p {p}" for p in programs)
     vbins = "".join(f"\tvbin target/${{RUST_TARGET}}/release/{p}\n" for p in programs)
@@ -140,8 +156,8 @@ for pkg, desc, extra in APPS:
 pkgname={pkg}
 version={version}
 revision={REVISIONS.get(pkg, 1)}
-# Built from the same commit as vergence-core, alone.
-_commit={commit}
+# {built_from}
+_commit={app_commit}
 build_style=cargo
 make_build_args="{build_args}"
 hostmakedepends="pkg-config"
@@ -153,7 +169,7 @@ maintainer={maintainer}
 license="Apache-2.0 OR GPL-2.0-or-later"
 homepage={homepage}
 distfiles="https://github.com/gsa700/vergence/archive/${{_commit}}.tar.gz"
-checksum={checksum}
+checksum={app_checksum}
 
 do_install() {{
 {vbins}{entry}	vlicense LICENSE-APACHE
