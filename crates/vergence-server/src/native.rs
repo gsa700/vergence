@@ -1097,7 +1097,7 @@ impl Server {
             WinRequest::Maximize { window, on } => {
                 let Some(w) = self.natives.get(&(client, window)).cloned() else { return };
                 if on != self.restore.contains_key(&w) {
-                    self.toggle_maximize(&w);
+                    self.native_keeping_order(client, &w, |s| s.toggle_maximize(&w));
                 }
             }
             // The whole screen and back (bus v41), as a Wayland or X11
@@ -1310,7 +1310,7 @@ impl Server {
                     at.y
                 );
                 if at != loc {
-                    self.put(w.clone(), at, false);
+                    self.native_keeping_order(client, &w, |s| s.put(w.clone(), at, false));
                 }
                 let maximized = n.state.lock().unwrap().maximized;
                 self.native_configure(n, size, maximized);
@@ -1402,7 +1402,7 @@ impl Server {
                             r.loc.x,
                             r.loc.y
                         );
-                        self.put(w.clone(), r.loc, false);
+                        self.native_keeping_order(client, &w, |s| s.put(w.clone(), r.loc, false));
                         self.remember(&w);
                     }
                     None => tracing::info!("native: client {client} window {window} asked for {place:?}: not allowed"),
@@ -2729,6 +2729,24 @@ impl Server {
     fn native_has_keyboard(&self, client: u32) -> bool {
         let w = self.keyboard_window().and_then(|w| w.native().map(|n| (n.key_client(), n.client)));
         clipboard_allowed(w, client)
+    }
+
+    /// Carries out what a program asked for its window `w` (a place, a size,
+    /// maximizing). Mapping a window also raises it, so unless the program has
+    /// the keyboard, what stood over the window is put back over it: only the
+    /// person, or a request to come forward that the rule grants
+    /// (window_activate), brings a window to the front.
+    fn native_keeping_order(&mut self, client: u32, w: &Win, act: impl FnOnce(&mut Self)) {
+        let above: Vec<Win> = if self.native_has_keyboard(client) {
+            Vec::new()
+        } else {
+            self.space.elements().skip_while(|e| *e != w).skip(1).cloned().collect()
+        };
+        act(self);
+        let front = self.keyboard_window();
+        for a in above {
+            self.space.raise_element(&a, front.as_ref() == Some(&a));
+        }
     }
 
     /// The server puts text on the clipboard itself (Copy or Cut in the app

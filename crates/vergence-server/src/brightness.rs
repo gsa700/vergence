@@ -14,8 +14,10 @@
 //! Each screen's level is kept (question 5 a), by its monitor's identity (its
 //! EDID's: it follows the screen to any port), in
 //! ~/.local/state/vergence/brightness.toml, and set again the first time the
-//! screen is seen in a session: a laptop's panel comes back at the
-//! firmware's level after a restart. After that, every change is written
+//! screen is seen in a session (a laptop's panel comes back at the
+//! firmware's level after a restart) and whenever a connector has another
+//! monitor than it had (one dock at the office, another at home). After
+//! that, every change is written
 //! down, whoever made it (a key, a slider, the settings app, the laptop's own
 //! keys), on the thread.
 //!
@@ -24,7 +26,7 @@
 //! display suite's stand-in backlight; never a real one).
 
 use crate::wake::InsertMarked;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -57,14 +59,46 @@ pub struct Brightness {
     note: u32,
     /// The levels kept, by monitor identity, as last written.
     kept: HashMap<String, u32>,
-    /// The screens (connectors) whose kept level was set again this session.
-    restored: HashSet<String>,
+    /// The monitor last seen on each connector this session: a connector with
+    /// another one is a screen seen anew.
+    seen: HashMap<String, String>,
 }
 
 enum Job {
     Set(String, u32),
     /// Write the kept levels down.
     Keep(HashMap<String, u32>),
+    /// Ask the external screens for their levels now, not at the next minute.
+    Look,
+}
+
+/// What to do about a connector's level, by the monitor on it.
+#[derive(Debug, PartialEq)]
+enum Met {
+    /// The monitor that was there: a level that changed is kept.
+    Same,
+    /// Seen anew, its kept level to be set.
+    Restore(u32),
+    /// Seen anew, at its kept level already.
+    AtKept,
+    /// Another monitor than before, with no level kept: the level at hand
+    /// is still the other's, so its own is asked for.
+    Ask,
+}
+
+/// `before`: the monitor last seen on the connector; `kept`: the level kept
+/// for the one there now (`id`); `level`: the connector's level as last read.
+fn met(before: Option<&str>, id: &str, kept: Option<u32>, level: u32) -> Met {
+    match (before, kept) {
+        (Some(b), _) if b == id => Met::Same,
+        // Set even if equal: the level read may still be the other monitor's.
+        (Some(_), Some(want)) => Met::Restore(want),
+        (Some(_), None) => Met::Ask,
+        (None, Some(want)) if want != level => Met::Restore(want),
+        (None, Some(_)) => Met::AtKept,
+        // Never seen: kept as it is.
+        (None, None) => Met::Same,
+    }
 }
 
 fn kept_file() -> Option<PathBuf> {
@@ -151,6 +185,7 @@ fn work(jobs: mpsc::Receiver<Job>, tx: channel::Sender<Vec<(String, u32)>>) {
                     wanted.insert(connector, level);
                 }
                 Job::Keep(k) => keep = Some(k),
+                Job::Look => looks = 0,
             }
         }
         if let Some(k) = keep {
@@ -201,9 +236,9 @@ impl Server {
         let (tx, rx) = channel::channel::<Vec<(String, u32)>>();
         let res = self.loop_handle.insert_marked(rx, |event, _, state| {
             if let Event::Msg(levels) = event {
-                let waiting = levels
-                    .iter()
-                    .any(|(c, _)| !state.brightness.restored.contains(c) && state.brightness_monitor(c).is_some());
+                let waiting = levels.iter().any(|(c, _)| {
+                    state.brightness_monitor(c).is_some_and(|id| state.brightness.seen.get(c) != Some(&id))
+                });
                 if levels != state.brightness.levels || waiting {
                     state.brightness.levels = levels;
                     state.brightness_tile();
@@ -259,23 +294,27 @@ impl Server {
     }
 
     /// The kept levels against the levels now: a screen seen for the first
-    /// time this session gets its kept level back; after that, a level that
-    /// changed is kept.
+    /// time this session, or in another's place, gets its kept level back;
+    /// after that, a level that changed is kept.
     fn brightness_keep(&mut self) {
         let mut restore = Vec::new();
         let mut changed = false;
         for (connector, level) in self.brightness.levels.clone() {
             let Some(id) = self.brightness_monitor(&connector) else { continue };
-            if self.brightness.restored.insert(connector.clone()) {
-                match self.brightness.kept.get(&id) {
-                    Some(&want) if want != level => {
-                        tracing::info!("brightness: {connector} back to {want}% (kept)");
-                        restore.push((connector, want));
-                        continue;
+            let before = self.brightness.seen.insert(connector.clone(), id.clone());
+            match met(before.as_deref(), &id, self.brightness.kept.get(&id).copied(), level) {
+                Met::Same => {}
+                Met::Restore(want) => {
+                    tracing::info!("brightness: {connector} back to {want}% (kept)");
+                    restore.push((connector, want));
+                    continue;
+                }
+                Met::AtKept => continue,
+                Met::Ask => {
+                    if let Some(jobs) = &self.brightness.jobs {
+                        let _ = jobs.send(Job::Look);
                     }
-                    Some(_) => continue,
-                    // Never seen: kept as it is.
-                    None => {}
+                    continue;
                 }
             }
             if self.brightness.kept.get(&id) != Some(&level) {
@@ -352,5 +391,26 @@ impl Server {
             ..Tile::default()
         };
         self.tile_set(Owner::Desktop, tile);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Met, met};
+
+    #[test]
+    fn a_monitor_in_anothers_place_gets_its_own_level() {
+        // The first screen of the session: its kept level, or its own kept.
+        assert_eq!(met(None, "office", Some(80), 50), Met::Restore(80));
+        assert_eq!(met(None, "office", Some(80), 80), Met::AtKept);
+        assert_eq!(met(None, "office", None, 50), Met::Same);
+        // Still there: a change is the person's, and is kept.
+        assert_eq!(met(Some("office"), "office", Some(80), 60), Met::Same);
+        // Another monitor on the same connector: its own level, also where
+        // the level read (the other's) happens to equal it.
+        assert_eq!(met(Some("office"), "home", Some(30), 60), Met::Restore(30));
+        assert_eq!(met(Some("office"), "home", Some(60), 60), Met::Restore(60));
+        // Never seen before: the other's level is not taken for its own.
+        assert_eq!(met(Some("office"), "home", None, 60), Met::Ask);
     }
 }

@@ -290,7 +290,9 @@ impl Server {
         let output = self.space.outputs().find(|o| o.name() == source).cloned().ok_or("no such screen")?;
         let geo = self.space.output_geometry(&output).ok_or("the screen has no place")?;
         let scale = output.current_scale().fractional_scale();
-        let size = ((geo.size.w as f64 * scale).round() as u32, (geo.size.h as f64 * scale).round() as u32);
+        // The size its view draws, which is less than the screen's own for a
+        // screen larger than H.264 takes: the helper reads rows of this length.
+        let (size, _) = crate::drm::record_px(geo.size, scale);
         let shm = ShmFile::new(proto::slot_len(size.0, size.1) * proto::SLOTS as usize).map_err(|e| e.to_string())?;
         let fd = shm.fd();
         let mut command = Command::new(&program);
