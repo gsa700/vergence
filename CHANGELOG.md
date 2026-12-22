@@ -2,9 +2,9 @@
 
 What changed in each release of Vergence, newest first. Between releases the lab builds are numbered after the last release (0.6.1pre1, pre2, …); the section for the next release names the lab build where each change first came. Each release's notes on GitHub are its section here. Where things stand now is in [STATUS.md](STATUS.md).
 
-## 0.7.1, not released yet
+## 0.7.1, December 21, 2026
 
-A point release after 0.7.0: four of its known problems mended, AlbumWall's meters, menu and Properties, and digits that line up.
+A point release after 0.7.0, tested as two release candidates: four of its known problems mended, sound that comes back after a restart, AlbumWall's meters, menu and Properties, and digits that line up.
 
 ### The desktop
 
