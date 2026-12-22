@@ -11,9 +11,9 @@
 //! rule, and ReplayGain loudness. Then a release chosen from a saved MusicBrainz
 //! answer: which disc it is, the Vorbis comments for a track, and the library's
 //! year and artist spelling. A whipper log is read only as a yardstick.
-//! Nothing in this crate opens a device or a socket. An AccurateRip file and a
-//! release answer are data from outside, so each parser refuses a body over its
-//! bound before it walks it.
+//! Nothing in this crate opens a device or a socket. An AccurateRip file is
+//! refused over its bound before it is walked. A release answer is read by
+//! vergence-http's JSON reader, after the same kind of bound.
 //!
 //! Not here yet: filing, the FLAC encoder, the Linux reader, the window.
 

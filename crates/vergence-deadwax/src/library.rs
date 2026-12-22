@@ -5,7 +5,7 @@
 //! credited to the same act, use the spelling already in the library. The same
 //! act is credited differently from one pressing to the next.
 
-use crate::json::Json;
+use crate::json::{Json, JsonRead};
 
 /// One Vorbis comment. The order of a track's tags is the order they were added.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,15 +36,15 @@ pub fn default_year(release: &Json) -> Option<String> {
     let group = release.get("release-group").filter(|value| value.is_object());
     let compilation = group
         .and_then(|group| group.get("secondary-types"))
-        .and_then(Json::as_array)
+        .and_then(JsonRead::as_array)
         .is_some_and(|types| types.iter().any(|kind| kind.as_str() == Some("Compilation")));
 
     let mut first = None;
     if !compilation && let Some(group) = group {
-        first = group.get("first-release-date").and_then(Json::as_str);
+        first = group.get("first-release-date").and_then(JsonRead::as_str);
     }
     if first.unwrap_or("").is_empty() {
-        first = release.get("date").and_then(Json::as_str);
+        first = release.get("date").and_then(JsonRead::as_str);
     }
     year(first)
 }

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::disc_id::is_mbid;
-use crate::json::Json;
+use crate::json::{Json, JsonRead};
 use crate::library::Tag;
 use crate::toc::Toc;
 
@@ -80,13 +80,13 @@ pub fn from_disc_lookup(disc: &Json, disc_id: &str) -> Result<Vec<ReleaseCandida
     for release in releases {
         let mut position = None;
         let mut medium_title = None;
-        let media = release.get("media").and_then(Json::as_array);
+        let media = release.get("media").and_then(JsonRead::as_array);
         let media_count = media.map(|items| items.len() as i32).unwrap_or(1);
         if let Some(media) = media {
             for medium in media {
                 let attached = medium
                     .get("discs")
-                    .and_then(Json::as_array)
+                    .and_then(JsonRead::as_array)
                     .is_some_and(|discs| discs.iter().any(|d| str_of(d, "id") == Some(disc_id)));
                 if attached {
                     position = Some(integer(medium, "position")?);
@@ -137,12 +137,15 @@ pub fn from_release(release: &Json, medium: &Json) -> Result<ReleaseCandidate, S
 pub fn release_id_from(text: &str) -> Option<String> {
     let text = text.trim();
     let rest = if has_http_scheme(text) { strip_release_url(text)? } else { text };
-    if rest.len() < 36 || !is_mbid(&rest[..36]) {
+    // Thirty-six bytes can fall inside a character. Cutting there would panic;
+    // a paste that is not an id is simply none.
+    let uuid = rest.get(..36)?;
+    if !is_mbid(uuid) {
         return None;
     }
-    let tail = &rest[36..];
+    let tail = &rest[uuid.len()..];
     if tail.is_empty() || matches!(tail.as_bytes().first(), Some(b'/' | b'?' | b'#')) {
-        Some(rest[..36].to_ascii_lowercase())
+        Some(uuid.to_ascii_lowercase())
     } else {
         None
     }
@@ -186,7 +189,7 @@ pub fn find_medium<'a>(release: &'a Json, disc_id: Option<&str>) -> Result<Optio
     for medium in array(release, "media")? {
         let attached = medium
             .get("discs")
-            .and_then(Json::as_array)
+            .and_then(JsonRead::as_array)
             .is_some_and(|discs| discs.iter().any(|d| str_of(d, "id") == Some(disc_id)));
         if attached {
             return Ok(Some(medium));
@@ -207,7 +210,7 @@ pub fn medium<'a>(
     }
     if let Some(position) = fallback_position {
         for item in array(release, "media")? {
-            if item.get("position").and_then(Json::as_i32) == Some(position) {
+            if item.get("position").and_then(JsonRead::as_i32) == Some(position) {
                 return Ok(item);
             }
         }
@@ -259,7 +262,7 @@ pub fn for_track(
 ) -> Result<Vec<Tag>, String> {
     let track = array(medium, "tracks")?
         .iter()
-        .find(|track| track.get("position").and_then(Json::as_i32) == Some(track_position))
+        .find(|track| track.get("position").and_then(JsonRead::as_i32) == Some(track_position))
         .ok_or_else(|| format!("no track {track_position}"))?;
     let recording = track.get("recording").ok_or("track has no recording")?;
 
@@ -373,10 +376,10 @@ fn length_problem(tracks: &[Json], disc: &[(i32, f64)]) -> Option<String> {
 }
 
 fn track_milliseconds(track: &Json) -> Option<i32> {
-    if let Some(length) = track.get("length").and_then(Json::as_i32) {
+    if let Some(length) = track.get("length").and_then(JsonRead::as_i32) {
         return Some(length);
     }
-    track.get("recording").and_then(|recording| recording.get("length")).and_then(Json::as_i32)
+    track.get("recording").and_then(|recording| recording.get("length")).and_then(JsonRead::as_i32)
 }
 
 fn clock(seconds: f64) -> String {
@@ -402,7 +405,7 @@ fn performance_works(recording: &Json) -> Vec<&Json> {
 fn relations<'a>(owner: &'a Json, target_type: &str) -> Vec<&'a Json> {
     owner
         .get("relations")
-        .and_then(Json::as_array)
+        .and_then(JsonRead::as_array)
         .map(|relations| {
             relations.iter().filter(|relation| str_of(relation, "target-type") == Some(target_type)).collect()
         })
@@ -410,7 +413,7 @@ fn relations<'a>(owner: &'a Json, target_type: &str) -> Vec<&'a Json> {
 }
 
 fn credit(owner: &Json) -> Option<String> {
-    let credits = owner.get("artist-credit").and_then(Json::as_array)?;
+    let credits = owner.get("artist-credit").and_then(JsonRead::as_array)?;
     let mut text = String::new();
     for credit in credits {
         if let Some(name) = str_of(credit, "name") {
@@ -424,7 +427,7 @@ fn credit(owner: &Json) -> Option<String> {
 }
 
 fn credit_ids(owner: &Json) -> Vec<&str> {
-    let Some(credits) = owner.get("artist-credit").and_then(Json::as_array) else {
+    let Some(credits) = owner.get("artist-credit").and_then(JsonRead::as_array) else {
         return Vec::new();
     };
     credits.iter().filter_map(|credit| credit.get("artist").and_then(|artist| str_of(artist, "id"))).collect()
@@ -435,7 +438,7 @@ fn artist_name(relation: &Json) -> Option<&str> {
 }
 
 fn label_and_catalog(release: &Json) -> (Option<String>, Option<String>) {
-    let Some(first) = release.get("label-info").and_then(Json::as_array).and_then(|info| info.first()) else {
+    let Some(first) = release.get("label-info").and_then(JsonRead::as_array).and_then(|info| info.first()) else {
         return (None, None);
     };
     let label = first
@@ -458,7 +461,7 @@ fn digits(text: &str) -> String {
 }
 
 fn str_of<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Json::as_str)
+    value.get(key).and_then(JsonRead::as_str)
 }
 
 fn nonempty<'a>(value: &'a Json, key: &str) -> Option<&'a str> {
@@ -470,15 +473,15 @@ fn required_str(value: &Json, key: &str) -> Result<String, String> {
 }
 
 fn integer(value: &Json, key: &str) -> Result<i32, String> {
-    value.get(key).and_then(Json::as_i32).ok_or_else(|| format!("{key} is not an integer"))
+    value.get(key).and_then(JsonRead::as_i32).ok_or_else(|| format!("{key} is not an integer"))
 }
 
 fn array<'a>(value: &'a Json, key: &str) -> Result<&'a [Json], String> {
-    value.get(key).and_then(Json::as_array).ok_or_else(|| format!("missing {key}"))
+    value.get(key).and_then(JsonRead::as_array).ok_or_else(|| format!("missing {key}"))
 }
 
 fn array_len(value: &Json, key: &str) -> Option<usize> {
-    value.get(key).and_then(Json::as_array).map(|items| items.len())
+    value.get(key).and_then(JsonRead::as_array).map(|items| items.len())
 }
 
 fn has_http_scheme(text: &str) -> bool {

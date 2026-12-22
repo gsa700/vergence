@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use vergence_deadwax::disc_id;
-use vergence_deadwax::json::{self, Json};
+use vergence_deadwax::json::{self, Json, JsonRead};
 use vergence_deadwax::library::{self, Tag};
 use vergence_deadwax::release::{self, ReleaseCandidate};
 use vergence_deadwax::toc::{Toc, TocTrack};
@@ -238,7 +238,7 @@ fn the_folder_title_leaves_the_disambiguation_out_unless_asked() {
 fn the_disc_is_found_on_the_release_by_its_tracks() {
     let (release, toc, _) = back_in_black();
     let medium = release::medium_by_tracks(&release, &toc).unwrap();
-    assert_eq!(medium.get("position").and_then(Json::as_i32), Some(1));
+    assert_eq!(medium.get("position").and_then(JsonRead::as_i32), Some(1));
 }
 
 #[test]
@@ -289,6 +289,10 @@ fn a_release_link_or_a_bare_id_is_understood() {
     for (text, expected) in cases {
         assert_eq!(release::release_id_from(text).as_deref(), expected, "{text}");
     }
+    // 'é' is two bytes, so byte 36 is inside a character. That paste is not an id.
+    let accents = format!("a{}", "é".repeat(30));
+    assert_eq!(release::release_id_from(&accents), None);
+    assert_eq!(release::release_id_from(&format!("https://musicbrainz.org/release/{accents}")), None);
 }
 
 #[test]
