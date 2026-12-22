@@ -425,6 +425,8 @@ pub struct Element<M> {
     /// Sent on a right click (or a touch held) on it or on anything inside it
     /// that has none of its own: a list row's menu, the ground's menu.
     pub(crate) on_menu: Option<M>,
+    /// The same menu by holding the button down ([`Element::menu_on_hold`]).
+    pub(crate) menu_on_hold: bool,
     /// How opaque it is with everything in it ([`Element::opacity`]).
     pub(crate) fade: f32,
     /// What it draws, blurred by this many points ([`Element::blur`]).
@@ -557,6 +559,7 @@ impl<M: 'static> Element<M> {
             takes_enter: self.takes_enter,
             pointer: self.pointer,
             on_menu: one(self.on_menu),
+            menu_on_hold: self.menu_on_hold,
             fade: self.fade,
             blur: self.blur,
             over: self.over,
@@ -579,6 +582,7 @@ impl<M> Element<M> {
             takes_enter: false,
             pointer: None,
             on_menu: None,
+            menu_on_hold: false,
             fade: 1.0,
             blur: 0.0,
             over: false,
@@ -666,6 +670,15 @@ impl<M> Element<M> {
     /// program places its menu where the press was ([`crate::Program::saw`]).
     pub fn on_menu(mut self, message: M) -> Self {
         self.on_menu = Some(message);
+        self
+    }
+
+    /// A button whose menu ([`Element::on_menu`]) also opens when it is held
+    /// down with the pointer for half a second (letting go then presses
+    /// nothing), and from the keyboard by Down or the Menu key while it has
+    /// the focus: a browser's Back. `Window::from` says where the button is.
+    pub fn menu_on_hold(mut self) -> Self {
+        self.menu_on_hold = true;
         self
     }
 

@@ -557,7 +557,14 @@ mod web {
 
     fn event(rng: &mut Rng) -> WebEvent {
         let view = rng.next() as u32;
-        match rng.below(51) {
+        match rng.below(52) {
+            51 => WebEvent::Places {
+                view,
+                back: rng.below(2) == 0,
+                list: rng.next() as u32,
+                places: (0..rng.below(4)).map(|_| (rng.string(80), rng.string(40))).collect(),
+                more: rng.below(2) == 0,
+            },
             49 => WebEvent::Painted { view },
             48 => WebEvent::Pinch {
                 view,

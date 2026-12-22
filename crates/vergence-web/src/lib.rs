@@ -25,6 +25,7 @@ pub mod host;
 pub mod memory;
 pub mod nowplaying;
 pub mod page;
+pub mod places;
 mod platform;
 pub mod protection;
 pub mod repeat;
@@ -65,6 +66,12 @@ pub struct WebView {
     stepping: bool,
     behind: Option<String>,
     ahead: Vec<String>,
+    /// Pages of the trail to go back through once the view is at `floor`
+    /// again (one of them chosen from further on: [`WebView::go_to`]).
+    then: Vec<String>,
+    /// Entries to go forward by once at the last of the trail's pages ahead
+    /// (one beyond them chosen: [`WebView::go_to`]); 0: none.
+    then_on: i32,
 }
 
 thread_local! {
@@ -384,6 +391,8 @@ impl WebView {
             stepping: false,
             behind: None,
             ahead: Vec::new(),
+            then: Vec::new(),
+            then_on: 0,
         }
     }
 
@@ -445,6 +454,131 @@ impl WebView {
         (back || (floor && self.behind.is_some()), forward || (floor && !self.ahead.is_empty()))
     }
 
+    /// The entry of its history so many on from the one it is at (less than
+    /// 0: back); null: none.
+    fn nth(&self, n: i32) -> GPointer {
+        let lib = lib();
+        // SAFETY: our view; its list lives as long as it does.
+        unsafe { (lib.webkit_back_forward_list_get_nth_item)((lib.webkit_web_view_get_back_forward_list)(self.web), n) }
+    }
+
+    /// The pages Back (or Forward) can reach, nearest first, at most `most`
+    /// and one more (there are more, then); none while a step along the
+    /// trail is under way. `trail`: the one its pages are on.
+    pub fn places(&self, back: bool, trail: Option<&trails::Trail>, most: usize) -> Vec<places::Place> {
+        if self.stepping || !self.then.is_empty() {
+            return Vec::new();
+        }
+        let title = |uri: &str| {
+            let page = trail.and_then(|t| t.pages.iter().find(|p| p.uri == uri));
+            page.map(|p| p.title.clone()).unwrap_or_default()
+        };
+        let mut floor = (back && self.at_floor()).then_some(0);
+        // The address of the page at the floor, for the trail behind it.
+        let mut floor_uri = self.uri();
+        let mut own = Vec::new();
+        for n in 1..=most as i32 + 1 {
+            let item = self.nth(if back { -n } else { n });
+            if item.is_null() {
+                break;
+            }
+            let lib = lib();
+            // SAFETY: an item of the view's list, its strings read at once.
+            let (uri, name) = unsafe {
+                (
+                    c_string((lib.webkit_back_forward_list_item_get_uri)(item)),
+                    c_string((lib.webkit_back_forward_list_item_get_title)(item)),
+                )
+            };
+            if back && !self.floor.is_null() && item == self.floor {
+                floor = Some(n as usize);
+                floor_uri = uri.clone();
+            }
+            // One only passed through may have gone before its title came.
+            let named = if name.is_empty() { title(&uri) } else { name };
+            own.push((uri, named));
+        }
+        let mut out = if back {
+            let behind = trail.map(|t| t.led_to(&floor_uri, most + 1)).unwrap_or_default();
+            places::back(own, floor, behind)
+        } else {
+            let ahead = if self.at_floor() { self.ahead.as_slice() } else { &[] };
+            places::forward(own, ahead.iter().rev().map(|u| (u.clone(), title(u))).collect())
+        };
+        out.truncate(most + 1);
+        out
+    }
+
+    /// Which entry of its history the view is at, and its address: a list of
+    /// places read at another is out of date.
+    pub fn at(&self) -> (usize, String) {
+        (self.entry() as usize, self.uri())
+    }
+
+    /// To one of [`WebView::places`], read just now.
+    pub fn go_to(&mut self, to: &places::Reach) {
+        if self.stepping {
+            return;
+        }
+        self.then.clear();
+        let entry = match to {
+            // Beyond the trail's pages ahead: through the last of them, as
+            // Forward would go, or Back would miss those between.
+            places::Reach::Entry(n) if *n > 0 && self.at_floor() && !self.ahead.is_empty() => {
+                let over = std::mem::take(&mut self.ahead);
+                self.step(&over[0]);
+                self.then_on = *n;
+                return;
+            }
+            places::Reach::Entry(n) => *n,
+            places::Reach::Behind { floor: 0, through } => return self.step_through(through.clone()),
+            places::Reach::Behind { floor, through } => {
+                self.then = through.clone();
+                -(*floor as i32)
+            }
+            places::Reach::Ahead(n) => {
+                let from = self.ahead.len().saturating_sub(*n);
+                let over = self.ahead.split_off(from);
+                if let Some(to) = over.first() {
+                    self.step(to);
+                }
+                return;
+            }
+        };
+        if !self.go_by(entry) {
+            self.then.clear();
+        }
+    }
+
+    /// To the entry so many on (less than 0: back); false: there is none.
+    fn go_by(&self, n: i32) -> bool {
+        let item = self.nth(n);
+        if item.is_null() {
+            return false;
+        }
+        // SAFETY: our view and an item of its own list.
+        unsafe { (lib().webkit_web_view_go_to_back_forward_list_item)(self.web, item) }
+        true
+    }
+
+    /// Back along the trail through `through`, to the last of them: those
+    /// passed are ahead, for Forward, as if each had been stepped to.
+    fn step_through(&mut self, mut through: Vec<String>) {
+        let Some(to) = through.pop() else { return };
+        self.ahead.push(self.uri());
+        self.ahead.append(&mut through);
+        self.step(&to);
+    }
+
+    /// At the resumed trail's page again on the way to one behind it
+    /// (`go_to`): on along the trail. Not while that page is still coming.
+    pub fn go_on(&mut self) {
+        if !self.then.is_empty() && self.at_floor() && !self.progress().1 {
+            let through = std::mem::take(&mut self.then);
+            self.step_through(through);
+        }
+    }
+
     /// Back: at a resumed trail's page, to the page of the trail that led
     /// there (the view's own history has only what was open before the
     /// trail was resumed); else in the view's own history.
@@ -463,14 +597,13 @@ impl WebView {
         unsafe { (lib().webkit_web_view_go_back)(self.web) }
     }
 
-    /// Forward: in the view's own history; where that ends at a resumed
-    /// trail's page, to the page stepped back from.
+    /// Forward: at a resumed trail's page, to the page stepped back from (it
+    /// was passed last); else in the view's own history.
     pub fn forward(&mut self) {
         if self.stepping {
             return;
         }
-        if !self.own_history().1
-            && self.at_floor()
+        if self.at_floor()
             && let Some(to) = self.ahead.pop()
         {
             self.step(&to);
@@ -486,6 +619,8 @@ impl WebView {
         self.stepping = true;
         self.behind = None;
         self.ahead.clear();
+        self.then.clear();
+        self.then_on = 0;
         self.load(uri);
     }
 
@@ -514,11 +649,21 @@ impl WebView {
         if self.at_floor() {
             self.behind = behind(&self.uri());
         }
+        let then = std::mem::take(&mut self.then);
+        if self.at_floor() && !then.is_empty() {
+            self.step_through(then);
+        }
+        let on = std::mem::take(&mut self.then_on);
+        if self.at_floor() && on > 0 {
+            self.go_by(on);
+        }
     }
 
     /// A resume or step that came to nothing (its page could not load).
     pub fn step_failed(&mut self) {
         self.stepping = false;
+        self.then.clear();
+        self.then_on = 0;
     }
 
     /// No trail behind the view any more (its page starts another, or its
@@ -528,6 +673,8 @@ impl WebView {
         self.stepping = false;
         self.behind = None;
         self.ahead.clear();
+        self.then.clear();
+        self.then_on = 0;
     }
 
     /// `uri` downloaded as a link's download would be: the program is told

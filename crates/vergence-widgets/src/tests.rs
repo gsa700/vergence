@@ -234,6 +234,51 @@ fn a_press_says_where_its_button_is() {
 }
 
 #[test]
+fn a_button_held_or_right_clicked_opens_its_menu() {
+    let page = || {
+        row(vec![
+            button(label("Back")).on_press(Msg::A).on_menu(Msg::B).menu_on_hold(),
+            button(label("Plain")).on_press(Msg::C),
+        ])
+        .spacing(10.0)
+    };
+    let mut ui = laid(page(), 300.0, 100.0);
+    let b = bounds(&ui, "Back");
+    let (x, y) = center(b);
+    let from = Some((b.x, b.y, b.w, b.h));
+    // Clicked: its press alone.
+    ui.input(&Input::PointerMoved { x, y });
+    assert!(press(&mut ui, x, y, true).is_empty());
+    assert!(ui.menu_waits());
+    assert_eq!(press(&mut ui, x, y, false), vec![Msg::A]);
+    assert!(!ui.menu_waits());
+    assert!(ui.hold_menu().messages.is_empty(), "let go of: nothing is held");
+    // Held: its menu, and letting go presses nothing.
+    press(&mut ui, x, y, true);
+    let r = ui.hold_menu();
+    assert_eq!((r.messages, r.from), (vec![Msg::B], from));
+    assert!(press(&mut ui, x, y, false).is_empty());
+    // Held and pulled off it: no menu.
+    press(&mut ui, x, y, true);
+    ui.input(&Input::PointerMoved { x: 299.0, y: 99.0 });
+    assert!(ui.hold_menu().messages.is_empty());
+    press(&mut ui, 299.0, 99.0, false);
+    // A right click, and where the button is.
+    let r =
+        ui.input(&Input::Button { button: MouseButton::Right, pressed: true, x, y, modifiers: Modifiers::default() });
+    assert_eq!((r.messages, r.from), (vec![Msg::B], from));
+    // From the keyboard: Down or the Menu key on it; not on another button.
+    key(&mut ui, sym::TAB, false);
+    assert_eq!(key(&mut ui, sym::DOWN, false), vec![Msg::B]);
+    assert_eq!(key(&mut ui, sym::MENU, false), vec![Msg::B]);
+    key(&mut ui, sym::TAB, false);
+    assert!(key(&mut ui, sym::DOWN, false).is_empty());
+    let (x, y) = center(bounds(&ui, "Plain"));
+    press(&mut ui, x, y, true);
+    assert!(!ui.menu_waits());
+}
+
+#[test]
 fn a_click_is_judged_where_it_happened() {
     let mut ui = laid(two_buttons(), 300.0, 100.0);
     let a = bounds(&ui, "A");

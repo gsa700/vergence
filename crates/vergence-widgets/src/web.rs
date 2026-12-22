@@ -465,6 +465,17 @@ impl WebView {
         self.ask(WebRequest::Forward { view: VIEW });
     }
 
+    /// The pages Back (or Forward) can reach asked for: told as
+    /// WebEvent::Places (version 30; an older service says nothing).
+    pub fn places(&self, back: bool) {
+        self.ask(WebRequest::Places { view: VIEW, back });
+    }
+
+    /// To the `index`th page of the list told last.
+    pub fn go_to(&self, list: u32, index: u32) {
+        self.ask(WebRequest::GoTo { view: VIEW, list, index });
+    }
+
     pub fn reload(&self) {
         self.ask(WebRequest::Reload { view: VIEW });
     }

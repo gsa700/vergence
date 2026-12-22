@@ -43,6 +43,7 @@ mod dialog;
 mod library;
 mod loadline;
 mod notify;
+mod places;
 mod settings;
 mod start;
 use loadline::LoadLine;
@@ -103,6 +104,9 @@ mod cmd {
     pub const FIND: u32 = 37;
     pub const FIND_NEXT: u32 = 38;
     pub const FIND_PREVIOUS: u32 = 39;
+    /// The lines of the menu under Back and Forward, from here up (an index
+    /// into its lines).
+    pub const PLACES: u32 = 500;
     /// The lines of a bookmarks toolbar folder's menu, from here up (an
     /// index into the menu's choices).
     pub const MARK_LINES: u32 = 1000;
@@ -112,6 +116,8 @@ mod cmd {
 enum Msg {
     Back,
     Forward,
+    /// The menu of the pages Back (or Forward) can reach.
+    Places(bool),
     Reload,
     Stop,
     Address(String),
@@ -396,6 +402,24 @@ impl Tab {
     }
 }
 
+/// The menu under Back or Forward: asked for, then open.
+struct PlacesMenu {
+    tab: u32,
+    back: bool,
+    /// On the start page when asked: the page kept behind it comes first.
+    from_start: bool,
+    /// Where it hangs from.
+    at: (f32, f32),
+    asked: std::time::Instant,
+    /// The web service's name for the list, once told, and the lines.
+    list: u32,
+    lines: Vec<places::Line>,
+}
+
+/// A list of pages told later than this after it was asked for is not
+/// opened: the person has gone on to something else.
+const PLACES_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 struct Navigate {
     tabs: Vec<Tab>,
     front: u32,
@@ -496,6 +520,8 @@ struct Navigate {
     /// right-click menu is open; where the last press was.
     mark_lines: Vec<MarkChoice>,
     mark_item: Option<u64>,
+    /// The menu under Back or Forward.
+    places: Option<PlacesMenu>,
     /// Save As dialogs' answers.
     picked: Picked,
     /// Addresses another start of Navigate handed over (opened as tabs here),
@@ -605,6 +631,7 @@ impl Navigate {
                 .map(|t| Prefs::parse(&t))
                 .unwrap_or_default(),
             mark_lines: Vec::new(),
+            places: None,
             mark_item: None,
             picked: Default::default(),
             handed: Default::default(),
@@ -2453,6 +2480,12 @@ fn marks_bar(
         .name("Bookmarks toolbar")
 }
 
+/// Back or Forward with the menu of the pages that way: by a right click,
+/// held down, or by Down or the Menu key on it; none while there are none.
+fn with_places(tool: Element<Msg>, back: bool, on: bool) -> Element<Msg> {
+    if on { tool.on_menu(Msg::Places(back)).menu_on_hold() } else { tool }
+}
+
 /// A bookmarks toolbar menu's line for `b`: a page to open; a folder as a
 /// submenu of its items when `sub` may go a level deeper, else a line that
 /// opens the folder's own menu.
@@ -3146,7 +3179,14 @@ impl Navigate {
             t.web.back();
             return;
         }
-        if !t.from_start {
+        self.go_to_start();
+    }
+
+    /// The front tab to the start page it was opened from.
+    fn go_to_start(&mut self) {
+        let front = self.front;
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == front) else { return };
+        if t.start || !t.from_start {
             return;
         }
         t.start = true;
@@ -3417,6 +3457,99 @@ impl Navigate {
         t.web.forward();
     }
 
+    /// The menu of the pages Back (or Forward) can reach asked for: opened
+    /// under its button when the web service has said which they are.
+    fn ask_places(&mut self, back: bool, window: &Window) {
+        if !(if back { self.can_back() } else { self.can_forward() }) {
+            return;
+        }
+        let x = window.from().map_or(if back { 10.0 } else { 42.0 }, |(x, ..)| x);
+        let at = (x, self.top.get() + BAR_H);
+        let Some(t) = self.front_tab() else { return };
+        t.web.places(back);
+        self.places = Some(PlacesMenu {
+            tab: t.id,
+            back,
+            from_start: t.start,
+            at,
+            asked: std::time::Instant::now(),
+            list: 0,
+            lines: Vec::new(),
+        });
+    }
+
+    /// The web service's list for that menu, told by tab `tab`: opened, if
+    /// the tab is still in front as it was.
+    fn open_places(
+        &mut self,
+        tab: u32,
+        back: bool,
+        list: u32,
+        found: &[(String, String)],
+        more: bool,
+        window: &mut Window,
+    ) {
+        let Some(mut menu) = self.places.take() else { return };
+        let Some(t) = self.front_tab().filter(|t| t.id == tab && t.start == menu.from_start) else { return };
+        if menu.tab != tab || menu.back != back || !menu.lines.is_empty() || menu.asked.elapsed() > PLACES_WAIT {
+            return;
+        }
+        let facts = t.web.facts();
+        let kept = menu.from_start.then_some((facts.uri, facts.title));
+        let lines = places::lines(found, more, kept, back && t.from_start, vergence_protocol::web::MAX_PLACES);
+        let mut shown = Vec::with_capacity(lines.len() + 1);
+        for (i, (words, line)) in lines.iter().enumerate() {
+            if *line == places::Line::History && i > 0 {
+                shown.push(MenuLine::Separator);
+            }
+            shown.push(MenuLine::item(cmd::PLACES + i as u32, words, ""));
+        }
+        menu.list = list;
+        menu.lines = lines.into_iter().map(|(_, l)| l).collect();
+        window.menu(menu.at.0, menu.at.1, shown);
+        self.places = Some(menu);
+    }
+
+    /// Line `i` of that menu chosen.
+    fn choose_place(&mut self, i: usize, window: &mut Window) {
+        let Some(menu) = self.places.take() else { return };
+        // Another tab in front, or the start page come or gone since: not
+        // what the lines were about.
+        if !self.front_tab().is_some_and(|t| t.id == menu.tab && t.start == menu.from_start) {
+            return;
+        }
+        match menu.lines.get(i) {
+            Some(places::Line::Page(k)) => {
+                if menu.from_start {
+                    self.go_forward();
+                }
+                if let Some(t) = self.front_tab() {
+                    t.web.go_to(menu.list, *k);
+                }
+            }
+            Some(places::Line::Kept) => self.go_forward(),
+            Some(places::Line::Start) => self.go_to_start(),
+            Some(places::Line::History) => self.open_library(true, window),
+            None => {}
+        }
+    }
+
+    /// The Bookmarks & History window, on history or the bookmarks: opened,
+    /// or, open already, turned to history when that is asked for.
+    fn open_library(&mut self, on_history: bool, window: &mut Window) {
+        let open = self.library.borrow().open;
+        self.library.borrow_mut().start_on_history = on_history;
+        if open {
+            let waker = self.library.borrow().library.clone();
+            if let Some(w) = waker {
+                w.wake();
+            }
+            return;
+        }
+        let l = library::Library::new(self.library.clone(), self.theme());
+        window.open_window(vergence_widgets::window(l));
+    }
+
     /// The front page loaded again; one let go of (its page process ended)
     /// loaded from its address.
     fn reload_front(&mut self) {
@@ -3561,6 +3694,7 @@ impl Navigate {
         match message {
             Msg::Back => self.go_back(),
             Msg::Forward => self.go_forward(),
+            Msg::Places(back) => self.ask_places(back, window),
             Msg::Reload => self.reload_front(),
             Msg::Stop => web.iter().for_each(WebView::stop),
             Msg::Address(a) => {
@@ -4301,8 +4435,12 @@ impl Program for Navigate {
         .height(Length::Fixed(FIELD_H));
         let mut tools = vec![
             toolbar::group(vec![
-                tool(Icon::Back, "Back", self.can_back().then_some(Msg::Back)),
-                tool(Icon::Forward, "Forward", self.can_forward().then_some(Msg::Forward)),
+                with_places(tool(Icon::Back, "Back", self.can_back().then_some(Msg::Back)), true, self.can_back()),
+                with_places(
+                    tool(Icon::Forward, "Forward", self.can_forward().then_some(Msg::Forward)),
+                    false,
+                    self.can_forward(),
+                ),
                 if loading {
                     tool(Icon::Remove, "Stop", Some(Msg::Stop))
                 } else {
@@ -4878,6 +5016,9 @@ impl Program for Navigate {
                     t.web.remove_bookmark(id);
                 }
             }
+            id if (cmd::PLACES..cmd::MARK_LINES).contains(&id) => {
+                self.choose_place((id - cmd::PLACES) as usize, window);
+            }
             id if id >= cmd::MARK_LINES => match self.mark_lines.get((id - cmd::MARK_LINES) as usize).cloned() {
                 Some(MarkChoice::Open(uri)) => self.open_here(&uri),
                 Some(MarkChoice::Folder(folder)) => self.mark_menu(folder, window),
@@ -4919,11 +5060,7 @@ impl Program for Navigate {
             }
             // One settings window: asked again while open, nothing more opens.
             cmd::LIBRARY | cmd::HISTORY => {
-                if !self.library.borrow().open {
-                    self.library.borrow_mut().start_on_history = id == cmd::HISTORY;
-                    let l = library::Library::new(self.library.clone(), self.theme());
-                    window.open_window(vergence_widgets::window(l));
-                }
+                self.open_library(id == cmd::HISTORY, window);
             }
             cmd::SETTINGS => {
                 self.open_settings(None, window);
@@ -4987,6 +5124,8 @@ impl Navigate {
         // History cleared by the person, from when on (told to every tab).
         let mut cleared: Option<u64> = None;
         let mut to_start = Vec::new();
+        // The pages under Back or Forward, for their menu.
+        let mut told_places = None;
         let front = self.front;
         // The front tab's page refused for its certificate: its address shown.
         let mut refused_address = None;
@@ -5123,6 +5262,9 @@ impl Navigate {
                     // start page, if it was opened from there.
                     WebEvent::NoHistory { back: true, .. } if tab.from_start && !tab.start => {
                         to_start.push(tab.id);
+                    }
+                    WebEvent::Places { back, list, places, more, .. } => {
+                        told_places = Some((tab.id, back, list, places, more));
                     }
                     WebEvent::OverMemory { .. } => tab.over_memory = true,
                     WebEvent::Painted { .. } => tab.arriving = None,
@@ -5301,6 +5443,9 @@ impl Navigate {
         }
         for (tab_id, download, name) in save_as {
             self.save_as_dialog(tab_id, download, &name, window);
+        }
+        if let Some((tab, back, list, found, more)) = told_places {
+            self.open_places(tab, back, list, &found, more, window);
         }
         for (tab_id, c) in choices {
             self.page_choice(tab_id, c, window);

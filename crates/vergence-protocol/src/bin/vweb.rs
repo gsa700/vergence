@@ -373,6 +373,14 @@ fn main() {
                         l
                     }
                     WebEvent::MayUnload { ok, .. } => format!("mayunload {ok}"),
+                    WebEvent::Places { back, list, places, more, .. } => {
+                        let mut l = format!("places {} {list} {}", if back { "back" } else { "forward" }, places.len());
+                        l.push_str(if more { " more" } else { " end" });
+                        for (uri, title) in places {
+                            l.push_str(&format!("\n  place {uri} {title}"));
+                        }
+                        l
+                    }
                     WebEvent::NoHistory { back, .. } => format!("nohistory {}", if back { "back" } else { "forward" }),
                     WebEvent::Watching { watch, part, error, .. } => {
                         if error.is_empty() {

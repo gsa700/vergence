@@ -88,6 +88,21 @@ impl Trail {
         self.pages.first().map(|p| crate::protection::host_of(&p.uri)).unwrap_or_default()
     }
 
+    /// The pages that led to the one at `uri` (address and title), the
+    /// nearest first, at most `most`: where Back goes from it.
+    pub fn led_to(&self, uri: &str, most: usize) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut at = self.pages.iter().find(|p| p.uri == uri).and_then(|p| p.from);
+        while let Some(p) = at.and_then(|i| self.pages.get(i)) {
+            if out.len() == most {
+                break;
+            }
+            out.push((p.uri.clone(), p.title.clone()));
+            at = p.from;
+        }
+        out
+    }
+
     /// Which pages are on a branch (shown a step in under where they came
     /// from): a page reached from another than the one before it, and those
     /// that follow on from it. One step only, however deep the branches go.

@@ -635,6 +635,15 @@ impl Program for Library {
         if let Some(p) = picked.first() {
             Link::ask(&self.link, Ask::Import(p.to_string_lossy().into_owned()));
         }
+        // Asked for history while open (Show All History, Ctrl+H).
+        if std::mem::take(&mut self.link.borrow_mut().start_on_history) && self.place != Place::History {
+            self.place = Place::History;
+            self.query.clear();
+            self.chosen = None;
+            self.chosen_visit = None;
+            self.editing = None;
+            Link::ask(&self.link, Ask::History(String::new()));
+        }
         if let Some(name) = self.named_folder.clone()
             && let Some(list) = self.bookmarks()
             && let Some(f) = list.in_folder(self.folder()).filter(|b| b.folder && b.name == name).last()

@@ -365,6 +365,11 @@ calls! {
     webkit_web_view_session_state_unref: unsafe extern "C" fn(GPointer);
     webkit_web_view_restore_session_state: unsafe extern "C" fn(GPointer, GPointer);
     webkit_back_forward_list_get_current_item: unsafe extern "C" fn(GPointer) -> GPointer;
+    // The list under Back and Forward: the entry so many on (less than 0:
+    // back), and what it says of itself.
+    webkit_back_forward_list_get_nth_item: unsafe extern "C" fn(GPointer, c_int) -> GPointer;
+    webkit_back_forward_list_item_get_uri: unsafe extern "C" fn(GPointer) -> *const c_char;
+    webkit_back_forward_list_item_get_title: unsafe extern "C" fn(GPointer) -> *const c_char;
     webkit_web_view_go_to_back_forward_list_item: unsafe extern "C" fn(GPointer, GPointer);
     webkit_web_view_get_estimated_load_progress: unsafe extern "C" fn(GPointer) -> f64;
     webkit_web_view_is_loading: unsafe extern "C" fn(GPointer) -> Gboolean;

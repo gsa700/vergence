@@ -1145,14 +1145,46 @@ impl<M: Clone> Ui<M> {
     }
 
     /// The menu message of the innermost element at `x`, `y` that has one.
-    pub(crate) fn menu_at(&self, x: f32, y: f32) -> Option<M>
-    where
-        M: Clone,
-    {
-        (0..self.nodes.len())
-            .rev()
-            .find(|&i| self.nodes[i].on_menu.is_some() && self.hit(i, x, y))
-            .and_then(|i| self.nodes[i].on_menu.clone())
+    pub(crate) fn menu_at(&self, x: f32, y: f32) -> Option<M> {
+        self.menu_node(x, y).and_then(|i| self.nodes[i].on_menu.clone())
+    }
+
+    /// The innermost element at `x`, `y` that has a menu message.
+    fn menu_node(&self, x: f32, y: f32) -> Option<usize> {
+        (0..self.nodes.len()).rev().find(|&i| self.nodes[i].on_menu.is_some() && self.hit(i, x, y))
+    }
+
+    /// Element `i`'s menu message sent, with where it is.
+    fn send_menu(&self, i: usize, r: &mut Response<M>) {
+        if let Some(m) = self.nodes[i].on_menu.clone() {
+            r.messages.push(m);
+            let b = self.nodes[i].rect;
+            r.from = Some((b.x, b.y, b.w, b.h));
+            r.used = true;
+        }
+    }
+
+    /// A button whose menu opens when it is held is held down now.
+    pub(crate) fn menu_waits(&self) -> bool {
+        self.pressed.is_some_and(|(id, with)| {
+            with == With::Pointer && self.node(id).is_some_and(|n| n.menu_on_hold && n.on_menu.is_some())
+        })
+    }
+
+    /// It was held long enough: its menu's message, and its press is over
+    /// (letting go does nothing). Not once the pointer has left it.
+    pub(crate) fn hold_menu(&mut self) -> Response<M> {
+        let mut r = Response::default();
+        if self.menu_waits()
+            && let Some((id, _)) = self.pressed
+            && let Some(i) = self.index(id)
+            && self.held(id, &self.nodes[i].rect)
+        {
+            self.pressed = None;
+            self.send_menu(i, &mut r);
+            r.redraw = true;
+        }
+        r
     }
 
     /// The innermost scrolling place at `x`, `y` that has more than it shows.
@@ -2393,11 +2425,10 @@ impl<M: Clone> Ui<M> {
             // A right click on something with a menu message (Element::on_menu):
             // the innermost one under the pointer sends it.
             Input::Button { button: MouseButton::Right, pressed: true, x, y, .. }
-                if self.open.is_none() && self.menu_at(x, y).is_some() =>
+                if self.open.is_none() && self.menu_node(x, y).is_some() =>
             {
-                if let Some(m) = self.menu_at(x, y) {
-                    r.messages.push(m);
-                    r.used = true;
+                if let Some(i) = self.menu_node(x, y) {
+                    self.send_menu(i, &mut r);
                 }
             }
             // A middle click on an editable field or text area: the caret goes
@@ -3089,6 +3120,15 @@ impl<M: Clone> Ui<M> {
         let focused = self.focus.and_then(|id| self.index(id));
         if let Some(i) = focused {
             let id = self.nodes[i].id;
+            if self.nodes[i].menu_on_hold
+                && self.nodes[i].on_menu.is_some()
+                && (key == sym::DOWN || key == sym::MENU)
+                && plain
+                && !repeat
+            {
+                self.send_menu(i, r);
+                return;
+            }
             match &self.nodes[i].what {
                 What::Button { .. } | What::Switch { .. } if press => {
                     self.pressed = Some((id, With::Key));
