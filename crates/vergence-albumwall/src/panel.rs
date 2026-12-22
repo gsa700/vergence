@@ -30,6 +30,9 @@ pub const COLUMN_GAP: f32 = 26.0;
 /// A track line's height and its number's width, before the text factor.
 pub const LINE: f32 = 28.0;
 pub const NUMBER: f32 = 30.0;
+/// The room at each end of a track's line, inside its wash (the Avalonia
+/// app's Button.track).
+pub const LINE_PAD: f32 = 4.0;
 /// The empty row kept under the header (Lyrics, in milestone 2), its gap above.
 pub const BUTTON_ROW: f32 = 30.0;
 pub const BUTTON_GAP: f32 = 14.0;

@@ -81,7 +81,8 @@ EXTRA_PROGRAMS = {
 REVISIONS = {
     # Core 0.7.1rc1: every app is rebuilt from the same commit as the core,
     # for the toolkit they share (digits of one width, a torn-off tab's
-    # window). AlbumWall and Close-Up have new versions of their own.
+    # window). Close-Up has a new version of its own; AlbumWall too, its
+    # track lines changed since that candidate.
     "vergence-term": 5,
     "vergence-browser": 2,
     "vergence-edit": 9,
@@ -89,6 +90,7 @@ REVISIONS = {
     "vergence-reader": 8,
     "vergence-disks": 9,
     "vergence-hw": 8,
+    "vergence-albumwall": 2,
     "vergence-player": 9,
     "vergence-marginal": 9,
     "vergence-remote-viewer": 17,

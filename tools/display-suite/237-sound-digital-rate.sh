@@ -26,7 +26,8 @@ wireplumber.profiles = {
   }
 }
 EOF
-    own() { env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$snd/run" XDG_CONFIG_HOME="$snd/cfg" XDG_STATE_HOME="$snd/state" "$@"; }
+    # exec: the number kept is the program's own, for stop to end it by.
+    own() { exec env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$snd/run" XDG_CONFIG_HOME="$snd/cfg" XDG_STATE_HOME="$snd/state" "$@"; }
     own pipewire > "$OUT/pipewire.log" 2>&1 & pw=$!
     sleep 1
     own wireplumber > "$OUT/wireplumber.log" 2>&1 & wp=$!
