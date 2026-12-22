@@ -205,13 +205,17 @@ fn line(
                 .height(Length::Fixed((panel::LINE * text).ceil())),
             )
             // The keyboard's track: a wash of the panel's text color (the
-            // pointer's hover, held where the arrows put it).
+            // pointer's hover, held where the arrows put it). The playing
+            // track's: a white wash, which shows on every album's color, held
+            // as the Avalonia app holds it (Button.track.playing).
             .look(if cursor == Some(*i) {
                 ButtonLook::Custom { fill: Some(alpha(p.text, 38)), edge: Some((alpha(p.text, 110), 1.0)), radius: 3.0 }
+            } else if here {
+                ButtonLook::Custom { fill: Some(Color::rgba(255, 255, 255, 0x1F)), edge: None, radius: 3.0 }
             } else {
                 ButtonLook::Plain
             })
-            .padding(0.0)
+            .padding(Padding::hv(0.0, panel::LINE_PAD))
             .width(Length::FILL)
             .on_press(Msg::Play(album_index, *i))
             .on_menu(Msg::Menu(vergence_albumwall::itemmenu::Target::Track(album_index, *i)))

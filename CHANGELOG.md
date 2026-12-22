@@ -13,11 +13,12 @@ A point release after 0.7.0: four of its known problems mended, AlbumWall's mete
 - **A tab torn off** Edit, FileView or Reader opens as large as the window it left, where it was let go.
 - **A program in the background stays there**: asking for another place, a size or to be maximized, it gets it where its window stands, not in front of yours.
 - **A monitor's own brightness** is put back when it takes another's place on a port, not only the first time the port is used in a session.
+- **Sound after a restart**: a session started again while the last one's sound programs were still ending took them for its own, and had no sound once they had gone. It now waits for them, then starts its own.
 - **xdg-open in a session** opens a file or link with the application Vergence has for it, and `BROWSER` does the same unless you have set one.
 
 ### The apps
 
-- **AlbumWall 0.7.6**: a click on the play bar's meters goes through four kinds (VU, LED bars, a 31-band analyzer and blue output meters); a right-click menu on albums and tracks, with Edit in Marginal; and Properties for an album or a track.
+- **AlbumWall 0.7.6**: a click on the play bar's meters goes through four kinds (VU, LED bars, a 31-band analyzer and blue output meters); a right-click menu on albums and tracks, with Edit in Marginal; and Properties for an album or a track. In an open album, the track playing keeps its line lit.
 - **Close-Up 0.7.6**: a PNG turned or cropped is saved as a copy beside it, the original left as it is. A JPEG only turned is still saved in its place, since nothing is lost by it.
 - **Marginal** opens on a folder it is given.
 

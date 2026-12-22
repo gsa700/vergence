@@ -16,6 +16,12 @@
 // server already runs for the user or PipeWire is not installed. FreeBSD
 // keeps OSS (PipeWire there is the user's choice).
 //
+// A server started again (an update, a crash) can come up while the last
+// one's sound programs are still ending. They are not taken for this
+// session's: they are waited for, then ours are started. Counted as
+// running, they left the session with nobody to open the sound card once
+// they had gone.
+//
 // Each record at its own rate (a session-scoped
 // config): a PipeWire started here is told, at run time
 // through its own tool (pw-metadata, settings clock.allowed-rates), that the
@@ -83,13 +89,18 @@ pub fn start() {
         return tracing::info!("sound server: off ([sound] pipewire = false)");
     }
     let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from) else { return };
-    if answers(&dir.join("pipewire-0")) || answers(&dir.join("pulse/native")) {
-        return tracing::info!("sound server: one already runs for this user; not starting PipeWire");
-    }
     if which("pipewire").is_none() {
         return tracing::info!("sound server: PipeWire is not installed; programs that need one get no sound");
     }
     std::thread::spawn(move || {
+        // One that answers may be the last session's, on its way out.
+        let gone = || !answers(&dir.join("pipewire-0")) && !answers(&dir.join("pulse/native"));
+        if !within(LAST_SESSION_ENDS, gone) {
+            return tracing::info!("sound server: one already runs for this user; not starting PipeWire");
+        }
+        if STOPPING.load(Ordering::Relaxed) {
+            return;
+        }
         keep("pipewire", Vec::new());
         // The companions once PipeWire answers, unless its own configuration
         // starts them (Void's documented setup links them into
@@ -102,12 +113,16 @@ pub fn start() {
             std::thread::sleep(Duration::from_millis(100));
         }
         std::thread::sleep(Duration::from_millis(1500));
+        // Only PipeWire has been started so far.
+        let pipewire = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).first().copied();
+        let since = pipewire.and_then(started).unwrap_or(0);
         let wanted: Rules = (fixed_digital(&text), rates(&text));
         let rules = session_rules(&dir, &wanted);
         let any = wanted.0 || !wanted.1.is_empty();
         *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(wanted);
         for program in ["wireplumber", "pipewire-pulse"] {
-            if running_for_me(program) {
+            let found = running_here(program, &dir);
+            if found.iter().any(|s| *s >= since) {
                 tracing::info!("sound server: {program} runs already (PipeWire's configuration starts it)");
                 if program == "wireplumber" && any {
                     tracing::info!("sound server: digital outputs' volume and rate not set (not our WirePlumber)");
@@ -118,7 +133,20 @@ pub fn start() {
                     ("wireplumber", Some(d)) => vec![("XDG_CONFIG_DIRS", config_dirs(d))],
                     _ => Vec::new(),
                 };
-                keep(program, env);
+                if found.is_empty() {
+                    keep(program, env);
+                    continue;
+                }
+                tracing::info!("sound server: {program} of the last session is still ending; ours after it");
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    if !within(LAST_SESSION_ENDS, || running_here(program, &dir).iter().all(|s| *s >= since)) {
+                        tracing::warn!("sound server: {program} of the last session has not ended; starting ours");
+                    }
+                    if !STOPPING.load(Ordering::Relaxed) {
+                        keep(program, env);
+                    }
+                });
             } else {
                 tracing::warn!("sound server: {program} is not installed");
             }
@@ -380,16 +408,60 @@ fn which(program: &str) -> Option<std::path::PathBuf> {
     std::env::var_os("PATH")?.to_str()?.split(':').map(|d| std::path::Path::new(d).join(program)).find(|p| p.is_file())
 }
 
-/// A process of this name runs as this user (Linux's /proc).
-fn running_for_me(program: &str) -> bool {
+/// How long the last session's sound programs are given to end.
+const LAST_SESSION_ENDS: Duration = Duration::from_secs(10);
+
+/// Waits until `done`, at most `time` (or until the server is ending):
+/// whether it was.
+fn within(time: Duration, done: impl Fn() -> bool) -> bool {
+    let from = Instant::now();
+    while !done() {
+        if from.elapsed() > time || STOPPING.load(Ordering::Relaxed) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// When each process of this name that this user runs in this runtime
+/// directory was started (Linux's /proc). One of another session of theirs,
+/// with a runtime directory of its own (a test's), is not counted.
+fn running_here(program: &str, runtime: &std::path::Path) -> Vec<u64> {
     use std::os::unix::fs::MetadataExt;
     let me = unsafe { getuid() };
-    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-    dir.flatten().any(|e| {
-        e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-            && e.metadata().is_ok_and(|m| m.uid() == me)
-            && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim_end() == program)
-    })
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    dir.flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let named = std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim_end() == program);
+            if !named || !e.metadata().is_ok_and(|m| m.uid() == me) {
+                return None;
+            }
+            let elsewhere = std::fs::read(e.path().join("environ")).is_ok_and(|env| other_runtime(&env, runtime));
+            if elsewhere { None } else { started(pid) }
+        })
+        .collect()
+}
+
+/// Whether an environment (/proc's, its entries ended by NULs) names a
+/// runtime directory other than `runtime`.
+fn other_runtime(env: &[u8], runtime: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    env.split(|b| *b == 0)
+        .find_map(|v| v.strip_prefix(b"XDG_RUNTIME_DIR="))
+        .is_some_and(|v| std::path::Path::new(std::ffi::OsStr::from_bytes(v)) != runtime)
+}
+
+/// When a process was started, in the clock ticks since boot of /proc's stat.
+fn started(pid: u32) -> Option<u64> {
+    start_time(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The 22nd field of /proc's stat. The second is the program's name in
+/// parentheses, which may hold spaces and parentheses itself.
+fn start_time(stat: &str) -> Option<u64> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }
 
 unsafe extern "C" {
@@ -490,6 +562,20 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // Before the sound server is started here, a changed file starts nothing.
         desktop_changed();
+    }
+
+    #[test]
+    fn the_last_sessions_programs_told_from_this_ones() {
+        let stat = "1608 (wire (x) y) S 1514 1492 1492 0 -1 4194304 2000 0 0 0 5 3 0 0 20 0 4 0 98765 1000 2000";
+        assert_eq!(start_time(stat), Some(98765));
+        assert_eq!(start_time("nothing"), None);
+        let here = std::path::Path::new("/run/user/1000");
+        assert!(!other_runtime(b"HOME=/home/a\0XDG_RUNTIME_DIR=/run/user/1000\0", here));
+        assert!(other_runtime(b"HOME=/home/a\0XDG_RUNTIME_DIR=/tmp/test/run\0", here));
+        // One that does not say is counted, as it may well be this one's.
+        assert!(!other_runtime(b"HOME=/home/a\0", here));
+        assert!(within(Duration::from_millis(300), || true));
+        assert!(!within(Duration::from_millis(150), || false));
     }
 
     #[test]
