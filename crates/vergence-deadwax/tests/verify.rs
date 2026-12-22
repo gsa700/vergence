@@ -227,6 +227,10 @@ fn measure(parts: &[&[u8]]) -> LoudnessMeter {
     meter
 }
 
+fn tag<'a>(tags: &'a [(String, String)], key: &str) -> &'a str {
+    tags.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).unwrap_or_else(|| panic!("no {key}"))
+}
+
 #[test]
 fn calibration_tone_reads_its_level() {
     let audio = tone(-20.0, 20.0, 997.0);
@@ -234,7 +238,7 @@ fn calibration_tone_reads_its_level() {
     let lufs = meter.lufs().unwrap();
     assert!((-20.05..-19.95).contains(&lufs), "{lufs}");
     let tags = loudness::tags(&meter, meter.lufs(), meter.peak());
-    assert_eq!(tags["REPLAYGAIN_TRACK_GAIN"], "2.00 dB");
+    assert_eq!(tag(&tags, "REPLAYGAIN_TRACK_GAIN"), "2.00 dB");
 }
 
 #[test]
@@ -244,6 +248,10 @@ fn fed_in_pieces_reads_the_same_as_all_at_once() {
     let pieces = measure(&[&audio[..123_456], &audio[123_456..777_772], &audio[777_772..]]);
     assert_eq!(whole.lufs(), pieces.lufs());
     assert_eq!(whole.peak(), pieces.peak());
+    // 100_001 is inside a frame. Those bytes have to wait for the next piece.
+    let split = measure(&[&audio[..100_001], &audio[100_001..100_002], &audio[100_002..]]);
+    assert_eq!(whole.lufs(), split.lufs());
+    assert_eq!(whole.peak(), split.peak());
 }
 
 #[test]
@@ -290,9 +298,18 @@ fn peak_halves_round_to_even() {
 fn tags_are_written_as_rsgain_writes_them() {
     let meter = measure(&[&tone(-6.0, 5.0, 997.0)]);
     let tags = loudness::tags(&meter, meter.lufs(), meter.peak());
-    let gain = &tags["REPLAYGAIN_TRACK_GAIN"];
+    let gain = tag(&tags, "REPLAYGAIN_TRACK_GAIN");
     assert!(gain.ends_with(" dB") && gain[..gain.len() - 3].contains('.'), "{gain}");
-    let peak = &tags["REPLAYGAIN_ALBUM_PEAK"];
+    let peak = tag(&tags, "REPLAYGAIN_ALBUM_PEAK");
     assert_eq!(peak.len(), 8, "{peak}");
-    assert_eq!(tags.len(), 4);
+    assert_eq!(
+        tags.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        ["REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK", "REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK"]
+    );
+    let quiet = measure(&[&vec![0u8; 44100 * 4]]);
+    let album_only = loudness::tags(&quiet, Some(-18.0), 0.5);
+    assert_eq!(
+        album_only.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        ["REPLAYGAIN_ALBUM_GAIN", "REPLAYGAIN_ALBUM_PEAK"]
+    );
 }

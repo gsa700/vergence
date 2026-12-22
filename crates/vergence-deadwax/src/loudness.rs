@@ -12,8 +12,6 @@
 //! arithmetic is transcribed in order and is not fused: a fused multiply-add
 //! would move the result.
 
-use std::collections::BTreeMap;
-
 pub const REFERENCE_LUFS: f64 = -18.0;
 const RATE: i32 = 44100;
 const STEP_FRAMES: usize = (RATE / 10) as usize;
@@ -22,9 +20,9 @@ fn absolute_gate() -> f64 {
 }
 
 /// One track's meter. Feed it 16-bit little-endian stereo at 44.1 kHz, in
-/// pieces if needed. A leftover of fewer than 4 bytes at the end of a piece
-/// is ignored, so a split on any byte still reads the same once the pieces
-/// are put back together.
+/// pieces if needed. A piece may end inside a frame: those bytes are kept
+/// and finished by the next piece, so a split on any byte reads the same as
+/// the whole.
 #[derive(Debug, Clone)]
 pub struct LoudnessMeter {
     left: [Biquad; 2],
@@ -33,6 +31,9 @@ pub struct LoudnessMeter {
     step_energy: f64,
     step_frames: usize,
     peak: i32,
+    /// Bytes of a frame the last piece did not finish. At most 3.
+    pending: [u8; 3],
+    pending_len: usize,
 }
 
 impl Default for LoudnessMeter {
@@ -45,25 +46,55 @@ impl LoudnessMeter {
     pub fn new() -> Self {
         let left = k_weighting();
         let right = k_weighting();
-        Self { left, right, steps: Vec::new(), step_energy: 0.0, step_frames: 0, peak: 0 }
+        Self {
+            left,
+            right,
+            steps: Vec::new(),
+            step_energy: 0.0,
+            step_frames: 0,
+            peak: 0,
+            pending: [0; 3],
+            pending_len: 0,
+        }
     }
 
-    pub fn add(&mut self, audio: &[u8]) {
-        let mut i = 0;
-        while i + 3 < audio.len() {
-            let l = i16::from_le_bytes([audio[i], audio[i + 1]]) as i32;
-            let r = i16::from_le_bytes([audio[i + 2], audio[i + 3]]) as i32;
-            self.peak = self.peak.max(l.abs()).max(r.abs());
-            let fl = filter(&mut self.left, l as f64 / 32768.0);
-            let fr = filter(&mut self.right, r as f64 / 32768.0);
-            self.step_energy += fl * fl + fr * fr;
-            self.step_frames += 1;
-            if self.step_frames == STEP_FRAMES {
-                self.steps.push(self.step_energy);
-                self.step_energy = 0.0;
-                self.step_frames = 0;
+    pub fn add(&mut self, mut audio: &[u8]) {
+        if self.pending_len > 0 {
+            let need = 4 - self.pending_len;
+            if audio.len() < need {
+                self.pending[self.pending_len..self.pending_len + audio.len()].copy_from_slice(audio);
+                self.pending_len += audio.len();
+                return;
             }
-            i += 4;
+            let mut frame = [0u8; 4];
+            frame[..self.pending_len].copy_from_slice(&self.pending[..self.pending_len]);
+            frame[self.pending_len..].copy_from_slice(&audio[..need]);
+            self.pending_len = 0;
+            self.frame(&frame);
+            audio = &audio[need..];
+        }
+        let whole = audio.len() / 4 * 4;
+        let (frames, _) = audio[..whole].as_chunks::<4>();
+        for frame in frames {
+            self.frame(frame);
+        }
+        let rest = &audio[whole..];
+        self.pending[..rest.len()].copy_from_slice(rest);
+        self.pending_len = rest.len();
+    }
+
+    fn frame(&mut self, audio: &[u8]) {
+        let l = i16::from_le_bytes([audio[0], audio[1]]) as i32;
+        let r = i16::from_le_bytes([audio[2], audio[3]]) as i32;
+        self.peak = self.peak.max(l.abs()).max(r.abs());
+        let fl = filter(&mut self.left, l as f64 / 32768.0);
+        let fr = filter(&mut self.right, r as f64 / 32768.0);
+        self.step_energy += fl * fl + fr * fr;
+        self.step_frames += 1;
+        if self.step_frames == STEP_FRAMES {
+            self.steps.push(self.step_energy);
+            self.step_energy = 0.0;
+            self.step_frames = 0;
         }
     }
 
@@ -133,17 +164,20 @@ pub fn gain(lufs: f64, peak: f64) -> f64 {
     g
 }
 
-/// The four tags, as rsgain writes them (`-9.71 dB`, `0.999969`). A track
-/// with no measurable loudness gets album tags only.
-pub fn tags(track: &LoudnessMeter, album_lufs: Option<f64>, album_peak: f64) -> BTreeMap<String, String> {
-    let mut tags = BTreeMap::new();
+/// The ReplayGain tags, as rsgain writes them (`-9.71 dB`, `0.999969`), in
+/// the order a file keeps: the track's gain and peak, then the album's.
+/// Vorbis comments stay in the order they were written, and a sorted map
+/// would put the album first. A track with no measurable loudness gets the
+/// album tags only.
+pub fn tags(track: &LoudnessMeter, album_lufs: Option<f64>, album_peak: f64) -> Vec<(String, String)> {
+    let mut tags = Vec::with_capacity(4);
     if let Some(t) = track.lufs() {
-        tags.insert("REPLAYGAIN_TRACK_GAIN".to_string(), format_db(gain(t, track.peak())));
-        tags.insert("REPLAYGAIN_TRACK_PEAK".to_string(), format_fraction(track.peak()));
+        tags.push(("REPLAYGAIN_TRACK_GAIN".to_string(), format_db(gain(t, track.peak()))));
+        tags.push(("REPLAYGAIN_TRACK_PEAK".to_string(), format_fraction(track.peak())));
     }
     if let Some(a) = album_lufs {
-        tags.insert("REPLAYGAIN_ALBUM_GAIN".to_string(), format_db(gain(a, album_peak)));
-        tags.insert("REPLAYGAIN_ALBUM_PEAK".to_string(), format_fraction(album_peak));
+        tags.push(("REPLAYGAIN_ALBUM_GAIN".to_string(), format_db(gain(a, album_peak))));
+        tags.push(("REPLAYGAIN_ALBUM_PEAK".to_string(), format_fraction(album_peak)));
     }
     tags
 }

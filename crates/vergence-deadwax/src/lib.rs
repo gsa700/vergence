@@ -29,3 +29,6 @@ pub mod toc;
 pub mod whipper_log;
 
 mod hash;
+
+#[cfg(test)]
+mod fuzz;
