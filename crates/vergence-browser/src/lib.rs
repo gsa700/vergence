@@ -190,8 +190,9 @@ pub struct Prefs {
     pub page_color: bool,
     pub page_color_level: u32,
     pub page_color_transition: usize,
-    /// A site's own color (its theme-color) taken when it sets one (on
-    /// until turned off); off, the colors in view alone.
+    /// A site's own color (its theme-color) taken when it sets one; off
+    /// until turned on, the colors in view alone: a site's named color makes
+    /// the toolbar look like part of the page's own header.
     pub page_color_site: bool,
     /// Pages dark while Navigate is (a site that has a dark style shows it:
     /// prefers-color-scheme), else always light (navigate look milestone 2).
@@ -263,7 +264,7 @@ impl Default for Prefs {
             page_color: true,
             page_color_level: 40,
             page_color_transition: MOOD_TRANSITION,
-            page_color_site: true,
+            page_color_site: false,
             pages_follow: true,
             trails_shown: 6,
             hide_changes: false,
@@ -338,7 +339,7 @@ impl Prefs {
             } else if let Some(v) = line.strip_prefix("page-style ") {
                 p.pages_follow = v.trim() != "light";
             } else if let Some(v) = line.strip_prefix("page-color-site ") {
-                p.page_color_site = v.trim() != "off";
+                p.page_color_site = v.trim() == "on";
             } else if let Some(v) = line.strip_prefix("page-color ") {
                 p.page_color = v.trim() != "off";
             } else if let Some(v) = line.strip_prefix("trails-shown ") {
@@ -639,7 +640,7 @@ mod tests {
             page_color: false,
             page_color_level: 70,
             page_color_transition: 3,
-            page_color_site: false,
+            page_color_site: true,
             pages_follow: false,
             trails_shown: 9,
             hide_changes: true,
@@ -653,8 +654,9 @@ mod tests {
         assert!(d.trails_shown == 6 && !d.hide_changes && !d.hide_trails && !d.hide_report);
         assert_eq!(Prefs::parse("trails-shown 0\nstart-hide trails\nstart-hide nothing").trails_shown, 1);
         assert!(Prefs::parse("start-hide trails").hide_trails && !Prefs::parse("start-hide trails").hide_changes);
-        assert!(Prefs::default().page_color_site && !Prefs::default().text().contains("page-color-site"));
-        assert!(!Prefs::parse("page-color-site off\npage-color on").page_color_site);
+        assert!(!Prefs::default().page_color_site && !Prefs::default().text().contains("page-color-site"));
+        assert!(Prefs::parse("page-color-site on\npage-color on").page_color_site);
+        assert!(!Prefs::parse("page-color-site off").page_color_site);
         assert!(Prefs::default().pages_follow && !Prefs::default().text().contains("page-style"));
         assert!(!Prefs::parse("page-style light").pages_follow && Prefs::parse("page-style follow").pages_follow);
         assert_eq!(p.page_color_strength(), 0.0);

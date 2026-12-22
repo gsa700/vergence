@@ -2708,9 +2708,6 @@ struct Tones {
     line: vergence_scene::Color,
     /// The tab in front (the server's bar): the strip's tone.
     tab: vergence_scene::Color,
-    /// The title bar around the tabs (navigate look milestone 2): a lighter
-    /// step of the strip, so bar, front tab and toolbar read as one piece.
-    bar: vergence_scene::Color,
 }
 
 impl Tones {
@@ -2727,7 +2724,6 @@ impl Tones {
             marks: m(a.marks, b.marks),
             line: m(a.line, b.line),
             tab: m(a.tab, b.tab),
-            bar: m(a.bar, b.bar),
         }
     }
 }
@@ -2741,7 +2737,6 @@ const GRAY_TONES: Tones = Tones {
     marks: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
     line: vergence_scene::Color::rgb(0xC5, 0xCA, 0xD3),
     tab: vergence_scene::Color::rgb(0xFA, 0xFA, 0xFB),
-    bar: vergence_scene::Color::rgb(0xDC, 0xDF, 0xE5),
 };
 
 /// The tones of a page's color, mixed by `level` from `ground` (the
@@ -2751,8 +2746,8 @@ const GRAY_TONES: Tones = Tones {
 /// would tint every plain page.) In the dark style (navigate look milestone
 /// 2) the page's tone is the palette's dark surface, as AlbumWall's track
 /// list is, mixed from the dark ground (accent_ground_dark): the field a
-/// deeper step, the bookmarks bar a deeper one, the bar a lighter one, all
-/// under the dark style's light text.
+/// deeper step, the bookmarks bar a deeper one, all under the dark style's
+/// light text.
 fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64, ground: vergence_look::Rgb, dark: bool) -> Tones {
     use vergence_look::Rgb;
     use vergence_look::palette::{Analysis, Palette, REFERENCE_LIGHT};
@@ -2778,7 +2773,6 @@ fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64, ground: ve
             marks: color(marks),
             line: color(mix(marks, black, 0.30)),
             tab: color(strip),
-            bar: color(mix(strip, white, DARK_BAR_LIGHTER)),
         };
     }
     let marks = marks_tone(strip);
@@ -2788,7 +2782,6 @@ fn page_tones(color: Option<vergence_widgets::PageColor>, level: f64, ground: ve
         marks: color(marks),
         line: color(mix(marks, black, 0.18)),
         tab: color(strip),
-        bar: color(mix(strip, white, BAR_LIGHTER)),
     }
 }
 
@@ -2808,9 +2801,6 @@ fn style_ground(accent: vergence_scene::Color, dark: bool) -> vergence_look::Rgb
 
 const DARK_ACCENT_SATURATION: f64 = 0.22;
 const DARK_ACCENT_LIGHTNESS: f64 = 0.20;
-/// How much lighter than the strip the title bar is (toward white).
-const BAR_LIGHTER: f64 = 0.40;
-const DARK_BAR_LIGHTER: f64 = 0.07;
 /// The dark style's field and bookmarks bar, deeper than its strip (toward black).
 const DARK_FIELD_DEEPER: f64 = 0.40;
 const DARK_MARKS_DEEPER: f64 = 0.18;
@@ -4148,23 +4138,9 @@ impl Program for Navigate {
                 vec![vergence_ui::BarMenuEntry { id: TAB_MENU_REOPEN, label: "Reopen Closed Tab".into() }]
             },
         };
-        // The title bar in the toolbar's tones (navigate look milestone 2):
-        // its ground the bar's step, its rule the strip's (no line where the
-        // toolbar begins), the ink that reads on it. Mood Lighting off, the
-        // desktop's own frosted bar, as every window has.
-        let hex = |c: vergence_scene::Color| (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32;
-        let look = self.drawn_tones.get().filter(|_| self.prefs.page_color).map(|x| {
-            let ink = vergence_look::ink_on(vergence_look::Rgb(x.bar.r, x.bar.g, x.bar.b));
-            vergence_ui::BrandLook {
-                ground: hex(x.bar),
-                rule: hex(x.strip),
-                ink: (ink.0 as u32) << 16 | (ink.1 as u32) << 8 | ink.2 as u32,
-                height: 0,
-                mark: String::new(),
-                lead: None,
-            }
-        });
-        Some(Bar::Row { lead: Vec::new(), middle, trail: Vec::new(), from: 0.0, look, hidden: false, height: 0 })
+        // No look of its own, Mood Lighting on or off: a program's own ground
+        // is solid, and the page should show through the bar's frost.
+        Some(Bar::Row { lead: Vec::new(), middle, trail: Vec::new(), from: 0.0, look: None, hidden: false, height: 0 })
     }
 
     fn tab(&mut self, event: TabEvent, window: &mut Window) {
@@ -5616,9 +5592,6 @@ mod tests {
         let page = vergence_widgets::PageColor { hue: 15.0, saturation: 0.6, highlight: 0.5, theme: true };
         assert_eq!(page_tones(Some(page), 0.0, blue, false).strip, t.strip);
         assert_ne!(page_tones(Some(page), 0.75, blue, false).strip, t.strip);
-        // The title bar a lighter step of the strip, its text the toolbar's.
-        assert!(luminance(rgb(t.bar)) > luminance(rgb(t.strip)));
-        assert!(ratio(TOOLBAR_INK, rgb(t.bar)) >= TEXT);
     }
 
     fn rgb(c: vergence_scene::Color) -> Rgb {
@@ -5635,14 +5608,11 @@ mod tests {
             let g = accent_ground_dark(Color::rgb(c.0, c.1, c.2));
             let page = vergence_widgets::PageColor { hue: hue as f64, saturation: 0.7, highlight: 0.5, theme: true };
             for tones in [page_tones(None, 0.4, g, true), page_tones(Some(page), 1.0, g, true)] {
-                for (what, x) in
-                    [("strip", tones.strip), ("field", tones.field), ("marks", tones.marks), ("bar", tones.bar)]
-                {
+                for (what, x) in [("strip", tones.strip), ("field", tones.field), ("marks", tones.marks)] {
                     assert!(ratio(ink, rgb(x)) >= TEXT, "hue {hue}: {what} {x:?}");
                 }
                 assert!(luminance(rgb(tones.field)) < luminance(rgb(tones.strip)), "hue {hue}: field deeper");
                 assert!(luminance(rgb(tones.marks)) < luminance(rgb(tones.strip)), "hue {hue}: marks deeper");
-                assert!(luminance(rgb(tones.bar)) > luminance(rgb(tones.strip)), "hue {hue}: bar lighter");
                 assert_eq!(tones.tab, tones.strip);
             }
         }

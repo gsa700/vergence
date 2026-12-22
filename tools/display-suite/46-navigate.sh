@@ -14,11 +14,12 @@ scenario() {
     nav_title() { nav_line | sed -E 's/^[0-9]+ native "([^"]*)".*/\1/'; }
     titled() { i=0; while [ "$(nav_title)" != "$1" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; [ "$(nav_title)" = "$1" ]; }
 
-    # Page color off: the strip's own gray is what the glass checks below
-    # compare (93-navigate-page-color has the page's color).
+    # Mood Lighting on at no strength: the strip keeps one color for the glass
+    # checks below to compare (93-navigate-page-color has the page's color),
+    # and the bar must keep its frost with Mood Lighting on.
     state=$HEADLESS_HOME/.local/state/vergence
     mkdir -p "$state"
-    printf 'bookmarks-bar off\npage-color off\npage-color-level 100\n' >"$state/navigate-prefs"
+    printf 'bookmarks-bar off\npage-color-level 0\n' >"$state/navigate-prefs"
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     vctl spawn "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser $page" >/dev/null
     check "$(yes_if 'titled "web suite — Navigate"')" "the window titled from the page ($(nav_title))"
@@ -58,7 +59,7 @@ print(*(round(sum(p[i] for p in px) / max(1, len(px))) for i in range(3)))")
 
     # The glass (navigate look milestone 1): scrolled a little, the page's red
     # block passes up under the bar, frosted there (reddened), while the
-    # toolbar strip below the bar keeps its own solid gray.
+    # toolbar strip below the bar keeps its own solid color.
     avg() { python3 -c "
 import sys; sys.path.insert(0, '$ROOT/tools/display-suite'); import region
 px = region.region(region.read('$1'), $2, $3, 60, 8)
