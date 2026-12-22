@@ -26,7 +26,7 @@ last one, is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Next
 
-The order agreed after 0.6.0:
+The order after 0.7.0:
 
 1. **Navigate basics**: history under the Back button, Bookmarks and
    History refinements.

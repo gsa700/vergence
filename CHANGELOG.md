@@ -2,9 +2,9 @@
 
 What changed in each release of Vergence, newest first. Between releases the lab builds are numbered after the last release (0.6.1pre1, pre2, …); the section for the next release names the lab build where each change first came. Each release's notes on GitHub are its section here. Where things stand now is in [STATUS.md](STATUS.md).
 
-## Unreleased: 0.7.0
+## 0.7.0, December 21, 2026
 
-In testing as the lab builds 0.6.1pre1 to 0.6.1pre41 (December 11 to 20, 2026). Where a change first came in a lab build, the build is named in brackets, for those following the test packages.
+Tested as the lab builds 0.6.1pre1 to 0.6.1pre41 and four release candidates (December 11 to 21, 2026). Where a change first came in a lab build, the build is named in brackets, for those following the test packages.
 
 The release where the desktop gets its finish: a dock with an apps button that says so, Navigate's own look in light and dark, the same keys in every app, screen recording, Media Player and Marginal, and a long list of things that used to wait or fail quietly.
 
