@@ -7,9 +7,9 @@
 //!   the window, or at any zoom (scroll or the keys, about the pointer), panned by dragging, a
 //!   double click between fitted and actual size; turned a quarter either way; GIF and WebP
 //!   animations played; transparency over a checkerboard.
-//! - **Edits saved** so that an original is replaced only where nothing is lost: a PNG in its
-//!   place; a JPEG only turned, in its place by its orientation tag (vergence-decode's helper
-//!   sets it); a JPEG cropped, or any other kind, as a copy beside it. The button says which.
+//! - **Edits saved** so that an original is replaced only where nothing is lost: a JPEG only
+//!   turned, in its place by its orientation tag (vergence-decode's helper sets it); anything
+//!   else as a copy beside it. The button says which.
 //! - **A set and a place in it** (set.rs): one picture opened stands for its folder, and Left
 //!   and Right go through the folder's pictures in FileView's order; several opened together
 //!   (or a folder) are the set themselves. The pictures either side of the one shown are
@@ -301,15 +301,15 @@ fn crop_frame(scene: &mut vergence_scene::Scene, r: Rect) {
 /// How a picture's edits are saved.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SaveWay {
-    /// A PNG written again in its place: nothing is lost by it.
-    Png,
     /// A JPEG only turned: its orientation tag set, in its place, the
     /// picture's data untouched.
     JpegTag,
     /// A JPEG cropped: a JPEG copy beside it (made again once, from the
     /// pixels; the original kept).
     JpegCopy,
-    /// Any other kind: a PNG copy beside it.
+    /// Any other kind: a PNG copy beside it. A PNG too: what is written is
+    /// the picture as decoded, 8 bits a color and one frame, without the
+    /// color profile, the text and the animation the file may have.
     PngCopy,
 }
 
@@ -375,7 +375,6 @@ impl Shown {
     /// How its edits would be saved, by its kind and what was done to it.
     fn save_way(&self) -> SaveWay {
         match vergence_types::of_file(&self.path) {
-            "image/png" => SaveWay::Png,
             "image/jpeg" if !self.cropped && self.tag_settable != Some(false) => SaveWay::JpegTag,
             "image/jpeg" => SaveWay::JpegCopy,
             _ => SaveWay::PngCopy,
@@ -1087,10 +1086,9 @@ impl Viewer {
     }
 
     /// Saves the front picture's edits, the original replaced only where
-    /// nothing is lost by it ([`SaveWay`]): a PNG written again in its place;
-    /// a JPEG only turned, turned in its place by its orientation tag; a JPEG
-    /// cropped, as a JPEG copy beside it; any other kind as a PNG copy beside
-    /// it. A copy is what the window then shows. Err: why not, in words that
+    /// nothing is lost by it ([`SaveWay`]): a JPEG only turned, turned in its
+    /// place by its orientation tag; a JPEG cropped, as a JPEG copy beside it;
+    /// any other kind as a PNG copy beside it. A copy is what the window then shows. Err: why not, in words that
     /// say what was left as it was (shown in the window, APP-30).
     fn save(&mut self) -> Result<(), String> {
         let Some(t) = self.shown.as_mut() else { return Ok(()) };
@@ -1129,13 +1127,12 @@ impl Viewer {
         }
         let to = match way {
             SaveWay::JpegTag => t.path.clone(),
-            SaveWay::Png => t.path.clone(),
             SaveWay::JpegCopy => pictures::copy_name(&t.path, "jpg"),
             SaveWay::PngCopy => pictures::copy_name(&t.path, "png"),
         };
         let wrote = match way {
             SaveWay::JpegTag => Ok(()),
-            SaveWay::Png | SaveWay::PngCopy => {
+            SaveWay::PngCopy => {
                 pictures::save_png(&full, &to).map_err(|e| vergence_widgets::words::io_write_problem(&e))
             }
             SaveWay::JpegCopy => vergence_decode::jpeg_from(full.width, full.height, &full.rgba, JPEG_QUALITY)

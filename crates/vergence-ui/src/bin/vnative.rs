@@ -36,7 +36,10 @@
 //! Placement (Contract 2): `--role` gives the window another identity (so
 //! window memory has no place for it yet), `--place` asks for a point of a
 //! monitor by its id (`vbus outputs` lists them) when it opens, and `p`
-//! asks again for 40,40 of the same monitor later.
+//! asks again for 40,40 of the same monitor later. `l` asks for that two
+//! seconds after the key, `s` for a size larger than the screen and `m` to be
+//! maximized: time to give another window the keyboard, to see what a
+//! program in the background may do.
 //!
 //! `--gpu` draws with the toolkit's GPU renderer into GPU buffers (dmabuf)
 //! instead of shared memory: two of them, taken in turn. A buffer is free
@@ -138,6 +141,9 @@ const KEY_ESC: u32 = 1;
 const KEY_C: u32 = 46;
 const KEY_V: u32 = 47;
 const KEY_P: u32 = 25;
+const KEY_S: u32 = 31;
+const KEY_L: u32 = 38;
+const KEY_M: u32 = 50;
 const COPIED: &str = "copied from vnative, a native window";
 const TEXT: &str = "text/plain;charset=utf-8";
 
@@ -473,6 +479,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         place: Place::Monitor { id: id.clone(), x: 40.0, y: 40.0 },
                     }))?;
                     println!("asked for 40,40 of {id}");
+                }
+                if matches!(key, KEY_L | KEY_S | KEY_M)
+                    && pressed
+                    && let Some(id) = &monitor
+                {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    c.send(&ClientMsg::Window(match key {
+                        KEY_L => WinRequest::Place {
+                            window: WINDOW,
+                            place: Place::Monitor { id: id.clone(), x: 40.0, y: 40.0 },
+                        },
+                        KEY_S => WinRequest::Size { window: WINDOW, width: 4000.0, height: 3000.0 },
+                        _ => WinRequest::Maximize { window: WINDOW, on: true },
+                    }))?;
+                    println!("asked, two seconds after the key");
                 }
                 if key == KEY_V && pressed {
                     let s = c.next_serial();

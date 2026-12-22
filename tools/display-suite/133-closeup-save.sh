@@ -4,7 +4,8 @@
 # itself, a few bytes longer at most, no copy made; decoded again it is
 # turned). The same JPEG cropped: Save a Copy makes a JPEG beside it and
 # shows that, the original as it was. A JPEG whose tag cannot be set (EXIF
-# data without one), turned: Save a Copy too.
+# data without one), turned: Save a Copy too. A PNG turned or cropped: always
+# a copy, the original untouched.
 scenario() {
     headless "1920x1080 531x299@60" || { check 0 "headless session"; return; }
     d=$OUT/pictures
@@ -113,4 +114,27 @@ scenario() {
     vctl act "$(cu)" "$(node 'Save a Copy')" press >/dev/null
     i=0; while [ ! -s "$d/other/tagless (edited).jpg" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done; sleep 0.5
     check "$(yes_if "[ -s '$d/other/tagless (edited).jpg' ] && [ \"\$(sha256sum < '$d/other/tagless.jpg')\" = '$sum2' ]")" "a copy beside it, the original untouched"
+
+    # A PNG: a copy too, turned or cropped, since what is written again has
+    # 8 bits a color and one frame. This one has 16 bits a color.
+    mkdir -p "$d/png"
+    python3 -I - "$d/png/deep.png" <<'EOF'
+import struct, sys, zlib
+w, h = 640, 400
+rows = b"".join(b"\0" + b"".join(struct.pack(">HHH", x * 100, y * 160, 30001) for x in range(w)) for y in range(h))
+part = lambda k, b: struct.pack(">I", len(b)) + k + b + struct.pack(">I", zlib.crc32(k + b))
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 16, 2, 0, 0, 0))
+    + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
+EOF
+    sum3=$(sha256sum < "$d/png/deep.png")
+    vctl spawn "$run $TARGET/vergence-closeup $d/png/deep.png" >/dev/null
+    check "$(yes_if "has 'label \"640 × 400\"'")" "a PNG with 16 bits a color opened"
+    sleep 0.5
+    key r; sleep 1
+    check "$(yes_if "[ -n \"\$(node 'Save a Copy')\" ] && [ -z \"\$(node Save)\" ]")" "turned: the button is Save a Copy"
+    key c; sleep 0.5; key Return; sleep 0.8
+    vctl act "$(cu)" "$(node 'Save a Copy')" press >/dev/null
+    i=0; while [ ! -s "$d/png/deep (edited).png" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done; sleep 0.5
+    check "$(yes_if "[ \"\$(dims '$d/png/deep (edited).png')\" = '200 320' ]")" "turned and cropped: a copy beside it ($(dims "$d/png/deep (edited).png" 2>/dev/null))"
+    check "$(yes_if "[ \"\$(sha256sum < '$d/png/deep.png')\" = '$sum3' ]")" "the PNG itself is as it was"
 }
