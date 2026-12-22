@@ -2,6 +2,37 @@
 
 What changed in each release of Vergence, newest first. Between releases the lab builds are numbered after the last release (0.6.1pre1, pre2, …); the section for the next release names the lab build where each change first came. Each release's notes on GitHub are its section here. Where things stand now is in [STATUS.md](STATUS.md).
 
+## 0.7.1, not released yet
+
+A point release after 0.7.0: four of its known problems mended, AlbumWall's meters, menu and Properties, and digits that line up.
+
+### The desktop
+
+- **Digits of one width** in the desktop's own text and every app's labels and fields, so columns of numbers line up and a counting number stands still. Long text (Reader, Edit, Markdown, lyrics) keeps its digits as they were.
+- **The dock's orb goes with the dock** when it hides, where it stood at the screen's edge.
+- **A tab torn off** Edit, FileView or Reader opens as large as the window it left, where it was let go.
+- **A program in the background stays there**: asking for another place, a size or to be maximized, it gets it where its window stands, not in front of yours.
+- **A monitor's own brightness** is put back when it takes another's place on a port, not only the first time the port is used in a session.
+- **xdg-open in a session** opens a file or link with the application Vergence has for it, and `BROWSER` does the same unless you have set one.
+
+### The apps
+
+- **AlbumWall 0.7.6**: a click on the play bar's meters goes through four kinds (VU, LED bars, a 31-band analyzer and blue output meters); a right-click menu on albums and tracks, with Edit in Marginal; and Properties for an album or a track.
+- **Close-Up 0.7.6**: a PNG turned or cropped is saved as a copy beside it, the original left as it is. A JPEG only turned is still saved in its place, since nothing is lost by it.
+- **Marginal** opens on a folder it is given.
+
+### Recording and sharing
+
+- **A screen larger than 4096 × 2304** shared with another program gives a whole picture, not a garbled one.
+
+### Sturdier
+
+- Leftovers of the 0.7.0 review of unsafe code: the web service's debug output leaves out cookies and sign-in headers; Protection is off, not kept in `/tmp`, where a session has no runtime folder of its own; the media helpers keep a GStreamer registry of their own; helpers never signal a process that has already ended; and the recording helper checks the graphics buffers it is handed.
+
+### Known problems
+
+- **Two identical monitors that report no serial number** look the same to Vergence, so a window can come back on the wrong one.
+
 ## 0.7.0, December 21, 2026
 
 Tested as the lab builds 0.6.1pre1 to 0.6.1pre41 and four release candidates (December 11 to 21, 2026). Where a change first came in a lab build, the build is named in brackets, for those following the test packages.
