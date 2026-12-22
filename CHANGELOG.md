@@ -19,7 +19,7 @@ The release where the desktop gets its finish: a dock with an apps button that s
 - **Title bars in a color of your own** (Settings › Appearance), the bars' text kept readable on it. [pre33]
 - **Windows keep their places** across a logout, and a window a program opens from another goes back where it was. [pre10, pre11]
 - **A window across two screens of different scale** shows its part on the less dense screen whole and shrunk to it, where it showed its corner at twice the size when the window wasn't drawn again for that screen (an app drawing pixels, or a busy machine). [rc2]
-- **Something can keep the screens on**: Navigate while a video plays, Media Player, AlbumWall, and other programs through D-Bus; Settings › Energy names what is holding them.
+- **Something can keep the screens on**: Navigate and Media Player while a video plays, and other programs through D-Bus. AlbumWall keeps the computer awake while music plays, and lets the screens go off; Settings › Energy names what is holding them.
 - **Gestures**: a trackpad's pinch zooms in Reader, Navigate and Close-Up, and the desktop has swipes of its own.
 - **No Wayland for Vergence's own apps**: they speak only Vergence's protocol. Settings › Windows has a switch for the Wayland layer (on unless turned off), with X11 under it; with it off, no Wayland socket is opened at all. [pre20]
 
@@ -33,8 +33,8 @@ The release where the desktop gets its finish: a dock with an apps button that s
 
 ### The same keys in every app
 
-- **Every app's keys come from one command table**, the same keys for the same command everywhere: Ctrl+Q quits, Ctrl+W closes the tab (or the window where there are no tabs), Ctrl+F finds, Alt+F4 closes the window, F5 reads again. **F1 opens Keyboard Shortcuts** in every app, made from that table. [pre27]
-- Dialogs: Escape closes, and Enter presses the button marked for it, always the safe answer. Shift+Tab goes back, Ctrl+Tab leaves a text area, and the keypad's Enter and arrows are Enter and arrows. The server's own menus, the screen question and the password prompt take keys too. [pre27, pre28]
+- **Every app's keys come from one command table**, so a command an app has is on the same keys as in the others: Ctrl+Q quits, Ctrl+W closes the tab (or the window where there are no tabs), Ctrl+F finds, Alt+F4 closes the window, F5 reads again. **F1 opens Keyboard Shortcuts**, made from that table. In Terminal the Ctrl keys belong to the programs running in it, so its own commands add Shift (Ctrl+Shift+Q, Ctrl+Shift+W), and F1 goes to the program. [pre27]
+- Dialogs: Escape closes, and Enter presses the button marked for it. Shift+Tab goes back, Ctrl+Tab leaves a text area, and the keypad's Enter and arrows are Enter and arrows. The server's own menus, the screen question and the password prompt take keys too. [pre27, pre28]
 
 ### Navigate (0.6.6 to 0.6.16)
 
@@ -43,7 +43,7 @@ The release where the desktop gets its finish: a dock with an apps button that s
 - **Downloads**: a button that shows a download under way and opens the list; a link to a file is a download. [pre30, pre34]
 - **Watch Part of This Page**, by dragging out an area. [pre27]
 - **Pages in WebKit's own sandbox** (bubblewrap). [pre19]
-- **Protection** goes further: an address table, style sheets per site, YouTube's scriptlets, hiding by the names a page uses, and the network rules, the page itself and pop-ups judged by Vergence's own code outside WebKit, so a news page with Protection on loads within about 10% of its time without it. [pre22 to pre25]
+- **Protection** goes further: an address table, style sheets per site, YouTube's scriptlets, hiding by the names a page uses, and the network rules, the page itself and pop-ups judged by Vergence's own code outside WebKit, so Protection costs little: on Speedometer's two news-site tests, a score within about 10% of the one without it. [pre22 to pre25]
 - A page held up by a server that never answers goes on without it; a tab from the last session comes back with its history; zoom in 10% steps; tabs open beside the tab that opened them; a selection is searched for or gone to. [pre7, pre29]
 - **WebKit 2.54.5** in Vergence's own package, with its private libxml2 and libxslt. [pre38]
 
@@ -65,13 +65,13 @@ The release where the desktop gets its finish: a dock with an apps button that s
 
 ### Faster
 
-- **Each input is timed** to the screen refresh that showed its answer, and the test suite holds the budgets: typing within two frames; a press, a wheel notch or a new window within 100 ms; no frame missed in a scroll. [pre22]
+- **Each input is timed** to the screen refresh that showed its answer, and the test suite holds the budgets: typing within two frames, typically; a press, a wheel notch or a new window within 100 ms; no frame missed in a scroll. [pre22]
 - A new window's first frame comes two frames sooner, every app starts sooner, and changing a tab's title no longer draws every screen again. [pre22, pre31]
 
 ### Sturdier
 
-- **Faults on purpose**: a mount that never answers or a disk that goes, for ten apps, each saying the failure in a person's words and keeping its window. [pre22]
-- **Fuzzing**: every parser of untrusted input (sound files and their tags, AAC, pictures, archives, WireGuard files) and both sides of the remote protocol.
+- **Faults on purpose**: a full disk, a folder that can't be written, a mount that never answers or a drive pulled out, tried on seven apps, each saying the failure in a person's words and keeping its window. [pre22]
+- **Fuzzing**: the parsers of untrusted input (sound files, AAC, pictures, archives, WireGuard files) and both sides of the remote protocol. Marginal's own tag readers are not fuzzed yet.
 - The media and unpack helpers load what they need before they are confined. [pre22]
 - Each app is checked against the written app spec (app-check), in parallel, as the display suite now runs too.
 - **The playing and recording helpers are shut in tighter**: io_uring, other processes' memory and descriptors, BPF and the like refused; the session's runtime folder read only; the playing helper started with only what playing needs of the environment, and taken on the bus only to join and draw its window, so a decoder taken over by a crafted file cannot open links or start programs. [rc3]
@@ -79,8 +79,16 @@ The release where the desktop gets its finish: a dock with an apps button that s
 
 ### Documents
 
-- **Why Vergence**, the why told through situations, with its PDF; the whitepaper brought to Draft 0.31, saying plainly what is built and what is not.
+- **Why Vergence**, the why told through situations, with its PDF; the whitepaper brought to Draft 0.31.
 - **How Vergence Is Tested** (docs/Testing.md, with its PDF), for people working on the project: headless screens, the layers of tests, how to run them and how to write a display scenario.
+
+### Known problems
+
+- **Close-Up's Save replaces a PNG in place**: what a crop cut off is gone, and the file is written again as an 8-bit still, without 16-bit color, its color profile or its animation. Edit a copy if you want to keep the original.
+- **Sharing a screen larger than 4096 × 2304** (a 5K screen, for one) with another program gives a garbled picture. Recording one is not affected.
+- **A monitor's own brightness** is put back only the first time its port is used in a session: another monitor on the same port later keeps the level it has.
+- **Two identical monitors that report no serial number** look the same to Vergence, so a window can come back on the wrong one.
+- A tab torn off in Edit, FileView or Reader opens at the usual size in the middle of the screen, not where it was dropped.
 
 ## 0.6.0, December 10, 2026
 
