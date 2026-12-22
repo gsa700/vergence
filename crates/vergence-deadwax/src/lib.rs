@@ -8,19 +8,23 @@
 //!
 //! What is here: a table of contents, the MusicBrainz and CDDB ids, AccurateRip's
 //! id, checksums and database file, the CRC and MD5 of a track, the one-read
-//! rule, and ReplayGain loudness. A whipper log is read only as a yardstick.
-//! Nothing in this crate opens a device or a socket. An AccurateRip file is
-//! untrusted (the service is plain HTTP), so the parser refuses a body over a
-//! bound before it walks the blocks.
+//! rule, and ReplayGain loudness. Then a release chosen from a saved MusicBrainz
+//! answer: which disc it is, the Vorbis comments for a track, and the library's
+//! year and artist spelling. A whipper log is read only as a yardstick.
+//! Nothing in this crate opens a device or a socket. An AccurateRip file and a
+//! release answer are data from outside, so each parser refuses a body over its
+//! bound before it walks it.
 //!
-//! Not here yet: filing, the FLAC encoder, release choice, the Linux reader, the
-//! window.
+//! Not here yet: filing, the FLAC encoder, the Linux reader, the window.
 
 pub mod accuraterip;
 pub mod audio;
 pub mod disc_id;
+pub mod json;
+pub mod library;
 pub mod loudness;
 pub mod one_read;
+pub mod release;
 pub mod toc;
 pub mod whipper_log;
 

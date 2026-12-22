@@ -4,6 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Deadwax's drive-free ripping engine: disc ids, AccurateRip, audio checks and ReplayGain"
+description = "Deadwax's drive-free ripping engine: disc ids, AccurateRip, audio checks, ReplayGain and release tags"
 
 [dependencies]

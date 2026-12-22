@@ -64,3 +64,33 @@ fn digit_sum(mut v: i32) -> i32 {
     }
     sum
 }
+
+/// A MusicBrainz id: a UUID in its 36-character form. Release ids are copied
+/// into links. Anything else is left out, so a bad string cannot add parameters.
+pub fn is_mbid(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    if bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(i, c)| matches!(i, 8 | 13 | 18 | 23) || c.is_ascii_hexdigit())
+}
+
+/// The page where this disc's id can be attached to a release. When `release_id`
+/// is a real MusicBrainz id, the page's release search is filled with it, so
+/// that release is the one listed.
+pub fn attach_url(toc: &Toc, release_id: Option<&str>) -> String {
+    let mut url = format!(
+        "https://musicbrainz.org/cdtoc/attach?toc={}&tracks={}&id={}",
+        musicbrainz_toc(toc),
+        toc.id_tracks().len(),
+        musicbrainz(toc)
+    );
+    if let Some(id) = release_id.filter(|id| is_mbid(id)) {
+        url.push_str("&filter-release.query=");
+        url.push_str(id);
+    }
+    url
+}

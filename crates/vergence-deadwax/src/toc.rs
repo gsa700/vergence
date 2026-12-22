@@ -93,4 +93,17 @@ impl Toc {
         }
         self.tracks.get(i as usize)
     }
+
+    /// First sector after this track: the next track's start, or the lead-out.
+    /// The length of a track is this minus its start. On an enhanced CD the
+    /// last audio track is shorter than that for a disc id; that adjustment
+    /// belongs to the id, not here.
+    pub fn end_lsn(&self, number: i32) -> Option<i32> {
+        let i = number.checked_sub(self.first_track())?;
+        let i = usize::try_from(i).ok()?;
+        if i >= self.tracks.len() {
+            return None;
+        }
+        Some(if i + 1 < self.tracks.len() { self.tracks[i + 1].start_lsn } else { self.leadout_lsn })
+    }
 }
