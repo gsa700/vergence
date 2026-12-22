@@ -214,6 +214,7 @@ fn line(
             .padding(0.0)
             .width(Length::FILL)
             .on_press(Msg::Play(album_index, *i))
+            .on_menu(Msg::Menu(vergence_albumwall::itemmenu::Target::Track(album_index, *i)))
         }
     }
 }
@@ -371,5 +372,8 @@ pub fn open(
     if shown > 0.0 {
         layers.push(contents(i, album, p, covers.as_deref(), scale, text, playing, cursor, down, words).opacity(shown));
     }
-    stack(layers).width(Length::FILL).height(Length::FILL)
+    stack(layers)
+        .width(Length::FILL)
+        .height(Length::FILL)
+        .on_menu(Msg::Menu(vergence_albumwall::itemmenu::Target::Album(i)))
 }

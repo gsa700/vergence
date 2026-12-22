@@ -4,6 +4,7 @@
 pub mod colors;
 pub mod covers;
 pub mod index;
+pub mod itemmenu;
 pub mod libraries;
 pub mod library;
 pub mod lyrics;
