@@ -45,8 +45,7 @@ The order after 0.7.0:
 
 After those: the rest of **Disks** milestone 1 (health behind Advanced,
 erasing a stick, writing an image to one, then burning one to a disc);
-what AlbumWall's milestone 2 left (compact mode, the other meters, the
-equalizer); Mail on the web component.
+what AlbumWall's milestone 2 left (compact mode, the equalizer); Mail on the web component.
 
 ## Built
 

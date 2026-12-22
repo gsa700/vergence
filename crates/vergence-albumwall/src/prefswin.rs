@@ -13,8 +13,8 @@
 //! it again, search, a page to show), and each wakes the other.
 //!
 //! Not ported here: Updates (Vergence's package updates AlbumWall), the
-//! Navidrome button, the equalizer and the LED meters' peak hold (milestone
-//! 2), the Start Menu and install sections (Windows).
+//! Navidrome button and the equalizer (milestone 2), the Start Menu and
+//! install sections (Windows).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -179,6 +179,7 @@ pub enum Msg {
     LetGo,
     Bars(usize),
     Meters(bool),
+    PeakHold(bool),
     Defaults,
     Select(PathBuf),
     SwitchTo(usize),
@@ -414,7 +415,11 @@ impl Pages {
         out.heading("Meters");
         out.push(with_note(
             checkbox(s.meters, "Show meters in the play controls").on_press(Msg::Meters(!s.meters)),
-            "The VU meters at the end of the play bar.",
+            "At the end of the play bar. Click them to change between the VU meters, LED bars, a 31-band analyzer and the blue output meters.",
+        ));
+        out.push(with_note(
+            checkbox(s.peak_hold, "Peak hold").on_press(Msg::PeakHold(!s.peak_hold)),
+            "The loudest moment held a little on the LED bars and the analyzer.",
         ));
         out.heading("");
         out.push(
@@ -792,6 +797,7 @@ impl Pages {
             Msg::Gain(g) => self.write(Settings { gain: Some(g), ..s }),
             Msg::MetersAfterGain(b) => self.write(Settings { meters_after_gain: b, ..s }),
             Msg::Meters(b) => self.write(Settings { meters: b, ..s }),
+            Msg::PeakHold(b) => self.write(Settings { peak_hold: b, ..s }),
             Msg::Bars(i) => self.write(Settings { bars: i.min(colors::CHROMES.len() - 1), ..s }),
             Msg::Light(v) | Msg::Tint(v) => {
                 let (mut light, mut tint) = self.held.unwrap_or((s.light, s.tint));
@@ -819,7 +825,15 @@ impl Pages {
             }
             Msg::Defaults => {
                 let d = Settings::default();
-                self.write(Settings { light: d.light, tint: d.tint, bars: d.bars, meters: d.meters, ..s });
+                self.write(Settings {
+                    light: d.light,
+                    tint: d.tint,
+                    bars: d.bars,
+                    meters: d.meters,
+                    meter: d.meter,
+                    peak_hold: d.peak_hold,
+                    ..s
+                });
             }
             Msg::Select(folder) => self.link.borrow_mut().selected = Some(folder),
             Msg::SwitchTo(i) => {

@@ -14,6 +14,7 @@ pub mod player;
 pub mod scan;
 pub mod search;
 pub mod settings;
+pub mod spectrum;
 pub mod stats;
 pub mod subsonic;
 pub mod wall;

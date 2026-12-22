@@ -161,6 +161,74 @@ pub struct State {
 /// Frames in a level block (Spindle's LevelShift 10), and blocks kept.
 const BLOCK_SHIFT: u32 = 10;
 const BLOCKS: usize = 512;
+/// Frames the tap keeps for the analyzer: enough for an output's latency
+/// at a high rate (half a second at 192 kHz) and one transform behind it.
+const TAP: usize = 1 << 17;
+
+/// RMS and peak of each side being heard, in dBFS (negative infinity: silence).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Levels {
+    pub rms: [f64; 2],
+    pub peak: [f64; 2],
+}
+
+impl Levels {
+    pub const SILENT: Levels = Levels { rms: [f64::NEG_INFINITY; 2], peak: [f64::NEG_INFINITY; 2] };
+}
+
+/// The samples written lately, one channel (the sides' mean), by their
+/// place in the output's timeline: what the 31-band analyzer reads. Shared
+/// rather than copied with the state, which is cloned on every tick.
+#[derive(Clone)]
+pub struct Tap(Arc<Mutex<Ring>>);
+
+pub struct Ring {
+    samples: Vec<f32>,
+    /// The frame after the last one written.
+    end: u64,
+}
+
+impl Default for Tap {
+    fn default() -> Tap {
+        Tap(Arc::new(Mutex::new(Ring { samples: vec![0.0; TAP], end: 0 })))
+    }
+}
+
+impl PartialEq for Tap {
+    fn eq(&self, other: &Tap) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Tap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Tap")
+    }
+}
+
+impl Tap {
+    /// `frames` written from frame `start` of the output's timeline.
+    fn write(&self, start: u64, frames: &[f32]) {
+        let mut ring = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, v) in frames.iter().enumerate() {
+            ring.samples[(start + i as u64) as usize % TAP] = *v;
+        }
+        ring.end = start + frames.len() as u64;
+    }
+
+    /// The `out.len()` frames before frame `end`, if the tap still has them all.
+    fn read(&self, end: u64, out: &mut [f32]) -> bool {
+        let ring = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let n = out.len() as u64;
+        if end < n || end > ring.end || ring.end - (end - n) > TAP as u64 {
+            return false;
+        }
+        for (i, v) in out.iter_mut().enumerate() {
+            *v = ring.samples[(end - n + i as u64) as usize % TAP];
+        }
+        true
+    }
+}
 
 /// The RMS of each 1024-frame block written, as the record was mastered
 /// (before ReplayGain and volume), keyed by its place in the output's
@@ -168,7 +236,9 @@ const BLOCKS: usize = 512;
 /// what comes out of the speakers, not with what was sent 200 ms before.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meter {
-    blocks: Vec<(i64, f32, f32)>,
+    /// Each block: its number, the sides' mean squares and their peaks.
+    blocks: Vec<(i64, f32, f32, f32, f32)>,
+    pub tap: Tap,
     written: u64,
     latency: u64,
     rate: u32,
@@ -178,19 +248,30 @@ pub struct Meter {
 
 impl Default for Meter {
     fn default() -> Meter {
-        Meter { blocks: vec![(-1, 0.0, 0.0); BLOCKS], written: 0, latency: 0, rate: 1, at: None, paused: false }
+        Meter {
+            blocks: vec![(-1, 0.0, 0.0, 0.0, 0.0); BLOCKS],
+            tap: Tap::default(),
+            written: 0,
+            latency: 0,
+            rate: 1,
+            at: None,
+            paused: false,
+        }
     }
 }
 
 impl Meter {
-    /// The RMS of each side being heard at `now`, in dBFS (negative
-    /// infinity: silence, paused, nothing playing).
-    pub fn dbfs(&self, now: std::time::Instant) -> [f64; 2] {
-        let silent = [f64::NEG_INFINITY; 2];
-        let Some(at) = self.at.filter(|_| !self.paused) else { return silent };
+    /// The frame being heard at `now` (None: paused, nothing playing).
+    fn heard(&self, now: std::time::Instant) -> Option<u64> {
+        let at = self.at.filter(|_| !self.paused)?;
         // The output has gone on playing since the last write.
         let since = (now.saturating_duration_since(at).as_secs_f64() * self.rate as f64) as u64;
-        let heard = (self.written.saturating_sub(self.latency) + since).min(self.written);
+        Some((self.written.saturating_sub(self.latency) + since).min(self.written))
+    }
+
+    /// The RMS and peak of each side being heard at `now`.
+    pub fn levels(&self, now: std::time::Instant) -> Levels {
+        let Some(heard) = self.heard(now) else { return Levels::SILENT };
         // The block being heard, or the last one finished when that one is
         // still being summed (an output that buffers nothing).
         let block = (heard >> BLOCK_SHIFT) as i64;
@@ -198,10 +279,29 @@ impl Meter {
             .into_iter()
             .filter(|b| *b >= 0)
             .map(|b| self.blocks[b as usize % BLOCKS])
-            .find(|(b, _, _)| *b == block || *b == block - 1);
-        let Some((_, l, r)) = found else { return silent };
+            .find(|(b, ..)| *b == block || *b == block - 1);
+        let Some((_, l, r, pl, pr)) = found else { return Levels::SILENT };
         let db = |ms: f32| if ms > 0.0 { 10.0 * (ms as f64).log10() } else { f64::NEG_INFINITY };
-        [db(l), db(r)]
+        let peak = |p: f32| if p > 0.0 { 20.0 * (p as f64).log10() } else { f64::NEG_INFINITY };
+        Levels { rms: [db(l), db(r)], peak: [peak(pl), peak(pr)] }
+    }
+
+    /// The RMS of each side being heard at `now`, in dBFS (negative
+    /// infinity: silence, paused, nothing playing).
+    pub fn dbfs(&self, now: std::time::Instant) -> [f64; 2] {
+        self.levels(now).rms
+    }
+
+    /// The 31 third-octave bands of what is heard at `now`, in dB
+    /// (crate::spectrum); false when there is nothing to read.
+    pub fn bands(&self, now: std::time::Instant, bands: &mut [f32; crate::spectrum::BANDS]) -> bool {
+        let Some(heard) = self.heard(now) else { return false };
+        let mut samples = vec![0.0; crate::spectrum::SIZE];
+        if !self.tap.read(heard, &mut samples) {
+            return false;
+        }
+        crate::spectrum::third_octaves(&samples, self.rate, bands);
+        true
     }
 }
 
@@ -289,8 +389,9 @@ struct Engine {
     marks: VecDeque<Mark>,
     paused: bool,
     dither: u32,
-    /// The level block being summed: its number, the sums of squares, frames.
-    level: (i64, f32, f32, u32),
+    /// The level block being summed: its number, the sums of squares,
+    /// frames, and the sides' peaks.
+    level: (i64, f32, f32, u32, f32, f32),
     /// When the window was last woken: at most 4 times a second unless
     /// something changed (the battery: the window keeps its own time).
     woke: Option<std::time::Instant>,
@@ -323,7 +424,7 @@ impl Engine {
             marks: VecDeque::new(),
             paused: false,
             dither: 0x1234_5678,
-            level: (0, 0.0, 0.0, 0),
+            level: (0, 0.0, 0.0, 0, 0.0, 0.0),
             woke: None,
         }
     }
@@ -449,7 +550,7 @@ impl Engine {
         self.paused = false;
         self.marks.clear();
         self.written = 0;
-        self.level = (0, 0.0, 0.0, 0);
+        self.level = (0, 0.0, 0.0, 0, 0.0, 0.0);
         self.state.lock().unwrap_or_else(|e| e.into_inner()).meter = Meter::default();
         // A stream that cannot flush still holds what it has; counted afresh from here.
     }
@@ -685,7 +786,9 @@ impl Engine {
         let (orate, och) = (out.rate(), out.channels().max(1));
         let frames = samples.len() / ch as usize;
         let mut pcm: Vec<i16> = Vec::with_capacity(frames * och as usize);
-        let mut done_blocks: Vec<(i64, f32, f32)> = Vec::new();
+        let mut done_blocks: Vec<(i64, f32, f32, f32, f32)> = Vec::new();
+        // The analyzer's samples: the sides' mean, metered as the blocks are.
+        let mut tapped: Vec<f32> = Vec::with_capacity(frames);
         // The output's rate if it would not take the file's (an ALSA device
         // with a rate of its own): linear between frames.
         let step = rate as f64 / orate as f64;
@@ -693,6 +796,7 @@ impl Engine {
         for f in 0..n_out {
             let pos = f as f64 * step;
             let (i, t) = (pos.floor() as usize, (pos - pos.floor()) as f32);
+            let mut mono = 0.0f32;
             for c in 0..och as usize {
                 let src = |frame: usize| -> f32 {
                     let frame = frame.min(frames - 1);
@@ -711,11 +815,17 @@ impl Engine {
                 let m = if self.after_gain { v } else { raw };
                 if c == 0 {
                     self.level.1 += m * m;
+                    self.level.4 = self.level.4.max(m.abs());
                     if och == 1 {
                         self.level.2 += m * m;
+                        self.level.5 = self.level.5.max(m.abs());
                     }
                 } else if c == 1 {
                     self.level.2 += m * m;
+                    self.level.5 = self.level.5.max(m.abs());
+                }
+                if c < 2 {
+                    mono += m;
                 }
                 // TPDF dither: two uniform randoms of a half step each.
                 let mut r = || {
@@ -727,12 +837,13 @@ impl Engine {
                 let d = r() + r();
                 pcm.push((v * 32767.0 + d).round().clamp(-32768.0, 32767.0) as i16);
             }
+            tapped.push(mono / och.min(2) as f32);
             self.level.3 += 1;
             let block = ((self.written + f as u64 + 1) >> BLOCK_SHIFT) as i64;
             if block != self.level.0 {
                 let n = self.level.3.max(1) as f32;
-                done_blocks.push((self.level.0, self.level.1 / n, self.level.2 / n));
-                self.level = (block, 0.0, 0.0, 0);
+                done_blocks.push((self.level.0, self.level.1 / n, self.level.2 / n, self.level.4, self.level.5));
+                self.level = (block, 0.0, 0.0, 0, 0.0, 0.0);
             }
         }
         if let Err(e) = out.write(&pcm) {
@@ -741,15 +852,17 @@ impl Engine {
             self.publish(Some(format!("Sound output stopped: {e}")));
             return;
         }
+        let start = self.written;
         self.written += n_out as u64;
         let latency = (out.latency().as_secs_f64() * orate as f64) as u64;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let m = &mut st.meter;
-        for (b, l, r) in done_blocks {
+        for (b, l, r, pl, pr) in done_blocks {
             if b >= 0 {
-                m.blocks[b as usize % BLOCKS] = (b, l, r);
+                m.blocks[b as usize % BLOCKS] = (b, l, r, pl, pr);
             }
         }
+        m.tap.write(start, &tapped);
         m.written = self.written;
         m.latency = latency;
         m.rate = orate;

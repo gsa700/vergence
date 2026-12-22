@@ -13,6 +13,8 @@
 //! (question 3: the covers are the point); its bar is the server's, dark.
 
 mod lyricsview;
+mod meters;
+mod outputmeter;
 mod panelview;
 mod playbar;
 mod prefswin;
@@ -42,7 +44,7 @@ use vergence_albumwall::library::Album;
 use vergence_albumwall::mpris;
 use vergence_albumwall::player::{Command, SHUFFLE};
 use vergence_albumwall::scan::Unreachable;
-use vergence_albumwall::settings::{AfterAlbum, Settings};
+use vergence_albumwall::settings::{AfterAlbum, MeterStyle, Settings};
 use vergence_albumwall::stats::{self, Stats};
 use vergence_albumwall::{panel, wall};
 use vergence_ui::{AppCommand as C, BarStyle, Role};
@@ -133,6 +135,8 @@ pub enum Msg {
     Previous,
     /// The play mode: what happens when the album ends (cycled).
     Ending,
+    /// The meters clicked: the next style.
+    CycleMeters,
     /// The seek bar dragged to (seconds), and let go.
     Scrub(f64),
     SeekDone,
@@ -285,12 +289,12 @@ struct AlbumWall {
     keeping: bool,
     /// A word for the status line for a moment (the play mode just chosen).
     said: Option<(String, std::time::Instant)>,
-    /// The meters' needles and when they last moved. They move while music
-    /// plays, in front or not, and rest, asking for nothing, when it stops or pauses.
-    needles: [vumeter::Needle; 2],
-    /// Where the needles are drawn: read by the meters' drawing as it is
-    /// drawn, so their tick redraws without building the view again.
-    needles_at: Rc<std::cell::Cell<[f32; 2]>>,
+    /// The meters, whichever style shows. They move while music plays, in
+    /// front or not, and rest, asking for nothing, when it stops or pauses.
+    meters: meters::Meters,
+    /// What they show: read by the meters' drawing as it is drawn, so
+    /// their tick redraws without building the view again.
+    meters_at: meters::Shared,
     /// The playing song's words, the next one's read ahead.
     words: Words,
     /// Show Lyrics pressed and not Show Tracks since: kept as songs and
@@ -413,8 +417,8 @@ impl AlbumWall {
             playing: None,
             played: std::collections::HashSet::new(),
             scrub: None,
-            needles: [vumeter::Needle::default(); 2],
-            needles_at: Rc::default(),
+            meters: meters::Meters::default(),
+            meters_at: Rc::default(),
             words: Words::default(),
             lyrics_on: false,
             lyrics_motion: Rc::default(),
@@ -773,8 +777,9 @@ impl AlbumWall {
                         length,
                         paused,
                         ending: self.settings.after,
-                        needles: self.needles_at.clone(),
+                        readout: self.meters_at.clone(),
                         meters: self.settings.meters,
+                        hue: self.ground().hue,
                         scrub: self.scrub,
                     };
                     playbar::bar(&shown, &self.palette_of(album), self.covers.as_ref(), self.scale)
@@ -1258,6 +1263,8 @@ impl AlbumWall {
         if before.meters_after_gain != self.settings.meters_after_gain {
             self.send(Command::MetersAfterGain(self.settings.meters_after_gain));
         }
+        // Another style or peak hold, from Settings or another copy: drawn so.
+        self.show_meters();
         // A mode that stops the shuffle takes effect when this song ends.
         if before.after != self.settings.after {
             self.played.clear();
@@ -1482,6 +1489,11 @@ impl AlbumWall {
             .then_some(now.track)
     }
 
+    /// The meters' readout as they are now, for their drawing.
+    fn show_meters(&self) {
+        *self.meters_at.borrow_mut() = self.meters.readout(self.settings.meter, self.settings.peak_hold);
+    }
+
     /// The meters stepped on to now, toward the levels being heard; true
     /// while a needle still moves or music plays.
     fn step_meters(&mut self) -> bool {
@@ -1490,13 +1502,15 @@ impl AlbumWall {
         self.stepped = now;
         let state = self.player.as_ref().map(|p| p.state()).unwrap_or_default();
         let playing = state.now.as_ref().is_some_and(|n| !n.paused);
-        let db = state.meter.dbfs(now);
-        for (n, d) in self.needles.iter_mut().zip(db) {
-            n.level(d);
-            n.step(dt);
-        }
-        self.needles_at.set([self.needles[0].x as f32, self.needles[1].x as f32]);
-        playing || self.needles.iter().any(|n| !n.resting())
+        let style = self.settings.meter;
+        let levels = state.meter.levels(now);
+        // The analyzer's bands only while it shows: nothing is cheaper than a
+        // transform not made.
+        let mut bands = [0.0; vergence_albumwall::spectrum::BANDS];
+        let read = style == MeterStyle::Rta && playing && state.meter.bands(now, &mut bands);
+        let moving = self.meters.step(style, levels, read.then_some(&bands), dt);
+        self.show_meters();
+        playing || moving
     }
 
     /// Whether the playing track's mark breathes now: music playing, its album
@@ -2327,6 +2341,14 @@ impl Program for AlbumWall {
             }
             Msg::Next => self.send(Command::Next),
             Msg::Previous => self.send(Command::Previous),
+            Msg::CycleMeters => {
+                let meter = self.settings.meter.next();
+                self.write_settings(Settings { meter, ..self.settings.clone() });
+                self.meters.flash();
+                self.show_meters();
+                // The name shows a moment, and fades: the tick draws it.
+                self.meters_wanted = self.seen;
+            }
             Msg::Ending => {
                 let after = self.settings.after.next();
                 self.write_settings(Settings { after, ..self.settings.clone() });
@@ -2477,7 +2499,7 @@ impl Program for AlbumWall {
         // Music keeps the machine awake while it plays, never the screens
         // (screen hold milestone 1); the toolkit tells the server only a change.
         window.hold(if playing { vergence_ui::Hold::Machine } else { vergence_ui::Hold::None }, "playing music");
-        if playing && self.seen && self.needles.iter().all(|n| n.resting()) {
+        if playing && self.seen && self.meters.resting(self.settings.meter) {
             self.meters_wanted = true;
         }
         if self.library_changed() {
