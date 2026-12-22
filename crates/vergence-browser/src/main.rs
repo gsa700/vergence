@@ -107,6 +107,9 @@ mod cmd {
     /// The lines of the menu under Back and Forward, from here up (an index
     /// into its lines).
     pub const PLACES: u32 = 500;
+    /// Straight to a tab: the first eight by their place, then the last one.
+    pub const TAB_AT: u32 = 600;
+    pub const TAB_LAST: u32 = TAB_AT + 8;
     /// The lines of a bookmarks toolbar folder's menu, from here up (an
     /// index into the menu's choices).
     pub const MARK_LINES: u32 = 1000;
@@ -4887,48 +4890,53 @@ impl Program for Navigate {
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
+        // In no menu (nine lines would crowd it), but keys all the same, and
+        // listed with the others by F1. On whatever tabs there are: with no
+        // such tab the page is not handed the key instead.
+        let tab_keys = (0..8)
+            .map(|i| C::own(cmd::TAB_AT + i, "", &format!("Tab {}", i + 1), &format!("Ctrl+{}", i + 1)))
+            .chain([C::own(cmd::TAB_LAST, "", "Last tab", "Ctrl+9")]);
         // A page in front (not the start page), and whether it is still coming.
         let page = self.front_tab().is_some_and(|t| !t.on_start());
         let loading = self.front_tab().is_some_and(|t| t.web.facts().progress.1);
-        Some((
-            false,
-            vec![
-                C::role(cmd::NEW_TAB, Role::NewTab).featured(),
-                C::role(cmd::NEW_WINDOW, Role::NewWindow).featured(),
-                C::role(cmd::CLOSE_TAB, Role::CloseTab),
-                C::own(cmd::REOPEN_TAB, "File", "Reopen closed tab", "Ctrl+Shift+T").enabled(!self.closed.is_empty()),
-                C::own(cmd::SAVE_PAGE, "File", "Save Page As…", "Ctrl+S").enabled(page),
-                C::role(cmd::FIND, Role::Find).enabled(page),
-                C { keys: "Ctrl+G, F3".into(), ..C::role(cmd::FIND_NEXT, Role::FindNext).enabled(page) },
-                C::own(cmd::FIND_PREVIOUS, "Edit", "Find previous", "Ctrl+Shift+G, Shift+F3").enabled(page),
-                // Both of the usual keys, where Navigate has the keyboard or a
-                // page does.
-                C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab) },
-                C { keys: "Ctrl+Page Up, Ctrl+Shift+Tab".into(), ..C::role(cmd::PREVIOUS_TAB, Role::PreviousTab) },
-                // F5 too, as browsers have it.
-                C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R, F5").featured(),
-                // Its key is shown, not matched here: Escape is a plain key
-                // (key_first, and the web service, stop the page for it).
-                C::own(cmd::STOP, "View", "Stop", "Escape").enabled(loading),
-                C::own(cmd::VIEW_SOURCE, "View", "Page Source", "Ctrl+U").enabled(page),
-                // The toolbar's arrows, by the keys every app with places gone
-                // through has.
-                C::own(cmd::BACK, "Go", "Back", "Alt+Left").enabled(self.can_back()),
-                C::own(cmd::FORWARD, "Go", "Forward", "Alt+Right").enabled(self.can_forward()),
-                C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
-                C::own(cmd::WATCH, "View", "Watch This Page", ""),
-                C::own(cmd::BOOKMARK, "View", "Bookmark This Page", "Ctrl+D"),
-                C::own(cmd::LIBRARY, "View", "Bookmarks", "Ctrl+Shift+O").featured(),
-                C::own(cmd::HISTORY, "View", "History", "Ctrl+H").featured(),
-                C::own(cmd::DOWNLOADS, "View", "Downloads", "Ctrl+J"),
-                C::role(cmd::ZOOM_IN, Role::ZoomIn),
-                C::role(cmd::ZOOM_OUT, Role::ZoomOut),
-                C::role(cmd::ZOOM_RESET, Role::ZoomReset),
-                C::role(cmd::SETTINGS, Role::Settings),
-                C::role(cmd::FULLSCREEN, Role::FullScreen),
-                C::role(cmd::ABOUT, Role::About),
-            ],
-        ))
+        let mut list = vec![
+            C::role(cmd::NEW_TAB, Role::NewTab).featured(),
+            C::role(cmd::NEW_WINDOW, Role::NewWindow).featured(),
+            C::role(cmd::CLOSE_TAB, Role::CloseTab),
+            C::own(cmd::REOPEN_TAB, "File", "Reopen closed tab", "Ctrl+Shift+T").enabled(!self.closed.is_empty()),
+            C::own(cmd::SAVE_PAGE, "File", "Save Page As…", "Ctrl+S").enabled(page),
+            C::role(cmd::FIND, Role::Find).enabled(page),
+            C { keys: "Ctrl+G, F3".into(), ..C::role(cmd::FIND_NEXT, Role::FindNext).enabled(page) },
+            C::own(cmd::FIND_PREVIOUS, "Edit", "Find previous", "Ctrl+Shift+G, Shift+F3").enabled(page),
+            // Both of the usual keys, where Navigate has the keyboard or a
+            // page does.
+            C { keys: "Ctrl+Page Down, Ctrl+Tab".into(), ..C::role(cmd::NEXT_TAB, Role::NextTab) },
+            C { keys: "Ctrl+Page Up, Ctrl+Shift+Tab".into(), ..C::role(cmd::PREVIOUS_TAB, Role::PreviousTab) },
+            // F5 too, as browsers have it.
+            C::own(cmd::RELOAD, "View", "Reload", "Ctrl+R, F5").featured(),
+            // Its key is shown, not matched here: Escape is a plain key
+            // (key_first, and the web service, stop the page for it).
+            C::own(cmd::STOP, "View", "Stop", "Escape").enabled(loading),
+            C::own(cmd::VIEW_SOURCE, "View", "Page Source", "Ctrl+U").enabled(page),
+            // The toolbar's arrows, by the keys every app with places gone
+            // through has.
+            C::own(cmd::BACK, "Go", "Back", "Alt+Left").enabled(self.can_back()),
+            C::own(cmd::FORWARD, "Go", "Forward", "Alt+Right").enabled(self.can_forward()),
+            C::own(cmd::ADDRESS, "View", "Address", "Ctrl+L"),
+            C::own(cmd::WATCH, "View", "Watch This Page", ""),
+            C::own(cmd::BOOKMARK, "View", "Bookmark This Page", "Ctrl+D"),
+            C::own(cmd::LIBRARY, "View", "Bookmarks", "Ctrl+Shift+O").featured(),
+            C::own(cmd::HISTORY, "View", "History", "Ctrl+H").featured(),
+            C::own(cmd::DOWNLOADS, "View", "Downloads", "Ctrl+J"),
+            C::role(cmd::ZOOM_IN, Role::ZoomIn),
+            C::role(cmd::ZOOM_OUT, Role::ZoomOut),
+            C::role(cmd::ZOOM_RESET, Role::ZoomReset),
+            C::role(cmd::SETTINGS, Role::Settings),
+            C::role(cmd::FULLSCREEN, Role::FullScreen),
+            C::role(cmd::ABOUT, Role::About),
+        ];
+        list.extend(tab_keys);
+        Some((false, list))
     }
 
     fn command(&mut self, id: u32, window: &mut Window) {
@@ -5018,7 +5026,7 @@ impl Program for Navigate {
                     t.web.remove_bookmark(id);
                 }
             }
-            id if (cmd::PLACES..cmd::MARK_LINES).contains(&id) => {
+            id if (cmd::PLACES..cmd::TAB_AT).contains(&id) => {
                 self.choose_place((id - cmd::PLACES) as usize, window);
             }
             id if id >= cmd::MARK_LINES => match self.mark_lines.get((id - cmd::MARK_LINES) as usize).cloned() {
@@ -5027,6 +5035,13 @@ impl Program for Navigate {
                 None => {}
             },
             cmd::NEXT_TAB => self.step_tab(1),
+            cmd::TAB_AT..=cmd::TAB_LAST => {
+                let at =
+                    if id == cmd::TAB_LAST { self.tabs.len().wrapping_sub(1) } else { (id - cmd::TAB_AT) as usize };
+                if let Some(id) = self.tabs.get(at).map(|t| t.id).filter(|id| *id != self.front) {
+                    self.choose_tab(id);
+                }
+            }
             cmd::PREVIOUS_TAB => self.step_tab(-1),
             cmd::NEW_WINDOW => {
                 if let Ok(me) = std::env::current_exe() {
