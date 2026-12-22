@@ -2260,6 +2260,14 @@ name = "vergence-dbus"
 version = "0.7.1"
 
 [[package]]
+name = "vergence-deadwax"
+version = "0.7.1"
+dependencies = [
+ "vergence-fuzz",
+ "vergence-http",
+]
+
+[[package]]
 name = "vergence-decode"
 version = "0.7.1"
 dependencies = [

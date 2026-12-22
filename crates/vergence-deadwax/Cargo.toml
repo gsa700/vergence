@@ -1,0 +1,13 @@
+[package]
+name = "vergence-deadwax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Deadwax's drive-free ripping engine: disc ids, AccurateRip, audio checks, ReplayGain and release tags"
+
+[dependencies]
+vergence-http.workspace = true
+
+[dev-dependencies]
+vergence-fuzz.workspace = true
