@@ -18,6 +18,7 @@ mod outputmeter;
 mod panelview;
 mod playbar;
 mod prefswin;
+mod propwin;
 mod reading;
 mod serverwin;
 mod vumeter;
@@ -324,6 +325,8 @@ struct AlbumWall {
     pressed_at: (f32, f32),
     /// The album or track whose right-click menu is open: what its line does it to.
     menu_for: Option<itemmenu::Target>,
+    /// The Properties window, when one is open, and what it is asked to show.
+    props: propwin::Link,
     /// When music was last asked for: the play bar is coming up, so an album
     /// opened now is centered above it (otherwise the wall comes
     /// back off by about the play bar).
@@ -443,6 +446,7 @@ impl AlbumWall {
             lyrics_pressed: None,
             pressed_at: (0.0, 0.0),
             menu_for: None,
+            props: Rc::default(),
             bar_coming: std::cell::Cell::new(None),
             last_browse: None,
             strayed: false,
@@ -1516,6 +1520,9 @@ impl AlbumWall {
     /// A line of an album's or a track's right-click menu chosen.
     fn item_action(&mut self, target: itemmenu::Target, action: itemmenu::Action, window: &mut Window) {
         use itemmenu::{Action, Target};
+        if action == Action::Properties {
+            return self.properties(target, window);
+        }
         let (path, folder) = {
             let Some((_, albums, _)) = &self.shown else { return };
             let Some(album) = albums.get(target.album()) else { return };
@@ -1547,7 +1554,28 @@ impl AlbumWall {
                     start(itemmenu::MARGINAL, &[f.as_os_str()]);
                 }
             }
+            Action::Properties => {}
         }
+    }
+
+    /// Properties for an album or a track: the window filled again if it is
+    /// open (one at a time), else opened.
+    fn properties(&mut self, target: itemmenu::Target, window: &mut Window) {
+        let Some((_, albums, _)) = &self.shown else { return };
+        let Some(album) = albums.get(target.album()) else { return };
+        let library = self.libraries.current().map(|l| l.name.clone()).unwrap_or_default();
+        let ask = propwin::Ask { album: album.clone(), target, library };
+        let mut link = self.props.borrow_mut();
+        if link.open {
+            link.ask = Some(ask);
+            if let Some(w) = &link.waker {
+                w.wake();
+            }
+            return;
+        }
+        drop(link);
+        let props = propwin::PropsWindow::new(self.props.clone(), ask, self.covers.clone(), self.theme());
+        window.open_window(vergence_widgets::window(props));
     }
 
     /// The meters stepped on to now, toward the levels being heard; true
@@ -2464,8 +2492,7 @@ impl Program for AlbumWall {
                     .into_iter()
                     .enumerate()
                     .flat_map(|(k, l)| {
-                        // Play apart from what is done with the files.
-                        let gap = (k == 1).then_some(vergence_ui::MenuLine::Separator);
+                        let gap = l.action.after_gap().then_some(vergence_ui::MenuLine::Separator);
                         gap.into_iter().chain([vergence_ui::MenuLine::Item {
                             id: cmd::ITEM + k as u32,
                             label: l.label,

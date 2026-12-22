@@ -36,10 +36,18 @@ pub enum Action {
     ShowInFiles,
     CopyPath,
     Marginal,
+    Properties,
 }
 
 impl Action {
-    pub const ALL: [Action; 4] = [Action::Play, Action::ShowInFiles, Action::CopyPath, Action::Marginal];
+    pub const ALL: [Action; 5] =
+        [Action::Play, Action::ShowInFiles, Action::CopyPath, Action::Marginal, Action::Properties];
+
+    /// A line of its own above this one: Play apart from the file's lines,
+    /// and Properties apart from them.
+    pub fn after_gap(self) -> bool {
+        matches!(self, Action::ShowInFiles | Action::Properties)
+    }
 }
 
 /// One line: what it does, its words, whether it can be chosen.
@@ -117,6 +125,7 @@ pub fn lines(album: &Album, target: Target, marginal: bool) -> Vec<Line> {
                 None
             },
         ),
+        line(Action::Properties, "Properties…", None),
     ]
 }
 
@@ -160,6 +169,7 @@ mod tests {
         assert_eq!(l.iter().map(|l| l.action).collect::<Vec<_>>(), Action::ALL);
         assert!(l.iter().all(|l| l.enabled));
         assert_eq!(l[2].label, "Copy File Path");
+        assert_eq!(l[4].label, "Properties…");
         assert_eq!(path_of(&a, Target::Track(0, 1)), Some(PathBuf::from("/m/A/One/02.flac")));
         assert_eq!(lines(&a, Target::Album(0), true)[2].label, "Copy Folder Path");
         assert_eq!(path_of(&a, Target::Album(0)), Some(PathBuf::from("/m/A/One")));
@@ -173,7 +183,8 @@ mod tests {
         let s = album(&["navidrome://u@host:4533/song/1", "navidrome://u@host:4533/song/2"]);
         let l = lines(&s, Target::Track(0, 0), true);
         assert!(l[0].enabled, "a server's song still plays");
-        for line in &l[1..] {
+        // Properties shows what the library knows of it all the same.
+        for line in &l[1..4] {
             assert!(!line.enabled && line.label.ends_with("(on a server)"), "{line:?}");
         }
         assert_eq!(path_of(&s, Target::Track(0, 0)), None);
