@@ -2,7 +2,7 @@
 //!
 //! The log looks like YAML but is not reliably YAML (values are quoted only
 //! when they have to be), so it is read line by line for the few keys that
-//! matter. This is a yardstick, not a log Deadwax writes.
+//! matter. The same reader checks a log this crate writes.
 
 use crate::toc::{Toc, TocTrack};
 

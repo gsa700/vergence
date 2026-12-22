@@ -1,4 +1,5 @@
-//! A FLAC encoder for CD audio, and the decoder that checks it.
+//! A FLAC encoder for CD audio, the decoder that checks it, and a rewrite of
+//! the Vorbis comments that leaves the frames as the encoder wrote them.
 //!
 //! 16-bit stereo at 44.1 kHz goes in. A subset stream comes out: blocks of
 //! [`BLOCK_SIZE`], LPC to order 8, Rice partitions to order 8. The window is an
@@ -12,9 +13,11 @@
 mod bits;
 mod decode;
 mod encode;
+mod tags;
 
 pub use decode::{StreamInfo, decode_pcm};
 pub use encode::encode;
+pub use tags::{read_tags, write_tags};
 
 /// Samples in one block, except a short last block.
 pub const BLOCK_SIZE: usize = 4096;

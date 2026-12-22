@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Deadwax's drive-free ripping engine: disc ids, AccurateRip, audio checks, ReplayGain, release tags and the FLAC encoder"
+description = "Deadwax's drive-free ripping engine: disc ids, AccurateRip, audio checks, ReplayGain, release tags, filing and the FLAC encoder"
 
 [dependencies]
 vergence-http.workspace = true
