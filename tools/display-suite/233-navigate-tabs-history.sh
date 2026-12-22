@@ -56,10 +56,17 @@ scenario() {
     before=$(grep -c '^trail ' "$OUT/trails-before.txt")
     at_before=$(grep '^at ' "$OUT/trails-before.txt" | tail -1)
 
+    # What a write cut short leaves: a whole copy of the history or the tabs,
+    # under a name of its own (no process has this number).
+    web=$(dirname "$trails")
+    cp "$trails" "$web/trails.4294967295.1.part"
+    cp "$state/navigate-tabs" "$state/navigate-tabs.4294967295.1.part"
+
     # Started again with nothing asked: the tab as it was left.
     start ""
     wait_for 20 titled "Page C"
     check "$(yes_if "titled 'Page C'")" "started again: the tab shows the page it was left at"
+    check "$(yes_if "[ ! -e '$web/trails.4294967295.1.part' ] && [ ! -e '$state/navigate-tabs.4294967295.1.part' ]")" "what a write cut short left of the history and the tabs is removed"
     sleep 2
     end
     cp "$trails" "$OUT/trails-after.txt" 2>/dev/null

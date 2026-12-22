@@ -198,6 +198,20 @@ impl Paths {
             cookies: data.join("cookies.sqlite"),
         })
     }
+
+    /// What writes cut short left of these files (the history among them)
+    /// removed: at the service's start, and as history is cleared.
+    pub fn remove_unfinished(&self) {
+        let pictures = crate::watches::picture_path(&self.watches, 0);
+        // The service's own folders, everything in them; of the settings'
+        // folder, its two files.
+        for dir in [self.trails.parent(), Some(self.lists.as_path()), pictures.parent()].into_iter().flatten() {
+            vergence_config::remove_unfinished(dir, |_| true);
+        }
+        if let Some(dir) = self.settings.parent() {
+            vergence_config::remove_unfinished(dir, |file| file == "protection" || file == "protection-filters");
+        }
+    }
 }
 
 /// What the person chose.

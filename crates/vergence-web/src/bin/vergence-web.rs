@@ -1634,6 +1634,11 @@ impl Service {
     /// a program keeps of its own of those pages goes too; None: pages gone
     /// by their age alone.
     fn history_cleared(&mut self, since: Option<u64>) {
+        if since.is_some()
+            && let Some(p) = &self.guard.paths
+        {
+            p.remove_unfinished();
+        }
         // The downloads' list is history too: what began in the time cleared
         // goes with it (never the files; one still coming stays).
         if let Some(since) = since
@@ -3606,6 +3611,10 @@ fn main() {
             std::process::exit(if e.starts_with("another") { 0 } else { 1 });
         }
     };
+    // The one service now: what the last one was writing when it was ended.
+    if let Some(p) = Paths::home() {
+        p.remove_unfinished();
+    }
     let socket = web::socket_path();
     let server = match Client::connect("vergence-web") {
         Ok(c) => Rc::new(RefCell::new(c)),
