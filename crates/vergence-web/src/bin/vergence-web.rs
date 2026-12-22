@@ -833,6 +833,7 @@ impl Service {
                         self.trails_changed = true;
                         self.save_trails(true);
                     }
+                    self.pages_removed("", &site);
                     if self.certificates.forget_site(&site) {
                         self.save_certificates();
                         self.site_data_changed();
@@ -949,6 +950,15 @@ impl Service {
                 }
                 // Told whether or not there was any: the program shows it gone.
                 self.history_cleared(Some(since));
+                return true;
+            }
+            WebRequest::RemovePage { uri } => {
+                if self.trails.remove_page(&uri) {
+                    self.trails_changed = true;
+                    self.save_trails(true);
+                }
+                // Told whether or not there was one: the program shows it gone.
+                self.pages_removed(&uri, "");
                 return true;
             }
             WebRequest::Trails { query } => {
@@ -1244,6 +1254,7 @@ impl Service {
             | WebRequest::Visits { .. }
             | WebRequest::SetHistoryDays { .. }
             | WebRequest::ClearHistory { .. }
+            | WebRequest::RemovePage { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::Places { .. }
             | WebRequest::GoTo { .. }
@@ -1429,6 +1440,7 @@ impl Service {
             | WebRequest::Visits { .. }
             | WebRequest::SetHistoryDays { .. }
             | WebRequest::ClearHistory { .. }
+            | WebRequest::RemovePage { .. }
             | WebRequest::ResumeTrail { .. }
             | WebRequest::Places { .. }
             | WebRequest::GoTo { .. }
@@ -1720,6 +1732,19 @@ impl Service {
             if let Some(since) = since {
                 self.send(p, &WebEvent::ClearedSince { since });
             }
+        }
+    }
+
+    /// Every program told the page at `uri`, or `site`'s pages, left history.
+    fn pages_removed(&mut self, uri: &str, site: &str) {
+        if let Some(p) = &self.guard.paths {
+            p.remove_unfinished();
+        }
+        let e = WebEvent::PagesRemoved { uri: uri.into(), site: site.into() };
+        let programs: Vec<(u64, u32)> =
+            self.programs.iter().filter(|(_, p)| p.welcomed).map(|(id, p)| (*id, p.version)).collect();
+        for (p, version) in programs {
+            self.send(p, if version < e.since() { &WebEvent::HistoryCleared } else { &e });
         }
     }
 

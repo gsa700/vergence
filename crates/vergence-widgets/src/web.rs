@@ -171,6 +171,23 @@ pub struct Facts {
     pub history: Option<History>,
 }
 
+/// Whether `page` is one of those a [`WebEvent::PagesRemoved`] names: the
+/// one at `uri`, or, that empty, any of `site` and the sites under it.
+pub fn removed(page: &str, uri: &str, site: &str) -> bool {
+    if !uri.is_empty() {
+        return page == uri;
+    }
+    let Some((_, rest)) = page.split_once("://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    let host = host.to_ascii_lowercase();
+    !site.is_empty() && (host == site || host.strip_suffix(site).is_some_and(|h| h.ends_with('.')))
+}
+
 /// History as read so far, newest first.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct History {
@@ -668,6 +685,11 @@ impl WebView {
         self.ask(WebRequest::ClearHistory { since, keep_named });
     }
 
+    /// Every visit to the page at `uri` gone from history and the trails.
+    pub fn remove_page(&self, uri: &str) {
+        self.ask(WebRequest::RemovePage { uri: uri.into() });
+    }
+
     /// The view's sound muted, or not.
     pub fn mute(&self, muted: bool) {
         self.ask(WebRequest::Mute { view: VIEW, muted });
@@ -1117,6 +1139,12 @@ impl WebView {
                     if let Some(h) = inner.facts.history.as_mut() {
                         h.visits.clear();
                         h.more = false;
+                    }
+                }
+                // The rest of what was read stands, and where a list of it is.
+                WebEvent::PagesRemoved { uri, site } => {
+                    if let Some(h) = inner.facts.history.as_mut() {
+                        h.visits.retain(|v| !removed(&v.uri, uri, site));
                     }
                 }
                 WebEvent::Imported { bookmarks, folders, already, skipped, error } => {

@@ -4,6 +4,8 @@
 //! a page of history chosen opens in the browser window's front tab (or a
 //! new one); a bookmark is edited in place, moved to another folder, or
 //! removed; a folder made; bookmarks imported from another browser's export.
+//! A page is taken out of history, or its whole site forgotten (asked first:
+//! its cookies go too). A right click on a line has what can be done with it.
 //!
 //! Like the settings window it holds no connection of its own to the web
 //! service: it asks through the browser window (`Link::asks`), which sends
@@ -15,10 +17,23 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use vergence_protocol::web::{BOOKMARKS_OTHER, BOOKMARKS_TOOLBAR, BookmarkInfo, VisitInfo};
+use vergence_ui::MenuLine;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, choice, column, field, label,
-    panel, row, scroll, space,
+    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, choice, column, field,
+    label, panel, row, scroll, space,
 };
+
+/// The right-click menu's lines.
+mod cmd {
+    pub const OPEN: u32 = 1;
+    pub const OPEN_TAB: u32 = 2;
+    pub const COPY_ADDRESS: u32 = 3;
+    pub const BOOKMARK: u32 = 4;
+    pub const EDIT: u32 = 5;
+    pub const REMOVE: u32 = 6;
+    pub const REMOVE_PAGE: u32 = 7;
+    pub const FORGET_SITE: u32 = 8;
+}
 
 /// What the window asks the browser window to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +54,10 @@ pub enum Ask {
     /// History read from its newest (found by these words), and on.
     History(String),
     MoreHistory,
+    /// A page gone from history and the trails; a site's pages, with its
+    /// cookies and data.
+    RemovePage(String),
+    ForgetSite(String),
     /// The bookmarks read (the window just opened).
     Bookmarks,
 }
@@ -97,6 +116,9 @@ pub enum Msg {
     Choose(u64),
     /// A page of history chosen.
     ChooseVisit(String),
+    /// A right click on a line: it is chosen, and its menu opens.
+    MarkMenu(u64),
+    VisitMenu(String),
     Open,
     OpenTab,
     Edit,
@@ -109,6 +131,11 @@ pub enum Msg {
     Remove,
     NewFolder,
     BookmarkVisit,
+    RemovePage,
+    /// The chosen page's site forgotten: asked, answered.
+    ForgetAsk,
+    ForgetCancel,
+    ForgetNow,
     Import,
     MoreHistory,
 }
@@ -123,6 +150,10 @@ pub struct Library {
     chosen_visit: Option<String>,
     /// A bookmark being edited: its id, name and address as typed.
     editing: Option<(u64, String, String)>,
+    /// The site to forget, waiting for a yes.
+    forgetting: Option<String>,
+    /// Where the last right press was (the menu opens there).
+    right_at: (f32, f32),
     /// A folder just made, chosen and edited once it is told.
     named_folder: Option<String>,
     /// Paths an Open dialog chose (handed back when it closes).
@@ -141,22 +172,62 @@ fn shown_name(b: &BookmarkInfo) -> String {
     if b.name.is_empty() { b.uri.clone() } else { b.name.clone() }
 }
 
+const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 /// History's groups, by local day: the visits' heading for `at` seconds.
-fn day_heading(at: u64, now: u64) -> &'static str {
-    let day = |secs: u64| vergence_widgets::files::local(secs as i64).map(|l| (l.year, l.yday));
-    let at_day = day(at);
-    if at_day.is_none() {
-        return "Earlier";
+fn day_heading(at: u64, now: u64) -> String {
+    let local = |secs: u64| vergence_widgets::files::local(secs as i64);
+    let (Some(day), Some(today)) = (local(at), local(now)) else { return "Earlier".into() };
+    // Yesterday's noon: a day is an hour short or long when the clocks change.
+    let since_noon = (today.hour as i64 - 12) * 3600 + (today.min * 60 + today.sec) as i64;
+    let yesterday = local((now as i64 - since_noon - 86_400).max(0) as u64);
+    if (day.year, day.yday) == (today.year, today.yday) {
+        return "Today".into();
     }
-    for (k, words) in [(0u64, "Today"), (1, "Yesterday")] {
-        if day(now.saturating_sub(k * 86_400)) == at_day {
-            return words;
-        }
+    if yesterday.is_some_and(|y| (day.year, day.yday) == (y.year, y.yday)) {
+        return "Yesterday".into();
     }
-    if (2..7).any(|k| day(now.saturating_sub(k * 86_400)) == at_day) {
-        return "Earlier This Week";
+    let month = MONTHS[day.month.clamp(0, 11) as usize];
+    let name = DAYS[weekday(day.year, day.month, day.mday)];
+    let year = if day.year == today.year { String::new() } else { format!(", {}", day.year) };
+    format!("{name}, {month} {}{year}", day.mday)
+}
+
+/// The day of the week (0: Sunday) of a date, its month from 0.
+fn weekday(year: i32, month: i32, day: i32) -> usize {
+    const SHIFT: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let month = month.clamp(0, 11);
+    let y = if month < 2 { year - 1 } else { year };
+    (y + y / 4 - y / 100 + y / 400 + SHIFT[month as usize] + day).rem_euclid(7) as usize
+}
+
+/// When `at` was, for a line with no heading to say the day: the time
+/// today, else "Dec 11", or "Dec 2025" of another year.
+fn short_date(at: u64, now: u64) -> String {
+    let local = |secs: u64| vergence_widgets::files::local(secs as i64);
+    let (Some(day), Some(today)) = (local(at), local(now)) else { return String::new() };
+    let month = &MONTHS[day.month.clamp(0, 11) as usize][..3];
+    if day.year != today.year {
+        format!("{month} {}", day.year)
+    } else if day.yday != today.yday {
+        format!("{month} {}", day.mday)
+    } else {
+        time_of_day(at)
     }
-    "Earlier"
 }
 
 /// The time of day of `at` seconds, as "2:03 PM".
@@ -191,6 +262,8 @@ impl Library {
             chosen: None,
             chosen_visit: None,
             editing: None,
+            forgetting: None,
+            right_at: (0.0, 0.0),
             named_folder: None,
             picked: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -256,15 +329,20 @@ impl Library {
             .padding(Padding::hv(5.0, 10.0))
             .width(Length::FILL)
             .on_press(Msg::Choose(b.id))
+            .on_menu(Msg::MarkMenu(b.id))
             .name(if b.folder { format!("folder {}", b.name) } else { format!("bookmark {}", shown_name(b)) })
     }
 
-    fn visit_row(&self, v: &VisitInfo, t: &Theme) -> Element<Msg> {
+    /// A page of history; `dated`: with its day, no heading above says it.
+    fn visit_row(&self, v: &VisitInfo, dated: bool, t: &Theme) -> Element<Msg> {
         let picked = self.chosen_visit.as_deref() == Some(v.uri.as_str());
         let title = if v.title.is_empty() { v.uri.clone() } else { v.title.clone() };
         button(
             row(vec![
-                label(time_of_day(v.at)).size(t.text_size - 1.0).color(t.dim).width(Length::Fixed(72.0)),
+                label(if dated { short_date(v.at, now_secs()) } else { time_of_day(v.at) })
+                    .size(t.text_size - 1.0)
+                    .color(t.dim)
+                    .width(Length::Fixed(72.0)),
                 label(title.clone()).elide().width(Length::Fill(3)),
                 label(vergence_browser::host_of(&v.uri))
                     .size(t.text_size - 1.0)
@@ -279,6 +357,7 @@ impl Library {
         .padding(Padding::hv(5.0, 10.0))
         .width(Length::FILL)
         .on_press(Msg::ChooseVisit(v.uri.clone()))
+        .on_menu(Msg::VisitMenu(v.uri.clone()))
         .name(format!("page {title}"))
     }
 
@@ -306,7 +385,7 @@ impl Library {
             lines.extend(found.into_iter().map(|b| self.mark_row(b, t)));
             lines.push(Library::heading("History"));
             match history.as_ref().filter(|h| h.query == self.query.trim()) {
-                Some(h) if !h.visits.is_empty() => lines.extend(h.visits.iter().map(|v| self.visit_row(v, t))),
+                Some(h) if !h.visits.is_empty() => lines.extend(h.visits.iter().map(|v| self.visit_row(v, true, t))),
                 Some(_) => lines.push(note("No pages in history have those words.")),
                 None => lines.push(note("Looking…")),
             }
@@ -334,14 +413,14 @@ impl Library {
                     }
                     Some(h) => {
                         let now = now_secs();
-                        let mut last = "";
+                        let mut last = String::new();
                         for v in &h.visits {
                             let heading = day_heading(v.at, now);
                             if heading != last {
-                                lines.push(Library::heading(heading));
+                                lines.push(Library::heading(&heading));
                                 last = heading;
                             }
-                            lines.push(self.visit_row(v, t));
+                            lines.push(self.visit_row(v, false, t));
                         }
                         if h.more {
                             lines.push(
@@ -386,6 +465,23 @@ impl Library {
             items.push(button(label("Save")).look(ButtonLook::Accent).name("Save").on_press(Msg::EditDone));
             return row(items).spacing(8.0).align(Align::Center).width(Length::FILL);
         }
+        if let Some(site) = &self.forgetting {
+            let words = format!(
+                "Forget {site}? Its pages leave history and your trails, and its cookies and data on this computer \
+                 are deleted: you are signed out there. Bookmarks stay."
+            );
+            return row(vec![
+                label(words).wrap().width(Length::FILL),
+                b("Cancel", Some(Msg::ForgetCancel)),
+                button(label("Forget This Site"))
+                    .look(ButtonLook::Accent)
+                    .name("Forget This Site now")
+                    .on_press(Msg::ForgetNow),
+            ])
+            .spacing(8.0)
+            .align(Align::Center)
+            .width(Length::FILL);
+        }
         let chosen = list.and_then(|l| self.chosen.and_then(|id| l.get(id)));
         let mut items: Vec<Element<Msg>> = Vec::new();
         if self.place == Place::History || self.chosen_visit.is_some() {
@@ -393,12 +489,12 @@ impl Library {
             items.push(b("Open", some.then_some(Msg::Open)));
             items.push(b("Open in New Tab", some.then_some(Msg::OpenTab)));
             items.push(b("Bookmark", some.then_some(Msg::BookmarkVisit)));
+            items.push(b("Remove from History", some.then_some(Msg::RemovePage)));
+            items.push(b("Forget This Site…", self.chosen_site().map(|_| Msg::ForgetAsk)));
         } else {
             let page = chosen.filter(|c| !c.folder).is_some();
             let fixed = chosen.is_some_and(|c| c.parent == 0);
-            let removable = chosen.is_some_and(|c| {
-                c.parent != 0 && (!c.folder || list.is_some_and(|l| l.in_folder(c.id).next().is_none()))
-            });
+            let removable = chosen.is_some_and(|c| list.is_some_and(|l| Library::removable(l, c)));
             items.push(b("Open", page.then_some(Msg::Open)));
             items.push(b("Open in New Tab", page.then_some(Msg::OpenTab)));
             items.push(b("Edit", (chosen.is_some() && !fixed).then_some(Msg::Edit)));
@@ -416,6 +512,17 @@ impl Library {
             items.push(b("New Folder", Some(Msg::NewFolder)));
         }
         row(items).spacing(8.0).align(Align::Center).width(Length::FILL)
+    }
+
+    /// The site of the page of history chosen (none: a file).
+    fn chosen_site(&self) -> Option<String> {
+        self.chosen_visit.as_deref().map(vergence_browser::host_of).filter(|h| !h.is_empty())
+    }
+
+    /// A bookmark or folder that can go: not one of the fixed two, nor a
+    /// folder with anything in it.
+    fn removable(list: &vergence_widgets::Bookmarks, b: &BookmarkInfo) -> bool {
+        b.parent != 0 && (!b.folder || list.in_folder(b.id).next().is_none())
     }
 
     /// The folder the window is in (a new folder goes there).
@@ -495,6 +602,8 @@ impl Program for Library {
     fn update(&mut self, m: Msg, window: &mut Window) {
         let list = self.bookmarks();
         let chosen = list.as_ref().and_then(|l| self.chosen.and_then(|id| l.get(id).cloned()));
+        // Anything else done meanwhile: the question is moot.
+        let forgetting = self.forgetting.take();
         match m {
             Msg::Place(p) => {
                 self.place = p;
@@ -539,6 +648,52 @@ impl Program for Library {
                     Link::ask(&self.link, Ask::Open(uri));
                 } else {
                     self.chosen_visit = Some(uri);
+                }
+            }
+            Msg::MarkMenu(id) => {
+                let Some(list) = &list else { return };
+                let Some(b) = list.get(id) else { return };
+                self.editing = None;
+                self.chosen_visit = None;
+                self.chosen = Some(id);
+                let mut lines = vec![MenuLine::item(cmd::OPEN, "Open", "")];
+                if !b.folder {
+                    lines.push(MenuLine::item(cmd::OPEN_TAB, "Open in New Tab", ""));
+                    lines.push(MenuLine::Separator);
+                    lines.push(MenuLine::item(cmd::COPY_ADDRESS, "Copy Address", ""));
+                }
+                lines.push(MenuLine::item(cmd::EDIT, "Edit", "").enabled(b.parent != 0));
+                lines.push(MenuLine::Separator);
+                lines.push(MenuLine::item(cmd::REMOVE, "Remove", "").enabled(Library::removable(list, b)));
+                window.menu(self.right_at.0, self.right_at.1, lines);
+            }
+            Msg::VisitMenu(uri) => {
+                self.editing = None;
+                self.chosen = None;
+                self.chosen_visit = Some(uri);
+                let lines = vec![
+                    MenuLine::item(cmd::OPEN, "Open", ""),
+                    MenuLine::item(cmd::OPEN_TAB, "Open in New Tab", ""),
+                    MenuLine::Separator,
+                    MenuLine::item(cmd::COPY_ADDRESS, "Copy Address", ""),
+                    MenuLine::item(cmd::BOOKMARK, "Bookmark", ""),
+                    MenuLine::Separator,
+                    MenuLine::item(cmd::REMOVE_PAGE, "Remove from History", ""),
+                    MenuLine::item(cmd::FORGET_SITE, "Forget This Site…", "").enabled(self.chosen_site().is_some()),
+                ];
+                window.menu(self.right_at.0, self.right_at.1, lines);
+            }
+            Msg::RemovePage => {
+                if let Some(uri) = self.chosen_visit.take() {
+                    Link::ask(&self.link, Ask::RemovePage(uri));
+                }
+            }
+            Msg::ForgetAsk => self.forgetting = self.chosen_site(),
+            Msg::ForgetCancel => {}
+            Msg::ForgetNow => {
+                if let Some(site) = forgetting {
+                    self.chosen_visit = None;
+                    Link::ask(&self.link, Ask::ForgetSite(site));
                 }
             }
             Msg::Open | Msg::OpenTab => {
@@ -623,6 +778,39 @@ impl Program for Library {
         }
     }
 
+    /// Where a right press was, before its line's message comes.
+    fn saw(&mut self, input: &Input) {
+        if let Input::Button { button: vergence_ui::Button::Right, pressed: true, x, y, .. } = input {
+            self.right_at = (*x, *y);
+        }
+    }
+
+    /// A line of the right-click menu, for the line it opened on.
+    fn command(&mut self, id: u32, window: &mut Window) {
+        let list = self.bookmarks();
+        let mark = list.as_ref().and_then(|l| self.chosen.and_then(|id| l.get(id)));
+        let m = match id {
+            cmd::OPEN => match mark {
+                Some(b) if b.folder => Msg::Place(Place::Folder(b.id)),
+                _ => Msg::Open,
+            },
+            cmd::OPEN_TAB => Msg::OpenTab,
+            cmd::COPY_ADDRESS => {
+                if let Some(uri) = self.chosen_visit.as_deref().or(mark.map(|b| b.uri.as_str())) {
+                    window.copy(uri);
+                }
+                return;
+            }
+            cmd::BOOKMARK => Msg::BookmarkVisit,
+            cmd::EDIT => Msg::Edit,
+            cmd::REMOVE => Msg::Remove,
+            cmd::REMOVE_PAGE => Msg::RemovePage,
+            cmd::FORGET_SITE => Msg::ForgetAsk,
+            _ => return,
+        };
+        self.update(m, window);
+    }
+
     fn waker(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
         self.link.borrow_mut().library = Some(waker);
@@ -663,5 +851,49 @@ impl Program for Library {
 
     fn opening_size(&self) -> Option<(u32, u32)> {
         Some((900, 620))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_date_has_its_day_of_the_week() {
+        // From the calendar: the month counts from 0.
+        assert_eq!(DAYS[weekday(2026, 11, 22)], "Tuesday");
+        assert_eq!(DAYS[weekday(2026, 11, 11)], "Friday");
+        assert_eq!(DAYS[weekday(2024, 1, 29)], "Thursday");
+        assert_eq!(DAYS[weekday(2000, 0, 1)], "Saturday");
+        assert_eq!(DAYS[weekday(1970, 0, 1)], "Thursday");
+    }
+
+    #[test]
+    fn history_is_headed_by_day() {
+        let now = now_secs();
+        assert_eq!(day_heading(now, now), "Today");
+        assert_eq!(short_date(now, now), time_of_day(now));
+        // Every day of the last 400 but the first two is named whole, a year
+        // that is not this one with it, and no two days alike.
+        let day = 86_400;
+        let noon = |k: u64| {
+            let l = vergence_widgets::files::local(now as i64).unwrap();
+            now + 12 * 3600 - (l.hour as u64 * 3600 + l.min as u64 * 60 + l.sec as u64) - k * day
+        };
+        assert_eq!(day_heading(noon(1), now), "Yesterday");
+        let this_year = vergence_widgets::files::local(now as i64).unwrap().year;
+        let mut seen = std::collections::HashSet::new();
+        for k in 2..400 {
+            let h = day_heading(noon(k), now);
+            let year = vergence_widgets::files::local(noon(k) as i64).unwrap().year;
+            assert_eq!(h.matches(", ").count(), if year == this_year { 1 } else { 2 }, "{h}");
+            assert!(DAYS.iter().any(|d| h.starts_with(d)), "{h}");
+            assert!(seen.insert(h.clone()));
+            // "Friday, December 11" is "Dec 11"; another year's, "Dec 2025".
+            let date: Vec<&str> = h.split(", ").collect();
+            let (month, mday) = date[1].split_once(' ').unwrap();
+            let last = date.get(2).copied().unwrap_or(mday);
+            assert_eq!(short_date(noon(k), now), format!("{} {last}", &month[..3]));
+        }
     }
 }

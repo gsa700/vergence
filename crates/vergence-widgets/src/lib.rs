@@ -79,7 +79,7 @@ pub use vergence_ui::BarRow;
 pub use vergence_ui::{Frame, Input, Waker, Window};
 pub use web::{
     BlockedReport, Bookmarks, Facts, FrameChoice, History, Imported, PageCert, PageChoice, PageColor, Protection,
-    SiteData, WebView,
+    SiteData, WebView, removed,
 };
 
 use vergence_scene::{Color, Scene};

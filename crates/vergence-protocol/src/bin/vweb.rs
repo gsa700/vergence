@@ -442,6 +442,7 @@ fn main() {
                         l
                     }
                     WebEvent::HistoryCleared => "historycleared".into(),
+                    WebEvent::PagesRemoved { uri, site } => format!("pagesremoved uri={uri} site={site}"),
                     WebEvent::ClearedSince { since } => format!("clearedsince {since}"),
                     WebEvent::Crashed { .. } => "crashed".into(),
                     WebEvent::Closed { .. } => {
@@ -623,6 +624,7 @@ fn request(line: &str) -> Option<WebRequest> {
             let since = f.next().and_then(|s| s.parse().ok()).unwrap_or(0);
             WebRequest::ClearHistory { since, keep_named: f.next() == Some("keepnamed") }
         }
+        "removepage" => WebRequest::RemovePage { uri: rest.trim().into() },
         "bookmarks" => WebRequest::Bookmarks { from: rest.trim().parse().unwrap_or(0) },
         "bookmark" | "editbookmark" | "movebookmark" | "rmbookmark" | "newfolder" => {
             let mut f = rest.trim().splitn(3, ' ');
