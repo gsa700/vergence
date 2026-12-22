@@ -1,0 +1,47 @@
+#!/bin/sh
+# xdg-open for programs in a Vergence session: hands the file or link to
+# vergence-open, which opens it with the application chosen for its type
+# (through the server, so the dock shows it starting). Programs that open a
+# browser or a file this way (gh auth login --web, git web--browse, Python's
+# webbrowser, Claude Code's /login) otherwise find no xdg-open, or
+# xdg-utils' generic one, which knows nothing of Vergence's choices.
+#
+# It lives in $prefix/libexec/vergence/bin, not bin/, so it never clashes
+# with xdg-utils' /usr/bin/xdg-open; vergence-session puts that directory
+# first on the session's PATH. Exit codes are xdg-open's: 1 a usage error,
+# 2 no such file, 3 vergence-open missing, 4 the open failed.
+
+usage() {
+	echo "usage: xdg-open { file | URL }" >&2
+	echo "       xdg-open { --help | --manual | --version }" >&2
+	exit 1
+}
+
+case $1 in
+--help | --manual)
+	echo "xdg-open { file | URL }: opens it with the application Vergence chose for its type (vergence-open)"
+	exit 0 ;;
+--version)
+	echo "xdg-open (Vergence) 1.0"
+	exit 0 ;;
+esac
+[ $# -eq 1 ] && [ -n "$1" ] || usage
+
+target=$1
+if [ -e "$target" ]; then
+	# A file, even one named like a link ("a:b") or an option ("--x"):
+	# given as ./name so vergence-open reads it as neither.
+	case $target in /*) ;; *) target=./$target ;; esac
+else
+	# Otherwise a link (scheme:..., file:// too); vergence-open takes both.
+	case $target in
+	[A-Za-z]*:*)
+		case ${target%%:*} in
+		*[!A-Za-z0-9+.-]*) echo "xdg-open: $target: no such file" >&2; exit 2 ;;
+		esac ;;
+	*) echo "xdg-open: $target: no such file" >&2; exit 2 ;;
+	esac
+fi
+
+command -v vergence-open >/dev/null 2>&1 || { echo "xdg-open: vergence-open not found" >&2; exit 3; }
+vergence-open "$target" || exit 4

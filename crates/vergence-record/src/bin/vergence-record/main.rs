@@ -557,9 +557,16 @@ impl Recording {
         }
         self.last = Some(ns);
         if let Some(ring) = RING.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            let pushed = ring
-                .buffer(slot as usize, ns, Some(released_ring))
-                .is_some_and(|b| unsafe { (self.more.gst_app_src_push_buffer)(self.src, b) } == gst::FLOW_OK);
+            let Some(b) = ring.buffer(slot as usize, ns, Some(released_ring)) else {
+                // No buffer was made for the slot (none so numbered in the
+                // ring): it is free again, not held for a release never coming.
+                // SAFETY: the bookkeeping released_ring would do.
+                unsafe { released(slot as usize as *mut c_void) };
+                return Err(format!("no ring buffer {slot}"));
+            };
+            // SAFETY: a live appsrc; push takes the buffer (its weak
+            // reference tells the release, pushed or not).
+            let pushed = unsafe { (self.more.gst_app_src_push_buffer)(self.src, b) } == gst::FLOW_OK;
             return if pushed { Ok(()) } else { Err("the encoder took no more pictures".into()) };
         }
         if self.frames.is_none() {

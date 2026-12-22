@@ -6,8 +6,9 @@
 //!
 //! - **The person's files** (Linux: Landlock, the kernel's own, by three
 //!   system calls): the helper may read the system (/usr, /etc and the
-//!   like), use devices, read its runtime directory, and write GStreamer's
-//!   registry cache; nothing else under the home, /tmp, or any mounted
+//!   like), use devices, read its runtime directory, and write the
+//!   registry of plugins the helpers keep for themselves ([`registry_dir`]);
+//!   nothing else under the home, /tmp, or any mounted
 //!   drive can be opened. The file it plays was opened by the program and
 //!   handed over as a descriptor, so it needs no path. [`files`], once
 //!   GStreamer has started and the plugins that look for devices have
@@ -25,6 +26,21 @@
 //! other than Linux nothing is shut off yet: a port brings its own
 //! (Capsicum cannot open plugins by path after entering; it needs their
 //! directories opened first).
+
+/// Where the helpers keep GStreamer's registry of its plugins: a folder of
+/// their own under the cache, not the person's `gstreamer-1.0` there, which
+/// every other GStreamer program reads and loads plugins by. A decoder taken
+/// over by a crafted file can write the helpers' registry (it must, to keep
+/// one), and nothing else's.
+pub fn registry_dir(home: Option<std::path::PathBuf>, cache: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    cache.or_else(|| home.map(|h| h.join(".cache"))).map(|c| c.join("vergence-gstreamer"))
+}
+
+/// HOME and XDG_CACHE_HOME, where absolute: what [`registry_dir`] is reckoned from.
+pub fn home_and_cache() -> (Option<std::path::PathBuf>, Option<std::path::PathBuf>) {
+    let env = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+    (env("HOME"), env("XDG_CACHE_HOME"))
+}
 
 /// What [`files`] did.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,9 +124,11 @@ mod linux {
         if let Some(r) = runtime {
             out.push((r, read));
         }
+        if let Some(r) = super::registry_dir(home.clone(), cache.clone()) {
+            out.push((r, write));
+        }
         let cache = cache.or_else(|| home.as_ref().map(|h| h.join(".cache")));
         if let Some(c) = &cache {
-            out.push((c.join("gstreamer-1.0"), write));
             out.push((c.join("fontconfig"), read));
         }
         if let Some(h) = &home {
@@ -183,11 +201,11 @@ mod linux {
         if ruleset < 0 {
             return Err(format!("Landlock's rules could not be made: {}", std::io::Error::last_os_error()));
         }
-        // The cache is made first if it is not there: a rule needs a place.
+        // The registry's folder is made first if it is not there: a rule needs a place.
         let env = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
-        let (home, cache) = (env("HOME"), env("XDG_CACHE_HOME"));
-        if let Some(c) = cache.clone().or_else(|| home.as_ref().map(|h| h.join(".cache"))) {
-            let _ = std::fs::create_dir_all(c.join("gstreamer-1.0"));
+        let (home, cache) = super::home_and_cache();
+        if let Some(r) = super::registry_dir(home.clone(), cache.clone()) {
+            let _ = std::fs::create_dir_all(r);
         }
         for (path, rights) in rules(home, env("XDG_RUNTIME_DIR"), cache) {
             add(ruleset, &path, rights & handled);
@@ -341,13 +359,15 @@ mod linux {
         use super::*;
 
         #[test]
-        fn nothing_of_the_persons_but_what_gstreamer_keeps() {
+        fn nothing_of_the_persons_but_the_helpers_registry() {
             let all = rules(Some("/home/a".into()), Some("/run/user/1000".into()), None);
             let of = |p: &str| all.iter().find(|(q, _)| q == Path::new(p)).map(|(_, r)| *r);
             assert_eq!(of("/home/a"), None, "the home itself is never opened");
             assert_eq!(of("/tmp"), None);
-            let cache = of("/home/a/.cache/gstreamer-1.0").expect("the registry cache");
+            let cache = of("/home/a/.cache/vergence-gstreamer").expect("the helpers' registry");
             assert!(cache & WRITE_FILE != 0 && cache & MAKE_REG != 0);
+            // The person's own registry, which every other GStreamer program reads, is not opened.
+            assert_eq!(of("/home/a/.cache/gstreamer-1.0"), None);
             assert_eq!(of("/usr").map(|r| r & WRITE_FILE), Some(0), "the system is read, never written");
             assert!(of("/usr").is_some_and(|r| r & EXECUTE != 0), "plugins are loaded from it");
             // The runtime directory is read (its sockets are connected to), never changed.
@@ -355,12 +375,12 @@ mod linux {
             assert!(run & READ_FILE != 0 && run & (WRITE_FILE | MAKE_REG | REMOVE_FILE | TRUNCATE) == 0);
             // Every rule under the home is one of the few named, none writable but the cache.
             for (p, r) in all.iter().filter(|(p, _)| p.starts_with("/home/a")) {
-                let cache = p.ends_with(".cache/gstreamer-1.0");
+                let cache = p.ends_with(".cache/vergence-gstreamer");
                 assert_eq!(r & WRITE_FILE != 0, cache, "{}", p.display());
             }
             // With the caches elsewhere, the registry follows.
             let moved = rules(Some("/home/a".into()), None, Some("/var/tmp/c".into()));
-            assert!(moved.iter().any(|(p, _)| p == Path::new("/var/tmp/c/gstreamer-1.0")));
+            assert!(moved.iter().any(|(p, _)| p == Path::new("/var/tmp/c/vergence-gstreamer")));
         }
 
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

@@ -143,7 +143,9 @@ struct Table {
     made: HashMap<usize, Script>,
     on: bool,
     sites_off: Vec<String>,
-    /// A web view (its id) and its content manager.
+    /// A web view (its id) and its content manager, a reference held while
+    /// it is here (so no call below can reach a manager already freed, even
+    /// if a view went without saying so).
     views: HashMap<usize, GPointer>,
     /// Debugging's watcher script, once made.
     watcher: Option<Script>,
@@ -428,10 +430,13 @@ pub fn manage(web: usize, manager: Option<GPointer>) {
         crate::page::watch_color(m, web, crate::color::HANDLER, MEDIA_WORLD);
         crate::page::watch_names(m, web, NAMES_HANDLER, MEDIA_WORLD);
     }
-    TABLE.with(|t| {
+    let gone = TABLE.with(|t| {
         let mut t = t.borrow_mut();
         match manager {
-            Some(m) => t.views.insert(web, m),
+            Some(m) => {
+                // SAFETY: the view's manager, alive now; given back when it leaves the table.
+                t.views.insert(web, unsafe { (lib().g_object_ref)(m) })
+            }
             None => {
                 t.added.remove(&web);
                 t.styled.remove(&web);
@@ -439,8 +444,12 @@ pub fn manage(web: usize, manager: Option<GPointer>) {
                 t.generic_sheets.remove(&web);
                 t.views.remove(&web)
             }
-        };
+        }
     });
+    if let Some(old) = gone {
+        // SAFETY: the reference taken above when it came in, given back once.
+        unsafe { (lib().g_object_unref)(old) };
+    }
 }
 
 /// Whether `host` is `site` or under it.

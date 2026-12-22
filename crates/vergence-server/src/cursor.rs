@@ -82,8 +82,11 @@ impl Pointer {
         let theme_name = configured_theme()
             .or_else(|| std::env::var("XCURSOR_THEME").ok())
             .unwrap_or_else(|| if own_theme_installed() { "Vergence".into() } else { "Adwaita".into() });
-        // Apps started from now on draw their own pointers in it too.
-        unsafe { std::env::set_var("XCURSOR_THEME", &theme_name) };
+        // Apps started from now on draw their own pointers in it too: told
+        // to each (main.rs env_for_children), not set in the server's own
+        // environment, which other threads may be reading (a theme changed
+        // in Settings reloads this mid-session).
+        crate::env_for_children("XCURSOR_THEME", Some(std::ffi::OsStr::new(&theme_name)));
         let size = std::env::var("XCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(24);
         tracing::info!("pointer: theme {theme_name}, {size} points");
         Pointer {

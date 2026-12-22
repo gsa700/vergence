@@ -372,7 +372,9 @@ fn read_some(buf: &mut [u8]) -> Result<usize, String> {
 /// their descriptors for the recording's life.
 pub struct Ring {
     calls: &'static Calls,
-    /// Per buffer: its planes' memories.
+    /// GStreamer's unref for the memories, given back when the ring goes.
+    unref: unsafe extern "C" fn(P),
+    /// Per buffer: its planes' memories (one reference each, the ring's).
     memories: Vec<Vec<P>>,
     planes: Vec<Vec<Plane>>,
     width: u32,
@@ -405,27 +407,53 @@ impl Ring {
         if format <= 0 {
             return Err("this GStreamer has no DMA_DRM format (1.24 or later is needed)".into());
         }
+        /// The allocator, given back on every way out.
+        struct Allocator(P, unsafe extern "C" fn(P));
+        impl Drop for Allocator {
+            fn drop(&mut self) {
+                // SAFETY: our allocator's reference, given back once.
+                unsafe { (self.1)(self.0) };
+            }
+        }
         // SAFETY: a new allocator, ours.
         let allocator = unsafe { (calls.dmabuf_allocator_new)() };
         if allocator.is_null() {
             return Err("no dmabuf allocator".into());
         }
-        let mut memories = Vec::new();
+        let allocator = Allocator(allocator, gst.core.gst_object_unref);
+        // Filled as the buffers are wrapped: a refusal part way gives back
+        // what was wrapped (Ring's drop) instead of leaving it.
+        let mut r = Ring {
+            calls,
+            unref: gst.core.gst_mini_object_unref,
+            memories: Vec::new(),
+            planes: ring.buffers.clone(),
+            width: ring.width,
+            height: ring.height,
+            format,
+            caps: String::new(),
+            _fds: Vec::new(),
+        };
         let mut next = fds.iter();
         for planes in &ring.buffers {
-            let mut mems = Vec::new();
-            for _ in planes {
+            r.memories.push(Vec::new());
+            for p in planes {
                 let fd = next.next().ok_or("too few descriptors")?;
                 // SAFETY: the dmabuf's size by seeking its end (dmabufs allow it).
                 let size = unsafe { lseek(fd.as_raw_fd(), 0, SEEK_END) };
                 if size <= 0 {
                     return Err("a buffer of no size".into());
                 }
+                // The encoder's device reads each plane where its offset says:
+                // it must lie inside its buffer (a linear picture's every row).
+                if !plane_fits(p, size as u64, ring.width, ring.height, ring.modifier, planes.len()) {
+                    return Err("a plane outside its buffer".into());
+                }
                 // SAFETY: wraps the descriptor without taking it (DONT_CLOSE:
                 // the ring keeps it); the memory is ours.
                 let mem = unsafe {
                     (calls.dmabuf_allocator_alloc_with_flags)(
-                        allocator,
+                        allocator.0,
                         fd.as_raw_fd(),
                         size as usize,
                         FD_MEMORY_FLAG_DONT_CLOSE,
@@ -434,27 +462,19 @@ impl Ring {
                 if mem.is_null() {
                     return Err("a buffer could not be wrapped".into());
                 }
-                mems.push(mem);
+                if let Some(last) = r.memories.last_mut() {
+                    last.push(mem);
+                }
             }
-            memories.push(mems);
         }
-        unsafe { (gst.core.gst_object_unref)(allocator) };
-        let caps = format!(
+        drop(allocator);
+        r.caps = format!(
             "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format={},width={},height={},framerate=60/1",
             drm_format(ring.fourcc, ring.modifier),
             ring.width,
             ring.height
         );
-        let r = Ring {
-            calls,
-            memories,
-            planes: ring.buffers.clone(),
-            width: ring.width,
-            height: ring.height,
-            format,
-            caps,
-            _fds: fds,
-        };
+        r._fds = fds;
         r.trial(gst, more, postproc)?;
         Ok(r)
     }
@@ -538,6 +558,38 @@ impl Ring {
     }
 }
 
+impl Drop for Ring {
+    fn drop(&mut self) {
+        for &m in self.memories.iter().flatten() {
+            // SAFETY: the ring's own reference to each memory, given back once;
+            // buffers made of them hold their own.
+            unsafe { (self.unref)(m) };
+        }
+    }
+}
+
+/// Whether `p`, one of a buffer's `planes`, lies inside the buffer's `size`
+/// bytes. A linear one-plane picture (the ring's 32-bit formats) is checked
+/// row by row; a tiled one's layout is the driver's, so its start alone.
+fn plane_fits(p: &Plane, size: u64, width: u32, height: u32, modifier: u64, planes: usize) -> bool {
+    let start = p.offset as u64;
+    if start >= size {
+        return false;
+    }
+    if modifier != proto::MODIFIER_LINEAR || planes != 1 || height == 0 {
+        return true;
+    }
+    let row = width as u64 * 4;
+    if (p.stride as u64) < row {
+        return false;
+    }
+    (p.stride as u64)
+        .checked_mul(height as u64 - 1)
+        .and_then(|rows| rows.checked_add(start))
+        .and_then(|end| end.checked_add(row))
+        .is_some_and(|end| end <= size)
+}
+
 /// A C string's text, for tests.
 #[allow(dead_code)]
 fn text(p: *const c_char) -> String {
@@ -587,6 +639,21 @@ mod tests {
             why,
             "the ring is XR24 linear, which the graphics chip does not read; it takes AR24:0x0100000000000002"
         );
+    }
+
+    #[test]
+    fn planes_must_lie_inside_their_buffer() {
+        let lin = proto::MODIFIER_LINEAR;
+        let p = |offset, stride| Plane { offset, stride };
+        // 64x64 at 4 bytes, rows 256 apart: 16384 bytes exactly.
+        assert!(plane_fits(&p(0, 256), 16384, 64, 64, lin, 1));
+        assert!(!plane_fits(&p(0, 256), 16383, 64, 64, lin, 1), "the last row short");
+        assert!(!plane_fits(&p(256, 256), 16384, 64, 64, lin, 1), "pushed past the end");
+        assert!(!plane_fits(&p(0, 128), 1 << 20, 64, 64, lin, 1), "rows narrower than the picture");
+        assert!(!plane_fits(&p(16384, 256), 16384, 64, 64, 0x0100_0000_0000_0002, 1), "tiled: its start outside");
+        assert!(plane_fits(&p(0, 256), 4096, 64, 64, 0x0100_0000_0000_0002, 1), "tiled: the driver's layout");
+        // The largest numbers a ring can say: answered, no overflow.
+        let _ = plane_fits(&p(u32::MAX - 1, u32::MAX), u64::MAX, u32::MAX, u32::MAX, lin, 1);
     }
 
     #[test]

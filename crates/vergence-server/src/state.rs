@@ -656,13 +656,14 @@ impl Server {
                     state.pointer_image.size_points(),
                     &state.pointer_image.theme_name,
                 ));
-                unsafe {
-                    std::env::set_var("DISPLAY", format!(":{display_number}"));
-                    // Avalonia takes its scale from Xft.dpi; its env factors MULTIPLY
-                    // that (AVALONIA_GLOBAL_SCALE_FACTOR=3.28 gave 10.77).
-                    std::env::remove_var("AVALONIA_GLOBAL_SCALE_FACTOR");
-                    std::env::remove_var("AVALONIA_SCREEN_SCALE_FACTORS");
-                }
+                // Told to each program started from now on (main.rs
+                // env_for_children): the server's own environment is left as
+                // it is, its other threads may be reading it.
+                crate::env_for_children("DISPLAY", Some(std::ffi::OsStr::new(&format!(":{display_number}"))));
+                // Avalonia takes its scale from Xft.dpi; its env factors MULTIPLY
+                // that (AVALONIA_GLOBAL_SCALE_FACTOR=3.28 gave 10.77).
+                crate::env_for_children("AVALONIA_GLOBAL_SCALE_FACTOR", None);
+                crate::env_for_children("AVALONIA_SCREEN_SCALE_FACTORS", None);
                 tracing::info!("Xwayland ready on DISPLAY=:{display_number}, X client scale {scale}");
                 if let Some(r) = ready.take() {
                     r();

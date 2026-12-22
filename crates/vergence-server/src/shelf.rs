@@ -2375,7 +2375,13 @@ impl Server {
             );
             self.shelf.orb = Some(((across_px, dark), buffer, side));
         }
-        if let Some((_, orb, side)) = &self.shelf.orb {
+        // Away, the orb goes with the dock rather than standing on its sliver:
+        // round and solid, it showed there as a dome where the dock's glass
+        // strip hardly shows. It fades in as the dock comes out.
+        let orb_alpha = if self.shelf_hides() { self.shelf_shown() } else { 1.0 };
+        if let Some((_, orb, side)) = &self.shelf.orb
+            && orb_alpha > 0.0
+        {
             let middle = (
                 (strip.loc.x - out.loc.x) as f64 + thick as f64 / 2.0,
                 (strip.loc.y - out.loc.y) as f64 + thick as f64 / 2.0,
@@ -2389,7 +2395,7 @@ impl Server {
                 renderer,
                 at,
                 orb,
-                None,
+                (orb_alpha < 1.0).then_some(orb_alpha),
                 Some(Rectangle::<f64, Logical>::from_size((*side as f64, *side as f64).into())),
                 Some((logical, logical).into()),
                 Kind::Unspecified,

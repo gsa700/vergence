@@ -283,7 +283,19 @@ unsafe extern "C" fn one_header(name: *const c_char, value: *const c_char, out: 
     // SAFETY: soup's name and value for this call; out is the String handed below.
     unsafe {
         let out = &mut *out.cast::<String>();
-        out.push_str(&format!("\t{}={}", text(name), text(value)));
+        out.push_str(&shown_header(text(name), text(value)));
+    }
+}
+
+/// One header as the debug line shows it: what signs a person in (cookies,
+/// credentials) is never printed, only its length, so a log kept or shared
+/// gives no one their session.
+fn shown_header(name: &str, value: &str) -> String {
+    const SECRET: [&str; 3] = ["cookie", "authorization", "proxy-authorization"];
+    if SECRET.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+        format!("\t{name}=(left out, {} bytes)", value.len())
+    } else {
+        format!("\t{name}={value}")
     }
 }
 
@@ -490,6 +502,14 @@ pub unsafe extern "C" fn webkit_web_process_extension_initialize_with_user_data(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debug_headers_leave_out_what_signs_in() {
+        assert_eq!(super::shown_header("Accept", "text/html"), "\tAccept=text/html");
+        assert_eq!(super::shown_header("Cookie", "sid=abc123"), "\tCookie=(left out, 10 bytes)");
+        assert_eq!(super::shown_header("authorization", "Bearer x"), "\tauthorization=(left out, 8 bytes)");
+        assert!(!super::shown_header("Proxy-Authorization", "Basic c2VjcmV0").contains("c2VjcmV0"));
+    }
+
     use super::*;
 
     #[test]

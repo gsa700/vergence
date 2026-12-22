@@ -143,6 +143,9 @@ struct Loaded {
     /// make one glyph of a sequence (read for those fonts only).
     color: bool,
     ligatures: Option<gsub::Ligatures>,
+    /// Its tabular figures (`tnum`): digits all of one width, which
+    /// [`Fonts::layout`] sets.
+    figures: Option<gsub::Singles>,
 }
 
 impl Loaded {
@@ -322,6 +325,7 @@ impl Fonts {
         let units = font.units_per_em().filter(|u| *u > 0.0)?;
         let color = e.info.color;
         let ligatures = if color { gsub::Ligatures::read(font.as_slice(), e.info.index) } else { None };
+        let figures = if color { None } else { gsub::Singles::read(font.as_slice(), e.info.index, b"tnum") };
         Some(Loaded {
             entry,
             weight,
@@ -333,6 +337,7 @@ impl Fonts {
             opsz: if opsz_axis.is_some() { opsz } else { 0 },
             color,
             ligatures,
+            figures,
         })
     }
 
@@ -465,19 +470,42 @@ impl Fonts {
     }
 
     /// One line of text set in `face` at `size`: its runs, and its width.
-    /// Control characters are left out.
+    /// Control characters are left out. The digits are the face's tabular
+    /// figures where it has them (`tnum`): each as wide as the others, so
+    /// numbers set one under another line up (a column of times, a counting
+    /// clock): the desktop's interface text. Long-form text (a document, a
+    /// page) is set with [`Fonts::layout_proportional`].
     pub fn layout(&mut self, face: FaceId, size: f32, text: &str) -> (Vec<Run>, f32) {
+        self.layout_with(face, size, text, true)
+    }
+
+    /// As [`Fonts::layout`], with the font's own proportional digits: for
+    /// text read as prose (an editor's text, a document's paragraphs), where
+    /// a number sits among words.
+    pub fn layout_proportional(&mut self, face: FaceId, size: f32, text: &str) -> (Vec<Run>, f32) {
+        self.layout_with(face, size, text, false)
+    }
+
+    fn layout_with(&mut self, face: FaceId, size: f32, text: &str, figures: bool) -> (Vec<Run>, f32) {
         let mut runs: Vec<Run> = Vec::new();
         let mut pen = 0.0f32;
         let mut prev: Option<(FaceId, u32)> = None;
+        let mut prev_digit = false;
         for c in text.chars().filter(|c| !c.is_control()) {
-            let (f, g) = self.glyph(face, c);
+            let (f, mut g) = self.glyph(face, c);
+            let tabular = figures && c.is_ascii_digit();
+            if tabular && let Some(t) = self.loaded[f.0 as usize].figures.as_ref().and_then(|s| s.get(g as u16)) {
+                g = t as u32;
+            }
             // Measured in the instance drawn for this size (optical sizes);
             // the run names the face itself.
             let at = self.sized(f, size);
             let l = &self.loaded[at.0 as usize];
+            // No kerning beside a tabular figure: its width is the point.
             if let Some((pf, pg)) = prev
                 && pf == f
+                && !tabular
+                && !prev_digit
             {
                 pen += l.kern(pg, g) * size / l.units;
             }
@@ -487,6 +515,7 @@ impl Fonts {
             }
             pen += l.font.h_advance_unscaled(glyph_id(g)) * size / l.units;
             prev = Some((f, g));
+            prev_digit = tabular;
         }
         (runs, pen)
     }
@@ -684,6 +713,25 @@ mod tests {
         assert!(!fonts.db().faces.is_empty(), "no font files found on this machine");
         let face = fonts.face("monospace", 400, false).expect("a monospace face");
         (fonts, face)
+    }
+
+    /// With tabular figures, times of the same shape are the same width: a
+    /// column of them lines up. (Skipped where the sans face has none.)
+    #[test]
+    fn tabular_figures_line_up() {
+        let mut fonts = Fonts::system();
+        let Some(face) = fonts.face("sans-serif", 400, false) else { return };
+        if fonts.loaded[face.0 as usize].figures.is_none() {
+            eprintln!("{:?} has no tabular figures: skipped", fonts.name(face));
+            return;
+        }
+        let w = |fonts: &mut Fonts, t: &str, tab: bool| {
+            if tab { fonts.layout(face, 12.0, t).1 } else { fonts.layout_proportional(face, 12.0, t).1 }
+        };
+        let (a, b) = (w(&mut fonts, "7:11", true), w(&mut fonts, "6:08", true));
+        assert!((a - b).abs() < 0.01, "tabular: {a} and {b}");
+        assert!((w(&mut fonts, "7:11", false) - w(&mut fonts, "6:08", false)).abs() > 0.01, "proportional differ");
+        assert_eq!(fonts.layout(face, 12.0, "Abc").1, fonts.layout_proportional(face, 12.0, "Abc").1, "letters alike");
     }
 
     #[test]
