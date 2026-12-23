@@ -49,6 +49,23 @@ pub fn write_tags(flac: &[u8], tags: &[Tag]) -> Result<Vec<u8>, String> {
     render(flac, &meta, &group_tags(tags))
 }
 
+/// Whether any picture block is a front cover.
+///
+/// The type is the first four bytes of the block, and 3 is the front cover.
+/// A file that cannot be read counts as having none, so a check can say the
+/// cover is missing. This does not add a picture.
+pub fn has_front_cover(flac: &[u8]) -> bool {
+    let Ok(meta) = parse(flac) else {
+        return false;
+    };
+    meta.pictures.iter().any(|picture| picture_type(picture) == Some(3))
+}
+
+fn picture_type(block: &[u8]) -> Option<u32> {
+    let bytes = block.get(..4)?;
+    Some(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
 fn parse(data: &[u8]) -> Result<FlacMeta, String> {
     let flac_start = id3_end(data);
     if data.get(flac_start..flac_start.saturating_add(4)) != Some(b"fLaC") {

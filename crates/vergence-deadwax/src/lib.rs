@@ -14,6 +14,8 @@
 //! playlist and a log, and that log is read back by the same yardstick that
 //! reads whipper's. CD audio encodes to FLAC, and each frame is checked by
 //! decoding it. Tags in a FLAC can be replaced without changing the frames.
+//! A disc of a set is recognized from its folder, and a saved search names the
+//! album it was. The album is checked against the filing choices.
 //! Nothing in this crate opens a device or a socket. An AccurateRip file is
 //! refused over its bound before it is walked. A release answer is read by
 //! vergence-http's JSON reader, after the same kind of bound.
@@ -23,6 +25,7 @@
 pub mod accuraterip;
 pub mod audio;
 pub mod disc_id;
+pub mod filed;
 pub mod filing;
 pub mod flac;
 pub mod json;
@@ -34,9 +37,11 @@ pub mod release;
 pub mod rip_log;
 pub mod sidecars;
 pub mod toc;
+pub mod unbox;
 pub mod whipper_log;
 
 mod hash;
+mod nfkd;
 
 #[cfg(test)]
 mod fuzz;
