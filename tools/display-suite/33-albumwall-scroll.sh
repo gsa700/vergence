@@ -7,7 +7,10 @@
 # down, an album opened, its last track played (Stop when it ends): the
 # album at the top of the wall the same while it plays and after. Then the
 # album in the row under the open panel takes the panel over in place,
-# pointing down at it, with nothing above moving.
+# pointing down at it, with nothing above moving. Last, the window pulled
+# smaller by its corner: the covers fill the new width with the same margin on
+# both sides (each step was once drawn at the size before), and the open
+# album stays in view.
 scenario() {
     music=$OUT/music
     rm -rf "$music"
@@ -109,5 +112,26 @@ PY
     check "$(yes_if "[ -n '$py' ] && [ -n '$ny' ] && [ '$py' -lt '$ny' ]")" "the panel stays above it, pointing down"
     shot MEM-1 pointing-down >/dev/null
     check "$(yes_if "[ \"\$(top)\" = '$top_before' ]")" "nothing above the panel moved"
+    # Pulled smaller by its corner, in steps.
+    corner() { vctl windows | grep '"AlbumWall" "vergence-albumwall"' | head -1 |
+        sed -E 's/.*x: (-?[0-9]+), y: (-?[0-9]+), width: ([0-9]+), height: ([0-9]+).*/\1 \2 \3 \4/'; }
+    set -- $(corner) 0 0 0 0
+    was=$3 cx=$(($1 + $3 + 1)) cy=$(($2 + $4 + 1))
+    vctl pointer "$cx" "$cy" >/dev/null; sleep 0.3
+    vctl press left >/dev/null; sleep 0.1
+    k=1; while [ $k -le 5 ]; do vctl pointer $((cx - 70 * k)) $((cy - 30 * k)) >/dev/null; sleep 0.1; k=$((k + 1)); done
+    vctl release left >/dev/null; sleep 1.2
+    set -- $(corner) 0 0 0 0
+    t=$(vctl tree "$w")
+    # The margins: the leftmost tile's left edge, and what is right of the rightmost's.
+    set -- "$3" $(echo "$t" | grep -E 'button "Album [0-9]+, Artist [0-9]+"' | sed -nE 's/.* at (-?[0-9]+),-?[0-9]+ ([0-9]+)x.*/\1 \2/p' |
+        awk 'NR == 1 || $1 < l { l = $1 } $1 + $2 > r { r = $1 + $2 } END { print l + 0, r + 0 }')
+    echo "  .. ${was} wide, now $1: the covers from $2 to $3" >&2
+    check "$(yes_if "[ $1 -lt $((was - 200)) ]")" "the window pulled smaller"
+    # A cover is a whole number of points: up to a point a column is left over.
+    check "$(yes_if "[ $2 = 26 ] && [ $(($1 - $3)) -ge 26 ] && [ $(($1 - $3)) -le 36 ]")" "the covers fill it, the same margin on both sides"
+    ny=$(y_of "$below, ")
+    check "$(yes_if "[ -n '$ny' ] && [ '$ny' -gt -200 ] && [ '$ny' -lt 1000 ]")" "the open album still in view (its tile at y ${ny:-?})"
+    shot MEM-1 smaller >/dev/null
     printf '%s\n' "$kept" > "$cfg"
 }

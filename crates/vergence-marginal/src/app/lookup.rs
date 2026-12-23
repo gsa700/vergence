@@ -21,12 +21,17 @@ use vergence_marginal::change::Change;
 use vergence_marginal::fields;
 use vergence_marginal::lookup::{self, Candidate, GOOD_FIT, MbRelease, Pair, TakeItem};
 use vergence_marginal::online::Web;
+use vergence_widgets::divider::THICKNESS;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, checkbox, column, field,
-    label, panel, radio, row, rule, scroll, space,
+    Align, Axis, ButtonLook, Chip, Divide, Element, Input, Length, Padding, Program, Pull, Pulled, Theme, Waker,
+    Window, button, checkbox, chip, column, divider, field, label, panel, radio, row, rule, scroll,
 };
 
-const RELEASES: f32 = 330.0;
+/// The releases' panel, how far it is pulled, and the chosen release's least
+/// width beside it.
+const RELEASES: f32 = 380.0;
+const RELEASES_LIMITS: (f32, f32) = (280.0, 560.0);
+const RELEASE_MIN: f32 = 480.0;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -35,6 +40,7 @@ pub enum Msg {
     Pick(usize),
     FirstRelease(bool),
     Tick(usize),
+    Divide(Divide),
     Add,
     Cancel,
 }
@@ -73,6 +79,10 @@ pub struct Lookup {
     mail: Option<Receiver<Mail>>,
     answer: Rc<RefCell<Option<Vec<Change>>>>,
     waker: Option<Waker>,
+    /// The window's width, the releases' as pulled, and a pull under way.
+    width: f32,
+    releases_w: f32,
+    pull: Pull,
 }
 
 impl Lookup {
@@ -107,6 +117,31 @@ impl Lookup {
             mail: None,
             answer,
             waker: None,
+            width: 1180.0,
+            releases_w: super::panes::load("releases", RELEASES, RELEASES_LIMITS),
+            pull: Pull::default(),
+        }
+    }
+
+    /// The releases' width as drawn: as pulled, or less in a narrow window.
+    fn releases_width(&self) -> f32 {
+        self.releases_w.min(self.releases_most()).max(RELEASES_LIMITS.0)
+    }
+
+    fn releases_most(&self) -> f32 {
+        (self.width - RELEASE_MIN - THICKNESS).min(RELEASES_LIMITS.1)
+    }
+
+    fn divide(&mut self, e: Divide) {
+        let shown = self.releases_width();
+        match self.pull.apply(e, shown, RELEASES_LIMITS.0, self.releases_most()) {
+            Pulled::Nothing => {}
+            Pulled::To(w) => self.releases_w = w,
+            Pulled::Done(w) => super::panes::save("releases", w),
+            Pulled::Reset => {
+                self.releases_w = RELEASES;
+                super::panes::save("releases", RELEASES);
+            }
         }
     }
 
@@ -195,15 +230,11 @@ impl Lookup {
         let here = self.selected == Some(i);
         let tracks = format!("{files} of {} tracks", c.tracks);
         let fit = self.fits.get(&c.id).map(|f| format!("{f}%")).unwrap_or_default();
-        let mut tags: Vec<Element<Msg>> = vec![{
-            let l = label(tracks.clone()).size(11.0);
-            if c.tracks == files || here { l } else { l.color(t.accent) }
-        }];
+        let mut tags: Vec<Element<Msg>> =
+            vec![chip(t, tracks.clone(), if c.tracks == files { Chip::Good } else { Chip::Warn })];
         if c.tagged {
-            tags.push(label("your files' release").size(11.0).weight(600));
+            tags.push(chip(t, "your files' release", Chip::Good));
         }
-        tags.push(space().width(Length::FILL));
-        tags.push(label(fit.clone()).size(11.0).weight(700));
         let spoken = [
             c.title.clone(),
             c.line(),
@@ -216,35 +247,39 @@ impl Lookup {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(", ");
-        let soft = |l: Element<Msg>| if here { l } else { l.dim() };
         button(
             column(vec![
-                label(c.title.clone()).size(13.0).weight(600).elide().width(Length::FILL),
-                soft(label(c.line()).size(11.0).elide().width(Length::FILL)),
-                soft(label(c.codes()).size(11.0).elide().width(Length::FILL)),
-                row(tags).spacing(8.0).align(Align::Center).width(Length::FILL),
+                row(vec![
+                    label(c.title.clone()).size(13.0).weight(500).elide().width(Length::FILL),
+                    label(fit.clone()).size(12.0).mono().weight(500),
+                ])
+                .spacing(8.0)
+                .align(Align::Center)
+                .width(Length::FILL),
+                label(c.line()).size(12.0).dim().elide().width(Length::FILL),
+                label(c.codes()).size(11.0).dim().elide().width(Length::FILL),
+                row(tags).spacing(6.0).align(Align::Center).width(Length::FILL),
             ])
-            .spacing(2.0)
+            .spacing(3.0)
             .width(Length::FILL),
         )
         .look(if here { ButtonLook::Selected } else { ButtonLook::Plain })
-        .padding(Padding::hv(6.0, 10.0))
+        .padding(Padding::hv(9.0, 16.0))
         .width(Length::FILL)
         .on_press(Msg::Pick(i))
         .name(format!("Release: {spoken}"))
     }
 
     fn left(&self, t: &Theme) -> Element<Msg> {
-        let mut items: Vec<Element<Msg>> = vec![
+        let mut top: Vec<Element<Msg>> = vec![
             row(vec![
-                label(format!("Releases · {}", self.candidates.len())).size(11.0).dim().weight(600),
-                space().width(Length::FILL),
+                label(format!("Releases · {}", self.candidates.len())).size(11.0).dim().weight(600).width(Length::FILL),
                 label("best fit first").size(11.0).dim(),
             ])
             .width(Length::FILL),
         ];
         if let Some(b) = &self.busy {
-            items.push(
+            top.push(
                 panel(label(b.clone()).size(12.0).name(format!("Busy: {b}")))
                     .color(t.card)
                     .radius(6.0)
@@ -254,8 +289,20 @@ impl Lookup {
         }
         let rows: Vec<Element<Msg>> =
             self.candidates.iter().enumerate().map(|(i, c)| self.release_row(i, c, t)).collect();
-        items.push(scroll(column(rows).spacing(2.0).width(Length::FILL)).width(Length::FILL).height(Length::FILL));
-        column(items).spacing(8.0).width(Length::Fixed(RELEASES)).height(Length::FILL)
+        panel(
+            column(vec![
+                panel(column(top).spacing(8.0).width(Length::FILL))
+                    .padding(Padding { top: 14.0, bottom: 10.0, left: 16.0, right: 16.0 })
+                    .width(Length::FILL),
+                scroll(column(rows).width(Length::FILL)).width(Length::FILL).height(Length::FILL).name("Releases"),
+            ])
+            .width(Length::FILL)
+            .height(Length::FILL),
+        )
+        .color(t.sidebar)
+        .radius(0.0)
+        .width(Length::Fixed(self.releases_width()))
+        .height(Length::FILL)
     }
 
     fn right(&self, t: &Theme) -> Element<Msg> {
@@ -280,17 +327,30 @@ impl Lookup {
             _ => "art: none",
         };
         let head = |w: &str, width: Length| label(w).size(11.0).dim().weight(600).width(width);
-        let mut pair_rows: Vec<Element<Msg>> = vec![
-            row(vec![
-                head("Your file", Length::FILL),
-                head("MusicBrainz track", Length::FILL),
-                head("Yours", Length::Fixed(44.0)),
-                head("Theirs", Length::Fixed(44.0)),
-                head("Fit", Length::Fixed(110.0)),
-            ])
-            .spacing(8.0)
-            .width(Length::FILL),
-        ];
+        // A card: its heading, then its rows, a line between.
+        let card = |heading: Element<Msg>, rows: Vec<Element<Msg>>| {
+            let mut all = vec![panel(heading).padding(Padding::hv(8.0, 14.0)).width(Length::FILL)];
+            for r in rows {
+                all.push(rule());
+                all.push(r);
+            }
+            panel(column(all).width(Length::FILL))
+                .color(t.card)
+                .edge(t.line, 1.0)
+                .radius(8.0)
+                .padding(1.0)
+                .width(Length::FILL)
+        };
+        let pair_head = row(vec![
+            head("Your file", Length::FILL),
+            head("MusicBrainz track", Length::FILL),
+            head("Yours", Length::Fixed(48.0)),
+            head("Theirs", Length::Fixed(48.0)),
+            head("Fit", Length::Fixed(140.0)),
+        ])
+        .spacing(10.0)
+        .width(Length::FILL);
+        let mut pair_rows: Vec<Element<Msg>> = Vec::new();
         for p in &self.pairs {
             let file = p.file.map(|i| &self.album.tracks[i]);
             let track = p.track.map(|i| &r.tracks[i]);
@@ -301,19 +361,28 @@ impl Lookup {
             let yours = file.map(|f| super::clock(f.seconds)).unwrap_or_default();
             let their_len =
                 track.and_then(|t| t.length_ms).map(|ms| super::clock(ms as f64 / 1000.0)).unwrap_or_default();
-            let fit = label(p.fit.clone()).size(11.0).width(Length::Fixed(110.0));
-            let fit = if matches!(p.tone, Tone::Clean | Tone::Note) { fit.dim() } else { fit.color(t.accent) };
+            let kind = match p.tone {
+                Tone::Clean => Chip::Good,
+                Tone::Note => Chip::Note,
+                Tone::Fixable => Chip::Warn,
+                Tone::Missing => Chip::Bad,
+            };
             pair_rows.push(
-                row(vec![
-                    label(name.clone()).size(12.0).elide().width(Length::FILL),
-                    label(theirs.clone()).size(12.0).elide().width(Length::FILL),
-                    label(yours.clone()).size(11.0).dim().width(Length::Fixed(44.0)),
-                    label(their_len.clone()).size(11.0).dim().width(Length::Fixed(44.0)),
-                    fit,
-                ])
-                .spacing(8.0)
-                .width(Length::FILL)
-                .name(format!("Pair: {name} with {theirs}, yours {yours}, theirs {their_len}, {}", p.fit)),
+                panel(
+                    row(vec![
+                        label(name.clone()).size(12.0).dim().elide().width(Length::FILL),
+                        label(theirs.clone()).size(13.0).elide().width(Length::FILL),
+                        label(yours.clone()).size(12.0).mono().dim().width(Length::Fixed(48.0)),
+                        label(their_len.clone()).size(12.0).mono().dim().width(Length::Fixed(48.0)),
+                        row(vec![chip(t, p.fit.clone(), kind)]).width(Length::Fixed(140.0)),
+                    ])
+                    .spacing(10.0)
+                    .align(Align::Center)
+                    .width(Length::FILL)
+                    .name(format!("Pair: {name} with {theirs}, yours {yours}, theirs {their_len}, {}", p.fit)),
+                )
+                .padding(Padding::hv(6.0, 14.0))
+                .width(Length::FILL),
             );
         }
         let first = if r.first_release_date.is_empty() { &r.date } else { &r.first_release_date };
@@ -322,61 +391,86 @@ impl Lookup {
         for (i, it) in self.items.iter().enumerate() {
             let on = self.ticks.get(i).copied().unwrap_or(false);
             let has = !it.changes.is_empty();
-            let mark = label(it.mark()).size(11.0).width(Length::Fixed(64.0));
+            let kind = match it.mark() {
+                "+ add" => Chip::Good,
+                "same" => Chip::Note,
+                _ => Chip::Warn,
+            };
             take_rows.push(
-                row(vec![
-                    // Kept to the left, the label beside its box (the space takes the rest).
+                panel(
                     row(vec![
-                        checkbox(on, it.label.clone())
-                            .on_press_if(has, Msg::Tick(i))
-                            .name(format!("Take {}: {} → {}", it.label, it.now, it.theirs)),
-                        space().width(Length::FILL),
+                        // Kept to the left, the label beside its box.
+                        row(vec![
+                            checkbox(on, it.label.clone())
+                                .on_press_if(has, Msg::Tick(i))
+                                .name(format!("Take {}: {} → {}", it.label, it.now, it.theirs)),
+                        ])
+                        .width(Length::Fixed(210.0)),
+                        label(it.now.clone()).size(12.0).dim().elide().width(Length::FILL),
+                        label(it.theirs.clone()).size(12.0).elide().width(Length::FILL),
+                        row(vec![chip(t, it.mark(), kind)]).width(Length::Fixed(86.0)),
                     ])
-                    .width(Length::Fixed(220.0)),
-                    label(it.now.clone()).size(12.0).dim().elide().width(Length::FILL),
-                    label(it.theirs.clone()).size(12.0).elide().width(Length::FILL),
-                    if has { mark.color(t.accent) } else { mark.dim() },
-                ])
-                .spacing(8.0)
-                .align(Align::Center)
+                    .spacing(10.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                )
+                .padding(Padding::hv(5.0, 14.0))
                 .width(Length::FILL),
             );
         }
+        take_rows.push(
+            panel(
+                column(vec![
+                    label("Year").size(12.0).weight(500),
+                    radio(self.first_release, format!("The album's first release: {}", or_unknown(first)))
+                        .on_press(Msg::FirstRelease(true))
+                        .name("Year of the first release"),
+                    radio(!self.first_release, format!("This pressing: {}", or_unknown(&r.date)))
+                        .on_press(Msg::FirstRelease(false))
+                        .name("Year of this pressing"),
+                ])
+                .spacing(4.0),
+            )
+            .padding(Padding::hv(10.0, 14.0))
+            .width(Length::FILL),
+        );
         let chosen = self.chosen();
         let adds = chosen.iter().filter(|c| c.kind() == vergence_marginal::change::Kind::Add).count();
         let same = self.items.iter().filter(|i| i.changes.is_empty()).count();
-        column(vec![
-            label(title).size(16.0).weight(700).elide().width(Length::FILL),
-            label(codes).size(11.0).dim().elide().width(Length::FILL),
-            label(art).size(11.0).dim(),
-            panel(scroll(column(pair_rows).spacing(4.0).width(Length::FILL)).width(Length::FILL).height(Length::FILL))
-                .color(t.card)
-                .radius(6.0)
-                .padding(Padding::all(8.0))
-                .width(Length::FILL)
-                .height(Length::Fixed(190.0)),
-            row(vec![
-                label("What to take from this release").size(13.0).weight(700).width(Length::FILL),
-                label(format!("+{adds} add  ~{} change  {same} same", chosen.len() - adds)).size(11.0).dim(),
-            ])
-            .align(Align::Center)
-            .width(Length::FILL),
-            row(vec![
-                label("Year").size(11.0).dim(),
-                radio(self.first_release, format!("The album's first release: {}", or_unknown(first)))
-                    .on_press(Msg::FirstRelease(true))
-                    .name("Year of the first release"),
-                radio(!self.first_release, format!("This pressing: {}", or_unknown(&r.date)))
-                    .on_press(Msg::FirstRelease(false))
-                    .name("Year of this pressing"),
-            ])
-            .spacing(12.0)
-            .align(Align::Center),
-            scroll(column(take_rows).spacing(4.0).width(Length::FILL)).width(Length::FILL).height(Length::FILL),
+        let take_head = row(vec![
+            label("What to take from this release").size(13.0).weight(600).width(Length::FILL),
+            label(format!("+{adds} add  ~{} change  {same} same", chosen.len() - adds)).size(11.0).mono().dim(),
         ])
-        .spacing(8.0)
+        .align(Align::Center)
+        .width(Length::FILL);
+        // One page: the tables at their full height, the whole of it scrolled.
+        scroll(
+            panel(
+                column(vec![
+                    column(vec![
+                        label(title).size(17.0).weight(600).elide().width(Length::FILL),
+                        row(vec![
+                            label(codes).size(11.0).dim().elide().width(Length::FILL),
+                            label(art).size(11.0).dim(),
+                        ])
+                        .spacing(12.0)
+                        .width(Length::FILL),
+                    ])
+                    .spacing(2.0)
+                    .width(Length::FILL),
+                    card(pair_head, pair_rows),
+                    card(take_head, take_rows),
+                ])
+                .spacing(14.0)
+                .width(Length::FILL),
+            )
+            .padding(Padding::hv(16.0, 18.0))
+            .radius(0.0)
+            .width(Length::FILL),
+        )
         .width(Length::FILL)
         .height(Length::FILL)
+        .name("The chosen release")
     }
 }
 
@@ -514,60 +608,91 @@ impl Program for Lookup {
             n => format!("Add {n} changes to Pending"),
         };
         let (status, tone) = &self.status;
-        let status = label(status.clone()).size(11.0).elide().width(Length::FILL).name(format!("Status: {status}"));
-        let status = if matches!(tone, Tone::Clean | Tone::Note) { status.dim() } else { status.color(t.accent) };
+        // At the header's right end, as short as its words.
+        let status = label(status.clone()).size(11.0).name(format!("Status: {status}"));
+        let status = match tone {
+            Tone::Clean | Tone::Note => status.dim(),
+            _ => status.color(t.accent),
+        };
+        let part = |e: Element<Msg>, v: f32| panel(e).padding(Padding::hv(v, 18.0)).radius(0.0).width(Length::FILL);
         panel(
             column(vec![
-                row(vec![
-                    label("Look up on MusicBrainz").size(18.0).weight(700),
-                    label(self.album_line.clone()).dim().elide().width(Length::FILL),
-                ])
-                .spacing(12.0)
-                .align(Align::Center)
-                .width(Length::FILL),
-                row(vec![
-                    field(self.query.clone(), Msg::Query).search().on_submit(Msg::Search).name("Search MusicBrainz"),
-                    button(label("Search").size(12.0))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(5.0, 14.0))
-                        .on_press_if(self.busy.is_none() && !self.query.trim().is_empty(), Msg::Search)
-                        .name("Search"),
-                ])
-                .spacing(8.0)
-                .align(Align::Center)
-                .width(Length::FILL),
-                label("From the tags: artist and album · or paste a MusicBrainz release link to go straight to it")
-                    .size(11.0)
-                    .dim(),
+                part(
+                    row(vec![
+                        label("Look up on MusicBrainz").size(15.0).weight(600),
+                        label(self.album_line.clone()).size(12.0).dim().elide().width(Length::FILL),
+                        status,
+                    ])
+                    .spacing(12.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                    12.0,
+                ),
                 rule(),
-                row(vec![self.left(t), self.right(t)]).spacing(18.0).height(Length::FILL),
+                part(
+                    column(vec![
+                        row(vec![
+                            field(self.query.clone(), Msg::Query)
+                                .search()
+                                .on_submit(Msg::Search)
+                                .name("Search MusicBrainz"),
+                            button(label("Search").size(12.0))
+                                .look(ButtonLook::Accent)
+                                .padding(Padding::hv(5.0, 14.0))
+                                .on_press_if(self.busy.is_none() && !self.query.trim().is_empty(), Msg::Search)
+                                .name("Search"),
+                        ])
+                        .spacing(8.0)
+                        .align(Align::Center)
+                        .width(Length::FILL),
+                        label("From the tags: artist and album · or paste a MusicBrainz release link to go straight to it")
+                            .size(11.0)
+                            .dim(),
+                    ])
+                    .spacing(6.0)
+                    .width(Length::FILL),
+                    10.0,
+                ),
                 rule(),
-                row(vec![
-                    status,
-                    label("Adds to Pending · nothing is written until Write").size(11.0).dim(),
-                    button(label("Cancel").size(12.0))
-                        .padding(Padding::hv(4.0, 14.0))
-                        .on_press(Msg::Cancel)
-                        .name("Cancel"),
-                    button(label(add.clone()).size(12.0))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(4.0, 14.0))
-                        .on_press_if(chosen > 0, Msg::Add)
-                        .name(add),
-                ])
-                .spacing(10.0)
-                .align(Align::Center)
-                .width(Length::FILL),
+                row(vec![self.left(t), divider(Axis::Side, "Releases width", Msg::Divide), self.right(t)])
+                    .width(Length::FILL)
+                    .height(Length::FILL),
+                rule(),
+                part(
+                    row(vec![
+                        label("Adds to Pending · nothing is written until Write").size(11.0).dim().width(Length::FILL),
+                        button(label("Cancel").size(12.0))
+                            .padding(Padding::hv(4.0, 14.0))
+                            .on_press(Msg::Cancel)
+                            .name("Cancel"),
+                        button(label(add.clone()).size(12.0))
+                            .look(ButtonLook::Accent)
+                            .padding(Padding::hv(4.0, 14.0))
+                            .on_press_if(chosen > 0, Msg::Add)
+                            .name(add),
+                    ])
+                    .spacing(8.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                    12.0,
+                ),
             ])
-            .spacing(10.0)
             .width(Length::FILL)
             .height(Length::FILL),
         )
         .color(t.page)
-        .padding(Padding { top: 14.0 + t.top, bottom: 10.0, left: 18.0, right: 18.0 })
+        .padding(Padding { top: t.top, bottom: 0.0, left: 0.0, right: 0.0 })
         .radius(0.0)
         .width(Length::FILL)
         .height(Length::FILL)
+    }
+
+    fn opening_size(&self) -> Option<(u32, u32)> {
+        Some((1180, 800))
+    }
+
+    fn resized(&mut self, width: f32, _height: f32) {
+        self.width = width;
     }
 
     fn update(&mut self, message: Msg, window: &mut Window) {
@@ -587,6 +712,7 @@ impl Program for Lookup {
                 self.first_release = on;
                 self.retake();
             }
+            Msg::Divide(e) => self.divide(e),
             Msg::Tick(i) => {
                 if let Some(t) = self.ticks.get_mut(i) {
                     *t = !*t;
@@ -620,7 +746,7 @@ impl Program for Lookup {
         vergence_ui::Style {
             kind: vergence_ui::WinKind::Dialog,
             modal: false,
-            min: (1000.0, 720.0),
+            min: (900.0, 560.0),
             max: (0.0, 0.0),
             alone: false,
             frosted: false,

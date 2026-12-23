@@ -30,9 +30,10 @@ use vergence_marginal::library;
 use vergence_marginal::online::{self, Web};
 use vergence_marginal::pending::describe_picture;
 use vergence_scene::Image;
+use vergence_widgets::divider::THICKNESS;
 use vergence_widgets::{
-    Align, ButtonLook, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, checkbox, choice,
-    column, label, panel, picture, radio, row, rule, scroll, space,
+    Align, Axis, ButtonLook, Chip, Divide, Element, Input, Length, Padding, Program, Pull, Pulled, Theme, Waker,
+    Window, button, checkbox, chip, choice, column, divider, label, panel, picture, radio, row, rule, scroll,
 };
 
 /// Which picture of the album is being chosen.
@@ -53,8 +54,16 @@ impl Slot {
 
 const SIDES: [Option<u32>; 4] = [None, Some(1500), Some(1200), Some(1000)];
 const QUALITIES: [Option<u8>; 3] = [None, Some(92), Some(85)];
-const THUMB: f32 = 120.0;
-const PREVIEW: f32 = 280.0;
+/// A picture to choose from: its card, and the picture's square in it.
+const CARD: f32 = 188.0;
+const THUMB: f32 = 166.0;
+/// The chosen picture's panel at the right edge, and how far it is pulled.
+const PANEL: f32 = 400.0;
+const PANEL_LIMITS: (f32, f32) = (320.0, 640.0);
+/// The pictures' least width beside it.
+const PICTURES_MIN: f32 = 440.0;
+/// The preview is decoded once, large enough for the widest panel.
+const PREVIEW: f32 = PANEL_LIMITS.1;
 
 /// Where a picture to choose from comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +154,7 @@ pub enum Msg {
     Embed(bool),
     OtherEditions(bool),
     TakeIds(bool),
+    Divide(Divide),
     Add,
     Cancel,
 }
@@ -191,9 +201,43 @@ pub struct ArtPicker {
     /// (the Avalonia Marginal's "Also take its MusicBrainz IDs").
     searched: Option<(String, Option<String>, String)>,
     take_ids: bool,
+    /// The window's width, the panel's as pulled, and a pull under way.
+    width: f32,
+    panel_w: f32,
+    pull: Pull,
+    /// The last preview's height for its width: its room while the next is made.
+    ratio: f32,
 }
 
 impl ArtPicker {
+    /// The panel's width as drawn: as pulled, or less in a narrow window.
+    fn panel_width(&self) -> f32 {
+        self.panel_w.min(self.panel_most()).max(PANEL_LIMITS.0)
+    }
+
+    fn panel_most(&self) -> f32 {
+        (self.width - PICTURES_MIN - THICKNESS).min(PANEL_LIMITS.1)
+    }
+
+    /// The divider pulled. The panel is after its line: pulled to the left, it grows.
+    fn divide(&mut self, e: Divide) {
+        let e = match e {
+            Divide::Press(at) => Divide::Press(-at),
+            Divide::Move(at) => Divide::Move(-at),
+            e => e,
+        };
+        let shown = self.panel_width();
+        match self.pull.apply(e, shown, PANEL_LIMITS.0, self.panel_most()) {
+            Pulled::Nothing => {}
+            Pulled::To(w) => self.panel_w = w,
+            Pulled::Done(w) => super::panes::save("art", w),
+            Pulled::Reset => {
+                self.panel_w = PANEL;
+                super::panes::save("art", PANEL);
+            }
+        }
+    }
+
     pub fn new(
         album: &Album,
         slot: Slot,
@@ -277,6 +321,10 @@ impl ArtPicker {
             ids_now,
             searched: None,
             take_ids: true,
+            width: 1180.0,
+            panel_w: super::panes::load("art", PANEL, PANEL_LIMITS),
+            pull: Pull::default(),
+            ratio: 1.0,
         };
         p.selected = p.default_pick();
         p
@@ -291,13 +339,19 @@ impl ArtPicker {
         })
     }
 
-    /// The candidates shown: the album's own always, the archive's for the
-    /// slot being chosen (and other editions' when asked for).
+    /// The candidates shown: those for the slot being chosen (and other
+    /// editions' when asked for). A picture of the person's own choosing is
+    /// for either.
     fn visible(&self) -> Vec<usize> {
         (0..self.candidates.len())
             .filter(|&i| {
                 let c = &self.candidates[i];
-                c.slot.is_none_or(|s| s == self.slot) && (self.other_editions || c.place != "other edition")
+                let own = match c.place {
+                    "in the folder" => c.name == self.slot.file(),
+                    "in the files" => self.slot == Slot::Front,
+                    _ => true,
+                };
+                own && c.slot.is_none_or(|s| s == self.slot) && (self.other_editions || c.place != "other edition")
             })
             .collect()
     }
@@ -415,7 +469,7 @@ impl ArtPicker {
         let on = self.selected == Some(i);
         let pic: Element<Msg> = match (&c.thumb, &c.problem) {
             (Some(img), _) => {
-                let s = (THUMB / img.width.max(img.height).max(1) as f32).min(1.0);
+                let s = THUMB / img.width.max(img.height).max(1) as f32;
                 picture(img.clone())
                     .width(Length::Fixed(img.width as f32 * s))
                     .height(Length::Fixed(img.height as f32 * s))
@@ -426,106 +480,107 @@ impl ArtPicker {
         let size = c.bytes.as_deref().map(|b| describe_picture(b)).unwrap_or_default();
         let words =
             format!("{}, {}{}", c.name, c.place, if size.is_empty() { String::new() } else { format!(", {size}") });
+        let yours = matches!(c.place, "in the folder" | "in the files" | "this pressing");
         button(
             column(vec![
                 panel(pic)
-                    .color(t.card)
-                    .width(Length::Fixed(THUMB + 8.0))
-                    .height(Length::Fixed(THUMB + 8.0))
-                    .padding(4.0),
-                label(c.name.clone()).size(11.0).elide().width(Length::Fixed(THUMB + 8.0)),
-                label(c.place).size(10.0).dim(),
+                    .color(t.page)
+                    .align(Align::Center)
+                    .radius(3.0)
+                    .width(Length::Fixed(THUMB))
+                    .height(Length::Fixed(THUMB)),
+                label(c.name.clone()).size(12.0).weight(500).elide().width(Length::Fixed(THUMB)),
+                label(size).size(11.0).dim().elide().width(Length::Fixed(THUMB)),
+                row(vec![chip(t, c.place, if yours { Chip::Good } else { Chip::Note })]),
             ])
-            .spacing(2.0)
-            .align(Align::Center),
+            .spacing(5.0),
         )
-        .look(if on { ButtonLook::Chosen } else { ButtonLook::Plain })
-        .padding(6.0)
+        // Chosen by its edge: the words and the picture keep their colors.
+        .look(ButtonLook::Custom {
+            fill: Some(t.card),
+            edge: Some(if on { (t.accent, 2.0) } else { (t.line, 1.0) }),
+            radius: 8.0,
+        })
+        .padding((CARD - THUMB) / 2.0)
+        .width(Length::Fixed(CARD))
         .on_press(Msg::Pick(i))
         .name(words)
     }
 
+    /// The pictures to choose from: as many to a row as fit.
     fn left(&self) -> Element<Msg> {
-        let mut rows: Vec<Element<Msg>> = Vec::new();
-        for chunk in self.visible().chunks(3) {
-            rows.push(row(chunk.iter().map(|&i| self.tile(i, &self.candidates[i])).collect()).spacing(6.0));
-        }
-        if self.visible().is_empty() {
-            rows.push(label("No pictures yet for this. Choose one from a file.").dim().wrap().width(Length::FILL));
-        }
-        column(vec![
+        let shown = self.visible();
+        let mut top = vec![
             row(vec![
-                label("Pictures").weight(600).width(Length::FILL),
-                button(label("From a file…").size(12.0))
-                    .padding(Padding::hv(3.0, 10.0))
-                    .on_press(Msg::FromFile)
-                    .name("Choose a picture from a file"),
+                label(format!("Pictures · {}", shown.len())).size(11.0).dim().weight(600).width(Length::FILL),
+                label("yours first, then other editions").size(11.0).dim(),
             ])
-            .align(Align::Center)
             .width(Length::FILL),
-            label("What the album has, any file you choose, then the Cover Art Archive's.")
-                .size(11.0)
-                .dim()
-                .wrap()
-                .width(Length::FILL),
-            row(vec![
+        ];
+        if !self.status.is_empty() {
+            top.push(
                 label(self.status.clone())
                     .size(11.0)
                     .wrap()
                     .width(Length::FILL)
                     .name(format!("Archive: {}", self.status)),
-                checkbox(self.other_editions, "Other editions too")
-                    .on_press(Msg::OtherEditions(!self.other_editions))
-                    .name("Other editions too"),
-            ])
-            .spacing(8.0)
-            .align(Align::Center)
-            .width(Length::FILL),
-            match &self.searched {
-                Some((_, _, words)) => row(vec![
-                    checkbox(self.take_ids, format!("Also take its MusicBrainz IDs ({words})"))
-                        .on_press(Msg::TakeIds(!self.take_ids))
-                        .name(format!("Also take its MusicBrainz IDs ({words})")),
-                ])
+            );
+        }
+        let list = if shown.is_empty() {
+            label("No pictures yet for this. Choose one from a file.").dim().wrap().width(Length::FILL)
+        } else {
+            row(shown.iter().map(|&i| self.tile(i, &self.candidates[i])).collect())
+                .spacing(12.0)
+                .wrap()
+                .width(Length::FILL)
+        };
+        column(vec![
+            panel(column(top).spacing(6.0).width(Length::FILL))
+                .padding(Padding { top: 14.0, bottom: 10.0, left: 18.0, right: 18.0 })
                 .width(Length::FILL),
-                None => row(Vec::new()),
-            },
-            scroll(column(rows).spacing(6.0).width(Length::FILL)).height(Length::FILL).name("Pictures to choose from"),
+            scroll(
+                panel(list)
+                    .padding(Padding { top: 0.0, bottom: 14.0, left: 18.0, right: 18.0 })
+                    .radius(0.0)
+                    .width(Length::FILL),
+            )
+            .width(Length::FILL)
+            .height(Length::FILL)
+            .name("Pictures to choose from"),
         ])
-        .spacing(8.0)
-        .width(Length::Fixed(3.0 * (THUMB + 26.0) + 12.0))
+        .width(Length::FILL)
         .height(Length::FILL)
     }
 
     fn right(&self) -> Element<Msg> {
         let t = &self.theme;
         let mut col: Vec<Element<Msg>> = Vec::new();
-        // The picture as it will be saved.
-        let preview: Element<Msg> = match &self.made {
-            Some((_, Some(img))) => {
-                let s = (PREVIEW / img.width.max(img.height).max(1) as f32).min(1.0);
+        col.push(label("Selected").size(11.0).dim().weight(600));
+        // The picture as it will be saved, as wide as the panel holds.
+        let width = self.panel_width() - 36.0;
+        let preview = match &self.made {
+            Some((_, Some(img))) => panel(
                 picture(img.clone())
-                    .width(Length::Fixed(img.width as f32 * s))
-                    .height(Length::Fixed(img.height as f32 * s))
-                    .name("The picture as it will be saved")
-            }
-            _ => label(match (&self.problem, self.making, self.selected) {
-                (Some(p), _, _) => p.clone(),
-                (None, true, _) => "making it…".into(),
-                (None, false, None) => "Choose a picture on the left.".into(),
-                (None, false, Some(_)) => String::new(),
-            })
-            .dim()
-            .wrap()
-            .width(Length::Fixed(PREVIEW - 20.0)),
+                    .width(Length::Fixed(width - 2.0))
+                    .height(Length::Fixed((width - 2.0) * img.height as f32 / img.width.max(1) as f32))
+                    .name("The picture as it will be saved"),
+            )
+            .padding(1.0),
+            _ => panel(
+                label(match (&self.problem, self.making, self.selected) {
+                    (Some(p), _, _) => p.clone(),
+                    (None, true, _) => "making it…".into(),
+                    (None, false, None) => "Choose a picture on the left.".into(),
+                    (None, false, Some(_)) => String::new(),
+                })
+                .dim()
+                .wrap(),
+            )
+            .align(Align::Center)
+            .padding(10.0)
+            .height(Length::Fixed(width * self.ratio)),
         };
-        col.push(
-            panel(column(vec![preview]).align(Align::Center).width(Length::FILL))
-                .color(t.card)
-                .padding(10.0)
-                .width(Length::Fixed(PREVIEW + 20.0))
-                .height(Length::Fixed(PREVIEW + 20.0)),
-        );
+        col.push(preview.color(t.card).edge(t.line, 1.0).radius(4.0).width(Length::Fixed(width)));
         if let Some((m, _)) = &self.made {
             let square = nearly_square(m.width, m.height);
             let shape = if square {
@@ -612,7 +667,22 @@ impl ArtPicker {
                     .name("What will be added to Pending"),
             );
         }
-        scroll(column(col).spacing(8.0).width(Length::FILL)).width(Length::Fixed(PREVIEW + 40.0)).height(Length::FILL)
+        panel(
+            // The margins are inside the scroll, so its bar runs clear of the picture.
+            scroll(
+                panel(column(col).spacing(10.0).width(Length::Fixed(width)))
+                    .padding(Padding { top: 14.0, bottom: 14.0, left: 18.0, right: 0.0 })
+                    .radius(0.0)
+                    .width(Length::FILL),
+            )
+            .width(Length::FILL)
+            .height(Length::FILL)
+            .name("The chosen picture"),
+        )
+        .color(t.sidebar)
+        .radius(0.0)
+        .width(Length::Fixed(self.panel_width()))
+        .height(Length::FILL)
     }
 }
 
@@ -934,7 +1004,10 @@ impl Program for ArtPicker {
                 Mail::Made { generation, made } if generation == self.generation => {
                     self.making = false;
                     match made {
-                        Ok(m) => self.made = Some(m),
+                        Ok(m) => {
+                            self.ratio = m.0.height as f32 / m.0.width.max(1) as f32;
+                            self.made = Some(m);
+                        }
                         Err(e) => self.problem = Some(format!("It could not be made: {e}")),
                     }
                 }
@@ -983,54 +1056,94 @@ impl Program for ArtPicker {
             1 => "Add 1 change to Pending".to_string(),
             n => format!("Add {n} changes to Pending"),
         };
+        // What the album has now, beside each slot.
+        let has = |i: usize| match self.now[i].as_deref() {
+            Some(b) => {
+                let words = describe_picture(b);
+                format!("have {}", words.split(' ').next().unwrap_or_default())
+            }
+            None => "none yet".to_string(),
+        };
+        let part = |e: Element<Msg>, v: f32| panel(e).padding(Padding::hv(v, 18.0)).radius(0.0).width(Length::FILL);
+        let mut footer: Vec<Element<Msg>> = Vec::new();
+        if let Some((_, _, words)) = &self.searched {
+            footer.push(
+                checkbox(self.take_ids, format!("Also take its MusicBrainz IDs ({words})"))
+                    .on_press(Msg::TakeIds(!self.take_ids))
+                    .name(format!("Also take its MusicBrainz IDs ({words})")),
+            );
+        }
+        footer.extend([
+            label("Nothing is written until Write; the old picture is kept in the backup.")
+                .size(11.0)
+                .dim()
+                .wrap()
+                .width(Length::FILL),
+            button(label("Cancel").size(12.0)).padding(Padding::hv(4.0, 14.0)).on_press(Msg::Cancel).name("Cancel"),
+            button(label(add_words.clone()).size(12.0))
+                .look(ButtonLook::Accent)
+                .padding(Padding::hv(4.0, 14.0))
+                .on_press_if(!changes.is_empty(), Msg::Add)
+                .name(add_words),
+        ]);
         panel(
             column(vec![
-                row(vec![
-                    label("Find art").size(18.0).weight(700),
-                    label(self.album_line.clone()).dim().elide().width(Length::FILL),
-                    radio(self.slot == Slot::Front, "Front (cover.jpg)")
-                        .on_press(Msg::Slot(Slot::Front))
-                        .name("Front cover"),
-                    radio(self.slot == Slot::Back, "Back (back.jpg)")
-                        .on_press(Msg::Slot(Slot::Back))
-                        .name("Back cover"),
-                ])
-                .spacing(12.0)
-                .align(Align::Center)
-                .width(Length::FILL),
+                part(
+                    row(vec![
+                        label("Find art").size(15.0).weight(600),
+                        label(self.album_line.clone()).size(12.0).dim().elide().width(Length::FILL),
+                    ])
+                    .spacing(12.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                    12.0,
+                ),
                 rule(),
-                row(vec![self.left(), self.right()]).spacing(18.0).height(Length::FILL),
+                part(
+                    row(vec![
+                        radio(self.slot == Slot::Front, format!("Front · {}", has(0)))
+                            .on_press(Msg::Slot(Slot::Front))
+                            .name("Front cover"),
+                        radio(self.slot == Slot::Back, format!("Back · {}", has(1)))
+                            .on_press(Msg::Slot(Slot::Back))
+                            .name("Back cover"),
+                        label("").width(Length::FILL),
+                        checkbox(self.other_editions, "Other editions too")
+                            .on_press(Msg::OtherEditions(!self.other_editions))
+                            .name("Other editions too"),
+                        button(label("From a file…").size(12.0))
+                            .padding(Padding::hv(4.0, 12.0))
+                            .on_press(Msg::FromFile)
+                            .name("Choose a picture from a file"),
+                    ])
+                    .spacing(16.0)
+                    .align(Align::Center)
+                    .width(Length::FILL),
+                    10.0,
+                ),
                 rule(),
-                row(vec![
-                    label("Nothing is written until Write; the old picture is kept in the backup.")
-                        .size(11.0)
-                        .dim()
-                        .wrap()
-                        .width(Length::FILL),
-                    button(label("Cancel").size(12.0))
-                        .padding(Padding::hv(4.0, 14.0))
-                        .on_press(Msg::Cancel)
-                        .name("Cancel"),
-                    button(label(add_words.clone()).size(12.0))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(4.0, 14.0))
-                        .on_press_if(!changes.is_empty(), Msg::Add)
-                        .name(add_words),
-                ])
-                .spacing(8.0)
-                .align(Align::Center)
-                .width(Length::FILL),
-                space().height(Length::Fixed(0.0)),
+                row(vec![self.left(), divider(Axis::Side, "Panel width", Msg::Divide), self.right()])
+                    .width(Length::FILL)
+                    .height(Length::FILL),
+                rule(),
+                part(row(footer).spacing(10.0).align(Align::Center).width(Length::FILL), 12.0),
             ])
-            .spacing(10.0)
             .width(Length::FILL)
             .height(Length::FILL),
         )
         .color(t.page)
-        .padding(Padding { top: 14.0 + t.top, bottom: 8.0, left: 18.0, right: 18.0 })
+        .padding(Padding { top: t.top, bottom: 0.0, left: 0.0, right: 0.0 })
         .radius(0.0)
         .width(Length::FILL)
         .height(Length::FILL)
+    }
+
+    fn opening_size(&self) -> Option<(u32, u32)> {
+        Some((1180, 820))
+    }
+
+    fn resized(&mut self, width: f32, _height: f32) {
+        self.width = width;
     }
 
     fn update(&mut self, message: Msg, window: &mut Window) {
@@ -1074,6 +1187,7 @@ impl Program for ArtPicker {
             Msg::Embed(on) => self.embed = on,
             Msg::OtherEditions(on) => self.other_editions = on,
             Msg::TakeIds(on) => self.take_ids = on,
+            Msg::Divide(e) => self.divide(e),
             Msg::Add => {
                 let changes = self.changes();
                 if !changes.is_empty() {
@@ -1101,7 +1215,7 @@ impl Program for ArtPicker {
         vergence_ui::Style {
             kind: vergence_ui::WinKind::Dialog,
             modal: false,
-            min: (880.0, 720.0),
+            min: (900.0, 580.0),
             max: (0.0, 0.0),
             alone: false,
             frosted: false,

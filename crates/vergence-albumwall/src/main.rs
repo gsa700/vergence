@@ -822,6 +822,7 @@ impl AlbumWall {
                 self.open_view(albums, t),
                 self.fades.clone(),
                 foot,
+                self.size.0,
             )
             .height(Length::FILL),
             wallview::bar(status, &self.query, counts, names, self.libraries.current, &g),
@@ -1637,9 +1638,9 @@ impl AlbumWall {
     }
 
     /// The wall's width for its tiles, as the grid will have it (the
-    /// window less the wall's margins and the scroll bar's gutter).
+    /// window less the wall's margins; the scroll bar is drawn over the right one).
     fn wall_width(&self) -> f32 {
-        (self.size.0 - 2.0 * wall::PAD_SIDE - 10.0).max(1.0)
+        (self.size.0 - 2.0 * wall::PAD_SIDE).max(1.0)
     }
 
     /// The open (or folding) album as the wall shows it this frame.
@@ -2083,20 +2084,30 @@ impl AlbumWall {
         self.press(a);
     }
 
-    /// The open album `a`'s panel centered in the wall (`panel_target`); with
-    /// `if_away`, only if it is out of sight now.
-    fn bring_back(&mut self, a: usize, if_away: bool) {
-        let Some((albums, order)) = self.wall_albums() else { return };
-        let Some(at) = order.iter().position(|&x| x == a) else { return };
+    /// Where the wall scrolls to center the open album `a`'s panel
+    /// (`panel_target`), and whether any of the album is in sight now.
+    fn panel_place(&self, a: usize) -> (f32, bool) {
+        let gone = (self.wall_offset, false);
+        let Some((albums, order)) = self.wall_albums() else { return gone };
+        let Some(at) = order.iter().position(|&x| x == a) else { return gone };
         let (_, tile_h) = self.grid();
         let top = self.row_top(at, &order, &albums);
         let full = albums.get(a).map_or(0.0, |al| self.panel_height(a, al, self.text.get()));
-        let view = self.view_height();
-        if if_away && top + tile_h + full > self.wall_offset && top < self.wall_offset + view {
+        let seen = top + tile_h + full > self.wall_offset && top < self.wall_offset + self.view_height();
+        let down = self.opened.as_ref().is_some_and(|o| o.index == a && o.down);
+        (self.panel_target(top, tile_h, full, down), seen)
+    }
+
+    /// The open album `a`'s panel centered in the wall; with `if_away`, only
+    /// if it is out of sight now.
+    fn bring_back(&mut self, a: usize, if_away: bool) {
+        if !self.wall_albums().is_some_and(|(_, order)| order.contains(&a)) {
             return;
         }
-        let down = self.opened.as_ref().is_some_and(|o| o.index == a && o.down);
-        let target = self.panel_target(top, tile_h, full, down);
+        let (target, seen) = self.panel_place(a);
+        if if_away && seen {
+            return;
+        }
         self.glide = Some((self.wall_offset, target, vergence_widgets::motion::Tween::new(UNFOLD_MS, self.reduced())));
     }
 
@@ -2813,7 +2824,15 @@ impl Program for AlbumWall {
     }
 
     fn resized(&mut self, width: f32, height: f32) {
+        let changed = self.size != (width, height);
+        // An open album in view stays in the middle: the rows are cut anew at
+        // another width, and its panel would be left wherever they put it. Set,
+        // not eased, or it would trail the edge being dragged.
+        let open = self.opened.as_ref().map(|o| o.index).filter(|&i| changed && self.panel_place(i).1);
         self.size = (width, height);
+        if let Some(i) = open {
+            self.jump = Some(self.panel_place(i).0);
+        }
     }
 
     fn scrolled(&mut self, name: &str, offset: f32) {

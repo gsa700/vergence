@@ -235,7 +235,7 @@ pub fn bar(s: &Shown, p: &Palette, covers: Option<&Arc<Covers>>, scale: f32) -> 
         parts.push(crate::meters::strip(s.readout.clone(), ink, METERS, HEIGHT - 20.0));
     }
     boxed(row(parts).spacing(18.0).align(Align::Center).width(Length::FILL).height(Length::FILL))
-        .padding(Padding::hv(12.0, 18.0))
+        .padding(Padding::hv(12.0, vergence_albumwall::wall::PAD_SIDE))
         .color(color(p.light))
         .radius(0.0)
         .width(Length::FILL)

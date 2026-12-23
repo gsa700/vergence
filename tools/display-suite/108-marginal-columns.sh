@@ -111,7 +111,7 @@ PY
     tree > "$OUT/tree-pulled.txt"
     check "$(yes_if "[ $((side1 - side0)) = 80 ]")" "the library's line follows the pointer (${side0} -> ${side1})"
     check "$(yes_if "[ $((art1 - art0)) = -60 ]")" "the art column's line too (${art0} -> ${art1})"
-    check "$(yes_if "grep -qx 'side_width=340' '$kept' && grep -qx 'art_width=360' '$kept'")" "both widths kept as the pulling ended"
+    check "$(yes_if "grep -qx 'side_width=350' '$kept' && grep -qx 'art_width=400' '$kept'")" "both widths kept as the pulling ended"
     check "$(yes_if "! grep -q 'label \"Tags\"' '$OUT/tree-pulled.txt' && grep -q 'Track 1: Morning' '$OUT/tree-pulled.txt'")" "a narrow page: the table leaves out Tags, Art and Lyrics, the titles kept"
     picture "Sung Lines — Marginal" pulled >/dev/null
 

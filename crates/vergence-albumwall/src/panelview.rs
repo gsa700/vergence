@@ -107,11 +107,12 @@ fn ground(item: usize, p: &Palette, down: bool) -> Element<Msg> {
         let solid = h * 0.72;
         let fade = h - solid;
         let steps = 24;
-        if down {
-            scene.fill_rounded(Rect::new(r.x, top + fade, r.w, solid.min(h)), 6.0, color(c));
-        } else {
-            scene.fill_rounded(Rect::new(r.x, top, r.w, solid.min(h)), 6.0, color(c));
-        }
+        // Rounded at the outer end alone: rounded where the fade starts too,
+        // it left a notch at each side. Drawn longer and cut there.
+        let (y, long) = if down { (top + fade, top + fade - 12.0) } else { (top, top) };
+        scene.push_clip(Rect::new(r.x, y, r.w, solid), 0.0);
+        scene.fill_rounded(Rect::new(r.x, long, r.w, solid + 12.0), 6.0, color(c));
+        scene.pop_clip();
         for k in 0..steps {
             let f = (k as f32 + 0.5) / steps as f32;
             let (a, y) = if down {
