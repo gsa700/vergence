@@ -18,7 +18,9 @@
 # table and each app's version. Each run is filmed by Vergence's own recorder,
 # with what is being tried and how it went in a strip under the picture, and
 # all.mp4 is every film in turn (needs GStreamer's tools; without them, or
-# with COMPAT_FILM=no, there are only the pictures). Exits 1 if anything failed.
+# with COMPAT_FILM=no, there are only the pictures). Two runs at once: give
+# each a COMPAT_SLOT=name, its session's folder and its report's.
+# Exits 1 if anything failed.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 LAB=$HOME/.cache/vergence-lab/compat
@@ -104,11 +106,11 @@ if [ -z "${TARGET:-}" ]; then
     (cd "$ROOT" && CARGO_TARGET_DIR=target-check cargo build -q --release --workspace) || exit 1
 fi
 export ROOT TARGET
-RUN=$LAB/$(date +%Y%m%d-%H%M%S)
+RUN=$LAB/$(date +%Y%m%d-%H%M%S)${COMPAT_SLOT:+-$COMPAT_SLOT}
 OUT=$RUN
 mkdir -p "$RUN"
 : >"$RUN/cells"
-export VERGENCE_HEADLESS_DIR="$HOME/.cache/vergence-headless-compat"
+export VERGENCE_HEADLESS_DIR="$HOME/.cache/vergence-headless-compat${COMPAT_SLOT:+-$COMPAT_SLOT}"
 PATTERN=$TARGET/examples/testpattern
 . "$ROOT/tools/display-suite/lib.sh"
 trap '"$ROOT/tools/vergence-headless" stop >/dev/null 2>&1' EXIT
@@ -207,7 +209,8 @@ session() { # session <road>
 # What Edit holds, for what crossed the clipboard. Edit is ours, so its text
 # can be read; the other app's cannot.
 edit_index() { vctl windows | grep '"vergence-edit"' | head -1 | cut -d' ' -f1; }
-edit_has() { vctl tree "$(edit_index)" | grep -qF "$1"; }
+# Any case: a word processor makes the first letter a capital.
+edit_has() { vctl tree "$(edit_index)" | grep -qiF "$1"; }
 
 typing() {
     how=$(field "$app" 6)
@@ -228,7 +231,8 @@ typing() {
         return
         ;;
     esac
-    vctl type "from the app" >/dev/null; sleep 0.6
+    # No doubled letter: typed this fast, one is taken for a held key.
+    vctl type "from the other" >/dev/null; sleep 0.6
     pic typed
     step "copying it into Vergence Edit"
     vctl key ctrl+a >/dev/null; sleep 0.3
@@ -238,7 +242,7 @@ typing() {
     sleep 1
     vctl focus "$(edit_index)" >/dev/null; sleep 0.4
     vctl key ctrl+v >/dev/null; sleep 1
-    verdict "$(yes_if "edit_has 'from the app'")" copy "typed, and copied out to Edit"
+    verdict "$(yes_if "edit_has 'from the other'")" copy "typed, and copied out to Edit"
     step "and Edit's words back into it"
     # And back: Edit's words over the app's, then out again.
     vctl key ctrl+a >/dev/null; sleep 0.2
@@ -264,7 +268,15 @@ typing() {
     vctl focus "$(main_index)" >/dev/null; sleep 0.4
 }
 
-one() { steps "$@"; film_stop; }
+gone() { [ "$(count)" -eq 0 ] && said FAIL gone "its window went away ($(tail -1 "$RUN/$app-$road.log" | cut -c1-120))"; }
+# Whatever of the app is still running is stopped, its whole process group:
+# one left behind takes the next run's start for its own (LibreOffice).
+one() {
+    steps "$@"
+    film_stop
+    p=$(cat "$RUN/$app-$1.pid" 2>/dev/null) && [ -n "$p" ] && kill -- "-$p" 2>/dev/null
+    rm -f "$RUN/$app-$1.pid"
+}
 steps() { # steps <road> <command>
     road=$1
     cmd=$2
@@ -275,7 +287,7 @@ steps() { # steps <road> <command>
     env=
     case $road in wayland) env="env -u DISPLAY" ;; x11) env="env -u WAYLAND_DISPLAY" ;; esac
     rm -f "$RUN/$app-$road.ended"
-    vctl spawn "$env $LAB/bin/in-root $cmd >$RUN/$app-$road.log 2>&1; echo \$? >$RUN/$app-$road.ended" >/dev/null
+    vctl spawn "setsid sh -c 'echo \$\$ >$RUN/$app-$road.pid; $env $LAB/bin/in-root $cmd >$RUN/$app-$road.log 2>&1; echo \$? >$RUN/$app-$road.ended'" >/dev/null
     if [ "$road" = off ]; then
         i=0; while [ ! -e "$RUN/$app-off.ended" ] && [ "$(count)" -eq 0 ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
         if [ "$(count)" -gt 0 ]; then said FAIL off "a window opened with both roads off"
@@ -285,12 +297,33 @@ steps() { # steps <road> <command>
         verdict "$(yes_if "[ -n \"\$(vctl screen)\" ]")" server "Vergence carries on"
         return
     fi
-    i=0; while [ "$(count)" -eq 0 ] && [ ! -e "$RUN/$app-$road.ended" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+    i=0; while [ "$(count)" -eq 0 ] && [ ! -e "$RUN/$app-$road.ended" ] && [ $i -lt 900 ]; do sleep 0.1; i=$((i + 1)); done
     if [ "$(count)" -eq 0 ]; then
         said FAIL opens "no window ($(tail -1 "$RUN/$app-$road.log" | cut -c1-120))"
         return
     fi
     sleep 4
+    # A welcome over the app, or before it: closed, so the app itself is tried.
+    ways=$(field "$app" 9)
+    case " $ways " in *" welcome "*)
+        step "closing its welcome"
+        pic welcome
+        w=$(vctl windows | grep -E "^[0-9]+ $road .*(kind=Dialog|[Ww]elcome)" | head -1 | cut -d' ' -f1)
+        vctl focus "${w:-$(main_index)}" >/dev/null; sleep 0.4
+        vctl key alt+F4 >/dev/null
+        sleep 4
+        i=0; while [ "$(count)" -eq 0 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+        gone && return ;;
+    esac
+    case " $ways " in *" keys:"*)
+        keys=${ways##*keys:}
+        step "answering its question"
+        pic welcome
+        vctl focus "$(main_index)" >/dev/null; sleep 0.4
+        for k in $(echo "${keys%% *}" | tr , ' '); do vctl key "$k" >/dev/null; sleep 0.4; done
+        sleep 12
+        gone && return ;;
+    esac
     main_line >"$RUN/$app-$road-window.txt"
     verdict "$(yes_if "main_line | grep -qE '^[0-9]+ $road '")" opens "a window on $road after $((i / 10)).$((i % 10)) s" "its window is not on $road"
     pic open
@@ -303,11 +336,16 @@ steps() { # steps <road> <command>
     # On a screen with room for it, a new window stands clear of the corner.
     [ "$1" -eq 0 ] && [ "$top" -eq 0 ] && said NOTE place "opened in the screen's top left corner"
 
+    opened=
+    [ "$3" -ge 1900 ] && opened=max
     # Wider and shorter by the corner, just outside the window.
     step "pulling the corner"
     vctl focus "$(main_index)" >/dev/null; sleep 0.4
     was="$3x$4"
-    cx=$(($1 + $3 + 2)) cy=$(($2 + $4 + 2))
+    # An app whose own see-through edge is part of its window is pulled inside it.
+    off=2
+    case " $ways " in *" edge:"*) off=${ways##*edge:}; off=${off%% *} ;; esac
+    cx=$(($1 + $3 + off)) cy=$(($2 + $4 + off))
     if [ $((cx + 60)) -lt 1920 ] && [ $((cy - 40)) -gt 0 ]; then
         vctl pointer $cx $cy >/dev/null; sleep 0.3
         vctl press left >/dev/null
@@ -332,7 +370,18 @@ steps() { # steps <road> <command>
     set -- $(main_geo)
     big="$1,$2 $3x$4"
     pic max
-    if [ "$3" -ge 1900 ]; then
+    if [ "$opened" = max ]; then
+        # The dock's band is the screen's last 50 points.
+        verdict "$(yes_if "[ $(($2 + $4)) -le 1030 ]")" restore "opened maximized, put back to $big" "opened maximized, put back to $big: behind the dock"
+        if [ "$titled" = true ]; then gy=$(($2 - bar / 2)); else gy=$(($2 + 20)); fi
+        grab=$(field "$app" 7)
+        case $grab in mid) grab=$(($3 / 2)) ;; -*) grab=$(($3 + grab)) ;; esac
+        step "and again, to maximize it"
+        click $(($1 + grab)) $gy; sleep 0.08; click $(($1 + grab)) $gy
+        sleep 1.5
+        set -- $(main_geo)
+        verdict "$(yes_if "[ '$was' = '$1,$2 $3x$4' ]")" maximize "to $was again" "was $was, came back $1,$2 $3x$4"
+    elif [ "$3" -ge 1900 ]; then
         said PASS maximize "to $big"
         if [ "$titled" = true ]; then gy=$(($2 - bar / 2)); else gy=$(($2 + 20)); fi
         grab=$(field "$app" 7)
@@ -347,6 +396,7 @@ steps() { # steps <road> <command>
     fi
 
     typing
+    gone && return
 
     # Its menu, for the eye: against the thing it opened from.
     menu=$(field "$app" 8)
@@ -358,6 +408,7 @@ steps() { # steps <road> <command>
         vctl key Escape >/dev/null; sleep 0.5
     fi
 
+    gone && return
     step "the screen at 125%, and back"
     # At 125%, for the eye: sharp, and the right size.
     set -- $(main_geo)
@@ -443,7 +494,7 @@ for name, kind, version in apps:
         out.append("</table>")
         if os.path.exists("%s/%s-%s.mp4" % (run, name, road)):
             out.append("<p><a href=%s-%s.mp4>film</a>" % (name, road))
-        for what in ("open", "max", "menu", "typed", "scaled", "close"):
+        for what in ("welcome", "open", "max", "menu", "typed", "scaled", "close"):
             f = "%s-%s-%s.png" % (name, road, what)
             if os.path.exists(run + "/" + f):
                 out.append("<figure><a href=%s><img src=%s></a><figcaption>%s</figcaption></figure>" % (f, f, what))

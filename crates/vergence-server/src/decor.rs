@@ -70,6 +70,7 @@ smithay::backend::renderer::element::render_elements! {
     /// A native window's GPU picture (native.rs).
     Texture = smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
     Shaded = crate::backdrop::Shaded,
+    Shade = crate::backdrop::Shade,
     Backdrop = crate::backdrop::Backdrop,
     /// A window's picture (thumbs.rs): the dock's picker, Alt+Tab, the overview.
     Thumb = crate::thumbs::ThumbElement,
@@ -1063,6 +1064,56 @@ impl Server {
         vergence_bar::decoration_layout(&self.button_layout_text())
     }
 
+    /// The shade over a window that draws its own frame, its margin or corners
+    /// see-through (dialogs.rs): by its picture's shape. None for any other, and
+    /// for one made of several surfaces, which would be shaded twice where they
+    /// overlap: those take a rectangle.
+    fn shade_by_shape(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        w: &Win,
+        out: Rectangle<i32, Logical>,
+        scale: f64,
+        dark: f32,
+    ) -> Option<crate::backdrop::Shade> {
+        if self.frame_of(w).is_some() || self.has_title(w) || (self.border_of(w).is_some() && self.outlined(w)) {
+            return None;
+        }
+        use smithay::wayland::seat::WaylandFocus;
+        let program = self.shade_program(renderer)?;
+        let at = (self.space.element_location(w)? - w.geometry().loc - out.loc).to_f64().to_physical(scale);
+        let surface = w.wl_surface()?.into_owned();
+        let mut parts: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            smithay::backend::renderer::element::surface::render_elements_from_surface_tree(
+                renderer,
+                &surface,
+                at.to_i32_round::<i32>(),
+                scale,
+                dark,
+                Kind::Unspecified,
+            );
+        let part = parts.pop().filter(|_| parts.is_empty())?;
+        Some(crate::backdrop::Shade::new(part, program))
+    }
+
+    /// The shade's program, compiled on first use.
+    fn shade_program(
+        &mut self,
+        renderer: &mut GlesRenderer,
+    ) -> Option<smithay::backend::renderer::gles::GlesTexProgram> {
+        let now = crate::backdrop::ctx(renderer);
+        if self.shade.as_ref().is_some_and(|(c, _)| *c != now) {
+            self.shade = None;
+        }
+        self.shade
+            .get_or_insert_with(|| {
+                let p = renderer.compile_custom_texture_shader(crate::backdrop::SHADE_SHADER, &[]);
+                (now, p.inspect_err(|e| tracing::warn!("shade: the shader did not compile: {e:?}")).ok())
+            })
+            .1
+            .clone()
+    }
+
     /// The rounded corners' program, compiled on first use; None if it would
     /// not compile (windows are then square).
     fn round_program(
@@ -1530,25 +1581,29 @@ impl Server {
             // A parent a modal dialog blocks is dimmed, in front of its own bar
             // and content and behind the dialog (dialogs.rs).
             if self.modal_of(&w).is_some()
-                && let Some(r) = self.border_of(&w).or_else(|| self.space.element_bbox(&w))
-                && r.overlaps(out)
+                && let Some(r) = self.border_of(&w).or_else(|| self.space.element_geometry(&w))
+                && self.space.element_bbox(&w).is_some_and(|b| b.merge(r).overlaps(out))
             {
-                // A frame's whole already has its bar; a window without one
-                // (its bounding box) gets the bar added above it.
-                let top = if self.frame_of(&w).is_none() && self.has_title(&w) { self.bar_h(&w) } else { 0 };
-                let all = Rectangle::<f64, Logical>::new(
-                    (r.loc.x as f64, (r.loc.y - top) as f64).into(),
-                    (r.size.w as f64, (r.size.h + top) as f64).into(),
-                );
-                let d = self.decor.entry(w.clone()).or_insert_with(Decor::new);
-                let shade = if light { [0.0, 0.0, 0.0, 0.18] } else { [0.0, 0.0, 0.0, 0.35] };
-                elements.push(SceneElement::Solid(SolidColorRenderElement::new(
-                    d.dim.clone(),
-                    physical(all, out.loc, scale),
-                    d.commit,
-                    shade,
-                    Kind::Unspecified,
-                )));
+                let dark = if light { 0.18 } else { 0.35 };
+                if let Some(shade) = self.shade_by_shape(renderer, &w, out, scale, dark) {
+                    elements.push(SceneElement::Shade(shade));
+                } else {
+                    // A frame's whole already has its bar; a window without one
+                    // gets the bar added above it.
+                    let top = if self.frame_of(&w).is_none() && self.has_title(&w) { self.bar_h(&w) } else { 0 };
+                    let all = Rectangle::<f64, Logical>::new(
+                        (r.loc.x as f64, (r.loc.y - top) as f64).into(),
+                        (r.size.w as f64, (r.size.h + top) as f64).into(),
+                    );
+                    let d = self.decor.entry(w.clone()).or_insert_with(Decor::new);
+                    elements.push(SceneElement::Solid(SolidColorRenderElement::new(
+                        d.dim.clone(),
+                        physical(all, out.loc, scale),
+                        d.commit,
+                        [0.0, 0.0, 0.0, dark],
+                        Kind::Unspecified,
+                    )));
+                }
             }
             let frame = self.frame_of(&w);
             let app_icon = icon_names
