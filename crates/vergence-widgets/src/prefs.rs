@@ -37,6 +37,8 @@ use crate::{
 pub const SEARCH_FROM: usize = 8;
 /// The sidebar's width, as Settings'.
 const SIDEBAR_W: f32 = 200.0;
+/// The least height a window with pages opens at: room for most pages whole.
+const PAGED_H: f64 = 640.0;
 
 /// A value as written in desktop.toml.
 #[derive(Debug, Clone, PartialEq)]
@@ -251,6 +253,19 @@ impl<M> Sections<M> {
     pub fn heading(&mut self, heading: &str) {
         self.0.push((heading.into(), Vec::new()));
     }
+}
+
+/// The lines of a Keys page: each key, and what it does beside it.
+pub fn keys<M: 'static>(list: &[(&str, &str)]) -> Vec<Element<M>> {
+    list.iter()
+        .map(|(keys, does)| {
+            row(vec![
+                label(keys.to_string()).size(13.0).width(Length::Fixed(160.0)),
+                label(does.to_string()).size(13.0).wrap().width(Length::FILL),
+            ])
+            .width(Length::FILL)
+        })
+        .collect()
 }
 
 /// An app whose settings are its own (lists, numbers, what another window
@@ -718,7 +733,7 @@ impl Program for Prefs {
                 .width(Length::FILL);
             let mut part_col = Vec::new();
             if !part.title.is_empty() {
-                part_col.push(label(part.title).size(12.0).dim().weight(600));
+                part_col.push(label(part.title).size(14.0).weight(600));
             }
             part_col.push(card);
             all.push(column(part_col).spacing(6.0).width(Length::FILL));
@@ -829,14 +844,16 @@ impl Program for Prefs {
                 60.0 + p.parts.len() as f64 * 44.0 + rows as f64 * 56.0 + if pages.len() > 1 { 40.0 } else { 0.0 }
             })
             .fold(0.0, f64::max)
-            .clamp(300.0, 900.0)
+            .clamp(if pages.len() > 1 { PAGED_H } else { 300.0 }, 900.0)
             .round() as u32;
         let wide = if pages.len() > 1 { 800 } else { 580 };
         Some((kept_size(&self.app_id).map_or(wide, |(w, _)| w), tall))
     }
 
+    /// With pages it keeps its height: fitted to the page it opens on, it
+    /// was too short for the next.
     fn fit_content(&self) -> bool {
-        true
+        self.rows.pages(&self.text).len() < 2
     }
 
     fn resized(&mut self, width: f32, height: f32) {
@@ -1113,6 +1130,16 @@ mod page_tests {
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].title, "");
         assert_eq!(p.current(&pages), Some(0));
+    }
+
+    #[test]
+    fn with_pages_it_opens_tall_and_keeps_its_height() {
+        let paged = window(Box::new(Two));
+        assert!(paged.opening_size().is_some_and(|(_, h)| h >= PAGED_H as u32));
+        assert!(!paged.fit_content());
+        let one = window(Box::new(One));
+        assert!(one.opening_size().is_some_and(|(_, h)| h < PAGED_H as u32));
+        assert!(one.fit_content());
     }
 
     #[test]

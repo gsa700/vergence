@@ -36,7 +36,7 @@ use vergence_scene::Image;
 
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::ask::{self, Said};
-use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
+use vergence_widgets::prefs::{Choice, Control, Page, Part, Prefs, PrefsMsg, Row, Rows, keys};
 use vergence_widgets::{
     Align, ButtonLook, Chip, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, chip, column,
     field, grid, label, panel, picture, row, rule, scroll, space,
@@ -93,6 +93,7 @@ mod cmd {
     pub const CLOSE: u32 = 11;
     pub const FIND_ART: u32 = 12;
     pub const LOOKUP: u32 = 13;
+    pub const KEYS: u32 = 14;
     /// The whole library's clean-ups: CLEAN + their place in Cleanup::LIBRARY.
     pub const CLEAN: u32 = 20;
     /// This album's: CLEAN_ALBUM + their place in Cleanup::LIBRARY, then Mark as compilation.
@@ -319,6 +320,7 @@ struct Marginal {
     undoable: bool,
     chosen: Arc<std::sync::Mutex<Option<PathBuf>>>,
     prefs_open: Rc<std::cell::Cell<bool>>,
+    prefs_ask: Rc<PrefsAsk>,
     /// What the art picker hands back for Pending.
     picked: Rc<RefCell<Option<Vec<Change>>>>,
     focus_wanted: Option<Option<String>>,
@@ -377,6 +379,7 @@ impl Marginal {
             undoable: false,
             chosen: Default::default(),
             prefs_open: Default::default(),
+            prefs_ask: Default::default(),
             picked: Default::default(),
             focus_wanted: None,
             focus: None,
@@ -435,17 +438,23 @@ impl Marginal {
         window.open_window(vergence_widgets::window(d));
     }
 
-    fn open_settings(&mut self, window: &mut Window) {
+    /// Settings, at its Keys page when `keys`: turned to it if it is open.
+    fn open_settings(&mut self, keys: bool, window: &mut Window) {
+        self.prefs_ask.keys.set(keys);
         if self.prefs_open.get() {
+            if let Some(w) = self.prefs_ask.waker.borrow().as_ref() {
+                w.wake();
+            }
             return;
         }
         let waker = self.waker.clone();
-        let prefs = Prefs::new("Marginal", APP_ID, SECTION, false, Box::new(MarginalRows), self.prefs_open.clone())
-            .on_write(move || {
-                if let Some(w) = &waker {
-                    w.wake();
-                }
-            });
+        let rows = Box::new(MarginalRows(self.prefs_ask.clone()));
+        let prefs = Prefs::new("Marginal", APP_ID, SECTION, false, rows, self.prefs_open.clone()).on_write(move || {
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        });
+        let prefs = if self.prefs_ask.keys.take() { prefs.at(KEYS_PAGE) } else { prefs };
         window.open_window(vergence_widgets::window(prefs));
     }
 
@@ -1705,6 +1714,7 @@ impl Program for Marginal {
                 C::own(cmd::CLEAN + 3, "Clean up", "Purchase info in every album", "").enabled(writable && open),
                 C::own(cmd::FIELDS, "View", "Fields", "").checked(!self.raw),
                 C::own(cmd::RAW, "View", "Raw frames", "").checked(self.raw),
+                C::own(cmd::KEYS, "View", "Keys…", "F1"),
                 C::role(cmd::SETTINGS, Role::Settings),
                 C::role(cmd::ABOUT, Role::About),
             ],
@@ -1739,7 +1749,8 @@ impl Program for Marginal {
                 self.raw = id == cmd::RAW;
                 self.keep();
             }
-            cmd::SETTINGS => self.open_settings(window),
+            cmd::SETTINGS => self.open_settings(false, window),
+            cmd::KEYS => self.open_settings(true, window),
             cmd::FIND_ART => self.open_art(art::Slot::Front, window),
             cmd::LOOKUP => self.open_lookup(window),
             id if (cmd::CLEAN..cmd::CLEAN + Cleanup::LIBRARY.len() as u32).contains(&id) => {
@@ -1854,9 +1865,70 @@ impl Program for Marginal {
     }
 }
 
-struct MarginalRows;
+const KEYS_PAGE: &str = "Keys";
+
+/// What the settings window is asked while it is open: to turn to Keys.
+#[derive(Default)]
+struct PrefsAsk {
+    keys: Cell<bool>,
+    waker: RefCell<Option<Waker>>,
+}
+
+struct MarginalRows(Rc<PrefsAsk>);
 
 impl Rows for MarginalRows {
+    fn pages(&self, text: &str) -> Vec<Page> {
+        let part = |title: &str, id| Part { title: title.into(), rows: vec![Row::wide(id)] };
+        vec![
+            Page::new("General", self.parts(text)),
+            Page::new(
+                KEYS_PAGE,
+                vec![part("The main window", 10), part("Timing lyrics", 11), part("Windows and questions", 12)],
+            ),
+        ]
+    }
+
+    fn view(&self, id: u32, _: &Theme) -> Element<PrefsMsg> {
+        let mut lines = keys(match id {
+            10 => &[
+                ("Ctrl+O", "Open a folder of albums."),
+                ("Ctrl+R   or   F5", "Read the library again."),
+                ("Ctrl+F", "Go to the library's filter."),
+                ("Ctrl+L", "Look up the album on MusicBrainz."),
+                ("Ctrl+Shift+A", "Find cover art for the album."),
+                ("Ctrl+S", "Write the pending changes."),
+                (
+                    "Ctrl+Z",
+                    "Undo the last pending change, or with none the last write. In a field, undo the typing instead.",
+                ),
+                ("Ctrl+,", "Settings."),
+                ("F1", "This page."),
+            ][..],
+            11 => &[
+                ("Space", "With Tap to time on: stamp the line, as the track plays."),
+                ("Backspace", "With Tap to time on: back a line, its stamp taken off."),
+            ],
+            _ => &[("Esc", "Close Find art, Look up or Settings; in a question, the answer that changes nothing.")],
+        });
+        if id == 10 {
+            lines.push(
+                label("Tab and Shift+Tab move from control to control, and Space or Enter presses the one in focus.")
+                    .dim()
+                    .wrap()
+                    .width(Length::FILL),
+            );
+        }
+        column(lines).spacing(10.0).width(Length::FILL)
+    }
+
+    fn page_asked(&self) -> Option<String> {
+        self.0.keys.take().then(|| KEYS_PAGE.into())
+    }
+
+    fn waker(&self, waker: Waker) {
+        *self.0.waker.borrow_mut() = Some(waker);
+    }
+
     fn parts(&self, text: &str) -> Vec<Part> {
         let opacity = vergence_ui::opacity_setting(text, "[appearance]");
         let locked = vergence_ui::desktop_pick(text).map(|light| {

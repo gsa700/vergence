@@ -25,7 +25,7 @@ use vergence_albumwall::player::Loudness;
 use vergence_albumwall::settings::{AfterAlbum, Settings};
 use vergence_albumwall::stats::{self, Stats};
 use vergence_scene::Color;
-use vergence_widgets::prefs::{Drawn, DrawnRows, Sections};
+use vergence_widgets::prefs::{Drawn, DrawnRows, Sections, keys};
 use vergence_widgets::{
     Align, ButtonLook, Element, Length, Padding, Program, Theme, Waker, Window, button, checkbox, choice, column,
     field, label, panel, radio, row, slider, space,
@@ -685,19 +685,8 @@ fn numbers(s: Option<&Stats>, t: &Theme) -> Element<Msg> {
 }
 
 fn keys_page() -> Sections<Msg> {
-    let rows = |list: &[(&str, &str)]| -> Vec<Element<Msg>> {
-        list.iter()
-            .map(|(keys, does)| {
-                row(vec![
-                    label(keys.to_string()).size(13.0).width(Length::Fixed(160.0)),
-                    label(does.to_string()).size(13.0).wrap().width(Length::FILL),
-                ])
-                .width(Length::FILL)
-            })
-            .collect()
-    };
     let mut v = Sections::headed("Keys", Vec::new());
-    for line in rows(&[
+    for line in keys(&[
         ("Space", "Play or pause."),
         ("Ctrl+→   Ctrl+←", "Next track, previous track."),
         ("Shift+→   Shift+←", "Forward or back ten seconds."),
@@ -716,7 +705,7 @@ fn keys_page() -> Sections<Msg> {
     v.push(note(
         "Type part of an artist's name or an album's title and the wall narrows as you type. Three searches look at the cover art instead:",
     ));
-    for line in rows(&[
+    for line in keys(&[
         ("art:missing", "Albums with no cover at all."),
         ("art:small", "Albums whose cover is smaller than 300 pixels."),
         ("art:nonsquare", "Albums whose cover is not square."),

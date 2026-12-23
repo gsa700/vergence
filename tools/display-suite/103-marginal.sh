@@ -132,6 +132,11 @@ PY
     # Settings (Ctrl+,): a window named "Marginal Settings".
     vctl focus "$w" >/dev/null; vctl key ctrl+, >/dev/null; sleep 1.5
     check "$(yes_if "vctl windows | grep -q 'Marginal Settings'")" "Ctrl+, opens Marginal Settings"
+    # F1 in the main window turns the open settings window to its Keys page.
+    vctl focus "$(win_index "Night Sky — Marginal")" >/dev/null; sleep 0.3; vctl key F1 >/dev/null; sleep 1.5
+    p=$(win_index "Marginal Settings")
+    check "$(yes_if "vctl tree $p | grep -q 'Look up the album on MusicBrainz'")" "F1 turns it to Keys"
+    picture "Marginal Settings" settings-keys >/dev/null
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
     sleep 0.5
 }
