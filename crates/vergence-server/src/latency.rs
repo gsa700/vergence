@@ -106,8 +106,12 @@ struct Window {
     pictured: Vec<Answer>,
     /// The picture it sends next is drawn because something moves.
     next_moving: bool,
-    /// A picture came since its screen was last drawn, and whether it moves.
+    /// A picture came since its screen was last drawn, and whether it moves
+    /// on from the one before (its gap to that one counted).
     fresh: Option<bool>,
+    /// The picture before the next was the same as the one before it: what
+    /// moved stood still, so the time between is no missed frame.
+    stood: bool,
     /// When its last moving picture was shown (None: its last was not one).
     last_moving: Option<Instant>,
     /// Its pictures that reached a screen (`vctl shown`).
@@ -171,12 +175,22 @@ impl Latency {
     }
 
     /// A picture from the window (Attach or Scene), whose app is `app`.
-    pub fn picture(&mut self, client: u32, window: u32, app: &str) {
+    /// `same`: its scene is the last one unchanged, so what moved stood still
+    /// and no frame was owed; the inputs it answers are timed all the same.
+    pub fn picture(&mut self, client: u32, window: u32, app: &str, same: bool) {
         let w = self.windows.entry((client, window)).or_default();
         if w.app.is_empty() {
             w.app = app.to_string();
         }
-        w.fresh = Some(std::mem::take(&mut w.next_moving));
+        let moving = std::mem::take(&mut w.next_moving);
+        if same {
+            w.stood = true;
+        } else {
+            w.fresh = Some(moving);
+            if std::mem::take(&mut w.stood) {
+                w.last_moving = None;
+            }
+        }
         if w.told {
             let ready = std::mem::take(&mut w.ready);
             w.pictured.extend(ready);
@@ -318,7 +332,7 @@ mod tests {
         l.sent(1, &WinEvent::PointerMotion { window: 7, time_ms: 0, x: 1.0, y: 1.0 }, app); // 3
         // The toolkit: 1 to 2 answered (3, the move, changed nothing).
         l.answers(1, 7, 1, 2, false);
-        l.picture(1, 7, "vergence-edit");
+        l.picture(1, 7, "vergence-edit", false);
         l.drawn("A", &[(1, 7)]);
         assert!(l.report().contains("nothing timed yet"), "not shown yet");
         l.shown("A", F);
@@ -328,7 +342,7 @@ mod tests {
         // The move still waits; a later Answers from 4 drops it as unseen.
         l.sent(1, &key(7, true), app); // 4
         l.answers(1, 7, 4, 4, false);
-        l.picture(1, 7, "vergence-edit");
+        l.picture(1, 7, "vergence-edit", false);
         l.drawn("A", &[(1, 7)]);
         l.shown("A", F);
         assert!(l.report().contains("     2 "), "{}", l.report());
@@ -340,7 +354,7 @@ mod tests {
         let app = || "xterm".to_string();
         l.sent(2, &key(1, true), app);
         l.sent(2, &WinEvent::PointerMotion { window: 1, time_ms: 0, x: 0.0, y: 0.0 }, app);
-        l.picture(2, 1, "xterm");
+        l.picture(2, 1, "xterm", false);
         l.drawn("B", &[(2, 1)]);
         l.shown("B", F);
         let r = l.report();
@@ -359,7 +373,7 @@ mod tests {
         l.sent(3, &key(1, true), || "vergence-reader".into());
         let draw = |l: &mut Latency, moving: bool| {
             l.answers(k.0, k.1, 0, 0, moving);
-            l.picture(k.0, k.1, "x");
+            l.picture(k.0, k.1, "x", false);
             l.drawn("A", &[k]);
             l.shown("A", frame);
         };
@@ -380,11 +394,11 @@ mod tests {
         assert!(l.report().contains("frames missed while moving: vergence-reader 1"), "{}", l.report());
         // A window that does not say is never counted.
         let u = (5, 1);
-        l.picture(u.0, u.1, "xterm");
+        l.picture(u.0, u.1, "xterm", false);
         l.drawn("A", &[u]);
         l.shown("A", frame);
         std::thread::sleep(frame * 3);
-        l.picture(u.0, u.1, "xterm");
+        l.picture(u.0, u.1, "xterm", false);
         l.drawn("A", &[u]);
         l.shown("A", frame);
         assert!(!l.report().contains("missed while moving: xterm"), "{}", l.report());
@@ -393,12 +407,40 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_changes_nothing_is_no_missed_frame_and_still_an_answer() {
+        let mut l = Latency::default();
+        let frame = std::time::Duration::from_millis(40);
+        let k = (6, 1);
+        l.sent(6, &key(1, true), || "vergence-browser".into());
+        let draw = |l: &mut Latency| {
+            l.answers(k.0, k.1, 0, 0, true);
+            l.picture(k.0, k.1, "x", false);
+            l.drawn("A", &[k]);
+            l.shown("A", frame);
+        };
+        draw(&mut l);
+        // Two frames of a slow fade's same color, then its next step.
+        l.answers(k.0, k.1, 1, 1, true);
+        l.picture(k.0, k.1, "x", true);
+        l.drawn("A", &[k]);
+        l.shown("A", frame);
+        std::thread::sleep(frame * 3);
+        draw(&mut l);
+        assert!(l.report().contains(" key "), "the key is timed: {}", l.report());
+        assert!(!l.report().contains("frames missed"), "{}", l.report());
+        // Still counted when pictures that differ come late.
+        std::thread::sleep(frame * 2);
+        draw(&mut l);
+        assert!(l.report().contains("frames missed while moving: vergence-browser"), "{}", l.report());
+    }
+
+    #[test]
     fn only_the_screen_drawn_shows_and_a_gone_client_is_forgotten() {
         let mut l = Latency::default();
         let app = || "a".to_string();
         l.sent(4, &key(1, true), app);
         l.answers(4, 1, 1, 1, false);
-        l.picture(4, 1, "a");
+        l.picture(4, 1, "a", false);
         l.drawn("A", &[(4, 1)]);
         l.shown("B", F);
         assert!(l.report().contains("nothing timed yet"), "B's VBlank does not show A's frame");

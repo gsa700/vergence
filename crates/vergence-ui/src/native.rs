@@ -134,6 +134,8 @@ struct Win<'a> {
     /// The next picture is drawn because something moves (a Frame came
     /// while the app was animating): said with it (WinRequest::Answers).
     moving: bool,
+    /// When its picture next changes by itself (App::changes_at).
+    changes_at: Option<Instant>,
     /// A picture is out and its frame event has not come yet.
     frame_pending: bool,
     frames: u64,
@@ -390,6 +392,7 @@ impl<'a> Win<'a> {
             owed: None,
             tentative: false,
             moving: false,
+            changes_at: None,
             frame_pending: false,
             frames: 0,
             closing: false,
@@ -449,7 +452,7 @@ impl<'a> Native<'a> {
             let timer = self
                 .windows
                 .iter()
-                .flat_map(|w| w.timers.iter().map(|t| t.1))
+                .flat_map(|w| w.timers.iter().map(|t| t.1).chain(w.changes_at))
                 .min()
                 .map(|t| t.saturating_duration_since(now));
             let wait = if self.client.has_buffered() {
@@ -1200,6 +1203,8 @@ impl<'a> Native<'a> {
         let now = Instant::now();
         let mut due: Vec<(u32, u64, Instant)> = Vec::new();
         for w in &mut self.windows {
+            // Its picture changes by itself now (drawn once the last is shown).
+            w.dirty |= w.changes_at.take_if(|at| *at <= now).is_some();
             w.timers.retain(|t| {
                 let keep = t.1 > now;
                 if !keep {
@@ -1474,6 +1479,7 @@ impl<'a> Native<'a> {
         let w = &mut self.windows[i];
         w.frame_pending = true;
         w.frames += 1;
+        w.changes_at = w.app.get().changes_at();
         // The pointer's shape as the new frame has it (a shape that changed
         // under a pointer at rest, as Reader's hand does when let go).
         if w.pointer_at.is_some()

@@ -334,6 +334,14 @@ pub trait Program {
         false
     }
 
+    /// When the program's picture next changes by itself, if that is slower
+    /// than frame after frame (a color fading over seconds): the tree is
+    /// built again and drawn then, once. Worked out from what was drawn
+    /// last, so a time already past means now.
+    fn changes_at(&self) -> Option<Instant> {
+        None
+    }
+
     /// Another thread used the [`Waker`]. True if the state changed.
     fn woken(&mut self, _window: &mut Window) -> bool {
         false
@@ -756,6 +764,10 @@ impl<P: Program> vergence_ui::App for Host<P> {
         self.seen && (self.ui.animating() || self.program.animating())
     }
 
+    fn changes_at(&self) -> Option<Instant> {
+        self.program.changes_at().filter(|_| self.seen)
+    }
+
     fn desktop_changed(&mut self, window: &mut Window) {
         reread_desktop();
         self.program.desktop_changed(window);
@@ -1045,7 +1057,9 @@ impl<P: Program> Host<P> {
         self.native = frame.native;
         // A grid scrolled past the rows it built: built again for where it
         // is; the program's own motion: built again for this frame's time.
-        self.stale |= self.ui.take_relayout() || self.program.animating();
+        self.stale |= self.ui.take_relayout()
+            || self.program.animating()
+            || self.program.changes_at().is_some_and(|at| at <= Instant::now());
         if frame.scale != self.scale {
             self.scale = frame.scale;
             self.stale |= self.program.scale(frame.scale);
