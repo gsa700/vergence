@@ -732,9 +732,9 @@ fn commit_file(
     outcome
 }
 
-/// A new file beside `path`, created rather than reused. The name carries
-/// the process and the time, and a second try uses another, so an existing
-/// file of that name is left alone.
+/// A new file in the same folder as `path`, created rather than reused.
+/// The name leaves the track's title out, carries the process and the time,
+/// and a second try uses another, so an existing file of that name is left alone.
 fn create_temp(path: &Path, bytes: &[u8]) -> Result<PathBuf, SessionError> {
     let mut occupied = None;
     for n in 0..8u32 {
@@ -753,6 +753,12 @@ fn create_temp(path: &Path, bytes: &[u8]) -> Result<PathBuf, SessionError> {
             let _ = std::fs::remove_file(&temp);
             return Err(io_err(path, err));
         }
+        // On disk before the rename, so a power cut cannot leave an empty file under the final name.
+        if let Err(err) = file.sync_all() {
+            drop(file);
+            let _ = std::fs::remove_file(&temp);
+            return Err(io_err(path, err));
+        }
         return Ok(temp);
     }
     Err(io_err(path, occupied.unwrap_or_else(|| std::io::Error::other("no temporary name"))))
@@ -760,8 +766,9 @@ fn create_temp(path: &Path, bytes: &[u8]) -> Result<PathBuf, SessionError> {
 
 fn temp_beside(path: &Path, n: u32) -> PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let file = path.file_name().and_then(|name| name.to_str()).unwrap_or("track");
-    path.with_file_name(format!("{file}.deadwax-{}-{nanos:x}-{n}.tmp", std::process::id()))
+    // The title stays out. A track name may already be 240 bytes, and one
+    // directory entry may be only 255.
+    path.with_file_name(format!(".deadwax-{}-{nanos:x}-{n}.tmp", std::process::id()))
 }
 
 /// Largest sample magnitude as a fraction of full scale, as whipper reports it.
@@ -837,5 +844,18 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"whole");
         let names: Vec<_> = std::fs::read_dir(&dir.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(names, vec![std::ffi::OsString::from("track.flac")]);
+    }
+
+    #[test]
+    fn a_name_of_name_bytes_is_written() {
+        let dir = Dir::new("long");
+        let name = format!("{}.flac", "a".repeat(crate::names::NAME_BYTES - ".flac".len()));
+        assert_eq!(name.len(), crate::names::NAME_BYTES);
+        let path = dir.0.join(&name);
+        std::fs::write(&path, b"whole").unwrap();
+        commit_file(&path, b"kept", |_| Ok(())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+        let names: Vec<_> = std::fs::read_dir(&dir.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(name)]);
     }
 }
