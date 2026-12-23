@@ -19,7 +19,8 @@
 // border line and the same resize band: a small border makes resizing easier,
 // and a window looks wrong without one. A window whose
 // bounding box is larger than its geometry is drawing its own frame and shadow
-// (GTK's client-side decorations) and is left alone.
+// (GTK's client-side decorations) and is left alone. One whose picture may be
+// see-through at the corners keeps the band but gets no line (Server::outlined).
 //
 // The scene is built here, front to back, window by window, so a title bar is
 // stacked with its window (behind the windows above it).
@@ -35,7 +36,7 @@ use smithay::{
             surface::WaylandSurfaceRenderElement,
         },
         gles::GlesRenderer,
-        utils::CommitCounter,
+        utils::{CommitCounter, with_renderer_surface_state},
     },
     desktop::WindowSurfaceType,
     output::Output,
@@ -45,7 +46,7 @@ use smithay::{
         },
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{IsAlive, Logical, Physical, Point, Rectangle, Transform},
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
 use crate::{Server, dispatch::ResizeEdge};
@@ -350,6 +351,15 @@ fn inside_corners(
     push(x0, x1, mid_top, mid_bottom);
     push(x0.max(bx0), x1.min(bx1), mid_bottom.max(y0), y1);
     out
+}
+
+/// Whether all four corners of a picture this size are in what its program
+/// says is opaque.
+fn corners_covered(size: Size<i32, Logical>, opaque: &[Rectangle<i32, Logical>]) -> bool {
+    let (right, bottom) = (size.w - 1, size.h - 1);
+    [(0, 0), (right, 0), (0, bottom), (right, bottom)]
+        .into_iter()
+        .all(|(x, y)| opaque.iter().any(|r| r.contains(Point::from((x, y)))))
 }
 
 fn physical(r: Rectangle<f64, Logical>, output_loc: Point<i32, Logical>, scale: f64) -> Rectangle<i32, Physical> {
@@ -1286,6 +1296,22 @@ impl Server {
         (bbox == geo).then_some(geo)
     }
 
+    /// Whether a line is drawn at the window's edge (border_of). A program that
+    /// draws its own frame may round it without a word to us, its picture
+    /// see-through at the corners: a line would run square round that.
+    fn outlined(&self, w: &Win) -> bool {
+        if self.frame_of(w).is_some() {
+            return true;
+        }
+        let (Some(t), Some(geo)) = (w.toplevel(), self.space.element_geometry(w)) else { return true };
+        // In the surface's own units; border_of has seen that its picture and
+        // its geometry are the same rectangle.
+        with_renderer_surface_state(t.wl_surface(), |s| {
+            s.opaque_regions().is_some_and(|r| corners_covered(geo.size, r))
+        })
+        .unwrap_or(true)
+    }
+
     /// The top-most thing under `pos`: a title bar part, a resize band, or a surface.
 
     pub fn hit(&self, pos: Point<f64, Logical>) -> Hit {
@@ -1533,6 +1559,7 @@ impl Server {
                 .and_then(|n| self.shelf_icon(&n, (20.0 * scale).round() as u32));
             let menu_open = menu_win.as_ref() == Some(&w);
             let border = self.border_of(&w);
+            let outlined = self.outlined(&w);
             let reach = border
                 .map(|b| {
                     Rectangle::new(
@@ -1585,8 +1612,9 @@ impl Server {
                         Kind::Unspecified,
                     ))
                 };
-                // The border line, just outside the window (ids 6-9).
-                if let Some(b) = border {
+                // The border line, just outside the window (ids 6-9). A flash
+                // shows on a window that has none, too.
+                if let Some(b) = border.filter(|_| outlined || flash.is_some()) {
                     let (r, e) = (b.to_f64(), EDGE as f64);
                     let edge = if active { style.edge } else { style.edge_off };
                     // A modal dialog whose parent was pressed flashes its border in the accent.
@@ -2918,6 +2946,24 @@ fn glass_bar_frost(desktop: u32, show_more: bool) -> (f32, f32) {
     }
     let step = (desktop + 1).min(2);
     (vergence_look::frost_strength(step), vergence_look::frost_radius(step))
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::{Logical, Rectangle, corners_covered};
+
+    /// A line goes round a picture that is opaque at its corners, and round no other.
+    #[test]
+    fn a_line_needs_opaque_corners() {
+        let r = |x: i32, y: i32, w: i32, h: i32| Rectangle::<i32, Logical>::new((x, y).into(), (w, h).into());
+        let size = (100, 80).into();
+        assert!(corners_covered(size, &[r(0, 0, 100, 80)]));
+        assert!(corners_covered(size, &[r(0, 0, 100, 40), r(0, 40, 100, 40)]), "in two pieces");
+        assert!(!corners_covered(size, &[]), "nothing said");
+        // All but the corners, as a rounded frame says it.
+        assert!(!corners_covered(size, &[r(12, 0, 76, 80), r(0, 12, 100, 56)]));
+        assert!(!corners_covered(size, &[r(0, 0, 100, 79)]), "the bottom row left out");
+    }
 }
 
 #[cfg(test)]
