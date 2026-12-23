@@ -72,11 +72,11 @@ impl Program for Deadwax {
     }
 
     fn theme(&self) -> Theme {
-        Theme::from_desktop(&vergence_widgets::desktop_text(), false, SECTION)
+        look(&vergence_widgets::desktop_text()).0
     }
 
     fn bar_style(&self) -> Option<BarStyle> {
-        Some(vergence_ui::bar_style_setting(&vergence_widgets::desktop_text(), SECTION, BarStyle::Light))
+        Some(look(&vergence_widgets::desktop_text()).1)
     }
 
     fn style(&self) -> vergence_ui::Style {
@@ -142,7 +142,7 @@ impl Rows for DeadwaxRows {
                     "While the desktop's Style is App default.",
                     Control::Choose {
                         choices: styles.clone(),
-                        desktop: Some("Built-in (Light)".into()),
+                        desktop: Some("Built-in (Dark)".into()),
                         app_default: 0,
                     },
                 )
@@ -151,7 +151,7 @@ impl Rows for DeadwaxRows {
                     "bar-style",
                     "Title bar",
                     "",
-                    Control::Choose { choices: styles, desktop: Some("Built-in (Light)".into()), app_default: 0 },
+                    Control::Choose { choices: styles, desktop: Some("Built-in (Dark)".into()), app_default: 0 },
                 )
                 .locked(locked),
                 Row::new(
@@ -209,6 +209,12 @@ fn startup_note(page: &disc::Page) -> String {
     }
 }
 
+/// Dark while the desktop's Style is App default. A desktop Light or Dark
+/// still forces the window, and so does this app's own style.
+fn look(text: &str) -> (Theme, BarStyle) {
+    (Theme::from_desktop(text, true, SECTION), vergence_ui::bar_style_setting(text, SECTION, BarStyle::Dark))
+}
+
 fn probed_model() -> Option<String> {
     let device = vergence_deadwax::drive::found_device()?;
     let id = vergence_deadwax::drive::identity(&device)?;
@@ -218,7 +224,8 @@ fn probed_model() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use vergence_ui::Role;
+    use vergence_ui::{BarStyle, Role};
+    use vergence_widgets::prefs::{Control, Rows};
 
     use super::*;
 
@@ -239,5 +246,27 @@ mod tests {
         assert!(commands.iter().any(|c| c.role == Role::Settings));
         assert!(commands.iter().any(|c| c.role == Role::About));
         assert!(commands.iter().all(|c| c.role != Role::NewTab));
+    }
+
+    #[test]
+    fn dark_while_the_desktop_leaves_the_choice() {
+        let (theme, bar) = look("");
+        assert!(theme.dark);
+        assert_eq!(bar, BarStyle::Dark);
+        let (forced, bar) = look("[appearance]\ncolor-scheme = \"light\"\n");
+        assert!(!forced.dark);
+        assert_eq!(bar, BarStyle::Desktop);
+        let (forced, _) = look("[appearance]\ncolor-scheme = \"dark\"\n");
+        assert!(forced.dark);
+        let (own, bar) = look("[deadwax]\nstyle = \"light\"\nbar-style = \"light\"\n");
+        assert!(!own.dark);
+        assert_eq!(bar, BarStyle::Light);
+
+        let parts = DeadwaxRows.parts("");
+        for key in ["style", "bar-style"] {
+            let row = parts.iter().flat_map(|p| &p.rows).find(|r| r.key == key).unwrap();
+            let Control::Choose { desktop, .. } = &row.control else { panic!("{key}") };
+            assert_eq!(desktop.as_deref(), Some("Built-in (Dark)"));
+        }
     }
 }

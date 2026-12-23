@@ -775,7 +775,7 @@ mod tests {
     use super::*;
 
     fn theme() -> Theme {
-        Theme::from_desktop(&vergence_widgets::desktop_text(), false, "[deadwax]")
+        Theme::from_desktop(&vergence_widgets::desktop_text(), true, "[deadwax]")
     }
 
     #[test]
