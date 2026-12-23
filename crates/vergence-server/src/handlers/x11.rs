@@ -28,6 +28,12 @@ impl XWaylandShellHandler for Server {
     }
 }
 
+/// It asks for static gravity: to stay where it is on the screen, whatever its frame does.
+fn keeps_its_place(x: &X11Surface) -> bool {
+    use smithay::reexports::x11rb::protocol::xproto::Gravity;
+    x.size_hints().and_then(|h| h.win_gravity) == Some(Gravity::STATIC)
+}
+
 impl Server {
     pub fn window_for_x11(&self, x: &X11Surface) -> Option<Win> {
         self.space.elements().find(|w| w.x11_surface() == Some(x)).cloned()
@@ -40,12 +46,24 @@ impl Server {
     pub fn x11_configure(&mut self, w: &Win, r: Rectangle<i32, Logical>) {
         if let Some(x) = w.x11_surface() {
             self.x11_rects.insert(w.clone(), r);
-            let _ = x.configure(r + x.frame_extents());
+            let to = r + x.frame_extents();
+            // Moved first, then sized: X keeps a window of static gravity where
+            // it is on the screen when its frame is moved and sized at once, so
+            // LibreOffice slid up in its frame, its menus under our title bar.
+            let was = x.last_configure();
+            if keeps_its_place(x) && was.loc != to.loc && was.size != to.size {
+                let _ = x.configure(Rectangle::new(to.loc, was.size));
+            }
+            let _ = x.configure(to);
         }
     }
 
     /// As x11_configure, each size waiting for the window to have drawn the last (a resize by hand).
     pub fn x11_configure_paced(&mut self, w: &Win, r: Rectangle<i32, Logical>) {
+        // The two steps of one of static gravity cannot wait on each other.
+        if w.x11_surface().is_some_and(keeps_its_place) {
+            return self.x11_configure(w, r);
+        }
         if let Some(x) = w.x11_surface() {
             self.x11_rects.insert(w.clone(), r);
             let _ = x.configure_with_sync(r + x.frame_extents(), None);

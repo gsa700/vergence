@@ -370,6 +370,16 @@ steps() { # steps <road> <command>
     set -- $(main_geo)
     big="$1,$2 $3x$4"
     pic max
+    if [ "$opened" = max ] && [ "$big" = "$was" ]; then
+        said NOTE place "it opened as large as the screen, not maximized: once more"
+        step "and again, to put it back"
+        click $(($1 + grab)) $gy; sleep 0.08; click $(($1 + grab)) $gy
+        sleep 1.5
+        set -- $(main_geo)
+        big="$1,$2 $3x$4"
+        pic max
+        [ "$big" != "$was" ] || said FAIL restore "still $big after two double clicks"
+    fi
     if [ "$opened" = max ]; then
         # The dock's band is the screen's last 50 points.
         verdict "$(yes_if "[ $(($2 + $4)) -le 1030 ]")" restore "opened maximized, put back to $big" "opened maximized, put back to $big: behind the dock"

@@ -105,9 +105,14 @@ impl Server {
         if size.w <= 0 || size.h <= 0 || !self.placed.insert(w.clone()) {
             return;
         }
+        // It asked to be maximized before it was drawn.
+        let filled = self.restore.contains_key(w);
         // Where memory had it on this setup (memory.rs).
         if let Some((r, max)) = self.remembered_place(w) {
-            if r.size != size {
+            let max = max || filled;
+            // Maximized again below, on the screen it is remembered on.
+            self.restore.remove(w);
+            if r.size != size && !max {
                 t.with_pending_state(|s| s.size = Some(r.size));
                 t.send_pending_configure();
             }
@@ -115,6 +120,10 @@ impl Server {
             if max {
                 self.maximize_from(w, r);
             }
+            self.window_opened(w);
+            return;
+        }
+        if filled {
             self.window_opened(w);
             return;
         }
@@ -299,6 +308,11 @@ pub fn content_area(out: Rectangle<i32, Logical>, top: i32) -> Rectangle<i32, Lo
 pub fn fit(size: Size<i32, Logical>, room: Size<i32, Logical>, min: Option<Size<i32, Logical>>) -> Size<i32, Logical> {
     let min = min.unwrap_or_default();
     (size.w.min(room.w).max(min.w).max(1), size.h.min(room.h).max(min.h).max(1)).into()
+}
+
+/// The size of a window that has none of its own: four fifths of the room each way.
+pub fn most_of(room: Size<i32, Logical>) -> Size<i32, Logical> {
+    (room.w * 4 / 5, room.h * 4 / 5).into()
 }
 
 pub(crate) fn center(area: Rectangle<i32, Logical>, size: Size<i32, Logical>) -> Point<i32, Logical> {
