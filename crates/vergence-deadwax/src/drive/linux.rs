@@ -710,7 +710,17 @@ mod tests {
             super::super::read::ReadHooks { progress: Some(&mut progress), ..super::super::read::ReadHooks::default() };
         let started = std::time::Instant::now();
         let (read, audio, report) = drive.read_offset_window(&toc, &mut hooks).expect("window");
-        let search = super::super::measure_offset(&read, &audio, &blocks).expect("measure");
+        let mut offset_mark = 0i32;
+        let mut offsets = |done: i32, total: i32| {
+            if done >= offset_mark + 500 || done == total {
+                eprintln!("offsets {done} of {total}");
+                let _ = std::io::Write::flush(&mut std::io::stderr());
+                offset_mark = done;
+            }
+        };
+        let mut measure =
+            super::super::MeasureHooks { progress: Some(&mut offsets), ..super::super::MeasureHooks::default() };
+        let search = super::super::measure_offset(&read, &audio, &blocks, &mut measure).expect("measure");
         eprintln!(
             "track {} index {} pressings {} candidates {} c2={:?} skips={} read_errors={} repairs={} elapsed={:?}",
             search.track,

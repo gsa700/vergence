@@ -24,9 +24,11 @@
 //! is being read again, then put back to the speed it was given. A read can
 //! be stopped between commands. Several reads of one track are voted into one: a
 //! sector most of them share, then each sample, then the best single read.
-//! The drive's sample offset is measured from one read of a middle track:
-//! each offset in the range takes its AccurateRip checksum from that read.
-//! The caller supplies the AccurateRip blocks.
+//! The drive's sample offset is measured from one read of a middle track.
+//! Each offset in the range takes its AccurateRip checksum from that read,
+//! and the cores check those offsets together. The measurement reports how
+//! many are done, and it can be stopped. The caller supplies the AccurateRip
+//! blocks.
 //! An AccurateRip file is refused over its bound before
 //! it is walked. A release answer is read by vergence-http's JSON reader,
 //! after the same kind of bound. Nothing here opens a socket.
