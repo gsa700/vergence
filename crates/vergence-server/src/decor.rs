@@ -1399,6 +1399,7 @@ impl Server {
         } else {
             vergence_look::frost_radius(self.look_setting("frost"))
         };
+        let (glass_strength, glass_r) = glass_bar_frost(self.look_setting("frost"), show_more);
         let need_of = |light: bool, active: bool| {
             if show_more { vergence_look::frost_need_more(active) } else { vergence_look::frost_need(light, active) }
         };
@@ -1944,13 +1945,11 @@ impl Server {
                         let look = crate::backdrop::Look {
                             tint: crate::backdrop::unit(ground),
                             // A glass window's bar (a browser's: the page scrolls
-                            // beneath it) half a step heavier than the desktop's
-                            // frost, so the page's colors come through muted
-                            // beside its solid toolbar (navigate look milestone 1).
-                            strength: if glass_band > 0 { glass_bar_strength(strength) } else { strength },
+                            // beneath it) a step heavier than the desktop's frost.
+                            strength: if glass_band > 0 { glass_strength } else { strength },
                             ink: crate::backdrop::unit(ink),
                             need: need_of(light, active),
-                            radius: frost_r * scale as f32,
+                            radius: if glass_band > 0 { glass_r } else { frost_r } * scale as f32,
                             // Its top corners the window's (a glass window's page
                             // shows through them otherwise, square past the border).
                             corner: if rounded { vergence_look::RADIUS * scale as f32 } else { 0.0 },
@@ -2804,11 +2803,20 @@ fn page_light(c: u32) -> bool {
     0.2126 * ch(c >> 16) + 0.7152 * ch(c >> 8) + 0.0722 * ch(c) > 0.18
 }
 
-/// A glass window's bar frost: halfway from the desktop's frost to Heavy
-/// (vergence-look's step 2), never lighter than the desktop's.
-fn glass_bar_strength(desktop: f32) -> f32 {
-    let heavy = vergence_look::frost_strength(2);
-    if desktop >= heavy { desktop } else { (desktop + heavy) / 2.0 }
+/// A glass window's bar frost (a browser's: any page at all scrolls beneath
+/// it), its strength and reach: a step heavier than the desktop's Frost
+/// setting. Large type and pictures under the bar keep shapes the size of the
+/// title's letters at the step that suits an app's own small text, which the
+/// heavier one all but hides. With more of the window shown under the bars,
+/// the reach is the Clear step's as every bar's, and only the strength is
+/// raised, halfway to Heavy's.
+fn glass_bar_frost(desktop: u32, show_more: bool) -> (f32, f32) {
+    if show_more {
+        let base = vergence_look::frost_strength(desktop) * 0.5;
+        return ((base + vergence_look::frost_strength(2)) / 2.0, vergence_look::frost_radius(0));
+    }
+    let step = (desktop + 1).min(2);
+    (vergence_look::frost_strength(step), vergence_look::frost_radius(step))
 }
 
 #[cfg(test)]
@@ -2837,11 +2845,16 @@ mod glass_bar_tests {
     }
 
     #[test]
-    fn a_glass_bar_is_half_a_step_heavier() {
-        let standard = vergence_look::FROST_STRENGTH;
-        let heavy = vergence_look::frost_strength(2);
-        assert!((super::glass_bar_strength(standard) - (standard + heavy) / 2.0).abs() < 1e-6);
-        assert_eq!(super::glass_bar_strength(heavy), heavy, "Heavy stays Heavy");
-        assert_eq!(super::glass_bar_strength(1.0), 1.0, "never lighter");
+    fn a_glass_bar_is_a_step_heavier() {
+        use vergence_look::{frost_radius, frost_strength};
+        let at = |step| (frost_strength(step), frost_radius(step));
+        assert_eq!(super::glass_bar_frost(0, false), at(1), "Clear: Standard");
+        assert_eq!(super::glass_bar_frost(1, false), at(2), "Standard: Heavy");
+        assert_eq!(super::glass_bar_frost(2, false), at(2), "Heavy stays Heavy");
+        for step in 0..3 {
+            let (strength, radius) = super::glass_bar_frost(step, true);
+            assert!(strength > frost_strength(step) * 0.5, "more shown: still heavier than the desktop's");
+            assert_eq!(radius, frost_radius(0));
+        }
     }
 }
