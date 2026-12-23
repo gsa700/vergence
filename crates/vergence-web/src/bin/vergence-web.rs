@@ -2886,6 +2886,7 @@ impl Service {
                 }
                 Change::State(id)
                 | Change::Hover(id, _)
+                | Change::LinkDrag(id, ..)
                 | Change::Crashed(id, _)
                 | Change::LoadStarted(id)
                 | Change::Mixed(id)
@@ -2916,7 +2917,7 @@ impl Service {
                 | Change::Painted(id)
                 | Change::Stepped(id) => *id,
             };
-            let Some(v) = self.views.values_mut().find(|v| v.web.id() == id) else { continue };
+            let Some((window, v)) = self.views.iter_mut().find(|(_, v)| v.web.id() == id) else { continue };
             let (program, view) = (v.program, v.number);
             match c {
                 Change::State(_) | Change::Mixed(_) => {
@@ -3190,6 +3191,14 @@ impl Service {
                         out.push((program, WebEvent::HoveredLink { view, uri: uri.clone() }));
                         v.told.hover = uri;
                     }
+                }
+                // The page's window is ours, and the button is held on it: the
+                // drag is started here, and the server refuses it if it is not.
+                Change::LinkDrag(_, uri, words) => {
+                    let label = if words.is_empty() { protection::host_of(&uri) } else { words };
+                    let items = web::link_items(&uri, &label);
+                    let start = WinRequest::DragStart { window: *window, label, items };
+                    let _ = self.server.borrow_mut().send(&ClientMsg::Window(start));
                 }
                 Change::Crashed(_, memory) => {
                     if memory {

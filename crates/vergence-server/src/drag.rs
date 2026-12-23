@@ -63,12 +63,10 @@ fn files_of(items: &[(String, Vec<u8>)]) -> Vec<String> {
 
 impl Server {
     /// A native window starts a drag: only while the left button is held
-    /// on it (§7.3: no drags from the background).
+    /// on it (§7.3: no drags from the background). The pointer may have left
+    /// it by now: a page tells of a link's pull a moment late.
     pub fn native_drag_start(&mut self, w: Win, label: String, items: Vec<(String, Vec<u8>)>) {
-        let held = self.input.seat.buttons_held();
-        let under = self.target_at(self.pointer_location());
-        let on_it = matches!(under, Some(vergence_seat::Target::Native(id)) if self.input.wins.get(&id) == Some(&w));
-        if !held || !on_it {
+        if !self.native_pressed(&w) {
             return tracing::debug!("drag: refused (no button held on the window)");
         }
         tracing::info!("drag: {label:?} ({} kinds)", items.len());

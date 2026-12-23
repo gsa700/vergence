@@ -3,26 +3,18 @@
 //! window alike. The web service keeps the rules (nothing goes into itself);
 //! they are read here too, so a drag says no before it is let go.
 
-use vergence_protocol::web::BookmarkInfo;
+use vergence_protocol::web::{BookmarkInfo, LINK_KIND, link_items};
 use vergence_widgets::Bookmarks;
 
 /// A bookmark or folder being dragged: its id.
 const MARK_KIND: &str = "text/x-vergence-bookmark";
-/// A page dragged out as a link with its title: "address\ntitle"
-/// (vergence-files' desktop names the shortcut by it).
-const LINK_KIND: &str = "text/x-vergence-link";
 const URI_KIND: &str = "text/uri-list";
 
 pub type Items = Vec<(String, Vec<u8>)>;
 
-/// A page as a link (a folder or the desktop makes a shortcut of it), with
-/// its title for the shortcut's name, and as text (a field takes the address).
+/// A page, as a link.
 pub fn page(uri: &str, title: &str) -> Items {
-    vec![
-        (URI_KIND.into(), format!("{uri}\r\n").into_bytes()),
-        (LINK_KIND.into(), format!("{uri}\n{}", title.replace('\n', " ")).into_bytes()),
-        ("text/plain".into(), uri.as_bytes().to_vec()),
-    ]
+    link_items(uri, title)
 }
 
 /// A bookmark or folder; a page's bookmark is also the page's link, so the

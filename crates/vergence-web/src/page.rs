@@ -835,6 +835,10 @@ unsafe extern "C" fn on_decide_policy(web: GPointer, decision: GPointer, kind: c
     1
 }
 
+/// The longest address of a link dragged out of a page (a drag carries it
+/// three times, within the server's bound).
+const MAX_DRAGGED: usize = 8192;
+
 /// A message from our media watcher (`type\nplayable\nsrc`), for view `web` (the data).
 unsafe extern "C" fn on_media_message(_manager: GPointer, value: GPointer, web: GPointer) {
     let lib = lib();
@@ -851,6 +855,15 @@ unsafe extern "C" fn on_media_message(_manager: GPointer, value: GPointer, web: 
     if let Some(rest) = text.strip_prefix("\u{1}selected\n") {
         let keep: String = rest.chars().take(vergence_protocol::web::SELECTED_MAX).collect();
         SELECTED_AT.with(|s| s.borrow_mut().insert(web as usize, (keep, std::time::Instant::now())));
+        return;
+    }
+    if let Some(rest) = text.strip_prefix("\u{1}drag\n") {
+        let (uri, words) = rest.split_once('\n').unwrap_or((rest, ""));
+        // Too long to keep whole is not dragged: cut, it leads elsewhere.
+        if uri.len() <= MAX_DRAGGED && (uri.starts_with("http://") || uri.starts_with("https://")) {
+            let words = words.chars().filter(|c| !c.is_control()).take(200).collect();
+            push_change(Change::LinkDrag(web as usize, uri.to_string(), words));
+        }
         return;
     }
     if let Some(rest) = text.strip_prefix("\u{1}media\n") {
