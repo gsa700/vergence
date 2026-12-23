@@ -68,7 +68,7 @@ use std::time::{Instant, SystemTime};
 use vergence_scene::{Image, Rect};
 use vergence_ui::{AppCommand as C, Bar, BarStyle, BarTab, Modifiers, TabEvent};
 use vergence_widgets::files::{self, Entry, SortBy};
-use vergence_widgets::{Element, Input, Program, Theme, Waker, Window};
+use vergence_widgets::{DropOn, Element, Input, Program, Theme, Waker, Window};
 
 use commands::cmd;
 use tab::{COUNT_MOST, Showing, Sizes, Tab, size_worker};
@@ -967,8 +967,8 @@ impl Program for Viewer {
         self.on_key_first(input, window)
     }
 
-    fn drag_over_on(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, on: Option<Msg>) -> u8 {
-        self.on_drag_over(x, y, kinds, ctrl, on)
+    fn drag_over_on(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, on: Option<DropOn<Msg>>) -> u8 {
+        self.on_drag_over(x, y, kinds, ctrl, on.map(|on| on.message))
     }
 
     fn drag_left(&mut self) {
@@ -981,10 +981,10 @@ impl Program for Viewer {
         y: f32,
         action: u8,
         items: &[(String, Vec<u8>)],
-        on: Option<Msg>,
+        on: Option<DropOn<Msg>>,
         window: &mut Window,
     ) {
-        self.on_dropped(x, y, action, items, on, window)
+        self.on_dropped(x, y, action, items, on.map(|on| on.message), window)
     }
 
     /// A drag from here ended: what moved away is read again.

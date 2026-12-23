@@ -64,9 +64,9 @@ use std::time::Instant;
 
 pub use divider::{Axis, Divide, Pull, Pulled, divider};
 pub use element::{
-    Align, ButtonLook, Element, Fit, Length, Over, Padding, SliderColors, Span, Touch, Weight, button, checkbox,
-    choice, column, drawing, field, grid, label, panel, picture, radio, region_view, rich, row, rule, scroll, slider,
-    space, stack, switch, vrule, web_view,
+    Align, ButtonLook, DropOn, Edge, Element, Fit, Length, Over, Padding, SliderColors, Span, Touch, Weight, button,
+    checkbox, choice, column, drawing, field, grid, label, panel, picture, radio, region_view, rich, row, rule, scroll,
+    slider, space, stack, switch, vrule, web_view,
 };
 pub use layout::{Id, Line, Measure};
 pub use marks::{Chip, chip, key_cap};
@@ -257,21 +257,23 @@ pub trait Program {
     }
     fn drag_left(&mut self) {}
     fn dropped(&mut self, _x: f32, _y: f32, _action: u8, _items: &[(String, Vec<u8>)], _window: &mut Window) {}
-    /// As [`Program::drag_over`], told also the menu message of what is under
-    /// the point (a list row's [`crate::Element::on_menu`]): the row a drop
-    /// would go into (FileView's folder rows). By default, drag_over.
-    fn drag_over_on(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, _on: Option<Self::Message>) -> u8 {
+    /// As [`Program::drag_over`], told also what is under the point: the
+    /// element's [`crate::Element::on_drop`] or menu message, and where on it
+    /// (the row a drop would go into, or the two it would go between). The
+    /// window is drawn again as that changes, so `view` may light the row or
+    /// give it a [`crate::Element::drop_line`]. By default, drag_over.
+    fn drag_over_on(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, _on: Option<DropOn<Self::Message>>) -> u8 {
         self.drag_over(x, y, kinds, ctrl)
     }
-    /// As [`Program::dropped`], told also the menu message of what is under
-    /// the point. By default, dropped.
+    /// As [`Program::dropped`], told also what is under the point. By
+    /// default, dropped.
     fn dropped_on(
         &mut self,
         x: f32,
         y: f32,
         action: u8,
         items: &[(String, Vec<u8>)],
-        _on: Option<Self::Message>,
+        _on: Option<DropOn<Self::Message>>,
         window: &mut Window,
     ) {
         self.dropped(x, y, action, items, window)
@@ -442,6 +444,9 @@ struct Host<P: Program> {
     /// The finger whose hold became a right click: the rest of its touch
     /// is dropped (lifting it does not also tap).
     held: Option<i32>,
+    /// What a drag was last over: the element and which quarter of it across
+    /// and down, and what a drop there would do.
+    drag_at: Option<(Id, u8, u8, u8)>,
     /// Fitting the window's height to its content (Program::fit_content):
     /// wanted until the first layout, then the size to ask for, then done.
     fit: FitToContent,
@@ -632,17 +637,31 @@ impl<P: Program> vergence_ui::App for Host<P> {
         self.changed(window);
     }
 
-    fn drag_over(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool) -> u8 {
-        let on = self.ui.menu_at(x, y);
-        self.program.drag_over_on(x, y, kinds, ctrl, on)
+    fn drag_over(&mut self, x: f32, y: f32, kinds: &[String], ctrl: bool, window: &mut Window) -> u8 {
+        let on = self.ui.drop_at(x, y);
+        let quarter = |part: f32| (part * 4.0) as u8;
+        let place = on.as_ref().map(|(id, on)| (*id, quarter(on.across), quarter(on.down)));
+        let action = self.program.drag_over_on(x, y, kinds, ctrl, on.map(|(_, on)| on));
+        // Drawn again only as the answer can have changed: the pointer moves
+        // far oftener. Over what has no message, the program works the place
+        // out from the point.
+        let at = place.map(|(id, across, down)| (id, across, down, action));
+        if at.is_none() || at != self.drag_at {
+            self.drag_at = at;
+            self.changed(window);
+        }
+        action
     }
 
-    fn drag_left(&mut self) {
+    fn drag_left(&mut self, window: &mut Window) {
+        self.drag_at = None;
         self.program.drag_left();
+        self.changed(window);
     }
 
     fn dropped(&mut self, x: f32, y: f32, action: u8, items: &[(String, Vec<u8>)], window: &mut Window) {
-        let on = self.ui.menu_at(x, y);
+        self.drag_at = None;
+        let on = self.ui.drop_at(x, y).map(|(_, on)| on);
         self.program.dropped_on(x, y, action, items, on, window);
         self.changed(window);
     }
@@ -1145,6 +1164,7 @@ pub fn window<P: Program + 'static>(program: P) -> Box<dyn vergence_ui::App> {
         title_sent,
         hold: None,
         held: None,
+        drag_at: None,
         fit: FitToContent::Wanted,
         waker: None,
         scrolls_told: Default::default(),
@@ -1179,6 +1199,7 @@ pub fn run<P: Program>(program: P, size: (u32, u32)) -> io::Result<()> {
         title_sent,
         hold: None,
         held: None,
+        drag_at: None,
         fit: FitToContent::Wanted,
         waker: None,
         scrolls_told: Default::default(),

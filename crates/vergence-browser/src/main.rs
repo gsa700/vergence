@@ -31,8 +31,8 @@ use vergence_widgets::toolbar::{self, Icon};
 
 use vergence_scene::Rect;
 use vergence_widgets::{
-    Element, Fit, Input, Length, Padding, Program, Theme, WebView, Window, column, drawing, field, label, panel,
-    picture, row, space, stack, web_view,
+    DropOn, Element, Fit, Input, Length, Padding, Program, Theme, WebView, Window, column, drawing, field, label,
+    panel, picture, row, space, stack, web_view,
 };
 
 use vergence_browser::{
@@ -40,6 +40,7 @@ use vergence_browser::{
 };
 
 mod dialog;
+mod drops;
 mod library;
 mod loadline;
 mod notify;
@@ -218,6 +219,9 @@ enum Msg {
     MarkFolder(u64),
     MarkMore,
     MarkMenu(u64),
+    /// One pulled away: a drag starts. The bar's ground, under a drag.
+    MarkDrag(u64),
+    MarksGround,
     /// A refused certificate's warning: back, its words shown, accepted.
     CertBack,
     CertAdvanced,
@@ -557,6 +561,8 @@ struct Navigate {
     link: settings::Shared,
     /// What the Bookmarks & History window and this one share.
     library: library::Shared,
+    /// Where what is dragged over the bookmarks bar would land.
+    landing: Option<drops::Landing>,
     /// The start page's Privacy Report is opened to its sites; Protection
     /// was turned on since a start page was last opened.
     just_on: bool,
@@ -651,6 +657,7 @@ impl Navigate {
             page_menu: None,
             link: settings::Link::new(),
             library: library::Link::new(),
+            landing: None,
             just_on: false,
             hints: hints_path()
                 .and_then(|p| std::fs::read_to_string(p).ok())
@@ -1255,7 +1262,10 @@ impl Navigate {
                     let Some(t) = self.front_tab() else { continue };
                     match a {
                         library::Ask::Edit(id, name, uri) => t.web.edit_bookmark(id, &name, &uri),
-                        library::Ask::Move(id, folder) => t.web.move_bookmark(id, folder, u32::MAX),
+                        library::Ask::Move(id, folder, index) => t.web.move_bookmark(id, folder, index),
+                        library::Ask::Keep(folder, index, name, uri) => {
+                            t.web.add_bookmark_at(folder, index, &name, &uri)
+                        }
                         library::Ask::Remove(id) => t.web.remove_bookmark(id),
                         library::Ask::NewFolder(parent, name) => t.web.new_folder(parent, &name),
                         library::Ask::Bookmark(name, uri) => t.web.add_bookmark(0, &name, &uri),
@@ -2438,8 +2448,10 @@ fn marks_bar(
     list: &vergence_widgets::Bookmarks,
     width: f32,
     ink: Option<vergence_scene::Color>,
+    landing: Option<drops::Landing>,
     t: &Theme,
 ) -> Element<Msg> {
+    use vergence_widgets::Edge;
     // On the page's dark tone, the page's light text; else the theme's.
     let ink = ink.unwrap_or(t.text);
     let fits = marks_fitting(list, width);
@@ -2447,22 +2459,32 @@ fn marks_bar(
     let mut items: Vec<Element<Msg>> = list
         .in_folder(BOOKMARKS_TOOLBAR)
         .take(fits)
-        .map(|b| {
+        .enumerate()
+        .map(|(i, b)| {
+            let line = landing.and_then(|l| l.line(BOOKMARKS_TOOLBAR, i, all));
+            let lit = landing.is_some_and(|l| l.lights(b.id));
             let name = mark_name(b);
             let words = if b.folder { format!("{name} ▾") } else { name.clone() };
             let press = if b.folder { Msg::MarkFolder(b.id) } else { Msg::MarkOpen(b.uri.clone()) };
             vergence_widgets::button(label(words).size(t.text_size - 1.0).color(ink).elide())
-                .look(vergence_widgets::ButtonLook::Plain)
+                .look(if lit { vergence_widgets::ButtonLook::Chosen } else { vergence_widgets::ButtonLook::Plain })
                 .padding(Padding::hv(2.0, 8.0))
                 .max_width(MARK_W)
                 .height(Length::Fixed(MARKS_H - 6.0))
                 .name(if b.folder { format!("folder {name}") } else { format!("bookmark {name}") })
                 .on_press(press)
                 .on_menu(Msg::MarkMenu(b.id))
+                .on_drag(Msg::MarkDrag(b.id))
+                .drop_line(line.map(|after| if after { Edge::Right } else { Edge::Left }))
         })
         .collect();
     if all == 0 {
-        items.push(label("Bookmarks you put in the Toolbar folder show here.").size(t.text_size - 1.0).color(t.dim));
+        items.push(
+            label("Bookmarks you put in the Toolbar folder show here.")
+                .size(t.text_size - 1.0)
+                .color(t.dim)
+                .drop_line(landing.map(|_| Edge::Left)),
+        );
     }
     items.push(space().width(Length::FILL));
     if fits < all {
@@ -2482,6 +2504,7 @@ fn marks_bar(
         // A point short of its band: the band's last point is the hairline
         // above the page (nav_toolbar).
         .height(Length::Fixed(MARKS_H - 1.0))
+        .on_drop(Msg::MarksGround)
         .name("Bookmarks toolbar")
 }
 
@@ -2536,10 +2559,6 @@ fn mark_lines(
     }
     lines
 }
-
-/// A page dragged out as a link with its title: "address\ntitle"
-/// (vergence-files' desktop names the shortcut by it).
-const LINK_KIND: &str = "text/x-vergence-link";
 
 /// The site icon at the address field's left end: the page's connection at a
 /// glance (a lock; a lock with a mark; an open lock struck through; a page),
@@ -3684,6 +3703,20 @@ impl Navigate {
         }
     }
 
+    /// Where a drop on the bookmarks bar at `on` lands.
+    fn mark_landing(&self, kinds: &[String], on: Option<DropOn<Msg>>) -> Option<drops::Landing> {
+        let action = drops::action(kinds);
+        let on = on.filter(|_| action != vergence_ui::DROP_NONE)?;
+        let spot = match on.message {
+            Msg::MarkMenu(id) => drops::Spot::Item(id, on.across),
+            Msg::MarksGround => drops::Spot::End(BOOKMARKS_TOOLBAR),
+            _ => return None,
+        };
+        let list = self.front_tab()?.web.facts().bookmarks?;
+        let moved = self.library.borrow().dragging.filter(|_| action == vergence_ui::DROP_MOVE);
+        drops::landing(&list, spot, moved)
+    }
+
     /// The tab `step` places along from the front one, round the ends.
     fn step_tab(&mut self, step: isize) {
         let n = self.tabs.len() as isize;
@@ -3795,6 +3828,15 @@ impl Navigate {
                 let x = (right - vergence_look::MENU_W).max(0.0);
                 window.menu(x, self.top.get() + BAR_H + MARKS_H, lines);
             }
+            Msg::MarkDrag(id) => {
+                let facts = self.front_tab().map(|t| t.web.facts()).unwrap_or_default();
+                if let Some(b) = facts.bookmarks.as_ref().and_then(|l| l.get(id)) {
+                    self.library.borrow_mut().dragging = Some(id);
+                    window.start_drag(&mark_name(b), drops::mark(b));
+                }
+            }
+            // Only ever under a drag.
+            Msg::MarksGround => {}
             Msg::MarkMenu(id) => {
                 let Some(list) = self.front_tab().and_then(|t| t.web.facts().bookmarks) else { return };
                 let Some(b) = list.get(id) else { return };
@@ -3823,9 +3865,6 @@ impl Navigate {
                 }
             }
             Msg::SiteDrag => {
-                // The page's address, as a link (a folder or the desktop makes
-                // a shortcut of it), with its title for the shortcut's name,
-                // and as text (a field takes the address).
                 let facts = self.front_tab().map(|t| t.web.facts()).unwrap_or_default();
                 if facts.uri.starts_with("http://") || facts.uri.starts_with("https://") {
                     let title = if facts.title.is_empty() {
@@ -3833,14 +3872,7 @@ impl Navigate {
                     } else {
                         facts.title.clone()
                     };
-                    window.start_drag(
-                        &title,
-                        vec![
-                            ("text/uri-list".into(), format!("{}\r\n", facts.uri).into_bytes()),
-                            (LINK_KIND.into(), format!("{}\n{}", facts.uri, title.replace('\n', " ")).into_bytes()),
-                            ("text/plain".into(), facts.uri.clone().into_bytes()),
-                        ],
-                    );
+                    window.start_drag(&title, drops::page(&facts.uri, &title));
                 }
             }
             Msg::ProtectionSettings => {
@@ -4644,7 +4676,7 @@ impl Program for Navigate {
             None => space().height(Length::Fixed(0.0)),
         };
         let marks = match facts.bookmarks.as_ref().filter(|_| self.marks_shown()) {
-            Some(list) => Some(marks_bar(list, self.size.0, None, t)),
+            Some(list) => Some(marks_bar(list, self.size.0, None, self.landing, t)),
             None if self.marks_shown() => Some(space().height(Length::Fixed(MARKS_H - 1.0))),
             None => None,
         };
@@ -4720,6 +4752,40 @@ impl Program for Navigate {
         let changed = self.woken_pages(window) || !handed.is_empty() || resized;
         self.keep_awake(window);
         changed
+    }
+
+    fn drag_over_on(&mut self, _x: f32, _y: f32, kinds: &[String], _ctrl: bool, on: Option<DropOn<Msg>>) -> u8 {
+        self.landing = self.mark_landing(kinds, on);
+        self.landing.map_or(vergence_ui::DROP_NONE, |_| drops::action(kinds))
+    }
+
+    fn drag_left(&mut self) {
+        self.landing = None;
+    }
+
+    /// A bookmark or a page let go on the bookmarks bar.
+    fn dropped_on(
+        &mut self,
+        _x: f32,
+        _y: f32,
+        _action: u8,
+        items: &[(String, Vec<u8>)],
+        on: Option<DropOn<Msg>>,
+        _window: &mut Window,
+    ) {
+        self.landing = None;
+        let kinds: Vec<String> = items.iter().map(|(k, _)| k.clone()).collect();
+        let (Some(l), Some(t)) = (self.mark_landing(&kinds, on), self.front_tab()) else { return };
+        match drops::dropped(items) {
+            Some(drops::Dropped::Mark(id)) => t.web.move_bookmark(id, l.folder, l.index as u32),
+            Some(drops::Dropped::Page { name, uri }) => t.web.add_bookmark_at(l.folder, l.index as u32, &name, &uri),
+            None => {}
+        }
+    }
+
+    fn drag_ended(&mut self, _action: u8, _window: &mut Window) {
+        self.landing = None;
+        self.library.borrow_mut().dragging = None;
     }
 
     /// Protection's panel closes when the window lets go of the keyboard

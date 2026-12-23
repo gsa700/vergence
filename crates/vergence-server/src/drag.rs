@@ -7,7 +7,8 @@
 // app icons take files themselves (opened with that app). The left button's
 // release drops: the window under the pointer gets `DragDrop` with the data,
 // if it said it would take it; the source hears `DragEnded` with what was
-// done. A ghost of the drag's words follows the pointer.
+// done. Escape gives the drag up. A ghost of the drag's words follows the
+// pointer.
 //
 // Not yet: drags from and to Wayland and X11 programs (Smithay's drag
 // grab knows only Wayland surfaces), nor drops on the desktop (step 9).
@@ -183,18 +184,22 @@ impl Server {
         self.redraw_all();
     }
 
+    /// A drag given up (Escape): dropped nowhere, nothing done.
+    pub fn native_drag_cancel(&mut self) {
+        let pos = self.pointer_location();
+        if let Some(d) = self.native_drag.as_mut() {
+            d.action = DROP_NONE;
+            if matches!(d.over, Over::Dock(_)) {
+                d.over = Over::Nothing;
+            }
+        }
+        self.native_drag_drop(pos);
+    }
+
     /// A drag whose button is no longer held (its release missed): ended.
     pub fn native_drag_check(&mut self) {
         if self.native_drag.is_some() && !self.input.seat.buttons_held() {
-            let pos = self.pointer_location();
-            if let Some(d) = self.native_drag.as_mut() {
-                // Nothing was let go over: nothing is done.
-                d.action = DROP_NONE;
-                if matches!(d.over, Over::Dock(_)) {
-                    d.over = Over::Nothing;
-                }
-            }
-            self.native_drag_drop(pos);
+            self.native_drag_cancel();
         }
     }
 

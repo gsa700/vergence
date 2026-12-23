@@ -248,6 +248,48 @@ fn pages_removed_are_the_one_named_or_a_sites() {
 }
 
 #[test]
+fn a_drag_is_told_the_item_and_where_on_it() {
+    let item =
+        |name: &str, m: Msg| button(label(name)).name(name).on_press(Msg::Done).on_menu(m).height(Length::Fixed(20.0));
+    let page = |edge| {
+        crate::panel(
+            crate::scroll(
+                column(vec![item("one", Msg::A).drop_line(edge), item("two", Msg::B)]).spacing(4.0).width(Length::FILL),
+            )
+            .width(Length::FILL)
+            .height(Length::FILL),
+        )
+        .on_drop(Msg::C)
+        .width(Length::FILL)
+        .height(Length::FILL)
+    };
+    let ui = laid(page(None), 100.0, 200.0);
+    let (one, two) = (bounds(&ui, "one"), bounds(&ui, "two"));
+    let at = |x: f32, y: f32| ui.drop_at(x, y).map(|(_, on)| (on.message, on.across, on.down));
+    assert_eq!(at(one.x, one.y + 5.0), Some((Msg::A, 0.0, 0.25)));
+    assert_eq!(at(two.x + two.w / 2.0, two.y + 15.0), Some((Msg::B, 0.5, 0.75)));
+    // The gap is its nearest item's edge; far below them, the ground.
+    assert_eq!(at(one.x, one.y + one.h + 1.0), Some((Msg::A, 0.0, 1.0)));
+    assert_eq!(at(two.x, two.y - 1.0), Some((Msg::B, 0.0, 0.0)));
+    assert_eq!(at(two.x, two.y + two.h + 50.0).map(|a| a.0), Some(Msg::C));
+    assert_eq!(at(500.0, 5.0), None);
+
+    // The line, along the edge asked for and inside what can be seen.
+    let line = |edge| {
+        let mut ui = laid(page(edge), 100.0, 200.0);
+        let mut scene = Scene::new(100.0, 200.0);
+        let before = {
+            let mut s = Scene::new(100.0, 200.0);
+            laid(page(None), 100.0, 200.0).draw(&mut s, &mut vergence_text::Fonts::system(), &Theme::default());
+            s.commands.len()
+        };
+        ui.draw(&mut scene, &mut vergence_text::Fonts::system(), &Theme::default());
+        scene.commands.len() - before
+    };
+    assert_eq!((line(None), line(Some(crate::Edge::Top)), line(Some(crate::Edge::Bottom))), (0, 1, 1));
+}
+
+#[test]
 fn a_button_held_or_right_clicked_opens_its_menu() {
     let page = || {
         row(vec![

@@ -103,10 +103,11 @@ impl Server {
             return self.session_dialog_key(key.sym, pressed);
         }
         // Escape during a drag on the dock (an icon lifted, the dock dragged or
-        // "Move dock"): everything goes back, and no program hears the key.
+        // "Move dock") or out of a window: everything goes back, and no
+        // program hears the key.
         if pressed
             && !self.locked_for_input()
-            && self.shelf_busy()
+            && (self.shelf_busy() || self.native_drag.is_some())
             && crate::keys::seat_key(key.sym, code.raw()) == vergence_seat::keyboard::Key::Escape
         {
             if let Some(k) = self.seat.get_keyboard() {
@@ -114,7 +115,11 @@ impl Server {
                     FilterResult::Intercept(())
                 });
             }
-            self.shelf_cancel();
+            if self.native_drag.is_some() {
+                self.native_drag_cancel();
+            } else {
+                self.shelf_cancel();
+            }
             return;
         }
         let out = self.input.seat.key(crate::keys::seat_key(key.sym, code.raw()), pressed, mods);

@@ -177,6 +177,10 @@ pub(crate) struct Node<M> {
     pub on_menu: Option<M>,
     /// And on a press held ([`crate::Element::menu_on_hold`]).
     pub menu_on_hold: bool,
+    /// What a drag over it is told ([`crate::Element::on_drop`]).
+    pub on_drop: Option<M>,
+    /// The edge a drop would land at ([`crate::Element::drop_line`]).
+    pub drop_line: Option<crate::element::Edge>,
     /// Scrolled into view when it first appears ([`crate::Element::keep_in_view`]).
     pub reveal: bool,
     /// Shown only while the pointer is on the button around it ([`crate::Element::shown_on_hover`]).
@@ -632,6 +636,8 @@ impl Layout<'_> {
         let pointer = e.pointer;
         let on_menu = e.on_menu;
         let menu_on_hold = e.menu_on_hold;
+        let on_drop = e.on_drop;
+        let drop_line = e.drop_line;
         let (fade, blur) = (e.fade, e.blur);
         let over = e.over;
         let push = |out: &mut Vec<Node<M>>, what: What<M>| {
@@ -644,6 +650,8 @@ impl Layout<'_> {
                 value: value.clone(),
                 on_menu: None,
                 menu_on_hold,
+                on_drop: None,
+                drop_line,
                 reveal,
                 hover_only,
                 takes_enter,
@@ -657,6 +665,7 @@ impl Layout<'_> {
         self.arrange_kind(e.kind, rect, me, id, push, out);
         if let Some(n) = out.get_mut(me) {
             n.on_menu = on_menu;
+            n.on_drop = on_drop;
         }
     }
 
