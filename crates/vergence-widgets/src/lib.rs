@@ -234,7 +234,8 @@ pub trait Program {
         None
     }
 
-    /// The window is now this size, in points (it opened, or was resized).
+    /// The window is now this size, in points (it opened, or was resized);
+    /// told before the view at that size is asked for.
     fn resized(&mut self, _width: f32, _height: f32) {}
 
     /// Its app menu's commands (app settings milestone 1): whether it is a
@@ -1086,6 +1087,13 @@ impl<P: Program> Host<P> {
             self.tint = frame.tint;
             self.theme.wallpaper = frame.wallpaper;
             self.wallpaper = frame.wallpaper;
+            // Before it is asked for its view: a program that works out widths
+            // from its size would else draw each step of a resize at the size
+            // before, and stay so after the last.
+            if self.laid_at != (frame.width, frame.height) {
+                self.program.resized(frame.width, frame.height);
+            }
+            self.laid_at = (frame.width, frame.height);
             for (name, offset) in self.program.scroll_to() {
                 self.ui.set_scroll_place(&name, offset);
             }
@@ -1110,10 +1118,6 @@ impl<P: Program> Host<P> {
             self.ui.set_double_click(self.theme.double_click);
             self.ui.set_bar_click(self.theme.bar_click);
             self.stale = false;
-            if self.laid_at != (frame.width, frame.height) {
-                self.program.resized(frame.width, frame.height);
-            }
-            self.laid_at = (frame.width, frame.height);
             // As tall as its content, once, after the first layout: sized to its
             // content first, then to the room on the screen (the server keeps
             // it on the screen, where a long one scrolls).

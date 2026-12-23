@@ -1476,6 +1476,21 @@ fn a_grid_builds_only_the_rows_in_view_and_its_height_is_true() {
 }
 
 #[test]
+fn a_grid_sent_to_a_place_builds_the_rows_there_at_once() {
+    let named = |count| wall(count).name("wall");
+    let mut ui = laid(named(10_000), 450.0, 600.0);
+    ui.set_scroll_place("wall", 130.0 * 500.0);
+    ui.layout(named(10_000), 450.0, 600.0, &mut Fixed, 10.0);
+    assert!(built(&ui).contains(&2000), "the rows where it was sent, in the same layout");
+    // Past the end, and then the content far shorter than where it was: the last rows.
+    ui.set_scroll_place("wall", 9.0e6);
+    ui.layout(named(10_000), 450.0, 600.0, &mut Fixed, 10.0);
+    assert!(built(&ui).contains(&9_999));
+    ui.layout(named(100), 450.0, 600.0, &mut Fixed, 10.0);
+    assert!(built(&ui).contains(&99));
+}
+
+#[test]
 fn an_element_after_a_row_moves_the_rows_below_down() {
     let make = |after: bool| {
         let g = grid(8, |_| (4, 100.0, 120.0), 10.0, 10.0, |i, _| label(format!("cell {i}")));

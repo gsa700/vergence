@@ -15,6 +15,7 @@
 mod art;
 mod lookup;
 mod lyrics;
+mod panes;
 mod work;
 
 use std::cell::RefCell;
@@ -38,28 +39,32 @@ use vergence_widgets::ask::{self, Said};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
 use vergence_widgets::{
     Align, ButtonLook, Chip, Element, Input, Length, Padding, Program, Theme, Waker, Window, button, chip, column,
-    field, grid, label, panel, picture, row, rule, scroll, space, vrule,
+    field, grid, label, panel, picture, row, rule, scroll, space,
 };
 use vergence_widgets::{Axis, Divide, Pulled, divider};
 use work::{Art, Event, Work};
 
 const APP_ID: &str = "vergence-marginal";
 const SECTION: &str = "[marginal]";
-const SIDEBAR: f32 = 260.0;
+const SIDEBAR: f32 = 270.0;
 /// The page tabs' ids in the bar.
 const TAB_TAGS: u32 = 1;
 const TAB_LYRICS: u32 = 2;
-const ART_COLUMN: f32 = 300.0;
+const ART_COLUMN: f32 = 340.0;
 /// How far each column may be pulled: the library list, the art column, the
-/// Lyrics tab's tracks.
-const SIDE_LIMITS: (f32, f32) = (180.0, 440.0);
-const ART_LIMITS: (f32, f32) = (240.0, 520.0);
-const TRACKS_LIMITS: (f32, f32) = (150.0, 380.0);
+/// Lyrics tab's tracks and its side column.
+const SIDE_LIMITS: (f32, f32) = (200.0, 480.0);
+const ART_LIMITS: (f32, f32) = (240.0, 720.0);
+const TRACKS_LIMITS: (f32, f32) = (200.0, 420.0);
+const LYRICS_SIDE_LIMITS: (f32, f32) = (280.0, 560.0);
 /// The album page's least width: narrower, the art column gives way, then
 /// the library list.
-const PAGE_MIN: f32 = 560.0;
+const PAGE_MIN: f32 = 460.0;
+/// A page narrower than this leaves "Stored as" out of the album's fields:
+/// the values need the room.
+const STORED_FULL: f32 = 620.0;
 /// The Lyrics tab's editor's least width, beside its tracks and side column.
-const EDITOR_MIN: f32 = 420.0;
+const EDITOR_MIN: f32 = 380.0;
 /// Below this, the tracks table leaves out Tags, Art and Lyrics (the
 /// selected file's facts still say them).
 const TABLE_FULL: f32 = 680.0;
@@ -70,6 +75,7 @@ enum Pane {
     Side,
     Art,
     Tracks,
+    LyricsSide,
 }
 const ROW_H: f32 = 46.0;
 
@@ -184,6 +190,7 @@ struct Kept {
     side_w: f32,
     art_w: f32,
     tracks_w: f32,
+    lyrics_side_w: f32,
 }
 
 impl Default for Kept {
@@ -199,6 +206,7 @@ impl Default for Kept {
             side_w: SIDEBAR,
             art_w: ART_COLUMN,
             tracks_w: lyrics::TRACKS,
+            lyrics_side_w: lyrics::SIDE,
         }
     }
 }
@@ -211,6 +219,10 @@ impl Kept {
     fn load() -> Kept {
         let Some(text) = kept_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return Kept::default() };
         let mut k = Kept::default();
+        // A file from before the columns were widened holds the widths they
+        // had then, pulled or not: those that match were never pulled.
+        let newer = text.lines().any(|l| l == "columns=2");
+        let own = |value: &str, was: &str| !newer && value == was;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             match key {
@@ -222,9 +234,10 @@ impl Kept {
                 "lyrics_to_tag" => k.lyrics_to.tag = value == "true",
                 "lyrics_to_lrc" => k.lyrics_to.lrc = value == "true",
                 "lyrics_times_in_tag" => k.lyrics_to.times_in_tag = value == "true",
-                "side_width" => k.side_w = width(value, SIDEBAR, SIDE_LIMITS),
-                "art_width" => k.art_w = width(value, ART_COLUMN, ART_LIMITS),
-                "tracks_width" => k.tracks_w = width(value, lyrics::TRACKS, TRACKS_LIMITS),
+                "side_width" if !own(value, "260") => k.side_w = width(value, SIDEBAR, SIDE_LIMITS),
+                "art_width" if !own(value, "300") => k.art_w = width(value, ART_COLUMN, ART_LIMITS),
+                "tracks_width" if !own(value, "200") => k.tracks_w = width(value, lyrics::TRACKS, TRACKS_LIMITS),
+                "lyrics_side_width" => k.lyrics_side_w = width(value, lyrics::SIDE, LYRICS_SIDE_LIMITS),
                 "volume" => {
                     if let Ok(v) = value.parse::<f32>()
                         && (0.0..=1.0).contains(&v)
@@ -246,7 +259,8 @@ impl Kept {
         };
         let text = format!(
             "token={}\nroot={}\nalbum={}\nraw={}\nopen={}\nlyrics_to_tag={}\nlyrics_to_lrc={}\n\
-             lyrics_times_in_tag={}\nvolume={:.2}\nside_width={}\nart_width={}\ntracks_width={}\n",
+             lyrics_times_in_tag={}\nvolume={:.2}\nside_width={}\nart_width={}\ntracks_width={}\n\
+             lyrics_side_width={}\ncolumns=2\n",
             self.token,
             line(&self.root),
             line(&self.album),
@@ -258,7 +272,8 @@ impl Kept {
             self.volume,
             self.side_w,
             self.art_w,
-            self.tracks_w
+            self.tracks_w,
+            self.lyrics_side_w
         );
         if let Err(e) = vergence_widgets::session::write_private(&path, &text) {
             eprintln!("{APP_ID}: the session could not be kept: {e}");
@@ -271,7 +286,7 @@ struct Marginal {
     stamp: Option<vergence_config::Stamp>,
     waker: Option<Waker>,
     /// The dividers' pulls, one a pane.
-    pulls: [vergence_widgets::Pull; 3],
+    pulls: [vergence_widgets::Pull; 4],
     /// The window's width, so the columns leave the page its room.
     width: f32,
     /// "Discard N pending changes?" asked as the window closes: its answer.
@@ -677,14 +692,15 @@ impl Marginal {
         let mut chips: Vec<Element<Msg>> = Show::ALL
             .iter()
             .map(|&s| {
-                button(label(s.words()).size(11.0))
+                let n = self.albums.iter().filter(|a| s.takes(a)).count();
+                let words = if self.albums.is_empty() { s.words().to_string() } else { format!("{} {n}", s.words()) };
+                button(label(words).size(11.0))
                     .look(if self.show == s { ButtonLook::Chosen } else { ButtonLook::Normal })
                     .padding(Padding::hv(2.0, 8.0))
                     .on_press(Msg::Show(s))
                     .name(format!("Show {}", s.words()))
             })
             .collect();
-        let mut more_chips = chips.split_off(chips.len().min(4));
         let rows: Rc<Vec<LibraryRow>> = Rc::new(
             shown
                 .iter()
@@ -747,7 +763,7 @@ impl Marginal {
             let albums =
                 self.albums.iter().filter(|a| self.pending.iter().any(|c| c.path.starts_with(&a.folder))).count();
             let on = self.show == Show::Pending;
-            more_chips.push(
+            chips.push(
                 button(label(format!("Pending · {albums} album{}", if albums == 1 { "" } else { "s" })).size(11.0))
                     .look(if on { ButtonLook::Chosen } else { ButtonLook::Normal })
                     .padding(Padding::hv(2.0, 8.0))
@@ -763,8 +779,8 @@ impl Marginal {
                 .search()
                 .name("Filter albums")
                 .width(Length::FILL),
-            // The formats on one line, the rest under them (as the Avalonia Marginal's).
-            column(vec![row(chips).spacing(4.0), row(more_chips).spacing(4.0)]).spacing(4.0),
+            // On as many lines as the column's width makes of them.
+            row(chips).spacing(4.0).wrap().width(Length::FILL),
         ];
         if !self.albums.is_empty() {
             top.push(label(format!("{clean} clean · {fixable} fixable · {missing} missing")).size(11.0).dim());
@@ -843,7 +859,10 @@ impl Marginal {
                 },
                 (None, None) => ("—".into(), true),
             };
-            let l = label(words.clone()).elide().width(Length::FILL);
+            // Whole, on more lines if it must be; a MusicBrainz id, one long
+            // word, in smaller letters, so it is not cut short.
+            let l = label(words.clone()).width(Length::FILL);
+            let l = if words.len() > 30 && !words.contains(' ') { l.size(11.0).elide() } else { l.wrap() };
             let l = if dim { l.dim() } else { l };
             let editable = self.read_only.is_none() && !self.writing;
             button(l)
@@ -860,18 +879,13 @@ impl Marginal {
                 }
                 v
             });
-        panel(
-            row(vec![
-                label(f.name).width(Length::Fixed(170.0)),
-                value,
-                label(stored.join(" · ")).size(11.0).mono().dim().elide().width(Length::Fixed(190.0)),
-            ])
-            .spacing(12.0)
-            .align(Align::Center)
-            .width(Length::FILL),
-        )
-        .padding(Padding::hv(3.0, 8.0))
-        .width(Length::FILL)
+        let mut parts = vec![label(f.name).width(Length::Fixed(166.0)), value];
+        if self.page_width() >= STORED_FULL {
+            parts.push(label(stored.join(" · ")).size(11.0).mono().dim().elide().width(Length::Fixed(190.0)));
+        }
+        panel(row(parts).spacing(12.0).align(Align::Center).width(Length::FILL))
+            .padding(Padding::hv(5.0, 12.0))
+            .width(Length::FILL)
     }
 
     fn tracks_card(&self, t: &Theme, a: &Album) -> Element<Msg> {
@@ -882,7 +896,7 @@ impl Marginal {
             Self::head("Time", Length::Fixed(44.0)),
             Self::head("Tags", Length::Fixed(90.0)),
             Self::head("Art", Length::Fixed(70.0)),
-            Self::head("Lyrics", Length::Fixed(52.0)),
+            Self::head("Lyrics", Length::Fixed(60.0)),
             Self::head("Check", Length::Fixed(130.0)),
         ];
         // A narrow page keeps the title readable: Tags, Art and Lyrics go.
@@ -940,7 +954,12 @@ impl Marginal {
                                 .width(Length::Fixed(90.0)),
                         ),
                         soft(label(art).size(11.0).width(Length::Fixed(70.0))),
-                        soft(label(lyrics).size(11.0).width(Length::Fixed(52.0))),
+                        row(vec![if lyrics == "synced" {
+                            chip(t, lyrics, Chip::Good)
+                        } else {
+                            soft(label(lyrics).size(11.0))
+                        }])
+                        .width(Length::Fixed(60.0)),
                         mark,
                     ]
                     .into_iter()
@@ -952,7 +971,7 @@ impl Marginal {
                     .width(Length::FILL),
                 )
                 .look(if here { ButtonLook::Selected } else { ButtonLook::Plain })
-                .padding(Padding::hv(4.0, 8.0))
+                .padding(Padding::hv(7.0, 12.0))
                 .width(Length::FILL)
                 .on_press(Msg::Track(i))
                 .name(format!("Track {}: {title}, {check}", i + 1))
@@ -1248,11 +1267,13 @@ impl Marginal {
         if self.raw {
             all.push(self.raw_card(t, a));
         } else {
-            let heading = vec![
+            let mut heading = vec![
                 Self::head("Album field", Length::Fixed(170.0)),
                 Self::head(&format!("Value across {} files", a.tracks.len()), Length::FILL),
-                Self::head("Stored as", Length::Fixed(190.0)),
             ];
+            if self.page_width() >= STORED_FULL {
+                heading.push(Self::head("Stored as", Length::Fixed(190.0)));
+            }
             let rows = fields::ALBUM_TABLE.iter().map(|&f| self.field_row(a, f)).collect();
             all.push(Self::card(t, heading, rows));
         }
@@ -1283,11 +1304,20 @@ impl Marginal {
                         .height(Length::Fixed(width * 0.6)),
                 ),
             }
-            let mut caption = vec![label(words).size(11.0).wrap().width(Length::FILL)];
+            // The file's name, then what it is under it.
+            let (name, facts) = words.split_once(" · ").unwrap_or((&words, ""));
+            let mut caption = vec![
+                column(vec![
+                    label(name).size(12.0).weight(500).elide().width(Length::FILL),
+                    label(facts).size(11.0).dim().elide().width(Length::FILL),
+                ])
+                .spacing(1.0)
+                .width(Length::FILL),
+            ];
             if let Some(ok) = ok {
                 caption.push(if ok { chip(t, "good", Chip::Good) } else { chip(t, "fixable", Chip::Warn) });
             }
-            col.push(row(caption).spacing(8.0).width(Length::FILL));
+            col.push(row(caption).spacing(8.0).align(Align::Center).width(Length::FILL));
         };
         if let Some(a) = self.current() {
             // The front: cover.jpg (or folder.jpg), else the cover inside the
@@ -1326,7 +1356,7 @@ impl Marginal {
                 shown(
                     &Art::File(a.folder.join(&img.name)),
                     format!("{} · {size} · {}", img.name, bytes(img.bytes)),
-                    None,
+                    Some(true),
                     &mut col,
                 );
             }
@@ -1369,8 +1399,12 @@ impl Marginal {
                 }
             }
         }
-        panel(scroll(column(col).spacing(8.0).width(Length::FILL)).name("Art"))
-            .padding(Padding::all(18.0))
+        // The margins are inside the scroll, so its bar runs clear of the art.
+        let page = panel(column(col).spacing(8.0).width(Length::Fixed(width)))
+            .padding(Padding { top: 16.0, bottom: 16.0, left: 18.0, right: 0.0 })
+            .radius(0.0)
+            .width(Length::FILL);
+        panel(scroll(page).width(Length::FILL).height(Length::FILL).name("Art"))
             .width(Length::Fixed(self.shown_widths().1))
             .height(Length::FILL)
     }
@@ -1410,16 +1444,21 @@ impl Marginal {
 
     fn status_bar(&self, t: &Theme) -> Element<Msg> {
         let (b, n) = self.backups;
+        let dotted = |words: String| {
+            row(vec![label("●").size(9.0).color(t.green), label(words).size(11.0).dim()])
+                .spacing(6.0)
+                .align(Align::Center)
+        };
         let mut items = vec![
-            label(format!("backups: {} from {n} write{}", bytes(b), if n == 1 { "" } else { "s" })).size(11.0).dim(),
-            label("audio data: never touched").size(11.0).dim(),
+            dotted(format!("backups: {} from {n} write{}", bytes(b), if n == 1 { "" } else { "s" })),
+            dotted("audio data: never touched".into()),
         ];
         if let Some(why) = &self.read_only {
             items.push(label(why.clone()).size(11.0).color(t.accent).elide().width(Length::FILL));
         } else if let Some(note) = &self.note {
             items.push(label(note.clone()).size(11.0).elide().width(Length::FILL).name(format!("Outcome: {note}")));
         } else {
-            items.push(space());
+            items.push(space().width(Length::FILL));
         }
         items.push(label("FLAC · ID3v2 · MP4").size(11.0).dim());
         panel(row(items).spacing(18.0).align(Align::Center).width(Length::FILL))
@@ -1804,7 +1843,7 @@ impl Program for Marginal {
     }
 
     fn style(&self) -> vergence_ui::Style {
-        vergence_ui::Style { min: (1000.0, 560.0), ..Default::default() }
+        vergence_ui::Style { min: (1080.0, 580.0), ..Default::default() }
     }
 
     /// Where the last press was: the Clean up menu opens there.
@@ -1892,7 +1931,7 @@ fn main() {
     }
     // `vergence-marginal FOLDER`: that library, read as the window opens.
     let root = args.iter().find(|a| !a.starts_with('-')).map(PathBuf::from).filter(|p| p.is_dir());
-    if let Err(e) = vergence_widgets::run(Marginal::new(root), (1280, 820)) {
+    if let Err(e) = vergence_widgets::run(Marginal::new(root), (1360, 860)) {
         eprintln!("vergence-marginal: {e}");
         std::process::exit(1);
     }
@@ -1929,14 +1968,35 @@ impl Marginal {
     fn shown_widths(&self) -> (f32, f32) {
         let room = self.room();
         let art = self.kept.art_w.min(room - self.kept.side_w).max(ART_LIMITS.0);
-        let side = self.kept.side_w.min(room - art).max(SIDE_LIMITS.0);
+        // On the Lyrics tab two more columns and the editor share the window.
+        let most = if self.lyrics.on {
+            self.width - 3.0 * DIVIDER - EDITOR_MIN - TRACKS_LIMITS.0 - LYRICS_SIDE_LIMITS.0
+        } else {
+            room - art
+        };
+        let side = self.kept.side_w.min(most).max(SIDE_LIMITS.0);
         (side, art)
     }
 
     /// The Lyrics tab's tracks column as drawn, so its editor keeps room.
     fn shown_tracks(&self) -> f32 {
-        let room = self.width - self.shown_widths().0 - 3.0 * DIVIDER - lyrics::SIDE - EDITOR_MIN;
+        let room = self.lyrics_room() - self.shown_side();
         self.kept.tracks_w.min(room).max(TRACKS_LIMITS.0)
+    }
+
+    /// Its side column as drawn: in a narrow window it gives way first.
+    fn shown_side(&self) -> f32 {
+        self.kept.lyrics_side_w.min(self.lyrics_room() - TRACKS_LIMITS.0).max(LYRICS_SIDE_LIMITS.0)
+    }
+
+    /// The Lyrics tab's editor as drawn.
+    fn editor_width(&self) -> f32 {
+        self.width - self.shown_widths().0 - self.shown_tracks() - self.shown_side() - 3.0 * DIVIDER
+    }
+
+    /// What the Lyrics tab's tracks and side column may share.
+    fn lyrics_room(&self) -> f32 {
+        self.width - self.shown_widths().0 - 3.0 * DIVIDER - EDITOR_MIN
     }
 
     /// The album page's width as drawn.
@@ -1957,13 +2017,18 @@ impl Marginal {
             Pane::Tracks => (
                 self.shown_tracks(),
                 lyrics::TRACKS,
-                (TRACKS_LIMITS.0, TRACKS_LIMITS.1.min(self.width - side - 3.0 * DIVIDER - lyrics::SIDE - EDITOR_MIN)),
+                (TRACKS_LIMITS.0, TRACKS_LIMITS.1.min(self.lyrics_room() - self.shown_side())),
+            ),
+            Pane::LyricsSide => (
+                self.shown_side(),
+                lyrics::SIDE,
+                (LYRICS_SIDE_LIMITS.0, LYRICS_SIDE_LIMITS.1.min(self.lyrics_room() - self.shown_tracks())),
             ),
         };
-        // The art column is after its line: pulled to the left, it grows.
+        // These columns are after their line: pulled to the left, they grow.
         let e = match (pane, e) {
-            (Pane::Art, Divide::Press(at)) => Divide::Press(-at),
-            (Pane::Art, Divide::Move(at)) => Divide::Move(-at),
+            (Pane::Art | Pane::LyricsSide, Divide::Press(at)) => Divide::Press(-at),
+            (Pane::Art | Pane::LyricsSide, Divide::Move(at)) => Divide::Move(-at),
             (_, e) => e,
         };
         let w = match self.pulls[pane as usize].apply(e, size, min, max) {
@@ -1976,6 +2041,7 @@ impl Marginal {
             Pane::Side => self.kept.side_w = w,
             Pane::Art => self.kept.art_w = w,
             Pane::Tracks => self.kept.tracks_w = w,
+            Pane::LyricsSide => self.kept.lyrics_side_w = w,
         }
         if !self.pulls[pane as usize].pulling() {
             self.kept.save();

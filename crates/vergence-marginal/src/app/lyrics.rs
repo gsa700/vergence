@@ -37,14 +37,14 @@ use vergence_marginal::online::{LyricsFit, Web};
 use vergence_marginal::read::Lyrics;
 use vergence_widgets::edit::Pos;
 use vergence_widgets::{
-    Align, AreaOptions, ButtonLook, Element, Length, Padding, TextDoc, Theme, Waker, Window, button, checkbox, column,
-    field, key_cap, label, panel, row, rule, scroll, slider, space, text_area,
+    Align, AreaOptions, ButtonLook, Chip, Element, Length, Padding, TextDoc, Theme, Waker, Window, button, checkbox,
+    column, field, key_cap, label, panel, row, rule, scroll, slider, space, text_area,
 };
 
 use super::{Marginal, Msg};
 
-pub(super) const TRACKS: f32 = 200.0;
-pub(super) const SIDE: f32 = 300.0;
+pub(super) const TRACKS: f32 = 270.0;
+pub(super) const SIDE: f32 = 340.0;
 /// Tracks in a row LRCLIB may fail before an album's search stops.
 const MAX_FAILURES_IN_A_ROW: usize = 3;
 
@@ -791,7 +791,9 @@ impl Marginal {
                     Msg::Divide(super::Pane::Tracks, e)
                 }),
                 self.lyrics_editor(t),
-                super::vrule().color(t.line),
+                vergence_widgets::divider(vergence_widgets::Axis::Side, "Lyrics side width", |e| {
+                    Msg::Divide(super::Pane::LyricsSide, e)
+                }),
                 self.lyrics_side(t),
             ])
             .width(Length::FILL)
@@ -814,7 +816,8 @@ impl Marginal {
                 let title = tr.get(fields::TITLE).map_or_else(|| tr.name(), str::to_string);
                 let now = kind_words(tr.lyrics());
                 let waiting = lyr::pending_for(&self.pending, &tr.path);
-                let mut second = vec![label(now).size(11.0).dim()];
+                let mark = if tr.lyrics() == Lyrics::Synced { Chip::Good } else { Chip::Note };
+                let mut second = vec![vergence_widgets::chip(t, now, mark)];
                 if waiting {
                     second.push(label("→ pending").size(11.0).color(t.accent));
                 }
@@ -885,7 +888,8 @@ impl Marginal {
             button(label(words).size(12.0)).padding(Padding::hv(3.0, 9.0)).on_press(Msg::Lyr(m)).name(words.to_string())
         };
         let problem = l.player.as_ref().and_then(|p| p.state().problem);
-        let player_row = row(vec![
+        let narrow = self.editor_width() < 480.0;
+        let mut player_row = vec![
             button(label(if playing { "⏸" } else { "▶" }).size(13.0))
                 .padding(Padding::hv(3.0, 10.0))
                 .on_press(Msg::Lyr(L::Play))
@@ -893,14 +897,16 @@ impl Marginal {
             label(lrc::clock(at)).size(12.0).width(Length::Fixed(52.0)).name(format!("Position {}", lrc::clock(at))),
             slider(0.0, length.max(1.0) as f32, at as f32, |v| Msg::Lyr(L::Seek(v))).width(Length::FILL).name("Seek"),
             label(lrc::clock(length)).size(12.0).dim().width(Length::Fixed(52.0)),
-            label("Volume").size(11.0).dim(),
+        ];
+        if !narrow {
+            player_row.push(label("Volume").size(11.0).dim());
+        }
+        player_row.push(
             slider(0.0, 1.0, l.volume, |v| Msg::Lyr(L::Volume(v)))
                 .width(Length::Fixed(80.0))
                 .name("Volume, for Marginal only; album ReplayGain is applied first"),
-        ])
-        .spacing(8.0)
-        .align(Align::Center)
-        .width(Length::FILL);
+        );
+        let player_row = row(player_row).spacing(8.0).align(Align::Center).width(Length::FILL);
         let timing_row = row(vec![
             button(row(vec![label("Tap to time").size(12.0), key_cap(t, "Space")]).spacing(6.0).align(Align::Center))
                 .look(if l.tapping { ButtonLook::Chosen } else { ButtonLook::Normal })
@@ -933,16 +939,6 @@ impl Marginal {
         .spacing(6.0)
         .align(Align::Center)
         .width(Length::FILL);
-        // The player and the timing tools, one card (as the Avalonia Marginal's).
-        let mut card = vec![player_row, timing_row];
-        if l.shifting {
-            card.push(shift_row);
-        }
-        let player_card = panel(column(card).spacing(10.0).width(Length::FILL))
-            .edge(t.line, 1.0)
-            .radius(8.0)
-            .padding(Padding::all(12.0))
-            .width(Length::FILL);
         // The line being sung, from the editor as it is now.
         let now_line = if l.tapping {
             match l.tap {
@@ -957,6 +953,24 @@ impl Marginal {
         } else {
             problem.unwrap_or_default()
         };
+        // The player, the timing tools and the line being sung, one card.
+        let mut card = vec![player_row, timing_row];
+        if l.shifting {
+            card.push(shift_row);
+        }
+        card.push(
+            label(now_line.clone())
+                .size(12.0)
+                .color(t.accent)
+                .elide()
+                .width(Length::FILL)
+                .name(format!("Now: {now_line}")),
+        );
+        let player_card = panel(column(card).spacing(8.0).width(Length::FILL))
+            .edge(t.line, 1.0)
+            .radius(8.0)
+            .padding(Padding::hv(8.0, 12.0))
+            .width(Length::FILL);
         let unused = self.lyrics_unused();
         let views = vergence_widgets::toolbar::tabs(
             vec![("Plain", Msg::Lyr(L::Synced(false))), ("Synced", Msg::Lyr(L::Synced(true)))],
@@ -996,6 +1010,35 @@ impl Marginal {
         .align(Align::Center)
         .width(Length::FILL);
         // Pending shows as a bar in the accent, so it is not taken for written.
+        // What the editor holds (or was last told), beside its buttons; over
+        // them where there is no room.
+        let note = label(match (l.note.as_str(), l.synced) {
+            ("", true) => "LRC: a time per line",
+            ("", false) => "The words alone",
+            (note, _) => note,
+        })
+        .size(11.0)
+        .dim()
+        .wrap()
+        .width(Length::FILL);
+        let mut buttons = vec![
+            small("Revert", L::Revert),
+            small("Remove lyrics", L::Remove),
+            button(label("Use for this track").size(12.0))
+                .look(ButtonLook::Accent)
+                .padding(Padding::hv(3.0, 12.0))
+                .on_press_if(unused && !l.tapping, Msg::Lyr(L::Use))
+                .name("Use for this track"),
+        ];
+        let footer = if narrow {
+            buttons.insert(0, space().width(Length::FILL));
+            column(vec![note, row(buttons).spacing(10.0).align(Align::Center).width(Length::FILL)])
+                .spacing(6.0)
+                .width(Length::FILL)
+        } else {
+            buttons.insert(0, note);
+            row(buttons).spacing(10.0).align(Align::Center).width(Length::FILL)
+        };
         let write_row: Element<Msg> = if counted.0 > 0 {
             panel(write_row).edge(t.accent, 1.0).padding(Padding::hv(6.0, 10.0)).width(Length::FILL)
         } else {
@@ -1006,7 +1049,7 @@ impl Marginal {
                 row(vec![
                     column(vec![
                         label(title).size(17.0).weight(700).elide().width(Length::FILL),
-                        label(line.join(" · ")).size(11.0).dim(),
+                        label(line.join(" · ")).size(11.0).dim().elide().width(Length::FILL),
                     ])
                     .spacing(2.0)
                     .width(Length::FILL),
@@ -1016,40 +1059,13 @@ impl Marginal {
                 .align(Align::Center)
                 .width(Length::FILL),
                 player_card,
-                label(now_line.clone())
-                    .size(12.0)
-                    .color(t.accent)
-                    .elide()
-                    .width(Length::FILL)
-                    .name(format!("Now: {now_line}")),
-                label(l.note.clone()).size(11.0).dim().wrap().width(Length::FILL),
                 panel(text_area(&l.doc).on_change(Msg::Lyr(L::Edited)).name("Lyrics editor"))
                     .edge(t.line, 1.0)
                     .radius(6.0)
                     .padding(Padding::all(4.0))
                     .width(Length::FILL)
                     .height(Length::FILL),
-                row(vec![
-                    label(if l.synced {
-                        "LRC: one [mm:ss.xx] time per line"
-                    } else {
-                        "The words alone, as the tag keeps them"
-                    })
-                    .size(11.0)
-                    .dim()
-                    .elide()
-                    .width(Length::FILL),
-                    small("Revert", L::Revert),
-                    small("Remove lyrics", L::Remove),
-                    button(label("Use for this track").size(12.0))
-                        .look(ButtonLook::Accent)
-                        .padding(Padding::hv(3.0, 12.0))
-                        .on_press_if(unused && !l.tapping, Msg::Lyr(L::Use))
-                        .name("Use for this track"),
-                ])
-                .spacing(10.0)
-                .align(Align::Center)
-                .width(Length::FILL),
+                footer,
                 rule().color(t.line),
                 write_row,
             ])
@@ -1206,7 +1222,7 @@ impl Marginal {
         ));
         panel(scroll(column(items).spacing(10.0).width(Length::FILL)).name("Lyrics found"))
             .padding(Padding { top: 18.0, bottom: 14.0, left: 18.0, right: 18.0 })
-            .width(Length::Fixed(SIDE))
+            .width(Length::Fixed(self.shown_side()))
             .height(Length::FILL)
     }
 }

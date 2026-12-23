@@ -243,6 +243,7 @@ pub fn wall(
     open: Option<OpenView>,
     fades: Rc<Fades>,
     extra_foot: f32,
+    width: f32,
 ) -> Element<Msg> {
     let text = t.text_factor;
     let count = order.len();
@@ -296,7 +297,9 @@ pub fn wall(
                 left: wall::PAD_SIDE,
             })
             .radius(0.0)
-            .width(Length::FILL),
+            // The window's width, said outright: a child that fills a scroll is
+            // narrowed for its bar, which left the right margin wider than the left.
+            .width(Length::Fixed(width)),
     )
     .name("wall")
 }
@@ -365,7 +368,7 @@ pub fn bar(
         .width(Length::FILL)
         .height(Length::FILL),
     )
-    .padding(Padding::hv(0.0, 16.0))
+    .padding(Padding::hv(0.0, wall::PAD_SIDE))
     .height(Length::Fixed(BAR))
     .color(color(g.bar))
     .radius(0.0)
