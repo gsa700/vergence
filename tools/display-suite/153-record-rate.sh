@@ -21,7 +21,9 @@ scenario() {
     end=$(( $(date +%s) + 5 )); i=0
     while [ "$(date +%s)" -lt $end ]; do
         i=$((i + 1))
-        if [ $((i % 2)) = 0 ]; then vctl move "$wi" 100 100 >/dev/null; else vctl move "$wi" 700 400 >/dev/null; fi
+        # A new place each time: back and forth between two, the window is
+        # often where the last frame had it, and there is no change to take.
+        vctl move "$wi" $((100 + i * 37 % 599)) $((100 + i * 23 % 307)) >/dev/null
         [ $((i % 100)) = 0 ] && vctl record | head -1 >> "$OUT/rates.txt"
     done
     status=$(tail -1 "$OUT/rates.txt")
@@ -29,7 +31,7 @@ scenario() {
     fps=$(echo "$status" | sed -nE 's/.*, ([0-9]+) pictures a second.*/\1/p')
     ms=$(echo "$status" | sed -nE 's/.*\(([0-9.]+) ms each.*/\1/p')
     check "$(yes_if "[ -n '$ms' ] && near '${ms:-99}' 0 8")" "the server's thread: a few milliseconds a picture (${ms:-?} ms)"
-    check "$(yes_if "[ '${fps:-0}' -ge 5 ]")" "pictures kept while the window moves (${fps:-?} a second)"
+    check "$(yes_if "[ '${fps:-0}' -ge 20 ]")" "about 30 pictures kept a second while the window moves (${fps:-?})"
     vctl record stop >/dev/null
     j=0; while vctl record | grep -q '^recording' && [ $j -lt 50 ]; do sleep 0.2; j=$((j + 1)); done
     file=$(find "$HEADLESS_HOME/Videos" -name '*.mp4' -o -name '*.webm' | head -1)

@@ -12,6 +12,9 @@ scenario() {
     printf '\n[displays]\nprimary = "no-such-screen"\n\n[[displays.screen]]\nid = "no-such-screen"\nlabel = "A screen"\n' >> "$cfg"
     wait_for 10 test -s "$own"
     check "$(yes_if "grep -q '^primary = \"no-such-screen\"' '$own' && grep -q '^\\[\\[screen\\]\\]' '$own'")" "the screens' settings are moved to their own file ($(head -1 "$own" 2>/dev/null))"
+    # Taken out only once the new file is whole: a moment later.
+    left_out() { ! grep -q displays "$cfg"; }
+    wait_for 10 left_out
     check "$(yes_if "! grep -q 'displays' '$cfg'")" "and desktop.toml is left without them"
     check "$(yes_if "grep -q '^\\[remote\\]' '$cfg' && grep -q '^\\[wayland\\]' '$cfg'")" "the other settings stay in desktop.toml"
     # The session goes on as it was: a window still opens.
