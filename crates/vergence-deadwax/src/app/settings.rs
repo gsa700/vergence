@@ -474,9 +474,9 @@ fn offset_view(shown: &DriveShown) -> Element<PrefsMsg> {
 fn reading_view(text: &str) -> Element<PrefsMsg> {
     let twice = two_passes(text);
     column(vec![
-        radio(!twice, ONCE).on_press(app_msg(VIEW_READING, ReadingAsk::Once)).width(Length::FILL),
+        radio(!twice, ONCE).on_press(app_msg(VIEW_READING, ReadingAsk::Once)),
         help_under(ONCE_HELP),
-        radio(twice, TWICE).on_press(app_msg(VIEW_READING, ReadingAsk::Twice)).width(Length::FILL),
+        radio(twice, TWICE).on_press(app_msg(VIEW_READING, ReadingAsk::Twice)),
         help_under(TWICE_HELP),
         label(EITHER).dim().size(13.0).wrap().width(Length::FILL),
     ])
