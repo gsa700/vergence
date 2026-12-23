@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Deadwax's ripping engine: disc ids, AccurateRip, audio checks, ReplayGain, release tags, filing, the FLAC encoder, a set disc from a saved search, the filing check, a Linux read of the table of contents and of a track, C2 flags remembered on the open drive, a best copy of several reads, a measurement of the drive's sample offset on every core, and filing a rip from audio the caller read"
+description = "Deadwax's ripping engine: disc ids, AccurateRip, audio checks, ReplayGain, release tags, filing, the FLAC encoder, a set disc from a saved search, the filing check, a Linux read of the table of contents and of a track, C2 flags remembered on the open drive, and only a refusal settles a drive that has none, a best copy of several reads, a measurement of the drive's sample offset on every core, and filing a rip from audio the caller read"
 
 [dependencies]
 vergence-http.workspace = true

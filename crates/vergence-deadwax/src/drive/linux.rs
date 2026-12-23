@@ -75,9 +75,9 @@ pub struct Drive {
     /// The speed [`Drive::set_speed`] last set. A later read returns to it
     /// after a damaged stretch. None lifts the limit.
     normal_speed: Cell<Option<i32>>,
-    /// Whether this drive returns C2 flags. The first read that succeeds
-    /// sets it, and it stays until the drive is closed. None until then.
-    c2: Cell<Option<bool>>,
+    /// Whether this drive returns C2 flags. A refusal settles it. Any other
+    /// failed C2 read leaves it open. It stays until the drive is closed.
+    c2: Cell<super::read::C2Memory>,
 }
 
 impl Drive {
@@ -90,7 +90,12 @@ impl Drive {
             let errno = err.raw_os_error().unwrap_or(0);
             DriveError::new(format!("Could not open {} (errno {errno}).", device.display()))
         })?;
-        Ok(Self { file, device: device.to_path_buf(), normal_speed: Cell::new(None), c2: Cell::new(None) })
+        Ok(Self {
+            file,
+            device: device.to_path_buf(),
+            normal_speed: Cell::new(None),
+            c2: Cell::new(super::read::C2Memory::default()),
+        })
     }
 
     pub fn device(&self) -> &Path {
@@ -213,8 +218,11 @@ struct DriveAudio<'a> {
 }
 
 impl super::read::AudioSource for DriveAudio<'_> {
-    fn read_audio(&mut self, lsn: i32, count: i32, c2: bool) -> Option<Vec<u8>> {
-        self.drive.read_audio(lsn, count, c2).ok()
+    fn read_audio(&mut self, lsn: i32, count: i32, c2: bool) -> Result<Vec<u8>, super::read::AudioMiss> {
+        match read_audio_fd(self.drive.fd(), lsn, count, c2) {
+            Ok(bytes) => Ok(bytes),
+            Err(failure) => Err(audio_miss(&failure)),
+        }
     }
 
     fn audio_end(&self) -> i32 {
@@ -346,13 +354,41 @@ fn run(fd: i32, cdb: &[u8], data: &mut [u8]) -> Result<(), Failure> {
     if hdr.status == 0 && hdr.host_status == 0 && hdr.driver_status == 0 && hdr.resid == 0 {
         return Ok(());
     }
+    let written = usize::from(hdr.sb_len_wr).min(sense.len());
     Err(Failure::Incomplete {
         status: hdr.status,
         host: hdr.host_status,
         driver: hdr.driver_status,
         resid: hdr.resid,
-        sense: sense_hex(&sense, hdr.sb_len_wr),
+        sense: sense[..written].to_vec(),
     })
+}
+
+/// CHECK CONDITION is status 0x02. Sense key 5, ILLEGAL REQUEST, is the drive
+/// saying it cannot do the command. Fixed sense (70h/71h) keeps the key in
+/// byte 2. Descriptor sense (72h/73h) keeps it in byte 1. The key is the low
+/// four bits. The high bit of the response code is the valid bit, not the code.
+fn sense_key(sense: &[u8]) -> Option<u8> {
+    let code = sense.first()? & 0x7f;
+    let byte = match code {
+        0x70 | 0x71 => sense.get(2)?,
+        0x72 | 0x73 => sense.get(1)?,
+        _ => return None,
+    };
+    Some(byte & 0x0f)
+}
+
+fn is_c2_refusal(status: u8, sense: &[u8]) -> bool {
+    status == 0x02 && sense_key(sense) == Some(0x05)
+}
+
+fn audio_miss(failure: &Failure) -> super::read::AudioMiss {
+    if let Failure::Incomplete { status, sense, .. } = failure
+        && is_c2_refusal(*status, sense)
+    {
+        return super::read::AudioMiss::Refused;
+    }
+    super::read::AudioMiss::Failed
 }
 
 fn failure_detail(failure: &Failure) -> String {
@@ -362,6 +398,7 @@ fn failure_detail(failure: &Failure) -> String {
             format!("errno {errno}")
         }
         Failure::Incomplete { status, host, driver, resid, sense } => {
+            let sense = sense_hex(sense, u8::try_from(sense.len()).unwrap_or(u8::MAX));
             format!("status {status:#x}, host {host:#x}, driver {driver:#x}, resid {resid}, sense {sense}")
         }
         Failure::Length(length) => format!("length {length}"),
@@ -425,7 +462,7 @@ fn sr_index(name: &str) -> Option<i32> {
 #[derive(Debug)]
 enum Failure {
     Os(std::io::Error),
-    Incomplete { status: u8, host: u16, driver: u16, resid: i32, sense: String },
+    Incomplete { status: u8, host: u16, driver: u16, resid: i32, sense: Vec<u8> },
     Length(usize),
 }
 
@@ -586,6 +623,22 @@ mod tests {
             );
         }
         assert!(!toc.tracks().is_empty());
+    }
+
+    #[test]
+    fn a_refusal_is_sense_key_five_on_either_layout() {
+        assert!(super::is_c2_refusal(0x02, &[0x70, 0x00, 0x05]));
+        assert!(super::is_c2_refusal(0x02, &[0xF0, 0x00, 0x85]));
+        assert!(super::is_c2_refusal(0x02, &[0x71, 0x00, 0x05]));
+        assert!(super::is_c2_refusal(0x02, &[0x72, 0x05]));
+        assert!(super::is_c2_refusal(0x02, &[0xF2, 0x45]));
+        assert!(super::is_c2_refusal(0x02, &[0x73, 0x05]));
+        assert!(!super::is_c2_refusal(0x02, &[0x70, 0x00, 0x03]));
+        assert!(!super::is_c2_refusal(0x00, &[0x70, 0x00, 0x05]));
+        assert!(!super::is_c2_refusal(0x02, &[0x80]));
+        assert!(!super::is_c2_refusal(0x02, &[]));
+        assert_eq!(super::sense_key(&[0x70, 0x00, 0x05]), Some(0x05));
+        assert_eq!(super::sense_key(&[0x72, 0x05]), Some(0x05));
     }
 
     #[test]
