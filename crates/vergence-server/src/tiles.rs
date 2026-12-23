@@ -1103,6 +1103,7 @@ impl Server {
             corner: vergence_look::RADIUS * scale as f32,
             bottom: false,
             cap: false,
+            level: false,
         }
     }
 }

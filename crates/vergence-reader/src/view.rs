@@ -2,7 +2,7 @@
 //! the password and problem pages, the status line. The sidebar and the
 //! Find bar are drawn in sidebar.rs. The window itself is in main.rs.
 
-use vergence_scene::Color;
+use vergence_scene::{Color, Rect};
 use vergence_widgets::{
     Align, ButtonLook, Element, Length, Padding, Theme, button, column, drawing, field, label, panel, row, rule, stack,
     vrule,
@@ -11,16 +11,39 @@ use vergence_widgets::{
 use crate::{Content, Msg, Tab, Viewer, cmd, pdf, update::openable};
 
 impl Viewer {
+    /// What shows around the pages (`[reader] ground`); None: the window's color.
+    fn around(&self) -> Option<Color> {
+        match self.setting("ground").as_deref() {
+            Some("light") => Some(Color::rgb(0xe4, 0xe4, 0xe6)),
+            Some("window") => None,
+            _ => Some(Color::rgb(0x2a, 0x2a, 0x2c)),
+        }
+    }
+
+    /// The strip under the title bar: the pages that have gone up behind the
+    /// toolbar, for the server's frost, as far across as the page view is
+    /// (the sidebar's part stays the window's color).
+    fn under_title(&self, d: &pdf::Pdf, t: &Theme) -> Element<Msg> {
+        let layout = d.0.clone();
+        let area = self.area.clone();
+        let ground = self.around();
+        drawing(move |scene, _, strip, theme| {
+            let r = area.get();
+            scene.fill(strip, theme.page);
+            let x = r.x.max(strip.x);
+            let over = Rect::new(x, strip.y, (strip.x + strip.w - x).max(0.0), strip.h);
+            layout.draw_above(scene, over, r, ground.unwrap_or(theme.page));
+        })
+        .width(Length::FILL)
+        .height(Length::Fixed(t.top))
+    }
+
     fn pdf_view(&self, d: &pdf::Pdf) -> Element<Msg> {
         let layout = d.0.clone();
         let scale = self.scale;
         let area = self.area.clone();
         let waker = self.waker.clone();
-        let ground = match self.setting("ground").as_deref() {
-            Some("light") => Some(Color::rgb(0xe4, 0xe4, 0xe6)),
-            Some("window") => None,
-            _ => Some(Color::rgb(0x2a, 0x2a, 0x2c)),
-        };
+        let ground = self.around();
         let held = self.bar_drag.map(|b| b.0);
         let wide = self.bar_wide;
         drawing(move |scene, _, r, theme| {
@@ -278,7 +301,14 @@ impl Viewer {
                     .height(Length::FILL)
             }
         };
-        let mut all = vec![self.toolbar(tab, t), panel(body).radius(0.0).width(Length::FILL).height(Length::FILL)];
+        let mut all = match &tab.content {
+            // The title bar's strip is the pages'; the toolbar starts below it.
+            Content::Pdf(d) if t.top > 0.0 => {
+                vec![self.under_title(d, t), self.toolbar(tab, &Theme { top: 0.0, ..t.clone() })]
+            }
+            _ => vec![self.toolbar(tab, t)],
+        };
+        all.push(panel(body).radius(0.0).width(Length::FILL).height(Length::FILL));
         if let (Some(q), Content::Pdf(d)) = (&self.finding, &tab.content) {
             all.push(rule());
             all.push(self.find_bar(q, d));

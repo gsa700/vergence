@@ -143,14 +143,16 @@ pub struct BarLook {
 /// while the window has the keyboard, 3:1 when it has not (WCAG excuses
 /// inactive controls; these stay readable).
 pub const BAR_DARK: BarLook = BarLook {
-    ground: Rgb(51, 61, 82),
-    ground_off: Rgb(56, 56, 56),
+    // Plain grays: the window with the keyboard the lighter, the others a
+    // step toward black, as the light style's others go toward white.
+    ground: Rgb(56, 56, 56),
+    ground_off: Rgb(40, 40, 40),
     ink: Rgb(235, 235, 235),
     ink_off: Rgb(172, 172, 172),
-    front: Rgb(76, 90, 120),
-    front_off: Rgb(82, 82, 82),
-    edge: Rgb(107, 122, 158),
-    edge_off: Rgb(87, 87, 87),
+    front: Rgb(100, 100, 100),
+    front_off: Rgb(60, 60, 60),
+    edge: Rgb(118, 118, 118),
+    edge_off: Rgb(70, 70, 70),
     shape: Rgb(255, 255, 255),
     shape_rest: 20,
     tab_rest: 26,

@@ -19,8 +19,8 @@ scenario() {
     # Two thirds across: bare ground between the name and the buttons.
     set -- $(python3 "$ROOT/tools/display-suite/bar-rows.py" "$png" $((wx + ww * 2 / 3)) "$wy") x 0
     echo "  .. the bar's ground $1, $2 rows of it above the window" >&2
-    # Not the desktop's dark bar (#333D52): the library's own.
-    check "$(yes_if "[ '$1' != x ] && [ '$1' != 333d52 ] && [ '$1' != 383838 ]")" "AlbumWall's bar on the library's color ($1)"
+    # Not the desktop's dark bar (#383838): the library's own.
+    check "$(yes_if "[ '$1' != x ] && [ '$1' != 383838 ] && [ '$1' != 282828 ]")" "AlbumWall's bar on the library's color ($1)"
     check "$(yes_if "near '$2' 44 2")" "AlbumWall's bar 44 points tall ($2 rows at 1x)"
     # The wordmark beside the window's buttons (three of them, about 100
     # points): its α tinted, the bar and the rest of the name gray-ish.

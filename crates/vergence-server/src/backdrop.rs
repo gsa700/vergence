@@ -40,6 +40,9 @@ pub struct Look {
     pub bottom: bool,
     /// No lighter than the tint (a light bar's frost; decor.rs).
     pub cap: bool,
+    /// A dark bar over a bright page brought down as a whole, so what is
+    /// written there still shows (vergence-render blur.rs).
+    pub level: bool,
 }
 
 pub struct Backdrop {
@@ -79,6 +82,7 @@ impl Backdrop {
             // window's split or a glass strip's clear would carry over).
             Uniform::new("split", UniformValue::_1f(0.0)),
             Uniform::new("clear", UniformValue::_1f(0.0)),
+            Uniform::new("level", UniformValue::_1f(if look.level { 1.0 } else { 0.0 })),
         ];
         Backdrop { id, commit, dst, texture, program, uniforms }
     }

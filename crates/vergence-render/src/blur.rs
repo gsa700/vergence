@@ -1,6 +1,6 @@
 //! The frost: what lies under a bar, blurred and tinted (look milestone 1, step 3).
 //!
-//! One pass over the picture under the bar: a blur of [`TAPS`] samples laid
+//! One pass over the picture under the bar: a blur of [`taps`] samples laid
 //! on a spiral (the golden angle), weighted by a bell, then the style's tint
 //! laid over it. **The tint is only as heavy as reading needs**: it starts at
 //! the frost's own strength and, pixel by pixel, is raised just far enough
@@ -8,6 +8,12 @@
 //! it. Dark content under a dark bar stays clear; a white page under it gets
 //! as much tint as the title needs. So the contrast rule is kept on whatever
 //! the window shows, not on a guess about it.
+//!
+//! Pixel by pixel, a white page's paper and its letters both end at the one
+//! shade a dark bar allows, and the letters are gone. So a dark bar over a
+//! bright page (`level`) is brought down as a whole first, by what the paper
+//! needs, and the letters stay as shadows; what is still too bright is then
+//! tinted as before.
 //!
 //! The bar is a strip, so one pass with no picture in between is cheap
 //! (3840 x 72 pixels at scale 2, a few dozen reads each). [`FROST_SHADER`] is
@@ -20,8 +26,17 @@
 //! Colors are blended as stored (sRGB values), as the renderers do; the
 //! contrast is WCAG 2's, on those blended colors.
 
-/// Samples per pixel.
+/// The fewest and the most samples per pixel, and the pixels each stands for
+/// (a square of 4): fewer leave letters under the blur as speckles.
 pub const TAPS: usize = 24;
+pub const MOST_TAPS: usize = 128;
+const TAP_AREA: f32 = 16.0;
+
+/// The samples a blur of this reach takes (as the shader counts them).
+pub fn taps(radius: f32) -> usize {
+    (radius * radius * std::f32::consts::PI / TAP_AREA).ceil().clamp(TAPS as f32, MOST_TAPS as f32) as usize
+}
+
 const GOLDEN_ANGLE: f32 = 2.399_963_2;
 
 /// The frost's fragment shader (GLSL ES 1.00) for a texture-shader program.
@@ -42,7 +57,9 @@ const GOLDEN_ANGLE: f32 = 2.399_963_2;
 /// blur is moved toward `tint` (the window's own ground) by `tint.a` only where
 /// the picture is, so the text under the bar of a window whose glass is its own,
 /// as the frosted terminal's, is softened as under other bars and the glass
-/// stays see-through; no contrast floor; frost milestone 1).
+/// stays see-through; no contrast floor; frost milestone 1) and `level`
+/// (float: 1 brings a dark bar over a bright page down as a whole, so what is
+/// written on the page still shows).
 pub const FROST_SHADER: &str = r#"#version 100
 
 //_DEFINES_
@@ -71,6 +88,7 @@ uniform float invert;
 uniform float split;
 uniform float cap;
 uniform float clear;
+uniform float level;
 
 float lin(float c) {
     return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
@@ -89,9 +107,13 @@ float contrast(vec3 a, vec3 b) {
 void main() {
     vec4 sum = vec4(0.0);
     float weights = 0.0;
-    for (int i = 0; i < 24; i++) {
+    float taps = clamp(ceil(radius * radius * 3.14159265 / 16.0), 24.0, 128.0);
+    for (int i = 0; i < 128; i++) {
         float f = float(i);
-        float r = sqrt((f + 0.5) / 24.0);
+        if (f >= taps) {
+            break;
+        }
+        float r = sqrt((f + 0.5) / taps);
         float a = f * 2.3999632;
         vec2 offset = vec2(cos(a), sin(a)) * (r * radius);
         float w = exp(-2.0 * r * r);
@@ -144,6 +166,47 @@ void main() {
         }
     }
     vec3 frosted = mix(under, tint.rgb, strength);
+    if (level > 0.5 && lum(ink) > lum(tint.rgb)) {
+        // The page along the bar, at 24 places in three rows: its brightest
+        // (the paper) and how bright it is over all.
+        vec3 paper = vec3(0.0);
+        float bright = 0.0;
+        for (int j = 0; j < 3; j++) {
+            vec3 most = vec3(0.0);
+            float y = clamp(v_coords.y + (float(j) - 1.0) * radius * texel.y, 0.5 * texel.y, 1.0 - 0.5 * texel.y);
+            y = (floor(y / texel.y) + 0.5) * texel.y;
+            for (int i = 0; i < 8; i++) {
+                float x = (floor((float(i) + 0.3 + 0.2 * float(j)) / 8.0 / texel.x) + 0.5) * texel.x;
+                vec4 c = texture2D(tex, vec2(x, y));
+#if defined(NO_ALPHA)
+                c.a = 1.0;
+#endif
+                vec3 p = c.rgb + (1.0 - c.a) * tint.rgb;
+                most = max(most, p);
+                bright += dot(p, vec3(0.2126, 0.7152, 0.0722)) / 24.0;
+            }
+            paper += most / 3.0;
+        }
+        vec3 bare = mix(paper, tint.rgb, tint.a);
+        float page = smoothstep(0.45, 0.7, bright);
+        if (page > 0.0 && contrast(ink, bare) < need) {
+            float low = tint.a;
+            float high = 1.0;
+            for (int k = 0; k < 10; k++) {
+                float mid = 0.5 * (low + high);
+                if (contrast(ink, mix(paper, tint.rgb, mid)) >= need) {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            vec3 down = (bare - mix(paper, tint.rgb, high)) * page;
+            vec3 leveled = max(mix(under, tint.rgb, tint.a) - down, tint.rgb * 0.6);
+            if (lum(leveled) < lum(frosted)) {
+                frosted = leveled;
+            }
+        }
+    }
     if (cap > 0.5) {
         frosted = min(frosted, tint.rgb);
     }
@@ -170,6 +233,9 @@ pub struct Frost {
     pub clear: bool,
     /// No lighter than the tint (a light bar's: a white page cannot wash it out).
     pub cap: bool,
+    /// A dark bar over a bright page brought down as a whole, so what is
+    /// written on the page still shows.
+    pub level: bool,
 }
 
 fn lin(c: f32) -> f32 {
@@ -210,6 +276,39 @@ pub fn strength_over(under: [f32; 3], f: &Frost) -> f32 {
     high
 }
 
+/// How far a dark bar over the page along row `y` is brought down, channel by
+/// channel, so the page's paper leaves the ink its contrast; None where the
+/// page is not bright or needs nothing.
+fn level_down(rgba: &[u8], width: usize, height: usize, y: usize, f: &Frost) -> Option<[f32; 3]> {
+    let tint = f.tint.map(|v| v as f32 / 255.0);
+    let ink = f.ink.map(|v| v as f32 / 255.0);
+    if !f.level || lum(ink) <= lum(tint) {
+        return None;
+    }
+    let (mut paper, mut bright) = ([0f32; 3], 0f32);
+    for j in 0..3 {
+        let mut most = [0f32; 3];
+        let row = (y as f32 + 0.5 + (j as f32 - 1.0) * f.radius).clamp(0.5, height as f32 - 0.5).floor() as usize;
+        for i in 0..8 {
+            let x = ((i as f32 + 0.3 + 0.2 * j as f32) / 8.0 * width as f32).floor() as usize;
+            let p = &rgba[(row * width + x) * 4..][..4];
+            let a = p[3] as f32 / 255.0;
+            let p = [0, 1, 2].map(|c| p[c] as f32 / 255.0 + (1.0 - a) * tint[c]);
+            most = [0, 1, 2].map(|c| most[c].max(p[c]));
+            bright += (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 24.0;
+        }
+        paper = [0, 1, 2].map(|c| paper[c] + most[c] / 3.0);
+    }
+    let t = ((bright - 0.45) / 0.25).clamp(0.0, 1.0);
+    let page = t * t * (3.0 - 2.0 * t);
+    let bare = mix(paper, tint, f.strength);
+    if page <= 0.0 || contrast(ink, bare) >= f.need {
+        return None;
+    }
+    let read = mix(paper, tint, strength_over(paper, f));
+    Some([0, 1, 2].map(|c| (bare[c] - read[c]) * page))
+}
+
 /// The frost of a picture's top `rows` (8-bit RGBA, alpha multiplied in,
 /// `width` pixels a row): opaque RGBA of `width` x `rows` (with `clear`, as
 /// see-through as the picture, alpha multiplied in), the CPU's
@@ -218,9 +317,10 @@ pub fn strength_over(under: [f32; 3], f: &Frost) -> f32 {
 pub fn frost(rgba: &[u8], width: usize, height: usize, rows: usize, f: &Frost) -> Vec<u8> {
     let rows = rows.min(height);
     let tint = f.tint.map(|v| v as f32 / 255.0);
-    let taps: Vec<(f32, f32, f32)> = (0..TAPS)
+    let count = taps(f.radius);
+    let taps: Vec<(f32, f32, f32)> = (0..count)
         .map(|i| {
-            let r = ((i as f32 + 0.5) / TAPS as f32).sqrt();
+            let r = ((i as f32 + 0.5) / count as f32).sqrt();
             let a = i as f32 * GOLDEN_ANGLE;
             (a.cos() * r * f.radius, a.sin() * r * f.radius, (-2.0 * r * r).exp())
         })
@@ -228,6 +328,7 @@ pub fn frost(rgba: &[u8], width: usize, height: usize, rows: usize, f: &Frost) -
     let weights: f32 = taps.iter().map(|t| t.2).sum();
     let mut out = vec![0u8; width * rows * 4];
     for y in 0..rows {
+        let down = level_down(rgba, width, height, y, f);
         for x in 0..width {
             let mut sum = [0f32; 4];
             for (dx, dy, w) in &taps {
@@ -255,6 +356,13 @@ pub fn frost(rgba: &[u8], width: usize, height: usize, rows: usize, f: &Frost) -
             }
             let under = [b[0] + (1.0 - b[3]) * tint[0], b[1] + (1.0 - b[3]) * tint[1], b[2] + (1.0 - b[3]) * tint[2]];
             let mut c = mix(under, tint, strength_over(under, f));
+            if let Some(d) = down {
+                let bare = mix(under, tint, f.strength);
+                let leveled = [0, 1, 2].map(|i| (bare[i] - d[i]).max(tint[i] * 0.6));
+                if lum(leveled) < lum(c) {
+                    c = leveled;
+                }
+            }
             if f.cap {
                 c = [c[0].min(tint[0]), c[1].min(tint[1]), c[2].min(tint[2])];
             }
@@ -281,6 +389,7 @@ mod tests {
         invert: false,
         clear: false,
         cap: false,
+        level: false,
     };
     const LIGHT: Frost = Frost {
         tint: [228, 230, 235],
@@ -291,6 +400,7 @@ mod tests {
         invert: false,
         clear: false,
         cap: false,
+        level: false,
     };
 
     fn picture(width: usize, height: usize, at: impl Fn(usize, usize) -> [u8; 4]) -> Vec<u8> {
@@ -373,7 +483,7 @@ mod tests {
             // A see-through picture (the terminal's ground at half).
             picture(w, h, |_, _| [128, 128, 128, 128]),
         ];
-        for f in [DARK, LIGHT] {
+        for f in [DARK, LIGHT, Frost { level: true, ..DARK }] {
             for p in &pictures {
                 let out = frost(p, w, h, 24, &f);
                 let c = worst(&out, f.ink);
@@ -409,6 +519,7 @@ mod tests {
             invert: false,
             clear: false,
             cap: false,
+            level: false,
         };
         let out = frost(&p, w, h, 10, &f);
         let at = |x: usize| out[(5 * w + x) * 4];
@@ -465,13 +576,52 @@ mod tests {
         assert!(out.chunks(4).all(|p| p[0] <= p[3]), "alpha stays multiplied in");
     }
 
+    /// A white page of text under a dark bar: without `level` the paper and
+    /// the letters end at one shade; with it the letters show as shadows, the
+    /// ink still reads, and a dark page of light text is as it was.
+    #[test]
+    fn a_page_of_text_shows_under_a_dark_bar() {
+        let (w, h) = (96, 48);
+        let gray = Frost { tint: [56, 56, 56], radius: 6.0, ..DARK };
+        let level = Frost { level: true, ..gray };
+        let page = |ink: u8, paper: u8| {
+            picture(w, h, move |x, y| {
+                let c = if y % 12 < 6 && (30..70).contains(&x) && x % 3 != 0 { ink } else { paper };
+                [c, c, c, 255]
+            })
+        };
+        let spread = |out: &[u8]| {
+            let (lo, hi) = out.chunks(4).fold((255u8, 0u8), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+            hi - lo
+        };
+        let white = page(20, 255);
+        let (before, after) = (frost(&white, w, h, 36, &gray), frost(&white, w, h, 36, &level));
+        let (lost, shown) = (spread(&before), spread(&after));
+        assert!(shown >= 12 && shown >= 3 * lost, "the letters show: {shown}, {lost} without");
+        assert!(worst(&after, level.ink) >= level.need * 0.97, "the ink reads: {}", worst(&after, level.ink));
+        let dark = page(235, 24);
+        assert_eq!(frost(&dark, w, h, 36, &gray), frost(&dark, w, h, 36, &level), "a dark page is as it was");
+    }
+
     #[test]
     fn the_shader_names_what_the_server_sets() {
-        for name in
-            ["texel", "radius", "tint", "ink", "need", "corner", "cap", "clear", "//_DEFINES_", "v_coords", "alpha"]
-        {
+        for name in [
+            "texel",
+            "radius",
+            "tint",
+            "ink",
+            "need",
+            "corner",
+            "cap",
+            "clear",
+            "level",
+            "//_DEFINES_",
+            "v_coords",
+            "alpha",
+        ] {
             assert!(FROST_SHADER.contains(name), "{name}");
         }
-        assert!(FROST_SHADER.contains(&format!("i < {TAPS}")));
+        assert!(FROST_SHADER.contains(&format!("i < {MOST_TAPS}")));
+        assert!(FROST_SHADER.contains(&format!("{TAPS}.0, {MOST_TAPS}.0")));
     }
 }
