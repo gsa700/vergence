@@ -165,6 +165,10 @@ scenario: [docs/Testing.md](docs/Testing.md).
   file; scenario 34 shows the zsh setup in Terminal.
 - **The display check**, `sh tools/display-check.sh <screen> [scale...]` (or
   `--headless "<spec>"`): one-pixel seams at each scale on a running session.
+- **Other desktops' apps**, `sh tools/compat-check.sh [app...]` (`install`
+  first; a Void machine): the apps of `tools/compat-apps.txt` on Wayland, on
+  X11 and with both off, with pictures and a captioned film. Before a full
+  release, and after changing how foreign windows are placed or sized.
 - **The agent check**, `tools/agent-check.sh`: an MCP agent against Edit,
   Settings and FileView in a headless session.
 - Fake monitors: `vergence-harness fake --name N --product 0xNNNN --serial N

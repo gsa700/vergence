@@ -885,7 +885,10 @@ impl Layout {
                 x += w + z.gap;
             }
         }
-        let note_w = if parts.note.is_empty() { 0.0 } else { text_width(parts.note, NOTE_SIZE) };
+        // More than it is thought to need: the guess can be a little short, which
+        // cut a whole note's end off. It is drawn against its far end, so the
+        // rest is bare bar.
+        let note_w = if parts.note.is_empty() { 0.0 } else { (text_width(parts.note, NOTE_SIZE) * 1.2).ceil() };
         let note_room = (end - x - grab).max(0.0).min(note_w);
         let note = if note_room >= NOTE_LEAST.min(note_w) && note_room > 0.0 {
             Rect::new(end - note_room, y, note_room, h)
@@ -2034,6 +2037,23 @@ mod tests {
         let trail = tight.tools[6];
         assert!(tight.tools[1..6].iter().filter(|r| r.w > 0.0).all(|r| r.x + r.w <= trail.x || trail.w == 0.0));
         assert_eq!(wide.at(300.0, 18.0), Some(Part::Bar), "room to take hold of it");
+    }
+
+    /// With room for it, a note is written whole: the room is a guess from its
+    /// letters, and the letters drawn are the desktop's font's.
+    #[test]
+    fn a_note_with_room_is_not_cut() {
+        let mut fonts = Fonts::system();
+        let faces: Vec<_> = ["Inter", "sans-serif"].iter().filter_map(|f| fonts.face(f, 400, false)).collect();
+        assert!(!faces.is_empty(), "a sans-serif face");
+        for note in ["BD-RW BDR-209D \u{b7} no disc", "BD-RW BDR-209D \u{b7} offset +667", "WWW MMM 100%"] {
+            let parts = NamedParts { name: "Deadwax", words: &[], views: false, note };
+            let l = Layout::row_named(1200.0, &[], &[WinButton::Close], STANDARD, 0.0, &[], &[], &[], parts);
+            let room = l.named.unwrap().note.w;
+            for face in &faces {
+                assert_eq!(fit(&mut fonts, *face, NOTE_SIZE, note, room), note, "in {room}");
+            }
+        }
     }
 
     #[test]
