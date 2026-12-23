@@ -34,9 +34,8 @@ CORE_MIN = "0.5.1pre8"
 
 # An app that needs a newer core than CORE_MIN for something beside the bus.
 CORE_NEEDS = {
-    # Navigate 0.6.16: the web service's protocol 29 (pages in the dark
-    # style: SetPagesDark).
-    "vergence-browser": "0.6.1pre39",
+    # Navigate 0.6.18: the web service's protocol 32 (its history and drags).
+    "vergence-browser": "0.7.2pre2",
     # Edit 0.9.0: Open Recent keeps a history, and its off switch is the
     # core's (Settings > Privacy).
     "vergence-edit": "0.6.1pre23",
@@ -82,29 +81,24 @@ EXTRA_PROGRAMS = {
 # entry no longer counts (the app is built from the core's commit again) and
 # can go.
 OWN_COMMITS = {
-    "vergence-browser": (
-        "4a10c9bf88f1eeedbe45be0a042f0e67ee2f9865",
-        "394936550f381dc91fee9d35296b905760cdbe5663d3c0803e1b1449ce6f7026",
-        "eb05c9f6e70a719cfa1b2dd5f2e537545f10eea0",
-    ),
 }
 
 # An app rebuilt without a new version: its revision here (default 1).
 REVISIONS = {
-    # Core 0.7.1rc1: every app is rebuilt from the same commit as the core,
-    # for the toolkit they share (digits of one width, a torn-off tab's
-    # window). Close-Up has a new version of its own; AlbumWall too, its
-    # track lines changed since that candidate.
-    "vergence-term": 5,
-    "vergence-edit": 9,
-    "vergence-calc": 9,
-    "vergence-reader": 8,
-    "vergence-disks": 9,
-    "vergence-hw": 8,
-    "vergence-albumwall": 2,
-    "vergence-player": 9,
-    "vergence-marginal": 9,
-    "vergence-remote-viewer": 17,
+    # Core 0.7.2pre2: every app rebuilt from the core's commit, for the toolkit
+    # they share (the icon in About).
+    "vergence-term": 6,
+    "vergence-browser": 1,
+    "vergence-edit": 10,
+    "vergence-calc": 10,
+    "vergence-closeup": 2,
+    "vergence-reader": 9,
+    "vergence-disks": 10,
+    "vergence-hw": 9,
+    "vergence-albumwall": 3,
+    "vergence-remote-viewer": 18,
+    "vergence-player": 10,
+    "vergence-marginal": 10,
 }
 
 
