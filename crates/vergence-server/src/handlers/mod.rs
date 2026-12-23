@@ -1,5 +1,6 @@
 // Based on Smithay's smallvil example (MIT; see LICENSE-smithay.txt), adapted for Vergence.
 mod compositor;
+pub mod decoration;
 mod x11;
 mod xdg_shell;
 

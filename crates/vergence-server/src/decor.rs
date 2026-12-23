@@ -621,6 +621,11 @@ impl Server {
             return !x.is_override_redirect() && !x.is_decorated() && !x.is_fullscreen();
         }
         w.toplevel().is_some_and(|t| {
+            // Given back: gone at once, not when the program next draws. Behind
+            // a dialog of its own it may not draw for a long while.
+            if self.decorations.draws_own_frame(t) {
+                return false;
+            }
             let check = |s: &smithay::wayland::shell::xdg::ToplevelState| {
                 s.decoration_mode == Some(DecorationMode::ServerSide)
                     && !s.states.contains(xdg_toplevel::State::Fullscreen)
@@ -1269,6 +1274,11 @@ impl Server {
         } else if w.toplevel().is_some_and(|t| {
             t.with_committed_state(|c| c.is_some_and(|s| s.states.contains(xdg_toplevel::State::Fullscreen)))
         }) {
+            return None;
+        }
+        // A program that gave our decoration back draws its whole frame, a
+        // see-through margin round it too: a line there would outline nothing.
+        if w.toplevel().is_some_and(|t| self.decorations.draws_own_frame(t)) {
             return None;
         }
         let geo = self.space.element_geometry(w)?;

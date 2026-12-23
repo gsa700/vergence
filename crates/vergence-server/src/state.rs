@@ -71,7 +71,7 @@ pub struct Server {
     /// republishes (settings.rs, when settings.toml changes).
     pub x_scale: f64,
     pub xsettings_tx: Option<std::sync::mpsc::Sender<()>>,
-    pub xdg_decoration_state: smithay::wayland::shell::xdg::decoration::XdgDecorationState,
+    pub decorations: crate::handlers::decoration::DecorationState,
     /// The xdg-dialog protocol: GTK's and Qt's modal hint (window styles
     /// milestone 1; style.rs reads the hint).
     pub xdg_dialog_state: smithay::wayland::shell::xdg::dialog::XdgDialogState,
@@ -312,7 +312,7 @@ impl Server {
         // X11 apps: Xwayland ties its X windows to Wayland surfaces with xwayland-shell-v1.
         let xwayland_shell_state = smithay::wayland::xwayland_shell::XWaylandShellState::new::<Self>(&dh);
         // Title bars by the server for apps that ask (decor.rs).
-        let xdg_decoration_state = smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Self>(&dh);
+        let decorations = crate::handlers::decoration::DecorationState::new(&dh);
         let xdg_dialog_state = smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<Self>(&dh);
 
         // A seat is a group of keyboards, pointer and touch devices.
@@ -378,7 +378,7 @@ impl Server {
             xwayland_started: false,
             x_scale: 1.0,
             xsettings_tx: None,
-            xdg_decoration_state,
+            decorations,
             xdg_dialog_state,
             decor: Default::default(),
             natives: Default::default(),
