@@ -21,7 +21,9 @@
 //! the same path: READ CD, the drive's C2 flags, and a second read where
 //! those flags mark a sector. The drive's sample offset places the track
 //! inside the sectors that hold it. The drive is slowed only while a sector
-//! is being read again. An AccurateRip file is refused over its bound before
+//! is being read again. Several reads of one track are voted into one: a
+//! sector most of them share, then each sample, then the best single read.
+//! An AccurateRip file is refused over its bound before
 //! it is walked. A release answer is read by vergence-http's JSON reader,
 //! after the same kind of bound. Nothing here opens a socket.
 //!

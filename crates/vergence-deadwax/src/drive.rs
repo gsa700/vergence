@@ -1,4 +1,5 @@
 //! The Linux reader: open a drive, read its table of contents, and read a track.
+//! Several reads of one track are voted into one.
 //!
 //! The Mac and Windows transports stay in the Avalonia program. CD-Text and
 //! the Q subchannel came from cdrdao and stay out of this crate; they get
@@ -7,6 +8,7 @@
 //! What a command sends is separate from how Linux carries it. The table of
 //! contents and the audio share one SG_IO call.
 
+mod best;
 mod full_toc;
 mod offset;
 mod read;
@@ -14,6 +16,7 @@ mod read;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod linux;
 
+pub use best::{Vote, vote};
 pub use full_toc::parse;
 pub use offset::read_offset;
 pub use read::{ReadHooks, ReadReport, ReadWindow, RetryStatus, SectorState};

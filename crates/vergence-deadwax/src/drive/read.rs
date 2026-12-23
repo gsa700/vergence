@@ -99,6 +99,18 @@ impl ReadReport {
         self.event(ParanoiaEvent::ReadError)
     }
 
+    /// The state of the sector holding `byte_in_track` of a track cut from
+    /// this window. `track_start_in_window` is the track's first byte inside
+    /// the window. A byte past the last sector uses that sector's state.
+    pub fn sector_state(&self, track_start_in_window: i32, byte_in_track: usize) -> SectorState {
+        let Some(last) = self.sectors.len().checked_sub(1) else {
+            return SectorState::NotRead;
+        };
+        let start = usize::try_from(track_start_in_window).unwrap_or(0);
+        let index = start.saturating_add(byte_in_track) / SECTOR_BYTES;
+        self.sectors[index.min(last)]
+    }
+
     pub fn repairs(&self) -> i32 {
         self.event(ParanoiaEvent::Scratch)
             + self.event(ParanoiaEvent::Repair)
@@ -819,6 +831,18 @@ mod tests {
         assert_eq!(window.first_sector, track.start_lsn);
         assert_eq!(window.end_sector, toc.end_lsn(track.number).unwrap());
         assert_eq!(window.track_start_in_window, 0);
+    }
+
+    #[test]
+    fn a_track_byte_maps_onto_the_window_sector() {
+        let mut report = ReadReport::new(0, 4);
+        report.sectors[2] = SectorState::Recovered;
+        report.sectors[3] = SectorState::Skipped;
+        let start = 100;
+        assert_eq!(report.sector_state(start, 2 * SECTOR_BYTES - start as usize), SectorState::Recovered);
+        assert_eq!(report.sector_state(start, 3 * SECTOR_BYTES - start as usize), SectorState::Skipped);
+        assert_eq!(report.sector_state(start, 100 * SECTOR_BYTES), SectorState::Skipped);
+        assert_eq!(ReadReport::new(0, 0).sector_state(0, 0), SectorState::NotRead);
     }
 
     #[test]
