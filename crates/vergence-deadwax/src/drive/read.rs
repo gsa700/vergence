@@ -119,6 +119,22 @@ impl ReadReport {
             + self.event(ParanoiaEvent::FixupDuped)
     }
 
+    /// A pass that already finished, for a source that read the track elsewhere.
+    /// `skipped` and `repaired` are the counts a log prints.
+    pub fn finished(
+        first_sector: i32,
+        sectors: Vec<SectorState>,
+        skipped: i32,
+        repaired: i32,
+        elapsed: std::time::Duration,
+        c2: Option<bool>,
+    ) -> Self {
+        let mut events = [0; 16];
+        events[ParanoiaEvent::Skip as usize] = skipped;
+        events[ParanoiaEvent::Repair as usize] = repaired;
+        Self { events, first_sector, sectors, elapsed, c2 }
+    }
+
     fn event(&self, event: ParanoiaEvent) -> i32 {
         self.events[event as usize]
     }
@@ -485,6 +501,35 @@ pub(crate) fn read_track<S: AudioSource>(
     let end = start.checked_add(len).ok_or_else(|| DriveError::new("The track does not fit."))?;
     if end > bytes.len() {
         return Err(DriveError::new("The track runs past the window."));
+    }
+    Ok((bytes[start..end].to_vec(), report))
+}
+
+/// The bytes `window` names, read on their own.
+///
+/// `window` is a [`ReadWindow::part`] of a track: the sectors that hold one
+/// edge, not the whole track. The rest of the track stays unread.
+pub(crate) fn read_window<S: AudioSource>(
+    source: S,
+    window: ReadWindow,
+    max_retries: i32,
+    normal_speed: Option<i32>,
+    hooks: &mut ReadHooks<'_>,
+) -> Result<(Vec<u8>, ReadReport), DriveError> {
+    let mut pass = PassReader::new(source, normal_speed);
+    let (bytes, report) = pass.read_sectors(
+        window.first_sector,
+        window.end_sector,
+        window.readable_start,
+        window.readable_end,
+        max_retries,
+        hooks,
+    )?;
+    let start = usize::try_from(window.track_start_in_window).unwrap_or(usize::MAX);
+    let len = usize::try_from(window.track_bytes).unwrap_or(0);
+    let end = start.checked_add(len).ok_or_else(|| DriveError::new("The part does not fit."))?;
+    if end > bytes.len() {
+        return Err(DriveError::new("The part runs past the window."));
     }
     Ok((bytes[start..end].to_vec(), report))
 }
@@ -862,6 +907,52 @@ mod tests {
         assert_eq!(window.first_sector, -1);
         assert_eq!(window.readable_start, 0);
         assert_eq!(window.track_start_in_window, (588 - 30) * 4);
+    }
+
+    #[test]
+    fn an_edge_read_is_that_slice_of_the_track() {
+        let toc = Toc::new(
+            vec![
+                TocTrack { number: 1, start_lsn: 0, is_audio: true },
+                TocTrack { number: 2, start_lsn: 10, is_audio: true },
+            ],
+            20,
+        )
+        .unwrap();
+        let track = toc.track(1).unwrap();
+        let whole_window = ReadWindow::for_track(&toc, track, 667).unwrap();
+        let (whole, _) =
+            read_window(FakeDrive::new(30), whole_window, DEFAULT_MAX_RETRIES, None, &mut ReadHooks::default())
+                .unwrap();
+        let edge = i32::try_from(crate::one_read::EDGE_BYTES).unwrap();
+        let (again, _) = read_window(
+            FakeDrive::new(30),
+            whole_window.part(0, edge).unwrap(),
+            DEFAULT_MAX_RETRIES,
+            None,
+            &mut ReadHooks::default(),
+        )
+        .unwrap();
+        assert_eq!(again, whole[..edge as usize]);
+        let end = i32::try_from(whole.len()).unwrap();
+        let (last, _) = read_window(
+            FakeDrive::new(30),
+            whole_window.part(end - edge, end).unwrap(),
+            DEFAULT_MAX_RETRIES,
+            None,
+            &mut ReadHooks::default(),
+        )
+        .unwrap();
+        assert_eq!(last, whole[whole.len() - edge as usize..]);
+    }
+
+    #[test]
+    fn a_part_outside_the_track_is_refused() {
+        let toc = fifty_second_street();
+        let window = ReadWindow::for_track(&toc, toc.track(2).unwrap(), 0).unwrap();
+        assert!(window.part(-1, 4).is_err());
+        assert!(window.part(0, 0).is_err());
+        assert!(window.part(0, window.track_bytes + 1).is_err());
     }
 
     #[test]
