@@ -36,12 +36,21 @@ pub struct WindowState {
     pub token: String,
     pub tabs: Vec<String>,
     pub keeps: Vec<(usize, u64)>,
+    /// The columns and rows of each such tab's terminal, by its place: it
+    /// attaches at the size its output was drawn for. At any other, the
+    /// lines a wide program drew are broken up in the scrollback for good.
+    pub sizes: Vec<(usize, (u16, u16))>,
 }
 
 impl WindowState {
     /// The keeper's shell kept for tab `i`.
     pub fn keep_of(&self, i: usize) -> Option<u64> {
         self.keeps.iter().find(|(t, _)| *t == i).map(|(_, id)| *id)
+    }
+
+    /// The size of tab `i`'s terminal, if it was kept.
+    pub fn size_of(&self, i: usize) -> Option<(u16, u16)> {
+        self.sizes.iter().find(|(t, _)| *t == i).map(|(_, size)| *size)
     }
 }
 
@@ -60,8 +69,9 @@ pub fn state_path() -> Option<PathBuf> {
 
 /// The windows a state file keeps: "`window <token>`" lines, each followed by
 /// "`tab <directory>`" lines, each of those followed by a "`keep <id>`" line
-/// if the keeper holds its shell; anything else is passed over (a broken
-/// file opens no more than it can make sense of).
+/// and a "`size <columns> <rows>`" line if the keeper holds its shell;
+/// anything else is passed over (a broken file opens no more than it can
+/// make sense of).
 pub fn parse(text: &str) -> Vec<WindowState> {
     let mut windows: Vec<WindowState> = Vec::new();
     for line in text.lines() {
@@ -85,6 +95,15 @@ pub fn parse(text: &str) -> Vec<WindowState> {
             && w.keep_of(at).is_none()
         {
             w.keeps.push((at, id));
+        } else if let Some((cols, rows)) = line.strip_prefix("size ").and_then(|v| v.trim().split_once(' '))
+            && let (Ok(cols), Ok(rows)) = (cols.parse::<u16>(), rows.parse::<u16>())
+            && (2..=2000).contains(&cols)
+            && (1..=1000).contains(&rows)
+            && let Some(w) = windows.last_mut()
+            && let Some(at) = w.tabs.len().checked_sub(1)
+            && w.size_of(at).is_none()
+        {
+            w.sizes.push((at, (cols, rows)));
         }
     }
     windows
@@ -92,7 +111,7 @@ pub fn parse(text: &str) -> Vec<WindowState> {
 
 pub fn render(windows: &[WindowState]) -> String {
     let mut out = String::from(
-        "# vergence-term's windows: each one's persistence token (the server remembers\n# where it was by it), its tabs' working directories and the keeper's shell for\n# each. No titles or text.\n",
+        "# vergence-term's windows: each one's persistence token (the server remembers\n# where it was by it), its tabs' working directories, and the keeper's shell for\n# each with its size. No titles or text.\n",
     );
     for w in windows {
         out += &format!("window {}\n", w.token);
@@ -100,6 +119,9 @@ pub fn render(windows: &[WindowState]) -> String {
             out += &format!("tab {dir}\n");
             if let Some(id) = w.keep_of(i) {
                 out += &format!("keep {id}\n");
+            }
+            if let Some((cols, rows)) = w.size_of(i) {
+                out += &format!("size {cols} {rows}\n");
             }
         }
     }
@@ -152,6 +174,8 @@ impl Program {
     pub fn forget_shells(&mut self, key: u64, stays: impl Fn(u64) -> bool) {
         if let Some(w) = self.windows.iter_mut().find(|(k, _)| *k == key) {
             w.1.keeps.retain(|(_, id)| stays(*id));
+            let keeps = &w.1.keeps;
+            w.1.sizes.retain(|(at, _)| keeps.iter().any(|(t, _)| t == at));
         }
         self.write();
     }
@@ -365,14 +389,26 @@ mod tests {
     #[test]
     fn the_state_file_round_trips_and_a_bad_one_opens_nothing() {
         let w = vec![
-            WindowState { token: "a".repeat(32), tabs: vec!["/home/d".into(), "/tmp".into()], keeps: vec![(1, 42)] },
-            WindowState { token: "b".repeat(32), tabs: vec![], keeps: vec![] },
+            WindowState {
+                token: "a".repeat(32),
+                tabs: vec!["/home/d".into(), "/tmp".into()],
+                keeps: vec![(1, 42)],
+                sizes: vec![(1, (149, 41))],
+            },
+            WindowState { token: "b".repeat(32), tabs: vec![], ..Default::default() },
         ];
         assert_eq!(parse(&render(&w)), w);
         assert_eq!(
             parse("window aa\nkeep 3\ntab /x\nkeep 4\nkeep 5\n")[0].keeps,
             [(0, 4)],
             "a keep before any tab, or a second one: skipped"
+        );
+        assert_eq!(
+            parse("window aa\nsize 90 30\ntab /x\nkeep 4\nsize 0 9\nsize 9\nsize 99999 9\nsize 149 41\nsize 80 24\n")
+                [0]
+            .sizes,
+            [(0, (149, 41))],
+            "a size before any tab, no size at all, or a second one: skipped"
         );
         assert!(parse("not this format\n[[[").is_empty());
         assert!(parse("tab /x\nwindow \n").is_empty(), "a tab with no window, a window with no token: skipped");
@@ -386,9 +422,9 @@ mod tests {
         let mut p = Program::default();
         let a = p.add();
         let b = p.add();
-        p.update(a, WindowState { token: String::new(), tabs: vec!["/".into()], keeps: vec![] });
+        p.update(a, WindowState { token: String::new(), tabs: vec!["/".into()], ..Default::default() });
         assert!(p.written.is_empty(), "no token, nothing to write");
-        p.update(b, WindowState { token: "t".repeat(32), tabs: vec!["/tmp".into()], keeps: vec![] });
+        p.update(b, WindowState { token: "t".repeat(32), tabs: vec!["/tmp".into()], ..Default::default() });
         assert_eq!(p.written.len(), 1);
         p.remove(b);
         assert!(p.written.is_empty());
@@ -400,11 +436,27 @@ mod tests {
         let mut p = Program::default();
         let a = p.add();
         let tabs = vec!["/home/d".to_string(), "/tmp".to_string(), "/srv".to_string()];
-        p.update(a, WindowState { token: "t".repeat(32), tabs: tabs.clone(), keeps: vec![(0, 7), (2, 9)] });
+        p.update(
+            a,
+            WindowState {
+                token: "t".repeat(32),
+                tabs: tabs.clone(),
+                keeps: vec![(0, 7), (2, 9)],
+                sizes: vec![(0, (80, 24)), (2, (149, 41))],
+            },
+        );
         p.forget_shells(a, |id| id == 9);
-        assert_eq!(p.written, vec![WindowState { token: "t".repeat(32), tabs: tabs.clone(), keeps: vec![(2, 9)] }]);
+        assert_eq!(
+            p.written,
+            vec![WindowState {
+                token: "t".repeat(32),
+                tabs: tabs.clone(),
+                keeps: vec![(2, 9)],
+                sizes: vec![(2, (149, 41))]
+            }]
+        );
         p.forget_shells(a, |_| false);
-        assert_eq!(p.written, vec![WindowState { token: "t".repeat(32), tabs, keeps: vec![] }]);
+        assert_eq!(p.written, vec![WindowState { token: "t".repeat(32), tabs, ..Default::default() }]);
     }
 
     #[test]

@@ -22,15 +22,19 @@ impl Terminal {
         if self.kept_for_session {
             return;
         }
-        let (mut tabs, mut keeps) = (Vec::new(), Vec::new());
+        let (mut tabs, mut keeps, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
         for s in self.tabs.iter().filter_map(|t| t.session(t.active)) {
             let Some(dir) = program::cwd_of(s.pty.pid()) else { continue };
             if let Some(id) = s.pty.kept_id() {
                 keeps.push((tabs.len(), id));
+                let screen = lock(&s.screen);
+                sizes.push((tabs.len(), (screen.grid.cols as u16, screen.grid.rows as u16)));
             }
             tabs.push(dir);
         }
-        self.program.borrow_mut().update(self.key, program::WindowState { token: self.token.clone(), tabs, keeps });
+        self.program
+            .borrow_mut()
+            .update(self.key, program::WindowState { token: self.token.clone(), tabs, keeps, sizes });
     }
 
     /// Another window of this process: sharing its program, opened for a
@@ -69,8 +73,10 @@ impl Terminal {
         let restore = std::mem::take(&mut self.program.borrow_mut().restore);
         for w in restore {
             let keeps = (0..w.tabs.len()).map(|i| w.keep_of(i)).collect();
+            let sizes = (0..w.tabs.len()).map(|i| w.size_of(i)).collect();
             let mut t = self.window_for(w.token, w.tabs, None, None);
             t.start_keeps = keeps;
+            t.start_sizes = sizes;
             window.open_window(Box::new(t));
         }
     }
@@ -213,13 +219,16 @@ impl Terminal {
         let waker = self.waker.clone()?;
         // A restored tab starts where its shell stood; a new tab or split in the
         // folder of the terminal it came from; else where the request said.
-        // A restored tab whose shell the keeper held attaches to it again.
-        let (cwd, attach) = if self.start_dirs.is_empty() {
-            (self.next_cwd.take().or_else(|| self.start_cwd.clone()), None)
+        // A restored tab whose shell the keeper held attaches to it again, at the
+        // size it had (the window's own is not known before its first frame).
+        let (cwd, attach, size) = if self.start_dirs.is_empty() {
+            (self.next_cwd.take().or_else(|| self.start_cwd.clone()), None, None)
         } else {
             let attach = if self.start_keeps.is_empty() { None } else { self.start_keeps.remove(0) };
-            (Some(self.start_dirs.remove(0)), attach)
+            let size = if self.start_sizes.is_empty() { None } else { self.start_sizes.remove(0) };
+            (Some(self.start_dirs.remove(0)), attach, size)
         };
+        let (cols, rows) = size.map_or((cols, rows), |(c, r)| (c as usize, r as usize));
         // `-e`'s program runs in the first terminal only; the others get the shell.
         match Session::start(cols, rows, waker, self.run.take(), cwd.as_deref(), attach) {
             Ok(session) => Some((NEXT_PANE.fetch_add(1, Ordering::SeqCst), session)),
