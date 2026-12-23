@@ -6,9 +6,12 @@
 //! agrees and the edges it skips come back the same, and otherwise until two
 //! reads agree or the reads are voted. The folder is refused when it already
 //! exists. FLAC, the cue, the playlist and the log are written there.
-//! Embedding the cover, the back cover, and the `.toc` text are separate:
-//! the text is written only when the caller has it, because the subchannel
-//! reader is not in this crate.
+//! A FLAC is written beside its final name and checked by reading that file
+//! back. It takes the final name only after the check. ReplayGain tags are
+//! written the same way, so a failed write leaves the ripped file as it was.
+//! Embedding the cover and the back cover are not done. When the filing asks
+//! to embed the cover, the rip says so. The `.toc` text is written only when
+//! the caller has it, because the subchannel reader is not in this crate.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,8 +32,11 @@ use crate::rip_log::{self, ArEntry, LogDisc, LogTrack};
 use crate::sidecars::{self, CueDisc, SidecarTrack};
 use crate::toc::{Toc, TocTrack};
 
-/// What the log calls the Linux reader.
-pub const ENGINE: &str = "Deadwax secure read (Linux SG_IO, C2)";
+/// The rip log's extraction engine. `version` is this build's version, in
+/// the same place the C# puts its assembly version: `Deadwax {version} secure read ...`.
+pub fn engine(version: &str) -> String {
+    format!("Deadwax {version} secure read (Linux SG_IO, C2)")
+}
 
 type PassFinished<'a> = &'a mut dyn FnMut(i32, &str, &ReadReport);
 
@@ -66,7 +72,8 @@ pub struct Hooks<'a> {
     pub say: Option<&'a mut dyn FnMut(&str)>,
     pub pass_finished: Option<PassFinished<'a>>,
     pub track_finished: Option<&'a mut dyn FnMut(&RippedTrack)>,
-    /// Asked before each track. A read already started is the source's to stop.
+    /// Asked before each track and before each pass. A read already started
+    /// is the source's to stop.
     pub stop: Option<&'a mut dyn FnMut() -> bool>,
 }
 
@@ -91,7 +98,6 @@ pub struct RipRequest<'a> {
     /// None reads every track at least twice.
     pub one_read: Option<i32>,
     pub drive: &'a str,
-    pub engine: &'a str,
     pub gap_detection: &'a str,
     pub is_cdr: bool,
     pub speed_limit: Option<i32>,
@@ -202,9 +208,7 @@ pub fn rip(
     let mut loudness = Vec::new();
 
     for (index, track) in audio_tracks.iter().enumerate() {
-        if stopped(hooks) {
-            return Err(SessionError::new("The rip was stopped."));
-        }
+        ensure_running(hooks)?;
         let number = track.number;
         let sectors = track_sectors(request.toc, number)?;
         let cue_track = request
@@ -342,6 +346,7 @@ fn settle_track(
     let SettleIn { toc, track, index, number, is_first, is_last, offset, max_passes, one_read, blocks } = input;
     let window = ReadWindow::for_track(toc, track, offset).map_err(drive_err)?;
     let expected = i64::from(window.track_bytes);
+    ensure_running(hooks)?;
     let first = source.read_track(number, &window)?;
     check_length(number, &first.audio, expected)?;
     pass_finished(hooks, number, "test", &first.report);
@@ -373,6 +378,7 @@ fn settle_track(
         }
         let mut proved = Vec::new();
         for (from, to, name) in ranges {
+            ensure_running(hooks)?;
             let from_byte = i32::try_from(from).map_err(|_| SessionError::new("The edge does not fit."))?;
             let to_byte = i32::try_from(to).map_err(|_| SessionError::new("The edge does not fit."))?;
             let part = window.part(from_byte, to_byte).map_err(drive_err)?;
@@ -402,6 +408,7 @@ fn settle_track(
     } else {
         let mut kept = vec![(audio.clone(), report)];
         while passes < max_passes {
+            ensure_running(hooks)?;
             let again = source.read_track(number, &window)?;
             check_length(number, &again.audio, expected)?;
             passes += 1;
@@ -500,6 +507,10 @@ fn stopped(hooks: &mut Hooks<'_>) -> bool {
     hooks.stop.as_mut().is_some_and(|stop| stop())
 }
 
+fn ensure_running(hooks: &mut Hooks<'_>) -> Result<(), SessionError> {
+    if stopped(hooks) { Err(SessionError::new("The rip was stopped.")) } else { Ok(()) }
+}
+
 fn pass_finished(hooks: &mut Hooks<'_>, number: i32, pass: &str, report: &ReadReport) {
     if let Some(finished) = hooks.pass_finished.as_mut() {
         finished(number, pass, report);
@@ -553,9 +564,12 @@ fn write_cover(
     album_text: &str,
     hooks: &mut Hooks<'_>,
 ) -> Result<(), SessionError> {
+    if request.filing.embed_cover {
+        say(hooks, "The filing asks to embed the front cover. That is not done yet.");
+    }
     if let Some(cover) = request.cover {
         let path = album_dir.join("cover.jpg");
-        return std::fs::write(&path, cover).map_err(|err| SessionError::new(format!("{}: {err}", path.display())));
+        return std::fs::write(&path, cover).map_err(|err| io_err(&path, err));
     }
     let release_id = request.release.get("id").and_then(JsonRead::as_str).filter(|id| !id.is_empty());
     if release_id.is_none() {
@@ -567,16 +581,21 @@ fn write_cover(
 }
 
 fn write_flac(path: &Path, audio: &[u8], tags: &[Tag], version: &str) -> Result<(), SessionError> {
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("track");
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("track").to_string();
     let encoded = flac::encode(audio, &format!("Deadwax {version}")).map_err(SessionError::new)?;
     let tagged = flac::write_tags(&encoded, tags).map_err(SessionError::new)?;
-    std::fs::write(path, &tagged).map_err(|err| SessionError::new(format!("{}: {err}", path.display())))?;
-    if audio::flac_audio_md5(&tagged).as_deref() != Some(audio::md5_hex(audio).as_str()) {
+    // The MD5 and the frames are checked on the bytes read back from the
+    // file. A partial write never has the final name.
+    commit_file(path, &tagged, |read_back| check_written_flac(&name, audio, read_back))
+}
+
+fn check_written_flac(name: &str, audio: &[u8], read_back: &[u8]) -> Result<(), SessionError> {
+    if audio::flac_audio_md5(read_back).as_deref() != Some(audio::md5_hex(audio).as_str()) {
         return Err(SessionError::new(format!(
             "{name}: the FLAC's stored MD5 does not match the audio read. Not continuing."
         )));
     }
-    match flac::decode_pcm(&tagged) {
+    match flac::decode_pcm(read_back) {
         Ok((pcm, _)) if pcm == audio => Ok(()),
         Ok(_) => Err(SessionError::new(format!("{name}: writing the tags changed the audio frames."))),
         Err(err) => Err(SessionError::new(format!("{name}: {err}"))),
@@ -595,17 +614,21 @@ fn write_replay_gain(loudness: &[(PathBuf, LoudnessMeter)], hooks: &mut Hooks<'_
         if extra.is_empty() {
             continue;
         }
-        let bytes = std::fs::read(path).map_err(|err| SessionError::new(format!("{}: {err}", path.display())))?;
+        let bytes = std::fs::read(path).map_err(|err| io_err(path, err))?;
         let before = flac::decode_pcm(&bytes).map_err(SessionError::new)?.0;
         let mut tags = flac::read_tags(&bytes).map_err(SessionError::new)?;
         tags.extend(extra);
         let updated = flac::write_tags(&bytes, &tags).map_err(SessionError::new)?;
-        let after = flac::decode_pcm(&updated).map_err(SessionError::new)?.0;
-        if before != after {
-            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("track");
-            return Err(SessionError::new(format!("{name}: writing the tags changed the audio frames.")));
-        }
-        std::fs::write(path, updated).map_err(|err| SessionError::new(format!("{}: {err}", path.display())))?;
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("track").to_string();
+        // Beside the finished file, then renamed into place. A failure
+        // removes the new file and leaves the ripped one whole.
+        commit_file(path, &updated, |read_back| {
+            let after = flac::decode_pcm(read_back).map_err(SessionError::new)?.0;
+            if before != after {
+                return Err(SessionError::new(format!("{name}: writing the tags changed the audio frames.")));
+            }
+            Ok(())
+        })?;
     }
     if let Some(lufs) = album_lufs {
         let gain = loudness::gain(lufs, album_peak);
@@ -660,7 +683,7 @@ fn write_sidecars(
     let log = rip_log::write(
         &LogDisc {
             drive: request.drive.to_string(),
-            engine: request.engine.to_string(),
+            engine: engine(request.version),
             read_offset: request.offset_samples,
             gap_detection: request.gap_detection.to_string(),
             is_cdr: request.is_cdr,
@@ -681,7 +704,64 @@ fn write_sidecars(
 }
 
 fn write_text(path: &Path, text: &str) -> Result<(), SessionError> {
-    std::fs::write(path, text).map_err(|err| SessionError::new(format!("{}: {err}", path.display())))
+    std::fs::write(path, text).map_err(|err| io_err(path, err))
+}
+
+fn io_err(path: &Path, err: std::io::Error) -> SessionError {
+    SessionError::new(format!("{}: {err}", path.display()))
+}
+
+/// Writes `bytes` beside `path` and puts that file in its place only after
+/// `check` accepts the bytes read back. A failure removes the new file.
+/// `path` is left as it was.
+fn commit_file(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce(&[u8]) -> Result<(), SessionError>,
+) -> Result<(), SessionError> {
+    let temp = create_temp(path, bytes)?;
+    let outcome = (|| {
+        let read_back = std::fs::read(&temp).map_err(|err| io_err(path, err))?;
+        check(&read_back)?;
+        std::fs::rename(&temp, path).map_err(|err| io_err(path, err))?;
+        Ok(())
+    })();
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    outcome
+}
+
+/// A new file beside `path`, created rather than reused. The name carries
+/// the process and the time, and a second try uses another, so an existing
+/// file of that name is left alone.
+fn create_temp(path: &Path, bytes: &[u8]) -> Result<PathBuf, SessionError> {
+    let mut occupied = None;
+    for n in 0..8u32 {
+        let temp = temp_beside(path, n);
+        let opened = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp);
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                occupied = Some(err);
+                continue;
+            }
+            Err(err) => return Err(io_err(path, err)),
+        };
+        if let Err(err) = std::io::Write::write_all(&mut file, bytes) {
+            drop(file);
+            let _ = std::fs::remove_file(&temp);
+            return Err(io_err(path, err));
+        }
+        return Ok(temp);
+    }
+    Err(io_err(path, occupied.unwrap_or_else(|| std::io::Error::other("no temporary name"))))
+}
+
+fn temp_beside(path: &Path, n: u32) -> PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let file = path.file_name().and_then(|name| name.to_str()).unwrap_or("track");
+    path.with_file_name(format!("{file}.deadwax-{}-{nanos:x}-{n}.tmp", std::process::id()))
 }
 
 /// Largest sample magnitude as a fraction of full scale, as whipper reports it.
@@ -703,4 +783,59 @@ fn peak(audio: &[u8]) -> f64 {
 fn ar_entry(blocks: Option<&[Block]>, index: usize, crc: u32, confidence: i32) -> ArEntry {
     let in_database = blocks.is_some_and(|blocks| blocks.iter().any(|block| index < block.tracks.len()));
     ArEntry { in_database, local_crc: crc, confidence, remote_crc: (confidence > 0).then_some(crc) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionError, commit_file};
+
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("deadwax-commit-{label}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_rejected_write_leaves_the_old_file_and_no_temporary() {
+        let dir = Dir::new("reject");
+        let path = dir.0.join("track.flac");
+        std::fs::write(&path, b"whole").unwrap();
+        let err = commit_file(&path, b"new", |_| Err(SessionError::new("the check failed"))).unwrap_err();
+        assert!(err.to_string().contains("the check failed"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        let names: Vec<_> = std::fs::read_dir(&dir.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("track.flac")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_the_old_file_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Dir::new("fail");
+        let path = dir.0.join("track.flac");
+        std::fs::write(&path, b"whole").unwrap();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = commit_file(&path, b"replaced", |_| Ok(())).unwrap_err();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(err.to_string().contains("track.flac"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        let names: Vec<_> = std::fs::read_dir(&dir.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("track.flac")]);
+    }
 }

@@ -62,6 +62,7 @@ struct Script {
     cursor: HashMap<i32, usize>,
     edges: HashMap<(i32, usize), Vec<u8>>,
     part_starts: Vec<i32>,
+    reads_done: i32,
 }
 
 impl Script {
@@ -69,12 +70,13 @@ impl Script {
         let mut reads = HashMap::new();
         reads.insert(1, vec![audio.to_vec()]);
         reads.insert(2, vec![audio.to_vec()]);
-        Self { reads, cursor: HashMap::new(), edges: HashMap::new(), part_starts: Vec::new() }
+        Self { reads, cursor: HashMap::new(), edges: HashMap::new(), part_starts: Vec::new(), reads_done: 0 }
     }
 }
 
 impl TrackSource for Script {
     fn read_track(&mut self, number: i32, _window: &ReadWindow) -> Result<Pass, SessionError> {
+        self.reads_done += 1;
         let list = self.reads.get(&number).ok_or_else(|| SessionError::new(format!("no track {number}")))?;
         let cursor = self.cursor.entry(number).or_insert(0);
         let audio = list.get(*cursor).or_else(|| list.last()).cloned().ok_or_else(|| SessionError::new("no audio"))?;
@@ -171,7 +173,6 @@ fn request<'a>(disc: &'a Disc, library: &'a Path, pressings: Pressings<'a>) -> R
         max_passes: 5,
         one_read: Some(one_read::DEFAULT_CONFIDENCE),
         drive: "Pioneer BD-RW BDR-209D",
-        engine: session::ENGINE,
         gap_detection: "not read",
         is_cdr: false,
         speed_limit: None,
@@ -194,6 +195,7 @@ fn one_read_files_the_album_when_accuraterip_agrees() {
     let mut said = Vec::new();
     let mut request = request(&disc, scratch.0.as_path(), Pressings::OnFile(&disc.blocks));
     request.offset_samples = 667;
+    request.filing.embed_cover = true;
     let result = session::rip(
         &request,
         &mut source,
@@ -213,9 +215,11 @@ fn one_read_files_the_album_when_accuraterip_agrees() {
     let log = std::fs::read_to_string(dir.join("Tesla - Mechanical.log")).unwrap();
     assert!(vergence_deadwax::rip_log::verify(&log));
     assert!(log.contains("Read offset correction: 667"));
+    assert!(log.contains("Extraction engine: Deadwax test secure read (Linux SG_IO, C2)"));
     assert!(log.contains("Copy OK"));
     assert!(log.contains("read twice alike"));
     assert!(said.iter().any(|line| line.contains("AccurateRip: 1 pressing(s) on file.")));
+    assert!(said.iter().any(|line| line.contains("embed the front cover") && line.contains("not done yet")));
     assert!(said.iter().any(|line| line.contains("ReplayGain: the album is silent")));
     let flac = std::fs::read(dir.join("Tesla - 01 - EZ.flac")).unwrap();
     let tags = flac::read_tags(&flac).unwrap();
@@ -261,7 +265,8 @@ fn none_of_the_reads_agreeing_keeps_the_best_copy() {
     let mut reads = HashMap::new();
     reads.insert(1, vec![tone(1), tone(2), tone(3)]);
     reads.insert(2, vec![tone(4), tone(5), tone(6)]);
-    let mut source = Script { reads, cursor: HashMap::new(), edges: HashMap::new(), part_starts: Vec::new() };
+    let mut source =
+        Script { reads, cursor: HashMap::new(), edges: HashMap::new(), part_starts: Vec::new(), reads_done: 0 };
     let mut request = request(&disc, scratch.0.as_path(), Pressings::Off);
     request.max_passes = 3;
     request.one_read = None;
@@ -324,5 +329,33 @@ fn a_stop_before_the_first_track_writes_no_audio() {
     assert!(err.to_string().contains("stopped"));
     let dir = album(&scratch.0);
     assert!(dir.is_dir());
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+}
+
+#[test]
+fn a_stop_after_the_first_pass_reads_no_further_pass() {
+    let audio = tone(1);
+    let disc = Disc::new(&audio);
+    let scratch = Scratch::new("stop-pass");
+    let mut request = request(&disc, scratch.0.as_path(), Pressings::Off);
+    request.cover = None;
+    request.one_read = None;
+    request.max_passes = 5;
+    let seen = std::cell::Cell::new(0i32);
+    let mut pass_finished = |_: i32, _: &str, _: &ReadReport| {
+        seen.set(seen.get() + 1);
+    };
+    let mut stop = || seen.get() > 0;
+    let mut source = Script::same(&audio);
+    let err = session::rip(
+        &request,
+        &mut source,
+        &mut Hooks { pass_finished: Some(&mut pass_finished), stop: Some(&mut stop), ..Hooks::default() },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("stopped"), "{err}");
+    assert_eq!(source.reads_done, 1);
+    assert_eq!(seen.get(), 1);
+    let dir = album(&scratch.0);
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
 }
