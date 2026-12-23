@@ -20,7 +20,7 @@ mod linux;
 pub use best::{Vote, vote};
 pub use full_toc::parse;
 pub use offset::{OFFSET_RANGE, OffsetCandidate, OffsetRead, OffsetSearch, measure_offset, offset_read, read_offset};
-pub use read::{ReadHooks, ReadReport, ReadWindow, RetryStatus, SectorState};
+pub use read::{ReadHooks, ReadReport, ReadWindow, RetryStatus, SECTOR_BYTES, SectorState};
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use linux::{Drive, DriveIdentity, default_device, found_device, identity};

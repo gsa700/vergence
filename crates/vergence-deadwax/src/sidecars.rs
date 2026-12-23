@@ -9,7 +9,8 @@
 use crate::toc::Toc;
 
 /// What the cue needs from the disc, already taken out of the TOC text.
-/// CD-Text is not read here.
+/// CD-Text is not read here. When it is, an absent ISRC falls back to the
+/// CD-Text ISRC, which is what the C# writes (`Isrc`, then `Text.Isrc`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CueTrack {
     pub number: i32,
@@ -90,6 +91,7 @@ pub fn cue(
         if let Some(performer) = track.performer.as_deref().filter(|performer| *performer != album_artist) {
             push(&mut out, &format!("    PERFORMER {}", quote(performer)));
         }
+        // Subchannel ISRC only, until CD-Text can supply the fallback above.
         if let Some(isrc) = info.isrc.as_deref().and_then(isrc_code) {
             push(&mut out, &format!("    ISRC {isrc}"));
         }

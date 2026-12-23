@@ -30,6 +30,9 @@
 //! An AccurateRip file is refused over its bound before
 //! it is walked. A release answer is read by vergence-http's JSON reader,
 //! after the same kind of bound. Nothing here opens a socket.
+//! A rip files that audio: one read when AccurateRip agrees and the edges
+//! it skips come back the same, otherwise until two reads agree or the
+//! reads are voted. The album folder is refused when it already exists.
 //!
 //! Not here yet: subchannel, CD-Text, and the window.
 
@@ -47,6 +50,7 @@ pub mod names;
 pub mod one_read;
 pub mod release;
 pub mod rip_log;
+pub mod session;
 pub mod sidecars;
 pub mod toc;
 pub mod unbox;

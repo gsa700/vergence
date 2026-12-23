@@ -144,6 +144,26 @@ impl Drive {
         )
     }
 
+    /// Bytes `[from_byte, to_byte)` of track `number`, read on their own.
+    /// The first and last tracks use this for the sectors AccurateRip skips.
+    pub fn read_part(
+        &self,
+        toc: &Toc,
+        number: i32,
+        offset_samples: i32,
+        from_byte: i32,
+        to_byte: i32,
+        hooks: &mut super::read::ReadHooks<'_>,
+    ) -> Result<(Vec<u8>, super::read::ReadReport), DriveError> {
+        let track = toc.track(number).ok_or_else(|| DriveError::new(format!("Track {number} is not on the disc.")))?;
+        if !track.is_audio {
+            return Err(DriveError::new(format!("Track {number} is data, not audio.")));
+        }
+        let window = super::ReadWindow::for_track(toc, track, offset_samples)?.part(from_byte, to_byte)?;
+        let source = DriveAudio { drive: self, audio_end: toc.audio_leadout_lsn() };
+        super::read::read_window(source, window, super::read::DEFAULT_MAX_RETRIES, self.normal_speed.get(), hooks)
+    }
+
     /// The sectors a sample-offset measurement reads: the shortest middle
     /// track, with enough sectors on each side to try every offset. The bytes
     /// are that whole window, sector aligned. [`super::measure_offset`] finds
