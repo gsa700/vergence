@@ -24,7 +24,8 @@ mod linux;
 pub use best::{Vote, vote};
 pub use full_toc::parse;
 pub use offset::{
-    MeasureHooks, OFFSET_RANGE, OffsetCandidate, OffsetRead, OffsetSearch, measure_offset, offset_read, read_offset,
+    MeasureHooks, OFFSET_RANGE, OffsetCandidate, OffsetRead, OffsetSearch, measure_offset, offset_key, offset_read,
+    read_offset,
 };
 pub use read::{ReadHooks, ReadReport, ReadWindow, RetryStatus, SECTOR_BYTES, SectorState};
 

@@ -12,6 +12,7 @@ mod disc;
 mod intake;
 #[cfg(any(test, feature = "show"))]
 mod rip;
+mod settings;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,7 +20,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use vergence_ui::{AppCommand as C, BarStyle, Role};
-use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
+use vergence_widgets::prefs::Prefs;
 use vergence_widgets::{Element, Program, Theme, Window};
 
 use bar::bar_for;
@@ -166,7 +167,14 @@ impl Deadwax {
         if self.prefs_open.get() {
             return;
         }
-        let prefs = Prefs::new("Deadwax", APP_ID, SECTION, false, Box::new(DeadwaxRows), self.prefs_open.clone());
+        let prefs = Prefs::new(
+            "Deadwax",
+            APP_ID,
+            SECTION,
+            false,
+            Box::new(settings::DeadwaxRows::new()),
+            self.prefs_open.clone(),
+        );
         window.open_window(vergence_widgets::window(prefs));
     }
 }
@@ -344,65 +352,6 @@ impl Program for Deadwax {
     }
 }
 
-/// The look on this desktop. A rip's own choices are not in this window yet.
-struct DeadwaxRows;
-
-impl Rows for DeadwaxRows {
-    fn parts(&self, text: &str) -> Vec<Part> {
-        let opacity = vergence_ui::opacity_setting(text, "[appearance]");
-        let locked = vergence_ui::desktop_pick(text).map(|light| {
-            format!("{} for every app: Settings > Appearance > Style", if light { "Light" } else { "Dark" })
-        });
-        let styles = vec![Choice::text("Dark", "dark"), Choice::text("Light", "light")];
-        vec![Part {
-            title: "On this desktop".into(),
-            rows: vec![
-                Row::new(
-                    "style",
-                    "Style",
-                    "While the desktop's Style is App default.",
-                    Control::Choose {
-                        choices: styles.clone(),
-                        desktop: Some("Built-in (Dark)".into()),
-                        app_default: 0,
-                    },
-                )
-                .locked(locked.clone()),
-                Row::new(
-                    "bar-style",
-                    "Title bar",
-                    "",
-                    Control::Choose { choices: styles, desktop: Some("Built-in (Dark)".into()), app_default: 0 },
-                )
-                .locked(locked),
-                Row::new(
-                    "opacity",
-                    "Opacity",
-                    "30 to 100: how much of the window's ground shows; the text stays as it is.",
-                    Control::Percent {
-                        min: 30,
-                        desktop: format!("Desktop default ({:.0})", opacity * 100.0),
-                        now: (opacity * 100.0).round() as u32,
-                    },
-                ),
-                Row::new(
-                    "",
-                    "Window places",
-                    "Where the desktop puts Deadwax's windows, for each set of screens.",
-                    Control::Button { label: "Forget…".into(), id: 1 },
-                ),
-            ],
-        }]
-    }
-
-    fn button(&self, id: u32) {
-        if id == 1 {
-            let _ =
-                std::process::Command::new("vergence-settings").args(["--page", "windows", "--forget", APP_ID]).spawn();
-        }
-    }
-}
-
 fn main() {
     if std::env::args().any(|a| a == "--version" || a == "-V") {
         println!("vergence-deadwax {}", env!("CARGO_PKG_VERSION"));
@@ -539,9 +488,10 @@ mod tests {
         assert!(!own.dark);
         assert_eq!(bar, BarStyle::Light);
 
-        let parts = DeadwaxRows.parts("");
+        let pages = settings::DeadwaxRows::new().pages("");
+        let desktop = pages.iter().find(|page| page.title == "On this desktop").unwrap();
         for key in ["style", "bar-style"] {
-            let row = parts.iter().flat_map(|p| &p.rows).find(|r| r.key == key).unwrap();
+            let row = desktop.parts.iter().flat_map(|part| &part.rows).find(|row| row.key == key).unwrap();
             let Control::Choose { desktop, .. } = &row.control else { panic!("{key}") };
             assert_eq!(desktop.as_deref(), Some("Built-in (Dark)"));
         }
