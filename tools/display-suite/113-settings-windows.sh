@@ -40,6 +40,10 @@ scenario() {
             check 1 "$style: Ctrl+, opens $title"
             sleep 1
             picture "$title" "$name-$style" >/dev/null
+            if [ $# -gt 0 ]; then
+                tall=$(line "$title" | sed -E 's/.* height: ([0-9]+) \}.*/\1/')
+                check "$(yes_if "[ '${tall:-0}' -ge 640 ]")" "$style: $title opens tall enough for its pages ($tall)"
+            fi
             for page in "$@"; do
                 p=$(line "$title" | cut -d' ' -f1)
                 n=$(node "$p" "button \"page: $page\"")
@@ -71,6 +75,7 @@ scenario() {
             settings vergence-browser "env VERGENCE_WEB_LINGER=3 $TARGET/vergence-browser" "Navigate Settings" navigate \
                 Sites Pages "Bookmarks & History"
         fi
+        settings vergence-marginal "$TARGET/vergence-marginal" "Marginal Settings" marginal Keys
         settings vergence-term "$TARGET/vergence-term" "Terminal Settings" terminal
         settings vergence-edit "$TARGET/vergence-edit" "Edit Settings" edit
         settings vergence-calc "$TARGET/vergence-calc" "Calculator Settings" calc
