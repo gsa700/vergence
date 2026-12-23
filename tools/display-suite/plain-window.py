@@ -4,10 +4,13 @@
 #
 #   python3 plain-window.py rounded   its picture see-through at the corners
 #   python3 plain-window.py solid     a picture without transparency
-import array, mmap, os, socket, struct, sys
+#   python3 plain-window.py follows   takes each size it is asked for; SIGUSR1
+#                                     asks to be maximized, SIGUSR2 not to be
+import array, mmap, os, signal, socket, struct, sys
 
 W, H, R = 400, 300, 12
 rounded = sys.argv[1] == "rounded"
+follows = sys.argv[1] == "follows"
 
 name = os.environ["WAYLAND_DISPLAY"]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -81,6 +84,26 @@ send(SHM, 0, struct.pack("=Ii", POOL, W * H * 4), fd)
 # Format 0 has an alpha channel, 1 has none.
 send(POOL, 0, struct.pack("=IiiiiI", BUFFER, 0, W, H, W * 4, 0 if rounded else 1))
 
+last = BUFFER
+
+
+def picture(w, h):
+    """A new gray picture of this size: its buffer."""
+    global last
+    pool, last = last + 1, last + 2
+    fd = os.memfd_create("plain-window")
+    os.write(fd, b"\x60" * (w * h * 4))
+    send(SHM, 0, struct.pack("=Ii", pool, w * h * 4), fd)
+    send(pool, 0, struct.pack("=IiiiiI", last, 0, w, h, w * 4, 1))
+    send(pool, 1)
+    os.close(fd)
+    return last
+
+
+if follows:
+    signal.signal(signal.SIGUSR1, lambda *_: send(TOPLEVEL, 9))
+    signal.signal(signal.SIGUSR2, lambda *_: send(TOPLEVEL, 10))
+shown = BUFFER
 while True:
     for obj, op, body in events():
         if obj == 1 and op == 0:
@@ -88,11 +111,15 @@ while True:
         elif obj == WM:
             send(WM, 3, body)
         elif obj == TOPLEVEL and op == 0:
-            print("asked for %dx%d" % struct.unpack("=ii", body[:8]), flush=True)
+            w, h = struct.unpack("=ii", body[:8])
+            print("asked for %dx%d" % (w, h), flush=True)
+            if follows and w > 0 and h > 0 and (w, h) != (W, H):
+                W, H = w, h
+                shown = picture(W, H)
         elif obj == TOPLEVEL and op == 1:
             sys.exit(0)
         elif obj == XDG:
             send(XDG, 4, body)
-            send(SURFACE, 1, struct.pack("=Iii", BUFFER, 0, 0))
+            send(SURFACE, 1, struct.pack("=Iii", shown, 0, 0))
             send(SURFACE, 2, struct.pack("=iiii", 0, 0, W, H))
             send(SURFACE, 6)

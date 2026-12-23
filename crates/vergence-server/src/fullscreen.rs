@@ -38,7 +38,7 @@ impl Server {
             t.send_pending_configure();
         } else if let Some(x) = w.x11_surface() {
             let _ = x.set_fullscreen(true);
-            let _ = x.configure(screen);
+            self.x11_configure(w, screen);
         } else if let Win::Native(n) = w {
             // Filled as it is: off the pixel grid, as a maximized window.
             self.native_configure(n, screen.size, true);
@@ -59,7 +59,7 @@ impl Server {
             t.send_pending_configure();
         } else if let Some(x) = w.x11_surface() {
             let _ = x.set_fullscreen(false);
-            let _ = x.configure(before);
+            self.x11_configure(w, before);
         } else if let Win::Native(n) = w {
             let maximized = self.restore.contains_key(w);
             self.native_configure(n, before.size, maximized);

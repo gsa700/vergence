@@ -158,6 +158,8 @@ pub struct Server {
     /// When X11 windows were mapped (a move soon after is the app restoring its place).
     /// ... and the size the app asked for then (before fitting).
     pub mapped_at: std::collections::HashMap<Win, (std::time::Instant, smithay::utils::Size<i32, Logical>)>,
+    /// What each X11 window was last given: its visible part (x11_configure).
+    pub x11_rects: std::collections::HashMap<Win, smithay::utils::Rectangle<i32, Logical>>,
     /// linux-dmabuf (DRM backend): apps' GPU buffers.
     /// Where windows were, per monitor setup (memory.rs).
     pub memory: crate::memory::Memory,
@@ -418,6 +420,7 @@ impl Server {
             round: None,
             placed: Default::default(),
             mapped_at: Default::default(),
+            x11_rects: Default::default(),
             dmabuf: None,
             memory: crate::memory::Memory::load(),
             wallpaper: None,

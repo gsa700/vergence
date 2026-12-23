@@ -2588,7 +2588,8 @@ impl Server {
         }
         if let Some(old) = self.restore.remove(w) {
             self.set_window_rect(w, old, false);
-            self.remember(w);
+            // By where it is going: its picture is still the maximized one.
+            self.remember_at(w, Some(old));
             return;
         }
         // A window whose largest size is smaller than its screen stays as it is
@@ -2623,12 +2624,24 @@ impl Server {
         self.remember(w);
     }
 
+    /// Maximize a window that has just been given another place, `before`: that
+    /// is where it goes back to, though its picture is not of that size yet.
+    pub fn maximize_from(&mut self, w: &Win, before: Rectangle<i32, Logical>) {
+        if !self.restore.contains_key(w) {
+            self.toggle_maximize(w);
+        }
+        if let Some(r) = self.restore.get_mut(w) {
+            *r = before;
+            self.remember(w);
+        }
+    }
+
     pub(crate) fn set_window_rect(&mut self, w: &Win, rect: Rectangle<i32, Logical>, maximized: bool) {
         if let Win::Native(n) = w {
             self.native_configure(n, rect.size, maximized);
         } else if let Some(x) = w.x11_surface() {
             let _ = x.set_maximized(maximized);
-            let _ = x.configure(rect);
+            self.x11_configure(w, rect);
         } else if let Some(t) = w.toplevel() {
             t.with_pending_state(|s| {
                 if maximized {

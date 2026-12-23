@@ -64,11 +64,14 @@ impl Server {
     /// Place a new X11 window: returns its content rectangle.
     pub fn place_x11(&self, x: &X11Surface) -> Rectangle<i32, Logical> {
         let titled = !x.is_override_redirect() && !x.is_decorated();
-        let geo = x.geometry();
+        let geo = x.last_configure() - x.frame_extents();
         let Some(out) = self.output_at_pointer() else { return geo };
         let area = content_area(self.work_area(out), if titled { self.bar_h_in(out) } else { 0 });
         let size = fit(geo.size, area.size, x.min_size());
-        let asked = x.size_hints().is_some_and(|h| h.position.is_some());
+        // 0,0 is what a program that names no place really asks for: most
+        // toolkits set the hint always.
+        let asked =
+            x.size_hints().is_some_and(|h| h.position.is_some()) && x.last_configure().loc != Point::from((0, 0));
         if asked {
             let r = Rectangle::new(geo.loc, size);
             if self.content_areas(titled).iter().any(|a| a.contains_rect(r)) {
@@ -110,7 +113,7 @@ impl Server {
             }
             self.put(w.clone(), r.loc, false);
             if max {
-                self.toggle_maximize(w);
+                self.maximize_from(w, r);
             }
             self.window_opened(w);
             return;
@@ -166,7 +169,7 @@ impl Server {
                 self.unsnap(&w);
                 self.set_rect(&w, r);
                 if max {
-                    self.toggle_maximize(&w);
+                    self.maximize_from(&w, r);
                 }
                 // Snapped on this setup: into its part, fitted to this screen (snap.rs).
                 self.snap_recalled(&w);
@@ -198,13 +201,16 @@ impl Server {
             }) else {
                 continue;
             };
-            if self.restore.contains_key(&w) {
+            // The size it goes back to: its picture is not of it yet.
+            let mut size = geo.size;
+            if let Some(before) = self.restore.get(&w).copied() {
                 self.toggle_maximize(&w);
+                size = before.size;
             }
             if let Some(before) = self.unsnap(&w) {
                 self.set_rect(&w, before);
+                size = before.size;
             }
-            let size = self.space.element_geometry(&w).map(|g| g.size).unwrap_or(geo.size);
             let area = content_area(self.work_area(out), self.title_h_in(&w, out));
             let fitted = fit(size, area.size, w.x11_surface().and_then(|x| x.min_size()));
             let r = Rectangle::new(center_of(area, fitted), fitted);
@@ -263,8 +269,8 @@ impl Server {
     /// monitor change, the user did not (a place derived for a new size of
     /// the setup is derived again until the user moves the window there).
     pub fn set_rect(&mut self, w: &Win, r: Rectangle<i32, Logical>) {
-        if let Some(x) = w.x11_surface() {
-            let _ = x.configure(r);
+        if w.is_x11() {
+            self.x11_configure(w, r);
         } else if let Some(t) = w.toplevel() {
             if w.geometry().size != r.size {
                 t.with_pending_state(|s| s.size = Some(r.size));
