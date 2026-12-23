@@ -75,6 +75,9 @@ pub struct Drive {
     /// The speed [`Drive::set_speed`] last set. A later read returns to it
     /// after a damaged stretch. None lifts the limit.
     normal_speed: Cell<Option<i32>>,
+    /// Whether this drive returns C2 flags. The first read that succeeds
+    /// sets it, and it stays until the drive is closed. None until then.
+    c2: Cell<Option<bool>>,
 }
 
 impl Drive {
@@ -87,7 +90,7 @@ impl Drive {
             let errno = err.raw_os_error().unwrap_or(0);
             DriveError::new(format!("Could not open {} (errno {errno}).", device.display()))
         })?;
-        Ok(Self { file, device: device.to_path_buf(), normal_speed: Cell::new(None) })
+        Ok(Self { file, device: device.to_path_buf(), normal_speed: Cell::new(None), c2: Cell::new(None) })
     }
 
     pub fn device(&self) -> &Path {
@@ -140,6 +143,7 @@ impl Drive {
             offset_samples,
             super::read::DEFAULT_MAX_RETRIES,
             self.normal_speed.get(),
+            &self.c2,
             hooks,
         )
     }
@@ -161,7 +165,14 @@ impl Drive {
         }
         let window = super::ReadWindow::for_track(toc, track, offset_samples)?.part(from_byte, to_byte)?;
         let source = DriveAudio { drive: self, audio_end: toc.audio_leadout_lsn() };
-        super::read::read_window(source, window, super::read::DEFAULT_MAX_RETRIES, self.normal_speed.get(), hooks)
+        super::read::read_window(
+            source,
+            window,
+            super::read::DEFAULT_MAX_RETRIES,
+            self.normal_speed.get(),
+            &self.c2,
+            hooks,
+        )
     }
 
     /// The sectors a sample-offset measurement reads: the shortest middle
@@ -175,7 +186,7 @@ impl Drive {
     ) -> Result<(super::OffsetRead, Vec<u8>, super::read::ReadReport), DriveError> {
         let read = super::offset_read(toc)?;
         let source = DriveAudio { drive: self, audio_end: toc.audio_leadout_lsn() };
-        let mut pass = super::read::PassReader::new(source, self.normal_speed.get());
+        let mut pass = super::read::PassReader::new(source, self.normal_speed.get(), &self.c2);
         let (bytes, report) = pass.read_sectors(
             read.first_sector,
             read.end_sector,

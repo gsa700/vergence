@@ -1,4 +1,5 @@
 //! The Linux reader: open a drive, read its table of contents, and read a track.
+//! Whether the drive gives C2 flags is remembered until it is closed.
 //! Several reads of one track are voted into one. A sample offset is measured
 //! from one read of a middle track and the AccurateRip blocks the caller has.
 //! The cores check the offsets together, and the measurement can be stopped.

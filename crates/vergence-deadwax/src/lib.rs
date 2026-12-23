@@ -19,7 +19,8 @@
 //! On Linux the drive is asked for that table of contents through SG_IO, and
 //! its name is read from sysfs, which sends no command. A track is read by
 //! the same path: READ CD, the drive's C2 flags, and a second read where
-//! those flags mark a sector. The drive's sample offset places the track
+//! those flags mark a sector. Whether the drive gives those flags is found
+//! on the first read that succeeds and kept until the drive is closed. The drive's sample offset places the track
 //! inside the sectors that hold it. The drive is slowed only while a sector
 //! is being read again, then put back to the speed it was given. A read can
 //! be stopped between commands. Several reads of one track are voted into one: a
