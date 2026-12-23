@@ -90,6 +90,40 @@ fn fuzz_titles() {
     }
 }
 
+#[test]
+fn fuzz_toc_answers() {
+    // A short full TOC the parser accepts: one session, a lead-out, track 1
+    // at the start. Mutators then shorten the stated length and cut the body.
+    let mut body = vec![1, 1];
+    body.extend_from_slice(&[1, 0x10, 0, 0xA2, 0, 0, 0, 0, 0, 15, 25]);
+    body.extend_from_slice(&[1, 0x10, 0, 1, 0, 0, 0, 0, 0, 2, 0]);
+    let mut seed = Vec::with_capacity(2 + body.len());
+    seed.push((body.len() >> 8) as u8);
+    seed.push(body.len() as u8);
+    seed.extend(body);
+    assert!(crate::drive::parse(&seed).is_ok());
+
+    let mut rng = Rng::new(0x544F_4300);
+    for _ in 0..iters(4_000) {
+        let random = rng.one_in(5);
+        let data = if random {
+            let n = rng.below(80);
+            rng.bytes(n)
+        } else {
+            mutate(&mut rng, &seed)
+        };
+        trying("deadwax-toc", &data);
+        if let Ok((toc, control)) = crate::drive::parse(&data) {
+            assert!(!toc.tracks().is_empty());
+            let last = toc.tracks().last().expect("a parsed TOC has a track");
+            assert!(toc.leadout_lsn() > last.start_lsn);
+            for track in toc.tracks() {
+                assert!(control.contains_key(&track.number));
+            }
+        }
+    }
+}
+
 fn exercise_title(text: &str) {
     trying("deadwax-titles", text.as_bytes());
     let _ = crate::unbox::subtitle(text);
