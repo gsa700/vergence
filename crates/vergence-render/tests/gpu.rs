@@ -664,6 +664,49 @@ fn the_frost_shader_on_the_gpu_matches_its_cpu_reference() {
     }
 }
 
+/// A dock's, a menu's or a whole window's frost costs the same however far
+/// its blur reaches: more samples for a longer reach, over a 4K window, took
+/// a small GPU a fifth of a second a frame. Only a title bar's strip takes
+/// more. (A session without monitors does not wait for the GPU, so the
+/// display suite cannot see this.)
+#[test]
+fn a_whole_windows_frost_costs_no_more_for_a_longer_reach() {
+    use vergence_render::blur::FROST_SHADER;
+    let Some(mut g) = gpu() else { return };
+    let (w, h) = (3840u32, 2160u32);
+    let rgba = vec![200u8; (w * h * 4) as usize];
+    let mut fastest = |radius: f32| {
+        (0..6)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                g.shader_pass(
+                    FROST_SHADER,
+                    &rgba,
+                    w,
+                    h,
+                    &[
+                        ("texel", &[1.0 / w as f32, 1.0 / h as f32]),
+                        ("radius", &[radius]),
+                        ("tint", &[0.2, 0.2, 0.2, 0.5]),
+                        ("ink", &[0.9, 0.9, 0.9]),
+                        ("need", &[7.0]),
+                        ("corner", &[0.0]),
+                        ("invert", &[0.0]),
+                        ("cap", &[0.0]),
+                        ("level", &[0.0]),
+                        ("clear", &[0.0]),
+                    ],
+                )
+                .expect("the frost shader on this GPU");
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (near, far) = (fastest(8.0), fastest(40.0));
+    assert!(far < near * 2, "a reach of 8 pixels took {near:?}, of 40 {far:?}");
+}
+
 /// The rounded corners' shader on this GPU against its arithmetic.
 #[test]
 fn the_round_shader_on_the_gpu_matches_its_arithmetic() {
