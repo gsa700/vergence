@@ -104,11 +104,13 @@ again.
 Where: `crates/vergence-text/src/unicode/tables.rs` (each code point's
 width in a terminal's cells, grapheme cluster break property,
 Extended_Pictographic, Indic_Conjunct_Break, emoji presentation and
-variation, as 2,464 runs) and `break_tests.rs` (Unicode's grapheme break
-test cases), made by `tools/make-unicode-tables.py` from the UCD 18.0.0's
-files; the license in `data/unicode/Unicode-LICENSE.txt`, printed in
-THIRD-PARTY-NOTICES.md. The code reading them, the UAX #29 rules and the
-cluster widths are ours (crates/vergence-text/src/unicode.rs).
+variation, as 2,464 runs), `break_tests.rs` (Unicode's grapheme break
+test cases), and `crates/vergence-deadwax/src/nfkd.rs` (compatibility
+decompositions for a title match), made by `tools/make-unicode-tables.py`
+from the UCD 18.0.0's files; the license in
+`data/unicode/Unicode-LICENSE.txt`, printed in THIRD-PARTY-NOTICES.md. The
+code reading the property tables, the UAX #29 rules and the cluster widths
+are ours (crates/vergence-text/src/unicode.rs).
 
 Review: none needed for the code. The properties are Unicode's definitions;
 a newer Unicode is the generator run again.

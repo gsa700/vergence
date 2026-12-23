@@ -505,7 +505,7 @@ and Australian word list.  It is under the following copyright:
 
 ### The Unicode Character Database, the tables of character widths and grapheme breaks (Unicode License v3)
 
-crates/vergence-text/src/unicode/tables.rs and break_tests.rs are made from the Unicode Character Database 18.0.0 by tools/make-unicode-tables.py; data, not code.
+crates/vergence-text/src/unicode/tables.rs and break_tests.rs, and crates/vergence-deadwax/src/nfkd.rs, are made from the Unicode Character Database 18.0.0 by tools/make-unicode-tables.py; data, not code.
 
 ```
 UNICODE LICENSE V3
