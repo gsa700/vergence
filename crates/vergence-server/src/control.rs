@@ -971,9 +971,7 @@ impl Server {
                 };
                 let Some(w) = self.space.elements().nth(i).cloned() else { return format!("no window {i}") };
                 self.put(w.clone(), (x, y), true);
-                if let Some(xs) = w.x11_surface() {
-                    let _ = xs.configure(smithay::utils::Rectangle::new((x, y).into(), xs.geometry().size));
-                }
+                self.x11_move(&w, (x, y).into());
                 // Remembered as a move by hand is when it ends (tests of window memory).
                 self.remember(&w);
                 format!("moved {i} to {x},{y}")

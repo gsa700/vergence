@@ -348,6 +348,16 @@ steps() { # steps <road> <command>
 
     typing
 
+    # Its menu, for the eye: against the thing it opened from.
+    menu=$(field "$app" 8)
+    if [ "$menu" != - ]; then
+        step "its menu"
+        vctl key "$menu" >/dev/null; sleep 1.2
+        pic menu
+        said NOTE menu "see the picture"
+        vctl key Escape >/dev/null; sleep 0.5
+    fi
+
     step "the screen at 125%, and back"
     # At 125%, for the eye: sharp, and the right size.
     set -- $(main_geo)
@@ -433,7 +443,7 @@ for name, kind, version in apps:
         out.append("</table>")
         if os.path.exists("%s/%s-%s.mp4" % (run, name, road)):
             out.append("<p><a href=%s-%s.mp4>film</a>" % (name, road))
-        for what in ("open", "max", "typed", "scaled", "close"):
+        for what in ("open", "max", "menu", "typed", "scaled", "close"):
             f = "%s-%s-%s.png" % (name, road, what)
             if os.path.exists(run + "/" + f):
                 out.append("<figure><a href=%s><img src=%s></a><figcaption>%s</figcaption></figure>" % (f, f, what))

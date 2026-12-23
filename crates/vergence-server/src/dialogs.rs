@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use smithay::utils::{IsAlive, Logical, Point, Rectangle};
+use smithay::utils::{IsAlive, Logical, Point};
 
 use crate::{Server, style::Kind, win::Win};
 
@@ -88,9 +88,7 @@ impl Server {
     /// Put a window's content at `at` (X11 windows are told).
     fn move_window(&mut self, w: &Win, at: Point<i32, Logical>) {
         self.put(w.clone(), at, false);
-        if let Some(x) = w.x11_surface() {
-            let _ = x.configure(Rectangle::new(at, x.geometry().size));
-        }
+        self.x11_move(w, at);
     }
 
     /// Each frame: a dialog goes where its parent went; one the user moved

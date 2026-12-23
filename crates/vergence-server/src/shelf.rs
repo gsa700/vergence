@@ -1697,10 +1697,10 @@ impl Server {
             None => tracing::info!("shelf: no screen for it"),
         }
         // A maximized window fills its screen's work area, which has just changed.
-        let maximized: Vec<_> = self.restore.keys().cloned().collect();
-        for w in maximized {
+        let maximized: Vec<_> = self.restore.iter().map(|(w, before)| (w.clone(), *before)).collect();
+        for (w, before) in maximized {
             self.toggle_maximize(&w);
-            self.toggle_maximize(&w);
+            self.maximize_from(&w, before);
         }
     }
 

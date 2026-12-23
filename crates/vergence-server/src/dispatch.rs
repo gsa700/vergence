@@ -1187,9 +1187,7 @@ impl Server {
                             let x = (pos.x - old.size.w as f64 / 2.0).round() as i32;
                             let y = pos.y.round() as i32 + crate::decor::TITLE_H / 2;
                             self.put(window.clone(), (x, y), true);
-                            if let Some(xs) = window.x11_surface() {
-                                let _ = xs.configure(Rectangle::new((x, y).into(), old.size));
-                            }
+                            self.x11_configure(&window, Rectangle::new((x, y).into(), old.size));
                             loc = (x, y).into();
                             from = pos;
                         }
@@ -1198,9 +1196,7 @@ impl Server {
                     self.snap_track(pos);
                     let to = (loc.to_f64() + delta).to_i32_round();
                     self.put(window.clone(), to, true);
-                    if let Some(x) = window.x11_surface() {
-                        let _ = x.configure(Rectangle::new(to, x.geometry().size));
-                    }
+                    self.x11_move(&window, to);
                 }
                 self.input.running = Some(Running::Move { window, from, loc, unmaximize_on_drag });
                 if self.input.tab_move.is_some() {
@@ -1223,8 +1219,8 @@ impl Server {
                 if edges.intersects(ResizeEdge::TOP) {
                     loc.y += initial.size.h - size.h;
                 }
-                if let Some(x) = window.x11_surface() {
-                    let _ = x.configure_with_sync(Rectangle::new(loc, size), None);
+                if window.is_x11() {
+                    self.x11_configure_paced(&window, Rectangle::new(loc, size));
                 } else if let Win::Native(n) = &window {
                     let n = n.clone();
                     self.native_configure(&n, size, false);

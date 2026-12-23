@@ -352,6 +352,12 @@ impl Server {
 
     /// Record where a window is now (its restore size and place if maximized).
     pub fn remember(&mut self, w: &Win) {
+        self.remember_at(w, None);
+    }
+
+    /// As remember, a window neither maximized nor snapped at `at`: where it was
+    /// just sent, its picture not yet of that size.
+    pub fn remember_at(&mut self, w: &Win, at: Option<Rectangle<i32, Logical>>) {
         if self.memory.setup.is_empty() {
             return;
         }
@@ -359,7 +365,7 @@ impl Server {
         let maximized = self.restore.get(w).copied();
         // A snapped window (snap.rs) is kept by where it was before, and its part.
         let snapped = self.snap.snapped.get(w).copied();
-        let Some(geo) = maximized.or(snapped.map(|s| s.before)).or_else(|| self.space.element_geometry(w)) else {
+        let Some(geo) = maximized.or(snapped.map(|s| s.before)).or(at).or_else(|| self.known_rect(w)) else {
             return;
         };
         // A window that hasn't got its size yet (1x1 before its first commit),

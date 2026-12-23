@@ -16,7 +16,7 @@ use smithay::{
     },
     xwayland::{
         X11Surface, X11Wm, XwmHandler,
-        xwm::{Reorder, ResizeEdge as X11ResizeEdge, XwmId},
+        xwm::{Reorder, ResizeEdge as X11ResizeEdge, WmWindowProperty, XwmId},
     },
 };
 
@@ -31,6 +31,40 @@ impl XWaylandShellHandler for Server {
 impl Server {
     pub fn window_for_x11(&self, x: &X11Surface) -> Option<Win> {
         self.space.elements().find(|w| w.x11_surface() == Some(x)).cloned()
+    }
+
+    /// Give an X11 window its place: `r` is what shows of it, as everywhere in
+    /// the server. A GTK window's shadow is part of its X window and is added
+    /// here. Kept, since the shadow's size can change after (none while
+    /// maximized) and the picture comes later still (property_notify, known_rect).
+    pub fn x11_configure(&mut self, w: &Win, r: Rectangle<i32, Logical>) {
+        if let Some(x) = w.x11_surface() {
+            self.x11_rects.insert(w.clone(), r);
+            let _ = x.configure(r + x.frame_extents());
+        }
+    }
+
+    /// As x11_configure, each size waiting for the window to have drawn the last (a resize by hand).
+    pub fn x11_configure_paced(&mut self, w: &Win, r: Rectangle<i32, Logical>) {
+        if let Some(x) = w.x11_surface() {
+            self.x11_rects.insert(w.clone(), r);
+            let _ = x.configure_with_sync(r + x.frame_extents(), None);
+        }
+    }
+
+    /// Move an X11 window, its size kept.
+    pub fn x11_move(&mut self, w: &Win, to: smithay::utils::Point<i32, Logical>) {
+        if w.is_x11() {
+            let size = self.x11_rects.get(w).map_or_else(|| w.geometry().size, |r| r.size);
+            self.x11_configure(w, Rectangle::new(to, size));
+        }
+    }
+
+    /// Where a window is, by the size an X11 one was last given: its picture
+    /// may still be of the size before.
+    pub fn known_rect(&self, w: &Win) -> Option<Rectangle<i32, Logical>> {
+        let geo = self.space.element_geometry(w)?;
+        Some(self.x11_rects.get(w).map_or(geo, |r| Rectangle::new(geo.loc, r.size)))
     }
 }
 
@@ -53,7 +87,7 @@ impl XwmHandler for Server {
         let remembered = self.remembered_place(&w);
         let rect = remembered.map(|(r, _)| r).unwrap_or_else(|| self.place_x11(&window));
         let loc = rect.loc;
-        let _ = window.configure(rect);
+        self.x11_configure(&w, rect);
         tracing::info!(
             "X11 window {:?} {:?} at {:?} ({}, asked {:?})",
             window.title(),
@@ -69,14 +103,14 @@ impl XwmHandler for Server {
         }
         self.space.map_element(w.clone(), loc, true);
         if remembered.is_some_and(|(_, max)| max) {
-            self.toggle_maximize(&w);
+            self.maximize_from(&w, rect);
         }
         self.window_opened(&w);
     }
 
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
         // Menus, tooltips: they place themselves.
-        let loc = window.geometry().loc;
+        let loc = (window.last_configure() - window.frame_extents()).loc;
         self.space.map_element(Win::from(Window::new_x11_window(window)), loc, true);
     }
 
@@ -85,6 +119,7 @@ impl XwmHandler for Server {
             if !window.is_override_redirect() {
                 self.remember(&w);
             }
+            self.x11_rects.remove(&w);
             self.space.unmap_elem(&w);
         }
         if !window.is_override_redirect() {
@@ -105,24 +140,27 @@ impl XwmHandler for Server {
         _reorder: Option<Reorder>,
     ) {
         tracing::debug!("X11 configure request {:?}: x {x:?} y {y:?} w {w:?} h {h:?}", window.title());
-        let mut geo = window.geometry();
+        // The X window it asks for, its shadow included.
+        let mut asked = window.last_configure();
         if let Some(w) = w {
-            geo.size.w = w as i32;
+            asked.size.w = w as i32;
         }
         if let Some(h) = h {
-            geo.size.h = h as i32;
+            asked.size.h = h as i32;
+        }
+        if let Some(x) = x {
+            asked.loc.x = x;
+        }
+        if let Some(y) = y {
+            asked.loc.y = y;
         }
         let Some(mapped) = self.window_for_x11(&window) else {
             // Not mapped yet: as asked; place_x11 decides when it maps.
-            if let Some(x) = x {
-                geo.loc.x = x;
-            }
-            if let Some(y) = y {
-                geo.loc.y = y;
-            }
-            let _ = window.configure(geo);
+            let _ = window.configure(asked);
             return;
         };
+        let asked = asked - window.frame_extents();
+        let mut geo = asked;
         // Mapped: from where the server has it, not X's last report (X may not have
         // caught up with our configure; AlbumWall snapped back to 0,0), and never
         // larger than the monitor it is mostly on (AlbumWall restored a saved
@@ -144,7 +182,8 @@ impl XwmHandler for Server {
             && (x.is_some() || y.is_some())
         {
             let titled = self.has_title(&mapped);
-            let loc: smithay::utils::Point<i32, Logical> = (x.unwrap_or(geo.loc.x), y.unwrap_or(geo.loc.y)).into();
+            let loc: smithay::utils::Point<i32, Logical> =
+                (x.map_or(geo.loc.x, |_| asked.loc.x), y.map_or(geo.loc.y, |_| asked.loc.y)).into();
             let target = [Rectangle::new(loc, asked_size), Rectangle::new(loc, geo.size)]
                 .into_iter()
                 .find(|r| self.fits_a_monitor(*r, titled));
@@ -154,7 +193,18 @@ impl XwmHandler for Server {
                 self.space.map_element(mapped.clone(), geo.loc, false);
             }
         }
-        let _ = window.configure(geo);
+        self.x11_configure(&mapped, geo);
+    }
+
+    /// A GTK window's shadow came, went or changed: the X window grows or
+    /// shrinks round what shows, which stays as it was given.
+    fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+        if matches!(property, WmWindowProperty::FrameExtents)
+            && let Some(w) = self.window_for_x11(&window)
+            && let Some(r) = self.x11_rects.get(&w).copied()
+        {
+            self.x11_configure(&w, r);
+        }
     }
 
     fn configure_notify(
@@ -165,7 +215,12 @@ impl XwmHandler for Server {
         _above: Option<u32>,
     ) {
         if let Some(w) = self.window_for_x11(&window) {
-            self.space.map_element(w.clone(), geometry.loc, false);
+            // Its own places itself (a menu); the others are where they were last put.
+            let loc = match self.x11_rects.get(&w) {
+                Some(r) => r.loc,
+                None => (geometry - window.frame_extents()).loc,
+            };
+            self.space.map_element(w.clone(), loc, false);
             // Its place now, unless a drag is still going (recorded when it ends).
             if self.input.seat.grab().is_none() && !window.is_override_redirect() {
                 self.remember(&w);
