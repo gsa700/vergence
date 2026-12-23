@@ -2261,7 +2261,7 @@ version = "0.7.1"
 
 [[package]]
 name = "vergence-deadwax"
-version = "0.7.1"
+version = "0.1.0"
 dependencies = [
  "vergence-fuzz",
  "vergence-http",

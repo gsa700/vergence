@@ -1,19 +1,28 @@
 //! Deadwax's window. The desktop draws the bar: the name, then Disc, Rip
-//! and Intake as steps that are only shown, and the drive as quiet text
-//! once one is open. A screen reader cannot read that bar, so the window
-//! says the step. Preferences is in the app menu (the toolkit's Settings).
-//! This window draws no bar of its own, and it does not open a drive.
+//! and Intake as steps that are only shown, and the drive as quiet text.
+//! A screen reader cannot read that bar, so the page is named Disc and the
+//! empty tray says so. Preferences is in the app menu (the toolkit's
+//! Settings). This window draws no bar of its own.
+//!
+//! Startup may name a drive from sysfs. It does not open one.
 
 mod bar;
+mod disc;
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
-use vergence_widgets::{Element, Length, Padding, Program, Theme, Window, column, label};
+use vergence_widgets::{Element, Program, Theme, Window};
 
-use bar::{BUS_NEEDS, bar_for, spoken_step};
+use bar::bar_for;
+
+/// The content size to open at. The server draws the bar above it.
+const OPENING: (u32, u32) = (1200, 800);
+/// Small enough that the window, its bar and the dock still fit on a
+/// 1920×1080 screen at 1.25 (1536×864 points).
+const MIN: (f64, f64) = (1000.0, 640.0);
 
 const APP_ID: &str = "vergence-deadwax";
 const SECTION: &str = "[deadwax]";
@@ -23,22 +32,23 @@ mod cmd {
     pub const ABOUT: u32 = 2;
 }
 
-/// No widget sends one yet.
-#[derive(Debug, Clone)]
-enum Msg {}
-
 struct Deadwax {
-    /// 0 until something has begun.
+    /// Disc from the moment the window opens.
     step: u32,
-    /// The open drive's name and sample offset. None until one is open.
-    /// Nothing here opens a drive.
-    drive: Option<(String, i32)>,
+    /// The bar's drive line. Empty until a drive is named from sysfs.
+    note: String,
+    disc: disc::Disc,
     prefs_open: Rc<Cell<bool>>,
 }
 
 impl Deadwax {
     fn new() -> Deadwax {
-        Deadwax { step: 0, drive: None, prefs_open: Rc::new(Cell::new(false)) }
+        Deadwax {
+            step: bar::DISC,
+            note: String::new(),
+            disc: disc::Disc::empty(),
+            prefs_open: Rc::new(Cell::new(false)),
+        }
     }
 
     fn open_settings(&self, window: &mut Window) {
@@ -51,7 +61,7 @@ impl Deadwax {
 }
 
 impl Program for Deadwax {
-    type Message = Msg;
+    type Message = disc::Msg;
 
     fn title(&self) -> String {
         "Deadwax".into()
@@ -59,10 +69,6 @@ impl Program for Deadwax {
 
     fn app_id(&self) -> String {
         APP_ID.into()
-    }
-
-    fn bus_needs(&self) -> u32 {
-        BUS_NEEDS
     }
 
     fn theme(&self) -> Theme {
@@ -73,21 +79,26 @@ impl Program for Deadwax {
         Some(vergence_ui::bar_style_setting(&vergence_widgets::desktop_text(), SECTION, BarStyle::Light))
     }
 
+    fn style(&self) -> vergence_ui::Style {
+        vergence_ui::Style { min: MIN, ..Default::default() }
+    }
+
+    fn opening_size(&self) -> Option<(u32, u32)> {
+        Some(OPENING)
+    }
+
     /// The desktop draws this. No lead and no trail: no gear, no strip of our own.
     fn bar_row(&self) -> Option<vergence_ui::BarRow> {
-        let drive = self.drive.as_ref().map(|(name, offset)| (name.as_str(), *offset));
-        Some(bar_for(self.step, drive))
+        Some(bar_for(self.step, &self.note))
     }
 
-    fn view(&self, _t: &Theme) -> Element<Msg> {
-        column(vec![label(spoken_step(self.step)).size(22.0).weight(600)])
-            .padding(Padding::all(24.0))
-            .width(Length::FILL)
-            .height(Length::FILL)
+    fn view(&self, theme: &Theme) -> Element<Self::Message> {
+        // The bar's step is drawn by the desktop, which a screen reader does not read.
+        disc::view(&self.disc, theme).name(bar::spoken_step(self.step))
     }
 
-    fn update(&mut self, message: Msg, _window: &mut Window) {
-        match message {}
+    fn update(&mut self, message: Self::Message, _window: &mut Window) {
+        disc::update(&mut self.disc, message);
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
@@ -176,10 +187,33 @@ fn main() {
         println!("vergence-deadwax {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if let Err(e) = vergence_widgets::run(Deadwax::new(), (720, 480)) {
+    let mut app = Deadwax::new();
+    app.disc.page = disc::page_from_env();
+    app.note = startup_note(&app.disc.page);
+    if let Err(e) = vergence_widgets::run(app, OPENING) {
         eprintln!("vergence-deadwax: {e}");
         std::process::exit(1);
     }
+}
+
+/// The drive's name from sysfs, for the bar. `found_device` and `identity`
+/// do not open the device. None when the machine shows no drive.
+fn startup_note(page: &disc::Page) -> String {
+    let model = probed_model();
+    match page {
+        disc::Page::Empty | disc::Page::Reading => model.map(|m| bar::drive_line(&m, None)).unwrap_or_default(),
+        disc::Page::Measure => bar::drive_unmeasured(model.as_deref().unwrap_or("CD in")),
+        // The pictures' known disc carries an offset so the bar can show
+        // one. It is not read from a drive.
+        disc::Page::Known(_) => bar::drive_note(model.as_deref().unwrap_or("BD-RW BDR-209D"), 667),
+    }
+}
+
+fn probed_model() -> Option<String> {
+    let device = vergence_deadwax::drive::found_device()?;
+    let id = vergence_deadwax::drive::identity(&device)?;
+    let model = bar::model_words(&id.model);
+    (!model.is_empty()).then_some(model)
 }
 
 #[cfg(test)]
@@ -189,14 +223,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_window_starts_with_nothing_begun() {
+    fn the_window_opens_on_disc() {
         let app = Deadwax::new();
-        assert_eq!(app.bus_needs(), 72);
+        assert_eq!(app.bus_needs(), vergence_protocol::bus::OLDEST_SERVER);
         assert!(vergence_protocol::bus::VERSION >= app.bus_needs());
         assert!(!app.under_bar());
         assert_eq!(app.title(), "Deadwax");
-        assert_eq!(app.bar_row(), Some(bar_for(0, None)));
-        assert_eq!(spoken_step(app.step), "Nothing has begun");
+        assert_eq!(app.opening_size(), Some(OPENING));
+        assert_eq!(app.style().min, MIN);
+        assert_eq!(app.bar_row(), Some(bar_for(bar::DISC, "")));
+        assert_eq!(disc::status(&app.disc.page), Some(disc::INSERT));
+        assert_eq!(disc::actions(&app.disc.page).rip, None);
         let Some((terminal, commands)) = app.commands() else { panic!("the app menu") };
         assert!(!terminal);
         assert!(commands.iter().any(|c| c.role == Role::Settings));

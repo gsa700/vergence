@@ -6,20 +6,25 @@
 
 use vergence_ui::BarRow;
 
-/// Disc, then the rip, then filing it. Ids are the bar's, and none is 0.
+/// Disc, then the rip, then filing it. The window opens on Disc.
 pub(crate) const STEPS: &[(u32, &str)] = &[(1, "Disc"), (2, "Rip"), (3, "Intake")];
 
-/// Bus 72 is the named bar: the program's name, the steps, and the note.
-pub(crate) const BUS_NEEDS: u32 = 72;
+pub(crate) const DISC: u32 = 1;
 
-/// How far the rip has come. 0: nothing has begun, so no step is current.
+/// The step a screen reader is told. The window is on Disc from the start,
+/// so a step this page does not know is still Disc.
 pub(crate) fn spoken_step(step: u32) -> &'static str {
     match step {
-        1 => "Disc",
         2 => "Rip",
         3 => "Intake",
-        _ => "Nothing has begun",
+        _ => "Disc",
     }
+}
+
+/// The model as the bar says it: the drive's own words, with the padding
+/// sysfs leaves in the middle taken out.
+pub(crate) fn model_words(model: &str) -> String {
+    model.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Quiet text at the end of the bar: the drive and its sample offset.
@@ -29,12 +34,24 @@ pub(crate) fn drive_note(name: &str, offset: i32) -> String {
     format!("{name} · offset {offset}")
 }
 
-/// The bar for this step. `drive` is the open drive's name and sample
-/// offset; none, and the note is empty. No buttons: the desktop owns the
-/// window's, and Preferences is a command, not a gear.
-pub(crate) fn bar_for(step: u32, drive: Option<(&str, i32)>) -> BarRow {
-    let note = drive.map(|(name, offset)| drive_note(name, offset)).unwrap_or_default();
-    BarRow::named("Deadwax").steps(STEPS, step).note(&note)
+/// The bar's note when the tray is empty. No offset is invented.
+pub(crate) fn drive_line(model: &str, offset: Option<i32>) -> String {
+    match offset {
+        Some(offset) => drive_note(model, offset),
+        None => format!("{model} · no disc"),
+    }
+}
+
+/// A drive that has a disc and no saved offset. No number is invented.
+pub(crate) fn drive_unmeasured(model: &str) -> String {
+    format!("{model} · offset not measured yet")
+}
+
+/// The bar for this step. `note` is the drive line, or empty when no drive
+/// has been named. No buttons: the desktop owns the window's, and
+/// Preferences is a command, not a gear.
+pub(crate) fn bar_for(step: u32, note: &str) -> BarRow {
+    BarRow::named("Deadwax").steps(STEPS, step).note(note)
 }
 
 #[cfg(test)]
@@ -43,8 +60,8 @@ mod tests {
 
     use super::*;
 
-    fn named(step: u32, drive: Option<(&str, i32)>) -> (String, Vec<(u32, String)>, u32, bool, String) {
-        let bar = bar_for(step, drive).into_bar();
+    fn named(step: u32, note: &str) -> (String, Vec<(u32, String)>, u32, bool, String) {
+        let bar = bar_for(step, note).into_bar();
         let Bar::Row { lead, middle, trail, .. } = bar else { panic!("a row") };
         assert!(lead.is_empty(), "no buttons of our own");
         assert!(trail.is_empty(), "no gear");
@@ -54,26 +71,37 @@ mod tests {
     }
 
     #[test]
-    fn nothing_begun_has_no_current_step_and_no_drive() {
-        let (name, words, front, views, note) = named(0, None);
+    fn the_window_opens_on_disc_with_no_drive() {
+        let (name, words, front, views, note) = named(DISC, "");
         assert_eq!(name, "Deadwax");
         assert_eq!(words, vec![(1, "Disc".into()), (2, "Rip".into()), (3, "Intake".into())]);
-        assert_eq!(front, 0);
+        assert_eq!(front, DISC);
         assert!(!views, "a step is shown, not pressed");
         assert_eq!(note, "");
-        assert_eq!(spoken_step(0), "Nothing has begun");
+        assert_eq!(spoken_step(DISC), "Disc");
+        assert_eq!(spoken_step(0), "Disc");
     }
 
     #[test]
     fn the_current_step_is_boxed_and_said() {
-        let (_, _, front, views, note) = named(2, Some(("BD-RW BDR-209D", 667)));
+        let note_text = drive_note("BD-RW BDR-209D", 667);
+        let (_, _, front, views, note) = named(2, &note_text);
         assert_eq!(front, 2);
         assert!(!views);
         assert_eq!(note, "BD-RW BDR-209D · offset +667");
         assert_eq!(spoken_step(1), "Disc");
         assert_eq!(spoken_step(2), "Rip");
         assert_eq!(spoken_step(3), "Intake");
-        assert_eq!(spoken_step(4), "Nothing has begun");
+        assert_eq!(spoken_step(4), "Disc");
+    }
+
+    #[test]
+    fn an_empty_tray_names_no_offset_and_a_new_drive_names_no_number() {
+        assert_eq!(drive_line("BD-RW BDR-209D", None), "BD-RW BDR-209D · no disc");
+        assert_eq!(drive_line("BD-RW BDR-209D", Some(667)), "BD-RW BDR-209D · offset +667");
+        assert_eq!(drive_unmeasured("BD-RW BDR-209D"), "BD-RW BDR-209D · offset not measured yet");
+        assert_eq!(model_words("BD-RW   BDR-209D"), "BD-RW BDR-209D");
+        assert_eq!(model_words("  "), "");
     }
 
     #[test]
