@@ -1,10 +1,10 @@
-//! Deadwax's engine for Vergence, the part that needs no drive and no window.
+//! Deadwax's engine for Vergence.
 //!
 //! Ported from the Avalonia Deadwax (github.com/gsa700/deadwax, `bc56e8b`). That
 //! program stays the Mac, Windows and Pi ripper. This crate is the same
 //! arithmetic under Vergence's license. The CD-Text and Q subchannel decoders
 //! came into Deadwax from cdrdao and are GPL-2.0-or-later; they are not here.
-//! They get their own crate when the reader is ported.
+//! They get their own crate when a read needs them.
 //!
 //! What is here: a table of contents, the MusicBrainz and CDDB ids, AccurateRip's
 //! id, checksums and database file, the CRC and MD5 of a track, the one-read
@@ -16,15 +16,18 @@
 //! decoding it. Tags in a FLAC can be replaced without changing the frames.
 //! A disc of a set is recognized from its folder, and a saved search names the
 //! album it was. The album is checked against the filing choices.
-//! Nothing in this crate opens a device or a socket. An AccurateRip file is
+//! On Linux the drive is asked for that table of contents through SG_IO, and
+//! its name is read from sysfs, which sends no command. An AccurateRip file is
 //! refused over its bound before it is walked. A release answer is read by
-//! vergence-http's JSON reader, after the same kind of bound.
+//! vergence-http's JSON reader, after the same kind of bound. Nothing here
+//! opens a socket.
 //!
-//! Not here yet: the Linux reader, the window.
+//! Not here yet: subchannel, CD-Text, a secure read, and the window.
 
 pub mod accuraterip;
 pub mod audio;
 pub mod disc_id;
+pub mod drive;
 pub mod filed;
 pub mod filing;
 pub mod flac;
