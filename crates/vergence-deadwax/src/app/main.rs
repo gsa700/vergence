@@ -8,6 +8,8 @@
 
 mod bar;
 mod disc;
+#[cfg(any(test, feature = "show"))]
+mod rip;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -42,6 +44,24 @@ struct Deadwax {
     /// The content width, so the right column can be laid out to it. The
     /// toolkit reports the size before asking for the view.
     content_w: f32,
+    /// The rip being shown. A normal build has none: the page is a picture.
+    #[cfg(any(test, feature = "show"))]
+    rip: Option<rip::Rip>,
+    /// Open the stop question once the window is on screen.
+    #[cfg(any(test, feature = "show"))]
+    ask_on_open: bool,
+    #[cfg(any(test, feature = "show"))]
+    asking: bool,
+    #[cfg(any(test, feature = "show"))]
+    stop_said: Rc<Cell<Option<vergence_widgets::ask::Said>>>,
+    #[cfg(any(test, feature = "show"))]
+    waker: Option<vergence_widgets::Waker>,
+    /// The track list has been moved to the row in hand.
+    #[cfg(any(test, feature = "show"))]
+    followed: bool,
+    /// Where to put that list, taken once at the next layout.
+    #[cfg(any(test, feature = "show"))]
+    track_at: Option<f32>,
 }
 
 impl Deadwax {
@@ -52,7 +72,59 @@ impl Deadwax {
             disc: disc::Disc::empty(),
             prefs_open: Rc::new(Cell::new(false)),
             content_w: OPENING.0 as f32,
+            #[cfg(any(test, feature = "show"))]
+            rip: None,
+            #[cfg(any(test, feature = "show"))]
+            ask_on_open: false,
+            #[cfg(any(test, feature = "show"))]
+            asking: false,
+            #[cfg(any(test, feature = "show"))]
+            stop_said: Rc::new(Cell::new(None)),
+            #[cfg(any(test, feature = "show"))]
+            waker: None,
+            #[cfg(any(test, feature = "show"))]
+            followed: false,
+            #[cfg(any(test, feature = "show"))]
+            track_at: None,
         }
+    }
+
+    /// Stop was answered by going ahead. Back to the disc, with the rip's
+    /// folder offered for removal. Clearing that offer does not delete it.
+    #[cfg(any(test, feature = "show"))]
+    fn stopped(&mut self) {
+        self.rip = None;
+        self.step = bar::DISC;
+        self.ask_on_open = false;
+        self.disc.page = disc::page_named(Some("match"));
+        self.disc.notice = Some(disc::STOPPED.into());
+        self.disc.partial = Some("~/Music/Harbor/2019 - The Early Years (Disc 2 of 2)".into());
+    }
+
+    /// Asks before a stop. Keep ripping is the safe answer, taken by Return
+    /// and Escape. The answer comes back through [`Program::woken`].
+    #[cfg(any(test, feature = "show"))]
+    fn ask_stop(&mut self, window: &mut Window) {
+        if self.asking {
+            return;
+        }
+        self.asking = true;
+        let said = self.stop_said.clone();
+        let waker = self.waker.clone();
+        let ask = vergence_widgets::ask::Ask::new(
+            APP_ID,
+            "Stop this rip?",
+            "The tracks read so far stay in your library until you remove them.",
+            "Stop",
+            "Keep ripping",
+        )
+        .answer(move |s| {
+            said.set(Some(s));
+            if let Some(w) = &waker {
+                w.wake();
+            }
+        });
+        window.open_window(vergence_widgets::window(ask));
     }
 
     fn open_settings(&self, window: &mut Window) {
@@ -102,11 +174,77 @@ impl Program for Deadwax {
 
     fn view(&self, theme: &Theme) -> Element<Self::Message> {
         // The bar's step is drawn by the desktop, which a screen reader does not read.
+        #[cfg(any(test, feature = "show"))]
+        if let Some(rip) = &self.rip {
+            return rip::view(rip, theme, self.content_w).name(bar::spoken_step(self.step));
+        }
         disc::view(&self.disc, theme, self.content_w).name(bar::spoken_step(self.step))
     }
 
-    fn update(&mut self, message: Self::Message, _window: &mut Window) {
-        disc::update(&mut self.disc, message);
+    fn update(&mut self, message: Self::Message, window: &mut Window) {
+        #[cfg(any(test, feature = "show"))]
+        match message {
+            disc::Msg::ToggleLog => {
+                if let Some(rip) = &mut self.rip {
+                    rip.toggle_log();
+                }
+            }
+            disc::Msg::AskStop => self.ask_stop(window),
+            other => disc::update(&mut self.disc, other),
+        }
+        #[cfg(not(any(test, feature = "show")))]
+        {
+            let _ = window;
+            disc::update(&mut self.disc, message);
+        }
+    }
+
+    #[cfg(any(test, feature = "show"))]
+    fn waker(&mut self, waker: vergence_widgets::Waker) {
+        self.waker = Some(waker);
+    }
+
+    #[cfg(any(test, feature = "show"))]
+    fn seen(&mut self, seen: bool, window: &mut Window) {
+        if seen && self.ask_on_open {
+            self.ask_on_open = false;
+            self.ask_stop(window);
+        }
+    }
+
+    #[cfg(any(test, feature = "show"))]
+    fn woken(&mut self, _window: &mut Window) -> bool {
+        if let Some(said) = self.stop_said.take() {
+            self.asking = false;
+            if said == vergence_widgets::ask::Said::Go {
+                self.stopped();
+            }
+            return true;
+        }
+        // The list's place was worked out after this frame was laid out.
+        self.track_at.is_some()
+    }
+
+    /// The list follows the track in hand: the row above it, that row, and
+    /// up to three after it, when the window cannot show them all.
+    #[cfg(any(test, feature = "show"))]
+    fn scroll_to(&mut self) -> Vec<(String, f32)> {
+        self.track_at.take().map(|offset| vec![("Tracks".into(), offset)]).unwrap_or_default()
+    }
+
+    #[cfg(any(test, feature = "show"))]
+    fn scroll_span(&mut self, name: &str, span: vergence_widgets::ScrollSpan) {
+        if self.followed || name != "Tracks" || span.view < 1.0 {
+            return;
+        }
+        let Some(rip) = &self.rip else { return };
+        self.followed = true;
+        self.track_at = rip.follow_offset(span.view);
+        if self.track_at.is_some()
+            && let Some(waker) = &self.waker
+        {
+            waker.wake();
+        }
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
@@ -196,8 +334,13 @@ fn main() {
         return;
     }
     let mut app = Deadwax::new();
-    app.disc.page = disc::page_from_env();
-    app.note = startup_note(&app.disc.page);
+    #[cfg(feature = "show")]
+    apply_show(&mut app, std::env::var("DEADWAX_SHOW").ok().as_deref());
+    #[cfg(not(feature = "show"))]
+    {
+        app.disc.page = disc::page_from_env();
+        app.note = startup_note(&app.disc.page);
+    }
     if let Err(e) = vergence_widgets::run(app, OPENING) {
         eprintln!("vergence-deadwax: {e}");
         std::process::exit(1);
@@ -224,6 +367,33 @@ fn note_for(page: &disc::Page, model: Option<&str>) -> String {
 /// still forces the window, and so does this app's own style.
 fn look(text: &str) -> (Theme, BarStyle) {
     (Theme::from_desktop(text, true, SECTION), vergence_ui::bar_style_setting(text, SECTION, BarStyle::Dark))
+}
+
+/// `DEADWAX_SHOW` for the picture build. `rip` and `reread` are the rip in
+/// progress. `stop` is that page with the question open. The others are the
+/// Disc page. None of them opens a drive, and none invents an offset.
+#[cfg(any(test, feature = "show"))]
+fn apply_show(app: &mut Deadwax, name: Option<&str>) {
+    match name {
+        Some("rip" | "reread" | "stop") => {
+            app.step = bar::RIP;
+            app.rip = Some(rip::reread());
+            app.ask_on_open = name == Some("stop");
+            app.followed = false;
+            app.track_at = None;
+            // An unknown name is an empty tray: the bar names the model alone.
+            app.disc.page = disc::page_from_env();
+        }
+        other => {
+            app.step = bar::DISC;
+            app.rip = None;
+            app.ask_on_open = false;
+            app.followed = false;
+            app.track_at = None;
+            app.disc.page = disc::page_named(other);
+        }
+    }
+    app.note = startup_note(&app.disc.page);
 }
 
 fn probed_model() -> Option<String> {
@@ -287,5 +457,41 @@ mod tests {
             let Control::Choose { desktop, .. } = &row.control else { panic!("{key}") };
             assert_eq!(desktop.as_deref(), Some("Built-in (Dark)"));
         }
+    }
+
+    #[test]
+    fn a_shown_rip_is_the_rip_step_and_stopping_returns_to_the_disc() {
+        let mut app = Deadwax::new();
+        apply_show(&mut app, Some("reread"));
+        assert!(app.rip.is_some());
+        assert_eq!(app.step, bar::RIP);
+        assert!(!app.note.contains("offset"), "{}", app.note);
+        assert!(!app.note.contains("+667"), "{}", app.note);
+        let _ = app.view(&look("").0);
+
+        apply_show(&mut app, Some("stop"));
+        assert!(app.ask_on_open);
+        app.stopped();
+        assert!(app.rip.is_none());
+        assert_eq!(app.step, bar::DISC);
+        assert_eq!(app.disc.page.kind(), disc::Kind::Match);
+        assert_eq!(app.disc.notice.as_deref(), Some(disc::STOPPED));
+        assert_eq!(app.disc.partial.as_deref(), Some("~/Music/Harbor/2019 - The Early Years (Disc 2 of 2)"));
+        let _ = app.view(&look("").0);
+    }
+
+    #[test]
+    fn the_list_follows_the_track_in_hand_once() {
+        let mut app = Deadwax::new();
+        apply_show(&mut app, Some("reread"));
+        let span = vergence_widgets::ScrollSpan { content: 384.0, view: 305.0, across: 1120.0 };
+        app.scroll_span("Tracks", span);
+        let place = app.scroll_to();
+        assert_eq!(place.len(), 1);
+        assert_eq!(place[0].0, "Tracks");
+        assert!((place[0].1 - 79.0).abs() < 0.5, "{}", place[0].1);
+        assert!(app.scroll_to().is_empty());
+        app.scroll_span("Tracks", span);
+        assert!(app.scroll_to().is_empty());
     }
 }

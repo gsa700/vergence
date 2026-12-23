@@ -2266,6 +2266,7 @@ dependencies = [
  "vergence-fuzz",
  "vergence-http",
  "vergence-protocol",
+ "vergence-scene",
  "vergence-text",
  "vergence-types",
  "vergence-ui",

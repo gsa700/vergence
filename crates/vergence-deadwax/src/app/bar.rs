@@ -10,6 +10,9 @@ use vergence_ui::BarRow;
 pub(crate) const STEPS: &[(u32, &str)] = &[(1, "Disc"), (2, "Rip"), (3, "Intake")];
 
 pub(crate) const DISC: u32 = 1;
+/// The rip. A normal build has not started one, so nothing reads this yet.
+#[cfg_attr(not(any(test, feature = "show")), allow(dead_code))]
+pub(crate) const RIP: u32 = 2;
 
 /// The step a screen reader is told. The window is on Disc from the start,
 /// so a step this page does not know is still Disc.

@@ -1,0 +1,560 @@
+//! The Rip page, as the Avalonia window lays it out.
+//!
+//! The header is padded 40 across and 28 down, and its cover is 112. The
+//! table's rows are 48 high; extra width goes to the title. The disc map
+//! keeps its own colors, and the bars use the accent. One drawing stands
+//! for the map, named in words, so the cells are not a hundred nodes.
+//!
+//! A normal build does not construct this page. The picture build does,
+//! from `DEADWAX_SHOW`. Nothing here opens a drive.
+
+use vergence_scene::{Color, Rect};
+use vergence_widgets::{
+    Align, Element, Length, Padding, Span, Theme, button, column, drawing, label, panel, rich, row, rule, scroll,
+    space, stack,
+};
+
+use crate::disc::Msg;
+
+/// The header's cover, and the padding around the header (28 down, 40 across).
+const COVER: f32 = 112.0;
+const HEADER_PAD: Padding = Padding::hv(28.0, 40.0);
+const ROW_H: f32 = 48.0;
+
+/// The table's columns, after the title which takes what remains.
+const COL_NUM: f32 = 44.0;
+const COL_LEN: f32 = 80.0;
+const COL_CRC: f32 = 110.0;
+const COL_SPEED: f32 = 84.0;
+const COL_AR: f32 = 300.0;
+const ROW_PAD: Padding = Padding { top: 0.0, right: 32.0, bottom: 0.0, left: 16.0 };
+
+/// Cells across the disc map. Each is about two seconds.
+const MAP_COLS: usize = 120;
+const MAP_CELL: f32 = 10.0;
+const MAP_PITCH: f32 = 12.0;
+
+const LOG_BUTTON: &str = "Show engine log";
+const LOG_HIDE: &str = "Hide engine log";
+const STOP: &str = "Stop";
+
+/// How a two-second cell of the disc was read. The order is the order a
+/// cell goes through them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cell {
+    Unread,
+    Reading,
+    Again,
+    Confirmed,
+    Twice,
+    Recovered,
+    Failed,
+}
+
+#[derive(Debug)]
+pub(crate) struct Track {
+    number: u32,
+    title: String,
+    length: String,
+    crc1: String,
+    crc2: String,
+    speed: String,
+    /// The track in hand, and how far this pass is.
+    progress: Option<f32>,
+    status: String,
+    detail: String,
+    /// The status is a track that was proven.
+    proven: bool,
+    active: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct Rip {
+    pub title: String,
+    pub line: String,
+    /// 0 to 1, the whole disc.
+    pub overall: f32,
+    pub now: String,
+    pub speed: String,
+    pub elapsed: String,
+    pub tracks: Vec<Track>,
+    cells: Vec<Cell>,
+    pub log: Vec<String>,
+    pub show_log: bool,
+}
+
+impl Rip {
+    pub(crate) fn log_button(&self) -> &'static str {
+        if self.show_log { LOG_HIDE } else { LOG_BUTTON }
+    }
+
+    pub(crate) fn toggle_log(&mut self) {
+        self.show_log = !self.show_log;
+    }
+
+    pub(crate) fn map_spoken(&self) -> String {
+        map_spoken(&self.cells)
+    }
+
+    /// How far to scroll the track list so the row in hand stays on screen,
+    /// with the finished row above it and up to three after it when they fit.
+    /// None when it is already in view at the top.
+    pub(crate) fn follow_offset(&self, view: f32) -> Option<f32> {
+        if view < 1.0 {
+            return None;
+        }
+        let index = self.tracks.iter().position(|track| track.active)?;
+        let h = ROW_H;
+        let n = self.tracks.len();
+        let top = index as f32 * h;
+        let ahead = (n - 1).saturating_sub(index).min(3);
+        let want_top = (top - h).max(0.0);
+        let want_bottom = top + h * (1 + ahead) as f32;
+        if want_bottom <= view {
+            return None;
+        }
+        let offset = if want_bottom - view <= want_top {
+            0.0_f32.clamp(want_bottom - view, want_top)
+        } else {
+            (want_bottom - view).min(top)
+        };
+        let max = (n as f32 * h - view).max(0.0);
+        let offset = offset.clamp(0.0, max);
+        (offset > 0.5).then_some(offset)
+    }
+}
+
+/// A rip of the invented Harbor set, on the second read of track 7. The
+/// tracks before it were confirmed; the last has not been read.
+pub(crate) fn reread() -> Rip {
+    let done = |number: u32, title: &str, length: &str, crc: &str, speed: &str, n: u32| Track {
+        number,
+        title: title.into(),
+        length: length.into(),
+        crc1: crc.into(),
+        crc2: "—".into(),
+        speed: speed.into(),
+        progress: None,
+        status: "✓ Accurate".into(),
+        detail: format!("{n} matching rips · one read"),
+        proven: true,
+        active: false,
+    };
+    let tracks = vec![
+        done(1, "Opening", "3:40", "A4C1E290", "8.1×", 40),
+        done(2, "North Wind", "4:12", "B81D4402", "7.4×", 36),
+        done(3, "Harbor Light", "5:01", "C30A19BE", "7.9×", 28),
+        done(4, "Low Tide", "3:55", "D55280C1", "8.6×", 44),
+        done(5, "The Channel", "6:10", "E0B74D33", "8.0×", 19),
+        done(6, "Pilot", "4:44", "F19C2280", "9.2×", 33),
+        Track {
+            number: 7,
+            title: "Breakwater".into(),
+            length: "5:28".into(),
+            crc1: String::new(),
+            crc2: String::new(),
+            speed: "4.2×".into(),
+            progress: Some(0.42),
+            status: String::new(),
+            detail: "reading again".into(),
+            proven: false,
+            active: true,
+        },
+        Track {
+            number: 8,
+            title: "Home".into(),
+            length: "8:02".into(),
+            crc1: String::new(),
+            crc2: String::new(),
+            speed: String::new(),
+            progress: None,
+            status: "Waiting".into(),
+            detail: String::new(),
+            proven: false,
+            active: false,
+        },
+    ];
+    // About two seconds a cell, from each track's length. Track 7 is the
+    // re-read: a stretch read again, then sectors recovered, then the part
+    // of that track still on its first read. Track 8 has not started.
+    let mut cells = Vec::new();
+    let lengths = [220usize, 252, 301, 235, 370, 284, 328, 482];
+    for (i, seconds) in lengths.iter().enumerate() {
+        let n = seconds / 2;
+        let kind = if i < 6 { Cell::Confirmed } else { Cell::Unread };
+        cells.extend(std::iter::repeat_n(kind, n));
+    }
+    let start = cells.len() - 482 / 2 - 328 / 2;
+    for cell in cells.iter_mut().skip(start).take(50) {
+        *cell = Cell::Again;
+    }
+    for cell in cells.iter_mut().skip(start + 50).take(18) {
+        *cell = Cell::Recovered;
+    }
+    for cell in cells.iter_mut().skip(start + 68).take(328 / 2 - 68) {
+        *cell = Cell::Reading;
+    }
+    Rip {
+        title: "The Early Years (Disc 2 of 2)".into(),
+        line: "Harbor · 2019".into(),
+        overall: 0.78,
+        now: "Track 7 of 8 · reading again, to confirm it".into(),
+        speed: "4.2×".into(),
+        elapsed: "6:18".into(),
+        tracks,
+        cells,
+        log: vec![
+            "Track 1, Opening: AccurateRip confirmed it, 40 matching rips".into(),
+            "Track 2, North Wind: AccurateRip confirmed it, 36 matching rips".into(),
+            "Track 6, Pilot: AccurateRip confirmed it, 33 matching rips".into(),
+            "Track 7, Breakwater: reading again, to confirm it".into(),
+        ],
+        show_log: false,
+    }
+}
+
+pub(crate) fn view(rip: &Rip, t: &Theme, content_w: f32) -> Element<Msg> {
+    column(vec![header(rip, t), tracks(rip, t, content_w), surface(rip, t), foot(rip, t)])
+        .spacing(0.0)
+        .width(Length::FILL)
+        .height(Length::FILL)
+}
+
+fn header(rip: &Rip, t: &Theme) -> Element<Msg> {
+    let card = t.card;
+    let cover = stack(vec![
+        drawing(move |scene, _, rect, _| {
+            scene.fill_rounded(rect, 4.0, card);
+        })
+        .width(Length::FILL)
+        .height(Length::FILL)
+        .name("Front cover")
+        .value("No cover"),
+        panel(label("No cover").dim().align(Align::Center).width(Length::FILL))
+            .align(Align::Center)
+            .width(Length::FILL)
+            .height(Length::FILL),
+    ])
+    .width(Length::Fixed(COVER))
+    .height(Length::Fixed(COVER));
+    let title = {
+        let mut span = Span::new(rip.title.clone());
+        span.weight = 700;
+        rich(vec![span]).size(24.0).heading(1)
+    };
+    let words = column(vec![
+        column(vec![title, label(&rip.line).dim().size(14.0)]).spacing(2.0).width(Length::FILL),
+        bar(t.accent, t.line, rip.overall, 10.0, "Whole disc"),
+        row(vec![
+            label(&rip.now).size(13.0).weight(600),
+            label(&rip.speed).dim().mono().size(13.0),
+            label(&rip.elapsed).dim().mono().size(13.0),
+        ])
+        .spacing(28.0)
+        .align(Align::Center),
+    ])
+    .spacing(10.0)
+    .width(Length::FILL);
+    panel(row(vec![cover, words]).spacing(24.0).align(Align::Center).width(Length::FILL))
+        .color(t.sidebar)
+        .padding(HEADER_PAD)
+        .width(Length::FILL)
+}
+
+fn tracks(rip: &Rip, t: &Theme, content_w: f32) -> Element<Msg> {
+    // The headers stay. The rows scroll, and the bar sits in their right
+    // padding: a fixed width is not narrowed for the gutter.
+    let inner = (content_w - 80.0).max(0.0);
+    let rows: Vec<_> = rip.tracks.iter().map(|track| track_row(track, t)).collect();
+    column(vec![
+        headings(),
+        rule().width(Length::FILL),
+        scroll(column(rows).spacing(0.0).width(Length::Fixed(inner)))
+            .width(Length::FILL)
+            .height(Length::FILL)
+            .name("Tracks"),
+    ])
+    .padding(Padding { top: 24.0, right: 40.0, bottom: 20.0, left: 40.0 })
+    .width(Length::FILL)
+    .height(Length::FILL)
+}
+
+fn headings() -> Element<Msg> {
+    let h = |words: &str, width| label(words).size(12.0).weight(600).dim().width(width);
+    row(vec![
+        h("#", Length::Fixed(COL_NUM)),
+        h("TITLE", Length::FILL),
+        h("LENGTH", Length::Fixed(COL_LEN)),
+        h("READ 1 CRC", Length::Fixed(COL_CRC)),
+        h("READ 2 CRC", Length::Fixed(COL_CRC)),
+        h("SPEED", Length::Fixed(COL_SPEED)),
+        h("ACCURATERIP", Length::Fixed(COL_AR)),
+    ])
+    .padding(Padding { top: 0.0, right: 32.0, bottom: 10.0, left: 16.0 })
+    .width(Length::FILL)
+    .align(Align::Center)
+}
+
+fn track_row(track: &Track, t: &Theme) -> Element<Msg> {
+    let ink = if track.active || track.proven { t.text } else { t.dim };
+    let cells = vec![
+        label(format!("{:02}", track.number)).mono().dim().size(14.0).width(Length::Fixed(COL_NUM)),
+        label(&track.title).size(14.0).weight(500).color(ink).elide().width(Length::FILL),
+        label(&track.length).mono().size(14.0).color(ink).width(Length::Fixed(COL_LEN)),
+        label(&track.crc1).mono().size(13.0).width(Length::Fixed(COL_CRC)),
+        label(&track.crc2).mono().size(13.0).width(Length::Fixed(COL_CRC)),
+        label(&track.speed).mono().size(13.0).width(Length::Fixed(COL_SPEED)),
+        proof(track, t),
+    ];
+    let row = row(cells).padding(ROW_PAD).width(Length::FILL).height(Length::Fixed(ROW_H)).align(Align::Center);
+    // The row's name is this drawing: a panel is not in the meaning tree.
+    let ground = track.active.then_some(t.hover);
+    let rule_color = t.line;
+    let name = spoken(track);
+    stack(vec![
+        drawing(move |scene, _, rect, _| {
+            if let Some(color) = ground {
+                scene.fill(rect, color);
+            }
+            let line = Rect::new(rect.x, rect.y + rect.h - 1.0, rect.w, 1.0);
+            scene.fill(line, rule_color);
+        })
+        .width(Length::FILL)
+        .height(Length::FILL)
+        .name(name),
+        row,
+    ])
+    .width(Length::FILL)
+    .height(Length::Fixed(ROW_H))
+}
+
+fn proof(track: &Track, t: &Theme) -> Element<Msg> {
+    let mut kids = Vec::new();
+    if let Some(fraction) = track.progress {
+        kids.push(bar(t.accent, t.line, fraction, 6.0, &format!("Track {}", track.number)).width(Length::Fixed(110.0)));
+    }
+    if !track.status.is_empty() {
+        let mut status = label(&track.status).size(14.0).weight(600);
+        if track.proven {
+            status = status.color(t.green);
+        } else {
+            status = status.dim();
+        }
+        kids.push(status);
+    }
+    if !track.detail.is_empty() {
+        kids.push(label(&track.detail).dim().size(13.0));
+    }
+    row(kids).spacing(8.0).align(Align::Center).width(Length::Fixed(COL_AR))
+}
+
+fn surface(rip: &Rip, t: &Theme) -> Element<Msg> {
+    column(vec![
+        row(vec![
+            label("DISC SURFACE").size(12.0).weight(600).dim(),
+            label("Each cell is about two seconds of audio. Re-reads show as they happen.").dim().size(13.0),
+        ])
+        .spacing(12.0)
+        .align(Align::Center),
+        map(rip, t),
+        legend(t).wrap(),
+    ])
+    .spacing(10.0)
+    .padding(Padding { top: 0.0, right: 40.0, bottom: 20.0, left: 40.0 })
+    .width(Length::FILL)
+}
+
+fn map(rip: &Rip, t: &Theme) -> Element<Msg> {
+    let colors: Vec<Color> = rip.cells.iter().map(|cell| cell_color(*cell, t)).collect();
+    let spoken = rip.map_spoken();
+    let rows = colors.len().div_ceil(MAP_COLS).max(1);
+    let height = rows as f32 * MAP_PITCH;
+    drawing(move |scene, _, rect, _| {
+        let slot = if rect.w > 0.0 { rect.w / MAP_COLS as f32 } else { MAP_PITCH };
+        for (i, color) in colors.iter().enumerate() {
+            let col = (i % MAP_COLS) as f32;
+            let row_i = (i / MAP_COLS) as f32;
+            let r =
+                Rect::new(rect.x + col * slot + 1.0, rect.y + row_i * MAP_PITCH + 1.0, (slot - 2.0).max(1.0), MAP_CELL);
+            scene.fill_rounded(r, 1.5, *color);
+        }
+    })
+    .width(Length::FILL)
+    .height(Length::Fixed(height))
+    .name("Disc surface")
+    .value(spoken)
+}
+
+fn legend(t: &Theme) -> Element<Msg> {
+    let one = |cell: Cell, words: &str| {
+        row(vec![
+            panel(space())
+                .width(Length::Fixed(10.0))
+                .height(Length::Fixed(10.0))
+                .radius(2.0)
+                .color(cell_color(cell, t)),
+            label(words).dim().size(12.0),
+        ])
+        .spacing(6.0)
+        .align(Align::Center)
+    };
+    row(vec![
+        one(Cell::Unread, "Not read yet"),
+        one(Cell::Reading, "Reading"),
+        one(Cell::Again, "Reading again"),
+        one(Cell::Confirmed, "Confirmed by AccurateRip"),
+        one(Cell::Twice, "Read twice alike"),
+        one(Cell::Recovered, "Re-read, recovered"),
+        one(Cell::Failed, "Could not read"),
+    ])
+    .spacing(20.0)
+    .align(Align::Center)
+    .width(Length::FILL)
+}
+
+/// The log button, Stop at the far side, and the log when it is open. The
+/// log's height is fixed, so opening it shortens the track list and does
+/// not move the rows' headings.
+fn foot(rip: &Rip, t: &Theme) -> Element<Msg> {
+    let mut kids = vec![log_row(rip)];
+    if rip.show_log {
+        kids.push(log_card(rip, t));
+    }
+    column(kids).spacing(8.0).padding(Padding { top: 0.0, right: 40.0, bottom: 20.0, left: 40.0 }).width(Length::FILL)
+}
+
+fn log_row(rip: &Rip) -> Element<Msg> {
+    row(vec![quiet(rip.log_button(), Msg::ToggleLog), space().width(Length::FILL), quiet(STOP, Msg::AskStop)])
+        .width(Length::FILL)
+        .align(Align::Center)
+}
+
+fn log_card(rip: &Rip, t: &Theme) -> Element<Msg> {
+    let lines =
+        column(rip.log.iter().map(|line| label(line).dim().mono().size(12.0).wrap().width(Length::FILL)).collect())
+            .spacing(2.0)
+            .width(Length::FILL);
+    panel(scroll(lines).width(Length::FILL).height(Length::Fixed(160.0)))
+        .color(t.card)
+        .radius(8.0)
+        .padding(Padding::hv(12.0, 16.0))
+        .width(Length::FILL)
+}
+
+fn quiet(words: &str, message: Msg) -> Element<Msg> {
+    button(label(words).size(13.0)).height(Length::Fixed(34.0)).padding(Padding::hv(0.0, 14.0)).on_press(message)
+}
+
+/// A bar in the accent. The words go with it: the name is what it measures.
+fn bar(accent: Color, track: Color, fraction: f32, height: f32, name: &str) -> Element<Msg> {
+    let fraction = fraction.clamp(0.0, 1.0);
+    let name = name.to_string();
+    drawing(move |scene, _, rect, _| {
+        scene.fill_rounded(rect, height / 2.0, track);
+        if fraction > 0.0 {
+            let mut filled = rect;
+            filled.w = (rect.w * fraction).max(height);
+            filled.w = filled.w.min(rect.w);
+            scene.fill_rounded(filled, height / 2.0, accent);
+        }
+    })
+    .height(Length::Fixed(height))
+    .width(Length::FILL)
+    .name(name)
+}
+
+fn spoken(track: &Track) -> String {
+    let status = track.status.trim_start_matches('✓').trim();
+    let mut parts = vec![format!("track {}", track.number), track.title.clone(), track.length.clone()];
+    if !status.is_empty() {
+        parts.push(status.into());
+    }
+    if !track.detail.is_empty() {
+        parts.push(track.detail.clone());
+    }
+    if !track.crc1.is_empty() {
+        parts.push(format!("read 1 CRC {}", track.crc1));
+    }
+    if !track.crc2.is_empty() && track.crc2 != "—" {
+        parts.push(format!("read 2 CRC {}", track.crc2));
+    }
+    parts.join(", ")
+}
+
+fn map_spoken(cells: &[Cell]) -> String {
+    if cells.is_empty() {
+        return "Disc surface".into();
+    }
+    let mut parts = vec![format!("Disc surface, {} cells", cells.len())];
+    for (kind, words) in [
+        (Cell::Unread, "not read yet"),
+        (Cell::Reading, "reading"),
+        (Cell::Again, "reading again"),
+        (Cell::Confirmed, "confirmed by AccurateRip"),
+        (Cell::Twice, "read twice alike"),
+        (Cell::Recovered, "re-read and recovered"),
+        (Cell::Failed, "could not read"),
+    ] {
+        let n = cells.iter().filter(|cell| **cell == kind).count();
+        if n > 0 {
+            parts.push(format!("{n} {words}"));
+        }
+    }
+    parts.join(", ")
+}
+
+/// Reading again is lighter than the Avalonia olive, so it separates from
+/// confirmed green at this size. The rest keep that window's colors, and
+/// the three that follow the desktop (unread, recovered, could not read)
+/// use its line, warning and failure so light and dark both carry them.
+fn cell_color(cell: Cell, t: &Theme) -> Color {
+    match cell {
+        Cell::Unread => t.line,
+        Cell::Reading => Color::rgb(138, 106, 30),
+        Cell::Again => Color::rgb(198, 211, 106),
+        Cell::Confirmed => t.green,
+        Cell::Twice => Color::rgb(43, 127, 140),
+        Cell::Recovered => t.orange,
+        Cell::Failed => t.red,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reread_names_the_track_in_hand_and_the_map() {
+        let rip = reread();
+        assert_eq!(rip.now, "Track 7 of 8 · reading again, to confirm it");
+        assert_eq!(rip.log_button(), "Show engine log");
+        let map = rip.map_spoken();
+        assert!(map.contains("1235 cells"), "{map}");
+        assert!(map.contains("241 not read yet"), "{map}");
+        assert!(map.contains("96 reading,"), "{map}");
+        assert!(map.contains("50 reading again"), "{map}");
+        assert!(map.contains("830 confirmed by AccurateRip"), "{map}");
+        assert!(map.contains("18 re-read and recovered"), "{map}");
+        assert!(!map.contains("could not read"), "{map}");
+        assert!(!map.contains("read twice alike"), "{map}");
+        assert_eq!(spoken(&rip.tracks[6]), "track 7, Breakwater, 5:28, reading again");
+        let followed = rip.follow_offset(305.0).unwrap();
+        assert!((followed - 79.0).abs() < 0.5, "{followed}");
+        assert!(rip.follow_offset(400.0).is_none());
+        let first = spoken(&rip.tracks[0]);
+        assert!(first.contains("read 1 CRC A4C1E290"), "{first}");
+        assert!(!first.contains("read 2"), "{first}");
+        let theme = Theme::from_desktop("", true, "[deadwax]");
+        let _ = view(&rip, &theme, 1200.0);
+    }
+
+    #[test]
+    fn the_log_opens_without_losing_the_page() {
+        let mut rip = reread();
+        rip.toggle_log();
+        assert_eq!(rip.log_button(), "Hide engine log");
+        assert!(rip.show_log);
+        let theme = Theme::from_desktop("", true, "[deadwax]");
+        let _ = view(&rip, &theme, 1200.0);
+    }
+}

@@ -37,6 +37,11 @@ pub(crate) const MEASURE: &str = "Measure the read offset from this disc";
 pub(crate) const EJECT: &str = "Eject";
 pub(crate) const AGAIN: &str = "Read the disc again";
 pub(crate) const RIP: &str = "Rip disc";
+/// Back on Disc after Stop. The tracks already written stay until removed.
+/// Said when a rip was stopped. A normal build has not run one, so nothing reads this yet.
+#[cfg_attr(not(any(test, feature = "show")), allow(dead_code))]
+pub(crate) const STOPPED: &str = "Stopped. Rip it again, or eject it.";
+pub(crate) const REMOVE_PARTIAL: &str = "Remove the partial album";
 
 const SPEEDS: &[&str] = &["Full speed", "16x", "8x", "4x", "2x", "1x"];
 
@@ -76,6 +81,14 @@ pub(crate) enum Msg {
     Year(bool),
     /// True: keep the set together. False: file the disc as its own album.
     Set(bool),
+    /// The offer after a stop, once a folder was started. Clearing it does
+    /// not delete a folder: this window has not written one.
+    RemovePartial,
+    /// The Rip page. A normal build has no rip to show.
+    #[cfg(any(test, feature = "show"))]
+    ToggleLog,
+    #[cfg(any(test, feature = "show"))]
+    AskStop,
 }
 
 #[cfg(test)]
@@ -101,6 +114,10 @@ pub(crate) struct Actions {
 pub(crate) struct Disc {
     pub page: Page,
     pub speed: usize,
+    /// Set when a rip was stopped. Shown beside the buttons.
+    pub notice: Option<String>,
+    /// The folder a stopped rip had started, offered for removal.
+    pub partial: Option<String>,
 }
 
 #[derive(Debug)]
@@ -168,7 +185,7 @@ pub(crate) struct Known {
 
 impl Disc {
     pub(crate) fn empty() -> Disc {
-        Disc { page: Page::Empty, speed: 0 }
+        Disc { page: Page::Empty, speed: 0, notice: None, partial: None }
     }
 }
 
@@ -360,6 +377,9 @@ pub(crate) fn update(disc: &mut Disc, message: Msg) {
                 k.keep_set = Some(keep);
             }
         }
+        Msg::RemovePartial => disc.partial = None,
+        #[cfg(any(test, feature = "show"))]
+        Msg::ToggleLog | Msg::AskStop => {}
     }
 }
 
@@ -445,7 +465,7 @@ fn speed(disc: &Disc, _t: &Theme) -> Element<Msg> {
 }
 
 fn main_column(disc: &Disc, t: &Theme, content_w: f32) -> Element<Msg> {
-    let buttons = button_row(&disc.page, t);
+    let buttons = button_row(disc, t);
     match &disc.page {
         Page::Known(k) => {
             // The scroll is as wide as this column. Its padding matches the
@@ -700,15 +720,24 @@ fn written_to(k: &Known, t: &Theme) -> Element<Msg> {
     .width(Length::FILL)
 }
 
-fn button_row(page: &Page, t: &Theme) -> Element<Msg> {
+fn button_row(disc: &Disc, t: &Theme) -> Element<Msg> {
+    let page = &disc.page;
     let actions = actions(page);
-    let lead = if let Page::Known(k) = page
+    let mut notes = Vec::new();
+    if let Some(words) = &disc.notice {
+        notes.push(label(words).color(t.red).wrap().width(Length::FILL));
+    }
+    if let Some(place) = &disc.partial {
+        // The folder is the button's value: this toolkit has no tooltip.
+        notes.push(quiet(REMOVE_PARTIAL, Msg::RemovePartial).value(place.clone()));
+    }
+    if let Page::Known(k) = page
         && let Some(place) = &k.already
     {
-        label(format!("Already in your library: {place}")).color(t.red).wrap().width(Length::FILL)
-    } else {
-        space().width(Length::FILL)
-    };
+        notes.push(label(format!("Already in your library: {place}")).color(t.red).wrap().width(Length::FILL));
+    }
+    let lead =
+        if notes.is_empty() { space().width(Length::FILL) } else { column(notes).spacing(8.0).width(Length::FILL) };
     let mut kids = vec![lead];
     if actions.again {
         kids.push(quiet(AGAIN, Msg::Again));
@@ -941,12 +970,12 @@ mod tests {
 
     #[test]
     fn pressing_the_buttons_does_not_leave_the_page() {
-        let mut disc = Disc { page: Page::Measure, speed: 0 };
+        let mut disc = Disc { page: Page::Measure, ..Disc::empty() };
         update(&mut disc, Msg::Measure);
         update(&mut disc, Msg::Eject);
         assert_eq!(disc.page.kind(), Kind::Measure);
 
-        let mut disc = Disc { page: Page::Known(Box::new(fixture_match())), speed: 0 };
+        let mut disc = Disc { page: Page::Known(Box::new(fixture_match())), ..Disc::empty() };
         update(&mut disc, Msg::Rip);
         update(&mut disc, Msg::Again);
         assert_eq!(disc.page.kind(), Kind::Match);
@@ -975,8 +1004,22 @@ mod tests {
             page_named(Some("match")),
             page_named(Some("nomatch")),
         ] {
-            let disc = Disc { page, speed: 0 };
+            let disc = Disc { page, ..Disc::empty() };
             let _ = view(&disc, &theme, 1200.0);
         }
+    }
+
+    #[test]
+    fn a_stopped_rip_says_so_and_the_offer_can_be_cleared() {
+        let mut disc = Disc {
+            page: page_named(Some("match")),
+            notice: Some(STOPPED.into()),
+            partial: Some("~/Music/Harbor/2019 - The Early Years (Disc 2 of 2)".into()),
+            ..Disc::empty()
+        };
+        let _ = view(&disc, &theme(), 1200.0);
+        update(&mut disc, Msg::RemovePartial);
+        assert!(disc.partial.is_none());
+        assert_eq!(disc.notice.as_deref(), Some(STOPPED));
     }
 }
