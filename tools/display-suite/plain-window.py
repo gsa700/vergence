@@ -6,6 +6,10 @@
 #   python3 plain-window.py solid     a picture without transparency
 #   python3 plain-window.py follows   takes each size it is asked for; SIGUSR1
 #                                     asks to be maximized, SIGUSR2 not to be
+#   python3 plain-window.py filled    as follows, asking to be maximized before
+#                                     its first picture
+#   python3 plain-window.py large     as follows, 1920x1044, asking to be
+#                                     maximized right after its first picture
 #   python3 plain-window.py asks      a see-through margin of 30 round a light
 #                                     rounded picture; SIGUSR1 opens a dialog
 #                                     that blocks it
@@ -13,7 +17,11 @@ import array, mmap, os, signal, socket, struct, sys
 
 W, H, R = 400, 300, 12
 rounded = sys.argv[1] == "rounded"
-follows = sys.argv[1] == "follows"
+filled = sys.argv[1] == "filled"
+large = sys.argv[1] == "large"
+follows = sys.argv[1] == "follows" or filled or large
+if large:
+    W, H = 1920, 1044
 asks = sys.argv[1] == "asks"
 M = 30 if asks else 0
 
@@ -69,6 +77,8 @@ send(WM, 2, struct.pack("=II", XDG, SURFACE))
 send(XDG, 1, struct.pack("=I", TOPLEVEL))
 send(TOPLEVEL, 2, text("plain-" + sys.argv[1]))
 send(TOPLEVEL, 3, text("plain-window"))
+if filled:
+    send(TOPLEVEL, 9)
 send(SURFACE, 6)
 
 
@@ -158,3 +168,6 @@ while True:
             send(SURFACE, 1, struct.pack("=Iii", shown, 0, 0))
             send(SURFACE, 2, struct.pack("=iiii", 0, 0, W, H))
             send(SURFACE, 6)
+            if large:
+                large = False
+                send(TOPLEVEL, 9)

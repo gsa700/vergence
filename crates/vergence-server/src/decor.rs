@@ -2658,6 +2658,15 @@ impl Server {
         if let Some(before) = self.unsnap(w) {
             geo = before;
         }
+        // A size it was given and has not drawn yet is its size (one too large
+        // for the screen asks to be maximized as it opens).
+        if let Some(t) = w.toplevel()
+            && let Some(given) = t.with_pending_state(|s| s.size)
+            && t.with_committed_state(|c| c.and_then(|s| s.size)) != Some(given)
+        {
+            geo.size = given;
+        }
+        let drawn = geo.size.w > 0 && geo.size.h > 0;
         let out = self
             .space
             .outputs()
@@ -2668,12 +2677,20 @@ impl Server {
             })
             .max_by_key(|(a, _)| *a)
             .map(|(_, g)| g)
-            .or_else(|| self.space.outputs().next().and_then(|o| self.space.output_geometry(o)));
+            // Not drawn yet: where it would have opened (place.rs).
+            .filter(|_| drawn)
+            .or_else(|| self.output_at_pointer());
         let Some(out) = out else { return };
         // A screen with the shelf is filled as far as the strip (shelf.rs).
         let out = self.work_area(out);
         let top = self.title_h_in(w, out);
         let rect = Rectangle::new((out.loc.x, out.loc.y + top).into(), (out.size.w, out.size.h - top).into());
+        // Opened maximized, it has no size of its own to go back to, or one as
+        // large as this: it goes back to most of the screen.
+        if !drawn || (geo.size.w >= rect.size.w && geo.size.h >= rect.size.h) {
+            let size = self.within_limits(w, crate::place::most_of(rect.size));
+            geo = Rectangle::new(crate::place::center(rect, size), size);
+        }
         self.restore.insert(w.clone(), geo);
         self.set_window_rect(w, rect, true);
         self.remember(w);
