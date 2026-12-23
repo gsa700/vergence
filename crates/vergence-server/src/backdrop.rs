@@ -18,7 +18,7 @@
 
 use smithay::{
     backend::renderer::{
-        element::{Element, Id, Kind, RenderElement},
+        element::{Element, Id, Kind, RenderElement, surface::WaylandSurfaceRenderElement},
         gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformValue, ffi},
         utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
@@ -268,6 +268,96 @@ pub fn element(
 /// sRGB 0-255 as 0-1, for a look.
 pub fn unit(c: vergence_look::Rgb) -> [f32; 3] {
     [c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0]
+}
+
+/// The shade over a window a dialog blocks, for one that draws its own frame:
+/// black wherever its picture is, as much as the picture is there. A shadow or
+/// round corners in the picture keep their shape (a plain rectangle showed as
+/// a dark box round the window).
+pub const SHADE_SHADER: &str = r#"#version 100
+
+//_DEFINES_
+
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+
+precision mediump float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+
+uniform float alpha;
+varying vec2 v_coords;
+
+void main() {
+#if defined(NO_ALPHA)
+    float there = 1.0;
+#else
+    float there = texture2D(tex, v_coords).a;
+#endif
+    gl_FragColor = vec4(0.0, 0.0, 0.0, there * alpha);
+}
+"#;
+
+/// A window's surface drawn as its shade (SHADE_SHADER), as dark as the
+/// surface element's own alpha.
+pub struct Shade {
+    id: Id,
+    surface: WaylandSurfaceRenderElement<GlesRenderer>,
+    program: GlesTexProgram,
+}
+
+impl Shade {
+    pub fn new(surface: WaylandSurfaceRenderElement<GlesRenderer>, program: GlesTexProgram) -> Shade {
+        // Its own id: the surface itself is drawn too, behind it.
+        Shade { id: surface.id().namespaced(1), surface, program }
+    }
+}
+
+impl Element for Shade {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.surface.current_commit()
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.surface.geometry(scale)
+    }
+
+    fn src(&self) -> Rectangle<f64, BufferCoords> {
+        self.surface.src()
+    }
+
+    fn transform(&self) -> Transform {
+        self.surface.transform()
+    }
+
+    fn damage_since(&self, scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
+        self.surface.damage_since(scale, commit)
+    }
+}
+
+impl RenderElement<GlesRenderer> for Shade {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, BufferCoords>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        frame.override_default_tex_program(self.program.clone(), Vec::new());
+        let drawn = RenderElement::<GlesRenderer>::draw(&self.surface, frame, src, dst, damage, &[], cache);
+        frame.clear_tex_program_override();
+        drawn
+    }
 }
 
 /// A texture drawn through one of our shader programs (the frost of a

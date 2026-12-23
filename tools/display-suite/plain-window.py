@@ -6,11 +6,16 @@
 #   python3 plain-window.py solid     a picture without transparency
 #   python3 plain-window.py follows   takes each size it is asked for; SIGUSR1
 #                                     asks to be maximized, SIGUSR2 not to be
+#   python3 plain-window.py asks      a see-through margin of 30 round a light
+#                                     rounded picture; SIGUSR1 opens a dialog
+#                                     that blocks it
 import array, mmap, os, signal, socket, struct, sys
 
 W, H, R = 400, 300, 12
 rounded = sys.argv[1] == "rounded"
 follows = sys.argv[1] == "follows"
+asks = sys.argv[1] == "asks"
+M = 30 if asks else 0
 
 name = os.environ["WAYLAND_DISPLAY"]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -69,7 +74,7 @@ send(SURFACE, 6)
 
 def alpha(x, y):
     """Nothing outside the corners' circles."""
-    cx, cy = min(max(x, R), W - 1 - R), min(max(y, R), H - 1 - R)
+    cx, cy = min(max(x, M + R), W - 1 - M - R), min(max(y, M + R), H - 1 - M - R)
     return 255 if (x - cx) ** 2 + (y - cy) ** 2 <= R * R else 0
 
 
@@ -78,11 +83,14 @@ os.ftruncate(fd, W * H * 4)
 m = mmap.mmap(fd, W * H * 4)
 for y in range(H):
     for x in range(W):
-        a = alpha(x, y) if rounded else 255
-        m[(y * W + x) * 4:(y * W + x) * 4 + 4] = bytes((40 * a // 255, 40 * a // 255, 40 * a // 255, a))
+        a = alpha(x, y) if rounded or asks else 255
+        c = (200 if asks else 40) * a // 255
+        m[(y * W + x) * 4:(y * W + x) * 4 + 4] = bytes((c, c, c, a))
 send(SHM, 0, struct.pack("=Ii", POOL, W * H * 4), fd)
 # Format 0 has an alpha channel, 1 has none.
-send(POOL, 0, struct.pack("=IiiiiI", BUFFER, 0, W, H, W * 4, 0 if rounded else 1))
+send(POOL, 0, struct.pack("=IiiiiI", BUFFER, 0, W, H, W * 4, 0 if rounded or asks else 1))
+if asks:
+    send(XDG, 3, struct.pack("=iiii", M, M, W - 2 * M, H - 2 * M))
 
 last = BUFFER
 
@@ -100,6 +108,28 @@ def picture(w, h):
     return last
 
 
+dialog = {}
+
+
+def ask(*_):
+    """A dialog of the window's that blocks it (xdg-dialog)."""
+    global last
+    surface, xdg, top, wm, modal = range(last + 1, last + 6)
+    last += 5
+    send(COMPOSITOR, 0, struct.pack("=I", surface))
+    send(WM, 2, struct.pack("=II", xdg, surface))
+    send(xdg, 1, struct.pack("=I", top))
+    send(top, 1, struct.pack("=I", TOPLEVEL))
+    send(top, 2, text("plain-dialog"))
+    send(REGISTRY, 0, struct.pack("=I", names["xdg_wm_dialog_v1"]) + text("xdg_wm_dialog_v1") + struct.pack("=II", 1, wm))
+    send(wm, 1, struct.pack("=II", modal, top))
+    send(modal, 1)
+    send(surface, 6)
+    dialog[xdg] = surface
+
+
+if asks:
+    signal.signal(signal.SIGUSR1, ask)
 if follows:
     signal.signal(signal.SIGUSR1, lambda *_: send(TOPLEVEL, 9))
     signal.signal(signal.SIGUSR2, lambda *_: send(TOPLEVEL, 10))
@@ -118,6 +148,11 @@ while True:
                 shown = picture(W, H)
         elif obj == TOPLEVEL and op == 1:
             sys.exit(0)
+        elif obj in dialog:
+            send(obj, 4, body)
+            send(dialog[obj], 1, struct.pack("=Iii", picture(100, 60), 0, 0))
+            send(dialog[obj], 2, struct.pack("=iiii", 0, 0, 100, 60))
+            send(dialog[obj], 6)
         elif obj == XDG:
             send(XDG, 4, body)
             send(SURFACE, 1, struct.pack("=Iii", shown, 0, 0))

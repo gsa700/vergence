@@ -151,6 +151,8 @@ pub struct Server {
     /// first time a bar is frosted; None inside when the renderer cannot
     /// frost (software drawing, or the shader failed): bars are then solid.
     pub frost: Option<(crate::backdrop::Ctx, Option<smithay::backend::renderer::gles::GlesTexProgram>)>,
+    /// The shade's shader program (backdrop.rs, SHADE_SHADER), as the frost's.
+    pub shade: Option<(crate::backdrop::Ctx, Option<smithay::backend::renderer::gles::GlesTexProgram>)>,
     /// The rounded corners' shader program (look milestone 1, step 7), as the frost's.
     pub round: Option<(crate::backdrop::Ctx, Option<smithay::backend::renderer::gles::GlesTexProgram>)>,
     /// Wayland windows already placed (place.rs: on their first sized commit).
@@ -418,6 +420,7 @@ impl Server {
             title_font: crate::text::TextFont::load(),
             frost: None,
             round: None,
+            shade: None,
             placed: Default::default(),
             mapped_at: Default::default(),
             x11_rects: Default::default(),
