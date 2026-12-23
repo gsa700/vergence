@@ -1932,7 +1932,10 @@ impl Server {
                             corner: if rounded { vergence_look::RADIUS * scale as f32 } else { 0.0 },
                             bottom: true,
                             cap: light && !own_glass,
-                            level: !own_glass,
+                            // The whole window's frost, not a strip's: a
+                            // title bar's finer blur over all of it takes
+                            // longer than a frame on a large screen.
+                            level: false,
                         };
                         body_frost = Some((look, bar_px, ground));
                     }

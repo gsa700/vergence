@@ -1,6 +1,6 @@
 //! The frost: what lies under a bar, blurred and tinted (look milestone 1, step 3).
 //!
-//! One pass over the picture under the bar: a blur of [`taps`] samples laid
+//! One pass over the picture under the bar: a blur of up to [`MOST_TAPS`] samples laid
 //! on a spiral (the golden angle), weighted by a bell, then the style's tint
 //! laid over it. **The tint is only as heavy as reading needs**: it starts at
 //! the frost's own strength and, pixel by pixel, is raised just far enough
@@ -16,7 +16,9 @@
 //! tinted as before.
 //!
 //! The bar is a strip, so one pass with no picture in between is cheap
-//! (3840 x 72 pixels at scale 2, a few dozen reads each). [`FROST_SHADER`] is
+//! (3840 x 72 pixels at scale 2, a few dozen reads each). A dock, a menu or a
+//! whole frosted window is not: a screen's worth of pixels, every frame, so
+//! those keep to [`TAPS`] whatever the reach. [`FROST_SHADER`] is
 //! written for the GLES renderer the server composites with today (Smithay's
 //! texture-shader conventions: `tex`, `alpha`, `v_coords`, the `//_DEFINES_`
 //! line); it moves to vergence-render's own GPU renderer with Smithay's
@@ -29,11 +31,15 @@
 /// The fewest and the most samples per pixel, and the pixels each stands for
 /// (a square of 4): fewer leave letters under the blur as speckles.
 pub const TAPS: usize = 24;
-pub const MOST_TAPS: usize = 128;
+pub const MOST_TAPS: usize = 64;
 const TAP_AREA: f32 = 16.0;
 
-/// The samples a blur of this reach takes (as the shader counts them).
-pub fn taps(radius: f32) -> usize {
+/// The samples a blur of this reach takes (as the shader counts them): more
+/// for a title bar's strip alone (`fine`), which has letters under it.
+pub fn taps(radius: f32, fine: bool) -> usize {
+    if !fine {
+        return TAPS;
+    }
     (radius * radius * std::f32::consts::PI / TAP_AREA).ceil().clamp(TAPS as f32, MOST_TAPS as f32) as usize
 }
 
@@ -59,7 +65,9 @@ const GOLDEN_ANGLE: f32 = 2.399_963_2;
 /// as the frosted terminal's, is softened as under other bars and the glass
 /// stays see-through; no contrast floor; frost milestone 1) and `level`
 /// (float: 1 brings a dark bar over a bright page down as a whole, so what is
-/// written on the page still shows).
+/// written on the page still shows). `level` and `clear` are a title bar's
+/// strip only: with either, the blur takes as many samples as its reach needs
+/// ([`taps`]), which over a whole window would cost several frames.
 pub const FROST_SHADER: &str = r#"#version 100
 
 //_DEFINES_
@@ -107,8 +115,11 @@ float contrast(vec3 a, vec3 b) {
 void main() {
     vec4 sum = vec4(0.0);
     float weights = 0.0;
-    float taps = clamp(ceil(radius * radius * 3.14159265 / 16.0), 24.0, 128.0);
-    for (int i = 0; i < 128; i++) {
+    float taps = 24.0;
+    if (level > 0.5 || clear > 0.5) {
+        taps = clamp(ceil(radius * radius * 3.14159265 / 16.0), 24.0, 64.0);
+    }
+    for (int i = 0; i < 64; i++) {
         float f = float(i);
         if (f >= taps) {
             break;
@@ -317,7 +328,7 @@ fn level_down(rgba: &[u8], width: usize, height: usize, y: usize, f: &Frost) -> 
 pub fn frost(rgba: &[u8], width: usize, height: usize, rows: usize, f: &Frost) -> Vec<u8> {
     let rows = rows.min(height);
     let tint = f.tint.map(|v| v as f32 / 255.0);
-    let count = taps(f.radius);
+    let count = taps(f.radius, f.level || f.clear);
     let taps: Vec<(f32, f32, f32)> = (0..count)
         .map(|i| {
             let r = ((i as f32 + 0.5) / count as f32).sqrt();
@@ -503,6 +514,15 @@ mod tests {
         // 7:1 over the bare frost (headroom for the shapes on it) takes about 91%.
         assert!(s > 0.85 && s < 0.95, "white under a dark bar: {s}");
         assert_eq!(strength_over(white, &LIGHT), LIGHT.strength);
+    }
+
+    /// Only a title bar's strip takes more samples for a longer reach.
+    #[test]
+    fn a_whole_window_keeps_to_the_fewest_samples() {
+        for radius in [6.0, 24.0, 60.0] {
+            assert_eq!(taps(radius, false), TAPS);
+            assert!((TAPS..=MOST_TAPS).contains(&taps(radius, true)));
+        }
     }
 
     /// The blur is a blur: a single bright column spreads to its neighbors.
