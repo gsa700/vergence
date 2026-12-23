@@ -23,9 +23,9 @@ scenario() {
     # open <show>: empty is a real start, with DEADWAX_SHOW unset.
     open() {
         if [ "$1" = empty ]; then
-            vctl spawn "$TARGET/vergence-deadwax" >/dev/null
+            vctl spawn "$SHOW/vergence-deadwax" >/dev/null
         else
-            vctl spawn "env DEADWAX_SHOW=$1 $TARGET/vergence-deadwax" >/dev/null
+            vctl spawn "env DEADWAX_SHOW=$1 $SHOW/vergence-deadwax" >/dev/null
         fi
         i=0
         while [ -z "$(win_line Deadwax)" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
@@ -117,8 +117,9 @@ scenario() {
         esac
     }
 
-    # The picture pages are not in a normal build. This one has them.
-    CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-deadwax --bin vergence-deadwax --features show \
+    # The picture program has its own folder. The suite's binary stays a normal build.
+    SHOW=$ROOT/target-check/show-264/release
+    CARGO_TARGET_DIR=$ROOT/target-check/show-264 cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-deadwax --bin vergence-deadwax --features show \
         || { check 0 "the picture build"; return; }
 
     for scale in 1 1.25; do

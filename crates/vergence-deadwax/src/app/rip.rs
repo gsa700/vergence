@@ -92,14 +92,18 @@ impl Rip {
         self.show_log = !self.show_log;
     }
 
+    pub(crate) fn active_index(&self) -> Option<usize> {
+        self.tracks.iter().position(|track| track.active)
+    }
+
     pub(crate) fn map_spoken(&self) -> String {
         map_spoken(&self.cells)
     }
 
     /// How far to scroll the track list so the row in hand stays on screen,
     /// with the finished row above it and up to three after it when they fit.
-    /// None when it is already in view at the top.
-    pub(crate) fn follow_offset(&self, view: f32) -> Option<f32> {
+    /// `at` is where the list sits now. None when those rows are already in view.
+    pub(crate) fn follow_offset(&self, view: f32, at: f32) -> Option<f32> {
         if view < 1.0 {
             return None;
         }
@@ -110,17 +114,17 @@ impl Rip {
         let ahead = (n - 1).saturating_sub(index).min(3);
         let want_top = (top - h).max(0.0);
         let want_bottom = top + h * (1 + ahead) as f32;
-        if want_bottom <= view {
+        if want_top >= at && want_bottom <= at + view {
             return None;
         }
         let offset = if want_bottom - view <= want_top {
-            0.0_f32.clamp(want_bottom - view, want_top)
+            at.clamp(want_bottom - view, want_top)
         } else {
             (want_bottom - view).min(top)
         };
         let max = (n as f32 * h - view).max(0.0);
         let offset = offset.clamp(0.0, max);
-        (offset > 0.5).then_some(offset)
+        ((offset - at).abs() > 0.5).then_some(offset)
     }
 }
 
@@ -538,9 +542,12 @@ mod tests {
         assert!(!map.contains("could not read"), "{map}");
         assert!(!map.contains("read twice alike"), "{map}");
         assert_eq!(spoken(&rip.tracks[6]), "track 7, Breakwater, 5:28, reading again");
-        let followed = rip.follow_offset(305.0).unwrap();
+        let followed = rip.follow_offset(305.0, 0.0).unwrap();
         assert!((followed - 79.0).abs() < 0.5, "{followed}");
-        assert!(rip.follow_offset(400.0).is_none());
+        assert!(rip.follow_offset(400.0, 0.0).is_none());
+        assert!(rip.follow_offset(305.0, followed).is_none());
+        let shorter = rip.follow_offset(125.0, followed).unwrap();
+        assert!(shorter > followed + 1.0, "{shorter}");
         let first = spoken(&rip.tracks[0]);
         assert!(first.contains("read 1 CRC A4C1E290"), "{first}");
         assert!(!first.contains("read 2"), "{first}");

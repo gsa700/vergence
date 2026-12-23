@@ -17,7 +17,7 @@ scenario() {
         sleep 0.6
     }
     open() {
-        vctl spawn "env DEADWAX_SHOW=$1 $TARGET/vergence-deadwax" >/dev/null
+        vctl spawn "env DEADWAX_SHOW=$1 $SHOW/vergence-deadwax" >/dev/null
         i=0
         while [ -z "$(win_line Deadwax)" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
         sleep 2
@@ -111,8 +111,8 @@ scenario() {
         check "$(yes_if "inside 'Stop this rip' MEM-1")" "$look x$tag stop: the question is on the screen"
     }
 
-    # The picture pages are not in a normal build. Checked before this
-    # scenario's own build replaces that binary.
+    # The picture pages are not in a normal build. The picture program is
+    # built into its own folder, so this binary stays the suite's.
     if strings "$TARGET/vergence-deadwax" | grep -F -q \
         -e 'The Early Years' -e 'North Wind' -e 'Breakwater' -e 'DEADWAX_SHOW' \
         -e 'Stop this rip' -e 'reading again, to confirm it' -e 'example-disc-not-on-musicbrainz'
@@ -122,7 +122,8 @@ scenario() {
         check 1 "a normal build has none of the picture pages"
     fi
 
-    CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-deadwax --bin vergence-deadwax --features show \
+    SHOW=$ROOT/target-check/show-266/release
+    CARGO_TARGET_DIR=$ROOT/target-check/show-266 cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-deadwax --bin vergence-deadwax --features show \
         || { check 0 "the picture build"; return; }
 
     for scale in 1 1.25; do
@@ -164,6 +165,24 @@ scenario() {
                 check "$(yes_if "[ -s '$OUT/$show-$look-x$tag.png' ] && [ -s '$OUT/window-$show-$look-x$tag.png' ]")" "$look x$scale $show: pictured"
                 if [ "$show" = stop ]; then
                     check "$(yes_if "[ -s '$OUT/dialog-$look-x$tag.png' ]")" "$look x$scale stop: the question pictured"
+                fi
+                # The closed-log pictures are already taken. Opening the log
+                # shortens the list; the row in hand has to stay on screen.
+                if [ "$show" = rip ]; then
+                    w=$(win_index Deadwax)
+                    n=$(vctl tree "$w" | grep -F 'button "Show engine log"' | grep -oE '#[0-9]+' | head -1 | tr -d '#')
+                    [ -n "$n" ] && vctl act "$w" "$n" press >/dev/null
+                    sleep 1
+                    tree=$OUT/tree-log-$look-x$tag.txt
+                    vctl tree "$w" > "$tree"
+                    set -- $(box 'scroll area "Tracks"')
+                    top=${2:-0}
+                    bottom=$((top + ${4:-0}))
+                    set -- $(box 'label "Breakwater"')
+                    by=${2:-0}
+                    bh=${4:-0}
+                    check "$(yes_if "[ $by -ge $top ] && [ $((by + bh)) -le $bottom ] && grep -F -q 'Hide engine log' '$tree' && grep -F -q 'Track 7, Breakwater:' '$tree'")" \
+                        "$look x$tag rip: the open log keeps Breakwater on screen ($by in $top..$bottom)"
                 fi
                 shut
             done

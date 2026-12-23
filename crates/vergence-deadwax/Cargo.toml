@@ -28,5 +28,5 @@ name = "vergence-deadwax"
 path = "src/app/main.rs"
 
 [features]
-# Pictures of the Disc and Rip pages (DEADWAX_SHOW). A normal build has none of them.
+# Pictures of the Disc, Rip and Intake pages (DEADWAX_SHOW). A normal build has none of them.
 show = []

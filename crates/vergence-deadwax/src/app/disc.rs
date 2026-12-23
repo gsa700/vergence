@@ -89,6 +89,13 @@ pub(crate) enum Msg {
     ToggleLog,
     #[cfg(any(test, feature = "show"))]
     AskStop,
+    /// The Intake page's buttons. A picture does not open a log, a folder, or the tray.
+    #[cfg(any(test, feature = "show"))]
+    ViewLog,
+    #[cfg(any(test, feature = "show"))]
+    OpenFolder,
+    #[cfg(any(test, feature = "show"))]
+    NextDisc,
 }
 
 #[cfg(test)]
@@ -379,7 +386,7 @@ pub(crate) fn update(disc: &mut Disc, message: Msg) {
         }
         Msg::RemovePartial => disc.partial = None,
         #[cfg(any(test, feature = "show"))]
-        Msg::ToggleLog | Msg::AskStop => {}
+        Msg::ToggleLog | Msg::AskStop | Msg::ViewLog | Msg::OpenFolder | Msg::NextDisc => {}
     }
 }
 

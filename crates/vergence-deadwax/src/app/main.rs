@@ -9,10 +9,14 @@
 mod bar;
 mod disc;
 #[cfg(any(test, feature = "show"))]
+mod intake;
+#[cfg(any(test, feature = "show"))]
 mod rip;
 
 use std::cell::Cell;
 use std::rc::Rc;
+#[cfg(any(test, feature = "show"))]
+use std::time::{Duration, Instant};
 
 use vergence_ui::{AppCommand as C, BarStyle, Role};
 use vergence_widgets::prefs::{Choice, Control, Part, Prefs, Row, Rows};
@@ -47,6 +51,9 @@ struct Deadwax {
     /// The rip being shown. A normal build has none: the page is a picture.
     #[cfg(any(test, feature = "show"))]
     rip: Option<rip::Rip>,
+    /// What was filed. A normal build has none.
+    #[cfg(any(test, feature = "show"))]
+    intake: Option<intake::Intake>,
     /// Open the stop question once the window is on screen.
     #[cfg(any(test, feature = "show"))]
     ask_on_open: bool,
@@ -56,13 +63,30 @@ struct Deadwax {
     stop_said: Rc<Cell<Option<vergence_widgets::ask::Said>>>,
     #[cfg(any(test, feature = "show"))]
     waker: Option<vergence_widgets::Waker>,
-    /// The track list has been moved to the row in hand.
+    /// The track list's viewport the last time it was followed, and which track.
     #[cfg(any(test, feature = "show"))]
-    followed: bool,
+    tracks_view: Option<f32>,
+    #[cfg(any(test, feature = "show"))]
+    tracks_index: Option<usize>,
+    /// Where that list sits. A hand's move is left alone for [`HANDS_OFF`].
+    #[cfg(any(test, feature = "show"))]
+    track_offset: f32,
+    #[cfg(any(test, feature = "show"))]
+    placed: Option<f32>,
+    #[cfg(any(test, feature = "show"))]
+    hand_at: Option<Instant>,
     /// Where to put that list, taken once at the next layout.
     #[cfg(any(test, feature = "show"))]
     track_at: Option<f32>,
 }
+
+/// After a hand moves the track list, leave it there this long.
+#[cfg(any(test, feature = "show"))]
+const HANDS_OFF: Duration = Duration::from_secs(15);
+/// The drive a picture names, so the bar has one on a machine with no drive.
+/// A normal build names the drive it finds, and names none when there is none.
+#[cfg(any(test, feature = "show"))]
+const SHOW_DRIVE: &str = "BD-RW BDR-209D";
 
 impl Deadwax {
     fn new() -> Deadwax {
@@ -75,6 +99,8 @@ impl Deadwax {
             #[cfg(any(test, feature = "show"))]
             rip: None,
             #[cfg(any(test, feature = "show"))]
+            intake: None,
+            #[cfg(any(test, feature = "show"))]
             ask_on_open: false,
             #[cfg(any(test, feature = "show"))]
             asking: false,
@@ -83,7 +109,15 @@ impl Deadwax {
             #[cfg(any(test, feature = "show"))]
             waker: None,
             #[cfg(any(test, feature = "show"))]
-            followed: false,
+            tracks_view: None,
+            #[cfg(any(test, feature = "show"))]
+            tracks_index: None,
+            #[cfg(any(test, feature = "show"))]
+            track_offset: 0.0,
+            #[cfg(any(test, feature = "show"))]
+            placed: None,
+            #[cfg(any(test, feature = "show"))]
+            hand_at: None,
             #[cfg(any(test, feature = "show"))]
             track_at: None,
         }
@@ -94,6 +128,7 @@ impl Deadwax {
     #[cfg(any(test, feature = "show"))]
     fn stopped(&mut self) {
         self.rip = None;
+        self.intake = None;
         self.step = bar::DISC;
         self.ask_on_open = false;
         self.disc.page = disc::page_named(Some("match"));
@@ -175,6 +210,10 @@ impl Program for Deadwax {
     fn view(&self, theme: &Theme) -> Element<Self::Message> {
         // The bar's step is drawn by the desktop, which a screen reader does not read.
         #[cfg(any(test, feature = "show"))]
+        if let Some(page) = &self.intake {
+            return intake::view(page, theme).name(bar::spoken_step(self.step));
+        }
+        #[cfg(any(test, feature = "show"))]
         if let Some(rip) = &self.rip {
             return rip::view(rip, theme, self.content_w).name(bar::spoken_step(self.step));
         }
@@ -226,7 +265,9 @@ impl Program for Deadwax {
     }
 
     /// The list follows the track in hand: the row above it, that row, and
-    /// up to three after it, when the window cannot show them all.
+    /// up to three after it, when the window cannot show them all. Again
+    /// when the list's height changes, or the track in hand does. A hand's
+    /// own move is left where it was put for [`HANDS_OFF`].
     #[cfg(any(test, feature = "show"))]
     fn scroll_to(&mut self) -> Vec<(String, f32)> {
         self.track_at.take().map(|offset| vec![("Tracks".into(), offset)]).unwrap_or_default()
@@ -234,17 +275,51 @@ impl Program for Deadwax {
 
     #[cfg(any(test, feature = "show"))]
     fn scroll_span(&mut self, name: &str, span: vergence_widgets::ScrollSpan) {
-        if self.followed || name != "Tracks" || span.view < 1.0 {
+        if name != "Tracks" || span.view < 1.0 {
             return;
         }
         let Some(rip) = &self.rip else { return };
-        self.followed = true;
-        self.track_at = rip.follow_offset(span.view);
-        if self.track_at.is_some()
-            && let Some(waker) = &self.waker
-        {
-            waker.wake();
+        let Some(index) = rip.active_index() else { return };
+        let view_changed = match self.tracks_view {
+            Some(view) => (view - span.view).abs() > 0.5,
+            None => true,
+        };
+        let track_changed = self.tracks_index != Some(index);
+        if !view_changed && !track_changed {
+            return;
         }
+        self.tracks_view = Some(span.view);
+        self.tracks_index = Some(index);
+        if self.hand_at.is_some_and(|at| at.elapsed() < HANDS_OFF) {
+            return;
+        }
+        self.track_at = rip.follow_offset(span.view, self.track_offset);
+        if let Some(offset) = self.track_at {
+            self.placed = Some(offset);
+            if let Some(waker) = &self.waker {
+                waker.wake();
+            }
+        }
+    }
+
+    /// A move this window asked for is not a hand. The list starting at the
+    /// top is not one either.
+    #[cfg(any(test, feature = "show"))]
+    fn scrolled(&mut self, name: &str, offset: f32) {
+        if name != "Tracks" {
+            return;
+        }
+        self.track_offset = offset;
+        if let Some(want) = self.placed {
+            if (want - offset).abs() < 1.0 {
+                self.placed = None;
+            }
+            return;
+        }
+        if offset < 0.5 && self.hand_at.is_none() && self.tracks_index.is_none() {
+            return;
+        }
+        self.hand_at = Some(Instant::now());
     }
 
     fn commands(&self) -> Option<(bool, Vec<C>)> {
@@ -348,7 +423,9 @@ fn main() {
 }
 
 /// The drive's name from sysfs, for the bar. `found_device` and `identity`
-/// do not open the device. None when the machine shows no drive.
+/// do not open the device. None when the machine shows no drive. The
+/// picture build names a drive of its own and does not ask the machine.
+#[cfg(not(feature = "show"))]
 fn startup_note(page: &disc::Page) -> String {
     note_for(page, probed_model().as_deref())
 }
@@ -374,28 +451,39 @@ fn look(text: &str) -> (Theme, BarStyle) {
 /// Disc page. None of them opens a drive, and none invents an offset.
 #[cfg(any(test, feature = "show"))]
 fn apply_show(app: &mut Deadwax, name: Option<&str>) {
+    app.tracks_view = None;
+    app.tracks_index = None;
+    app.track_offset = 0.0;
+    app.placed = None;
+    app.hand_at = None;
+    app.track_at = None;
+    app.ask_on_open = false;
     match name {
         Some("rip" | "reread" | "stop") => {
             app.step = bar::RIP;
             app.rip = Some(rip::reread());
+            app.intake = None;
             app.ask_on_open = name == Some("stop");
-            app.followed = false;
-            app.track_at = None;
-            // An unknown name is an empty tray: the bar names the model alone.
+            // An unknown name is an empty tray. The bar names the picture's drive.
             app.disc.page = disc::page_from_env();
+        }
+        Some("intake") => {
+            app.step = bar::INTAKE;
+            app.rip = None;
+            app.intake = Some(intake::done());
+            app.disc.page = disc::Page::Empty;
         }
         other => {
             app.step = bar::DISC;
             app.rip = None;
-            app.ask_on_open = false;
-            app.followed = false;
-            app.track_at = None;
+            app.intake = None;
             app.disc.page = disc::page_named(other);
         }
     }
-    app.note = startup_note(&app.disc.page);
+    app.note = note_for(&app.disc.page, Some(SHOW_DRIVE));
 }
 
+#[cfg(not(feature = "show"))]
 fn probed_model() -> Option<String> {
     let device = vergence_deadwax::drive::found_device()?;
     let id = vergence_deadwax::drive::identity(&device)?;
@@ -464,9 +552,9 @@ mod tests {
         let mut app = Deadwax::new();
         apply_show(&mut app, Some("reread"));
         assert!(app.rip.is_some());
+        assert!(app.intake.is_none());
         assert_eq!(app.step, bar::RIP);
-        assert!(!app.note.contains("offset"), "{}", app.note);
-        assert!(!app.note.contains("+667"), "{}", app.note);
+        assert_eq!(app.note, SHOW_DRIVE);
         let _ = app.view(&look("").0);
 
         apply_show(&mut app, Some("stop"));
@@ -493,5 +581,43 @@ mod tests {
         assert!(app.scroll_to().is_empty());
         app.scroll_span("Tracks", span);
         assert!(app.scroll_to().is_empty());
+    }
+
+    #[test]
+    fn the_list_follows_again_when_it_gets_shorter_unless_a_hand_moved_it() {
+        let mut app = Deadwax::new();
+        apply_show(&mut app, Some("reread"));
+        let tall = vergence_widgets::ScrollSpan { content: 384.0, view: 305.0, across: 1120.0 };
+        let short = vergence_widgets::ScrollSpan { content: 384.0, view: 125.0, across: 1120.0 };
+        app.scroll_span("Tracks", tall);
+        let at = app.scroll_to()[0].1;
+        app.scrolled("Tracks", at);
+        app.scroll_span("Tracks", short);
+        let again = app.scroll_to()[0].1;
+        assert!(again > at + 1.0, "{again} after {at}");
+
+        let mut app = Deadwax::new();
+        apply_show(&mut app, Some("reread"));
+        app.scroll_span("Tracks", tall);
+        let at = app.scroll_to()[0].1;
+        app.scrolled("Tracks", at);
+        app.scrolled("Tracks", at - 30.0);
+        app.scroll_span("Tracks", short);
+        assert!(app.scroll_to().is_empty());
+    }
+
+    #[test]
+    fn a_shown_intake_is_the_intake_step_and_names_the_picture_drive() {
+        let mut app = Deadwax::new();
+        apply_show(&mut app, Some("intake"));
+        assert!(app.intake.is_some());
+        assert!(app.rip.is_none());
+        assert_eq!(app.step, bar::INTAKE);
+        assert_eq!(app.note, SHOW_DRIVE);
+        let _ = app.view(&look("").0);
+        apply_show(&mut app, Some("measure"));
+        assert!(app.intake.is_none());
+        assert_eq!(app.step, bar::DISC);
+        assert_eq!(app.note, format!("{SHOW_DRIVE} · offset not measured yet"));
     }
 }

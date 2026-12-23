@@ -13,6 +13,9 @@ pub(crate) const DISC: u32 = 1;
 /// The rip. A normal build has not started one, so nothing reads this yet.
 #[cfg_attr(not(any(test, feature = "show")), allow(dead_code))]
 pub(crate) const RIP: u32 = 2;
+/// Filing what was read. A normal build has not finished one.
+#[cfg_attr(not(any(test, feature = "show")), allow(dead_code))]
+pub(crate) const INTAKE: u32 = 3;
 
 /// The step a screen reader is told. The window is on Disc from the start,
 /// so a step this page does not know is still Disc.
@@ -25,7 +28,9 @@ pub(crate) fn spoken_step(step: u32) -> &'static str {
 }
 
 /// The model as the bar says it: the drive's own words, with the padding
-/// sysfs leaves in the middle taken out.
+/// sysfs leaves in the middle taken out. The picture build names its own
+/// drive, so this is unused there outside the tests.
+#[cfg_attr(all(feature = "show", not(test)), allow(dead_code))]
 pub(crate) fn model_words(model: &str) -> String {
     model.split_whitespace().collect::<Vec<_>>().join(" ")
 }
