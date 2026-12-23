@@ -25,3 +25,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "vergence-deadwax"
 path = "src/app/main.rs"
+
+[features]
+# Pictures of the Disc page (DEADWAX_SHOW). A normal build has none of them.
+show = []

@@ -29,12 +29,16 @@ pub(crate) fn model_words(model: &str) -> String {
 
 /// Quiet text at the end of the bar: the drive and its sample offset.
 /// A positive offset wears a plus, as the drive's own reading of it does.
+/// A normal build has not measured an offset, so it does not say one.
+#[cfg(test)]
 pub(crate) fn drive_note(name: &str, offset: i32) -> String {
     let offset = if offset > 0 { format!("+{offset}") } else { offset.to_string() };
     format!("{name} · offset {offset}")
 }
 
-/// The bar's note when the tray is empty. No offset is invented.
+/// The bar's note once a read has found the tray empty. No offset is invented.
+/// A normal build has not looked in the tray, so it names the model alone.
+#[cfg(test)]
 pub(crate) fn drive_line(model: &str, offset: Option<i32>) -> String {
     match offset {
         Some(offset) => drive_note(model, offset),

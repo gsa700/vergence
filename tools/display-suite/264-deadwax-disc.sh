@@ -3,6 +3,7 @@
 # Light and dark, at 1920x1080 scale 1 and at 1.25 (1536x864 points). The
 # 1.25 is chosen (`vctl scale`): a 24" 1080p panel calculates just under 1,
 # and the sharp default would keep 1.25 as 1. Nothing here opens a drive.
+# The fixtures are the `show` build. A normal build of the program has none.
 scenario() {
     home=$HEADLESS_HOME
     cfg=$home/.config/vergence/desktop.toml
@@ -37,8 +38,8 @@ scenario() {
         has() { grep -qF "$1" "$tree"; }
         case "$1" in
         empty)
-            check "$(yes_if "has 'Insert a disc' && has 'Eject' && has 'Full speed'")" "$2 x$3 empty: insert a disc, eject, a speed"
-            check "$(yes_if "! has 'Rip disc' && ! has 'Read the disc again' && ! has 'Measure the read offset'")" "$2 x$3 empty: no rip, no again, no measure"
+            check "$(yes_if "has 'Put a CD in the drive' && has 'Open tray' && has 'Full speed'")" "$2 x$3 empty: put a CD in, open tray, a speed"
+            check "$(yes_if "! has 'Eject' && ! has 'Rip disc' && ! has 'Read the disc again' && ! has 'Measure the read offset'")" "$2 x$3 empty: no eject, no rip, no again, no measure"
             ;;
         measure)
             check "$(yes_if "has 'offset is not known yet' && has 'Measure the read offset from this disc' && has 'A CD is in' && has 'Eject'")" "$2 x$3 measure: the offset is unknown, and it can be measured"
@@ -48,12 +49,34 @@ scenario() {
             # The row's name says "box set"; the chip drawn on it says "Box set".
             check "$(yes_if "has 'WHICH RELEASE IS THIS?' && has 'box set' && has 'WILL BE WRITTEN TO' && has 'The Early Years' && has 'Not read yet' && has 'No cover'")" "$2 x$3 match: the release, the set folder, no cover yet"
             check "$(yes_if "has 'Rip disc' && has 'Read the disc again' && has 'Eject' && has 'first release' && has 'this edition'")" "$2 x$3 match: rip, again, eject, the two years"
+            # The cover's words sit in 32 points of padding, so the cover is
+            # that label plus 64. The side scroll is the whole 420 column.
+            look=$2
+            tag=$3
+            set -- $(box 'label "No cover"')
+            cover=$((${3:-0} + 64))
+            check "$(yes_if "[ $# -eq 4 ] && [ $cover -eq 364 ] && [ $1 -eq 60 ]")" "$look x$tag match: the cover is 364 wide ($cover, from $1)"
+            set -- $(box 'scroll area')
+            check "$(yes_if "[ $# -eq 4 ] && [ $1 -eq 0 ] && [ $3 -eq 420 ]")" "$look x$tag match: the side scroll is the column (${3} at $1)"
+            set -- $(box 'box set')
+            rel=$((${1:-0} + ${3:-0}))
+            set -- $(box 'button "Rip disc"')
+            rip=$((${1:-0} + ${3:-0}))
+            check "$(yes_if "[ $rel -gt 0 ] && [ $rel -eq $rip ]")" "$look x$tag match: the release lines up with Rip ($rel, $rip)"
+            set -- $(box 'text field "MusicBrainz release link"')
+            fh=${4:-0}
+            set -- $(box 'button "Use this release"')
+            check "$(yes_if "[ $fh -gt 0 ] && [ $fh -eq ${4:-0} ]")" "$look x$tag match: the link field and Use this release are one height ($fh, ${4:-0})"
             ;;
         nomatch)
             check "$(yes_if "has 'not on any MusicBrainz release' && has 'Describe it yourself' && has 'Rip disc' && has 'Eject' && has '~/Music'")" "$2 x$3 nomatch: describe it, rip present, the music folder"
             check "$(yes_if "! has 'The Early Years' && ! has 'Box set'")" "$2 x$3 nomatch: no release and no set"
             ;;
         esac
+    }
+    # box <needle>: x y w h of the first line of the tree that has it.
+    box() {
+        grep -F "$1" "$tree" | head -1 | sed -nE 's/.* at (-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+).*/\1 \2 \3 \4/p'
     }
     # fits: the content is on the screen, the bar above it is too, and the
     # bottom clears the dock's band (48 points, plus a point of room each side).
@@ -93,6 +116,10 @@ scenario() {
             ;;
         esac
     }
+
+    # The picture pages are not in a normal build. This one has them.
+    CARGO_TARGET_DIR=$ROOT/target-check cargo build -q --release --manifest-path "$ROOT/Cargo.toml" -p vergence-deadwax --bin vergence-deadwax --features show \
+        || { check 0 "the picture build"; return; }
 
     for scale in 1 1.25; do
         headless "1920x1080 531x299@60" || { check 0 "headless session (x$scale)"; continue; }

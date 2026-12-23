@@ -39,6 +39,9 @@ struct Deadwax {
     note: String,
     disc: disc::Disc,
     prefs_open: Rc<Cell<bool>>,
+    /// The content width, so the right column can be laid out to it. The
+    /// toolkit reports the size before asking for the view.
+    content_w: f32,
 }
 
 impl Deadwax {
@@ -48,6 +51,7 @@ impl Deadwax {
             note: String::new(),
             disc: disc::Disc::empty(),
             prefs_open: Rc::new(Cell::new(false)),
+            content_w: OPENING.0 as f32,
         }
     }
 
@@ -92,9 +96,13 @@ impl Program for Deadwax {
         Some(bar_for(self.step, &self.note))
     }
 
+    fn resized(&mut self, width: f32, _height: f32) {
+        self.content_w = width;
+    }
+
     fn view(&self, theme: &Theme) -> Element<Self::Message> {
         // The bar's step is drawn by the desktop, which a screen reader does not read.
-        disc::view(&self.disc, theme).name(bar::spoken_step(self.step))
+        disc::view(&self.disc, theme, self.content_w).name(bar::spoken_step(self.step))
     }
 
     fn update(&mut self, message: Self::Message, _window: &mut Window) {
@@ -199,13 +207,16 @@ fn main() {
 /// The drive's name from sysfs, for the bar. `found_device` and `identity`
 /// do not open the device. None when the machine shows no drive.
 fn startup_note(page: &disc::Page) -> String {
-    let model = probed_model();
+    note_for(page, probed_model().as_deref())
+}
+
+/// The bar's drive line. Until a drive is read, the model alone: nothing
+/// here has looked in the tray, and no offset is shown that was not
+/// measured or saved. A disc with no saved offset says so.
+fn note_for(page: &disc::Page, model: Option<&str>) -> String {
     match page {
-        disc::Page::Empty | disc::Page::Reading => model.map(|m| bar::drive_line(&m, None)).unwrap_or_default(),
-        disc::Page::Measure => bar::drive_unmeasured(model.as_deref().unwrap_or("CD in")),
-        // The pictures' known disc carries an offset so the bar can show
-        // one. It is not read from a drive.
-        disc::Page::Known(_) => bar::drive_note(model.as_deref().unwrap_or("BD-RW BDR-209D"), 667),
+        disc::Page::Measure => bar::drive_unmeasured(model.unwrap_or("CD in")),
+        _ => model.unwrap_or("").into(),
     }
 }
 
@@ -246,6 +257,14 @@ mod tests {
         assert!(commands.iter().any(|c| c.role == Role::Settings));
         assert!(commands.iter().any(|c| c.role == Role::About));
         assert!(commands.iter().all(|c| c.role != Role::NewTab));
+    }
+
+    #[test]
+    fn an_unread_window_names_the_drive_and_no_offset() {
+        assert_eq!(note_for(&disc::Page::Empty, Some("BD-RW BDR-209D")), "BD-RW BDR-209D");
+        assert_eq!(note_for(&disc::Page::Reading, None), "");
+        assert_eq!(note_for(&disc::page_named(Some("match")), Some("BD-RW BDR-209D")), "BD-RW BDR-209D");
+        assert_eq!(note_for(&disc::Page::Measure, Some("BD-RW BDR-209D")), "BD-RW BDR-209D · offset not measured yet");
     }
 
     #[test]

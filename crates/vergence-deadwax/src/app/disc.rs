@@ -2,9 +2,10 @@
 //! and a disc whose release is chosen or described.
 //!
 //! The columns follow the Avalonia window: 420 wide, padded 28 across and
-//! 32 down, the cover as wide as that column is inside the padding. The
-//! right side is padded 40 across and 32 down, scrolls on its own, and
-//! keeps its buttons in sight.
+//! 32 down, the cover as wide as that column is inside the padding. That
+//! padding is inside the scroll, so the bar sits in the right-hand padding
+//! and the cover stays square. The right side is padded 40 across and 32
+//! down, scrolls on its own, and keeps its buttons in sight.
 //!
 //! Nothing here opens a drive or a socket. The buttons are the page. The
 //! cover is the place a cover goes; its bytes are not fetched yet. Catalog,
@@ -27,7 +28,9 @@ pub(crate) const SIDE_H: f32 = 40.0;
 pub(crate) const SIDE_V: f32 = 32.0;
 pub(crate) const RELEASE_PAD: Padding = Padding::hv(14.0, 18.0);
 
-pub(crate) const INSERT: &str = "Insert a disc";
+pub(crate) const INSERT: &str = "Put a CD in the drive.";
+/// The eject button with no disc in the tray. A disc uses [`EJECT`].
+pub(crate) const OPEN_TRAY: &str = "Open tray";
 pub(crate) const READING: &str = "Reading the disc...";
 pub(crate) const MEASURE_HEADING: &str = "This drive's offset is not known yet";
 pub(crate) const MEASURE: &str = "Measure the read offset from this disc";
@@ -51,6 +54,7 @@ for this drive.";
 
 const MEASURE_READY: &str = "A CD is in. Measure when you're ready.";
 
+#[cfg(any(test, feature = "show"))]
 const NOT_READ: &str = "Not read yet";
 
 #[derive(Debug, Clone)]
@@ -102,8 +106,15 @@ pub(crate) struct Disc {
 #[derive(Debug)]
 pub(crate) enum Page {
     Empty,
+    /// A read in progress. A normal start has not read a drive; the picture
+    /// build and the tests are what reach it.
+    #[cfg_attr(not(any(test, feature = "show")), allow(dead_code))]
     Reading,
+    /// A disc is in, and this drive has no saved offset.
+    #[cfg_attr(not(any(test, feature = "show")), allow(dead_code))]
     Measure,
+    /// A disc whose release is chosen or described.
+    #[cfg_attr(not(any(test, feature = "show")), allow(dead_code))]
     Known(Box<Known>),
 }
 
@@ -175,7 +186,9 @@ impl Page {
 }
 
 /// `DEADWAX_SHOW`: empty (the default), reading, measure, match, nomatch.
-/// Pictures of the page. None of them opens a drive.
+/// Pictures of the page, compiled into the `show` build only. None of them
+/// opens a drive.
+#[cfg(any(test, feature = "show"))]
 pub(crate) fn page_named(name: Option<&str>) -> Page {
     match name {
         Some("reading") => Page::Reading,
@@ -186,8 +199,23 @@ pub(crate) fn page_named(name: Option<&str>) -> Page {
     }
 }
 
+/// The page at startup. A normal build is an empty tray and does not read
+/// `DEADWAX_SHOW`. The `show` build does, for pictures. Neither opens a drive.
 pub(crate) fn page_from_env() -> Page {
-    page_named(std::env::var("DEADWAX_SHOW").ok().as_deref())
+    #[cfg(feature = "show")]
+    {
+        page_named(std::env::var("DEADWAX_SHOW").ok().as_deref())
+    }
+    #[cfg(not(feature = "show"))]
+    Page::Empty
+}
+
+/// With no disc, the button opens the tray. A disc ejects.
+pub(crate) fn eject_label(page: &Page) -> &'static str {
+    match page {
+        Page::Empty => OPEN_TRAY,
+        _ => EJECT,
+    }
 }
 
 /// The centered heading. A known disc uses the release heading instead.
@@ -335,8 +363,11 @@ pub(crate) fn update(disc: &mut Disc, message: Msg) {
     }
 }
 
-pub(crate) fn view(disc: &Disc, t: &Theme) -> Element<Msg> {
-    row(vec![side(disc, t), main_column(disc, t)]).width(Length::FILL).height(Length::FILL)
+/// `content_w` is the window's content width. The right column is the rest
+/// of it, and its scroll is that wide, so the bar can sit in the padding
+/// without narrowing the cards.
+pub(crate) fn view(disc: &Disc, t: &Theme, content_w: f32) -> Element<Msg> {
+    row(vec![side(disc, t), main_column(disc, t, content_w)]).width(Length::FILL).height(Length::FILL)
 }
 
 fn side(disc: &Disc, t: &Theme) -> Element<Msg> {
@@ -347,11 +378,19 @@ fn side(disc: &Disc, t: &Theme) -> Element<Msg> {
     }
     kids.push(rule());
     kids.push(speed(disc, t));
-    panel(scroll(column(kids).spacing(20.0).width(Length::FILL)).width(Length::FILL).height(Length::FILL))
-        .padding(Padding::hv(COLUMN_PAD_V, COLUMN_PAD_H))
-        .color(t.sidebar)
-        .width(Length::Fixed(COLUMN_W))
-        .height(Length::FILL)
+    // Padding inside the scroll: the bar is drawn at the column's edge, in
+    // that right-hand padding, and a fixed width keeps it from taking the
+    // cover's points. The cover stays 364 by 364.
+    panel(
+        scroll(
+            column(kids).spacing(20.0).padding(Padding::hv(COLUMN_PAD_V, COLUMN_PAD_H)).width(Length::Fixed(COLUMN_W)),
+        )
+        .width(Length::FILL)
+        .height(Length::FILL),
+    )
+    .color(t.sidebar)
+    .width(Length::Fixed(COLUMN_W))
+    .height(Length::FILL)
 }
 
 fn cover(disc: &Disc, t: &Theme) -> Element<Msg> {
@@ -405,18 +444,27 @@ fn speed(disc: &Disc, _t: &Theme) -> Element<Msg> {
     .width(Length::FILL)
 }
 
-fn main_column(disc: &Disc, t: &Theme) -> Element<Msg> {
-    column(vec![body(disc, t), button_row(&disc.page, t)])
-        .spacing(24.0)
-        .padding(Padding { top: SIDE_V, right: SIDE_H, bottom: SIDE_V, left: SIDE_H })
-        .width(Length::FILL)
-        .height(Length::FILL)
-}
-
-fn body(disc: &Disc, t: &Theme) -> Element<Msg> {
+fn main_column(disc: &Disc, t: &Theme, content_w: f32) -> Element<Msg> {
+    let buttons = button_row(&disc.page, t);
     match &disc.page {
-        Page::Known(k) => known_body(k, t),
-        other => waiting(other, t),
+        Page::Known(k) => {
+            // The scroll is as wide as this column. Its padding matches the
+            // button row, so the cards end where Rip does and the bar runs
+            // in the right-hand padding.
+            let main_w = (content_w - COLUMN_W).max(0.0);
+            column(vec![
+                known_body(k, t, main_w),
+                buttons.padding(Padding { top: 0.0, right: SIDE_H, bottom: SIDE_V, left: SIDE_H }),
+            ])
+            .spacing(24.0)
+            .width(Length::FILL)
+            .height(Length::FILL)
+        }
+        other => column(vec![waiting(other, t), buttons])
+            .spacing(24.0)
+            .padding(Padding { top: SIDE_V, right: SIDE_H, bottom: SIDE_V, left: SIDE_H })
+            .width(Length::FILL)
+            .height(Length::FILL),
     }
 }
 
@@ -437,7 +485,7 @@ fn waiting(page: &Page, t: &Theme) -> Element<Msg> {
     column(kids).spacing(10.0).align(Align::Center).width(Length::FILL).height(Length::FILL)
 }
 
-fn known_body(k: &Known, t: &Theme) -> Element<Msg> {
+fn known_body(k: &Known, t: &Theme, main_w: f32) -> Element<Msg> {
     let mut kids = vec![
         column(vec![section("WHICH RELEASE IS THIS?"), label(k.releases_heading()).dim().size(14.0).wrap()])
             .spacing(4.0)
@@ -455,7 +503,14 @@ fn known_body(k: &Known, t: &Theme) -> Element<Msg> {
         kids.push(set_card(k, t));
     }
     kids.push(written_to(k, t));
-    scroll(column(kids).spacing(24.0).width(Length::FILL)).width(Length::FILL).height(Length::FILL)
+    scroll(
+        column(kids)
+            .spacing(24.0)
+            .padding(Padding { top: SIDE_V, right: SIDE_H, bottom: 0.0, left: SIDE_H })
+            .width(Length::Fixed(main_w)),
+    )
+    .width(Length::FILL)
+    .height(Length::FILL)
 }
 
 fn releases(k: &Known, t: &Theme) -> Element<Msg> {
@@ -479,9 +534,9 @@ fn release_row(release: &Release, chosen: bool, index: usize, t: &Theme) -> Elem
     if release.is_set {
         marks.push(chip(t, "Box set", Chip::Warn));
     }
-    let mut inner = row(vec![text]).width(Length::FILL).align(Align::Center);
+    let mut inner = row(vec![text]).spacing(14.0).width(Length::FILL).align(Align::Center);
     if !marks.is_empty() {
-        inner = inner.push(column(marks).spacing(6.0));
+        inner = inner.push(column(marks).spacing(6.0).align(Align::End));
     }
     let spoken = release_spoken(release);
     button(inner)
@@ -512,10 +567,12 @@ fn link_row(k: &Known) -> Element<Msg> {
             field(k.link.clone(), Msg::Link)
                 .placeholder("https://musicbrainz.org/release/…")
                 .name("MusicBrainz release link")
-                .width(Length::FILL),
-            use_release,
+                .width(Length::FILL)
+                .height(Length::FILL),
+            use_release.height(Length::FILL),
         ])
         .spacing(8.0)
+        .align(Align::Center)
         .width(Length::FILL),
     ];
     if !k.link_note.is_empty() {
@@ -550,12 +607,14 @@ fn describe_card(k: &Known, t: &Theme) -> Element<Msg> {
                 field(k.year_text.clone(), Msg::YearText).name("Year").width(Length::Fixed(80.0)),
             ])
             .spacing(10.0)
+            .align(Align::Center)
             .width(Length::FILL),
             row(vec![
                 label("Album").dim().size(13.0).width(Length::Fixed(90.0)),
                 field(k.album.clone(), Msg::Album).name("Album").width(Length::FILL),
             ])
             .spacing(10.0)
+            .align(Align::Center)
             .width(Length::FILL),
             column(tracks).spacing(4.0).width(Length::FILL),
             soft("Rips like any other disc: folder, tags, cue, log, AccurateRip. No MusicBrainz ids are written."),
@@ -579,6 +638,7 @@ fn track_row(index: usize, track: &Track) -> Element<Msg> {
             .width(Length::FILL),
     ])
     .spacing(10.0)
+    .align(Align::Center)
     .width(Length::FILL)
 }
 
@@ -653,7 +713,7 @@ fn button_row(page: &Page, t: &Theme) -> Element<Msg> {
     if actions.again {
         kids.push(quiet(AGAIN, Msg::Again));
     }
-    kids.push(quiet(EJECT, Msg::Eject));
+    kids.push(quiet(eject_label(page), Msg::Eject));
     if let Some(on) = actions.rip {
         let mut rip = button(label(RIP).size(14.0).weight(700)).padding(Padding::hv(12.0, 28.0));
         if on {
@@ -693,6 +753,7 @@ fn card(t: &Theme, child: Element<Msg>) -> Element<Msg> {
     panel(child).color(t.card).radius(8.0).padding(Padding::hv(18.0, 20.0)).width(Length::FILL)
 }
 
+#[cfg(any(test, feature = "show"))]
 fn harbor_tracks(titled: bool) -> Vec<Track> {
     const ROWS: &[(&str, &str, &str)] = &[
         ("01", "3:40", "Opening"),
@@ -713,6 +774,7 @@ fn harbor_tracks(titled: bool) -> Vec<Track> {
         .collect()
 }
 
+#[cfg(any(test, feature = "show"))]
 fn harbor(titled: bool) -> Known {
     Known {
         tracks: "8 · 41:12".into(),
@@ -740,6 +802,7 @@ fn harbor(titled: bool) -> Known {
     }
 }
 
+#[cfg(any(test, feature = "show"))]
 fn fixture_match() -> Known {
     let mut known = harbor(true);
     known.releases = vec![
@@ -764,6 +827,7 @@ fn fixture_match() -> Known {
     known
 }
 
+#[cfg(any(test, feature = "show"))]
 fn fixture_nomatch() -> Known {
     let mut known = harbor(false);
     known.describe_open = true;
@@ -800,10 +864,14 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_tray_says_insert_a_disc_and_offers_no_rip() {
+    fn an_empty_tray_says_to_put_a_cd_in_and_offers_no_rip() {
         let page = Page::Empty;
+        assert_eq!(INSERT, "Put a CD in the drive.");
         assert_eq!(status(&page), Some(INSERT));
         assert_eq!(cover_words(&page), INSERT);
+        assert_eq!(eject_label(&page), OPEN_TRAY);
+        assert_eq!(eject_label(&Page::Measure), EJECT);
+        assert_eq!(eject_label(&Page::Known(Box::new(fixture_match()))), EJECT);
         let actions = actions(&page);
         assert!(!actions.again);
         assert!(!actions.measure);
@@ -908,7 +976,7 @@ mod tests {
             page_named(Some("nomatch")),
         ] {
             let disc = Disc { page, speed: 0 };
-            let _ = view(&disc, &theme);
+            let _ = view(&disc, &theme, 1200.0);
         }
     }
 }
