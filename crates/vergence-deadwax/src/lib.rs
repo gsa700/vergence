@@ -17,12 +17,15 @@
 //! A disc of a set is recognized from its folder, and a saved search names the
 //! album it was. The album is checked against the filing choices.
 //! On Linux the drive is asked for that table of contents through SG_IO, and
-//! its name is read from sysfs, which sends no command. An AccurateRip file is
-//! refused over its bound before it is walked. A release answer is read by
-//! vergence-http's JSON reader, after the same kind of bound. Nothing here
-//! opens a socket.
+//! its name is read from sysfs, which sends no command. A track is read by
+//! the same path: READ CD, the drive's C2 flags, and a second read where
+//! those flags mark a sector. The drive's sample offset places the track
+//! inside the sectors that hold it. The drive is slowed only while a sector
+//! is being read again. An AccurateRip file is refused over its bound before
+//! it is walked. A release answer is read by vergence-http's JSON reader,
+//! after the same kind of bound. Nothing here opens a socket.
 //!
-//! Not here yet: subchannel, CD-Text, a secure read, and the window.
+//! Not here yet: subchannel, CD-Text, and the window.
 
 pub mod accuraterip;
 pub mod audio;

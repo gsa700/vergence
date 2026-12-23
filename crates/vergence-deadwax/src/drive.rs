@@ -1,23 +1,27 @@
-//! The Linux reader: open a drive and read its table of contents.
+//! The Linux reader: open a drive, read its table of contents, and read a track.
 //!
 //! The Mac and Windows transports stay in the Avalonia program. CD-Text and
 //! the Q subchannel came from cdrdao and stay out of this crate; they get
 //! their own GPL-2.0-or-later crate when a read needs them.
 //!
-//! What a command sends is separate from how Linux carries it, so a later
-//! read of audio can use the same SG_IO call.
+//! What a command sends is separate from how Linux carries it. The table of
+//! contents and the audio share one SG_IO call.
 
 mod full_toc;
+mod offset;
+mod read;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod linux;
 
 pub use full_toc::parse;
+pub use offset::read_offset;
+pub use read::{ReadHooks, ReadReport, ReadWindow, RetryStatus, SectorState};
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use linux::{Drive, DriveIdentity, default_device, found_device, identity};
 
-/// Why a read of the drive failed, or why its answer was not a table of contents.
+/// Why a read of the drive failed, or why its answer could not be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveError {
     message: String,

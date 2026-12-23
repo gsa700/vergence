@@ -101,9 +101,59 @@ impl Drive {
         parse(&answer)
     }
 
+    /// READ CD of `count` audio sectors from `lsn`. With `c2`, each sector is
+    /// followed by its 294 C2 flag bytes. One attempt: a miss is the caller's
+    /// to read again.
+    pub fn read_audio(&self, lsn: i32, count: i32, c2: bool) -> Result<Vec<u8>, DriveError> {
+        read_audio_fd(self.fd(), lsn, count, c2).map_err(|failure| explain_audio(&self.device, &failure))
+    }
+
+    /// SET CD SPEED. `None` lifts the limit. A clean read does not call this.
+    /// A damaged sector does, and the limit is lifted when that stretch ends.
+    pub fn set_speed(&self, multiple: Option<i32>) -> Result<(), DriveError> {
+        let cdb = set_speed_cdb(multiple)?;
+        run(self.fd(), &cdb, &mut []).map_err(|failure| explain_speed(&self.device, &failure))
+    }
+
+    /// One secure pass over track `number`. `offset_samples` is this drive's
+    /// read offset, in samples. Positive means the drive returns audio early,
+    /// so the track is taken from a later sample. The bytes are the track.
+    pub fn read_track(
+        &self,
+        toc: &Toc,
+        number: i32,
+        offset_samples: i32,
+        hooks: &mut super::read::ReadHooks<'_>,
+    ) -> Result<(Vec<u8>, super::read::ReadReport), DriveError> {
+        let source = DriveAudio { drive: self, audio_end: toc.audio_leadout_lsn() };
+        super::read::read_track(source, toc, number, offset_samples, super::read::DEFAULT_MAX_RETRIES, hooks)
+    }
+
     fn fd(&self) -> i32 {
         use std::os::unix::io::AsRawFd;
         self.file.as_raw_fd()
+    }
+}
+
+/// The open drive as the secure pass's audio source. Failures become a missed
+/// read, which the pass reads again. The audio end is the TOC's audio
+/// lead-out, so a cache-defeating read stays in the audio.
+struct DriveAudio<'a> {
+    drive: &'a Drive,
+    audio_end: i32,
+}
+
+impl super::read::AudioSource for DriveAudio<'_> {
+    fn read_audio(&mut self, lsn: i32, count: i32, c2: bool) -> Option<Vec<u8>> {
+        self.drive.read_audio(lsn, count, c2).ok()
+    }
+
+    fn audio_end(&self) -> i32 {
+        self.audio_end
+    }
+
+    fn set_speed(&mut self, multiple: Option<i32>) -> bool {
+        self.drive.set_speed(multiple).is_ok()
     }
 }
 
@@ -125,6 +175,73 @@ fn read_full_toc(fd: i32) -> Result<Vec<u8>, Failure> {
     cdb[8] = length as u8;
     run(fd, &cdb, &mut buffer)?;
     Ok(buffer)
+}
+
+fn read_audio_fd(fd: i32, lsn: i32, count: i32, c2: bool) -> Result<Vec<u8>, Failure> {
+    let len = audio_byte_len(count, c2)?;
+    if lsn < 0 {
+        return Err(Failure::Length(len));
+    }
+    let mut buffer = Vec::new();
+    if buffer.try_reserve_exact(len).is_err() {
+        return Err(Failure::Length(len));
+    }
+    buffer.resize(len, 0);
+    run(fd, &read_cd_cdb(lsn, count, c2), &mut buffer)?;
+    Ok(buffer)
+}
+
+/// Bytes READ CD returns for `count` sectors. A count that does not fit the
+/// 24-bit field, or whose buffer does not fit the ioctl, is refused.
+fn audio_byte_len(count: i32, c2: bool) -> Result<usize, Failure> {
+    if count <= 0 || count > 0x00FF_FFFF {
+        return Err(Failure::Length(usize::try_from(count).unwrap_or(0)));
+    }
+    let per = super::read::SECTOR_BYTES + if c2 { super::read::C2_BYTES } else { 0 };
+    let len = usize::try_from(count).ok().and_then(|n| n.checked_mul(per)).ok_or(Failure::Length(0))?;
+    if u32::try_from(len).is_err() {
+        return Err(Failure::Length(len));
+    }
+    Ok(len)
+}
+
+/// READ CD, the whole 2352-byte sector. Bit 1 of byte 9 asks for the 294 C2
+/// flag bytes after each sector. Subchannel is a different command.
+fn read_cd_cdb(lsn: i32, count: i32, c2: bool) -> [u8; 12] {
+    let mut cdb = [0u8; 12];
+    cdb[0] = 0xBE;
+    cdb[2] = (lsn >> 24) as u8;
+    cdb[3] = (lsn >> 16) as u8;
+    cdb[4] = (lsn >> 8) as u8;
+    cdb[5] = lsn as u8;
+    cdb[6] = (count >> 16) as u8;
+    cdb[7] = (count >> 8) as u8;
+    cdb[8] = count as u8;
+    cdb[9] = 0xF8 | if c2 { 0x02 } else { 0 };
+    cdb
+}
+
+/// SET CD SPEED. 176 KB/s is 1x, and 0xFFFF lifts the limit. The write speed
+/// stays the drive's own. A negative multiple is refused.
+fn set_speed_cdb(multiple: Option<i32>) -> Result<[u8; 12], DriveError> {
+    let kbps = match multiple {
+        Some(speed) if speed < 0 => {
+            return Err(DriveError::new("A speed is a multiple of 1x, or none to lift the limit."));
+        }
+        Some(speed) => {
+            let raw = (i64::from(speed) * 176).min(65_535);
+            u16::try_from(raw)
+                .map_err(|_| DriveError::new("A speed is a multiple of 1x, or none to lift the limit."))?
+        }
+        None => 0xFFFF,
+    };
+    let mut cdb = [0u8; 12];
+    cdb[0] = 0xBB;
+    cdb[2] = (kbps >> 8) as u8;
+    cdb[3] = kbps as u8;
+    cdb[4] = 0xFF;
+    cdb[5] = 0xFF;
+    Ok(cdb)
 }
 
 /// One command. `data` is what the drive returns; an empty buffer sends no
@@ -169,16 +286,35 @@ fn run(fd: i32, cdb: &[u8], data: &mut [u8]) -> Result<(), Failure> {
     })
 }
 
-fn explain(device: &Path, failure: &Failure) -> DriveError {
-    let base = format!("No disc in {}, or the disc has no table of contents.", device.display());
-    let detail = match failure {
-        Failure::Os(err) => format!("errno {}", err.raw_os_error().unwrap_or(0)),
+fn failure_detail(failure: &Failure) -> String {
+    match failure {
+        Failure::Os(err) => {
+            let errno = err.raw_os_error().unwrap_or(0);
+            format!("errno {errno}")
+        }
         Failure::Incomplete { status, host, driver, resid, sense } => {
             format!("status {status:#x}, host {host:#x}, driver {driver:#x}, resid {resid}, sense {sense}")
         }
         Failure::Length(length) => format!("length {length}"),
-    };
-    DriveError::new(format!("{base} ({detail})"))
+    }
+}
+
+fn explain(device: &Path, failure: &Failure) -> DriveError {
+    let device = device.display();
+    let detail = failure_detail(failure);
+    DriveError::new(format!("No disc in {device}, or the disc has no table of contents. ({detail})"))
+}
+
+fn explain_audio(device: &Path, failure: &Failure) -> DriveError {
+    let device = device.display();
+    let detail = failure_detail(failure);
+    DriveError::new(format!("The drive did not return the audio from {device}. ({detail})"))
+}
+
+fn explain_speed(device: &Path, failure: &Failure) -> DriveError {
+    let device = device.display();
+    let detail = failure_detail(failure);
+    DriveError::new(format!("The drive did not accept a speed on {device}. ({detail})"))
 }
 
 fn sense_hex(sense: &[u8], written: u8) -> String {
@@ -217,6 +353,7 @@ fn sr_index(name: &str) -> Option<i32> {
     name.strip_prefix("sr")?.parse().ok()
 }
 
+#[derive(Debug)]
 enum Failure {
     Os(std::io::Error),
     Incomplete { status: u8, host: u16, driver: u16, resid: i32, sense: String },
@@ -380,5 +517,95 @@ mod tests {
             );
         }
         assert!(!toc.tracks().is_empty());
+    }
+
+    #[test]
+    fn read_cd_asks_for_the_whole_sector_and_c2_when_wanted() {
+        let plain = super::read_cd_cdb(0x0102_0304, 0x0005_0607, false);
+        assert_eq!(plain, [0xBE, 0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0xF8, 0, 0]);
+        let c2 = super::read_cd_cdb(0, 24, true);
+        assert_eq!(c2[0], 0xBE);
+        assert_eq!(c2[8], 24);
+        assert_eq!(c2[9], 0xFA);
+        assert_eq!(super::audio_byte_len(24, true).unwrap(), 24 * (2352 + 294));
+        assert_eq!(super::audio_byte_len(1, false).unwrap(), 2352);
+        assert!(super::audio_byte_len(0, false).is_err());
+        assert!(super::audio_byte_len(-1, true).is_err());
+        assert!(matches!(super::read_audio_fd(-1, -1, 1, false), Err(super::Failure::Length(_))));
+        assert!(matches!(super::read_audio_fd(-1, 0, 0, false), Err(super::Failure::Length(_))));
+    }
+
+    #[test]
+    fn set_cd_speed_is_176_kilobytes_per_multiple_and_a_negative_is_refused() {
+        let four = super::set_speed_cdb(Some(4)).unwrap();
+        assert_eq!(four[0], 0xBB);
+        assert_eq!(&four[2..6], &[0x02, 0xC0, 0xFF, 0xFF]);
+        let lifted = super::set_speed_cdb(None).unwrap();
+        assert_eq!(&lifted[2..6], &[0xFF, 0xFF, 0xFF, 0xFF]);
+        let capped = super::set_speed_cdb(Some(1000)).unwrap();
+        assert_eq!(&capped[2..6], &[0xFF, 0xFF, 0xFF, 0xFF]);
+        assert!(super::set_speed_cdb(Some(-1)).is_err());
+    }
+
+    /// Opens the drive only when both DEADWAX_DRIVE and DEADWAX_FLAC are set,
+    /// so a table-of-contents check does not start a rip. The bytes are
+    /// compared with the FLAC. DEADWAX_OFFSET defaults to 667 samples, the
+    /// correction recorded for this firmware; the library takes the offset
+    /// from the caller.
+    #[test]
+    fn live_read_track_when_asked() {
+        let Ok(device) = std::env::var("DEADWAX_DRIVE") else {
+            return;
+        };
+        let Ok(flac_path) = std::env::var("DEADWAX_FLAC") else {
+            return;
+        };
+        if device.is_empty() || flac_path.is_empty() {
+            return;
+        }
+        let number = std::env::var("DEADWAX_TRACK").ok().and_then(|text| text.parse().ok()).unwrap_or(1);
+        let offset = std::env::var("DEADWAX_OFFSET").ok().and_then(|text| text.parse().ok()).unwrap_or(667);
+        let path = std::path::Path::new(&device);
+        let drive = super::Drive::open(path).expect("open");
+        let (toc, _) = drive.read_toc().expect("toc");
+        eprintln!(
+            "identity={:?} track={number} offset={offset} tracks={} leadout={}",
+            super::identity(path),
+            toc.tracks().len(),
+            toc.leadout_lsn()
+        );
+        let mut mark = 0i32;
+        let mut progress = |done: i32, total: i32| {
+            if done >= mark + 2000 || done == total {
+                eprintln!("sectors {done} of {total}");
+                let _ = std::io::Write::flush(&mut std::io::stderr());
+                mark = done;
+            }
+        };
+        let mut hooks =
+            super::super::read::ReadHooks { progress: Some(&mut progress), ..super::super::read::ReadHooks::default() };
+        let started = std::time::Instant::now();
+        let (audio, report) = drive.read_track(&toc, number, offset, &mut hooks).expect("read");
+        let flac = std::fs::read(&flac_path).expect("flac");
+        let (pcm, info) = crate::flac::decode_pcm(&flac).expect("decode");
+        eprintln!(
+            "c2={:?} skips={} read_errors={} repairs={} elapsed={:?} flac_samples={} rate={}",
+            report.c2,
+            report.skips(),
+            report.read_errors(),
+            report.repairs(),
+            started.elapsed(),
+            info.total_samples,
+            info.sample_rate
+        );
+        if pcm != audio {
+            let shared = pcm.len().min(audio.len());
+            let at = pcm[..shared].iter().zip(&audio[..shared]).position(|(left, right)| left != right);
+            panic!(
+                "track {number} differs from the FLAC ({} bytes and {} bytes, first different byte {at:?})",
+                pcm.len(),
+                audio.len()
+            );
+        }
     }
 }
