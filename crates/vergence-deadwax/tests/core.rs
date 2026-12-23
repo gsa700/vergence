@@ -162,6 +162,9 @@ fn a_title_with_no_latin_letters_is_compared_as_written() {
     assert!(!unbox::same_title("\u{6771}\u{4EAC}", "\u{5927}\u{962A}"));
     assert!(unbox::same_title("\u{F900}", "\u{8C48}"));
     assert!(unbox::same_title("\u{0300}\u{0327}", "\u{0327}\u{0300}"));
+    // U+AC00 is the syllable ga. U+1100 U+1161 are the letters a Mac name stores.
+    assert!(unbox::same_title("\u{AC00}", "\u{1100}\u{1161}"));
+    assert!(!unbox::same_title("\u{AC00}", "\u{B098}"));
 
     let found = search(r#"{"id": "jp", "title": "東京", "score": 100, "first-release-date": "1977"}"#);
     let folder = "2013 - Box (Disc 1 of 2): \u{6771}\u{4EAC}";

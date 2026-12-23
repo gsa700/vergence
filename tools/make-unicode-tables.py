@@ -181,9 +181,11 @@ def write_nfkd():
     A mapping whose expansion holds an ASCII letter or digit goes in NORM:
     that is all `norm` can keep. Every other mapping goes in COMPAT, so two
     titles with no letter or digit still compare equal after FormKC when
-    their compatibility decompositions agree. Hangul syllables are not
-    computed: they are absent from UnicodeData.txt, and a syllable has no
-    ASCII letter for a title match to keep.
+    their compatibility decompositions agree. Hangul syllables are absent
+    from UnicodeData.txt. `decompose` leaves a syllable whole, because a
+    title match keeps only ASCII letters and digits. `compatible` expands
+    one with the standard arithmetic, so a composed syllable matches the
+    same title written as separate letters.
     """
     mapping = {}
     ccc = {}
@@ -254,9 +256,9 @@ def write_nfkd():
         "//!\n",
         "//! A title match uses `decompose`: the mappings whose expansion holds an\n",
         "//! ASCII letter or digit. `compatible` applies every mapping, then canonical\n",
-        "//! order, when a title has no letter or digit left to compare. Hangul\n",
-        "//! syllables stay whole. A title match keeps ASCII letters and digits, so a\n",
-        "//! syllable is dropped as itself.\n",
+        "//! order, when a title has no letter or digit left to compare. A Hangul\n",
+        "//! syllable is expanded there, by the standard arithmetic, so a composed\n",
+        "//! Korean title matches the same title written as separate letters.\n",
         "\n",
         header,
         "\n",
@@ -288,13 +290,14 @@ pub(crate) fn decompose(text: &str) -> String {
     out
 }
 
-/// The compatibility decomposition of `text`, in canonical order.
+/// The compatibility decomposition of `text`, in canonical order. A Hangul
+/// syllable is expanded to its letters.
 pub(crate) fn compatible(text: &str) -> String {
     let mut chars = Vec::new();
     for c in text.chars() {
         if let Some(repl) = mapped(NORM, c).or_else(|| mapped(COMPAT, c)) {
             chars.extend(repl.chars());
-        } else {
+        } else if !push_hangul(&mut chars, c) {
             chars.push(c);
         }
     }
@@ -323,6 +326,38 @@ fn ccc_of(c: char) -> u8 {
     CCC.binary_search_by_key(&cp, |row| row.0).map_or(0, |i| CCC[i].1)
 }
 
+/// A Hangul syllable, expanded to its lead, vowel, and tail. The block is
+/// arithmetic in the Unicode standard, so it has no rows in the tables.
+fn push_hangul(out: &mut Vec<char>, c: char) -> bool {
+    const S_BASE: u32 = 0xAC00;
+    const L_BASE: u32 = 0x1100;
+    const V_BASE: u32 = 0x1161;
+    const T_BASE: u32 = 0x11A7;
+    const L_COUNT: u32 = 19;
+    const V_COUNT: u32 = 21;
+    const T_COUNT: u32 = 28;
+    const N_COUNT: u32 = V_COUNT * T_COUNT;
+    const S_COUNT: u32 = L_COUNT * N_COUNT;
+    let cp = u32::from(c);
+    if !(S_BASE..S_BASE + S_COUNT).contains(&cp) {
+        return false;
+    }
+    let s = cp - S_BASE;
+    let l = L_BASE + s / N_COUNT;
+    let v = V_BASE + (s % N_COUNT) / T_COUNT;
+    let t = T_BASE + s % T_COUNT;
+    let Some(lead) = char::from_u32(l) else { return false };
+    let Some(vowel) = char::from_u32(v) else { return false };
+    out.push(lead);
+    out.push(vowel);
+    if t != T_BASE
+        && let Some(tail) = char::from_u32(t)
+    {
+        out.push(tail);
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -339,6 +374,8 @@ mod tests {
         assert_eq!(super::decompose("ö"), "o\u{308}");
         assert_eq!(super::decompose("A"), "A");
         assert_eq!(super::decompose("\u{A7F1}"), @@A7F1@@);
+        assert_eq!(super::decompose("\u{AC00}"), "\u{AC00}");
+        assert_eq!(super::compatible("\u{AC00}"), "\u{1100}\u{1161}");
         assert_eq!(super::compatible("\u{F900}"), "\u{8C48}");
         // Cedilla is class 202 and grave is class 230, so grave then cedilla
         // sorts into cedilla then grave.

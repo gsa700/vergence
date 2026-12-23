@@ -69,7 +69,8 @@ pub fn norm(text: &str) -> String {
 ///
 /// When either title still has a letter or a digit, those are compared. When
 /// neither does, the titles are compared trimmed, in compatibility
-/// decomposition, ignoring case. Two Japanese titles then match only when
+/// decomposition, ignoring case. A Korean syllable and the same title written
+/// as separate letters then match, and two Japanese titles match only when
 /// they are the same title.
 pub fn same_title(a: &str, b: &str) -> bool {
     let (x, y) = (norm(a), norm(b));
