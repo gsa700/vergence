@@ -37,7 +37,8 @@
 //! it skips come back the same, otherwise until two reads agree or the
 //! reads are voted. The album folder is refused when it already exists.
 //!
-//! Not here yet: subchannel, CD-Text, and the window.
+//! Not here yet: subchannel and CD-Text. The window is the program (`src/app`).
+//! This library draws nothing.
 
 pub mod accuraterip;
 pub mod audio;

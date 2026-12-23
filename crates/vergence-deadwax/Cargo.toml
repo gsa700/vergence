@@ -4,12 +4,24 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Deadwax's ripping engine: disc ids, AccurateRip, audio checks, ReplayGain, release tags, filing, the FLAC encoder, a set disc from a saved search, the filing check, a Linux read of the table of contents and of a track, C2 flags remembered on the open drive, and only a refusal settles a drive that has none, a best copy of several reads, a measurement of the drive's sample offset on every core, and filing a rip from audio the caller read"
+description = "Deadwax's ripping engine: disc ids, AccurateRip, audio checks, ReplayGain, release tags, filing, the FLAC encoder, a set disc from a saved search, the filing check, a Linux read of the table of contents and of a track, C2 flags remembered on the open drive, and only a refusal settles a drive that has none, a best copy of several reads, a measurement of the drive's sample offset on every core, and filing a rip from audio the caller read. The program is the window; the library draws nothing"
 
+# The library is the engine and does not use the toolkit. The program
+# (src/app) is the window: the desktop draws its bar.
 [dependencies]
 vergence-http.workspace = true
 vergence-text.workspace = true
 vergence-types.workspace = true
+vergence-ui.workspace = true
+vergence-widgets.workspace = true
 
 [dev-dependencies]
 vergence-fuzz.workspace = true
+vergence-protocol.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vergence-deadwax"
+path = "src/app/main.rs"
